@@ -5,14 +5,18 @@ namespace CodeAlta.Agent.Runtime;
 
 // Repairs, in an already opened journal, the lines where a record follows a cut one. Before version 5.0, an append
 // after a record that a stopped writer left unfinished (a power loss) wrote its first record on the same line: the
-// cut record and a whole one, which no reader takes. The cut record is overwritten with spaces and a line feed, so
-// that the whole record starts a line of its own, and no other byte of the journal moves. No filesystem acquisition,
-// locking or caching here.
+// cut record and a whole one, which no reader takes. The cut record is overwritten with spaces and line feeds, so
+// that the whole record starts a line of its own, and no other byte of the journal moves. A record that was whole
+// but for its line feed is never overwritten: the carriage return between it and the next one becomes a line feed.
+// No filesystem acquisition, locking or caching here.
 internal static class AgentJournalJoinedRecords
 {
     // A longer line is passed over: its records are read by their two ends only.
     internal const int MaximumLineBytes = 2 * AgentJournalHistoryReader.TimelineRecordBytes;
     private const int ReadBytes = 256 * 1024;
+
+    // The most bytes of a line of spaces written in place of a cut record, its line feed included.
+    private const int BlankLineBytes = AgentJournalRecordText.TailBytes;
 
     // How the serializer starts every record.
     private static ReadOnlySpan<byte> RecordStart => "{\"$type\":\""u8;
@@ -62,12 +66,17 @@ internal static class AgentJournalJoinedRecords
         }
 
         var cuts = await FindAsync(stream, start, offset is not null, cancellationToken).ConfigureAwait(false);
-        foreach (var (lineOffset, length) in cuts)
+        foreach (var (cutOffset, length) in cuts)
         {
+            // Blank lines, each short enough for the readers that tell a blank line by its end (AgentJournalRecordText).
             var blank = new byte[length];
             blank.AsSpan().Fill((byte)' ');
-            blank[^1] = (byte)'\n';
-            stream.Position = lineOffset;
+            for (var end = length - 1; end >= 0; end -= BlankLineBytes)
+            {
+                blank[end] = (byte)'\n';
+            }
+
+            stream.Position = cutOffset;
             // Begun, the write of a line is not cancelled halfway.
             await stream.WriteAsync(blank, CancellationToken.None).ConfigureAwait(false);
         }
@@ -143,9 +152,9 @@ internal static class AgentJournalJoinedRecords
                     {
                         passing = false;
                     }
-                    else if (CutLength(buffer.AsSpan(consumed, newline)) is > 0 and var length)
+                    else if (TryFindCut(buffer.AsSpan(consumed, newline), out var cutStart, out var cutLength))
                     {
-                        cuts.Add((position + consumed, length));
+                        cuts.Add((position + consumed + cutStart, cutLength));
                     }
 
                     consumed += newline + 1;
@@ -163,9 +172,12 @@ internal static class AgentJournalJoinedRecords
         }
     }
 
-    // The length of the cut record a line starts with, when a whole record follows it to the end of the line; else 0.
-    private static int CutLength(ReadOnlySpan<byte> line)
+    // The bytes of a line to overwrite so that the event that ends it starts a line of its own: the cut record before
+    // it, or the carriage return alone when the record before it is whole (the cut fell between its carriage return
+    // and its line feed). False for any other line: nothing a reader can read is ever overwritten.
+    private static bool TryFindCut(ReadOnlySpan<byte> line, out int start, out int length)
     {
+        start = length = 0;
         // Journals written on Windows end their lines with CR LF.
         if (line.Length > 0 && line[^1] == (byte)'\r')
         {
@@ -175,20 +187,56 @@ internal static class AgentJournalJoinedRecords
         // A record starts inside the line: rare enough that only such a line is parsed.
         if (line.Length <= RecordStart.Length || line[1..].IndexOf(RecordStart) < 0 || IsWholeRecord(line))
         {
-            return 0;
+            return false;
         }
 
-        // The whole record is the first start of a record whose object ends the line: an object inside a record is
-        // followed by the rest of that record.
+        // The event is the first start of a record whose object ends the line: an object inside a record is followed
+        // by the rest of that record.
         for (var at = 1; line[at..].IndexOf(RecordStart) is >= 0 and var next; at++)
         {
             at += next;
-            if (IsWholeRecord(line[at..]))
+            if (!IsEvent(line[at..]))
             {
-                return at;
+                continue;
             }
+
+            var before = line[..at];
+            if (before[^1] == (byte)'\r')
+            {
+                if (!IsWholeRecord(before[..^1]))
+                {
+                    return false;
+                }
+
+                // The readers of text read both records; with a line feed in place of the carriage return, every reader does.
+                start = at - 1;
+                length = 1;
+                return true;
+            }
+
+            // A whole record before the event has no byte to spare for a line end, and other line ends are not ours.
+            if (before.Contains((byte)'\r') || IsWholeRecord(before))
+            {
+                return false;
+            }
+
+            length = at;
+            return true;
         }
 
-        return 0;
+        return false;
+    }
+
+    // Whether the bytes are an event of a journal, as every reader deserializes it.
+    private static bool IsEvent(ReadOnlySpan<byte> record)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(record, AgentJsonSerializerContext.Default.AgentEvent) is not null;
+        }
+        catch (Exception exception) when (exception is JsonException or NotSupportedException)
+        {
+            return false;
+        }
     }
 }

@@ -242,6 +242,39 @@ public sealed class AgentRuntimeResumeHistoryTests
         CollectionAssert.AreEqual(new[] { "one " + new string('x', 400), "two", "three" }, Prompts(history));
     }
 
+    // The history before what a session read again appends is the journal up to a length: the cut record that is
+    // removed is not counted in it, or the first records the session writes would be read as earlier history too.
+    [TestMethod]
+    public async Task SessionOfAProviderThatKeepsItsConversation_WhoseLastRecordWasCut_HasEachEventOnce()
+    {
+        using var temp = TestTempDirectory.Create();
+        string sessionId;
+        await using (var runtime = CreateRuntime(temp.Path, new KeptConversationExecutor(), new ApiExecutor()))
+        {
+            await using var session = await runtime.CreateSessionAsync(CreateOptions(KeptProviderKey));
+            sessionId = session.SessionId;
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("one") });
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("two") });
+        }
+
+        // A cut record longer than what the next turn writes.
+        var layout = new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents"));
+        var journal = Directory.EnumerateFiles(layout.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories).Single();
+        await using (var stream = new FileStream(journal, FileMode.Append, FileAccess.Write))
+        {
+            await stream.WriteAsync((byte[])[.. "{\"$type\":\"contentCompleted\",\"kind\":\"Assistant\",\"contentId\":\"cut\",\"content\":\"caf"u8, .. new byte[16 * 1024]]);
+        }
+
+        var kept = new KeptConversationExecutor();
+        await using var resumedRuntime = CreateRuntime(temp.Path, kept, new ApiExecutor());
+        await using var resumed = await resumedRuntime.ResumeSessionAsync(sessionId, ResumeOptions());
+        await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("three") });
+
+        var earlier = await kept.Requests.Single().EarlierConversation!.LoadAsync();
+        CollectionAssert.AreEqual(new[] { "one", "kept #1", "two", "kept #2" }, Texts(earlier));
+        CollectionAssert.AreEqual(new[] { "one", "two", "three" }, Prompts(await resumed.GetHistoryAsync()));
+    }
+
     private static AgentSessionCreateOptions CreateOptions(string providerKey)
         => new()
         {

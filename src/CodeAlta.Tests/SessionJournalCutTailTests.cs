@@ -96,15 +96,16 @@ public sealed class SessionJournalCutTailTests
     [DynamicData(nameof(CutRecords))]
     public async Task SessionAnEarlierVersionResumedAfterACut_IsRepairedByTheReadThatMeetsTheJoinedRecord(byte[] cut)
     {
-        var firstReads = new (string Name, Func<FileSystemAgentSessionStore, AgentSessionSummary, Task> Read)[]
+        var firstReads = new (string Name, bool MeetsTheLine, Func<FileSystemAgentSessionStore, AgentSessionSummary, Task> Read)[]
         {
-            ("the page of the timeline", static (store, _) => store.ReadTimelinePageAsync(Source, null, CancellationToken.None)),
-            ("the forward page", static (store, _) => store.ReadHistoryPageAsync(Source, null, CancellationToken.None)),
-            ("the whole history", static (store, _) => store.ReadEventsAsync(Source)),
-            ("the notes", static (store, _) => store.ReadLatestNotesAsync(Source)),
-            ("an append of notes", static (store, session) => store.AppendNotesAsync(Notes(session, "second"), () => Task.CompletedTask)),
+            ("the page of the timeline", true, static (store, _) => store.ReadTimelinePageAsync(Source, null, CancellationToken.None)),
+            ("the forward page", true, static (store, _) => store.ReadHistoryPageAsync(Source, null, CancellationToken.None)),
+            ("the whole history", true, static (store, _) => store.ReadEventsAsync(Source)),
+            ("the transfer", true, static (store, _) => store.ReadTransferSnapshotAsync(Source, CancellationToken.None)),
+            ("the notes", false, static (store, _) => store.ReadLatestNotesAsync(Source)),
+            ("an append of notes", false, static (store, session) => store.AppendNotesAsync(Notes(session, "second"), () => Task.CompletedTask)),
         };
-        foreach (var (name, firstRead) in firstReads)
+        foreach (var (name, meetsTheLine, firstRead) in firstReads)
         {
             using var temp = TestTempDirectory.Create();
             var fixture = new Fixture(temp.Path);
@@ -133,14 +134,27 @@ public sealed class SessionJournalCutTailTests
             await firstRead(restarted, session).ConfigureAwait(false);
 
             var appended = name == "an append of notes" ? 1 : 0;
+            // The notes come from the index, which reads a record by its two ends: it tells the joined line only when
+            // the cut record does not start as a record does. Every other read meets the line and repairs it itself.
+            if (meetsTheLine || cut[0] == 0)
+            {
+                AssertRepaired(await File.ReadAllBytesAsync(fixture.JournalPath).ConfigureAwait(false));
+            }
+
             var after = await ReadAsync(fixture.CreateStore()).ConfigureAwait(false);
-            // No byte of the journal moved: spaces and a line feed stand where the cut record was.
-            var repaired = await File.ReadAllBytesAsync(fixture.JournalPath).ConfigureAwait(false);
-            Assert.AreEqual(appended == 0, repaired.Length == damaged.Length, name);
-            CollectionAssert.AreEqual(damaged[..wholeLength], repaired[..wholeLength], name);
-            Assert.IsTrue(repaired.AsSpan(wholeLength, cut.Length - 1).IndexOfAnyExcept((byte)' ') < 0, name);
-            Assert.AreEqual((byte)'\n', repaired[wholeLength + cut.Length - 1], name);
-            CollectionAssert.AreEqual(damaged[(wholeLength + cut.Length)..], repaired[(wholeLength + cut.Length)..damaged.Length], name);
+            AssertRepaired(await File.ReadAllBytesAsync(fixture.JournalPath).ConfigureAwait(false));
+
+            // No byte of the journal moved: spaces and line feeds stand where the cut record was.
+            void AssertRepaired(byte[] repaired)
+            {
+                Assert.AreEqual(appended == 0, repaired.Length == damaged.Length, name);
+                CollectionAssert.AreEqual(damaged[..wholeLength], repaired[..wholeLength], name);
+                Assert.IsTrue(repaired.AsSpan(wholeLength, cut.Length).IndexOfAnyExcept((byte)' ', (byte)'\n') < 0, name);
+                Assert.AreEqual((byte)'\n', repaired[wholeLength + cut.Length - 1], name);
+                CollectionAssert.AreEqual(damaged[(wholeLength + cut.Length)..], repaired[(wholeLength + cut.Length)..damaged.Length], name);
+            }
+
+            Assert.AreEqual((long)after.Events, after.HistoryCount, name + ": the index counts the events of the history, and no blank line.");
             Assert.IsFalse(after.TailOmitted, name);
             Assert.AreEqual(whole.Events + resumed.Length + appended, after.Events, name);
             Assert.AreEqual(whole.Timeline + resumed.Length + appended, after.Timeline, name);

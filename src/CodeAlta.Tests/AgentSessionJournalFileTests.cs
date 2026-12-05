@@ -1,4 +1,5 @@
 using System.Text;
+using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 
 namespace CodeAlta.Tests;
@@ -153,6 +154,32 @@ public sealed class AgentSessionJournalFileTests
         Assert.AreEqual("{\"a\":1}\r\n{\"b\":2}\r\n{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
     }
 
+    // A record larger than a page of the history is not taken for a cut one because of its size: a reader of the whole
+    // history reads it.
+    [TestMethod]
+    public async Task Append_AfterALastRecordLargerThanAPage_RemovesItOnlyWhenItIsCut()
+    {
+        using var temp = TestTempDirectory.Create();
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        var path = Path.Combine(temp.Path, "journal.jsonl");
+        var kept = "{\"a\":1}" + Environment.NewLine;
+        var added = "{\"c\":3}" + Environment.NewLine;
+        var text = new string('x', AgentJournalHistoryReader.TimelineRecordBytes + 1024);
+        var large = "{\"b\":[\"" + text + "\",{}]}";
+
+        await File.WriteAllTextAsync(path, kept + large, encoding).ConfigureAwait(false);
+        await new AgentSessionJournalFile().AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
+        Assert.AreEqual(kept + large + Environment.NewLine + added, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false), "Whole but for its line end: kept.");
+
+        // Cut in its text, then after the brace of an object it holds.
+        foreach (var cut in new[] { large[..^12], large[..^2] })
+        {
+            await File.WriteAllTextAsync(path, kept + cut, encoding).ConfigureAwait(false);
+            await new AgentSessionJournalFile().AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
+            Assert.AreEqual(kept + added, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+        }
+    }
+
     [TestMethod]
     public async Task Append_LooksAtTheEndOfAJournalAgain_AfterAnotherWriterLeftACutRecord()
     {
@@ -173,27 +200,39 @@ public sealed class AgentSessionJournalFileTests
     {
         using var temp = TestTempDirectory.Create();
         var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        // A record that holds objects with a type of their own, and text that looks like the start of a record.
-        const string Whole = "{\"$type\":\"raw\",\"raw\":{\"parts\":[{\"$type\":\"text\",\"value\":\"é {\\\"$type\\\":\\\"x\\\"}\"}]},\"sessionId\":\"s\"}";
-        const string Cut = "{\"$type\":\"raw\",\"raw\":{\"parts\":[{\"$type\":\"text\",\"value\":\"a\"},{\"$type\":\"te";
+        // An event that holds objects with a type of their own, and text that looks like the start of a record.
+        var whole = new AgentRawEvent(new("p"), "s", DateTimeOffset.UnixEpoch, "local.fixture",
+            System.Text.Json.JsonDocument.Parse("{\"parts\":[{\"$type\":\"text\",\"value\":\"é {\\\"$type\\\":\\\"x\\\"}\"}]}").RootElement.Clone(), null).ToJson();
+        var other = new AgentContentCompletedEvent(new("p"), "s", DateTimeOffset.UnixEpoch, null, AgentContentKind.User, "c", null, "prompt").ToJson();
+        var cut = whole[..(whole.IndexOf("\"value\"", StringComparison.Ordinal) + 4)];
         var zeros = new string('\0', 300);
+        // Longer than a blank line may be for the readers that tell one by its end.
+        var longCut = new string('\0', 1200);
         string[] lines =
         [
-            Whole + "\n",
-            Cut + Whole + "\r\n",
+            whole + "\n",
+            cut + whole + "\r\n",
             "{broken\n",
-            zeros + Whole + "\n",
-            "no record {\"$type\":\"x\" ends this line\n",
-            Cut,
+            zeros + whole + "\n",
+            "no event {\"$type\":\"x\"} ends this line\n",
+            // The cut fell between the carriage return and the line feed of a whole record: both records are kept.
+            other + "\r" + whole + "\r\n",
+            // A whole record and the next one with nothing between them: no byte can be given to a line end.
+            other + whole + "\n",
+            longCut + other + "\n",
+            cut,
         ];
         string[] separated =
         [
             lines[0],
-            new string(' ', Cut.Length - 1) + "\n" + Whole + "\r\n",
+            new string(' ', cut.Length - 1) + "\n" + whole + "\r\n",
             lines[2],
-            new string(' ', zeros.Length - 1) + "\n" + Whole + "\n",
+            new string(' ', zeros.Length - 1) + "\n" + whole + "\n",
             lines[4],
-            lines[5],
+            other + "\n" + whole + "\r\n",
+            lines[6],
+            new string(' ', 175) + "\n" + new string(' ', 511) + "\n" + new string(' ', 511) + "\n" + other + "\n",
+            lines[8],
         ];
         var path = Path.Combine(temp.Path, "journal.jsonl");
         await File.WriteAllTextAsync(path, string.Concat(lines), encoding).ConfigureAwait(false);

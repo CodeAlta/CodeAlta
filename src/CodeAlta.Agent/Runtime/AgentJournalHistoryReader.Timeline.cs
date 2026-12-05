@@ -156,10 +156,10 @@ internal static partial class AgentJournalHistoryReader
             if (record.Length > TimelineRecordBytes) throw Failure("record_too_large");
             if (newline >= 0 || offset + record.Length >= length) break;
         }
-        if (!TryDecode(record.GetBuffer().AsSpan(0, (int)record.Length), out var text)) throw Failure("unsupported_format");
+        if (!TryDecode(record.GetBuffer().AsSpan(0, (int)record.Length), out var text)) throw Failure("unsupported_format", offset);
         if (string.IsNullOrWhiteSpace(text)) return null;
         try { return JsonSerializer.Deserialize(text, AgentJsonSerializerContext.Default.AgentEvent); }
-        catch (Exception error) when (error is JsonException or NotSupportedException) { throw Failure("corrupt_record"); }
+        catch (Exception error) when (error is JsonException or NotSupportedException) { throw Failure("corrupt_record", offset); }
     }
 
     private static void CheckStamp(Stream stream, Stamp expected, Func<Stamp> getStamp)

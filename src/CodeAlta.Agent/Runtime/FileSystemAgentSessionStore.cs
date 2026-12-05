@@ -598,7 +598,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
                     }
                     catch (AgentSessionHistoryException error) when (error.RecordOffset is not null && separated < MaximumSeparationsPerRead)
                     {
-                        if (!await _journalFile.SeparateJoinedRecordsAsync(containedPath, error.RecordOffset, token).ConfigureAwait(false))
+                        if (!await SeparateJoinedRecordsAsync(containedPath, error.RecordOffset, token).ConfigureAwait(false))
                         {
                             throw;
                         }
@@ -622,8 +622,8 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         catch (JsonException)
         {
             var separated = gated
-                ? await _journalFile.SeparateJoinedRecordsAsync(path, null, cancellationToken).ConfigureAwait(false)
-                : await _journalFile.WithPathLockAsync(path, () => _journalFile.SeparateJoinedRecordsAsync(path, null, cancellationToken), cancellationToken).ConfigureAwait(false);
+                ? await SeparateJoinedRecordsAsync(path, null, cancellationToken).ConfigureAwait(false)
+                : await _journalFile.WithPathLockAsync(path, () => SeparateJoinedRecordsAsync(path, null, cancellationToken), cancellationToken).ConfigureAwait(false);
             if (!separated)
             {
                 throw;
@@ -631,6 +631,23 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         }
 
         return await read().ConfigureAwait(false);
+    }
+
+    // Under the journal gate: repairs the line at an offset, or every line, where a record follows a cut one. The
+    // records of a repaired journal are not where the index read them (a record it took for another, a line it
+    // counted): its row goes, so that the next read indexes the journal from its start, and the listing reads the
+    // journal again.
+    private async Task<bool> SeparateJoinedRecordsAsync(string path, long? offset, CancellationToken cancellationToken)
+    {
+        if (!await _journalFile.SeparateJoinedRecordsAsync(path, offset, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        await RemoveIndexAsync(path, CancellationToken.None).ConfigureAwait(false);
+        _metadataProjectionCache.TryRemove(Path.GetFullPath(path), out _);
+        await UpsertCacheFromFileAsync(path, CancellationToken.None, ownsJournalGate: true).ConfigureAwait(false);
+        return true;
     }
 
     // Disable managed read-ahead so the stream requests respect the page-plus-probe byte budget.
@@ -1082,6 +1099,24 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
+    /// <summary>
+    /// Gets the length of the journal of a session that is read again to go on, once it ends with a whole record: what
+    /// the session appends from then on starts at that length. A record its last writer left unfinished is removed
+    /// first, as before any write, so that none of the records to come lies before the length.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="cancellationToken">Cancels the lookup.</param>
+    /// <returns>The length in bytes, or null when the session has no journal.</returns>
+    /// <exception cref="ArgumentException"><paramref name="sessionId"/> is empty.</exception>
+    /// <exception cref="IOException">The journal cannot be read or written.</exception>
+    internal async Task<long?> GetResumedJournalLengthAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        var path = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (path is null) return null;
+        return await _journalFile.WithPathLockAsync(path,
+            async () => (await _journalFile.EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false))?.Length, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Creates the snapshot record of a session state, as <see cref="UpsertStateAsync"/> appends it.</summary>
     /// <param name="providerId">The provider of the session.</param>
     /// <param name="state">The state.</param>
@@ -1135,10 +1170,14 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         {
             // The transfer writes the journal: as an append, it first removes a record a stopped writer left unfinished.
             await _journalFile.EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
-            var before = GetFileStamp(path) ?? throw new KeyNotFoundException("The original transfer journal does not exist.");
+            FileStamp before = default;
             // Unlike display/history reads, transfer must reject a malformed final record.
-            var projection = await ReadSeparatingJoinedRecordsAsync(path, gated: true,
-                () => ProjectSessionFileWithHistoryAsync(path, cancellationToken, strict: true), cancellationToken).ConfigureAwait(false);
+            var projection = await ReadSeparatingJoinedRecordsAsync(path, gated: true, async () =>
+            {
+                // The stamp of the journal that is read: a repair changes it before the second read.
+                before = GetFileStamp(path) ?? throw new KeyNotFoundException("The original transfer journal does not exist.");
+                return await ProjectSessionFileWithHistoryAsync(path, cancellationToken, strict: true).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (GetFileStamp(path) != before)
                 throw new InvalidOperationException("The journal changed during transfer preparation.");

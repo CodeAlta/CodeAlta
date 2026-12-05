@@ -321,7 +321,7 @@ public sealed class AgentRuntime : IAsyncDisposable
     {
         if (provider.TurnExecutor is IAgentProviderKeptConversation &&
             state.ProviderState is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } &&
-            await Store.GetJournalLengthAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } length)
+            await Store.GetResumedJournalLengthAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } length)
         {
             // What this session appends from now on is in its own history: the events before are those of this length.
             return ([], new AgentSessionEarlierHistory(

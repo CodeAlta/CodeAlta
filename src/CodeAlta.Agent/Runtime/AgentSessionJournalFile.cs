@@ -453,24 +453,30 @@ internal sealed class AgentSessionJournalFile
             return stamp;
         }
 
-        // Read as any reader reads it: a journal that ends with its line feed, as nearly all do, is not opened for writing.
-        var endsWithLineFeed = await RetryFileOperationAsync(
-                async () =>
-                {
-                    await using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, useAsync: true);
-                    if (stream.Length == 0)
-                    {
-                        return true;
-                    }
-
-                    var last = new byte[1];
-                    stream.Position = stream.Length - 1;
-                    return await stream.ReadAtLeastAsync(last, 1, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false) == 1 && last[0] == (byte)'\n';
-                },
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (!endsWithLineFeed)
+        // A few looks: the repair leaves an end another writer changed meanwhile to the next one.
+        for (var look = 0; look < 3; look++)
         {
+            // Read as any reader reads it: a journal that ends with its line feed, as nearly all do, is not opened for writing.
+            var endsWithLineFeed = await RetryFileOperationAsync(
+                    async () =>
+                    {
+                        await using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, useAsync: true);
+                        if (stream.Length == 0)
+                        {
+                            return true;
+                        }
+
+                        var last = new byte[1];
+                        stream.Position = stream.Length - 1;
+                        return await stream.ReadAtLeastAsync(last, 1, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false) == 1 && last[0] == (byte)'\n';
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (endsWithLineFeed)
+            {
+                break;
+            }
+
             await RetryFileOperationAsync(
                     async () =>
                     {
@@ -528,6 +534,7 @@ internal sealed class AgentSessionJournalFile
         var start = read >= 3 && block[0] == 0xef && block[1] == 0xbb && block[2] == 0xbf ? 3L : 0L;
         if (last != (byte)'\r')
         {
+            var final = last;
             // The last record starts after the last line end: a line feed, or a carriage return alone, which ends a
             // line for the readers of text (the serializer writes neither inside a record).
             last = 0;
@@ -553,13 +560,31 @@ internal sealed class AgentSessionJournalFile
                 return;
             }
 
-            var whole = false;
-            if (length - start <= AgentJournalHistoryReader.TimelineRecordBytes)
+            // A record is removed only once it is known to be cut. One that does not end with the brace that closes an
+            // object is, whatever its size; any other is read whole to know. One too large to read is given its line
+            // end unread: left cut inside the journal, it is an error for the page that holds it, and nothing is lost.
+            bool whole;
+            if (length - start > AgentJournalHistoryReader.TimelineRecordBytes && final is not ((byte)'}' or (byte)' ' or (byte)'\t'))
+            {
+                whole = false;
+            }
+            else if (length - start > Array.MaxLength)
+            {
+                whole = true;
+            }
+            else
             {
                 var record = new byte[length - start];
                 stream.Position = start;
                 await stream.ReadExactlyAsync(record, cancellationToken).ConfigureAwait(false);
                 whole = AgentJournalJoinedRecords.IsWholeRecord(record);
+            }
+
+            // Another writer wrote meanwhile (outside Windows, where a second writer can open the journal): the end
+            // that was looked at is no longer the end, and the next look decides.
+            if (stream.Length != length)
+            {
+                return;
             }
 
             // Begun, the change is not cancelled halfway.
