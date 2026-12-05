@@ -62,6 +62,42 @@ public sealed class SessionArchivePolicySelectionTests
             "A child is archived with its parent, never alone; one whose parent is not listed is at the top of its family.");
     }
 
+    [TestMethod]
+    public void APolicyOfAProject_LeavesAFamilyWithAMemberOfAnotherProject_AndAPolicyOfTheUserArchivesIt()
+    {
+        var sessions = new[]
+        {
+            Session("alone", daysAgo: 10, labels: ["audit"], project: "a"),
+            Session("own-family", daysAgo: 11, labels: ["audit"], project: "a"),
+            Session("own-child", daysAgo: 11, project: "a", parent: "own-family"),
+            Session("mixed", daysAgo: 12, labels: ["audit"], project: "a"),
+            Session("mixed-child", daysAgo: 12, project: "a", parent: "mixed"),
+            Session("elsewhere", daysAgo: 12, project: "b", parent: "mixed-child"),
+            Session("with-chat", daysAgo: 13, labels: ["audit"], project: "a"),
+            Session("chat", daysAgo: 13, project: null, parent: "with-chat"),
+            Session("recent", daysAgo: 1, labels: ["audit"], project: "a"),
+        };
+        CollectionAssert.AreEqual(new[] { "own-family", "alone" }, Select(sessions, Policy(labels: ["audit"], olderThanDays: 7), project: "a").ToArray(),
+            "A session below, at any depth, that is of another project or of none keeps its whole family out of a policy of the project.");
+        CollectionAssert.AreEqual(new[] { "with-chat", "mixed", "own-family", "alone" }, Select(sessions, Policy(labels: ["audit"], olderThanDays: 7)).ToArray(),
+            "A policy of the user archives whole families, whatever their projects.");
+        CollectionAssert.AreEqual(new[] { "own-family" }, Select(sessions, Policy(labels: ["audit"], keepLast: 2), project: "a").ToArray(),
+            "A family the policy leaves alone takes no place among the most recent ones: recent and alone are the two kept.");
+    }
+
+    [TestMethod]
+    public void APass_WritesOneLineOfTheLog_WhenItDidOrSkippedSomething()
+    {
+        Assert.IsNull(new SessionArchivePolicyPass("skipped", [], 0) { Reason = SessionArchivePolicyPass.NoPolicies }.ToLogLine());
+        Assert.IsNull(new SessionArchivePolicyPass("completed", [], 0).ToLogLine());
+        Assert.AreEqual("Archive policies: completed, 2 archived, 1 kept.", new SessionArchivePolicyPass("completed", ["a", "b"], 1).ToLogLine());
+        Assert.AreEqual("Archive policies: completed, 0 archived, 3 kept.", new SessionArchivePolicyPass("completed", [], 3).ToLogLine());
+        Assert.AreEqual("Archive policies: skipped (the windows and the bookmarks have not said what they keep), 0 archived, 0 kept.",
+            new SessionArchivePolicyPass("skipped", [], 0) { Reason = SessionArchivePolicyPass.NotReady }.ToLogLine());
+        Assert.AreEqual("Archive policies: failed (IOException: The disk is full.), 0 archived, 0 kept.",
+            new SessionArchivePolicyPass("failed", [], 0) { Reason = "IOException: The disk is full." }.ToLogLine());
+    }
+
     private static IReadOnlyList<string> Select(IReadOnlyList<SessionArchiveCandidate> sessions, SessionArchivePolicy policy, string? project = null)
         => SessionArchivePolicyService.SelectExpired(sessions, [new(policy, project)],
             id => id == "audit" ? ["audit", "weekly"] : [id], static _ => null, Now);

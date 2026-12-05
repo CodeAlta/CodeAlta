@@ -68,7 +68,8 @@ public sealed class SessionLabelsRuntimeTests
         // As the desktop applies them: through the owner of the commands, which refuses what a manual archive refuses.
         var service = new SessionArchivePolicyService(host.RuntimeService, new CodeAltaConfigStore(host.CatalogOptions), host.SpaceCatalog, protection,
             archive: host.Commands);
-        Assert.AreEqual("skipped", (await service.RunOnceAsync(DateTimeOffset.UtcNow)).Status);
+        var early = await service.RunOnceAsync(DateTimeOffset.UtcNow);
+        Assert.AreEqual(("skipped", SessionArchivePolicyPass.NotReady), (early.Status, early.Reason));
 
         // The first one is shown in a window: it is kept. The last one is the most recent: the policy keeps it.
         protection.SealParticipants(["test"]);

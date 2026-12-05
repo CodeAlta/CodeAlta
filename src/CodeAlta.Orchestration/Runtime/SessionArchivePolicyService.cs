@@ -22,14 +22,40 @@ public sealed record ScopedSessionArchivePolicy(SessionArchivePolicy Policy, str
 /// <param name="Status"><c>completed</c>; <c>skipped</c> with no policy or while a window or the bookmarks are not ready; <c>failed</c>.</param>
 /// <param name="Archived">The sessions archived, each with the sessions below it.</param>
 /// <param name="Kept">How many sessions the policies would archive that were kept: shown in a window, bookmarked, at work, or with a session below them that is.</param>
-public sealed record SessionArchivePolicyPass(string Status, IReadOnlyList<string> Archived, int Kept);
+public sealed record SessionArchivePolicyPass(string Status, IReadOnlyList<string> Archived, int Kept)
+{
+    /// <summary>The reason of a pass skipped because no configuration file has a policy.</summary>
+    public const string NoPolicies = "no_policies";
+
+    /// <summary>The reason of a pass skipped because a window or the bookmarks have not said yet what they keep.</summary>
+    public const string NotReady = "not_ready";
+
+    /// <summary>
+    /// Gets why the pass was skipped (<see cref="NoPolicies"/>, <see cref="NotReady"/>) or what made it fail;
+    /// <see langword="null"/> for a completed pass.
+    /// </summary>
+    public string? Reason { get; init; }
+
+    /// <summary>
+    /// Writes the pass as one line of the log: its status, how many sessions it archived and how many it kept. A pass
+    /// that had nothing to do writes none: no policy, or no session to archive or to keep.
+    /// </summary>
+    /// <returns>The line, or <see langword="null"/>.</returns>
+    public string? ToLogLine()
+    {
+        if (Status == "skipped" && Reason == NoPolicies || Status == "completed" && Archived.Count == 0 && Kept == 0) return null;
+        var why = Status == "skipped" && Reason == NotReady ? " (the windows and the bookmarks have not said what they keep)" : Reason is null ? "" : $" ({Reason})";
+        return $"Archive policies: {Status}{why}, {Archived.Count} archived, {Kept} kept.";
+    }
+}
 
 /// <summary>
 /// Applies the archive policies of the configuration (<see cref="SessionArchivePolicy"/>): the sessions of some labels, or
 /// the runs of some automations, are archived once inactive for some days or beyond the most recent ones. A session is
 /// archived, never deleted, with the sessions below it, which follow it; a session below another one is never archived
 /// alone. A session shown in a window, bookmarked, at work, waiting for an answer or with queued prompts is kept, and so is
-/// a session with such a session below it.
+/// a session with such a session below it. A policy of a project archives nothing outside its project: it leaves alone a
+/// session with a session below it that is not of the project.
 /// </summary>
 public sealed class SessionArchivePolicyService
 {
@@ -74,9 +100,9 @@ public sealed class SessionArchivePolicyService
         try
         {
             var policies = await LoadPoliciesAsync(cancellationToken).ConfigureAwait(false);
-            if (policies.Count == 0) return new("skipped", [], 0);
+            if (policies.Count == 0) return new("skipped", [], 0) { Reason = SessionArchivePolicyPass.NoPolicies };
             // Until the windows and the bookmarks said what they hold, every session is kept.
-            if (!_protection.IsReady) return new("skipped", [], 0);
+            if (!_protection.IsReady) return new("skipped", [], 0) { Reason = SessionArchivePolicyPass.NotReady };
             var labels = await _spaces.Labels.LoadAsync(cancellationToken).ConfigureAwait(false);
             var automations = policies.Any(static scoped => scoped.Policy.Automations.Count > 0) && _automationNames is not null
                 ? await _automationNames(cancellationToken).ConfigureAwait(false)
@@ -101,14 +127,13 @@ public sealed class SessionArchivePolicyService
                 reference => automations.ContainsKey(reference) ? reference
                     : automations.FirstOrDefault(pair => string.Equals(pair.Value, reference, StringComparison.OrdinalIgnoreCase)).Key ?? reference,
                 now);
-            var below = candidates.Where(static candidate => candidate.ParentSessionId is not null)
-                .ToLookup(static candidate => candidate.ParentSessionId!, StringComparer.OrdinalIgnoreCase);
+            var below = Below(candidates);
             var archivedNow = new List<string>();
             var kept = 0;
             foreach (var sessionId in expired)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (Family(sessionId, below).Any(_protection.IsSessionKept))
+                if (_protection.IsSessionKept(sessionId) || Descendants(sessionId, below).Any(member => _protection.IsSessionKept(member.SessionId)))
                 {
                     kept++;
                     continue;
@@ -133,7 +158,7 @@ public sealed class SessionArchivePolicyService
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            return new("failed", [], 0);
+            return new("failed", [], 0) { Reason = $"{exception.GetType().Name}: {exception.Message}" };
         }
         finally
         {
@@ -145,7 +170,9 @@ public sealed class SessionArchivePolicyService
     /// Tells which sessions the policies archive: of the sessions at the top that are not archived, those a policy applies
     /// to (one of their labels, a label above one of them, or the automation that started them) that are inactive for longer
     /// than its age and beyond the most recent ones it keeps, counted in each project (the chats together). With both an age
-    /// and a number to keep, a session is archived only when it is both old and beyond the most recent ones.
+    /// and a number to keep, a session is archived only when it is both old and beyond the most recent ones. A policy of a
+    /// project does not apply to a session with a session below it that is not of the project, since archiving it would
+    /// archive that one too: such a session is neither archived nor counted among the most recent ones.
     /// </summary>
     /// <param name="sessions">The sessions.</param>
     /// <param name="policies">The policies, each with the sessions it applies to.</param>
@@ -164,6 +191,7 @@ public sealed class SessionArchivePolicyService
         var known = sessions.Select(static session => session.SessionId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // A session below another one follows it: only the sessions at the top are archived, with those below them.
         var top = sessions.Where(session => !session.Archived && (session.ParentSessionId is null || !known.Contains(session.ParentSessionId))).ToArray();
+        var below = Below(sessions);
         var expired = new Dictionary<string, SessionArchiveCandidate>(StringComparer.OrdinalIgnoreCase);
         foreach (var scoped in policies)
         {
@@ -171,7 +199,8 @@ public sealed class SessionArchivePolicyService
             var labels = policy.Labels.SelectMany(labelSubtree).ToHashSet(StringComparer.Ordinal);
             var automations = policy.Automations.Select(automationId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
             var matched = top.Where(session => (scoped.ProjectId is null || string.Equals(session.ProjectId, scoped.ProjectId, StringComparison.OrdinalIgnoreCase))
-                && (session.Labels.Any(labels.Contains) || session.AutomationId is { } automation && automations.Contains(automation)));
+                && (session.Labels.Any(labels.Contains) || session.AutomationId is { } automation && automations.Contains(automation))
+                && (scoped.ProjectId is null || Descendants(session.SessionId, below).All(member => string.Equals(member.ProjectId, scoped.ProjectId, StringComparison.OrdinalIgnoreCase))));
             foreach (var project in matched.GroupBy(static session => session.ProjectId ?? string.Empty, StringComparer.OrdinalIgnoreCase))
             {
                 var place = 0;
@@ -201,17 +230,22 @@ public sealed class SessionArchivePolicyService
         return policies;
     }
 
-    // A session and every session below it.
-    private static IEnumerable<string> Family(string sessionId, ILookup<string, SessionArchiveCandidate> below)
+    // The sessions directly below each session.
+    private static ILookup<string, SessionArchiveCandidate> Below(IReadOnlyList<SessionArchiveCandidate> sessions)
+        => sessions.Where(static candidate => candidate.ParentSessionId is not null).ToLookup(static candidate => candidate.ParentSessionId!, StringComparer.OrdinalIgnoreCase);
+
+    // Every session below a session, at any depth.
+    private static IEnumerable<SessionArchiveCandidate> Descendants(string sessionId, ILookup<string, SessionArchiveCandidate> below)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sessionId };
         var pending = new Queue<string>([sessionId]);
         while (pending.TryDequeue(out var current))
         {
-            yield return current;
             foreach (var child in below[current])
             {
-                if (seen.Add(child.SessionId)) pending.Enqueue(child.SessionId);
+                if (!seen.Add(child.SessionId)) continue;
+                yield return child;
+                pending.Enqueue(child.SessionId);
             }
         }
     }

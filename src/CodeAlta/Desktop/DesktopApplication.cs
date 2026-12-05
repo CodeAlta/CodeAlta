@@ -1087,7 +1087,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 var namedAutomations = automations;
                 archivePolicies = new DesktopSessionArchivePolicies(host, _ => Task.FromResult<IReadOnlyDictionary<string, string>>(
                     namedAutomations.Snapshot.Entries.GroupBy(static entry => entry.Id, StringComparer.Ordinal)
-                        .ToDictionary(static group => group.Key, static group => group.First().Definition.Name, StringComparer.Ordinal)));
+                        .ToDictionary(static group => group.Key, static group => group.First().Definition.Name, StringComparer.Ordinal)),
+                    static line => LogManager.GetLogger("CodeAlta.Sessions").Info(line));
                 // An automation of the user can run on a paired machine: it is copied there, and runs there while this
                 // computer is closed. A profile that placed none makes no call and creates no key.
                 var placedFleet = fleet;
