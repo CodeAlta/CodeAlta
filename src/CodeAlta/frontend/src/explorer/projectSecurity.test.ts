@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { PseudonymizerModelsResponse } from "#neoastra";
 import {
-  canSaveProjectSecurity, defaultSecurityLanguage, makeProjectNormal, pseudonymizerPluginId, readProjectSecurity, saveProjectSecurity, secureProject, securityLines,
+  canSaveProjectSecurity, defaultSecurityLanguage, makeProjectNormal, pseudonymizerPluginId, pseudonymizerRuns, readProjectSecurity, saveProjectSecurity, secureProject, securityLines,
   type ProjectSecurityApi,
 } from "./projectSecurity";
 
@@ -12,11 +12,10 @@ const models = (state = "idle", language: string | null = null): PseudonymizerMo
   download: { state, language, percent: 0, error: null },
 });
 
-function host(fail: Partial<Record<"plugin" | "setting" | "secure" | "read", string>> & { ignored?: boolean } = {}) {
+function host(fail: Partial<Record<"setting" | "secure" | "read", string>> & { ignored?: boolean } = {}) {
   const calls: string[] = [];
   const values = new Map<string, string>();
   const api: ProjectSecurityApi = {
-    setEnabled: async request => { calls.push(`plugin ${request.id} ${request.scope} ${request.enabled}`); return { status: fail.plugin ?? "ok", message: null, applied: true }; },
     setSetting: async request => {
       calls.push(`set ${request.id} ${request.value}`);
       if (!fail.setting) values.set(`${request.projectId}/${request.id}`, request.value ?? "null");
@@ -32,21 +31,26 @@ function host(fail: Partial<Record<"plugin" | "setting" | "secure" | "read", str
 
 const choice = { language: "french", alwaysHide: ["Sylvie Durand"], neverHide: [] };
 
-test("a project is made secure in order: the plugin on, its choices saved, the project secure, then its model downloaded", async () => {
+test("the pseudonymization of a project is offered while the plugin that does it runs: its settings are then listed", () => {
+  assert.equal(pseudonymizerRuns([]), false);
+  assert.equal(pseudonymizerRuns([{ plugin: null }, { plugin: "statistics" }]), false);
+  assert.equal(pseudonymizerRuns([{ plugin: null }, { plugin: pseudonymizerPluginId }]), true);
+});
+
+test("a project is made secure in order: its choices saved, the project secure, then its model downloaded", async () => {
   const { api, calls } = host();
   assert.deepEqual(await secureProject(api, epoch, "p1", choice), { status: "ok", downloading: true });
   assert.deepEqual(calls, [
-    `plugin ${pseudonymizerPluginId} Global true`,
     'set plugins.pseudonymizer.language "french"', 'set plugins.pseudonymizer.always_hide ["Sylvie Durand"]', "set plugins.pseudonymizer.never_hide []",
     "secure p1 true", "install french"]);
   assert.deepEqual(await readProjectSecurity(api, epoch, "p1"), choice, "what was saved is read back");
 });
 
-test("a step that fails leaves the project normal", async () => {
-  for (const [fail, status] of [[{ plugin: "write_failed" }, "plugin_failed"], [{ setting: "invalid" }, "settings_failed"]] as const) {
-    const { api, calls } = host(fail);
-    assert.deepEqual(await secureProject(api, epoch, "p1", choice), { status });
-    assert.ok(!calls.some(call => call.startsWith("secure")), `${status}: the project is not made secure`);
+test("choices that are not saved leave the project normal: the plugin stopped meanwhile, or refuses them", async () => {
+  for (const setting of ["unavailable", "invalid"]) {
+    const { api, calls } = host({ setting });
+    assert.deepEqual(await secureProject(api, epoch, "p1", choice), { status: "settings_failed" });
+    assert.ok(!calls.some(call => call.startsWith("secure")), `${setting}: the project is not made secure`);
   }
 });
 
@@ -66,11 +70,10 @@ test("the choices of a secure project are not saved before they are read, nor wh
   assert.equal(canSaveProjectSecurity(choice, { ...choice, alwaysHide: [] }, false), true);
 });
 
-test("identifiers only downloads nothing, and a project no longer pseudonymized keeps the plugin", async () => {
+test("identifiers only downloads nothing, and a project is made normal again by itself", async () => {
   const { api, calls } = host();
   assert.deepEqual(await saveProjectSecurity(api, epoch, "p1", { ...choice, language: "identifiers" }), { status: "ok", downloading: false });
   assert.deepEqual(await makeProjectNormal(api, epoch, "p1"), { status: "ok", downloading: false });
-  assert.ok(!calls.some(call => call.startsWith("plugin")));
   assert.equal(calls.at(-1), "secure p1 false");
 });
 

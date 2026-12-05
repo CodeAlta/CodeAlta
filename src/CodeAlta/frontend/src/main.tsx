@@ -214,6 +214,7 @@ import { LabelBadges, ProjectLabelsPopover, SessionLabelsPopover } from "./label
 import { labelMoveTarget, useRailDrag, type RailDrag, type RailDrop } from "./labels/labelDrag";
 import { ProjectRailRows } from "./explorer/ProjectRailRows";
 import { ProjectSecurityPopover, projectSecurityApi } from "./explorer/ProjectSecurityPopover";
+import { pseudonymizerRuns } from "./explorer/projectSecurity";
 import { PseudonymizerModelsCard, pseudonymizerPageKey } from "./settings/PseudonymizerModelsCard";
 import { createTerminalWorkspace } from "./terminal/terminalWorkspace";
 import { TerminalPanel } from "./terminal/TerminalPanel";
@@ -4257,6 +4258,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   useEffect(() => pluginEpoch ? settingsHub.connect(pluginEpoch) : undefined, [settingsHub, pluginEpoch]);
   const settingsCatalog = useSyncExternalStore(settingsHub.subscribe, settingsHub.getSnapshot, settingsHub.getSnapshot);
   const settingEntries = useMemo(() => mergeSettings(settingsCatalog.descriptors), [settingsCatalog]);
+  const pseudonymizerOn = useMemo(() => pseudonymizerRuns(settingEntries), [settingEntries]);
   const windowSettings = useWindowSettingBindings({ theme, setTheme, darker, setDarker, colorScheme, setColorScheme, customSchemes, projectSort, setProjectSort,
     recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
     railCollapsed: railState.desktopCollapsed, setRailCollapsed: setDesktopCollapsed, titleBarButtons, setTitleBarButtons, confirms, setConfirm, singleTab, setSingleTab,
@@ -6992,7 +6994,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               worktrees: owned ? project => openWorktrees(project) : undefined,
               subProjects: owned ? (project, own) => openSubProjects(project.id, own) : undefined,
               sandbox: owned && status?.hostEpoch ? { epoch: status.hostEpoch, api: sandboxSettings } : undefined,
-              security: owned && status?.hostEpoch ? (project, close) => <ProjectSecurityPopover epoch={status.hostEpoch!} project={project} api={projectSecurityApi}
+              // Offered while the Pseudonymizer plugin runs: it is turned on in Settings > Plugins.
+              security: owned && status?.hostEpoch && pseudonymizerOn ? (project, close) => <ProjectSecurityPopover epoch={status.hostEpoch!} project={project} api={projectSecurityApi}
                 onClose={close} onChanged={secure => void projectSecurityChanged(project, secure)} /> : undefined,
               labels: owned && labelsState.available ? (project, close) => <ProjectLabelsPopover projectId={project.id} projectName={project.name} labels={ownLabels(spaceLabels)}
                 assign={labelsHub.assign} create={(name, projectIds) => labelsHub.create(name, { space: labelSpace }, projectIds)} onClose={close} /> : undefined,

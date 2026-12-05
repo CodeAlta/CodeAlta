@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, PopoverNext, ProgressBar, Radio, RadioGroup, TextArea } from "@blueprintjs/core";
-import { plugins, pseudonymizer, settings, workspace, type PseudonymizerLanguageEntry, type WorkspaceProject } from "#neoastra";
+import { pseudonymizer, settings, workspace, type PseudonymizerLanguageEntry, type WorkspaceProject } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import { useShellLanguage } from "../shellLanguage";
@@ -13,7 +13,7 @@ import { usePseudonymizerModels } from "./usePseudonymizerModels";
 
 /** The calls of the host the popover makes. */
 export const projectSecurityApi: ProjectSecurityApi = {
-  setProjectSecure: workspace.setProjectSecure, setEnabled: plugins.setEnabled, getSetting: settings.get, setSetting: settings.set,
+  setProjectSecure: workspace.setProjectSecure, getSetting: settings.get, setSetting: settings.set,
   models: pseudonymizer.models, install: pseudonymizer.install,
 };
 
@@ -59,8 +59,7 @@ export function ProjectSecurityPopover({ epoch, project, api, onClose, onChanged
   // The choices of a secure project are not changed before they are read: what shows until then is not what it saved.
   const unread = secure && !saved;
   const changed = !!saved && projectSecurityChanged(saved, choice);
-  const failure = (status: string) => t(status === "plugin_failed" ? "The Pseudonymizer plugin could not be turned on: nothing was changed."
-    : status === "settings_failed" ? "The choices of the project could not be saved: nothing was changed." : "The project was not changed ({status}).", { status });
+  const failure = (status: string) => t(status === "settings_failed" ? "The choices of the project could not be saved: nothing was changed." : "The project was not changed ({status}).", { status });
 
   async function run(action: () => Promise<{ status: string }>, after: () => void) {
     setBusy(true); setProblem(null);

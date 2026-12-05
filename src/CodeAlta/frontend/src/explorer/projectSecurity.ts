@@ -1,10 +1,9 @@
-import type { plugins, pseudonymizer, settings, workspace, PseudonymizerModelsResponse } from "#neoastra";
+import type { pseudonymizer, settings, workspace, PseudonymizerModelsResponse } from "#neoastra";
 import type { Locale, MessageKey } from "../localization";
 
 /** The calls that read and change the security of a project. */
 export type ProjectSecurityApi = Readonly<{
   setProjectSecure: typeof workspace.setProjectSecure;
-  setEnabled: typeof plugins.setEnabled;
   getSetting: typeof settings.get;
   setSetting: typeof settings.set;
   models: typeof pseudonymizer.models;
@@ -13,6 +12,12 @@ export type ProjectSecurityApi = Readonly<{
 
 /** The id of the built-in plugin that pseudonymizes what the sessions of a secure project send. */
 export const pseudonymizerPluginId = "pseudonymizer";
+
+/**
+ * Whether the plugin that pseudonymizes runs, among the settings the host lists: those of a plugin are listed while it
+ * runs. The menu of a project offers its pseudonymization only then; the plugin is turned on in Settings > Plugins.
+ */
+export const pseudonymizerRuns = (settings: readonly Readonly<{ plugin: string | null }>[]): boolean => settings.some(setting => setting.plugin === pseudonymizerPluginId);
 
 /** The languages of the documents a secure project chooses, in the order the window offers them. */
 export const securityLanguages = Object.freeze(["french", "english", "multilingual", "identifiers"] as const);
@@ -84,13 +89,10 @@ async function installModel(api: ProjectSecurityApi, epoch: string, language: st
 }
 
 /**
- * Makes a project secure with its choices. The plugin that pseudonymizes is turned on first, globally (its settings are
- * then known), the choices are saved, and only then is the project secure: a step that fails leaves it normal.
+ * Makes a project secure with its choices. The choices are saved first, which the plugin that pseudonymizes must run
+ * for, and only then is the project secure: a step that fails leaves it normal.
  */
 export async function secureProject(api: ProjectSecurityApi, epoch: string, projectId: string, choice: ProjectSecurityChoice): Promise<ProjectSecurityOutcome> {
-  const plugin = await api.setEnabled({ expectedEpoch: epoch, projectId: null, scope: "Global", id: pseudonymizerPluginId, enabled: true },
-    { timeoutMilliseconds: 120_000 }).catch(() => null);
-  if (plugin?.status !== "ok") return { status: "plugin_failed" };
   if (!await saveChoice(api, epoch, projectId, choice)) return { status: "settings_failed" };
   const secured = await api.setProjectSecure({ expectedHostEpoch: epoch, projectId, secure: true }, timeout).catch(() => null);
   // A host that answers ok and did not make the project secure did not do what was asked: that is no success.

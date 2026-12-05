@@ -8,7 +8,7 @@ public sealed partial class SessionRuntimeService
 {
     /// <summary>What a confidential session that cannot pseudonymize what it sends tells the user: nothing was sent.</summary>
     internal const string PseudonymizerNotReadyMessage =
-        "This project is pseudonymized and the Pseudonymizer plugin is off: turn it on in Settings > Plugins, or open Pseudonymization from the menu of the project. Nothing was sent.";
+        "This project is pseudonymized and the Pseudonymizer plugin is off: turn it on in Settings > Plugins. Nothing was sent.";
 
     /// <summary>What a session whose project configuration cannot be read tells the user: nothing was sent.</summary>
     internal const string ProjectConfigurationUnreadableMessage =

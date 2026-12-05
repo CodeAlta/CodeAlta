@@ -31,14 +31,15 @@ sequenceDiagram
 
 ## Pseudonymize a project
 
-1. In the Explorer, open the menu of the project and choose **Pseudonymize the project…**.
-2. Choose the **Language of the documents** (see below).
-3. Optionally, open **Names and words**:
+1. Turn the plugin on: in **Settings > Plugins**, the switch of **Pseudonymizer**. It is off until you do.
+2. In the Explorer, open the menu of the project and choose **Pseudonymize the project…**.
+3. Choose the **Language of the documents** (see below).
+4. Optionally, open **Names and words**:
    - **Names always hidden**: the parties of the file, hidden wherever they appear, even where nothing finds them. One per line. Use a prefix such as `LOCATION: Montauban` to choose the kind of pseudonym; older prefixes such as `LIEU:` still work.
    - **Words never hidden**: what was taken for personal data by mistake. One per line. **Names always hidden** takes precedence in new text.
-4. Choose **Pseudonymize**. The project shows a padlock, and its next requests are pseudonymized.
+5. Choose **Pseudonymize**. The project shows a padlock, and its next requests are pseudonymized.
 
-The same menu item, **Pseudonymization…**, changes these choices later or stops pseudonymizing the project. The choices are saved in the project's `.alta/config.toml`.
+The same menu item, **Pseudonymization…**, changes these choices later or stops pseudonymizing the project. The choices are saved in the project's `.alta/config.toml`. The menu of a project has these items while the plugin is on.
 
 > [!IMPORTANT]
 > A session that sent pseudonyms once stays confidential: if the project stops being pseudonymized, it goes on pseudonymizing, since its history would otherwise go out in clear. Its sub-agents are confidential too.
@@ -87,7 +88,7 @@ People, contact details (emails, phone numbers, postal codes) and identifiers (b
 
 A pseudonymized session sends nothing it could not pseudonymize. The turn stops with a message that says why, when:
 
-- the Pseudonymizer plugin is off;
+- the Pseudonymizer plugin is off: turn it on in **Settings > Plugins**, also to stop pseudonymizing the project;
 - the model of the project's language is not downloaded yet: the session's **Pseudonymizer** item offers the download;
 - the model cannot run, or a part of the request cannot be analyzed;
 - the project's `.alta/config.toml` cannot be read, so CodeAlta cannot tell whether the project is pseudonymized;
