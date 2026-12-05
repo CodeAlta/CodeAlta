@@ -39,7 +39,7 @@ export function ProjectSecurityPopover({ epoch, project, api, onClose, onChanged
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   // What the project chose, when it is secure.
   useEffect(() => {

@@ -86,6 +86,9 @@ export function ProjectRowActions({ project, authority, favorite, drop, drag, ch
   const [labeling, setLabeling] = useState<WorkspaceProject | null>(null);
   // The project whose security is being chosen, beside the row.
   const [securing, setSecuring] = useState<WorkspaceProject | null>(null);
+  // The form goes with what offers it (the plugin was turned off): it does not come back by itself when that is offered again.
+  const secures = !!authority?.security;
+  useEffect(() => { if (!secures) setSecuring(null); }, [secures]);
   function current(value: Review) {
     const context = latest.current?.current();
     return review.current === value && !!context && value.row === row.current && value.row.isConnected

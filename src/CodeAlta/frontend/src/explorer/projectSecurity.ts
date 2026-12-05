@@ -1,5 +1,6 @@
 import type { pseudonymizer, settings, workspace, PseudonymizerModelsResponse } from "#neoastra";
 import type { Locale, MessageKey } from "../localization";
+import { inSpace, resourceSpaces, type ResourceAssignments } from "../spaces/spaces";
 
 /** The calls that read and change the security of a project. */
 export type ProjectSecurityApi = Readonly<{
@@ -13,11 +14,23 @@ export type ProjectSecurityApi = Readonly<{
 /** The id of the built-in plugin that pseudonymizes what the sessions of a secure project send. */
 export const pseudonymizerPluginId = "pseudonymizer";
 
+// The settings page of the plugin that ships with CodeAlta: a plugin of the user with the same id has another one.
+const pseudonymizerPage = `plugin/builtin:${pseudonymizerPluginId}`;
+
 /**
  * Whether the plugin that pseudonymizes runs, among the settings the host lists: those of a plugin are listed while it
- * runs. The menu of a project offers its pseudonymization only then; the plugin is turned on in Settings > Plugins.
+ * runs. The plugin is turned on in Settings > Plugins.
  */
-export const pseudonymizerRuns = (settings: readonly Readonly<{ plugin: string | null }>[]): boolean => settings.some(setting => setting.plugin === pseudonymizerPluginId);
+export const pseudonymizerRuns = (settings: readonly Readonly<{ plugin: string | null; page: string }>[]): boolean =>
+  settings.some(setting => setting.plugin === pseudonymizerPluginId && (setting.page === pseudonymizerPage || setting.page.startsWith(`${pseudonymizerPage}/`)));
+
+/**
+ * Whether the menu of a project offers its pseudonymization: the plugin runs, and it is a plugin of the space shown
+ * (one that lists spaces pseudonymizes the sessions of those spaces alone, and the others would send nothing).
+ */
+export function pseudonymizationOffered(settings: Parameters<typeof pseudonymizerRuns>[0], assignments: ResourceAssignments, spaceId: string): boolean {
+  return pseudonymizerRuns(settings) && inSpace(resourceSpaces(assignments, "plugin", pseudonymizerPluginId), spaceId);
+}
 
 /** The languages of the documents a secure project chooses, in the order the window offers them. */
 export const securityLanguages = Object.freeze(["french", "english", "multilingual", "identifiers"] as const);

@@ -39,7 +39,7 @@ sequenceDiagram
    - **Words never hidden**: what was taken for personal data by mistake. One per line. **Names always hidden** takes precedence in new text.
 5. Choose **Pseudonymize**. The project shows a padlock, and its next requests are pseudonymized.
 
-The same menu item, **Pseudonymization…**, changes these choices later or stops pseudonymizing the project. The choices are saved in the project's `.alta/config.toml`. The menu of a project has these items while the plugin is on.
+The same menu item, **Pseudonymization…**, changes these choices later or stops pseudonymizing the project. The choices are saved in the project's `.alta/config.toml`. The menu of a project has these items while the plugin is on; when the plugin is given to some [spaces](../spaces.md#what-a-space-has) only, in those spaces.
 
 > [!IMPORTANT]
 > A session that sent pseudonyms once stays confidential: if the project stops being pseudonymized, it goes on pseudonymizing, since its history would otherwise go out in clear. Its sub-agents are confidential too.

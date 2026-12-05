@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { PseudonymizerModelsResponse } from "#neoastra";
 import {
-  canSaveProjectSecurity, defaultSecurityLanguage, makeProjectNormal, pseudonymizerPluginId, pseudonymizerRuns, readProjectSecurity, saveProjectSecurity, secureProject, securityLines,
-  type ProjectSecurityApi,
+  canSaveProjectSecurity, defaultSecurityLanguage, makeProjectNormal, pseudonymizationOffered, pseudonymizerPluginId, pseudonymizerRuns, readProjectSecurity, saveProjectSecurity, secureProject,
+  securityLines, type ProjectSecurityApi,
 } from "./projectSecurity";
+import { noAssignments } from "../spaces/spaces";
 
 const epoch = "11111111-1111-4111-8111-111111111111";
 const models = (state = "idle", language: string | null = null): PseudonymizerModelsResponse => ({
@@ -32,9 +33,21 @@ function host(fail: Partial<Record<"setting" | "secure" | "read", string>> & { i
 const choice = { language: "french", alwaysHide: ["Sylvie Durand"], neverHide: [] };
 
 test("the pseudonymization of a project is offered while the plugin that does it runs: its settings are then listed", () => {
+  const builtIn = { plugin: pseudonymizerPluginId, page: "plugin/builtin:pseudonymizer" };
   assert.equal(pseudonymizerRuns([]), false);
-  assert.equal(pseudonymizerRuns([{ plugin: null }, { plugin: "statistics" }]), false);
-  assert.equal(pseudonymizerRuns([{ plugin: null }, { plugin: pseudonymizerPluginId }]), true);
+  assert.equal(pseudonymizerRuns([{ plugin: null, page: "general" }, { plugin: "statistics", page: "plugin/builtin:statistics" }]), false);
+  assert.equal(pseudonymizerRuns([{ plugin: null, page: "general" }, builtIn]), true);
+  // A plugin of the user or of a project with the same id is another plugin: its settings are on another page.
+  assert.equal(pseudonymizerRuns([{ plugin: pseudonymizerPluginId, page: "plugin/source:pseudonymizer" }, { plugin: pseudonymizerPluginId, page: "plugin/builtin:pseudonymizer-extra" }]), false);
+});
+
+test("a plugin that lists spaces is offered in those spaces alone: elsewhere the sessions of a pseudonymized project send nothing", () => {
+  const settings = [{ plugin: pseudonymizerPluginId, page: "plugin/builtin:pseudonymizer" }];
+  const limited = { ...noAssignments, plugin: new Map([[pseudonymizerPluginId, ["work"]], ["statistics", ["home"]]]) };
+  assert.equal(pseudonymizationOffered(settings, noAssignments, "home"), true, "a plugin that lists no space is in every space");
+  assert.equal(pseudonymizationOffered(settings, limited, "work"), true);
+  assert.equal(pseudonymizationOffered(settings, limited, "home"), false);
+  assert.equal(pseudonymizationOffered([], limited, "work"), false, "a space does not turn the plugin on");
 });
 
 test("a project is made secure in order: its choices saved, the project secure, then its model downloaded", async () => {

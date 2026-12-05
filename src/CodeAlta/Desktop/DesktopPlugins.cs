@@ -180,7 +180,7 @@ internal static class DesktopPlugins
         Description = "Pseudonymizes what confidential sessions send to their providers, and puts the real values back in the answers.",
         PluginType = typeof(PseudonymizerPlugin),
         Factory = models is null ? static () => new PseudonymizerPlugin() : () => new PseudonymizerPlugin(models),
-        // Off until a project is made secure, which turns it on.
+        // Off until the user turns it on in Settings > Plugins: the menu of a project offers its pseudonymization from then on.
         EnabledByDefault = false,
         Frontends = PluginFrontends.Desktop,
     };

@@ -91,18 +91,21 @@ export function createSettingsHub(api: SettingsApi, options: { reconnectMillisec
     timers.set(() => { const events = waiting; waiting = []; for (const event of events) give(event); }, 0);
   }
 
-  async function readCatalog() {
+  // Whether the host answered: false when the question got no answer, and is to be asked again.
+  async function readCatalog(): Promise<boolean> {
     const expected = epoch;
-    if (!expected) return;
+    if (!expected) return true;
     const request = ++catalogRequest;
+    let answered = true;
     try {
       const reply = await api.catalog({ expectedEpoch: expected }, { timeoutMilliseconds: 15_000 });
-      if (request !== catalogRequest || epoch !== expected) return;
+      if (request !== catalogRequest || epoch !== expected) return true;
       if (reply.status === "ok") publish(Object.freeze({ descriptors: reply.settings }));
-    } catch { /* The built-in settings stay what the window shows. */ }
-    if (request !== catalogRequest || epoch !== expected) return;
+    } catch { answered = false; /* The built-in settings stay what the window shows meanwhile. */ }
+    if (request !== catalogRequest || epoch !== expected) return true;
     catalogAnswered = true;
     giveWaitingSoon();
+    return answered;
   }
 
   return Object.freeze({
@@ -120,27 +123,37 @@ export function createSettingsHub(api: SettingsApi, options: { reconnectMillisec
     /** Listens to one host until the returned function is called. */
     connect(hostEpoch: string) {
       const abort = new AbortController();
-      let timer: unknown = null;
+      let timer: unknown = null, again: unknown = null;
       epoch = hostEpoch;
       catalogAnswered = false;
       waiting = [];
       publish(Object.freeze({ descriptors: null }));
+      // A read that got no answer is made again: nothing else would tell the window what the host lists.
+      async function read() {
+        if (again !== null) { timers.clear(again); again = null; }
+        if (!await readCatalog() && !abort.signal.aborted && again === null) again = timers.set(() => { again = null; void read(); }, reconnectMilliseconds);
+      }
       async function watch() {
         try {
-          for await (const event of await api.watch({ expectedEpoch: hostEpoch }, { signal: abort.signal })) {
+          const events = await api.watch({ expectedEpoch: hostEpoch }, { signal: abort.signal });
+          // The host tells a change once, to who listens then: what changed before this page listened, or between two
+          // times it did, is in the catalog that is read now.
+          void read();
+          for await (const event of events) {
             if (abort.signal.aborted) return;
-            if (event.kind === "catalog") void readCatalog();
+            if (event.kind === "catalog") void read();
             if (event.kind === "changed" && event.change) give(event);
             else for (const listener of [...eventListeners]) listener(event);
           }
         } catch { /* Watched again below. */ }
         if (!abort.signal.aborted) timer = timers.set(() => void watch(), reconnectMilliseconds);
       }
-      void readCatalog();
+      void read();
       void watch();
       return () => {
         abort.abort();
         if (timer !== null) timers.clear(timer);
+        if (again !== null) timers.clear(again);
         // What waited is the host's to give again, to the page that watches next.
         if (epoch === hostEpoch) { epoch = null; catalogAnswered = false; waiting = []; publish(Object.freeze({ descriptors: null })); }
       };
