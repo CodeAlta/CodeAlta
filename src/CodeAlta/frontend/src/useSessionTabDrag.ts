@@ -28,7 +28,11 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
   const suppressClick = useRef(false);
   // The press the dock stopped holding before its release: the release of that pointer is still the dock's, and it is
   // a click of the tab when the press had not become a drag and was not given up.
-  const lost = useRef<{ pointerId: number; press: Readonly<{ node: TabNode; header: HTMLElement }> | null } | null>(null);
+  const lost = useRef<{ pointerId: number; press: TabPress | null } | null>(null);
+  // The frame at which a release is judged again, and what judges it then: the window as it is drawn by then.
+  const judging = useRef(0);
+  const judge = useRef(clickReleased); judge.current = clickReleased;
+  const giveUpClick = () => { if (lost.current?.press) lost.current = { pointerId: lost.current.pointerId, press: null }; };
 
   /** Stops holding the press. `click` says whether its release may still be a click of its tab. */
   function cancel(click = true, updatePreview = true) {
@@ -49,11 +53,18 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
   useEffect(() => {
     const window = root.current?.ownerDocument.defaultView;
     const blur = () => cancel();
-    // A new press, wherever it is in the window, ends what was left of the one before: its release is not a click of that tab.
-    const pressed = (event: globalThis.PointerEvent) => { if (event.isPrimary && !gesture.current) lost.current = null; };
+    const forget = () => { lost.current = null; cancelAnimationFrame(judging.current); judging.current = 0; };
+    // A new press, wherever it is in the window, ends what was left of the one before: its release is not a click of that
+    // tab. So does the release of that press outside the dock, which the dock does not see.
+    const pressed = (event: globalThis.PointerEvent) => { if (event.isPrimary && !gesture.current) forget(); };
+    const released = (event: globalThis.PointerEvent) => { if (lost.current?.pointerId === event.pointerId) lost.current = null; };
     window?.addEventListener("blur", blur);
     window?.addEventListener("pointerdown", pressed, true);
-    return () => { window?.removeEventListener("blur", blur); window?.removeEventListener("pointerdown", pressed, true); cancel(false, false); };
+    window?.addEventListener("pointerup", released);
+    return () => {
+      window?.removeEventListener("blur", blur); window?.removeEventListener("pointerdown", pressed, true); window?.removeEventListener("pointerup", released);
+      cancel(false, false); forget();
+    };
   }, [model, root]);
 
   function dropAt(clientX: number, clientY: number): SessionTabDrop | null {
@@ -126,10 +137,18 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
   }
   function move(event: PointerEvent<HTMLDivElement>) {
     const pending = gesture.current;
-    if (!pending || pending.pointerId !== event.pointerId) return;
-    if (!current() || !(event.buttons & 1)) { cancel(); return; }
+    if (!pending) {
+      // The pointer goes away from where its press was: that is the start of a drag the dock no longer follows, not a click.
+      if (lost.current?.pointerId === event.pointerId && lost.current.press && draggedFrom(lost.current.press, event.clientX, event.clientY)) giveUpClick();
+      return;
+    }
+    if (pending.pointerId !== event.pointerId) return;
+    if (!current()) { cancel(); return; }
+    // No button at all is what a web view says of a pointer that enters or leaves it; another button alone means that
+    // the main one was released while it was held, which is no click.
+    if (!(event.buttons & 1)) { cancel(event.buttons === 0); return; }
     event.preventDefault(); event.stopPropagation();
-    if (!pending.dragging && Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 5) return;
+    if (!pending.dragging && !draggedFrom(pending, event.clientX, event.clientY)) return;
     pending.dragging = true;
     // Outside the window the tab goes to another one: the window under the pointer draws where, a few times a second.
     if (outLatest.current && outsideOf(event.clientX, event.clientY)) {
@@ -146,19 +165,30 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
    * that tab: the window was drawn again between the press and the release (another list of sessions), or the web
    * view reported a move of the pointer with no button (WebKitGTK does when the pointer enters or leaves it). The tab
    * is shown when it is still there and may still be shown, as the window is at the release.
+   *
+   * A release that comes after the list of sessions was replaced and before the window is drawn with it cannot be
+   * judged: what this render knows is no longer true. It is judged once more (`again`) two frames later, by the
+   * window as it is then; the keyboard stays on the tab in that case.
    */
-  function clickReleased(press: Readonly<{ node: TabNode }>, clientX: number, clientY: number): boolean {
+  function clickReleased(press: TabPress, clientX: number, clientY: number, again = true): boolean {
     const container = root.current, id = press.node.getId(), fresh = capture();
+    if (!fresh()) {
+      if (again) judging.current = requestAnimationFrame(() => { judging.current = requestAnimationFrame(() => {
+        judging.current = 0;
+        if (judge.current(press, clientX, clientY, false)) focusTabSoon(press);
+      }); });
+      return false;
+    }
     const header = container?.ownerDocument.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('.flexlayout__tab_button[role="tab"]');
-    if (!container || !header || !container.contains(header) || header.querySelector<HTMLElement>("[data-session-node]")?.dataset.sessionNode !== id
-      || !(model.getNodeById(id) instanceof TabNode) || !fresh() || container.ownerDocument.querySelector(modalDialog)
-      || !allowed(Actions.selectTab(id), fresh)) return false;
+    if (!container || draggedFrom(press, clientX, clientY) || !header || !container.contains(header)
+      || header.querySelector<HTMLElement>("[data-session-node]")?.dataset.sessionNode !== id || model.getNodeById(id) !== press.node
+      || container.ownerDocument.querySelector(modalDialog) || !allowed(Actions.selectTab(id), fresh)) return false;
     apply(Actions.selectTab(id), fresh);
     return true;
   }
   // A moved tab gets a new button, but its factory/editor remains mounted. Do
   // not steal focus from an editor, a popup, or a dialog opened meanwhile.
-  function focusTabSoon(press: Readonly<{ node: TabNode; header: HTMLElement }>) {
+  function focusTabSoon(press: TabPress) {
     requestAnimationFrame(() => {
       const container = root.current, document = container?.ownerDocument;
       if (!container || !document || model.getNodeById(press.node.getId()) !== press.node
@@ -176,7 +206,8 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
       if (held?.pointerId !== event.pointerId) return undefined;
       lost.current = null; suppressClick.current = true;
       event.preventDefault(); event.stopPropagation();
-      if (!held.press || !clickReleased(held.press, event.clientX, event.clientY)) return undefined;
+      // The release of another button of the pointer is not the release of the press.
+      if (!held.press || event.button !== 0 || !clickReleased(held.press, event.clientX, event.clientY)) return undefined;
       focusTabSoon(held.press);
       return held.press.node.getId();
     }
@@ -206,7 +237,9 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     if (gesture.current?.pointerId === event.pointerId) cancel(false);
   }
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (!gesture.current || event.key !== "Escape" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return false;
+    if (event.key !== "Escape" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return false;
+    // The Escape key also gives up a press the dock no longer holds; the key then goes on to what else reads it.
+    if (!gesture.current) { giveUpClick(); return false; }
     cancel(false); event.preventDefault(); event.stopPropagation(); return true;
   }
   function click(detail: number) {
@@ -215,6 +248,14 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     return suppressed;
   }
   return { preview, down, keepTabBarPress, move, up, end, keyDown, click };
+}
+
+/** A press on a tab: the tab, its button, and where the pointer was. */
+type TabPress = Readonly<{ node: TabNode; header: HTMLElement; x: number; y: number }>;
+
+/** Whether the pointer went far enough from where it was pressed for the press to be a drag. */
+function draggedFrom(press: Readonly<{ x: number; y: number }>, clientX: number, clientY: number) {
+  return Math.hypot(clientX - press.x, clientY - press.y) >= 5;
 }
 
 /** A dialog that takes the whole window: no tab is pressed, dragged or shown under it. */
