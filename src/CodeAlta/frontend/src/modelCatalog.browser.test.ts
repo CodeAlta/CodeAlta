@@ -397,16 +397,18 @@ test("the tiers and Adaptive are shown once their settings are read, never as if
     await page.evaluate(`catalogFixture.open('adaptive')`);
     await page.until(`${tab} === 'adaptive' && ${failure}?.textContent.startsWith('The model tiers could not be read.')`, "Adaptive, which says the same");
     assert.equal(await page.evaluate(`document.querySelector('.models-panel .adaptive-settings, .models-panel input')`), null);
+    // Trying again reads them again; the failure stays said, its button busy, until the host answers.
+    const retrying = `!!document.querySelector('.models-panel [role="alert"] .bp6-button.bp6-loading')`;
     await page.clickText(".models-panel .bp6-button", "Try again");
-    await page.until(`catalogFixture.tierReads.length === 1 && !${failure} && document.querySelector('.models-panel [role="status"]')?.textContent === 'Loading…'`, "the tiers read again");
+    await page.until(`catalogFixture.tierReads.length === 1 && ${retrying}`, "the tiers read again");
+    assert.equal(await page.evaluate(`document.querySelector('.models-panel .adaptive-settings, .models-panel input')`), null);
     await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read(false))`);
-    await page.until(`${failure}`, "a second failure, said again");
-    // The tiers read again when their tab opens; when that fails too, the tab says it as Adaptive did.
+    await page.until(`${failure} && !${retrying}`, "a second failure, said again");
+    // The tiers read again when their tab opens; while that fails too, the tab says it as Adaptive did.
     await page.evaluate(`catalogFixture.open('tiers')`);
-    await page.until(`${tab} === 'tiers' && catalogFixture.tierReads.length === 1 && document.querySelector('.models-panel [role="status"]')?.textContent === 'Loading…'`, "the tiers read again by their tab");
-    await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read(false))`);
-    await page.until(`${failure}?.textContent.startsWith('The model tiers could not be read.')`, "the failure on the Tiers tab");
+    await page.until(`${tab} === 'tiers' && catalogFixture.tierReads.length === 1 && ${failure}?.textContent.startsWith('The model tiers could not be read.')`, "the failure on the Tiers tab");
     assert.equal(await page.evaluate(`document.querySelector('.models-panel .model-tier-settings, .models-panel input')`), null);
+    await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read(false))`);
     await page.clickText(".models-panel .bp6-button", "Try again");
     await page.until(`catalogFixture.tierReads.length === 1`, "the tiers read a third time");
     await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read())`);
@@ -414,5 +416,17 @@ test("the tiers and Adaptive are shown once their settings are read, never as if
     await page.evaluate(`catalogFixture.open('adaptive')`);
     await page.until(`document.querySelector('.models-panel .adaptive-settings [data-level="medium"][data-set="true"]') && document.querySelector('.models-panel .adaptive-settings .bp6-switch input').checked`, "Adaptive as the host holds it");
     assert.deepEqual(await page.evaluate(`catalogFixture.saved`), [], "nothing was saved");
+
+    // Tiers that were read, and that the host no longer confirms when their tab reads them again, are not offered to be
+    // changed: another window may have changed them, and a save replaces them all.
+    await page.evaluate(`catalogFixture.open('tiers')`);
+    await page.until(`${tab} === 'tiers' && catalogFixture.tierReads.length === 1 && document.querySelector('.models-panel .model-tier-settings')`, "the tiers, read again by their tab");
+    await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read(false))`);
+    await page.until(`${failure} && !document.querySelector('.models-panel .model-tier-settings, .models-panel input')`, "the tiers the host no longer confirms");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.models-tabs [role="tab"]')].map(tab => tab.querySelector('.space-section-tab-status')?.textContent ?? null)`), ["5", null, null]);
+    await page.clickText(".models-panel .bp6-button", "Try again");
+    await page.until(`catalogFixture.tierReads.length === 1`, "the tiers read once more");
+    await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read())`);
+    await page.until(`document.querySelector('.models-panel section.model-tier[aria-label="Complex"] .model-tier-model strong')?.textContent === 'first-mini'`, "the tiers again");
   }, options);
 });

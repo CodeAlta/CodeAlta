@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { globalConfig, type GlobalConfigModelTiersResponse, type ModelFallbackSetting, type ModelTierChoiceItem, type ModelTierList } from "#neoastra";
 import { keepIfSame } from "./keepIfSame";
 
@@ -26,6 +26,11 @@ export type TierState = Readonly<{
   adaptiveReady: boolean;
   /** The levels Adaptive proposes for the providers that are ready; null when it knows none of their models. */
   adaptiveProposal: readonly AdaptiveLevel[] | null;
+  /**
+   * What is wrong in the tiers the settings file writes, as the host says it; null when they read. The host then shows
+   * them as none, and a save writes them again: what changes them says so first.
+   */
+  problem: string | null;
 }>;
 
 /** The levels of Adaptive, from the cheapest. */
@@ -70,13 +75,14 @@ export const emptyTiers: TierState = Object.freeze({
   adaptive: null,
   adaptiveReady: false,
   adaptiveProposal: null,
+  problem: null,
 });
 
 /** Whether the user set no tier: the composer then offers none and new sessions keep the default provider. */
 export const noTiers = (state: TierState | null | undefined) => !state || tierNames.every(tier => state.tiers[tier].length === 0);
 
 /** The tiers a reply of the host gives; null for one that is not such a reading. A tier the host did not list is empty. */
-export function readTierState(reply: Pick<GlobalConfigModelTiersResponse, "tiers" | "fallback"> & Partial<Pick<GlobalConfigModelTiersResponse, "source" | "adaptive" | "adaptiveReady" | "adaptiveProposal">> | null | undefined): TierState | null {
+export function readTierState(reply: Pick<GlobalConfigModelTiersResponse, "tiers" | "fallback"> & Partial<Pick<GlobalConfigModelTiersResponse, "source" | "adaptive" | "adaptiveReady" | "adaptiveProposal" | "status" | "message">> | null | undefined): TierState | null {
   if (!reply || !Array.isArray(reply.tiers) || !reply.fallback) return null;
   const tiers: Record<TierName, TierTarget[]> = { complex: [], standard: [], quick: [] };
   const choices: Record<TierName, ModelTierChoiceItem | null> = { complex: null, standard: null, quick: null };
@@ -93,7 +99,7 @@ export function readTierState(reply: Pick<GlobalConfigModelTiersResponse, "tiers
   return { tiers, choices, fallback: { enabled: reply.fallback.enabled === true, onQuota: reply.fallback.onQuota !== false, onUnavailable: reply.fallback.onUnavailable !== false,
     resume: reply.fallback.resume === true, maxResumes: readMaxResumes(reply.fallback.maxResumes) },
     source: reply.source === "space" ? "space" : "global", ...readAdaptive(reply.adaptive, reply.adaptiveReady),
-    adaptiveProposal: readLevels(reply.adaptiveProposal) };
+    adaptiveProposal: readLevels(reply.adaptiveProposal), problem: reply.status === "invalid" ? reply.message ?? "" : null };
 }
 
 const readLevelName = (value: unknown): AdaptiveLevelName | undefined => adaptiveLevelNames.find(name => name === value);
@@ -317,7 +323,7 @@ const pendingRereads: PendingRereads = { delay: 2000, reads: 90, schedule: (run,
  */
 export function createTierStore(read: Read, rereads: PendingRereads = pendingRereads) {
   let readings: ReadonlyMap<string, TierState> = new Map();
-  // The scopes whose last reading gave no tiers, with none planned after it.
+  // The scopes whose last reading gave no tiers, with none planned after it: until a reading or a save answers.
   let failures: ReadonlySet<string> = new Set();
   const scopes = new Map<string, Readonly<{ epoch: string; scope: TierScope | null }>>();
   const loading = new Set<string>();
@@ -346,8 +352,6 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
     scopes.set(key, { epoch, scope });
     if (loading.has(key)) return;
     loading.add(key);
-    // A reading that failed is being made again: until it answers, the scope loads.
-    fail(key, false);
     try {
       const reply = await read({ expectedEpoch: epoch, spaceId: scope?.spaceId ?? null, sessionId: scope?.sessionId ?? null },
         { timeoutMilliseconds: 15_000 });
@@ -416,17 +420,25 @@ export function useTiers(epoch: string | null | undefined, scope: TierScope | nu
 }
 
 /**
- * The tiers of a scope for what changes them: the tiers once they are read, whether their reading failed with nothing
- * read before, and what reads them again. Nothing is changed over tiers that are not read: a save would replace what
- * the host holds with the empty tiers the window would show.
+ * The tiers of a scope for what changes them: the tiers as the host holds them now, whether their last reading failed,
+ * and what reads them again. A save replaces the whole of what the host holds, so nothing is changed over tiers that
+ * are not read (the window would save the empty ones it shows), nor over a reading the host no longer confirms (what
+ * another window changed meanwhile would be saved over): `tiers` is null in both cases. What only shows the tiers
+ * (a composer) keeps the last reading, with `useTiers`.
  */
-export type TierReading = Readonly<{ tiers: TierState | null; failed: boolean; retry: () => void }>;
+export type TierReading = Readonly<{ tiers: TierState | null; failed: boolean; retrying: boolean; retry: () => void }>;
 
 export function useTierReading(epoch: string | null | undefined, scope: TierScope | null = null, store: TierStore = tierStore): TierReading {
-  const tiers = useTiers(epoch, scope, store);
+  const read = useTiers(epoch, scope, store);
   const failures = useSyncExternalStore(store.subscribe, store.failures, store.failures);
+  const [retrying, setRetrying] = useState(false);
   const spaceId = scope?.spaceId ?? null, sessionId = scope?.sessionId ?? null;
-  const failed = !tiers && !!epoch && failures.has(scopeKey(epoch, spaceId || sessionId ? { spaceId, sessionId } : null));
-  const retry = useCallback(() => { if (epoch) void store.refresh(epoch, spaceId || sessionId ? { spaceId, sessionId } : null); }, [epoch, spaceId, sessionId, store]);
-  return useMemo(() => ({ tiers, failed, retry }), [tiers, failed, retry]);
+  const failed = !!epoch && failures.has(scopeKey(epoch, spaceId || sessionId ? { spaceId, sessionId } : null));
+  const retry = useCallback(() => {
+    if (!epoch) return;
+    setRetrying(true);
+    void store.refresh(epoch, spaceId || sessionId ? { spaceId, sessionId } : null).finally(() => setRetrying(false));
+  }, [epoch, spaceId, sessionId, store]);
+  const tiers = failed ? null : read;
+  return useMemo(() => ({ tiers, failed, retrying, retry }), [tiers, failed, retrying, retry]);
 }

@@ -4,7 +4,7 @@ import { globalConfig, type AdaptiveLevelSetting, type ModelCatalogModel, type M
 import { AppIcon } from "./AppIcon";
 import { adaptiveLevelLabels, adaptiveLevelNames, maximumAdaptiveCritics, readTierState, startingEfforts,
   type AdaptiveChoice, type AdaptiveLevel, type AdaptiveLevelName, type TierState, type TierStore, type TierTarget } from "./modelTiers";
-import { TierModelPicker } from "./ModelTierSettings";
+import { TierModelPicker, TiersProblem } from "./ModelTierSettings";
 import { ProviderIcon } from "./ProviderIcon";
 import { useShellLanguage } from "./shellLanguage";
 
@@ -102,6 +102,7 @@ export function AdaptiveSettings({ epoch, state, api, store, providers, models }
       <h2 id="adaptive-title">{t("Adaptive")}</h2>
       <p className="settings-field-help">{t("A session on Adaptive runs each turn on the model of its level. When a turn changes code, critics of another model review the change, read-only, and the session fixes what they found; a level without critics rechecks the change itself.")}</p>
     </header>
+    <TiersProblem tiers={state} />
     <Switch className="settings-checkbox" checked={!!adaptive} label={t("Set up Adaptive")}
       onChange={event => void save(event.currentTarget.checked ? state.adaptive ?? (proposal ? { level: "medium", levels: proposal } : noLevels) : null)} />
     {adaptive && <div className="adaptive-body">

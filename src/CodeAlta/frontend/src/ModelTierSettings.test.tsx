@@ -62,6 +62,37 @@ test("tiers that are not read show no tier and no fallback to change, and say wh
     assert.match(failed, /^<div[^>]*role="alert"[^>]*>.*The model tiers could not be read\.<button[^>]*>.*Try again.*<\/button><\/div>$/);
     assert.doesNotMatch(failed, /<input|model-tier-settings/);
   }
+
+  // Tiers that were read, and that the host no longer confirms: another window may have changed them, and a save
+  // replaces them all. They are not offered to be changed until a reading answers.
+  const read = { fallback: { enabled: true, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
+    tiers: [{ tier: "complex", targets: [{ providerKey: "claude-code", modelId: "opus", reasoning: [] }], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }] };
+  const stale = createTierStore(() => Promise.reject(new Error("no answer")));
+  stale.set("epoch", readTierState(read)!);
+  const html = (store: typeof stale) => renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
+    createElement(ModelTierSettings, { epoch: "epoch", store, api: { saveModelTiers: never }, providers: [], models: new Map() })));
+  assert.match(html(stale), /class="model-tier-settings"/);
+  await stale.refresh("epoch");
+  assert.match(html(stale), /The model tiers could not be read\./);
+  assert.doesNotMatch(html(stale), /<input|model-tier-settings|opus/);
+  stale.set("epoch", readTierState(read)!);
+  assert.match(html(stale), /class="model-tier-settings"/, "an answer of the host shows them again");
+});
+
+test("tiers the settings file writes wrong say so above the empty tiers a change would write", () => {
+  const store = createTierStore(() => Promise.reject(new Error("not read")));
+  const render = () => renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
+    createElement(ModelTierSettings, { epoch: "epoch", store, api: { saveModelTiers: never }, providers: [], models: new Map() })));
+  const reply = { fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 },
+    tiers: [{ tier: "complex", targets: [], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }] };
+  store.set("epoch", readTierState({ ...reply, status: "invalid", message: "tiers.quick[0]: no model" })!);
+  const invalid = render();
+  assert.match(invalid, /role="alert"[^>]*>.*The settings file writes the model tiers wrong: they are shown as none, and a change here writes them again\.<div class="muted-text">tiers\.quick\[0\]: no model<\/div>/);
+  assert.ok(invalid.indexOf("writes the model tiers wrong") < invalid.indexOf("model-tier-columns"), "above the tiers");
+  // The host permits the repair: the tiers are there to be written again.
+  assert.match(invalid, /aria-label="Add a model to Quick"/);
+  store.set("epoch", readTierState({ ...reply, status: "ok", message: null })!);
+  assert.doesNotMatch(render(), /writes the model tiers wrong/);
 });
 
 test("the resume after a limit is offered with the fallback on quota, and its number of resumes once it is on", () => {

@@ -161,6 +161,16 @@ test("the store reads the tiers of a host once at a time and tells its listeners
   assert.equal(told, 3);
 });
 
+test("tiers the settings file writes wrong are read as none, with what is wrong", () => {
+  const empty = [{ tier: "complex", targets: [], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }];
+  const invalid = readTierState(reply({ status: "invalid", message: "models.tiers.quick[0]: unknown key 'modle'", tiers: empty }))!;
+  assert.equal(invalid.problem, "models.tiers.quick[0]: unknown key 'modle'");
+  assert.ok(noTiers(invalid));
+  assert.equal(readTierState(reply({ status: "invalid", message: null, tiers: empty }))!.problem, "", "a problem the host does not describe is one too");
+  assert.equal(state().problem, null);
+  assert.equal(emptyTiers.problem, null);
+});
+
 test("the store says when the tiers of a scope could not be read, until a reading answers", async () => {
   let answer: "throw" | "unavailable" | "ok" = "throw";
   let reads = 0;
@@ -172,18 +182,20 @@ test("the store says when the tiers of a scope could not be read, until a readin
   assert.equal(store.failed("e1"), true);
   assert.equal(store.of("e1"), undefined);
   assert.equal(store.failed("e1", { spaceId: "work" }), false, "another scope is another reading");
-  // Reading again: the scope loads until the host answers, and an answer that gives no tiers is a failure too.
+  // Reading again: the failure lasts until the host answers, and an answer that gives no tiers is a failure too.
   answer = "unavailable";
   await store.refresh("e1");
-  assert.deepEqual(told, [true, false, true]);
+  assert.deepEqual(told, [true], "told once, not at each reading that fails");
   answer = "ok";
   await store.refresh("e1");
   assert.equal(store.failed("e1"), false);
   assert.ok(store.of("e1"));
-  // A reading that fails later keeps the tiers the window has; a save ends a failure.
+  // A reading that fails later keeps the tiers the window has for what shows them, and says that the host no longer
+  // confirms them: what changes them waits. A save ends a failure.
   answer = "throw";
   await store.refresh("e1");
   assert.ok(store.of("e1"), "the reading the window has stays");
+  assert.equal(store.failed("e1"), true);
   await store.refresh("e2");
   assert.equal(store.failed("e2"), true);
   store.set("e2", state());

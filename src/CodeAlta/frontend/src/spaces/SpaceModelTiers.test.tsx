@@ -63,4 +63,13 @@ test("until the tiers of a space are read, nothing of them can be changed; a rea
   assert.doesNotMatch(failed, /Loading…|model-tier-settings|Fall back to the next model/);
   // The tiers of another space, or the global ones, are another reading.
   assert.equal(store.failed("epoch"), false);
+
+  // Tiers of its own that were read, and that the host no longer confirms, are not offered to be changed either.
+  const stale = createTierStore(() => Promise.reject(new Error("no answer")));
+  assert.match(render("space", stale), /class="model-tier-settings" data-space="true"/);
+  await stale.refresh("epoch", { spaceId: "business" });
+  const unconfirmed = render(null, stale);
+  assert.match(unconfirmed, /The model tiers could not be read\./);
+  assert.match(unconfirmed, /<select[^>]*disabled=""/);
+  assert.doesNotMatch(unconfirmed, /model-tier-settings|haiku|Fall back to the next model/);
 });

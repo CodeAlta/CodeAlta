@@ -24,8 +24,19 @@ export function TiersNotRead({ reading }: { reading: TierReading }) {
   const { t } = useShellLanguage();
   return reading.failed
     ? <Callout compact intent="warning" role="alert" className="model-tiers-unread">{t("The model tiers could not be read.")}
-      <Button size="small" icon={<AppIcon name="refresh" size={14} />} text={t("Try again")} onClick={reading.retry} /></Callout>
+      <Button size="small" icon={<AppIcon name="refresh" size={14} />} text={t("Try again")} loading={reading.retrying} onClick={reading.retry} /></Callout>
     : <p role="status" className="model-tiers-unread">{t("Loading…")}</p>;
+}
+
+/**
+ * Above the tiers, or Adaptive, when the settings file writes the tiers wrong: the host then shows them as none, and
+ * what is saved here replaces what the file holds. It says what is wrong, as the host found it.
+ */
+export function TiersProblem({ tiers }: { tiers: TierState }) {
+  const { t } = useShellLanguage();
+  return tiers.problem === null ? null : <Callout compact intent="warning" role="alert" className="model-tiers-problem">
+    {t("The settings file writes the model tiers wrong: they are shown as none, and a change here writes them again.")}
+    {tiers.problem && <div className="muted-text">{tiers.problem}</div>}</Callout>;
 }
 
 /**
@@ -33,8 +44,8 @@ export function TiersNotRead({ reading }: { reading: TierReading }) {
  * each model of a configured provider with its reasoning efforts in order, and the fallback. A change is saved at once;
  * rows move by drag or with Alt+Arrow keys on their handle, and change their model in place from the button of their
  * name. The tiers of a space offer the providers it has; the global tiers, the usual settings of every space, offer
- * every provider and name the spaces of one that is not in all of them. Until the tiers are read, it shows that they load
- * or could not be read, and nothing that would save over them.
+ * every provider and name the spaces of one that is not in all of them. Until the tiers are read, and when the host no
+ * longer confirms them, it shows that they load or could not be read, and nothing that would save over them.
  */
 export function ModelTierSettings({ epoch, providers, models, spaceId = null, spaces = null, api = globalConfig, store = tierStore }: {
   epoch: string; providers: readonly ModelCatalogProvider[]; models: ReadonlyMap<string, readonly ModelCatalogModel[]>;
@@ -159,6 +170,7 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
         </span>}
       </div>
     </header>
+    <TiersProblem tiers={state} />
     {notice && <p role="alert" className="error-text">{notice}</p>}
     <div className="model-tier-columns">
       {tierNames.map(tier => {
