@@ -83,18 +83,23 @@ internal static partial class ClaudeCodeTranscriptReader
     /// file did not shrink and has the same first line; otherwise the whole file is read.
     /// </param>
     /// <param name="cancellationToken">Stops the read.</param>
+    /// <param name="requireWrittenEntry">
+    /// Whether the entry asked for must itself be on disk. A child naming it is not enough to establish a fallback
+    /// point after an answer goes missing.
+    /// </param>
     /// <returns>
     /// The turns after <paramref name="afterUuid"/>; <see cref="ClaudeCodeTranscriptReadStatus.CannotFollow"/> when it is
     /// not an ancestor of the current leaf; <see cref="ClaudeCodeTranscriptReadStatus.LeafNotFound"/> when it is not in
-    /// the file and no line names it; <see cref="ClaudeCodeTranscriptReadStatus.Unchanged"/> when nothing was written
-    /// since <paramref name="position"/> and that read stopped at <paramref name="afterUuid"/>.
+    /// the file and no line names it (or the entry itself is required); <see cref="ClaudeCodeTranscriptReadStatus.Unchanged"/>
+    /// when nothing was written since <paramref name="position"/> and that read stopped at <paramref name="afterUuid"/>.
     /// </returns>
     /// <exception cref="ArgumentException"><paramref name="transcriptPath"/> is empty.</exception>
     public static ClaudeCodeTranscriptReadResult ReadAfter(
         string transcriptPath,
         string? afterUuid,
         ClaudeCodeTranscriptPosition? position,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool requireWrittenEntry = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(transcriptPath);
         var sessionId = Path.GetFileNameWithoutExtension(transcriptPath);
@@ -116,7 +121,7 @@ internal static partial class ClaudeCodeTranscriptReader
             {
                 var length = stream.Length;
                 var firstLineHash = HashFirstLine(stream);
-                if (afterUuid is not null &&
+                if (!requireWrittenEntry && afterUuid is not null &&
                     position is { Offset: > 0 } previous &&
                     string.Equals(previous.FirstLineHash, firstLineHash, StringComparison.Ordinal) &&
                     length >= previous.Offset &&
@@ -148,7 +153,8 @@ internal static partial class ClaudeCodeTranscriptReader
                     }
                 }
 
-                return ReadWhole(transcriptPath, stream, sessionId, afterUuid, length, lastWriteTime, firstLineHash, cancellationToken);
+                return ReadWhole(transcriptPath, stream, sessionId, afterUuid, length, lastWriteTime, firstLineHash, cancellationToken,
+                    requireWrittenEntry: requireWrittenEntry);
             }
         }
         catch (IOException)
@@ -169,7 +175,8 @@ internal static partial class ClaudeCodeTranscriptReader
         DateTime lastWriteTime,
         string firstLineHash,
         CancellationToken cancellationToken,
-        bool teleported = false)
+        bool teleported = false,
+        bool requireWrittenEntry = false)
     {
         var buffer = ReadRange(stream, 0, length);
         var scan = Scan(buffer, 0, cancellationToken);
@@ -202,7 +209,7 @@ internal static partial class ClaudeCodeTranscriptReader
                 status = ClaudeCodeTranscriptReadStatus.CannotFollow;
                 entries = [];
             }
-            else if (scan.Nodes.Values
+            else if (!requireWrittenEntry && scan.Nodes.Values
                          .Where(node => string.Equals(node.WrittenParent, afterUuid, StringComparison.Ordinal))
                          .MinBy(static node => node.Position) is { } anchor)
             {

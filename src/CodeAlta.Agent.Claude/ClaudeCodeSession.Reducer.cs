@@ -96,6 +96,8 @@ internal sealed partial class ClaudeCodeSession
         _awaitingQueuedTurns = false;
         _apiError = null;
         _rejectedLimit = null;
+        _turnAnchor = null;
+        _beforeTurnAnswer = null;
     }
 
     private async Task<AgentTurnResponse> ReadSegmentAsync(
@@ -481,6 +483,15 @@ internal sealed partial class ClaudeCodeSession
             // The turn that failed is one the CLI started by itself: the run goes on with the turn of its message.
             _apiError = null;
         }
+        else
+        {
+            // Only a completed turn can supply a preceding entry for a missing final answer. The next queued turn
+            // starts without that evidence: the previous turn's leaf is not its checkpoint.
+            _beforeAnswer = _leaf == _anchor ? _beforeTurnAnswer : null;
+        }
+
+        _turnAnchor = null;
+        _beforeTurnAnswer = null;
 
         if (more)
         {
@@ -546,6 +557,9 @@ internal sealed partial class ClaudeCodeSession
 
                 break;
             case "compact_boundary":
+                // A compaction breaks the run of entries we can use as evidence of this answer.
+                _turnAnchor = null;
+                _beforeTurnAnswer = null;
                 await onSessionUpdate(
                         new AgentTurnSessionUpdate { Kind = AgentSessionUpdateKind.Info, Message = DescribeCompaction(message) },
                         cancellationToken)
@@ -751,6 +765,15 @@ internal sealed partial class ClaudeCodeSession
     {
         if (ClaudeCodeJson.GetString(message, "uuid") is { Length: > 0 } uuid)
         {
+            if (assistant && !string.Equals(uuid, _turnAnchor, StringComparison.Ordinal))
+            {
+                _beforeAnswer = null;
+                _beforeTurnAnswer = _turnAnchor;
+                // A tool result can have a different UUID on disk; prefer the assistant entry that called it.
+                _turnAnchor = uuid;
+                _unwrittenAnswer = null;
+            }
+
             _leaf = uuid;
             if (assistant)
             {
