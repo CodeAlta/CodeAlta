@@ -85,7 +85,7 @@ const mcpTool = (server: string, name: string, change: Partial<McpServerTool> = 
   ({ name, alias: `mcp__${server}__${name}`, title: `The ${name} tool`, enabled: true, listed: true, excluded: false, ...change });
 // The servers as the host lists them now: a switch of a tool and a test change them, as the host would.
 const mcpState = {
-  toolStatus: "ok", testStatus: "ok", testDetail: null as string | null, holdTest: false, pendingTests: [] as (() => void)[],
+  enabledStatus: "ok", toolStatus: "ok", testStatus: "ok", testDetail: null as string | null, holdTest: false, pendingTests: [] as (() => void)[],
   /** Whether the page ended each test it asked for, in order: a host ends a test with its call. */
   testSignals: [] as AbortSignal[],
   servers: [
@@ -107,7 +107,7 @@ const mcpApi = {
   ...mcpServers,
   list: called("mcp.list", request => ({ status: "ok", projectId: request.projectId, servers: mcpState.servers,
     globalConfigState: "ok", projectConfigState: "ok", mcpEnabled: true, policyReadError: false, omitted: 0, unsupported: [] })),
-  setEnabled: called("mcp.setEnabled", () => ({ status: "ok", message: null })),
+  setEnabled: called("mcp.setEnabled", () => ({ status: mcpState.enabledStatus, message: null })),
   // As the host does: the name is written to or removed from the policy, and a name the server does not list goes with its entry.
   setToolEnabled: called("mcp.setToolEnabled", request => {
     if (mcpState.toolStatus === "ok") mcpChange(request, server => ({ ...server, tools: server.tools

@@ -498,6 +498,13 @@ test("a settings page says where its files are, and opens, copies and shows them
       await until(`document.querySelector('.mcp-settings > [role=alert]')?.textContent === "The project's config.toml sets the tools of this server."`);
       assert.equal(await evaluate(`${tool("search")}.querySelector('input').checked`), true);
 
+      // So does the switch of a server when the project decides whether it is enabled: it stays as the policy has it.
+      await act(`${fixture}.mcp.toolStatus = "ok"; ${fixture}.mcp.enabledStatus = "overridden"; ${list}[3].querySelector('input').click()`);
+      await until(`document.querySelector('.mcp-settings > [role=alert]')?.textContent === "The project's config.toml sets whether this server is enabled."`);
+      assert.deepEqual(await evaluate(`[${list}[3].querySelector('input').checked, ${calls("mcp.setEnabled")}.at(-1)]`),
+        [true, { expectedEpoch: "epoch", projectId: "p", scope: "Global", key: "copilot", origin: "Copilot", enabled: false }]);
+      await act(`${fixture}.mcp.enabledStatus = "ok"`);
+
       // A server whose tools were never listed says so, and its test lists them.
       await act(`${fixture}.mcp.toolStatus = "ok"; ${list}[1].click()`);
       await until(`${detail}.querySelector('#mcp-key')?.value === 'docs' && ${detail}.querySelector('.mcp-tools-bar [role=status]')?.textContent === 'Its tools have not been listed yet.'`);

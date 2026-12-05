@@ -46,8 +46,9 @@ export function useSettingsEditor<T extends { status: string }>(read: (options: 
   /** Reads the listing again without showing it loads: for a change the host announced, which may come every second. */
   const refresh = useCallback(() => { quiet.current = true; setGeneration(value => value + 1); }, []);
   /**
-   * Runs one write; returns whether it succeeded. `policy_failed` saved the item, so it also reloads. `describe` says
-   * what a status of the page's own means, before the statuses every page shares.
+   * Runs one write; returns whether it succeeded. A status that starts with `policy_` saved the item and failed on its
+   * policy (`policy_failed`, `policy_overridden`), so it also reloads. `describe` says what a status of the page's own
+   * means, before the statuses every page shares.
    */
   const mutate = useCallback(async (call: () => Promise<{ status: string; message?: string | null }>, success?: MessageKey,
     describe?: (status: string, message?: string | null) => SettingsNotice | null | undefined) => {
@@ -57,7 +58,7 @@ export function useSettingsEditor<T extends { status: string }>(read: (options: 
       if (!alive.current) return false;
       const failure = result.status === "ok" ? null : describe?.(result.status, result.message) ?? settingsFailure(result.status, result.message);
       setNotice(failure ?? (success ? { key: success, intent: "success" } : null));
-      if (!failure || result.status === "policy_failed") setGeneration(value => value + 1);
+      if (!failure || result.status.startsWith("policy_")) setGeneration(value => value + 1);
       return !failure;
     } catch {
       if (alive.current) setNotice({ key: "The operation did not complete.", intent: "danger" });

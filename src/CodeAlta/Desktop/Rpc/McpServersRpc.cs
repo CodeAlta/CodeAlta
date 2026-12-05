@@ -193,7 +193,9 @@ internal sealed class McpServersService
 
     /// <summary>
     /// Adds a server definition or updates the one named by the original key and scope, then applies the
-    /// requested enablement when it differs from the effective policy.
+    /// requested enablement when it differs from the effective policy. <c>policy_overridden</c> says that the
+    /// definition is saved and its enablement written, and that the server is as it was: the policy file of the
+    /// project decides it.
     /// </summary>
     [NeoRpcMethod("save")]
     public async Task<McpServersMutationResponse> SaveAsync(McpServersSaveRequest request, CancellationToken cancellationToken)
@@ -249,7 +251,7 @@ internal sealed class McpServersService
             try
             {
                 await _management.SetServerEnabledAsync(key, edit.Enabled, scope, paths, CancellationToken.None).ConfigureAwait(false);
-                return new("ok", null);
+                return new(EnabledAs(key, edit.Enabled) ? "ok" : "policy_overridden", null);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -287,7 +289,10 @@ internal sealed class McpServersService
             cancellationToken);
     }
 
-    /// <summary>Enables or disables one configured server in the policy file of the named scope.</summary>
+    /// <summary>
+    /// Enables or disables one configured server in the policy file of the named scope. <c>overridden</c> says that
+    /// the file is written and the server is as it was: the policy file of the project decides it.
+    /// </summary>
     [NeoRpcMethod("setEnabled")]
     public Task<McpServersMutationResponse> SetEnabledAsync(McpServersSetEnabledRequest request, CancellationToken cancellationToken)
     {
@@ -296,9 +301,15 @@ internal sealed class McpServersService
             async (key, scope, paths) =>
             {
                 await _management.SetServerEnabledAsync(key, request.Enabled, scope, paths, CancellationToken.None).ConfigureAwait(false);
-                return "ok";
+                return EnabledAs(key, request.Enabled) ? "ok" : "overridden";
             }, cancellationToken);
     }
+
+    // Whether the policy in effect, read again after a write, has a server as the write asked. The policy is the one of
+    // its key: the file of the project decides over the one of the user, whichever file defines the server.
+    private bool EnabledAs(string key, bool enabled)
+        => _management.CachedSnapshot?.Servers.FirstOrDefault(row => IsDefinition(row) && string.Equals(row.Key, key, StringComparison.Ordinal)) is not { } row
+            || (row.PolicyEnabled != false) == enabled;
 
     /// <summary>
     /// Turns one tool of a configured server off, or on again, by writing or removing its name in <c>disabled_tools</c>

@@ -209,6 +209,34 @@ public sealed class McpServersRpcTests
     }
 
     [TestMethod]
+    public async Task SetEnabledAndSave_SayWhenThePolicyOfTheProjectDecidesForAServerOfTheUser()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        var project = fixture.Project.Id;
+        File.WriteAllText(fixture.GlobalJson, """{"mcpServers":{"docs":{"command":"npx"},"other":{"command":"node"}}}""");
+        File.WriteAllText(fixture.ProjectPolicy, "[plugins.mcp.servers.docs]\nenabled = true\n");
+        async Task<bool> Enabled(string? projectId, string key) => (await fixture.Service.ListAsync(new(Epoch, projectId), default)).Servers.Single(server => server.Key == key).Enabled;
+
+        // The switch writes the file of the user, where the server is defined; in this project its own file decides, and the page is told.
+        Assert.AreEqual("overridden", (await fixture.Service.SetEnabledAsync(new(Epoch, project, "Global", "docs", false), default)).Status);
+        StringAssert.Contains(File.ReadAllText(fixture.GlobalPolicy), "enabled = false");
+        Assert.IsTrue(await Enabled(project, "docs"), "The server is as it was in the project.");
+        Assert.IsFalse(await Enabled(null, "docs"), "It is turned off where no project decides.");
+        Assert.AreEqual("[plugins.mcp.servers.docs]\nenabled = true\n", File.ReadAllText(fixture.ProjectPolicy), "The file of the project is not written for a server of the user.");
+        // A server the project says nothing of, and the same server without the project: the switch does what it says.
+        Assert.AreEqual("ok", (await fixture.Service.SetEnabledAsync(new(Epoch, project, "Global", "other", false), default)).Status);
+        Assert.IsFalse(await Enabled(project, "other"));
+        Assert.AreEqual("ok", (await fixture.Service.SetEnabledAsync(new(Epoch, null, "Global", "docs", true), default)).Status);
+
+        // Saving the form with its switch turned off: the definition is saved, and the page is told the same.
+        var saved = await fixture.Service.SaveAsync(new(Epoch, project, "Global", "docs", "Global", Stdio("docs") with { Command = "node", Enabled = false }), default);
+        Assert.AreEqual("policy_overridden", saved.Status);
+        Assert.AreEqual("node", (string?)Server(fixture.GlobalJson, "docs")["command"]);
+        Assert.IsTrue(await Enabled(project, "docs"));
+        Assert.AreEqual("ok", (await fixture.Service.SaveAsync(new(Epoch, null, "Global", "docs", "Global", Stdio("docs") with { Enabled = true }), default)).Status);
+    }
+
+    [TestMethod]
     public async Task List_ReturnsTheToolsLastListed_WithWhatThePolicyTurnsOff_AndTheNamesNoLongerListed()
     {
         using var fixture = await Fixture.CreateAsync();

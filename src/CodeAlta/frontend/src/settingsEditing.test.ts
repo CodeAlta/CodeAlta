@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { McpServerEntry } from "#neoastra";
-import { mcpServerEdit, mcpServerForm, mcpServerFormDirty, mcpServerId, mcpServerReadOnly, mcpServerTestBlocked, mcpServerTestFailure, mcpServerToolFailure, scopedKey, settingsFailure, validateMcpServerForm, mcpServerSwitchOfAnother } from "./settingsEditing";
+import { mcpServerEdit, mcpServerEnabledFailure, mcpServerForm, mcpServerFormDirty, mcpServerId, mcpServerReadOnly, mcpServerTestBlocked, mcpServerTestFailure, mcpServerToolFailure, scopedKey, settingsFailure, validateMcpServerForm, mcpServerSwitchOfAnother } from "./settingsEditing";
 
 const entry: McpServerEntry = { key: "files", scope: "Project", transport: "Stdio", enabled: true, command: "npx", arguments: ["-y", "server", "[redacted]"],
   argumentsRedacted: true, workingDirectory: null, url: null, urlRedacted: false, disabledTools: [], overridesGlobal: false, shadowed: false,
@@ -86,6 +86,13 @@ test("a test of an MCP server is the one of the saved server, turned on, and its
   assert.deepEqual(mcpServerTestFailure("timeout", null), { key: "The server did not answer in time.", intent: "warning", detail: null });
   assert.equal(mcpServerTestFailure("busy", null)!.key, "Another test is already running.");
   assert.deepEqual(mcpServerTestFailure("stale_epoch", null), settingsFailure("stale_epoch"), "a refused request reads as on the other pages");
+});
+
+test("the Enabled switch of a server that the policy of the project overrides says so, from the list and from a save", () => {
+  const overridden = { key: "The project's config.toml sets whether this server is enabled.", intent: "warning" };
+  assert.deepEqual(mcpServerEnabledFailure("overridden"), overridden);
+  assert.deepEqual(mcpServerEnabledFailure("policy_overridden"), overridden);
+  assert.equal(mcpServerEnabledFailure("policy_failed"), null, "the other statuses read as on the other pages");
 });
 
 test("a tool switch that the policy of the project overrides says so; the other statuses read as on the other pages", () => {

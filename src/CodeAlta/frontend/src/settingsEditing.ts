@@ -45,6 +45,14 @@ export function mcpServerTestFailure(status: string, detail: string | null): Set
   }
 }
 
+/**
+ * What the statuses of the Enabled switch of an MCP server mean: the file was written and the server is as it was (`overridden`
+ * for the switch of the list, `policy_overridden` for a save of the form, which saved the definition too).
+ */
+export function mcpServerEnabledFailure(status: string): SettingsNotice | null {
+  return status === "overridden" || status === "policy_overridden" ? { key: "The project's config.toml sets whether this server is enabled.", intent: "warning" } : null;
+}
+
 /** What the status of a tool switch of its own means: the file was written and the tool is as it was. */
 export function mcpServerToolFailure(status: string): SettingsNotice | null {
   return status === "overridden" ? { key: "The project's config.toml sets the tools of this server.", intent: "warning" } : null;

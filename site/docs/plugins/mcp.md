@@ -365,6 +365,7 @@ Open it with `/mcp`, the command **MCP Servers**, or the **MCP settings** button
 - Add, edit, enable and remove global or project servers; authorize or sign out of remote servers.
 - **Tools** of the selected server: the tools CodeAlta last listed, each with its name, the name agents call it by, and a switch. A tool turned off stays in the list, marked **Turned off**, and is written to `disabled_tools` in the `config.toml` of the server's scope (global or project). A name in `disabled_tools` that the server no longer lists stays too, marked **Not listed**, until you turn it back on.
 - **Test** connects to the selected server and lists its tools.
+- A switch writes the `config.toml` of the server's scope. When the project's `config.toml` already sets `enabled` or `disabled_tools` for a global server, it decides for that project: the page says that the switch changed nothing there.
 - The files the servers come from, each with a button to open it in the code editor.
 - With more than the Default space, a chip shows and changes a server's spaces; a project server follows its project.
 

@@ -10,7 +10,7 @@ import { authorizationBlocked } from "./mcpAuthorization";
 import { SettingsFileLocation, SettingsFileLocations, type SettingsFiles } from "./SettingsFileLocation";
 import { useSettingsFiles, type SettingsFilesApi } from "./settingsFiles";
 import { RemoveButton, ScopeChoice, SettingsPage, SettingsUnavailable, useSettingsEditor, type SettingsProject } from "./SettingsPage";
-import { mcpServerEdit, mcpServerForm, mcpServerFormDirty, mcpServerId, mcpServerReadOnly, mcpServerSwitchOfAnother, mcpServerTestBlocked, mcpServerToolFailure, validateMcpServerForm, type McpServerForm, type NameValueRow } from "./settingsEditing";
+import { mcpServerEdit, mcpServerEnabledFailure, mcpServerForm, mcpServerFormDirty, mcpServerId, mcpServerReadOnly, mcpServerSwitchOfAnother, mcpServerTestBlocked, mcpServerToolFailure, validateMcpServerForm, type McpServerForm, type NameValueRow } from "./settingsEditing";
 import { CopilotTag } from "./CopilotTag";
 import { useShellLanguage } from "./shellLanguage";
 import type { MessageKey } from "./localization";
@@ -119,14 +119,16 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
     if (!form || problem || busy) return;
     const wire = mcpServerEdit(form);
     if (await mutate(() => api.save({ expectedEpoch: epoch, projectId, scope: form.scope, originalKey: original?.key ?? null,
-      originalScope: original?.scope ?? null, originalOrigin: original?.origin ?? null, server: wire }, { timeoutMilliseconds: 30000 }), "Saved."))
+      originalScope: original?.scope ?? null, originalOrigin: original?.origin ?? null, server: wire }, { timeoutMilliseconds: 30000 }), "Saved.", mcpServerEnabledFailure))
       setSelected(mcpServerId({ scope: form.scope, key: wire.key!, origin: "CodeAlta" }));
   }
   async function remove() {
     if (!original || readOnly || busy) return;
     if (await mutate(() => api.remove({ expectedEpoch: epoch, projectId, scope: original.scope, key: original.key, origin: original.origin }, { timeoutMilliseconds: 30000 }), "Removed.")) setSelected(null);
   }
-  const toggle = (server: McpServerEntry, enabled: boolean) => void mutate(() => api.setEnabled({ expectedEpoch: epoch, projectId, scope: server.scope, key: server.key, origin: server.origin, enabled }, { timeoutMilliseconds: 30000 }));
+  // A server is turned off in the policy of its scope; the page says when the policy of the project decides for it instead.
+  const toggle = (server: McpServerEntry, enabled: boolean) => void mutate(() => api.setEnabled({ expectedEpoch: epoch, projectId, scope: server.scope, key: server.key, origin: server.origin, enabled }, { timeoutMilliseconds: 30000 }),
+    undefined, mcpServerEnabledFailure);
   // A tool is turned off in the policy of the scope of its server, as the server is.
   async function toggleTool(server: McpServerEntry, tool: string, enabled: boolean) {
     if (await mutate(() => api.setToolEnabled({ expectedEpoch: epoch, projectId, scope: server.scope, key: server.key, origin: server.origin, tool, enabled }, { timeoutMilliseconds: 30000 }),
