@@ -70,14 +70,26 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     const released = (event: globalThis.PointerEvent) => { if (lost.current?.pointerId === event.pointerId) lost.current = null; };
     // The Escape key gives up a press the dock no longer holds, wherever the keyboard is; any key says that the person
     // went on with something else than the release that waits.
-    const key = (event: globalThis.KeyboardEvent) => { awaited.current = null; if (event.key === "Escape") giveUpClick(); };
+    // An Escape that ends a text composition is not that key.
+    const key = (event: globalThis.KeyboardEvent) => {
+      awaited.current = null;
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) giveUpClick();
+    };
+    // The pointer goes away from where its press was, anywhere in the window: that is the start of a drag the dock no
+    // longer follows, not a click. Nor is it one once another button is held: the main button can then be released and
+    // pressed again without a release or a press of the pointer.
+    const moved = (event: globalThis.PointerEvent) => {
+      const held = lost.current;
+      if (held?.pointerId === event.pointerId && held.press && (event.buttons & ~1 || draggedFrom(held.press, event.clientX, event.clientY))) giveUpClick();
+    };
     window?.addEventListener("blur", blur);
     window?.addEventListener("pointerdown", pressed, true);
     window?.addEventListener("pointerup", released);
     window?.addEventListener("keydown", key, true);
+    window?.addEventListener("pointermove", moved, true);
     return () => {
       window?.removeEventListener("blur", blur); window?.removeEventListener("pointerdown", pressed, true); window?.removeEventListener("pointerup", released);
-      window?.removeEventListener("keydown", key, true);
+      window?.removeEventListener("keydown", key, true); window?.removeEventListener("pointermove", moved, true);
       cancel(false, false); forget();
     };
   }, [model, root]);
@@ -152,15 +164,7 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
   }
   function move(event: PointerEvent<HTMLDivElement>) {
     const pending = gesture.current;
-    if (!pending) {
-      // The pointer goes away from where its press was: that is the start of a drag the dock no longer follows, not a
-      // click. Nor is it one once another button is held: the main button can then be released and pressed again
-      // without a release or a press of the pointer.
-      if (lost.current?.pointerId === event.pointerId && lost.current.press
-        && (event.buttons & ~1 || draggedFrom(lost.current.press, event.clientX, event.clientY))) giveUpClick();
-      return;
-    }
-    if (pending.pointerId !== event.pointerId) return;
+    if (!pending || pending.pointerId !== event.pointerId) return;
     // The move that ends the hold counts: a press that is that far from where it began is no click.
     const near = !draggedFrom(pending, event.clientX, event.clientY);
     if (!current()) { cancel(near); return; }
@@ -199,6 +203,8 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     awaited.current = { press, at };
     return false;
   }
+  /** Whether the release of a press on its tab waits for the window to be drawn again, to be a click of it or not. */
+  const clickAwaited = () => !!awaited.current;
   /** Shows the tab of a press when it is still there and may be shown. */
   function show(press: TabPress, fresh: () => boolean): boolean {
     const id = press.node.getId();
@@ -265,7 +271,7 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     suppressClick.current = false;
     return suppressed;
   }
-  return { preview, down, keepTabBarPress, move, up, end, keyDown, click };
+  return { preview, down, keepTabBarPress, move, up, clickAwaited, end, keyDown, click };
 }
 
 /** A press on a tab: the tab, its button, and where the pointer was. */

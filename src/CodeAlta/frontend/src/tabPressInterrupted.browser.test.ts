@@ -93,6 +93,7 @@ test("a tab press that the dock stopped holding is a click only when it never be
     await evaluate(`document.querySelector('#project-list button[title="Open the code editor"]').click()`);
     await shown(["one - Project", "two - Project", "Editor Project*"], "three tabs, the editor in front");
     const one = await mouse.at(title("one - Project")), two = await mouse.at(title("two - Project")), editor = await mouse.at(title("Editor Project"));
+    const mark = await mouse.at(`document.querySelector('.window-brand-mark')`);
     const beside = (point: Readonly<{ x: number; y: number }>, by: number) => ({ x: point.x + by, y: point.y });
     const escape = async () => {
       await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
@@ -137,6 +138,14 @@ test("a tab press that the dock stopped holding is a click only when it never be
     await mouse.up(beside(two, 1));
     await unchanged(first, "a press that went away before the dock stopped holding it shows no tab");
 
+    // Nor is one that went away outside the dock once the dock had stopped holding it.
+    await mouse.down(two);
+    await mouse.move(beside(two, 1), false);
+    await mouse.move(mark, false);
+    await mouse.move(beside(two, 1), false);
+    await mouse.up(beside(two, 1));
+    await unchanged(first, "a press that went out of the dock and came back shows no tab");
+
     // Nor is a press that the Escape key ended, while the dock held it or after.
     await mouse.down(two);
     await escape();
@@ -144,7 +153,7 @@ test("a tab press that the dock stopped holding is a click only when it never be
     await unchanged(first, "a press ended by the Escape key shows no tab");
     await mouse.down(two);
     await mouse.move(beside(two, 1), false);
-    await evaluate(`(document.querySelector('.window-brand .activity-rail button').focus(), !document.activeElement.closest('.session-tabs'))`);
+    assert.equal(await evaluate(`(document.querySelector('.window-brand .activity-rail button').focus(), !document.activeElement.closest('.session-tabs'))`), true, "the keyboard outside the dock");
     await escape();
     await mouse.up(beside(two, 1));
     await unchanged(first, "a press the dock stopped holding, then ended by the Escape key, shows no tab");
@@ -167,7 +176,6 @@ test("a tab press that the dock stopped holding is a click only when it never be
 
     // A press the dock stopped holding, released outside the dock, leaves nothing behind: a later press that starts
     // elsewhere in the window and is released on that tab is no click of it.
-    const mark = await mouse.at(`document.querySelector('.window-brand-mark')`);
     await mouse.down(one);
     await mouse.move(beside(one, 1), false);
     await mouse.move(mark, false);

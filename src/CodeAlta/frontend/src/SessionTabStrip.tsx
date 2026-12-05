@@ -499,7 +499,11 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
       if (menu && !(event.target as HTMLElement).closest(".session-tab-popup")) setMenu(null);
       drag.down(event);
       drag.keepTabBarPress(event);
-    }} onPointerMoveCapture={drag.move} onPointerUpCapture={event => tabClicked(drag.up(event), event.timeStamp)}
+    }} onPointerMoveCapture={drag.move} onPointerUpCapture={event => {
+      // A release that waits to be a click says so later, and keeps until then the click it may be the second of.
+      const clicked = drag.up(event);
+      if (!drag.clickAwaited()) tabClicked(clicked, event.timeStamp);
+    }}
     onPointerCancelCapture={drag.end} onLostPointerCapture={drag.end}
     onMouseDownCapture={event => keepMiddleButtonFromTab(event, ".flexlayout__tab_button")}
     onMouseUpCapture={event => keepMiddleButtonFromTab(event, ".flexlayout__tab_button")}
