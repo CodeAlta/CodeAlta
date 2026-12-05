@@ -222,6 +222,7 @@ public static class PageLayoutExtractor
         var stillArg = options.StillTimeMilliseconds is { } still
             ? still.ToString("R", CultureInfo.InvariantCulture)
             : "null";
+        var readinessScript = BuildReadinessScript(readinessMs, stillArg);
 
         return PagePrinter.RunSealedAsync(browser, selfContainedHtml, options.Timeout, async (page, token) =>
         {
@@ -229,9 +230,85 @@ public static class PageLayoutExtractor
             {
                 Viewport = (viewportWidth, viewportHeight, 1.0, false, false, viewportWidth > viewportHeight),
             }, token).ConfigureAwait(false);
+            return await MeasureLoadedPageAsync(page, options, viewportWidth, viewportHeight, scale, readinessScript, token).ConfigureAwait(false);
+        }, cancellationToken);
+    }
 
+    /// <summary>
+    /// Extracts measured DOM layouts across a batch of self-contained HTML documents using a single sealed loopback
+    /// Chromium browser, reporting per-document progress and honoring cancellation between documents.
+    /// </summary>
+    public static Task<IReadOnlyList<MeasuredDocumentLayout>> ExtractBatchAsync(
+        IReadOnlyList<ReadOnlyMemory<byte>> documents,
+        PageLayoutExtractOptions options,
+        Action<int, int>? onProgress,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(documents);
+        ArgumentNullException.ThrowIfNull(options);
+        if (documents.Count == 0)
+            return Task.FromResult<IReadOnlyList<MeasuredDocumentLayout>>([]);
+        if (PagePrinter.FindBrowser() is not { } browser)
+            return Task.FromException<IReadOnlyList<MeasuredDocumentLayout>>(new PagePrintException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer."));
+
+        var viewportWidth = Math.Clamp(options.ViewportWidth, 160, 8192);
+        var viewportHeight = Math.Clamp(options.ViewportHeight, 120, 8192);
+        var scale = Math.Clamp(options.IslandDeviceScaleFactor, 1.0, 4.0);
+        var readinessMs = Math.Clamp((int)options.ReadinessTimeout.TotalMilliseconds, 500, 30_000);
+        var stillArg = options.StillTimeMilliseconds is { } still
+            ? still.ToString("R", CultureInfo.InvariantCulture)
+            : "null";
+        var readinessScript = BuildReadinessScript(readinessMs, stillArg);
+        var totalTimeout = TimeSpan.FromSeconds(Math.Clamp(60 + documents.Count * 5, 90, 480));
+
+        return PagePrinter.RunSealedBatchAsync<IReadOnlyList<MeasuredDocumentLayout>>(browser, totalTimeout, async (context, host, token) =>
+        {
+            var results = new MeasuredDocumentLayout[documents.Count];
+            var page = await context.NewPageAsync(background: false, token).ConfigureAwait(false);
+            try
+            {
+                await page.EmulateAsync(new EmulationSettings
+                {
+                    Viewport = (viewportWidth, viewportHeight, 1.0, false, false, viewportWidth > viewportHeight),
+                }, token).ConfigureAwait(false);
+                using var dialogs = page.AnswerDialogs(static _ => (false, null));
+
+                for (var idx = 0; idx < documents.Count; idx++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var uri = host.RegisterHtml(documents[idx]);
+                    try
+                    {
+                        await page.NavigateAsync(uri.AbsoluteUri, TimeSpan.FromSeconds(25), token).ConfigureAwait(false);
+                        results[idx] = await MeasureLoadedPageAsync(page, options, viewportWidth, viewportHeight, scale, readinessScript, token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        host.Unregister(uri);
+                    }
+
+                    onProgress?.Invoke(idx + 1, documents.Count);
+                }
+
+                return results;
+            }
+            finally
+            {
+                try { await page.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+            }
+        }, cancellationToken);
+    }
+
+    private static async Task<MeasuredDocumentLayout> MeasureLoadedPageAsync(
+        IBrowserPage page,
+        PageLayoutExtractOptions options,
+        int viewportWidth,
+        int viewportHeight,
+        double scale,
+        string readinessScript,
+        CancellationToken token)
+    {
             // Fail closed if fonts or images fail to reach readiness within ReadinessTimeout.
-            var readinessScript = BuildReadinessScript(readinessMs, stillArg);
             string? readyRaw;
             using (var readyCts = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
@@ -263,6 +340,7 @@ public static class PageLayoutExtractor
 
             foreach (var element in markedIslands)
             {
+                token.ThrowIfCancellationRequested();
                 var clipX = Math.Max(0, element.Bounds.X);
                 var clipY = Math.Max(0, element.Bounds.Y);
                 var clipRight = Math.Min(viewportWidth, element.Bounds.X + element.Bounds.Width);
@@ -363,7 +441,6 @@ public static class PageLayoutExtractor
                 fullSlidePng,
                 probe.OverflowRightPx,
                 probe.OverflowBottomPx);
-        }, cancellationToken);
     }
 
     /// <summary>
@@ -764,20 +841,50 @@ public static class PageLayoutExtractor
             return first || 'sans-serif';
           };
 
-          const extractRuns = (container) => {
-            const runs = [];
-            const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+          const firstGradientHex = (el) => {
+            let cur = el;
+            while (cur) {
+              const s = getComputedStyle(cur);
+              const clip = (s.webkitBackgroundClip || s.backgroundClip || '').toLowerCase();
+              if (clip.includes('text') && s.backgroundImage && s.backgroundImage !== 'none') {
+                const matches = s.backgroundImage.match(/rgba?\([^)]+\)/gi);
+                if (matches) {
+                  for (const m of matches) {
+                    const hex = toHex(m);
+                    if (hex) return hex;
+                  }
+                }
+              }
+              cur = cur.parentElement;
+            }
+            return null;
+          };
+
+          const extractRunLines = (container) => {
+            const lines = [[]];
+            const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
             let node;
             while ((node = walker.nextNode())) {
+              if (node.nodeType === Node.ELEMENT_NODE) {
+                if (node.tagName === 'BR') {
+                  const brCs = getComputedStyle(node);
+                  if (brCs.display !== 'none' && brCs.visibility !== 'hidden') {
+                    lines.push([]);
+                  }
+                }
+                continue;
+              }
               const text = node.nodeValue;
-              if (!text || text.replace(/\s+/g, '') === '' && runs.length === 0) continue;
+              const current = lines[lines.length - 1];
+              if (!text || text.replace(/\s+/g, '') === '' && current.length === 0) continue;
               const parent = node.parentElement || container;
               const cs = getComputedStyle(parent);
               if (cs.display === 'none' || cs.visibility === 'hidden') continue;
               const anchor = parent.closest('a[href]');
               const ls = parseFloat(cs.letterSpacing);
               const deco = (cs.textDecorationLine || cs.textDecoration || '').toLowerCase();
-              runs.push({
+              const runColor = toHex(cs.color) || firstGradientHex(parent) || '#F8FAFC';
+              current.push({
                 text: text.replace(/\r?\n/g, ' '),
                 fontFamily: primaryFont(cs.fontFamily),
                 fontSizePx: parseFloat(cs.fontSize) || 16,
@@ -785,47 +892,73 @@ public static class PageLayoutExtractor
                 italic: cs.fontStyle === 'italic' || cs.fontStyle === 'oblique',
                 underline: deco.includes('underline'),
                 strikethrough: deco.includes('line-through'),
-                colorHex: toHex(cs.color) || '#000000',
+                colorHex: runColor,
                 letterSpacingPx: Number.isFinite(ls) ? ls : null,
                 href: anchor ? anchor.getAttribute('href') : null
               });
             }
-            return runs;
+            // Trim trailing empty line caused by a trailing <br>, but preserve internal blank lines from repeated <br><br>.
+            while (lines.length > 0 && lines[lines.length - 1].length === 0) lines.pop();
+            const fallbackCs = getComputedStyle(container);
+            const fallbackFont = primaryFont(fallbackCs.fontFamily);
+            const fallbackSize = parseFloat(fallbackCs.fontSize) || 16;
+            const fallbackColor = toHex(fallbackCs.color) || firstGradientHex(container) || '#F8FAFC';
+            return lines.map(line => line.length > 0 ? line : [{
+              text: ' ',
+              fontFamily: fallbackFont,
+              fontSizePx: fallbackSize,
+              fontWeight: parseInt(fallbackCs.fontWeight, 10) || 400,
+              italic: false,
+              underline: false,
+              strikethrough: false,
+              colorHex: fallbackColor,
+              letterSpacingPx: null,
+              href: null
+            }]);
           };
 
           const extractParagraphs = (el) => {
             const tag = el.tagName.toLowerCase();
             if (tag === 'ul' || tag === 'ol') {
               const items = Array.from(el.querySelectorAll(':scope > li'));
-              return items.map(li => {
+              const out = [];
+              for (const li of items) {
                 const cs = getComputedStyle(li);
                 const lh = parseFloat(cs.lineHeight);
                 const fs = parseFloat(cs.fontSize) || 16;
-                return {
-                  align: cs.textAlign || 'left',
-                  lineHeightPx: Number.isFinite(lh) ? lh : fs * 1.25,
-                  spaceBeforePx: parseFloat(cs.marginTop) || 0,
-                  spaceAfterPx: parseFloat(cs.marginBottom) || 0,
-                  listKind: tag === 'ol' ? 'ordered' : 'bullet',
-                  listLevel: 0,
-                  runs: extractRuns(li)
-                };
-              }).filter(p => p.runs.length > 0);
+                const runLines = extractRunLines(li);
+                const spaceBefore = parseFloat(cs.marginTop) || 0;
+                const spaceAfter = parseFloat(cs.marginBottom) || 0;
+                for (let i = 0; i < runLines.length; i++) {
+                  out.push({
+                    align: cs.textAlign || 'left',
+                    lineHeightPx: Number.isFinite(lh) ? lh : fs * 1.25,
+                    spaceBeforePx: i === 0 ? spaceBefore : 0,
+                    spaceAfterPx: i === runLines.length - 1 ? spaceAfter : 0,
+                    listKind: i === 0 ? (tag === 'ol' ? 'ordered' : 'bullet') : null,
+                    listLevel: 0,
+                    runs: runLines[i]
+                  });
+                }
+              }
+              return out;
             }
             const cs = getComputedStyle(el);
             const lh = parseFloat(cs.lineHeight);
             const fs = parseFloat(cs.fontSize) || 16;
-            const runs = extractRuns(el);
-            if (runs.length === 0) return [];
-            return [{
+            const runLines = extractRunLines(el);
+            if (runLines.length === 0) return [];
+            const spaceBefore = parseFloat(cs.marginTop) || 0;
+            const spaceAfter = parseFloat(cs.marginBottom) || 0;
+            return runLines.map((runs, idx) => ({
               align: cs.textAlign || 'left',
               lineHeightPx: Number.isFinite(lh) ? lh : fs * 1.25,
-              spaceBeforePx: parseFloat(cs.marginTop) || 0,
-              spaceAfterPx: parseFloat(cs.marginBottom) || 0,
+              spaceBeforePx: idx === 0 ? spaceBefore : 0,
+              spaceAfterPx: idx === runLines.length - 1 ? spaceAfter : 0,
               listKind: null,
               listLevel: 0,
               runs
-            }];
+            }));
           };
 
           const extractTable = (tableEl) => {
@@ -900,7 +1033,7 @@ public static class PageLayoutExtractor
             if (isStepsList) continue; // Measure each direct <li> step item individually so PPTX p:timing targets each step!
             // Markdig wraps standalone Markdown images `![alt](src)` in `<p><img></p>`. Never let `<p>` claim and hide child media!
             if (tag === 'p' && el.querySelector('img, svg') !== null) {
-              if (extractRuns(el).length === 0) continue;
+              if (extractRunLines(el).length === 0) continue;
             }
             const isStepLi = tag === 'li' && el.closest('[data-steps="true"]') !== null;
             const isIsland = el.getAttribute('data-layout-capture') === 'island' || el.getAttribute('data-pptx-fallback') === 'island';

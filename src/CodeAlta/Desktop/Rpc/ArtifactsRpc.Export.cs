@@ -27,6 +27,9 @@ internal sealed partial class ArtifactsService
     // The export of each view that waits for the decision of the person: one at a time for a view.
     private readonly Dictionary<string, PendingExport> _exports = new(StringComparer.Ordinal);
 
+    // Exported files written by this window, keyed by view token: exportReveal and exportOpen only ever operate on these paths.
+    private readonly Dictionary<string, HashSet<string>> _exportedFiles = new(StringComparer.Ordinal);
+
     // What the choices given to the tabs are made with: those of this window, since it started.
     private readonly byte[] _choiceKey = RandomNumberGenerator.GetBytes(32);
 
@@ -35,6 +38,12 @@ internal sealed partial class ArtifactsService
     /// file and its extension): the dialog of the system. Null for a host that has none: nothing is exported.
     /// </summary>
     internal Func<string, string, string, string, CancellationToken, Task<string?>>? ChooseSavePath { get; init; }
+
+    /// <summary>Gets or initializes how an exported file is shown in the OS file manager (injectable for tests).</summary>
+    internal Func<string, bool> RevealExportFile { get; init; } = DesktopFileReveal.Show;
+
+    /// <summary>Gets or initializes how an exported file is opened externally (injectable for tests).</summary>
+    internal Func<string, bool> OpenExportFile { get; init; } = DesktopLinks.Open;
 
     /// <summary>Gets or initializes how long an export in which secrets were found waits for the decision of the person: after that, nothing leaves.</summary>
     internal TimeSpan ExportDecisionTimeout { get; init; } = TimeSpan.FromMinutes(3);
@@ -87,17 +96,23 @@ internal sealed partial class ArtifactsService
         if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, null, [], [], null);
         if (ChooseSavePath is not { } choose) return new("unavailable", null, [], [], null);
         if (request.Format is not { Length: > 0 and <= 64 }) return new("invalid", null, [], [], null);
+        var pending = BeginExport(view, request.AttemptId);
+        if (pending is null) return new("closed", null, [], [], null);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, pending.Ended.Token);
+        var token = linked.Token;
+        var handedOff = false;
         try
         {
-            var format = (await FormatsOfAsync(view, cancellationToken).ConfigureAwait(false)).FirstOrDefault(candidate => candidate.Id == request.Format);
+            var format = (await FormatsOfAsync(view, token).ConfigureAwait(false)).FirstOrDefault(candidate => candidate.Id == request.Format);
             if (format is null) return new("invalid", null, [], [], null);
             var name = ArtifactName.FromTitle(ArtifactService.ReadManifest(view.Folder).Manifest?.Card?.Title ?? Path.GetFileName(view.Folder));
-            var output = await choose("Export the artifact", name + format.Extension, format.Name, format.Extension.TrimStart('.').Split('.')[^1], cancellationToken).ConfigureAwait(false);
-            if (output is null) return new("cancelled", null, [], [], null);
+            var output = await choose("Export the artifact", name + format.Extension, format.Name, format.Extension.TrimStart('.').Split('.')[^1], token).ConfigureAwait(false);
+            if (output is null || pending.Ended.IsCancellationRequested)
+                return new(_views!.Find(view.Token) is null ? "closed" : "cancelled", null, [], [], null);
             // The name the person gave the file is one of the format, before anything is prepared for it.
             if (!output.EndsWith(format.Extension, StringComparison.OrdinalIgnoreCase)
                 || (format.Extension == ArtifactArchive.FileSuffix && !ArtifactName.TryFromZipFileName(Path.GetFileName(output), out _))) return new("invalid_name", null, [], [], null);
-            var place = await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false);
+            var place = await _places!.LocateAsync(view.Folder, token).ConfigureAwait(false);
             JsonElement? parsedOptions = null;
             if (!string.IsNullOrWhiteSpace(request.Options))
             {
@@ -115,12 +130,25 @@ internal sealed partial class ArtifactsService
             // The dialog of the system asked before it gave the name of a file that exists: it is replaced when the new one may leave.
             // ExpectedRevision is enforced under the export lock inside ArtifactService.ExportAsync so no intervening edit can slip through.
             var expectedRev = string.IsNullOrWhiteSpace(request.ExpectedRevision) ? null : request.ExpectedRevision;
-            return await LeaveAsync(view, output, (consent, token) => WriteAsync(view, format.Id, output, request.IncludeReview, parsedOptions, expectedRev, consent, place.Repository?.ProjectPath, token)).ConfigureAwait(false);
+            handedOff = true;
+            return await LeaveAsync(view, pending, output, (consent, onProgress, workToken) => WriteAsync(view, format.Id, output, request.IncludeReview, parsedOptions, expectedRev, consent, place.Repository?.ProjectPath, onProgress, workToken)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (pending.Ended.IsCancellationRequested)
+        {
+            return new(_views!.Find(view.Token) is null ? "closed" : "cancelled", null, [], [], null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException)
         {
             if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "An artifact could not be exported.");
             return new("failed", null, [], [], null);
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                EndExport(view.Token, pending);
+                try { pending.Ended.Dispose(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -135,27 +163,33 @@ internal sealed partial class ArtifactsService
         ArgumentNullException.ThrowIfNull(request);
         if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, null, [], [], null);
         if (request.Choice is not { Length: > 0 and <= 128 }) return new("invalid", null, [], [], null);
+        var pending = BeginExport(view, request.AttemptId);
+        if (pending is null) return new("closed", null, [], [], null);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, pending.Ended.Token);
+        var token = linked.Token;
+        var handedOff = false;
         try
         {
             // A place the tab was given, and no other: what the person chose in the list, named by what it was then
             // (`ArtifactExportPlace.Choice`): its store and its id, the sign-in of its store and where the store keeps
             // the artifact. The ids of the places of a drive are the same for every account, and "where it is kept"
             // names no place at all: a place that is no longer what the list showed is not the one that was chosen.
-            var (places, _, choices) = await PlacesOfAsync(view, cancellationToken).ConfigureAwait(false);
+            var (places, _, choices) = await PlacesOfAsync(view, token).ConfigureAwait(false);
             var index = Array.FindIndex(places, candidate => string.Equals(candidate.Choice, request.Choice, StringComparison.Ordinal));
             if (index < 0) return new("changed", null, [], [], null) { Store = true };
             var (chosen, choice) = (places[index], choices[index]);
-            var project = (await _places!.LocateAsync(view.Folder, cancellationToken).ConfigureAwait(false)).Repository?.ProjectPath;
+            var project = (await _places!.LocateAsync(view.Folder, token).ConfigureAwait(false)).Repository?.ProjectPath;
             var where = chosen.Name.Length == 0 ? chosen.StoreName : $"{chosen.StoreName} ({chosen.Name})";
             // Asked again once the person answered, which may take minutes: somebody signed in as another account, or
             // another tab kept the artifact elsewhere, and nothing leaves for what was chosen before.
-            async Task<bool> StillAsync(CancellationToken token)
+            async Task<bool> StillAsync(CancellationToken stillToken)
             {
-                var (_, _, now) = await PlacesOfAsync(view, token).ConfigureAwait(false);
+                var (_, _, now) = await PlacesOfAsync(view, stillToken).ConfigureAwait(false);
                 return now.Contains(choice);
             }
 
-            return await LeaveAsync(view, where, still: StillAsync, work: async (consent, token) =>
+            handedOff = true;
+            return await LeaveAsync(view, pending, where, still: StillAsync, work: async (consent, _, workToken) =>
             {
                 try
                 {
@@ -169,7 +203,7 @@ internal sealed partial class ArtifactsService
                         {
                             PluginId = choice.PluginId, ProjectPath = choice.ProjectPath, AccountKey = choice.AccountKey, Account = choice.Account, Reference = choice.Reference,
                         },
-                    }, consent, token).ConfigureAwait(false);
+                    }, consent, workToken).ConfigureAwait(false);
                     // Refused by the store: somebody saved a revision this computer did not start from. Nothing was written.
                     if (pushed.Item is null) return new(null, pushed.Findings, [], pushed.Conflict ? "conflict" : null) { Store = true, CurrentRevision = pushed.CurrentRevision };
                     return new(where, pushed.Findings, [], null) { Store = true, Revision = pushed.Item.Revision, CurrentRevision = pushed.CurrentRevision, Conflict = pushed.Conflict };
@@ -191,10 +225,22 @@ internal sealed partial class ArtifactsService
                 }
             }).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (pending.Ended.IsCancellationRequested)
+        {
+            return new(_views!.Find(view.Token) is null ? "closed" : "cancelled", null, [], [], null);
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException)
         {
             if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "An artifact could not be kept in a store.");
             return new("failed", null, [], [], null);
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                EndExport(view.Token, pending);
+                try { pending.Ended.Dispose(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -224,13 +270,35 @@ internal sealed partial class ArtifactsService
         }
     }
 
+    // Registers a pending export before preparation begins so early cancellation aborts preparation and prevents
+    // a delayed cancel from cancelling a later replacement attempt.
+    private PendingExport? BeginExport(DesktopArtifactView view, string? attemptId)
+    {
+        var id = !string.IsNullOrWhiteSpace(attemptId) && attemptId.Length <= 128 ? attemptId : Guid.NewGuid().ToString("N");
+        var pending = new PendingExport(id, view.Token, string.Empty);
+        PendingExport? before;
+        lock (_exports)
+        {
+            if (_views!.Find(view.Token) is null)
+            {
+                pending.Ended.Dispose();
+                return null;
+            }
+            _exports.Remove(view.Token, out before);
+            _exports[view.Token] = pending;
+        }
+        if (before is not null) End(before);
+        return pending;
+    }
+
     // What leaves a view, to a file or to a store: it is prepared and scanned by `work`, which is given the consent that
     // waits for the person. When secrets are found, the answer names what waits; else it says what became of it.
     // `still` says, once the person answered, whether what they chose is still what it was: nothing leaves otherwise.
-    private async Task<ArtifactExportResponse> LeaveAsync(DesktopArtifactView view, string destination, Func<ArtifactSecretConsent, CancellationToken, Task<Written>> work,
+    private async Task<ArtifactExportResponse> LeaveAsync(DesktopArtifactView view, PendingExport pending, string destination, Func<ArtifactSecretConsent, Action<ArtifactExportProgress>, CancellationToken, Task<Written>> work,
         Func<CancellationToken, Task<bool>>? still = null)
     {
-        var pending = new PendingExport(Guid.NewGuid().ToString("N"), view.Token, destination);
+        pending.Output = destination;
+        Action<ArtifactExportProgress> onProgress = progress => pending.Progress = progress;
         ArtifactSecretConsent consent = async (findings, digest, resolved, token) =>
         {
             pending.Findings = [.. findings];
@@ -260,20 +328,23 @@ internal sealed partial class ArtifactsService
 
             return true;
         };
-        // What of this view still waits is over: the person asked for something else. A view that closed while this
-        // was prepared starts nothing. The look at the view, the place of what starts and its start are one step:
-        // whatever closes a view closes it first and then ends, in this same step, what waits on it. So either the
-        // view is found closed here, or what starts here is found by what closes it.
-        PendingExport? before;
+        // Start work under the exports lock only if this attempt is still the active export of an open view.
         lock (_exports)
         {
-            if (_views!.Find(view.Token) is null) return new("closed", null, [], [], null);
-            _exports.Remove(view.Token, out before);
-            _exports[view.Token] = pending;
-            pending.Work = Task.Run(() => work(consent, pending.Ended.Token));
+            if (_views!.Find(view.Token) is null)
+            {
+                _exports.Remove(view.Token);
+                try { pending.Ended.Dispose(); } catch (ObjectDisposedException) { }
+                return new("closed", null, [], [], null);
+            }
+            if (!_exports.TryGetValue(view.Token, out var current) || !ReferenceEquals(current, pending) || pending.Ended.IsCancellationRequested)
+            {
+                try { pending.Ended.Dispose(); } catch (ObjectDisposedException) { }
+                return new("cancelled", null, [], [], null);
+            }
+            pending.Work = Task.Run(() => work(consent, onProgress, pending.Ended.Token));
         }
 
-        if (before is not null) End(before);
         await Task.WhenAny(pending.Work, pending.Found.Task).ConfigureAwait(false);
         // (What was ended meanwhile waits for nobody: its work is over in a moment, and nothing leaves.)
         if (!pending.Work.IsCompleted && !pending.Ended.IsCancellationRequested && pending.Findings.Count <= MaximumShownFindings)
@@ -282,6 +353,7 @@ internal sealed partial class ArtifactsService
         var ended = pending.Ended.IsCancellationRequested;
         EndExport(view.Token, pending);
         if (ended && written.File is null) return new("cancelled", null, [], [], null);
+        if (written.File is not null && !written.Store) RecordExportedFile(view.Token, written.File);
         return written.File is null && pending.Findings.Count > MaximumShownFindings ? new("too_many", null, Found(pending.Findings), written.Losses, null) { Store = written.Store ? true : null }
             : Answer(written, declined: "secrets");
     }
@@ -492,7 +564,123 @@ internal sealed partial class ArtifactsService
         EndExport(view.Token, pending);
         if (!request.Allow) return new("cancelled", null, [], [], null);
         // What the person chose changed while they were asked (another account, another place of the artifact): nothing left.
+        if (!pending.Changed && written.File is not null && !written.Store) RecordExportedFile(view.Token, written.File);
         return pending.Changed ? new("changed", null, [], [], null) { Store = true } : Answer(written, declined: "declined");
+    }
+
+    /// <summary>Returns the latest progress of an active export for this view.</summary>
+    [NeoRpcMethod("exportProgress")]
+    public ArtifactExportProgressResponse ExportProgress(ArtifactViewRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status, false, null, null, null);
+        PendingExport? pending;
+        lock (_exports) pending = _exports.GetValueOrDefault(view.Token);
+        if (pending is null) return new("ok", false, null, null, null);
+        var progress = pending.Progress;
+        return new("ok", true, progress?.Message, progress?.Completed, progress?.Total);
+    }
+
+    /// <summary>Cancels the active export for this view (matching <see cref="ArtifactExportCancelRequest.AttemptId"/> when supplied).</summary>
+    [NeoRpcMethod("exportCancel")]
+    public ArtifactExportActionResponse ExportCancel(ArtifactExportCancelRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        PendingExport? matched;
+        lock (_exports)
+        {
+            if (!_exports.TryGetValue(view.Token, out matched)
+                || (!string.IsNullOrWhiteSpace(request.AttemptId) && !string.Equals(matched.Id, request.AttemptId, StringComparison.Ordinal)))
+            {
+                return new("not_found");
+            }
+            _exports.Remove(view.Token);
+        }
+        End(matched);
+        return new("ok");
+    }
+
+    /// <summary>Reveals a file previously exported by this view in the OS file manager (Explorer/Finder).</summary>
+    [NeoRpcMethod("exportReveal")]
+    public ArtifactExportActionResponse ExportReveal(ArtifactExportFileRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (!TryResolveAllowedExportPath(view.Token, request.Path, out var fullPath)) return new("invalid");
+        if (!File.Exists(fullPath)) return new("not_found");
+        return new(RevealExportFile(fullPath) ? "ok" : "failed");
+    }
+
+    /// <summary>Opens a supported document/media file previously exported by this view with the OS default application.</summary>
+    [NeoRpcMethod("exportOpen")]
+    public ArtifactExportActionResponse ExportOpen(ArtifactExportFileRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (ArtifactOf(request.ExpectedEpoch, request.Token, out var status) is not { } view) return new(status);
+        if (!TryResolveAllowedExportPath(view.Token, request.Path, out var fullPath)) return new("invalid");
+        if (!IsSafeToOpenExportExtension(fullPath)) return new("unsupported");
+        if (!File.Exists(fullPath)) return new("not_found");
+        return new(OpenExportFile(fullPath) ? "ok" : "failed");
+    }
+
+    /// <summary>
+    /// Restricts OS shell-open on exported files to safe document/media/archive formats so plugin exporters can never
+    /// cross from saving a file into executing a script or binary. File-manager reveal remains available for every export.
+    /// </summary>
+    internal static bool IsSafeToOpenExportExtension(string path)
+        => Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".pptx" or ".pdf" or ".html" or ".htm" or ".docx" or ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".svg" or ".md" or ".txt" or ".csv" or ".json" or ".yaml" or ".yml" or ".zip" => true,
+            _ => false,
+        };
+
+    private void RecordExportedFile(string token, string path)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path);
+            lock (_exportedFiles)
+            {
+                if (!_exportedFiles.TryGetValue(token, out var set))
+                {
+                    set = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                    _exportedFiles[token] = set;
+                }
+                if (set.Count >= 32) set.Clear();
+                set.Add(full);
+            }
+        }
+        catch (ArgumentException)
+        {
+        }
+    }
+
+    private bool TryResolveAllowedExportPath(string token, string? path, out string fullPath)
+    {
+        fullPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var candidate = Path.GetFullPath(path);
+            lock (_exportedFiles)
+            {
+                if (_exportedFiles.TryGetValue(token, out var set) && set.Contains(candidate))
+                {
+                    fullPath = candidate;
+                    return true;
+                }
+            }
+        }
+        catch (ArgumentException)
+        {
+        }
+        return false;
+    }
+
+    private void ForgetExportedFiles(string token)
+    {
+        lock (_exportedFiles) _exportedFiles.Remove(token);
     }
 
     // Ends the export of a view that waits: the person asked for another one, or the view is gone. Nothing leaves.
@@ -516,6 +704,13 @@ internal sealed partial class ArtifactsService
         foreach (var token in tokens)
         {
             if (_views!.Find(token) is null) EndExport(token);
+        }
+
+        string[] fileTokens;
+        lock (_exportedFiles) fileTokens = [.. _exportedFiles.Keys];
+        foreach (var token in fileTokens)
+        {
+            if (_views!.Find(token) is null) ForgetExportedFiles(token);
         }
     }
 
@@ -561,13 +756,14 @@ internal sealed partial class ArtifactsService
         => string.IsNullOrWhiteSpace(loss.Path) ? loss.Message : $"[{loss.Path}] {loss.Message}";
 
     // Packs or exports, and says what became of it: a failure is an answer, since nobody waits for this task to throw.
-    private async Task<Written> WriteAsync(DesktopArtifactView view, string format, string output, bool includeReview, JsonElement? exportOptions, string? expectedRevision, ArtifactSecretConsent consent, string? projectPath, CancellationToken cancellationToken)
+    private async Task<Written> WriteAsync(DesktopArtifactView view, string format, string output, bool includeReview, JsonElement? exportOptions, string? expectedRevision, ArtifactSecretConsent consent, string? projectPath, Action<ArtifactExportProgress> onProgress, CancellationToken cancellationToken)
     {
         var folder = view.Folder;
         try
         {
             if (format == PackFormat)
             {
+                onProgress(new ArtifactExportProgress("Packing artifact…"));
                 if (expectedRevision is not null)
                 {
                     var currentRev = Of(view).Open(folder, projectPath).Revision;
@@ -578,7 +774,7 @@ internal sealed partial class ArtifactsService
                 return new(packed.Path, packed.Findings, [], null);
             }
 
-            var exported = await Of(view).ExportAsync(folder, format, output, includeReview, exportOptions: exportOptions, consent, projectPath, replace: true, expectedRevision: expectedRevision, cancellationToken).ConfigureAwait(false);
+            var exported = await Of(view).ExportAsync(folder, format, output, includeReview, exportOptions: exportOptions, consent, projectPath, replace: true, expectedRevision: expectedRevision, onProgress: onProgress, cancellationToken).ConfigureAwait(false);
             return new(exported.Path, exported.Findings, [.. exported.Losses.Select(FormatLossLine).Take(50)], null)
             {
                 TotalLossCount = exported.Losses.Count,
@@ -639,7 +835,7 @@ internal sealed partial class ArtifactsService
 
         public string Token { get; } = token;
 
-        public string Output { get; } = output;
+        public string Output { get; set; } = output;
 
         public TaskCompletionSource Found { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -653,6 +849,8 @@ internal sealed partial class ArtifactsService
         public bool Changed { get; set; }
 
         public Task<Written>? Work { get; set; }
+
+        public volatile ArtifactExportProgress? Progress;
     }
 }
 
@@ -691,7 +889,11 @@ internal sealed record ArtifactKeptView(string Store, string StoreName, string? 
 /// <param name="Token">The token of the view.</param>
 /// <param name="Choice">The place, as the tab was given it (<see cref="ArtifactExportPlace.Choice"/>).</param>
 /// <param name="IncludeReview">Whether the review of the artifact, its comments, leaves with it.</param>
-internal sealed record ArtifactPushToStoreRequest(string ExpectedEpoch, string Token, string Choice, bool IncludeReview);
+internal sealed record ArtifactPushToStoreRequest(string ExpectedEpoch, string Token, string Choice, bool IncludeReview)
+{
+    /// <summary>Gets an optional caller-chosen attempt identifier used to scope cancellation to this export.</summary>
+    public string? AttemptId { get; init; }
+}
 
 /// <summary>The revisions a store keeps of an artifact.</summary>
 /// <param name="Status"><c>ok</c>; <c>not_kept</c> (the artifact is in no store); else as for a view.</param>
@@ -724,6 +926,9 @@ internal sealed record ArtifactExportRequest(string ExpectedEpoch, string Token,
 
     /// <summary>Gets an optional expected artifact revision (binds export to the revision that was previewed).</summary>
     public string? ExpectedRevision { get; init; }
+
+    /// <summary>Gets an optional caller-chosen attempt identifier used to scope cancellation to this export.</summary>
+    public string? AttemptId { get; init; }
 }
 
 /// <summary>Predicted export fidelity losses for a format and options at a specific revision.</summary>
@@ -782,3 +987,15 @@ internal sealed record ArtifactExportResponse(string Status, string? File, IRead
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? TotalLossCount { get; init; }
 }
+
+/// <summary>Live progress of an in-flight artifact export.</summary>
+internal sealed record ArtifactExportProgressResponse(string Status, bool Active, string? Message, int? Completed, int? Total);
+
+/// <summary>A request to cancel an active export attempt for a view.</summary>
+internal sealed record ArtifactExportCancelRequest(string ExpectedEpoch, string Token, string? AttemptId = null);
+
+/// <summary>A request to reveal or open a file previously exported by a view.</summary>
+internal sealed record ArtifactExportFileRequest(string ExpectedEpoch, string Token, string Path);
+
+/// <summary>Status response for export cancellation, reveal, or open actions.</summary>
+internal sealed record ArtifactExportActionResponse(string Status);

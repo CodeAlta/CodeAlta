@@ -76,6 +76,14 @@ export type ArtifactExportFormat = Readonly<{
   optionsSchema?: string | null;
 }>;
 
+/** Live progress snapshot of an active artifact export. */
+export type ArtifactExportProgress = Readonly<{
+  active: boolean;
+  message?: string | null;
+  completed?: number | null;
+  total?: number | null;
+}>;
+
 /** Preflight loss preview for an export format and options at a specific revision. */
 export type ArtifactExportPreviewResult = Readonly<{
   status: string;
@@ -166,13 +174,17 @@ export type ArtifactsApi = Readonly<{
     presence: { activeSlideId: string | null; viewMode: string | null; selectedSlideCount: number; selectedNodeCount: number } | null }): Promise<unknown>;
   formats(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; formats?: readonly ArtifactExportFormat[] | null;
     places?: readonly ArtifactExportPlace[] | null; kept?: ArtifactLeaving["kept"] }>>;
-  export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null }): Promise<ExportReply>;
+  export(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null; attemptId?: string | null }): Promise<ExportReply>;
   previewExport?(request: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null }): Promise<Readonly<{
     status: string; revision?: string | null; losses?: readonly string[] | null; totalLossCount?: number | null;
   }>>;
-  push(request: { expectedEpoch: string; token: string; choice: string; includeReview: boolean }): Promise<ExportReply>;
+  push(request: { expectedEpoch: string; token: string; choice: string; includeReview: boolean; attemptId?: string | null }): Promise<ExportReply>;
   revisions(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; storeName?: string | null; revisions?: readonly ArtifactRevision[] | null }>>;
   exportDecide(request: { expectedEpoch: string; token: string; exportId: string; allow: boolean }): Promise<ExportReply>;
+  exportProgress?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; active?: boolean; message?: string | null; completed?: number | null; total?: number | null }>>;
+  exportCancel?(request: { expectedEpoch: string; token: string; attemptId?: string | null }): Promise<Readonly<{ status: string }>>;
+  exportReveal?(request: { expectedEpoch: string; token: string; path: string }): Promise<Readonly<{ status: string }>>;
+  exportOpen?(request: { expectedEpoch: string; token: string; path: string }): Promise<Readonly<{ status: string }>>;
   saveTweaks(request: { expectedEpoch: string; token: string; values: { id: string; value: string }[] }): Promise<Readonly<{ status: string }>>;
   operate(request: { expectedEpoch: string; token: string; operation: string; input: string | null; expectedRevision: string }): Promise<ArtifactOperated>;
   invoke(request: { expectedEpoch: string; token: string; handler: string; input: string | null }): Promise<Readonly<{ status: string; output?: string | null }>>;
@@ -314,16 +326,24 @@ export type ArtifactsHost = Readonly<{
    * Writes the artifact of a view to a file the person chooses. When secrets are found in what would leave, the export
    * waits: the answer says where they are, and names the export (`exportDecide`).
    */
-  export(view: ArtifactViewOpened, format: string, includeReview: boolean, options?: string | null, expectedRevision?: string | null): Promise<ArtifactExportResult>;
+  export(view: ArtifactViewOpened, format: string, includeReview: boolean, options?: string | null, expectedRevision?: string | null, attemptId?: string | null): Promise<ArtifactExportResult>;
   /** Previews fidelity losses for a format + options at the current revision without writing a file. */
   previewExport?(view: ArtifactViewOpened, format: string, includeReview?: boolean, options?: string | null, expectedRevision?: string | null): Promise<ArtifactExportPreviewResult>;
   /**
    * Keeps the artifact of a view in a place of a store: a new artifact there, or a new revision of the one the store
    * keeps. It waits for the person as an export does when secrets are found (`exportDecide`).
    */
-  push(view: ArtifactViewOpened, place: ArtifactExportPlace, includeReview: boolean): Promise<ArtifactExportResult>;
+  push(view: ArtifactViewOpened, place: ArtifactExportPlace, includeReview: boolean, attemptId?: string | null): Promise<ArtifactExportResult>;
   /** The decision of the person for what waits to leave: let what was found leave, which the system then asks them to confirm, or not. */
   exportDecide(view: ArtifactViewOpened, exportId: string, allow: boolean): Promise<ArtifactExportResult>;
+  /** Reads the latest progress snapshot for an in-flight export of this view. */
+  exportProgress?(view: ArtifactViewOpened): Promise<ArtifactExportProgress | null>;
+  /** Cancels an in-flight export of this view (matching `attemptId` when supplied). */
+  exportCancel?(view: ArtifactViewOpened, attemptId?: string | null): Promise<boolean>;
+  /** Reveals a file previously exported by this view in the OS file manager (Explorer/Finder). */
+  exportReveal?(view: ArtifactViewOpened, path: string): Promise<boolean>;
+  /** Opens a file previously exported by this view with the OS default application. */
+  exportOpen?(view: ArtifactViewOpened, path: string): Promise<boolean>;
   /** The revisions the store of the artifact of a view keeps of it. */
   revisions(view: ArtifactViewOpened): Promise<ArtifactRevisionsResult>;
   /** Saves values of the tweaks of the artifact of a view: `ok`, or why not (`invalid`, `read_only`, `failed`…). */
@@ -397,9 +417,13 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         return reply.status === "ok" ? { formats: reply.formats ?? [], places: reply.places ?? [], kept: reply.kept ?? null } : nothing;
       } catch { return nothing; }
     },
-    async push(view, place, includeReview) {
+    async push(view, place, includeReview, attemptId) {
+      const req: { expectedEpoch: string; token: string; choice: string; includeReview: boolean; attemptId?: string | null } = {
+        expectedEpoch: epoch, token: view.token, choice: place.choice, includeReview,
+      };
+      if (attemptId) req.attemptId = attemptId;
       try {
-        return exported(await api.push({ expectedEpoch: epoch, token: view.token, choice: place.choice, includeReview }));
+        return exported(await api.push(req));
       } catch { return { status: "failed", findings: [], losses: [] }; }
     },
     async revisions(view) {
@@ -408,12 +432,13 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         return { status: reply.status, storeName: reply.storeName ?? null, revisions: reply.status === "ok" ? reply.revisions ?? [] : [] };
       } catch { return { status: "failed", revisions: [] }; }
     },
-    async export(view, format, includeReview, options, expectedRevision) {
-      const req: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null } = {
+    async export(view, format, includeReview, options, expectedRevision, attemptId) {
+      const req: { expectedEpoch: string; token: string; format: string; includeReview: boolean; options?: string | null; expectedRevision?: string | null; attemptId?: string | null } = {
         expectedEpoch: epoch, token: view.token, format, includeReview,
       };
       if (options !== undefined) req.options = options;
       if (expectedRevision !== undefined) req.expectedRevision = expectedRevision;
+      if (attemptId) req.attemptId = attemptId;
       try { return exported(await api.export(req)); } catch { return { status: "failed", findings: [], losses: [] }; }
     },
     async previewExport(view, format, includeReview = false, options, expectedRevision) {
@@ -437,6 +462,42 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
     },
     async exportDecide(view, exportId, allow) {
       try { return exported(await api.exportDecide({ expectedEpoch: epoch, token: view.token, exportId, allow })); } catch { return { status: "failed", findings: [], losses: [] }; }
+    },
+    async exportProgress(view) {
+      if (!api.exportProgress) return null;
+      try {
+        const reply = await api.exportProgress({ expectedEpoch: epoch, token: view.token });
+        if (reply.status !== "ok") return null;
+        return { active: reply.active === true, message: reply.message ?? null, completed: reply.completed ?? null, total: reply.total ?? null };
+      } catch {
+        return null;
+      }
+    },
+    async exportCancel(view, attemptId) {
+      if (!api.exportCancel) return false;
+      try {
+        const req: { expectedEpoch: string; token: string; attemptId?: string | null } = { expectedEpoch: epoch, token: view.token };
+        if (attemptId) req.attemptId = attemptId;
+        return (await api.exportCancel(req)).status === "ok";
+      } catch {
+        return false;
+      }
+    },
+    async exportReveal(view, path) {
+      if (!api.exportReveal) return false;
+      try {
+        return (await api.exportReveal({ expectedEpoch: epoch, token: view.token, path })).status === "ok";
+      } catch {
+        return false;
+      }
+    },
+    async exportOpen(view, path) {
+      if (!api.exportOpen) return false;
+      try {
+        return (await api.exportOpen({ expectedEpoch: epoch, token: view.token, path })).status === "ok";
+      } catch {
+        return false;
+      }
     },
     async board(view) {
       if (!api.board) return null;

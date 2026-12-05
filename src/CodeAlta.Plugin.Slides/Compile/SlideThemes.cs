@@ -325,6 +325,7 @@ public static class SlideThemes
           }
           @media print {
             [data-step-state] { opacity: 1 !important; visibility: visible !important; }
+            [data-enter] { animation: none !important; opacity: 1 !important; transform: none !important; }
           }
 
           .slide-chrome-header, .slide-chrome-footer {

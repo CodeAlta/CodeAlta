@@ -1843,6 +1843,86 @@ public sealed class ArtifactsRpcTests
         StringAssert.Contains(boardReply.BoardJson, "\"defaultView\":\"board\"");
     }
 
+    [TestMethod]
+    public async Task ExportCancel_MatchesAttemptId_AndExportOpen_RestrictsToSafeDocumentExtensions()
+    {
+        var outDir = Directory.CreateDirectory(Path.Combine(_root, "export-guard")).FullName;
+        var chooseStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chooseGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var revealed = new List<string>();
+        var opened = new List<string>();
+
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () => [],
+            Exporters = static () =>
+            [
+                new(new ArtifactExporterContribution { Id = "txt", DisplayName = "Text", FileExtension = ".txt", MediaType = "text/plain", Handler = new TinyExporter() }, "test"),
+                new(new ArtifactExporterContribution { Id = "bat", DisplayName = "Batch", FileExtension = ".bat", MediaType = "text/plain", Handler = new TinyExporter() }, "test"),
+            ],
+            Trust = _trust,
+            Confirmer = _person,
+        });
+        Func<CancellationToken, Task<string?>> chooseNext = async ct =>
+        {
+            chooseStarted.TrySetResult();
+            return await chooseGate.Task.WaitAsync(ct);
+        };
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch)
+        {
+            ChooseSavePath = (_, _, _, _, ct) => chooseNext(ct),
+            RevealExportFile = path => { revealed.Add(path); return true; },
+            OpenExportFile = path => { opened.Add(path); return true; },
+        };
+
+        var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "guard"), "Guard");
+        var view = (await service.OpenAsync(new(Epoch, folder), CancellationToken.None)).View!;
+
+        // Cancelling when nothing is active reports not_found.
+        Assert.AreEqual("not_found", service.ExportCancel(new(Epoch, view.Token, "attempt-0")).Status);
+
+        // Start attempt-1, wait until ChooseSavePath is in flight, then verify wrong AttemptId does NOT cancel it,
+        // while matching AttemptId cancels it cleanly even during preparation.
+        var exportTask1 = service.ExportAsync(new(Epoch, view.Token, "txt", false) { AttemptId = "attempt-1" }, CancellationToken.None);
+        await chooseStarted.Task.WithinAsync(TestTime.Seconds(5));
+        Assert.AreEqual("not_found", service.ExportCancel(new(Epoch, view.Token, "stale-attempt")).Status);
+        Assert.AreEqual("ok", service.ExportCancel(new(Epoch, view.Token, "attempt-1")).Status);
+        Assert.AreEqual("cancelled", (await exportTask1).Status);
+
+        // Export a safe .txt file and a non-document .bat file.
+        var txtPath = Path.Combine(outDir, "ok.txt");
+        chooseNext = _ => Task.FromResult<string?>(txtPath);
+        Assert.AreEqual("ok", (await service.ExportAsync(new(Epoch, view.Token, "txt", false) { AttemptId = "attempt-2" }, CancellationToken.None)).Status);
+
+        var batPath = Path.Combine(outDir, "script.bat");
+        chooseNext = _ => Task.FromResult<string?>(batPath);
+        Assert.AreEqual("ok", (await service.ExportAsync(new(Epoch, view.Token, "bat", false) { AttemptId = "attempt-3" }, CancellationToken.None)).Status);
+
+        // Arbitrary non-exported path is rejected for both reveal and open.
+        var arbitrary = Path.Combine(outDir, "other.txt");
+        File.WriteAllText(arbitrary, "nope");
+        Assert.AreEqual("invalid", service.ExportReveal(new(Epoch, view.Token, arbitrary)).Status);
+        Assert.AreEqual("invalid", service.ExportOpen(new(Epoch, view.Token, arbitrary)).Status);
+
+        // Safe document opens and reveals; script/executable reveals in Explorer/Finder but is refused for OS shell-open.
+        Assert.AreEqual("ok", service.ExportReveal(new(Epoch, view.Token, txtPath)).Status);
+        Assert.AreEqual("ok", service.ExportOpen(new(Epoch, view.Token, txtPath)).Status);
+        Assert.AreEqual("ok", service.ExportReveal(new(Epoch, view.Token, batPath)).Status);
+        Assert.AreEqual("unsupported", service.ExportOpen(new(Epoch, view.Token, batPath)).Status);
+        CollectionAssert.AreEqual(new[] { txtPath, batPath }, revealed);
+        CollectionAssert.AreEqual(new[] { txtPath }, opened);
+    }
+
+    private sealed class TinyExporter : IArtifactExporter
+    {
+        public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+        {
+            await output.WriteAsync("hello"u8.ToArray(), cancellationToken);
+            return [];
+        }
+    }
+
     // Stands for the person at the computer.
     private sealed class Person : IArtifactConfirmer
     {

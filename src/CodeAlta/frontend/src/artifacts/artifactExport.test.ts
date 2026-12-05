@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { messages } from "../localization";
-import { exportProblem, findingLine, placeKey, placeLabel, revisionLine } from "./ArtifactExport";
+import { exportProblem, findingLine, isOpenableExportPath, placeKey, placeLabel, revisionLine } from "./ArtifactExport";
 
 test("an export that wrote nothing says why, in words, unless the person chose it", () => {
   for (const status of ["ok", "cancelled", "secrets"]) assert.equal(exportProblem(status), null, status);
@@ -53,4 +53,13 @@ test("a place is named by its store and its id, whatever the order of the list",
   // Where the artifact is kept names no place: it is not the place of the same store that has an id.
   assert.notEqual(placeKey({ ...shared, location: null, kept: true }), placeKey(shared));
   assert.equal(placeKey({ ...shared, location: null, kept: true }), placeKey({ ...shared, location: undefined, kept: true }));
+});
+
+test("isOpenableExportPath allows safe document formats and refuses executable/script extensions", () => {
+  for (const ok of ["C:\\out\\deck.pptx", "/tmp/report.pdf", "index.html", "chart.svg", "notes.md", "bundle.zip"]) {
+    assert.equal(isOpenableExportPath(ok), true, ok);
+  }
+  for (const bad of ["C:\\out\\run.exe", "script.ps1", "install.bat", "launch.cmd", "payload.sh", "app.msi", "", null]) {
+    assert.equal(isOpenableExportPath(bad), false, String(bad));
+  }
 });

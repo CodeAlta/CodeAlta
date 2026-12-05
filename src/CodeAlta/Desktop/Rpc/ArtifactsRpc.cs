@@ -289,6 +289,7 @@ internal sealed partial class ArtifactsService
         // The view closes first: what starts on it after that finds it closed, and what started before is ended.
         var closed = _views.Close(request.Token);
         EndExport(request.Token);
+        ForgetExportedFiles(request.Token);
         return new(closed ? "ok" : "closed");
     }
 

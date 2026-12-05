@@ -62,9 +62,13 @@ public sealed class SlidesPptxExporter : IArtifactExporter
 
         var measured = new MeasuredDocumentLayout?[compiled.Ast.Segments.Count];
         var preflightLosses = new List<ArtifactProblem>();
+        var canMeasure = PageLayoutExtractor.IsAvailable;
+        var visibleEntries = new List<(int SegmentIndex, ReadOnlyMemory<byte> Html)>();
 
+        context.ReportProgress?.Invoke(new ArtifactExportProgress("Bundling slides…"));
         for (var i = 0; i < compiled.Ast.Segments.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var seg = compiled.Ast.Segments[i];
             if (seg.Header.Skip && !options.IncludeSkipped) continue;
             var slideHtml = $"generated/slides/{seg.SlideId}.html";
@@ -78,19 +82,33 @@ public sealed class SlidesPptxExporter : IArtifactExporter
                     seg.SourceFile));
             }
             CollectNodeLosses(seg, seg.Nodes, preflightLosses);
+            // Only retain bundled HTML bytes when a browser is available to measure them.
+            if (canMeasure)
+                visibleEntries.Add((i, bundled));
+        }
 
-            if (PageLayoutExtractor.IsAvailable)
+        var visibleCount = visibleEntries.Count;
+        if (canMeasure && visibleCount > 0)
+        {
+            context.ReportProgress?.Invoke(new ArtifactExportProgress($"Measuring slide 0 of {visibleCount}…", 0, visibleCount));
+            var extractOptions = new PageLayoutExtractOptions
             {
-                measured[i] = await PageLayoutExtractor.ExtractAsync(
-                    bundled,
-                    new PageLayoutExtractOptions
-                    {
-                        ViewportWidth = compiled.Scene.CanvasWidth,
-                        ViewportHeight = compiled.Scene.CanvasHeight,
-                        CaptureFullSlideImage = options.Profile == SlidesExportProfile.VisualCopy,
-                    },
-                    cancellationToken).ConfigureAwait(false);
+                ViewportWidth = compiled.Scene.CanvasWidth,
+                ViewportHeight = compiled.Scene.CanvasHeight,
+                CaptureFullSlideImage = options.Profile == SlidesExportProfile.VisualCopy,
+            };
+            var batchDocs = visibleEntries.Select(static e => e.Html).ToArray();
+            var batchResults = await PageLayoutExtractor.ExtractBatchAsync(
+                batchDocs,
+                extractOptions,
+                (done, total) => context.ReportProgress?.Invoke(new ArtifactExportProgress($"Measuring slide {done} of {total}…", done, total)),
+                cancellationToken).ConfigureAwait(false);
+            for (var k = 0; k < visibleCount; k++)
+            {
+                measured[visibleEntries[k].SegmentIndex] = batchResults[k];
             }
+            // Release bundled slide HTML buffers before PPTX zip packaging.
+            visibleEntries.Clear();
         }
 
         if (options.Profile == SlidesExportProfile.StrictEditable && preflightLosses.Count > 0)
@@ -98,6 +116,7 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             throw new InvalidDataException($"Strict Editable PPTX export refused due to {preflightLosses.Count} fidelity issue(s): {preflightLosses[0].Message}");
         }
 
+        context.ReportProgress?.Invoke(new ArtifactExportProgress("Building PowerPoint deck…", visibleCount, Math.Max(1, visibleCount)));
         var standaloneTheme = SlideThemes.Resolve(compiled.Ast.Frontmatter.Theme);
         var themeMode = compiled.Ast.Frontmatter.Defaults.Mode ?? standaloneTheme.DefaultMode;
         var pptxPalette = SlidesThemeBinding.ResolvePptxThemePalette(context.Folder, standaloneTheme, themeMode);
@@ -256,6 +275,7 @@ public sealed class SlidesPdfExporter : IArtifactExporter
             && optObj2.TryGetProperty("oneSlidePerBuildStep", out var osp)
             && osp.ValueKind == JsonValueKind.True;
 
+        context.ReportProgress?.Invoke(new ArtifactExportProgress("Preparing slides for PDF…"));
         var (bundled, problems, _) = SlidesHtmlBundler.BundleHtml(context.Folder, ArtifactContent.IndexDocument);
         if (oneSlidePerBuildStep)
         {
@@ -265,6 +285,7 @@ public sealed class SlidesPdfExporter : IArtifactExporter
         {
             bundled = InjectHandoutNotesHtml(bundled, compiled.Scene);
         }
+        bundled = InjectPdfPrintNormalizationHtml(bundled);
 
         // Map logical pixels to exact inches at 96 CSS px/in (1920x1080 -> 20" x 11.25", zero margins).
         var printOptions = new PagePrintOptions
@@ -282,6 +303,7 @@ public sealed class SlidesPdfExporter : IArtifactExporter
             ViewportHeight = compiled.Scene.CanvasHeight,
         };
 
+        context.ReportProgress?.Invoke(new ArtifactExportProgress($"Printing {compiled.Scene.Slides.Count(static s => !s.Skipped)} slides to PDF…"));
         byte[] pdfBytes;
         try
         {
@@ -294,6 +316,93 @@ public sealed class SlidesPdfExporter : IArtifactExporter
 
         await output.WriteAsync(pdfBytes, cancellationToken).ConfigureAwait(false);
         return problems;
+    }
+
+    /// <summary>
+    /// Normalizes CSS features that Chromium's Skia PDF backend drops or mis-clips during print-to-PDF:
+    /// gradient-clipped text (<c>background-clip: text</c> with transparent text color) and dual-layer
+    /// <c>padding-box, border-box</c> gradient borders, plus entry animations.
+    /// </summary>
+    internal static byte[] InjectPdfPrintNormalizationHtml(byte[] bundledHtml)
+    {
+        var html = Encoding.UTF8.GetString(bundledHtml);
+        const string patch = """
+            <style data-codealta-pdf-print="1">
+            @media print {
+              [data-enter] { animation: none !important; opacity: 1 !important; transform: none !important; }
+            }
+            </style>
+            <script data-codealta-pdf-print="1">
+            window.__codealtaPreparePrint = () => {
+              document.documentElement.setAttribute('data-motion-paused', 'true');
+              const isOpaque = (c) => {
+                if (!c || c === 'transparent' || c === 'none') return false;
+                const m = c.match(/rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)/i);
+                return !m || parseFloat(m[1]) > 0.05;
+              };
+              const splitTopLevel = (s) => {
+                const parts = [];
+                let depth = 0, start = 0;
+                for (let i = 0; i < s.length; i++) {
+                  const ch = s[i];
+                  if (ch === '(') depth++;
+                  else if (ch === ')') depth = Math.max(0, depth - 1);
+                  else if (ch === ',' && depth === 0) {
+                    parts.push(s.slice(start, i).trim());
+                    start = i + 1;
+                  }
+                }
+                if (start < s.length) parts.push(s.slice(start).trim());
+                return parts;
+              };
+              const firstColorIn = (expr) => {
+                if (!expr || expr === 'none') return null;
+                const matches = expr.match(/rgba?\([^)]+\)|#[0-9a-f]{3,8}\b/gi);
+                if (!matches) return null;
+                for (const token of matches) {
+                  if (isOpaque(token)) return token;
+                }
+                return null;
+              };
+              const els = document.querySelectorAll('.deck-slide *');
+              for (const el of els) {
+                const cs = getComputedStyle(el);
+                const clip = (cs.webkitBackgroundClip || cs.backgroundClip || '').toLowerCase();
+                if (clip.includes('text')) {
+                  const solid = firstColorIn(cs.backgroundImage) || cs.getPropertyValue('--slide-accent').trim() || '#38bdf8';
+                  el.style.setProperty('color', solid, 'important');
+                  el.style.setProperty('-webkit-text-fill-color', solid, 'important');
+                  el.style.setProperty('background-image', 'none', 'important');
+                  el.style.setProperty('-webkit-background-clip', 'border-box', 'important');
+                  el.style.setProperty('background-clip', 'border-box', 'important');
+                  continue;
+                }
+                if (clip.includes('padding-box') && clip.includes('border-box') && cs.backgroundImage && cs.backgroundImage.includes('gradient(')) {
+                  const clips = splitTopLevel(clip);
+                  const layers = splitTopLevel(cs.backgroundImage);
+                  const padIdx = clips.findIndex(c => c.includes('padding-box'));
+                  const borderIdx = clips.findIndex(c => c.includes('border-box'));
+                  const innerFill = padIdx >= 0 && padIdx < layers.length ? firstColorIn(layers[padIdx]) : null;
+                  const borderCol = borderIdx >= 0 && borderIdx < layers.length ? firstColorIn(layers[borderIdx]) : null;
+                  if (innerFill) {
+                    el.style.setProperty('background-image', 'none', 'important');
+                    el.style.setProperty('background-color', innerFill, 'important');
+                    el.style.setProperty('background-clip', 'padding-box', 'important');
+                  }
+                  if (borderCol) {
+                    el.style.setProperty('border-color', borderCol, 'important');
+                  }
+                }
+              }
+            };
+            </script>
+            </body>
+            """;
+        var idx = html.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
+        var updated = idx >= 0
+            ? string.Concat(html.AsSpan(0, idx), patch, html.AsSpan(idx + "</body>".Length))
+            : html + patch;
+        return new UTF8Encoding(false).GetBytes(updated);
     }
 
     /// <summary>Expands each <c>.deck-slide</c> containing <c>[data-step]</c> elements into 1 printed page per build step (0..maxStep).</summary>

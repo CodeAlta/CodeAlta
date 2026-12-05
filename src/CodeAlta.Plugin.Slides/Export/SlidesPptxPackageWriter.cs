@@ -493,6 +493,9 @@ public sealed class SlidesPptxPackageWriter
 
             if (hasAnyNotes)
             {
+                // PowerPoint requires notesMaster1.xml to reference its own distinct theme part (theme2.xml),
+                // never the same theme1.xml part referenced by slideMaster1.xml.
+                WriteXmlEntry(zip, "ppt/theme/theme2.xml", w => WriteTheme(w, deck.Theme));
                 WriteXmlEntry(zip, "ppt/notesMasters/notesMaster1.xml", WriteNotesMaster);
                 WriteXmlEntry(zip, "ppt/notesMasters/_rels/notesMaster1.xml.rels", WriteNotesMasterRels);
             }
@@ -908,6 +911,7 @@ public sealed class SlidesPptxPackageWriter
             WriteOverrideType(w, $"/ppt/charts/chart{i}.xml", SlidesPptxChartWriter.ContentTypeChart);
         if (hasAnyNotes)
         {
+            WriteOverrideType(w, "/ppt/theme/theme2.xml", "application/vnd.openxmlformats-officedocument.theme+xml");
             WriteOverrideType(w, "/ppt/notesMasters/notesMaster1.xml", "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml");
             foreach (var idx in slideNotesIndices.OrderBy(static x => x))
                 WriteOverrideType(w, $"/ppt/notesSlides/notesSlide{idx + 1}.xml", "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml");
@@ -1595,6 +1599,40 @@ public sealed class SlidesPptxPackageWriter
         w.WriteStartElement("p", "cSld", NsP);
         w.WriteStartElement("p", "spTree", NsP);
         WriteGroupShapeHeader(w);
+
+        // Standard notes-page slide preview placeholder.
+        w.WriteStartElement("p", "sp", NsP);
+        w.WriteStartElement("p", "nvSpPr", NsP);
+        w.WriteStartElement("p", "cNvPr", NsP);
+        w.WriteAttributeString("id", "2");
+        w.WriteAttributeString("name", "Slide Image Placeholder 1");
+        w.WriteEndElement();
+        w.WriteStartElement("p", "cNvSpPr", NsP);
+        w.WriteStartElement("a", "spLocks", NsA);
+        w.WriteAttributeString("noGrp", "1");
+        w.WriteAttributeString("noRot", "1");
+        w.WriteAttributeString("noChangeAspect", "1");
+        w.WriteEndElement();
+        w.WriteEndElement();
+        w.WriteStartElement("p", "nvPr", NsP);
+        w.WriteStartElement("p", "ph", NsP);
+        w.WriteAttributeString("type", "sldImg");
+        w.WriteEndElement();
+        w.WriteEndElement();
+        w.WriteEndElement();
+        w.WriteStartElement("p", "spPr", NsP);
+        WriteXfrm(w, NsA, 108, 180, 864, 648, 0);
+        w.WriteStartElement("a", "prstGeom", NsA);
+        w.WriteAttributeString("prst", "rect");
+        w.WriteStartElement("a", "avLst", NsA);
+        w.WriteEndElement();
+        w.WriteEndElement();
+        w.WriteEndElement();
+        w.WriteEndElement();
+
+        // Standard notes-page speaker notes body placeholder.
+        WritePlaceholderShape(w, 3, "Notes Placeholder 2", "body", 1, 108, 864, 864, 504, null);
+
         w.WriteEndElement();
         w.WriteEndElement();
 
@@ -1609,7 +1647,7 @@ public sealed class SlidesPptxPackageWriter
     private static void WriteNotesMasterRels(XmlWriter w)
     {
         w.WriteStartElement("Relationships", NsRel);
-        WriteRel(w, "rId1", RelTypeTheme, "../theme/theme1.xml");
+        WriteRel(w, "rId1", RelTypeTheme, "../theme/theme2.xml");
         w.WriteEndElement();
     }
 

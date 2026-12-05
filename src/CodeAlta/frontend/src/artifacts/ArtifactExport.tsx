@@ -1,10 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Checkbox, Dialog, DialogBody, DialogFooter } from "@blueprintjs/core";
+import { Button, Checkbox, Dialog, DialogBody, DialogFooter, Intent, ProgressBar, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { MenuSelect, type MenuSelectOption } from "../inspector/MenuSelect";
 import type { MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
-import type { ArtifactExportFinding, ArtifactExportFormat, ArtifactExportPlace, ArtifactExportPreviewResult, ArtifactExportResult, ArtifactLeaving, ArtifactRevision, ArtifactRevisionsResult } from "./artifactHost";
+import type { ArtifactExportFinding, ArtifactExportFormat, ArtifactExportPlace, ArtifactExportPreviewResult, ArtifactExportProgress, ArtifactExportResult, ArtifactLeaving, ArtifactRevision, ArtifactRevisionsResult } from "./artifactHost";
+
+const REVEAL_STORAGE_KEY = "codealta.artifactExport.revealWhenDone";
+
+function readRevealDefault(): boolean {
+  try {
+    const raw = globalThis.localStorage?.getItem(REVEAL_STORAGE_KEY);
+    return raw === "false" ? false : true;
+  } catch {
+    return true;
+  }
+}
 
 interface ExportOptionField {
   key: string;
@@ -107,16 +118,31 @@ export function findingLine(finding: ArtifactExportFinding): string {
  * drive the window do not answer. For an artifact a store keeps, the revisions of that store are listed on demand;
  * for an artifact of a project that is in none, the commits of git that changed its folder.
  */
-export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, onPush, onDecide, onRevisions, onChanged, onClose }: {
+const OPENABLE_EXPORT_EXT = /\.(?:pptx|pdf|html?|docx|png|jpe?g|webp|gif|svg|md|txt|csv|json|ya?ml|zip)$/i;
+
+/** Returns whether an exported file path has a supported safe document/media extension for OS default-app open. */
+export function isOpenableExportPath(path: string | null | undefined): boolean {
+  return typeof path === "string" && OPENABLE_EXPORT_EXT.test(path.trim());
+}
+
+export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, onExportProgress, onCancelExport, onRevealExport, onOpenExport, onPush, onDecide, onRevisions, onChanged, onClose }: {
   /** Where the artifact can go; null while it is read. */
   leaving: ArtifactLeaving | null;
   /** Whether the artifact is of a project: its history is then the one git keeps of its folder, while no store keeps it. */
   inProject?: boolean;
-  onExport: (format: string, includeReview: boolean, options?: string | null, expectedRevision?: string | null) => Promise<ArtifactExportResult>;
+  onExport: (format: string, includeReview: boolean, options?: string | null, expectedRevision?: string | null, attemptId?: string | null) => Promise<ArtifactExportResult>;
   /** Optional revision-bound preflight loss preview for formats with options. */
   onPreviewExport?: (format: string, includeReview: boolean, options?: string | null) => Promise<ArtifactExportPreviewResult>;
+  /** Optional progress reader polled while an export runs. */
+  onExportProgress?: () => Promise<ArtifactExportProgress | null>;
+  /** Optional handler to abort an in-flight export attempt. */
+  onCancelExport?: (attemptId?: string | null) => Promise<boolean>;
+  /** Optional handler to reveal the exported file in the OS file manager. */
+  onRevealExport?: (path: string) => Promise<boolean>;
+  /** Optional handler to open the exported file externally. */
+  onOpenExport?: (path: string) => Promise<boolean>;
   /** Keeps the artifact in a place of a store. */
-  onPush: (place: ArtifactExportPlace, includeReview: boolean) => Promise<ArtifactExportResult>;
+  onPush: (place: ArtifactExportPlace, includeReview: boolean, attemptId?: string | null) => Promise<ArtifactExportResult>;
   /** The decision of the person for what waits to leave. */
   onDecide: (exportId: string, allow: boolean) => Promise<ArtifactExportResult>;
   /** The revisions the store of the artifact keeps, or the commits of git that changed its folder. */
@@ -130,9 +156,13 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
   // What is chosen: `format:<id>`, or a place by what names it (`placeKey`), which a list read again in another order does not change.
   const [choice, setChoice] = useState("");
   const [review, setReview] = useState(false);
+  const [revealWhenDone, setRevealWhenDone] = useState<boolean>(readRevealDefault);
   const [optionValuesByFormat, setOptionValuesByFormat] = useState<Record<string, Record<string, string | boolean>>>({});
   const [previewState, setPreviewState] = useState<Readonly<{ key: string; status: "loading" | "ready" | "unavailable" | "failed"; result: ArtifactExportPreviewResult | null }> | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [progress, setProgress] = useState<ArtifactExportProgress | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
   // The export that waits for a decision, and what was found in it.
   const [waiting, setWaiting] = useState<Readonly<{ exportId: string; findings: readonly ArtifactExportFinding[] }> | null>(null);
   // What was found in an export that ended: nothing is to be decided, it is said.
@@ -197,15 +227,39 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
   );
   // Whether what last ran was a push: its failures are those of a store.
   const pushed = useRef(false);
+  const attemptIdRef = useRef<string | null>(null);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
   // An export that waits is answered when the strip goes: nothing leaves without the person. One that says it waits
   // after the strip went (it was still being prepared) is answered then.
   const unanswered = useRef<string | null>(null);
   const gone = useRef(false);
   const decides = useRef(onDecide); decides.current = onDecide;
+  const revealRef = useRef(revealWhenDone); revealRef.current = revealWhenDone;
+  const onRevealRef = useRef(onRevealExport); onRevealRef.current = onRevealExport;
+  const onCancelRef = useRef(onCancelExport); onCancelRef.current = onCancelExport;
   useEffect(() => {
     gone.current = false;
     return () => { gone.current = true; if (unanswered.current) void decides.current(unanswered.current, false); unanswered.current = null; };
   }, []);
+
+  // Poll live export progress strictly while an export is actively running.
+  useEffect(() => {
+    if (!busy || waiting || !onExportProgress) {
+      setProgress(null);
+      return;
+    }
+    let alive = true;
+    const poll = () => {
+      void onExportProgress().then(snap => {
+        if (alive && snap?.active) setProgress(snap);
+      });
+    };
+    poll();
+    const timer = window.setInterval(poll, 350);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [busy, waiting, onExportProgress]);
+
   const took = (result: ArtifactExportResult) => {
     if (gone.current) {
       if (result.status === "secrets" && result.exportId) void decides.current(result.exportId, false);
@@ -214,21 +268,63 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
 
     if (result.status === "changed") onChanged?.();
     setBusy(false);
+    setCancelling(false);
+    setProgress(null);
     setLosses(result.losses);
     setTotalLossCount(result.totalLossCount ?? result.losses.length);
     const waits = result.status === "secrets" && result.exportId ? { exportId: result.exportId, findings: result.findings } : null;
     setWaiting(waits); unanswered.current = waits?.exportId ?? null;
     setRefused(result.status === "too_many" || result.status === "declined" ? result.findings : null);
-    if (result.status === "ok") { setWritten(result.file ?? ""); setStored(result.stored ?? null); } else setProblem(exportProblem(result.status, pushed.current));
+    if (result.status === "ok") {
+      setWritten(result.file ?? "");
+      setStored(result.stored ?? null);
+      if (!result.stored && result.file && revealRef.current) {
+        void onRevealRef.current?.(result.file);
+      }
+    } else {
+      setProblem(exportProblem(result.status, pushed.current));
+    }
   };
   const run = () => {
     if (!chosen || busy) return;
-    setBusy(true); setProblem(null); setWritten(null); setStored(null); setRefused(null);
+    const attemptId = globalThis.crypto?.randomUUID?.() ?? `exp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    attemptIdRef.current = attemptId;
+    setBusy(true); setCancelling(false); setProgress(null); setCopiedPath(false); setProblem(null); setWritten(null); setStored(null); setRefused(null);
     pushed.current = !!place;
     const expectedRev = preview?.status === "ok" && preview.revision ? preview.revision : undefined;
     void (place
-      ? onPush(place, review)
-      : onExport(chosen.slice(7), review, currentOptionsJson ?? undefined, expectedRev)).then(took);
+      ? onPush(place, review, attemptId)
+      : onExport(chosen.slice(7), review, currentOptionsJson ?? undefined, expectedRev, attemptId)).then(result => {
+        if (attemptIdRef.current === attemptId) attemptIdRef.current = null;
+        took(result);
+      });
+  };
+  const cancelActive = () => {
+    if (waiting) { decide(false); return; }
+    if (busy) {
+      if (!cancelling && onCancelRef.current) {
+        const targetAttempt = attemptIdRef.current;
+        setCancelling(true);
+        void onCancelRef.current(targetAttempt).then(ok => {
+          if (!ok && !gone.current && busyRef.current && attemptIdRef.current === targetAttempt) {
+            setCancelling(false);
+          }
+        }, () => {
+          if (!gone.current && busyRef.current && attemptIdRef.current === targetAttempt) {
+            setCancelling(false);
+          }
+        });
+      }
+      return;
+    }
+    onClose();
+  };
+  const copyWrittenPath = () => {
+    if (!written) return;
+    void navigator.clipboard?.writeText(written).then(() => {
+      setCopiedPath(true);
+      window.setTimeout(() => { if (!gone.current) setCopiedPath(false); }, 1800);
+    }, () => undefined);
   };
   const listRevisions = () => {
     if (revisions === "loading") return;
@@ -250,15 +346,56 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
     ...places.map(candidate => ({ value: placeKey(candidate), label: placeLabel(candidate, store => t("New revision in {store}", { store })), group: t("A store") })),
   ];
   const done = written !== null || !!refused;
-  const close = () => { if (waiting) decide(false); else onClose(); };
+  const canCancelBusy = busy && !waiting && Boolean(onCancelExport);
+  const close = () => { if (waiting) decide(false); else if (busy) cancelActive(); else onClose(); };
+  const progressRatio = progress && typeof progress.completed === "number" && typeof progress.total === "number" && progress.total > 0
+    ? Math.max(0, Math.min(1, progress.completed / progress.total))
+    : undefined;
 
   // The dialog carries the class of the export: what is in it (its lists, its buttons, what it says) is found under it.
   return <Dialog isOpen className="artifact-export" title={t("Export the artifact")} icon={<AppIcon name="download" size={18} />}
-    canOutsideClickClose={!busy && !waiting} canEscapeKeyClose={!busy} isCloseButtonShown={!busy} onClose={close}>
+    canOutsideClickClose={!busy && !waiting} canEscapeKeyClose={!busy || canCancelBusy} isCloseButtonShown={!busy || canCancelBusy} onClose={close}>
     <DialogBody className="artifact-export-body">
-      {written !== null ? <p role="status">{stored
-          ? t(stored.conflict ? "Kept in {place}. Somebody else saved there at the same time: the store keeps what both wrote." : "Kept in {place}", { place: written })
-          : t("Exported to {file}", { file: written })}</p>
+      {written !== null ? (
+        stored ? (
+          <p role="status">{t(stored.conflict ? "Kept in {place}. Somebody else saved there at the same time: the store keeps what both wrote." : "Kept in {place}", { place: written })}</p>
+        ) : (
+          <div className="artifact-export-done">
+            <p role="status">{t("Exported to {file}", { file: written })}</p>
+            {written && (
+              <div className="artifact-export-path-row">
+                {onOpenExport && isOpenableExportPath(written) ? (
+                  <button
+                    type="button"
+                    className="artifact-export-path-link"
+                    title="Open exported file"
+                    onClick={() => void onOpenExport(written)}
+                  >
+                    <code>{written}</code>
+                  </button>
+                ) : (
+                  <code className="artifact-export-path-text">{written}</code>
+                )}
+                <div className="artifact-export-path-actions">
+                  <Tooltip content={copiedPath ? "Copied" : "Copy file path"}>
+                    <Button size="small" minimal icon={<AppIcon name={copiedPath ? "check" : "copy"} size={13} />} text={copiedPath ? "Copied" : "Copy"} onClick={copyWrittenPath} />
+                  </Tooltip>
+                  {onOpenExport && isOpenableExportPath(written) && (
+                    <Tooltip content="Open file with default app">
+                      <Button size="small" minimal icon={<AppIcon name="openExternal" size={13} />} text="Open" onClick={() => void onOpenExport(written)} />
+                    </Tooltip>
+                  )}
+                  {onRevealExport && (
+                    <Tooltip content="Show in file explorer">
+                      <Button size="small" minimal icon={<AppIcon name="folder" size={13} />} text="Show in folder" onClick={() => void onRevealExport(written)} />
+                    </Tooltip>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )
+      )
         : found && found.length > 0 ? <>
           <p role="alert">{t(found.length === 1 ? "{count} secret was found in what would leave. Nothing was written." : "{count} secrets were found in what would leave. Nothing was written.", { count: found.length })}</p>
           <ul className="artifact-export-findings">{found.map((finding, index) => <li key={`${index}:${findingLine(finding)}`}>{findingLine(finding)}</li>)}</ul>
@@ -302,7 +439,36 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
               >{field.label}</Checkbox>
             ))}
             <Checkbox checked={review} disabled={busy} onChange={event => setReview(event.currentTarget.checked)}>{t("With its comments")}</Checkbox>
+            {!place && onRevealExport && (
+              <Checkbox
+                checked={revealWhenDone}
+                disabled={busy}
+                onChange={event => {
+                  const next = event.currentTarget.checked;
+                  setRevealWhenDone(next);
+                  try { globalThis.localStorage?.setItem(REVEAL_STORAGE_KEY, String(next)); } catch { /* ignore */ }
+                }}
+              >
+                Show in folder when done
+              </Checkbox>
+            )}
           </div>
+          {busy && (
+            <div className="artifact-export-progress" role="status" aria-live="polite">
+              <div className="artifact-export-progress-head">
+                <span>{cancelling ? "Cancelling export…" : (progress?.message || "Exporting…")}</span>
+                {progressRatio !== undefined && (
+                  <span className="artifact-export-progress-pct">{Math.round(progressRatio * 100)}%</span>
+                )}
+              </div>
+              <ProgressBar
+                intent={cancelling ? Intent.WARNING : Intent.PRIMARY}
+                value={progressRatio}
+                stripes={progressRatio === undefined || progressRatio < 1}
+                animate={progressRatio === undefined || progressRatio < 1}
+              />
+            </div>
+          )}
         </>}
       {!done && !found && activePreview?.status === "loading" && (
         <p className="artifact-trust-note" role="status">Checking what this format keeps…</p>
@@ -336,7 +502,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
       </>}
     </DialogBody>
     <DialogFooter actions={done ? <Button intent="primary" onClick={onClose}>{t("Close")}</Button> : <>
-      <Button disabled={busy} onClick={close}>{t("Cancel")}</Button>
+      <Button disabled={(busy && !canCancelBusy) || cancelling} onClick={close}>{cancelling ? "Cancelling…" : t("Cancel")}</Button>
       {waiting ? <Button intent="warning" variant="outlined" disabled={busy} onClick={() => decide(true)}>{t("Let them leave…")}</Button>
         : <Button intent="primary" disabled={busy || !chosen || previewBlocksExport} onClick={run}>{t(place ? "Keep in the store" : "Export…")}</Button>}
     </>}>

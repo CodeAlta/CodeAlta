@@ -187,6 +187,16 @@
 .artifact-export-label { color: var(--muted); }
 .artifact-export-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 16px; }
 .artifact-export-checks .bp6-checkbox { margin: 0; }
+.artifact-export-progress { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+.artifact-export-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text); }
+.artifact-export-progress-pct { color: var(--muted); font-variant-numeric: tabular-nums; }
+.artifact-export-done { display: grid; gap: 8px; }
+.artifact-export-path-row { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); }
+.artifact-export-path-link { all: unset; cursor: pointer; display: block; text-align: left; }
+.artifact-export-path-link code, .artifact-export-path-text { display: block; font-family: var(--code-font); font-size: 12px; line-height: 1.4; color: var(--accent); word-break: break-all; }
+.artifact-export-path-link:hover code { text-decoration: underline; }
+.artifact-export-path-text { color: var(--text); }
+.artifact-export-path-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .artifact-export-findings { max-height: 180px; margin: 4px 0 0; padding-inline-start: 18px; overflow: auto; color: var(--muted); font-family: var(--code-font); font-size: 12px; }
 /* A line between the bar and the page: a decision that failed, or a link the page proposes. */
 .artifact-strip { display: flex; align-items: center; gap: 10px; flex: none; margin: 0; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; }

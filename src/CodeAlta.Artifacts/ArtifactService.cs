@@ -1652,14 +1652,20 @@ public sealed partial class ArtifactService
         => ExportAsync(folder, format, outputPath, includeReview, exportOptions, consent, projectPath, replace, expectedRevision: null, cancellationToken);
 
     /// <summary>Exports an artifact to a file, optionally refusing with <see cref="ArtifactConflictException"/> if the artifact's revision changed since <paramref name="expectedRevision"/>.</summary>
-    public async ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
+    public ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
         string? projectPath, bool replace, string? expectedRevision, CancellationToken cancellationToken)
+        => ExportAsync(folder, format, outputPath, includeReview, exportOptions, consent, projectPath, replace, expectedRevision, onProgress: null, cancellationToken);
+
+    /// <summary>Exports an artifact to a file with optional progress reporting and revision locking.</summary>
+    public async ValueTask<ArtifactExportResult> ExportAsync(string folder, string format, string outputPath, bool includeReview, JsonElement? exportOptions, ArtifactSecretConsent? consent,
+        string? projectPath, bool replace, string? expectedRevision, Action<ArtifactExportProgress>? onProgress, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(format);
         ArgumentException.ThrowIfNullOrEmpty(outputPath);
         var full = FullPath(folder);
         var output = Path.GetFullPath(outputPath);
         if (IsWithin(output, full)) throw new ArgumentException("The export of an artifact is not written inside the artifact.", nameof(outputPath));
+        onProgress?.Invoke(new ArtifactExportProgress("Preparing export…"));
         using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
         var artifact = Read(full, projectPath);
         if (expectedRevision is not null && !string.Equals(artifact.Revision, expectedRevision, StringComparison.Ordinal))
@@ -1684,6 +1690,7 @@ public sealed partial class ArtifactService
             Directory.CreateDirectory(copy);
             CopyContent(full, copy, includeReview, cancellationToken);
             CarryDeclaredLibraries(copy, manifest, cancellationToken);
+            onProgress?.Invoke(new ArtifactExportProgress("Scanning files for secrets…"));
             var findings = new List<ArtifactSecretFinding>();
             foreach (var file in ArtifactArchive.ListContent(copy, includeReview, []))
             {
@@ -1699,12 +1706,14 @@ public sealed partial class ArtifactService
             IReadOnlyList<ArtifactProblem> losses;
             string digest;
             long bytes;
+            onProgress?.Invoke(new ArtifactExportProgress($"Exporting {exporter.DisplayName}…"));
             await using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
-                losses = await exporter.Handler.ExportAsync(new ArtifactExportContext(copy, Clone(manifest)) { Options = exportOptions, IncludeReview = includeReview }, stream, cancellationToken)
+                losses = await exporter.Handler.ExportAsync(new ArtifactExportContext(copy, Clone(manifest)) { Options = exportOptions, IncludeReview = includeReview, ReportProgress = onProgress }, stream, cancellationToken)
                     .ConfigureAwait(false) ?? [];
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 bytes = stream.Length;
+                onProgress?.Invoke(new ArtifactExportProgress("Finalizing export…"));
                 // The file itself too: an exporter could have written a secret into it that the copy did not hold.
                 findings.AddRange(await ScanExportAsync(Path.GetFileName(output), stream, known, cancellationToken).ConfigureAwait(false));
                 // A format that keeps the files of the artifact (a zip) holds each secret once: it is told once.
