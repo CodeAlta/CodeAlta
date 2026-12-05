@@ -192,7 +192,7 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
                   blocked={authorizationBlocked(original, dirty)} onChanged={reload} /></FormGroup>}
             </>}
             {original && !original.shadowed && <FormGroup label={t("Tools")} className="settings-editor-wide mcp-tools-group">
-              <McpServerTools key={mcpServerId(original)} epoch={epoch} projectId={projectId} server={original} api={api} busy={busy}
+              <McpServerTools key={`${epoch}:${projectId}:${mcpServerId(original)}`} epoch={epoch} projectId={projectId} server={original} api={api} busy={busy}
                 blocked={mcpServerTestBlocked(original, dirty)} onToggle={(tool, enabled) => void toggleTool(original, tool, enabled)}
                 onListed={() => { keepForm.current = true; reload(); }} /></FormGroup>}
           </SectionCard>

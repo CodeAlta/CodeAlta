@@ -680,8 +680,9 @@ internal sealed class McpServersService
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var tool in listed?.Tools ?? [])
         {
-            // A name its switch could not send back is counted, never shortened into another one.
-            if (tools.Count >= MaximumTools || !ValidTool(tool.Name) || !names.Add(tool.Name))
+            // Every listed name is known, shown or not, so that none is taken below for a name only the policy holds. A name
+            // its switch could not send back is counted, never shortened into another one, as is a tool past the limit.
+            if (!names.Add(tool.Name) || !ValidTool(tool.Name) || tools.Count >= MaximumTools)
             {
                 omitted++;
                 continue;
@@ -691,9 +692,12 @@ internal sealed class McpServersService
                 row.AllowedTools.Count > 0 && !row.AllowedTools.Contains(tool.Name, StringComparer.Ordinal)));
         }
 
-        foreach (var name in row.DisabledTools.Where(ValidTool).Take(MaximumDisabledTools))
+        var unlisted = 0;
+        foreach (var name in row.DisabledTools.Where(ValidTool))
         {
-            if (names.Add(name)) tools.Add(new(name, null, null, false, false, false));
+            if (!names.Add(name)) continue;
+            if (unlisted++ < MaximumDisabledTools) tools.Add(new(name, null, null, false, false, false));
+            else omitted++;
         }
 
         return [.. tools];
@@ -899,7 +903,7 @@ internal sealed record McpServersListResponse(string Status, string? ProjectId, 
 /// <c>Source</c> is the short name of that file, or null for a built-in definition. Only a definition from
 /// CodeAlta's file can be changed or removed here. <c>Tools</c> are the tools of a definition in effect, as CodeAlta
 /// listed them at <c>ToolsListedAt</c> (null when it never did for the definition as it is now), with the names
-/// only <c>disabled_tools</c> holds; <c>ToolsOmitted</c> counts the listed tools that are left out.
+/// only <c>disabled_tools</c> holds; <c>ToolsOmitted</c> counts the tools and the names that are left out.
 /// </summary>
 internal sealed record McpServerEntry(string Key, string Scope, string Transport, string? Command, IReadOnlyList<string> Arguments,
     bool ArgumentsRedacted, string? WorkingDirectory, string? Url, bool UrlRedacted, bool Enabled, bool OverridesGlobal, bool Shadowed,

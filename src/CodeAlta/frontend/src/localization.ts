@@ -373,6 +373,7 @@ export const messages = dictionary({
   "Not supported": ["No compatible", "Non pris en charge", "Nicht unterstützt", "未対応", "不支持"],
   // The tools of the selected server: the ones CodeAlta last listed, each with a switch, and the test that lists them.
   "Its tools have not been listed yet.": ["Sus herramientas aún no se han listado.", "Ses outils n'ont pas encore été listés.", "Seine Tools wurden noch nicht aufgelistet.", "ツールはまだ一覧化されていません。", "其工具尚未列出。"],
+  "The server lists {count} tools.": ["El servidor ofrece {count} herramientas.", "Le serveur propose {count} outils.", "Der Server bietet {count} Werkzeuge.", "サーバーは {count} 個のツールを提供しています。", "服务器提供 {count} 个工具。"],
   "The server lists no tools.": ["El servidor no ofrece herramientas.", "Le serveur ne propose aucun outil.", "Der Server listet keine Tools auf.", "サーバーにツールはありません。", "服务器未列出任何工具。"],
   "Not listed": ["No listada", "Non listé", "Nicht aufgelistet", "一覧にありません", "未列出"],
   "Enable the server before testing.": ["Activa el servidor antes de probar.", "Activez le serveur avant de tester.", "Aktivieren Sie den Server vor dem Testen.", "テストの前にサーバーを有効にしてください。", "请先启用服务器再测试。"],

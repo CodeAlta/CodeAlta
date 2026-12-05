@@ -252,6 +252,25 @@ public sealed class McpServersRpcTests
     }
 
     [TestMethod]
+    public async Task List_CountsTheToolsPastItsLimits_AndNeverTakesAListedToolForANameOfThePolicyAlone()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        File.WriteAllText(fixture.GlobalJson, """{"mcpServers":{"many":{"command":"npx"}}}""");
+        var listed = Enumerable.Range(0, McpServersService.MaximumTools + 2).Select(static index => $"tool-{index:000}").ToArray();
+        fixture.ListTools("many", listed);
+        // The policy turns off the last listed tool, which is past the limit of the listing, and more names than are shown.
+        var gone = Enumerable.Range(0, 130).Select(static index => $"gone-{index:000}").ToArray();
+        File.WriteAllText(fixture.GlobalPolicy, $"[plugins.mcp.servers.many]\ndisabled_tools = [{string.Join(", ", gone.Prepend(listed[^1]).Select(static name => $"\"{name}\""))}]\n");
+
+        var server = (await fixture.Service.ListAsync(new(Epoch, null), default)).Servers.Single();
+
+        Assert.AreEqual(McpServersService.MaximumTools, server.Tools.Count(static tool => tool.Listed));
+        Assert.IsFalse(server.Tools.Any(tool => tool.Name == listed[^1]), "A listed tool past the limit is counted, not shown as a name the server does not list.");
+        Assert.AreEqual(128, server.Tools.Count(static tool => !tool.Listed));
+        Assert.AreEqual(2 + 2, server.ToolsOmitted, "Two listed tools and two names of the policy are left out, and counted.");
+    }
+
+    [TestMethod]
     public async Task SetToolEnabled_WritesOrRemovesTheToolInDisabledToolsOfTheScope()
     {
         Assert.AreEqual("unavailable", (await new McpServersService().SetToolEnabledAsync(new(Epoch, null, "Global", "docs", "search", false), default)).Status);
@@ -366,6 +385,16 @@ public sealed class McpServersRpcTests
             await Task.Delay(Timeout.Infinite, token);
             return Result(McpManagementTestStatus.Succeeded);
         });
+        // The page that leaves the server ends its call: the test ends with it, and the next one runs.
+        using (var leaving = new CancellationTokenSource())
+        {
+            var left = slow.TestAsync(new(Epoch, null, "Global", "local"), leaving.Token);
+            await started.Task.WithinAsync(TestTime.Seconds(30));
+            leaving.Cancel();
+            Assert.AreEqual("canceled", (await left.WithinAsync(TestTime.Seconds(30))).Status);
+        }
+
+        started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var first = slow.TestAsync(new(Epoch, null, "Global", "local"), default);
         await started.Task.WithinAsync(TestTime.Seconds(30));
         Assert.AreEqual("busy", (await slow.TestAsync(new(Epoch, null, "Global", "remote"), default)).Status);

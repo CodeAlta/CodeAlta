@@ -10,8 +10,8 @@ type Api = Pick<typeof McpServersClient, "test">;
 /**
  * The tools of a saved MCP server: the ones CodeAlta last listed, each with the name agents call it by and a switch
  * that turns it off or on again, and the test that connects to the server and lists them. A tool turned off stays in
- * the list, as does a name the policy turns off and the server does not list. Mount it with a key per server, so that
- * leaving a server ends its test.
+ * the list, as does a name the policy turns off and the server does not list. Mount it with a key per server of a
+ * project and a host, so that leaving a server ends its test.
  */
 export function McpServerTools({ epoch, projectId, server, api, busy, blocked, onToggle, onListed }: {
   epoch: string | null; projectId: string | null;
@@ -40,7 +40,8 @@ export function McpServerTools({ epoch, projectId, server, api, busy, blocked, o
       // The call ends with the test: the server has the time its policy gives it to start.
       const reply = await api.test({ expectedEpoch: epoch, projectId, scope: server.scope, key: server.key, origin: server.origin }, { signal: abort.signal });
       if (abort.signal.aborted || !alive.current) return;
-      setNotice(mcpServerTestFailure(reply.status, reply.detail));
+      // A test that lists the tools the page already shows changes nothing there: it says what the server answered.
+      setNotice(reply.status === "ok" ? { key: "The server lists {count} tools.", intent: "success", values: { count: reply.tools } } : mcpServerTestFailure(reply.status, reply.detail));
       if (reply.status === "ok") onListed();
     } catch {
       if (alive.current && !abort.signal.aborted) setNotice({ key: "The server could not be tested.", intent: "danger" });
@@ -57,7 +58,7 @@ export function McpServerTools({ epoch, projectId, server, api, busy, blocked, o
       <span className="bp6-text-muted" role="status">{listed ? t("Tools listed {time}", { time: listed }) : t("Its tools have not been listed yet.")}</span>
       <Button size="small" loading={testing} disabled={!!blocked || busy} title={blocked ? t(blocked) : undefined} onClick={() => void test()}>{t("Test")}</Button>
     </div>
-    {notice && !testing && <Callout compact intent={notice.intent} role="alert">
+    {notice && !testing && <Callout compact intent={notice.intent} role={notice.intent === "success" ? "status" : "alert"}>
       {t(notice.key, notice.values)}{notice.detail && <div className="config-editor-diagnostic">{notice.detail}</div>}</Callout>}
     {server.tools.length > 0 ? <ul className="mcp-tools-list" aria-label={t("Tools")}>
       {server.tools.map(tool => {

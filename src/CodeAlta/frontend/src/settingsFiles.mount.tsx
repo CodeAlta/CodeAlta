@@ -85,6 +85,8 @@ const mcpTool = (server: string, name: string, change: Partial<McpServerTool> = 
 // The servers as the host lists them now: a switch of a tool and a test change them, as the host would.
 const mcpState = {
   toolStatus: "ok", testStatus: "ok", testDetail: null as string | null, holdTest: false, pendingTests: [] as (() => void)[],
+  /** Whether the page ended each test it asked for, in order: a host ends a test with its call. */
+  testSignals: [] as AbortSignal[],
   servers: [
     { ...mcpServer("local", "Project", "CodeAlta", ".alta/mcp.json"), toolsListedAt: "2026-10-23T10:00:00Z", toolsOmitted: 2, tools: [
       mcpTool("local", "lookup"), mcpTool("local", "search", { enabled: false }), mcpTool("local", "write", { excluded: true }),
@@ -95,8 +97,8 @@ const mcpState = {
     mcpServer("safari", "Global", "Common", null),
   ] as McpServerEntry[],
 };
-const mcpChange = (request: { key: string; scope: string; origin: string }, change: (server: McpServerEntry) => McpServerEntry) => {
-  mcpState.servers = mcpState.servers.map(server => server.key === request.key && server.scope === request.scope && server.origin === request.origin ? change(server) : server);
+const mcpChange = (request: { key: string | null; scope: string | null; origin: string | null }, change: (server: McpServerEntry) => McpServerEntry) => {
+  mcpState.servers = mcpState.servers.map(server => server.key === request.key && server.scope === request.scope && server.origin === (request.origin ?? "CodeAlta") ? change(server) : server);
 };
 const mcpApi = {
   ...mcpServers,
@@ -109,12 +111,16 @@ const mcpApi = {
       .filter(tool => tool.name !== request.tool || tool.listed || !request.enabled).map(tool => tool.name === request.tool ? { ...tool, enabled: request.enabled } : tool) }));
     return { status: mcpState.toolStatus, message: null };
   }),
-  test: called("mcp.test", async request => {
+  test: async (request, options) => {
+    state.calls.push({ method: "mcp.test", request });
+    const signal = options?.signal ?? new AbortController().signal;
+    mcpState.testSignals.push(signal);
     if (mcpState.holdTest) await new Promise<void>(resolve => mcpState.pendingTests.push(resolve));
+    if (signal.aborted) return { status: "canceled", tools: 0, detail: null };
     if (mcpState.testStatus !== "ok") return { status: mcpState.testStatus, tools: 0, detail: mcpState.testDetail };
     mcpChange(request, server => ({ ...server, toolsListedAt: "2026-10-24T08:30:00Z", tools: [mcpTool(server.key, "fetch"), mcpTool(server.key, "index")] }));
     return { status: "ok", tools: 2, detail: null };
-  }),
+  },
 } satisfies typeof mcpServers;
 const api = {
   list: called("list", () => ({ status: "ok", projectId: "p", plugins: state.listed, omitted: 0, problems: state.problems })),

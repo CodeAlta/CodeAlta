@@ -506,14 +506,30 @@ test("a settings page says where its files are, and opens, copies and shows them
       await act(`${fixture}.mcp.testStatus = "test_failed"; ${fixture}.mcp.testDetail = "MCP server 'docs' did not start."; ${testButton}.click()`);
       await until(`${detail}.querySelector('.mcp-tools [role=alert]')?.textContent === "The server could not be tested.MCP server 'docs' did not start."`, "the failure is said in place");
       assert.equal(await evaluate(`${detail}.querySelector('.mcp-tools-list')`), null);
-      // While a test runs its button waits; once it answers, the tools are listed, each with its switch.
+      // While a test runs its button waits. Leaving the server ends the test: the host is told, and nothing is listed.
       await act(`${fixture}.mcp.testStatus = "ok"; ${fixture}.mcp.holdTest = true; ${testButton}.click()`);
       await until(`${testButton}.classList.contains('bp6-loading') && ${detail}.querySelector('.mcp-tools [role=alert]') === null`, "the test runs");
+      await act(`${list}[0].click()`);
+      await until(`${detail}.querySelector('#mcp-key')?.value === 'local' && ${fixture}.mcp.testSignals.at(-1).aborted`, "the test of the server that was left is ended");
+      await act(`${fixture}.mcp.pendingTests.splice(0).forEach(resolve => resolve()); ${list}[1].click()`);
+      await until(`${detail}.querySelector('#mcp-key')?.value === 'docs' && ${detail}.querySelector('.mcp-tools-bar [role=status]')?.textContent === 'Its tools have not been listed yet.'`);
+      assert.equal(await evaluate(`${testButton}.classList.contains('bp6-loading')`), false);
+      // Once a test answers, the tools are listed, each with its switch, and the page says what the server answered.
+      await act(`${testButton}.click()`);
+      await until(`${testButton}.classList.contains('bp6-loading')`, "the test runs");
       await act(`${fixture}.mcp.holdTest = false; ${fixture}.mcp.pendingTests.splice(0).forEach(resolve => resolve())`);
       await until(`${tools}.length === 2 && ${detail}.querySelector('.mcp-tools-bar [role=status]').textContent.startsWith('Tools listed ')`, "the tools the test listed are shown");
+      assert.equal(await evaluate(`${detail}.querySelector('.mcp-tools > .bp6-callout[role=status]')?.textContent`), "The server lists 2 tools.");
       assert.deepEqual(await evaluate(`${tools}.map(row => [row.querySelector('.mcp-tool-name code').textContent, row.querySelector('.mcp-tool-alias').textContent, row.querySelector('input').checked])`),
         [["fetch", "mcp__docs__fetch", true], ["index", "mcp__docs__index", true]]);
-      assert.deepEqual(await evaluate(calls("mcp.test")), [1, 2].map(() => ({ expectedEpoch: "epoch", projectId: "p", scope: "Project", key: "docs", origin: "Common" })));
+      assert.deepEqual(await evaluate(calls("mcp.test")), [1, 2, 3].map(() => ({ expectedEpoch: "epoch", projectId: "p", scope: "Project", key: "docs", origin: "Common" })));
+      // The same server of another project is another one: its tools and its test are its own.
+      await act(`${fixture}.mcp.holdTest = true; ${testButton}.click()`);
+      await until(`${testButton}.classList.contains('bp6-loading')`);
+      await act(`${fixture}.setProjectId("q")`);
+      await until(`${fixture}.mcp.testSignals.at(-1).aborted && !${testButton}.classList.contains('bp6-loading')`, "a test does not go on in the page of another project");
+      await act(`${fixture}.mcp.holdTest = false; ${fixture}.mcp.pendingTests.splice(0).forEach(resolve => resolve()); ${fixture}.setProjectId("p")`);
+      await until(`${detail}.querySelector('#mcp-key')?.value === 'docs' && ${tools}.length === 2`);
 
       // An overridden definition has no tools of its own: they are those of the definition in use.
       await act(`${list}[2].click()`);
