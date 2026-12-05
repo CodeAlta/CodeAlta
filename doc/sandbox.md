@@ -95,8 +95,10 @@ Bubblewrap on Linux. Invariants:
   its programs on the desktop of the user, where it waits for an answer while the command of the agent never ends.
   mxc starts the program with the error mode of CodeAlta, which is left as it is, and a shell such as Windows
   PowerShell resets the one its programs inherit. So the first program of a container joins a job whose limit ends a
-  process at an unhandled exception, with the code of the exception (`ShellProcessJob`), and everything it starts is
-  in that job. The shell of a command outside a sandbox joins such a job too.
+  process at an unhandled exception, with the code of the exception (`ShellProcessJob`), and what it starts from then
+  on is in that job: the worker starts nothing before CodeAlta writes to it, while the CLI of a provider, started
+  directly, may start a program before it has joined. The shell of a command outside a sandbox joins such a job too,
+  as soon as it started.
 
 ## The worker and the routing
 

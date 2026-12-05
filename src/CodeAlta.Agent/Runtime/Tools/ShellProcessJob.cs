@@ -14,7 +14,8 @@ namespace CodeAlta.Agent.Runtime.Tools;
 /// exception: Windows shows no crash dialog for it and starts no debugger, which would wait for an answer on the desktop
 /// of the user while the command of an agent never ends. The limit of the job says so for every process in it, also
 /// behind a shell that resets the error mode its programs inherit, as Windows PowerShell does. The first program of a
-/// sandbox joins such a job for that alone (<c>MxcSandboxBackend</c>).
+/// sandbox joins such a job for that alone (<c>MxcSandboxBackend</c>). As for the tree of a command, a process that
+/// started, or crashed, before its parent joined the job is not covered.
 /// Closing the job leaves its processes running: a command may start a program meant to outlive it. A process that
 /// started before the shell joined the job is not in it; the shell starts in a fraction of a second, long before it runs
 /// the command. macOS and Linux have none: the shell shares the process group of the application, and
@@ -38,12 +39,14 @@ internal sealed class ShellProcessJob : IDisposable
         if (!OperatingSystem.IsWindows()) return null;
         try
         {
+            // Taken first: a process that already exited, or whose handle is refused, leaves no job behind.
+            var processHandle = process.Handle;
             var handle = CreateJobObject(0, 0);
             if (handle == 0) return null;
             // A job that cannot take the limit still holds the tree of the command, as before.
             var limits = new ExtendedLimitInformation { LimitFlags = DieOnUnhandledException };
             _ = SetInformationJobObject(handle, ExtendedLimitInformationClass, ref limits, (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<ExtendedLimitInformation>());
-            if (AssignProcessToJobObject(handle, process.Handle) == 0)
+            if (AssignProcessToJobObject(handle, processHandle) == 0)
             {
                 CloseHandle(handle);
                 return null;
@@ -51,9 +54,9 @@ internal sealed class ShellProcessJob : IDisposable
 
             return new ShellProcessJob(handle);
         }
-        catch (Exception exception) when (exception is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or DllNotFoundException or EntryPointNotFoundException)
         {
-            // The shell already exited, or the system does not have the calls.
+            // The process already exited or refuses its handle, or the system does not have the calls.
             return null;
         }
     }
