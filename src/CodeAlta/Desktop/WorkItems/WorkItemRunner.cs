@@ -51,12 +51,9 @@ internal sealed class WorkItemRunner : IWorkItemRunner
     public async Task<WorkItemStartResult> StartAsync(ProjectDescriptor project, string kind, string id, bool worktree, string? likeSessionId, WorkItemSelection? asked, SessionStartSettings? settings)
     {
         ArgumentNullException.ThrowIfNull(project);
-        var task = kind == WorkItemKinds.Task ? _items.GetTask(project, id) : null;
-        var plan = kind == WorkItemKinds.Plan ? _items.GetPlan(project, id) : null;
-        if (task is null && plan is null) return new(null, "The item is no longer there.", "not_found");
+        if (_items.GetHandover(project, kind, id) is not { } handover) return new(null, "The item is no longer there.", "not_found");
 
-        var started = await _starter.StartAsync(project, WorkItemPrompts.SessionTitle(task?.Title ?? plan!.Title),
-            folder => task is not null ? WorkItemPrompts.ForTask(task) : WorkItemPrompts.ForPlan(plan!, project.ProjectPath, folder),
+        var started = await _starter.StartAsync(project, handover.SessionTitle, handover.Prompt,
             worktree, likeSessionId, "workitem", Model(new(asked, _items.GetLink(project.Id, kind, id)?.RunsWith))).ConfigureAwait(false);
         if (started is { Problem: null, SessionId: { } sessionId }) _items.SetRunner(project.Id, kind, id, sessionId);
         return new(started.SessionId, started.Problem, started.Reason);

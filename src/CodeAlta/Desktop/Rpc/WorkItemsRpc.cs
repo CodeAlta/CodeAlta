@@ -176,9 +176,8 @@ internal sealed class WorkItemsService
             case "start_here":
             {
                 if (request.SessionId is null) return new("invalid_request");
-                var prompt = task
-                    ? WorkItemPrompts.ForTask(_items.GetTask(project, request.Id)!)
-                    : WorkItemPrompts.ForPlan(_items.GetPlan(project, request.Id)!, project.ProjectPath, request.WorkingDirectory is { Length: > 0 } folder && Path.IsPathFullyQualified(folder) ? folder : project.ProjectPath);
+                if (_items.GetHandover(project, request.Kind, request.Id) is not { } handover) return new("not_found");
+                var prompt = handover.Prompt(request.WorkingDirectory is { Length: > 0 } folder && Path.IsPathFullyQualified(folder) ? folder : project.ProjectPath);
                 _items.SetRunner(project.Id, request.Kind, request.Id, request.SessionId);
                 // A plan is carried out by the default agent, whatever the session was planning with.
                 return new("ok") { SessionId = request.SessionId, Prompt = prompt, AgentPromptId = task ? null : "default" };

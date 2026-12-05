@@ -1,5 +1,7 @@
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.WorkItems;
+using CodeAlta.Orchestration.Runtime;
 using XenoAtom.CommandLine;
 
 namespace CodeAlta.LiveTool;
@@ -22,6 +24,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         Mutating("task reopen"),
         Mutating("task dismiss"),
         Mutating("task remove"),
+        Mutating("task give"),
         Mutating("task tag"),
         Read("tag list"),
         Mutating("tag matches"),
@@ -30,6 +33,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         Read("plan show"),
         Mutating("plan status"),
         Mutating("plan remove"),
+        Mutating("plan give"),
     ];
 
     private static Command CreateTaskCommand(AltaCommandContext context)
@@ -44,6 +48,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateTaskChangeCommand(context, "reopen", "Put a task back among the ones that wait for a decision."));
         group.Add(CreateTaskChangeCommand(context, "dismiss", "Dismiss a task that is not worth doing."));
         group.Add(CreateTaskChangeCommand(context, "remove", "Delete the file of a task."));
+        group.Add(CreateWorkItemGiveCommand(context, WorkItemKinds.Task));
         group.Add(CreateTaskTagCommand(context));
         AddHelpText(
             group,
@@ -114,6 +119,24 @@ internal sealed partial class BuiltInAltaCommandContributor
         return command;
     }
 
+    private static Command CreateWorkItemGiveCommand(AltaCommandContext context, string kind)
+    {
+        string? id = null;
+        string? project = null;
+        string? session = null;
+        var command = Leaf("give", $"Give a {kind} to another session of its project: the session is sent the {kind} as a prompt and shows as the one that carries it out.");
+        command.Add($"<{kind}-id>", kind == WorkItemKinds.Task ? "Task id or short id from `alta task list`." : "Plan id from `alta plan list`.", value => id = value);
+        command.Add("session=", $"The session that carries the {kind} out. Required.", value => session = value);
+        command.Add("project=", "Project id, slug or path. Defaults to the project of the calling session.", value => project = value);
+        command.Add(async (_, _) => await HandleWorkItemGiveAsync(context, kind, project, id, session).ConfigureAwait(false));
+        AddHelpText(
+            command,
+            $"The prompt is the one a start from the Work items tab sends. A session that works takes it once it is idle, and a session nobody named takes the title of the {kind}.",
+            $"The command returns once the prompt is handed over, not when the {kind} is done.",
+            $"Example: `alta {kind} give <{kind}-id> --session <session-id>`.");
+        return command;
+    }
+
     private static Command CreatePlanCommand(AltaCommandContext context)
     {
         var group = Group("plan", "Use the plans of a project: Markdown files under `.alta/plans/` that say how a piece of work will be done.");
@@ -157,6 +180,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         remove.Add(async (_, _) => await HandlePlanRemoveAsync(context, removedProject, removedId).ConfigureAwait(false));
         AddHelpText(remove, "Remove only a plan the user asks you to remove.");
         group.Add(remove);
+        group.Add(CreateWorkItemGiveCommand(context, WorkItemKinds.Plan));
 
         AddHelpText(
             group,
@@ -195,6 +219,11 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (project is null || project.Archived)
         {
             return (null, NotFound(context, "project.notFound", reference is null ? "No catalog project matches the current directory. Use --project." : $"Project '{reference}' was not found."));
+        }
+
+        if (IsMobileCaller(context) && !MobileReachesProject(context, project))
+        {
+            return (null, MobileProjectRefused(context));
         }
 
         // The files of the items are read and written by CodeAlta, outside the sandbox: a sandboxed session reaches
@@ -249,7 +278,10 @@ internal sealed partial class BuiltInAltaCommandContributor
                 return AltaExitCodes.ServiceUnavailable;
             }
 
-            projects = [.. (await catalog.LoadAsync(context.CancellationToken).ConfigureAwait(false)).Where(static project => !project.Archived)];
+            // The phone lists the projects of the spaces of its plugin alone.
+            var mobile = IsMobileCaller(context);
+            projects = [.. (await catalog.LoadAsync(context.CancellationToken).ConfigureAwait(false))
+                .Where(project => !project.Archived && (!mobile || MobileReachesProject(context, project)))];
         }
         else
         {
@@ -631,6 +663,96 @@ internal sealed partial class BuiltInAltaCommandContributor
         });
         return AltaExitCodes.Success;
     }
+
+    private static async ValueTask<int> HandleWorkItemGiveAsync(AltaCommandContext context, string kind, string? projectRef, string? id, string? sessionRef)
+    {
+        var command = $"alta {kind} give";
+        if (!TryGetWorkItems(context, out var items))
+        {
+            return AltaExitCodes.ServiceUnavailable;
+        }
+
+        if (NormalizeOptionalText(id) is not { } itemId)
+        {
+            return UsageError(context, "usage.missingId", $"A {kind} id is required.", command);
+        }
+
+        if (NormalizeOptionalText(sessionRef) is not { } sessionId)
+        {
+            return UsageError(context, "usage.missingSession", $"--session is required: the session that carries the {kind} out.", command);
+        }
+
+        var (project, exitCode) = await ResolveWorkItemProjectAsync(context, projectRef).ConfigureAwait(false);
+        if (project is null)
+        {
+            return exitCode;
+        }
+
+        itemId = StripExtension(itemId);
+        if (kind == WorkItemKinds.Task)
+        {
+            if (FindTask(context, items, project, itemId, command, out var notFound) is not { } task)
+            {
+                return notFound;
+            }
+
+            itemId = task.Id;
+        }
+
+        if (items.GetHandover(project, kind, itemId) is not { } handover)
+        {
+            return WorkItemNotFound(context, kind, itemId);
+        }
+
+        if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime))
+        {
+            return AltaExitCodes.ServiceUnavailable;
+        }
+
+        var infoResult = await ResolveSessionInfoAsync(context, sessionId).ConfigureAwait(false);
+        if (infoResult.ExitCode != AltaExitCodes.Success)
+        {
+            return infoResult.ExitCode;
+        }
+
+        // The item is carried out where its files are: by a session of its project, in the folder of the project or in a worktree of it.
+        var session = infoResult.Info!.Session;
+        if (!string.Equals(session.ProjectRef, project.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            return UsageError(context, "usage.otherProject", $"Session '{session.SessionId}' is not a session of the project '{project.Slug}': a {kind} is carried out by a session of its project.", command);
+        }
+
+        // A session nobody named is named for what it does, as the one the Work items tab creates.
+        if ((await runtime.GetSessionTitleAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false))?.Source == AgentSessionTitleSource.Auto
+            && SessionRuntimeService.SessionTitleError(handover.SessionTitle) is null)
+        {
+            await runtime.SetSessionTitleAsync(session.SessionId, handover.SessionTitle, changeMode: false, mode: null, context.CancellationToken).ConfigureAwait(false);
+        }
+
+        // The prompt goes as a send does, under the same rules; a session that works takes it after its turn.
+        var sent = await HandleSessionSendAsync(context, session.SessionId,
+            new PromptOptions { Message = handover.Prompt(session.WorktreeDirectory ?? project.ProjectPath), QueueIfBusy = true, NoWait = true }, PromptDispatchKind.Send).ConfigureAwait(false);
+        if (sent != AltaExitCodes.Success)
+        {
+            return sent;
+        }
+
+        items.SetRunner(project.Id, kind, itemId, session.SessionId);
+        AltaJsonlWriter.WriteRecord(context.Stdout, new
+        {
+            type = $"alta.{kind}.given",
+            version = 1,
+            correlationId = context.CorrelationId,
+            id = itemId,
+            projectId = project.Id,
+            project = project.Slug,
+            sessionId = session.SessionId,
+        });
+        return AltaExitCodes.Success;
+    }
+
+    private static int MobileProjectRefused(AltaCommandContext context)
+        => Unsupported(context, "space.notAssignedToMobile", "The Mobile plugin reaches the tasks and the plans of the projects of its assigned spaces alone. Nothing was changed.");
 
     // The task a reference names: by its id, or by its short id when one task has it.
     private static WorkTask? FindTask(AltaCommandContext context, WorkItemService items, ProjectDescriptor project, string reference, string command, out int exitCode)

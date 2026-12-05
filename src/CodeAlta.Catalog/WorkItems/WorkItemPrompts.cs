@@ -1,5 +1,10 @@
 namespace CodeAlta.Catalog.WorkItems;
 
+/// <summary>What gives a task or a plan to the session that carries it out.</summary>
+/// <param name="SessionTitle">The name of a session created for the item.</param>
+/// <param name="Prompt">Gives the prompt for the folder the session works in: the folder of the project, or a git worktree of it.</param>
+public sealed record WorkItemHandover(string SessionTitle, Func<string, string> Prompt);
+
 /// <summary>
 /// The prompts that give a task or a plan to the session that carries it out. They are the same whoever starts
 /// the work: a card of a session, the Plans and tasks tab, or a command.

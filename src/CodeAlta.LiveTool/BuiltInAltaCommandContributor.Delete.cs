@@ -115,12 +115,25 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static bool IsMobileCaller(AltaCommandContext context)
         => context.Caller.Kind == "plugin" && context.Caller.PluginRuntimeKey == PluginPermissionServiceBridge.MobileRuntimeKey;
 
-    // Read the assignment at the operation, not from the earlier status response or from a phone-supplied argument.
-    private static async ValueTask<bool> MobileCanChangeSessionAsync(AltaCommandContext context, SessionViewDescriptor session)
+    // The spaces the Mobile plugin is assigned to, as the settings have them now; none when it is in every space.
+    private static IReadOnlyCollection<string> MobileSpaces(AltaCommandContext context)
     {
         var config = context.Services.Get<CodeAltaConfigStore>()
             ?? new CodeAltaConfigStore(context.Services.Get<CatalogOptions>() ?? throw new InvalidOperationException("The catalog is unavailable."));
-        var assigned = config.LoadGlobalSpaceAssignments().Of(SpaceResourceKind.Plugin, "mobile");
+        return config.LoadGlobalSpaceAssignments().Of(SpaceResourceKind.Plugin, "mobile");
+    }
+
+    // Whether a project is one `alta project list --space` lists for a space of the Mobile plugin, read at the operation.
+    private static bool MobileReachesProject(AltaCommandContext context, ProjectDescriptor project)
+    {
+        var assigned = MobileSpaces(context);
+        return assigned.Count == 0 || project.Spaces.Any(space => assigned.Contains(space, StringComparer.OrdinalIgnoreCase));
+    }
+
+    // Read the assignment at the operation, not from the earlier status response or from a phone-supplied argument.
+    private static async ValueTask<bool> MobileCanChangeSessionAsync(AltaCommandContext context, SessionViewDescriptor session)
+    {
+        var assigned = MobileSpaces(context);
         if (assigned.Count == 0) return true;
         if (context.Services.Get<SpaceCatalog>() is not { } spaces) return false;
         var catalog = await spaces.LoadAsync(context.CancellationToken).ConfigureAwait(false);

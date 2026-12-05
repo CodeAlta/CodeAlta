@@ -135,4 +135,10 @@ Mark the plan 2026-10-07-task-cards as done.
 Tag p53b and 7c9w with mobile.
 ```
 
+```text
+Create a session in a new worktree and give it the task p53b.
+```
+
+An agent gives a task or a plan to another session of the project with `alta task give` or `alta plan give`. That session receives the prompt a start from the Work items tab sends, and shows as the one that does the item.
+
 In a worktree, `alta plan list` includes plans written there, even if Git ignores them. The worktree's copy of a plan takes precedence; plans found only in the project folder remain available too.

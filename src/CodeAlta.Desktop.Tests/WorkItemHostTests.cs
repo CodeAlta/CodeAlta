@@ -1,4 +1,6 @@
 using System.Text.Json;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.ModelTiers;
 using CodeAlta.Catalog.WorkItems;
@@ -464,6 +466,125 @@ public sealed class WorkItemHostTests
         StringAssert.Contains(JsonSerializer.Serialize(saved, DesktopJsonContext.Default.WorkItemsSettingsResponse), "\"start\":\"here\"");
     }
 
+    [TestMethod]
+    public async Task GivingATaskOrAPlan_SendsTheSessionThePromptOfAStart_NamesIt_AndRecordsWhoCarriesItOut()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-work-item-give-").FullName;
+        try
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            var provider = new DesktopUiToolsTests.ScriptedProvider();
+            await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+            {
+                GlobalRoot = Directory.CreateDirectory(Path.Combine(root, "global")).FullName, CurrentProjectPath = folder, IsHeadless = true, AutoApproveOwnedPermissions = true,
+                OwnedCommandReceiptCapacity = 32, ConfigureModelProviders = registry => registry.RegisterOrReplace(provider.Descriptor, () => provider),
+            }, CancellationToken.None);
+            var items = new WorkItemService(new CodeAltaConfigStore(host.CatalogOptions), host.CatalogOptions.StateRoot);
+            var commands = DesktopAltaTools.Attach(host, new AltaReminderService(new AltaServiceCollection()), workItems: items);
+            var project = host.CurrentProject!;
+            var task = items.CreateTask(project, new WorkTaskDraft("Fix the parser", "problem", null, "## Why\n\nIt fails."), proposedBy: null).Task!;
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(WorkItemFiles.PlansDirectory(folder)).FullName, "2026-11-20-speed-up.md"),
+                "---\ntitle: Speed up the list\nstatus: approved\n---\n\n# Speed up the list\n\n- [ ] Measure\n");
+            var plan = items.GetPlan(project, "2026-11-20-speed-up")!;
+
+            // What the session was asked: the model records the last prompt of each of its turns.
+            var asked = new List<string>();
+            Func<AgentTurnRequest, AgentTurnResponse> Answer() => request =>
+            {
+                lock (asked) asked.Add(string.Concat(request.Conversation.Last(static message => message.Role == AgentConversationRole.User).Parts.OfType<AgentMessagePart.Text>().Select(static part => part.Value)));
+                return DesktopUiToolsTests.Say("On it.")(request);
+            };
+            async Task IdleAsync(SessionViewDescriptor session, int turns)
+            {
+                using var timeout = new CancellationTokenSource(Patience);
+                while (asked.Count < turns || await host.RuntimeService.HasActiveRunAsync(session, timeout.Token)) await Task.Delay(20, timeout.Token);
+            }
+
+            // A task, by its short id, to a session nobody named: the prompt of a start from the Work items tab, and its title.
+            var unnamed = await host.Commands.CreateDraftSessionAsync(project, provider.Descriptor, null);
+            provider.Script(Answer());
+            var given = await commands.InvokeAsync(["task", "give", task.ShortId!, "--session", unnamed.SessionId, "--project", project.Id], caller: AltaCallerIdentity.Cli);
+            Assert.AreEqual(AltaExitCodes.Success, given.ExitCode, given.Transcript);
+            StringAssert.Contains(given.Transcript, "\"alta.task.given\"");
+            StringAssert.Contains(given.Transcript, $"\"sessionId\":\"{unnamed.SessionId}\"");
+            await IdleAsync(unnamed, 1);
+            Assert.AreEqual(WorkItemPrompts.ForTask(task), asked[0]);
+            Assert.AreEqual(unnamed.SessionId, items.GetLink(project.Id, WorkItemKinds.Task, task.Id)?.Runner);
+            var title = await host.RuntimeService.GetSessionTitleAsync(unnamed.SessionId);
+            Assert.AreEqual(("Fix the parser", AgentSessionTitleSource.User), (title?.Title, title?.Source));
+
+            // A plan to a session the user named: its prompt for the folder the session works in, and the title stays.
+            var named = await host.Commands.CreateDraftSessionAsync(project, provider.Descriptor, "Mine");
+            provider.Script(Answer());
+            var planGiven = await commands.InvokeAsync(["plan", "give", plan.Id + ".md", "--session", named.SessionId, "--project", project.Id], caller: AltaCallerIdentity.Cli);
+            Assert.AreEqual(AltaExitCodes.Success, planGiven.ExitCode, planGiven.Transcript);
+            StringAssert.Contains(planGiven.Transcript, "\"alta.plan.given\"");
+            await IdleAsync(named, 2);
+            Assert.AreEqual(WorkItemPrompts.ForPlan(plan, project.ProjectPath, project.ProjectPath), asked[1]);
+            Assert.AreEqual(named.SessionId, items.GetLink(project.Id, WorkItemKinds.Plan, plan.Id)?.Runner);
+            Assert.AreEqual("Mine", (await host.RuntimeService.GetSessionTitleAsync(named.SessionId))?.Title);
+
+            // What cannot carry the item out is refused before anything is sent, and nobody is recorded for it.
+            var other = items.CreateTask(project, new WorkTaskDraft("Another one", null, null, "Body."), proposedBy: null).Task!;
+            var chat = await host.Commands.CreateDraftSessionAsync(null, provider.Descriptor, "A chat");
+            async Task RefusedAsync(int exitCode, string code, params string[] arguments)
+            {
+                var refused = await commands.InvokeAsync(arguments, caller: AltaCallerIdentity.Cli);
+                Assert.AreEqual(exitCode, refused.ExitCode, refused.Transcript);
+                StringAssert.Contains(refused.Transcript + refused.Stderr, code);
+            }
+
+            await RefusedAsync(AltaExitCodes.Usage, "usage.missingSession", "task", "give", other.Id, "--project", project.Id);
+            await RefusedAsync(AltaExitCodes.Usage, "usage.otherProject", "task", "give", other.Id, "--session", chat.SessionId, "--project", project.Id);
+            await RefusedAsync(AltaExitCodes.NotFound, "task.notFound", "task", "give", "zzzz", "--session", named.SessionId, "--project", project.Id);
+            await RefusedAsync(AltaExitCodes.NotFound, "plan.notFound", "plan", "give", "missing", "--session", named.SessionId, "--project", project.Id);
+            var unknown = await commands.InvokeAsync(["task", "give", other.Id, "--session", "no-such-session", "--project", project.Id], caller: AltaCallerIdentity.Cli);
+            Assert.AreNotEqual(AltaExitCodes.Success, unknown.ExitCode, unknown.Transcript);
+            Assert.IsNull(items.GetLink(project.Id, WorkItemKinds.Task, other.Id)?.Runner);
+            Assert.AreEqual(2, asked.Count, "nothing more was sent");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    [TestMethod]
+    public async Task ThePhone_ReachesTheTasksAndThePlansOfTheProjectsOfItsSpacesAlone()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var spaces = new SpaceCatalog(fixture.Projects);
+        await spaces.CreateAsync("Personal");
+        await spaces.AssignAsync(fixture.Project.Id, ["personal"], null);
+        File.WriteAllText(Path.Combine(fixture.Options.GlobalRoot!, "config.toml"), "[plugins.mobile]\nspaces = [\"personal\"]\n");
+        var mine = Text(await fixture.One("alta.task.created", ["task", "create", "--title", "Mine", "--content", "Body."]), "id")!;
+        var theirs = Text(await fixture.One("alta.task.created", ["task", "create", "--title", "Theirs", "--content", "Body.", "--project", fixture.Other.Id]), "id")!;
+        var phone = new AltaCallerIdentity { Kind = "plugin", PluginRuntimeKey = PluginPermissionServiceBridge.MobileRuntimeKey, OnBehalfOfUser = true };
+
+        // Its own project: listed, read and changed.
+        var (listed, records, text) = await fixture.Run(["task", "list", "--project", fixture.Project.Id], caller: phone);
+        Assert.AreEqual(AltaExitCodes.Success, listed, text);
+        CollectionAssert.AreEqual(new[] { mine }, Of(records, "alta.task").Select(static record => Text(record, "id")).ToArray());
+        Assert.AreEqual(AltaExitCodes.Success, (await fixture.Run(["task", "later", mine, "--project", fixture.Project.Id], caller: phone)).Code);
+
+        // A project of no space of the plugin: every command says so, whatever it would do, and nothing changes.
+        foreach (var command in (string[][])[["task", "list"], ["task", "show", theirs], ["task", "dismiss", theirs], ["task", "give", theirs, "--session", "s"], ["plan", "list"], ["plan", "status", "x", "done"]])
+        {
+            var (code, _, why) = await fixture.Run([.. command, "--project", fixture.Other.Id], caller: phone);
+            Assert.AreEqual(AltaExitCodes.Unsupported, code, why);
+            StringAssert.Contains(why, "space.notAssignedToMobile");
+        }
+
+        Assert.IsNotNull(fixture.Items.GetTask(fixture.Other, theirs));
+        // Every project, for the phone, is every project of its spaces.
+        var (_, all, _) = await fixture.Run(["task", "list", "--all", "--status", "all"], caller: phone);
+        CollectionAssert.AreEqual(new[] { mine }, Of(all, "alta.task").Select(static record => Text(record, "id")).ToArray());
+        // The user and their agents reach both, as before.
+        var (_, everything, _) = await fixture.Run(["task", "list", "--all", "--status", "all"], caller: AltaCallerIdentity.Cli);
+        CollectionAssert.AreEquivalent(new[] { mine, theirs }, Of(everything, "alta.task").Select(static record => Text(record, "id")).ToArray());
+    }
+
     private static string? Text(JsonElement record, string name) => record.TryGetProperty(name, out var value) ? value.ToString() : null;
 
     private static JsonElement[] Of(List<JsonElement> records, string type) => [.. records.Where(record => Text(record, "type") == type)];
@@ -504,10 +625,10 @@ public sealed class WorkItemHostTests
 
         private Fixture(string root, CatalogOptions options, ProjectCatalog projects, ProjectDescriptor project, ProjectDescriptor other, bool sandboxed)
         {
-            (_root, Project, Other) = (root, project, other);
+            (_root, Options, Projects, Project, Other) = (root, options, projects, project, other);
             Items = new WorkItemService(new CodeAltaConfigStore(options), Path.Combine(root, "state"));
             Rpc = new WorkItemsService(Items, projects, Runner, Epoch);
-            var services = new AltaServiceCollection().Add(projects).Add(Items);
+            var services = new AltaServiceCollection().Add(options).Add(projects).Add(Items);
             if (sandboxed) services.Add(new AltaSandboxedSessions((id, _) => Task.FromResult(id == "session-of-the-user" ? new AltaSessionSandbox("strict", []) : null)));
             var registry = new AltaCommandRegistry();
             Alta = new AltaCommandDispatcher(registry, services);
@@ -515,6 +636,8 @@ public sealed class WorkItemHostTests
             Session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-of-the-user", SourceProjectId = project.Id };
         }
 
+        public CatalogOptions Options { get; }
+        public ProjectCatalog Projects { get; }
         public ProjectDescriptor Project { get; }
         public ProjectDescriptor Other { get; }
         public WorkItemService Items { get; }

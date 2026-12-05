@@ -461,6 +461,28 @@ public sealed partial class WorkItemService
         }
     }
 
+    /// <summary>
+    /// Tells what gives an item to the session that carries it out, whoever starts the work: the window, a command or
+    /// another device.
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <param name="kind">One of <see cref="WorkItemKinds"/>.</param>
+    /// <param name="id">The id of the item.</param>
+    /// <returns>The name of a session created for the item and its prompt, or null when there is no such item.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
+    public WorkItemHandover? GetHandover(ProjectDescriptor project, string kind, string id)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return kind switch
+        {
+            WorkItemKinds.Task => GetTask(project, id) is { } task ? new(WorkItemPrompts.SessionTitle(task.Title), _ => WorkItemPrompts.ForTask(task)) : null,
+            WorkItemKinds.Plan => GetPlan(project, id) is { } plan
+                ? new(WorkItemPrompts.SessionTitle(plan.Title), folder => WorkItemPrompts.ForPlan(plan, project.ProjectPath, folder))
+                : null,
+            _ => null,
+        };
+    }
+
     /// <summary>Gets what this computer knows of an item beside its file.</summary>
     /// <param name="projectId">The project.</param>
     /// <param name="kind">One of <see cref="WorkItemKinds"/>.</param>
