@@ -2462,6 +2462,93 @@ public sealed class AgentToolsTests
     }
 
     [TestMethod]
+    public async Task ReplaceInFileTool_KeepsTheLineEndingsOfTheFile_WhateverThoseOfItsTexts()
+    {
+        using var temp = TestTempDirectory.Create();
+        var tool = AgentBuiltInToolFactory.CreateDefaultTools(CreateOptions(temp.Path)).Single(static tool => tool.Spec.Name == "replace_in_file");
+
+        async Task<string> ReplaceAsync(string file, string content, object arguments)
+        {
+            var path = Path.Combine(temp.Path, file);
+            await File.WriteAllTextAsync(path, content).ConfigureAwait(false);
+            using var args = JsonDocument.Parse(JsonSerializer.Serialize(arguments));
+            var result = await tool.Handler(new AgentToolInvocation(ModelProviderIds.OpenAIResponses, "session-1", "tool-1", tool.Spec.Name, args.RootElement.Clone()),
+                CancellationToken.None).ConfigureAwait(false);
+            Assert.IsTrue(result.Success, $"{file}: {result.Error}");
+            return await File.ReadAllTextAsync(path).ConfigureAwait(false);
+        }
+
+        // One line found as it is written, and several lines written with `\n` in its place: the file ends them as its own.
+        Assert.AreEqual("int a = 1;\r\nint b = 2;\r\nint c = 3;\r\nint d = 4;\r\n",
+            await ReplaceAsync("crlf.cs", "int a = 1;\r\nint b = 2;\r\nint d = 4;\r\n", new { path = "crlf.cs", old_string = "int b = 2;", new_string = "int b = 2;\nint c = 3;" }));
+        Assert.AreEqual("int a = 1;\nint b = 2;\nint c = 3;\nint d = 4;\n",
+            await ReplaceAsync("lf.cs", "int a = 1;\nint b = 2;\nint d = 4;\n", new { path = "lf.cs", old_string = "int b = 2;", new_string = "int b = 2;\r\nint c = 3;" }));
+
+        // Lines written with `\n` are found in a file that ends some with `\r\n` and some with `\n`, and written as most of its lines.
+        Assert.AreEqual("top\r\np\r\nq\r\nend\r\n",
+            await ReplaceAsync("mixed.txt", "top\r\nx\r\ny\nz\r\nend\r\n", new { path = "mixed.txt", old_string = "x\ny\nz", new_string = "p\nq" }));
+        // What is found starts and ends on whole line endings.
+        Assert.AreEqual("a\r\nB\r\nc\r\n",
+            await ReplaceAsync("edges.txt", "a\r\nb\r\nc\r\n", new { path = "edges.txt", old_string = "\nb\n", new_string = "\nB\n" }));
+        Assert.AreEqual("a\r\nX\r\nX\r\n",
+            await ReplaceAsync("all.txt", "a\r\nb\r\nb\r\n", new { path = "all.txt", old_string = "b\n", new_string = "X\n", replace_all = true }));
+        // Each edit of a list is written as the file, and finds what the edits before it left.
+        Assert.AreEqual("one\r\ntwo\r\n2b\r\nthree\r\n",
+            await ReplaceAsync("list.txt", "one\r\nthree\r\n", new
+            {
+                path = "list.txt",
+                edits = new[] { new { old_string = "one", new_string = "one\ntwo" }, new { old_string = "two\nthree", new_string = "two\n2b\nthree" } },
+            }));
+
+        // An edit that changes nothing but line endings is applied as written.
+        Assert.AreEqual("a\nb\n", await ReplaceAsync("convert.txt", "a\r\nb\r\n", new { path = "convert.txt", old_string = "\r\n", new_string = "\n", replace_all = true }));
+        // A file without a line ending tells nothing of what a new line ends with: the text is taken as written.
+        Assert.AreEqual("one\r\ntwo", await ReplaceAsync("single.txt", "one", new { path = "single.txt", old_string = "one", new_string = "one\r\ntwo" }));
+    }
+
+    [TestMethod]
+    public async Task WriteFileTool_KeepsTheLineEndingsOfAnExistingFile()
+    {
+        using var temp = TestTempDirectory.Create();
+        var tool = AgentBuiltInToolFactory.CreateDefaultTools(CreateOptions(temp.Path)).Single(static tool => tool.Spec.Name == "write_file");
+
+        async Task<(string Text, string Said)> WriteAsync(string file, string? existing, string content)
+        {
+            var path = Path.Combine(temp.Path, file);
+            if (existing is not null) await File.WriteAllTextAsync(path, existing).ConfigureAwait(false);
+            using var args = JsonDocument.Parse(JsonSerializer.Serialize(new { path = file, content }));
+            var result = await tool.Handler(new AgentToolInvocation(ModelProviderIds.OpenAIResponses, "session-1", "tool-1", tool.Spec.Name, args.RootElement.Clone()),
+                CancellationToken.None).ConfigureAwait(false);
+            Assert.IsTrue(result.Success, $"{file}: {result.Error}");
+            return (await File.ReadAllTextAsync(path).ConfigureAwait(false), Assert.IsInstanceOfType<AgentToolResultItem.Text>(result.Items.Single()).Value);
+        }
+
+        // A file written again whole, every line ended the other way, keeps the line endings it had, and the answer says so.
+        var crlf = await WriteAsync("crlf.txt", "one\r\ntwo\r\n", "one\ntwo\nthree\n");
+        Assert.AreEqual("one\r\ntwo\r\nthree\r\n", crlf.Text);
+        StringAssert.Contains(crlf.Said, "keeping its CRLF line endings");
+        var lf = await WriteAsync("lf.sh", "one\ntwo\n", "one\r\ntwo\r\nthree\r\n");
+        Assert.AreEqual("one\ntwo\nthree\n", lf.Text);
+        StringAssert.Contains(lf.Said, "keeping its LF line endings");
+
+        // The same line endings, a new file, a content or a file that uses both, a file without a line: the content is written as given.
+        foreach (var (file, existing, content) in new (string, string?, string)[]
+        {
+            ("same.txt", "one\r\n", "one\r\ntwo\r\n"),
+            ("new.txt", null, "one\ntwo\n"),
+            ("both.txt", "one\r\ntwo\r\n", "one\ntwo\r\nthree\n"),
+            ("was-both.txt", "one\r\ntwo\n", "one\ntwo\n"),
+            ("line.txt", "one", "one\ntwo\n"),
+            ("empty.txt", "one\r\ntwo\r\n", ""),
+        })
+        {
+            var written = await WriteAsync(file, existing, content);
+            Assert.AreEqual(content, written.Text, file);
+            Assert.IsFalse(written.Said.Contains("keeping", StringComparison.Ordinal), file);
+        }
+    }
+
+    [TestMethod]
     public async Task DeleteAndRenameTools_ModifyWorkingDirectoryEntries()
     {
         using var temp = TestTempDirectory.Create();

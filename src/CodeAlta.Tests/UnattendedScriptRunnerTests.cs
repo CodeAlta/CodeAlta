@@ -41,6 +41,29 @@ public sealed class UnattendedScriptRunnerTests
         return "done";
         """;
 
+    // A script writes its texts with `\n`, as JavaScript does.
+    private const string Editor = """
+        export const meta = { name: "editor" };
+        await tools.replace_in_file({ path: "page.cs", old_string: "int b = 2;", new_string: "int b = 2;\nint c = 3;" });
+        await tools.write_file({ path: "list.txt", content: "one\ntwo\nthree\n" });
+        return "done";
+        """;
+
+    [TestMethod]
+    public async Task AScript_ThatEditsFilesWrittenWithCrLf_LeavesThemWithCrLf()
+    {
+        using var root = TestTempDirectory.Create();
+        var (runner, project) = Create(root.Path);
+        File.WriteAllText(Path.Combine(project, "page.cs"), "int a = 1;\r\nint b = 2;\r\n");
+        File.WriteAllText(Path.Combine(project, "list.txt"), "one\r\ntwo\r\n");
+
+        var result = await runner.RunAsync(new UnattendedScriptRequest("run-8", "editor") { ProjectPath = project, Write = true }, default);
+
+        Assert.IsTrue(result.Succeeded, result.Error);
+        Assert.AreEqual("int a = 1;\r\nint b = 2;\r\nint c = 3;\r\n", File.ReadAllText(Path.Combine(project, "page.cs")));
+        Assert.AreEqual("one\r\ntwo\r\nthree\r\n", File.ReadAllText(Path.Combine(project, "list.txt")));
+    }
+
     [TestMethod]
     public async Task AScriptWithoutAModel_ReadsAndCallsWhatChangesNothing_ButNothingThatStartsAnAgent()
     {
@@ -168,6 +191,7 @@ public sealed class UnattendedScriptRunnerTests
         library.Save("probe", CodeModeScriptScope.Project, Probe, project, null);
         library.Save("writer", CodeModeScriptScope.Project, Writer, project, null);
         library.Save("notifier", CodeModeScriptScope.Project, Notifier, project, null);
+        library.Save("editor", CodeModeScriptScope.Project, Editor, project, null);
         var registry = new AltaCommandRegistry();
         var dispatcher = new AltaCommandDispatcher(registry, new AltaServiceCollection().Add(catalog).Add(registry).Add(library));
         return (new UnattendedScriptRunner(dispatcher, library, null, () => []), project);

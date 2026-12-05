@@ -31,9 +31,9 @@ public static partial class AgentBuiltInToolFactory
     private static readonly TimeSpan KilledProcessExitTimeout = TimeSpan.FromSeconds(5);
     private const string SupportedWebContentTypesDescription = "text/*, application/json, application/xml, and application/xhtml+xml";
     private const string WriteFileToolDescription =
-        "Write an entire text file in one deterministic operation. Creates parent directories as needed and replaces any existing file.";
+        "Write an entire text file in one deterministic operation. Creates parent directories as needed and replaces any existing file. An existing file keeps its line endings (CRLF or LF) when the content ends every line the other way; delete the file first to change them.";
     private const string ReplaceInFileToolDescription =
-        "Replace exact text in a file. Deterministic only: no regex, no fuzzy matching. When replace_all is false, the tool errors unless exactly one match exists and leaves the file unchanged. Use replace_all=true to replace every match. For several changes in one file, give an edits list instead of old_string and new_string: the edits apply in their order, each to the text the edits before it left, and if one fails the file is left unchanged.";
+        "Replace exact text in a file. Deterministic only: no regex, no fuzzy matching. When replace_all is false, the tool errors unless exactly one match exists and leaves the file unchanged. Use replace_all=true to replace every match. For several changes in one file, give an edits list instead of old_string and new_string: the edits apply in their order, each to the text the edits before it left, and if one fails the file is left unchanged. The file keeps its line endings (CRLF or LF): old_string is found whatever its line endings, and new_string is written with those of the file; an edit that changes only line endings is applied as written.";
     private const string DeleteFileOrDirToolDescription =
         "Delete a file or a directory. Directory deletes are recursive.";
     private const string RenameFileOrDirToolDescription =
@@ -1195,9 +1195,12 @@ public static partial class AgentBuiltInToolFactory
             Directory.CreateDirectory(parentDirectory);
         }
 
-        await File.WriteAllTextAsync(resolution.FullPath, content, cancellationToken).ConfigureAwait(false);
+        var kept = existed ? await LineEndingToKeepAsync(resolution.FullPath, content, cancellationToken).ConfigureAwait(false) : null;
+        await File.WriteAllTextAsync(resolution.FullPath, kept is null ? content : AgentLineEndings.With(content, kept), cancellationToken).ConfigureAwait(false);
         var verb = existed ? "Wrote" : "Created";
-        return SuccessResult($"{verb} {resolution.DisplayPath}");
+        return SuccessResult(kept is null
+            ? $"{verb} {resolution.DisplayPath}"
+            : $"{verb} {resolution.DisplayPath}, keeping its {(kept == AgentLineEndings.CrLf ? "CRLF" : "LF")} line endings");
     }
 
     private static async Task<AgentToolResult> ReplaceInFileAsync(
@@ -1241,43 +1244,39 @@ public static partial class AgentBuiltInToolFactory
         }
 
         var original = await File.ReadAllTextAsync(resolution.FullPath, cancellationToken).ConfigureAwait(false);
-        var newline = DetectExistingNewline(original);
+        // The file keeps its line endings: a model and a script write `\n`, whatever the file they change writes.
+        var ending = AgentLineEndings.Of(original);
         // The edits apply in their order, each to the text the edits before it left; one that fails changes nothing.
         var updated = original;
         var replacedCount = 0;
         for (var index = 0; index < edits.Count; index++)
         {
             var edit = edits[index];
-            var replacementTarget = edit.OldString;
-            var replacementValue = edit.NewString;
-            if (!updated.Contains(replacementTarget, StringComparison.Ordinal))
+            // An edit that changes nothing but line endings is one of line endings: it is applied as written, as is an
+            // edit of a file without a line ending, which tells nothing of what a new line ends with.
+            var asWritten = ending is null || !string.Equals(edit.OldString, edit.NewString, StringComparison.Ordinal) && AgentLineEndings.SameLines(edit.OldString, edit.NewString);
+            var replacementValue = asWritten ? edit.NewString : AgentLineEndings.With(edit.NewString, ending!);
+            // The text is found as written first, then whatever its line endings and those of the file.
+            var matches = FindOccurrences(updated, edit.OldString);
+            if (matches.Count == 0 && !asWritten)
             {
-                var normalizedOldString = NormalizeNewlines(edit.OldString, newline);
-                if (!string.Equals(normalizedOldString, edit.OldString, StringComparison.Ordinal) &&
-                    updated.Contains(normalizedOldString, StringComparison.Ordinal))
-                {
-                    replacementTarget = normalizedOldString;
-                    replacementValue = NormalizeNewlines(edit.NewString, newline);
-                }
+                matches = AgentLineEndings.Find(updated, edit.OldString);
             }
 
-            var matchCount = CountOccurrences(updated, replacementTarget);
             var which = edits.Count == 1 ? string.Empty : FormattableString.Invariant($" (edit {index + 1} of {edits.Count}, after the edits before it; no edit was made)");
-            if (matchCount == 0)
+            if (matches.Count == 0)
             {
                 return Failure($"replace_in_file could not find the requested text in '{resolution.DisplayPath}'{which}.");
             }
 
-            if (!edit.ReplaceAll && matchCount != 1)
+            if (!edit.ReplaceAll && matches.Count != 1)
             {
                 return Failure(
-                    $"replace_in_file found {matchCount} matches in '{resolution.DisplayPath}'{which}. Set replace_all=true to replace every match.");
+                    $"replace_in_file found {matches.Count} matches in '{resolution.DisplayPath}'{which}. Set replace_all=true to replace every match.");
             }
 
-            updated = edit.ReplaceAll
-                ? updated.Replace(replacementTarget, replacementValue, StringComparison.Ordinal)
-                : ReplaceFirstOccurrence(updated, replacementTarget, replacementValue);
-            replacedCount += edit.ReplaceAll ? matchCount : 1;
+            updated = ReplaceOccurrences(updated, matches, replacementValue);
+            replacedCount += matches.Count;
         }
 
         var permission = await RequestFileChangePermissionAsync(
@@ -1670,39 +1669,61 @@ public static partial class AgentBuiltInToolFactory
             ? $"{toolName} was denied by the host."
             : $"{toolName} was not run. {decision.DescribeDenial()}";
 
-    private static string DetectExistingNewline(string text)
-        => text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-
-    private static string NormalizeNewlines(string text, string newline)
-        => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", newline, StringComparison.Ordinal);
-
-    private static int CountOccurrences(string text, string value)
+    // Where a text is found in another one as it is written, from the start, without overlap: each start and length.
+    private static List<(int Start, int Length)> FindOccurrences(string text, string value)
     {
+        var found = new List<(int Start, int Length)>();
         if (value.Length == 0)
         {
-            return 0;
+            return found;
         }
 
-        var count = 0;
-        var index = 0;
-        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        for (var index = text.IndexOf(value, StringComparison.Ordinal); index >= 0; index = text.IndexOf(value, index + value.Length, StringComparison.Ordinal))
         {
-            count++;
-            index += value.Length;
+            found.Add((index, value.Length));
         }
 
-        return count;
+        return found;
     }
 
-    private static string ReplaceFirstOccurrence(string text, string oldValue, string newValue)
+    // The text with another one in each of the places found, which follow each other.
+    private static string ReplaceOccurrences(string text, List<(int Start, int Length)> occurrences, string value)
     {
-        var index = text.IndexOf(oldValue, StringComparison.Ordinal);
-        if (index < 0)
+        var updated = new StringBuilder(text.Length + occurrences.Count * value.Length);
+        var from = 0;
+        foreach (var (start, length) in occurrences)
         {
-            return text;
+            updated.Append(text, from, start - from).Append(value);
+            from = start + length;
         }
 
-        return string.Concat(text.AsSpan(0, index), newValue, text.AsSpan(index + oldValue.Length));
+        return updated.Append(text, from, text.Length - from).ToString();
+    }
+
+    // What the existing file at a path writes its lines with, when the content given writes them all the other way: a
+    // model writes `\n`, and a file it writes again whole keeps the line endings it had. Null to write the content as given.
+    private static async Task<string?> LineEndingToKeepAsync(string path, string content, CancellationToken cancellationToken)
+    {
+        if (AgentLineEndings.OnlyOneOf(content) is not { } given)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (AgentFileTypeDetector.IsProbablyBinaryFile(path))
+            {
+                return null;
+            }
+
+            var kept = AgentLineEndings.OnlyOneOf(await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false));
+            return kept is null || string.Equals(kept, given, StringComparison.Ordinal) ? null : kept;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A file that cannot be read tells nothing: the write says what is wrong with it.
+            return null;
+        }
     }
 
     private static string ResolvePath(string? workingDirectory, string? path)

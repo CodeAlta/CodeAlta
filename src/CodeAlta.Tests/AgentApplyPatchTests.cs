@@ -31,6 +31,24 @@ public sealed class AgentApplyPatchTests
     }
 
     [TestMethod]
+    public async Task Apply_KeepsTheLineEndingsOfTheFile_WhateverThoseOfThePatch()
+    {
+        using var temp = TestTempDirectory.Create();
+        string[] Patch(string file) => ["*** Begin Patch", $"*** Update File: {file}", "@@", " alpha", "-beta", "+gamma", "+delta", "*** End Patch"];
+
+        // A patch written with `\n`, as a model and a script write it, for a file written with `\r\n`, and the other way round.
+        var crlf = Path.Combine(temp.Path, "crlf.txt");
+        await File.WriteAllTextAsync(crlf, "alpha\r\nbeta\r\nomega\r\n").ConfigureAwait(false);
+        Assert.IsTrue(AgentApplyPatch.Apply(string.Join('\n', Patch("crlf.txt")), temp.Path).Success);
+        Assert.AreEqual("alpha\r\ngamma\r\ndelta\r\nomega\r\n", await File.ReadAllTextAsync(crlf).ConfigureAwait(false));
+
+        var lf = Path.Combine(temp.Path, "lf.txt");
+        await File.WriteAllTextAsync(lf, "alpha\nbeta\nomega\n").ConfigureAwait(false);
+        Assert.IsTrue(AgentApplyPatch.Apply(string.Join("\r\n", Patch("lf.txt")), temp.Path).Success);
+        Assert.AreEqual("alpha\ngamma\ndelta\nomega\n", await File.ReadAllTextAsync(lf).ConfigureAwait(false));
+    }
+
+    [TestMethod]
     public async Task Apply_ReturnsFailureWhenHunkContextDoesNotMatch()
     {
         using var temp = TestTempDirectory.Create();
