@@ -11,7 +11,9 @@ const language: SettingsDescriptor = {
   choices: [], minimum: null, maximum: null, default: null, owner: "plugin", agents: "read", writable: true, managedBy: null, applies: "now", scopes: ["project"],
   keywords: [], plugin: "pseudonymizer", pluginName: "Pseudonymizer", available: true, project: null,
 };
-const state = { runs: false, changed: () => { }, /** How many times the window read the list of the settings. */ reads: 0, values: new Map<string, string | null>(), secure: new Set<string>(), pluginSwitches: [] as unknown[] };
+const state = { runs: false, changed: () => { }, /** How many times the window read the list of the settings. */ reads: 0, values: new Map<string, string | null>(), secure: new Set<string>(), pluginSwitches: [] as unknown[],
+  /** The repository of the projects is pseudonymized itself. */
+  repository: false };
 Object.assign(window, { pseudonymizerFixture: { state, turn(on: boolean) { state.runs = on; state.changed(); } } });
 const models = (): PseudonymizerModelsResponse => ({ status: state.runs ? "ok" : "unavailable", download: null,
   languages: state.runs ? [{ id: "english", model: "ner-english", sizeMegabytes: 420, installed: true }, { id: "identifiers", model: null, sizeMegabytes: 0, installed: true }] : [] });
@@ -38,8 +40,9 @@ export const plugins = { ...demoPlugins, setEnabled: async (request: unknown) =>
 export const workspace = {
   ...baseWorkspace,
   setProjectSecure: async (request: { projectId: string; secure: boolean }) => {
-    if (request.secure) state.secure.add(request.projectId); else state.secure.delete(request.projectId);
-    return { status: "ok", secure: request.secure };
+    // A project whose repository is pseudonymized stays secure once its own choice is gone, as the host answers.
+    if (request.secure || state.repository) state.secure.add(request.projectId); else state.secure.delete(request.projectId);
+    return { status: "ok", secure: request.secure || state.repository };
   },
   snapshot: async (): Promise<WorkspaceSnapshot> => {
     const snapshot = await baseWorkspace.snapshot();

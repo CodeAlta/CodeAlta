@@ -5,6 +5,7 @@ import {
   canSaveProjectSecurity, defaultSecurityLanguage, makeProjectNormal, pseudonymizationOffered, pseudonymizerPluginId, pseudonymizerRuns, readProjectSecurity, saveProjectSecurity, secureProject,
   securityLines, type ProjectSecurityApi,
 } from "./projectSecurity";
+import { locales, translate } from "../localization";
 import { noAssignments } from "../spaces/spaces";
 
 const epoch = "11111111-1111-4111-8111-111111111111";
@@ -13,7 +14,9 @@ const models = (state = "idle", language: string | null = null): PseudonymizerMo
   download: { state, language, percent: 0, error: null },
 });
 
-function host(fail: Partial<Record<"setting" | "secure" | "read", string>> & { ignored?: boolean } = {}) {
+function host(fail: Partial<Record<"setting" | "secure" | "read", string>> & { ignored?: boolean;
+  /** The repository of the project is pseudonymized: the project is secure whatever it says itself. */
+  repository?: boolean } = {}) {
   const calls: string[] = [];
   const values = new Map<string, string>();
   const api: ProjectSecurityApi = {
@@ -23,7 +26,7 @@ function host(fail: Partial<Record<"setting" | "secure" | "read", string>> & { i
       return { status: fail.setting ?? "ok", message: null, previous: null, value: request.value };
     },
     getSetting: async request => ({ status: fail.read ?? "ok", value: values.get(`${request.projectId}/${request.id}`) ?? null, message: null, source: null, choices: null }),
-    setProjectSecure: async request => { calls.push(`secure ${request.projectId} ${request.secure}`); return { status: fail.secure ?? "ok", secure: !fail.secure && !fail.ignored && request.secure }; },
+    setProjectSecure: async request => { calls.push(`secure ${request.projectId} ${request.secure}`); return { status: fail.secure ?? "ok", secure: !fail.secure && !fail.ignored && (request.secure || !!fail.repository) }; },
     models: async () => models(),
     install: async request => { calls.push(`install ${request.language}`); return request.language === "identifiers" ? models() : models("downloading", request.language); },
   };
@@ -88,6 +91,18 @@ test("identifiers only downloads nothing, and a project is made normal again by 
   assert.deepEqual(await saveProjectSecurity(api, epoch, "p1", { ...choice, language: "identifiers" }), { status: "ok", downloading: false });
   assert.deepEqual(await makeProjectNormal(api, epoch, "p1"), { status: "ok", downloading: false });
   assert.equal(calls.at(-1), "secure p1 false");
+});
+
+test("a sub-project whose repository is pseudonymized is not made normal by itself, and the answer says so", async () => {
+  const { api, calls } = host({ repository: true });
+  // The host removes the choice of the project and answers that it is still secure: no success is told.
+  assert.deepEqual(await makeProjectNormal(api, epoch, "p1"), { status: "still_secured" });
+  assert.deepEqual(calls, ["secure p1 false"]);
+  // A host that refuses says why, as before.
+  assert.deepEqual(await makeProjectNormal(host({ secure: "write_failed" }).api, epoch, "p1"), { status: "write_failed" });
+  // The message of the form names the repository, in every language.
+  const message = "This project is still pseudonymized: its repository says so. Stop pseudonymizing the repository to stop it here.";
+  for (const locale of locales) if (locale !== "en") assert.notEqual(translate(locale, message), message, locale);
 });
 
 test("the language offered first follows the language of CodeAlta, and the lists drop empty lines and repeats", () => {

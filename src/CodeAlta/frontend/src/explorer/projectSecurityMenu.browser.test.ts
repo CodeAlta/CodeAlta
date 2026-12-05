@@ -73,6 +73,19 @@ test("the menu of a project offers its pseudonymization only while the Pseudonym
     await until(`!${form}`, "the form closed");
     // The same entry changes its choices from then on.
     await menuWith(["Pseudonymization…"], "the entry of a pseudonymized project");
+
+    // Its repository is pseudonymized too: stopping the project leaves it pseudonymized, and the form says so and why.
+    await evaluate(`pseudonymizerFixture.state.repository = true`);
+    await choose("Pseudonymization…");
+    const button = (text: string) => `[...${form}.querySelectorAll('button')].find(button => button.textContent.trim() === ${JSON.stringify(text)} && !button.disabled)`;
+    await until(`!!${button("Stop pseudonymizing…")}`, "the form of the pseudonymized project, ready");
+    await press(button("Stop pseudonymizing…"));
+    await until(`!!${button("Stop pseudonymizing")}`, "the question before it stops");
+    await press(button("Stop pseudonymizing"));
+    await until(`[...${form}.querySelectorAll('[role="alert"]')].some(alert => alert.textContent.includes('still pseudonymized: its repository says so'))`, "the form says that the project is still pseudonymized, and why");
+    assert.equal(await evaluate(`!!${form}.querySelector('.project-security-confirm')`), false, "the question is not asked again");
+    assert.equal(await evaluate(`pseudonymizerFixture.state.secure.has('project')`), true);
+    assert.equal(await evaluate(`[...document.querySelectorAll('.bp6-toast')].some(toast => toast.textContent.includes('no longer pseudonymized'))`), false, "nothing says it stopped");
     assert.deepEqual(exceptions, []);
   }, new URL("./projectSecurityMenu.neoastra.mount.ts", import.meta.url));
 });

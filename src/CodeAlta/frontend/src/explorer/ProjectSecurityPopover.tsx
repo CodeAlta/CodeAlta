@@ -59,7 +59,9 @@ export function ProjectSecurityPopover({ epoch, project, api, onClose, onChanged
   // The choices of a secure project are not changed before they are read: what shows until then is not what it saved.
   const unread = secure && !saved;
   const changed = !!saved && projectSecurityChanged(saved, choice);
-  const failure = (status: string) => t(status === "settings_failed" ? "The choices of the project could not be saved: nothing was changed." : "The project was not changed ({status}).", { status });
+  const failure = (status: string) => t(status === "settings_failed" ? "The choices of the project could not be saved: nothing was changed."
+    : status === "still_secured" ? "This project is still pseudonymized: its repository says so. Stop pseudonymizing the repository to stop it here."
+    : "The project was not changed ({status}).", { status });
 
   async function run(action: () => Promise<{ status: string }>, after: () => void) {
     setBusy(true); setProblem(null);
@@ -74,7 +76,12 @@ export function ProjectSecurityPopover({ epoch, project, api, onClose, onChanged
   }
   const secureIt = () => void run(() => secureProject(api, epoch, project.id, choice), () => { setSecure(true); setSaved(choice); onChanged(true); });
   const save = () => void run(() => saveProjectSecurity(api, epoch, project.id, choice), () => setSaved(choice));
-  const normal = () => void run(() => makeProjectNormal(api, epoch, project.id), () => { onChanged(false); onClose(); });
+  // A project that stays pseudonymized by its repository has its answer: the question is not asked again.
+  const normal = () => void run(async () => {
+    const outcome = await makeProjectNormal(api, epoch, project.id);
+    if (outcome.status === "still_secured" && alive.current) setAsking(false);
+    return outcome;
+  }, () => { onChanged(false); onClose(); });
 
   const download = models?.download ?? null;
   const ours = running && download?.language === language;

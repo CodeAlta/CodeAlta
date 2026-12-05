@@ -44,6 +44,12 @@ export const projectSecurityMessages = {
   "Save and download {size} MB": ["Guardar y descargar {size} MB", "Enregistrer et télécharger {size} Mo", "Speichern und {size} MB herunterladen", "保存して {size} MB をダウンロード", "保存并下载 {size} MB"],
   "The choices of this project could not be read: they cannot be changed until they are.": ["No se pudieron leer las opciones de este proyecto: no se pueden cambiar hasta que se lean.", "Les choix de ce projet n'ont pas pu être lus : ils ne peuvent pas être modifiés tant qu'ils ne le sont pas.", "Die Auswahl dieses Projekts konnte nicht gelesen werden: Sie kann erst geändert werden, wenn sie gelesen wurde.", "このプロジェクトの選択を読み込めませんでした。読み込まれるまで変更できません。", "无法读取此项目的选择：读取成功前无法更改。"],
   "The choices of the project could not be saved: nothing was changed.": ["No se pudieron guardar las opciones del proyecto: no se cambió nada.", "Les choix du projet n'ont pas pu être enregistrés : rien n'a été modifié.", "Die Auswahl des Projekts konnte nicht gespeichert werden: Nichts wurde geändert.", "プロジェクトの選択を保存できませんでした。何も変更されていません。", "无法保存项目的选择：未做任何更改。"],
+  "This project is still pseudonymized: its repository says so. Stop pseudonymizing the repository to stop it here.": [
+    "Este proyecto sigue seudonimizado: su repositorio lo indica. Deja de seudonimizar el repositorio para que deje de estarlo aquí.",
+    "Ce projet est toujours pseudonymisé : son dépôt le demande. Arrêtez la pseudonymisation du dépôt pour l'arrêter ici.",
+    "Dieses Projekt wird weiterhin pseudonymisiert: Sein Repository legt das fest. Beende die Pseudonymisierung des Repositorys, um sie hier zu beenden.",
+    "このプロジェクトは引き続き仮名化されます。リポジトリがそう設定しているためです。ここで停止するには、リポジトリの仮名化を停止してください。",
+    "此项目仍在假名化：其存储库如此设置。要在此停止，请停止对该存储库的假名化。"],
   "The project was not changed ({status}).": ["El proyecto no se cambió ({status}).", "Le projet n'a pas été modifié ({status}).", "Das Projekt wurde nicht geändert ({status}).", "プロジェクトは変更されませんでした ({status})。", "项目未更改（{status}）。"],
 
   // The models on the page of the Pseudonymizer plugin.

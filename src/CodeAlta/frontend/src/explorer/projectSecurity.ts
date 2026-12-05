@@ -120,10 +120,14 @@ export async function saveProjectSecurity(api: ProjectSecurityApi, epoch: string
   return installModel(api, epoch, choice.language);
 }
 
-/** Makes a project normal again: its next sessions send what they hold; those that were confidential stay so. */
+/**
+ * Makes a project normal again: its next sessions send what they hold; those that were confidential stay so. A
+ * sub-project whose repository is pseudonymized stays so once its own choice is gone: that is `still_secured`, no success.
+ */
 export async function makeProjectNormal(api: ProjectSecurityApi, epoch: string, projectId: string): Promise<ProjectSecurityOutcome> {
   const answer = await api.setProjectSecure({ expectedHostEpoch: epoch, projectId, secure: false }, timeout).catch(() => null);
-  return answer?.status === "ok" ? { status: "ok", downloading: false } : { status: answer?.status ?? "unavailable" };
+  if (answer?.status !== "ok") return { status: answer?.status ?? "unavailable" };
+  return answer.secure ? { status: "still_secured" } : { status: "ok", downloading: false };
 }
 
 /** Whether the choices shown differ from the saved ones. */
