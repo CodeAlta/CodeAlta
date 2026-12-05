@@ -152,6 +152,8 @@ internal sealed partial class BuiltInAltaCommandContributor
             "not_authorized" => (AltaExitCodes.Unsupported, "session.notAuthorized", "The full session tree could not be authorized. Nothing was deleted."),
             "session_in_use" => (AltaExitCodes.Unsupported, "session.running",
                 $"{which} is at work: a session is deleted when it and the sessions below it are idle. Wait for its run to end, or stop it with `alta session abort {blockingId}`, then delete."),
+            "queue_pending" => (AltaExitCodes.Unsupported, "session.queuePending",
+                $"{which} has queued prompts. Wait until they are sent, or remove them, then delete."),
             "busy" => (AltaExitCodes.Unsupported, "session.busy",
                 "Another change of sessions (a deletion, a move, an archive) is under way: run the command again once it has ended."),
             "closed" => (AltaExitCodes.ServiceUnavailable, "service.closed", "CodeAlta is closing: nothing was done."),

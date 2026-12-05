@@ -1,4 +1,5 @@
 import type { Locale } from "./localization";
+import { formatLocale } from "./localization";
 
 // Presentation only: preserve the existing parser, rounded duration thresholds and caller clock.
 // Tooltips retain the exact source (including offset); unsupported Intl falls back to that source.
@@ -31,7 +32,7 @@ export function timelineTime(value: string | null | undefined, locale: Locale): 
   const result = { label: value, title: value, dateTime: date.toISOString() };
   try {
     if (Intl.DateTimeFormat.supportedLocalesOf(locale).length)
-      result.label = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" }).format(date);
+      result.label = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "medium" }).format(date);
   } catch { /* Preserve the source if Intl or the selected locale is unavailable. */ }
   return result;
 }

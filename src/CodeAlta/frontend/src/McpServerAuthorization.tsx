@@ -7,6 +7,7 @@ import { Copyable } from "./ProviderAccount";
 import { authorizationAddress, authorizationDeadline, authorizationFailure, authorizationTimeLeft } from "./mcpAuthorization";
 import { useShellLanguage } from "./shellLanguage";
 import type { MessageKey } from "./localization";
+import { formatLocale } from "./localization";
 
 type Api = Pick<typeof McpServersClient, "login" | "logout">;
 
@@ -76,7 +77,7 @@ export function McpServerAuthorization({ epoch, projectId, server, api, blocked,
   }
 
   const expires = server.authorized && server.authorizationExpiresAt && Number.isFinite(Date.parse(server.authorizationExpiresAt))
-    ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(server.authorizationExpiresAt)) : null;
+    ? new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(server.authorizationExpiresAt)) : null;
   return <div className="provider-account">
     <div className="provider-account-status">
       <AppIcon name="user" size={16} />
@@ -93,7 +94,7 @@ export function McpServerAuthorization({ epoch, projectId, server, api, blocked,
         ? "Finish the authorization in your browser. If no window opened, open this address:" : "Finish the authorization in the browser window that opened.")}</p>
       {running.url && <Copyable value={running.url} label={t("Copy address")} />}
       {deadline !== null && <p className="bp6-text-muted" role="timer">{t("CodeAlta waits for the browser until {time} ({remaining} left).", {
-        time: new Intl.DateTimeFormat(locale, { timeStyle: "short" }).format(new Date(deadline)), remaining: authorizationTimeLeft(deadline, now) })}</p>}
+        time: new Intl.DateTimeFormat(formatLocale(locale), { timeStyle: "short" }).format(new Date(deadline)), remaining: authorizationTimeLeft(deadline, now) })}</p>}
       <Button size="small" onClick={cancel}>{t("Cancel")}</Button>
     </Callout>}
     {notice && !running && <Callout compact intent={notice.intent} role={notice.intent === "success" ? "status" : "alert"}>{t(notice.key, notice.values)}</Callout>}

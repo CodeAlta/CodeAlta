@@ -9,6 +9,7 @@ import { FilterBar, type FilterFacet } from "../fleet/console/FilterBar";
 import { facetCounts, filterRows, type Facet, type TableView } from "../fleet/console/tableRows";
 import { machineIntent, machineState, machineStateLabel, pairingWords, throughServer, type MachineState } from "./machines";
 import { managesMachine } from "./machineManagement";
+import { formatLocale } from "../localization";
 
 /** How this computer reaches a machine: paired with it, and over a direct or a relayed channel; or through its server. */
 export type MachineReach = "direct" | "relayed" | "paired" | "server";
@@ -54,7 +55,7 @@ export function MachineTable({ machines, busy, onOpen, onForget, view: kept, onV
   const setValues = (value: TableView["values"]) => change({ values: value });
   const setSort = (value: TableView["sort"]) => change({ sort: value });
   const setSelected = (value: string | null) => change({ selected: value });
-  const time = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }), [locale]);
+  const time = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }), [locale]);
   const facets = useMemo<Facet<MachineView>[]>(() => [
     { id: "state", values: machine => [machineState(machine)] },
     { id: "system", values: machine => machineSystem(machine) ? [machineSystem(machine)] : [] },

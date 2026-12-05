@@ -5,6 +5,7 @@ import { AppIcon } from "../AppIcon";
 import { permissionModeName } from "../permissionModes";
 import { useShellLanguage } from "../shellLanguage";
 import { downloadSize, managedPolicyLines, readingUnderWay, useManagedPolicy, type ManagedPolicyApi } from "./managedPolicy";
+import { formatLocale } from "../localization";
 
 /**
  * The policy of the organization on the page of a Copilot provider: what it enforces in every session, where its
@@ -19,7 +20,7 @@ export function ManagedPolicyPanel({ epoch, api }: { epoch: string; api: Managed
   const lines = managedPolicyLines(policy);
   const readAt = reading?.readAt ?? policy?.readAt ?? null;
   const time = readAt && !Number.isNaN(new Date(readAt).getTime())
-    ? new Date(readAt).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) : null;
+    ? new Date(readAt).toLocaleTimeString(formatLocale(locale), { hour: "2-digit", minute: "2-digit" }) : null;
   return <section className="provider-usage provider-settings-wide managed-policy" aria-label={t("Policy of your organization")} aria-busy={refreshing}>
     <header>
       <h4><AppIcon name="lock" size={15} />{t("Policy of your organization")}</h4>

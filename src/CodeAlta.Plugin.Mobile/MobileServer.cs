@@ -22,6 +22,9 @@ internal sealed record MobileServerOptions
     /// <summary>Gets who may use the view: the pairing token of the QR code, and the key of each phone.</summary>
     public required MobileAccess Access { get; init; }
 
+    /// <summary>Gets whether to use the developer instance's cookie on the shared hostname.</summary>
+    public bool IsDeveloper { get; init; }
+
     /// <summary>Gets the host names the requests may name, beside the loopback ones: the name of this computer on the tailnet, with its port.</summary>
     public required Func<IReadOnlyCollection<string>> Hosts { get; init; }
 
@@ -91,6 +94,9 @@ internal sealed partial class MobileServer : IAsyncDisposable
     /// <summary>Gets the port on the loopback address.</summary>
     internal int Port => _options.Port;
 
+    // Cookies are scoped by hostname and path, not by port.
+    private string PhoneCookieName => _options.IsDeveloper ? "alta_mobile_dev" : CookieName;
+
     /// <summary>Starts listening.</summary>
     /// <exception cref="IOException">The port is used by another program.</exception>
     internal async Task StartAsync(CancellationToken cancellationToken)
@@ -144,7 +150,7 @@ internal sealed partial class MobileServer : IAsyncDisposable
         {
             var body = await BodyAsync(context.Request, ct).ConfigureAwait(false);
             if (body is null || await _options.Access.SignInAsync(MobileAlta.Text(body, "token"), ct).ConfigureAwait(false) is not { } key) return Results.Unauthorized();
-            context.Response.Cookies.Append(CookieName, key, new CookieOptions
+            context.Response.Cookies.Append(PhoneCookieName, key, new CookieOptions
             {
                 HttpOnly = true, SameSite = SameSiteMode.Strict, Secure = !IsLoopback(context.Request.Host.Host), Path = "/", MaxAge = TimeSpan.FromDays(30),
             });
@@ -407,7 +413,7 @@ internal sealed partial class MobileServer : IAsyncDisposable
     {
         var header = context.Request.Headers.Authorization.ToString();
         if (header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) && _options.Access.IsPhone(header[7..].Trim())) return header[7..].Trim();
-        var cookie = context.Request.Cookies[CookieName];
+        var cookie = context.Request.Cookies[PhoneCookieName];
         return _options.Access.IsPhone(cookie) ? cookie : null;
     }
 

@@ -39,13 +39,30 @@ public sealed partial class OwnedSessionCommandService
     /// <param name="workspacePath">Exact catalog workspace path.</param>
     /// <param name="confirmedTitle">User-confirmed current title.</param>
     /// <returns>
-    /// ok, busy, closed, session_missing, has_children or delete_unconfirmed; or why the runtime has the session in use:
+    /// ok, busy, closed, session_missing, has_children, queue_pending or delete_unconfirmed; or why the runtime has the session in use:
     /// held_elsewhere (another process holds its lease), session_moved (it moved or moves to another machine),
     /// transition_pending (its attachment is being attached, replaced or retired), cloud_work, run_active (a run this
-    /// owner did not start), queue_draining, or reattached (attached again while the deletion retired its attachment).
+    /// owner did not start), queue_draining, remote_control, background_running, session_in_use, or reattached (attached again
+    /// while the deletion retired its attachment).
     /// </returns>
     /// <exception cref="ArgumentException">A required identity or confirmation is blank.</exception>
     public Task<string> DeleteCatalogSessionAsync(string sessionId, string? projectId, string workspacePath, string confirmedTitle)
+        => DeleteCatalogSessionAsync(sessionId, projectId, workspacePath, confirmedTitle, requireRemoteAccess: false, hasQueuedSend: null);
+
+    /// <summary>Deletes an exact session, optionally requiring it to remain reachable from another machine until removal.</summary>
+    /// <param name="sessionId">Exact catalog session identity.</param>
+    /// <param name="projectId">Exact project identity, or null for global scope.</param>
+    /// <param name="workspacePath">Exact catalog workspace path.</param>
+    /// <param name="confirmedTitle">User-confirmed current title.</param>
+    /// <param name="requireRemoteAccess">
+    /// The deletion is asked from another machine: refuse private sessions and sessions in an archived project, including changes
+    /// while deletion is pending, and a session that waits (a question it asked, a queued prompt, Remote Control, background work).
+    /// </param>
+    /// <param name="hasQueuedSend">Whether an external queue holds a send for the session, checked with new work excluded; null when there is no such queue.</param>
+    /// <returns>The deletion status; see the four-argument overload. An archived project returns <c>scope_missing</c> when remote access is required.</returns>
+    /// <exception cref="ArgumentException">A required identity or confirmation is blank.</exception>
+    public Task<string> DeleteCatalogSessionAsync(string sessionId, string? projectId, string workspacePath, string confirmedTitle, bool requireRemoteAccess,
+        Func<string, bool>? hasQueuedSend)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(workspacePath);
@@ -53,10 +70,11 @@ public sealed partial class OwnedSessionCommandService
         lock (_gate)
         {
             if (_closed || _retained) return Task.FromResult("closed");
-            if (_deleteWork is not null || IsOwnerBusy(sessionId)) return Task.FromResult("busy");
+            // A question the session asked is answered where it shows: another machine does not delete the session under it.
+            if (_deleteWork is not null || IsOwnerBusy(sessionId) || requireRemoteAccess && Asks.List(sessionId).Head is not null) return Task.FromResult("busy");
             // The exact journal may already have been removed on failure; the caller must inspect, never retry automatically.
             return ReserveCatalogWork(
-                () => _runtime.DeleteOwnedCatalogSessionAsync(sessionId, projectId, workspacePath, confirmedTitle),
+                () => _runtime.DeleteOwnedCatalogSessionAsync(sessionId, projectId, workspacePath, confirmedTitle, requireRemoteAccess, hasQueuedSend),
                 static _ => "delete_unconfirmed");
         }
     }

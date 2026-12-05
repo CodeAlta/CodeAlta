@@ -522,6 +522,7 @@ internal partial class Program
                     },
                     SafeMode = pluginBootstrapOptions.PluginSafeMode,
                     IsHeadless = false,
+                    IsDeveloper = CodeAltaInstanceProfile.IsDeveloperRequested(args),
                     Frontend = CodeAlta.Plugins.Abstractions.PluginFrontends.Terminal,
                     // The application binds these to itself once it runs: plugins start first.
                     Services = new CodeAlta.Tui.App.CodeAltaPluginServices(),

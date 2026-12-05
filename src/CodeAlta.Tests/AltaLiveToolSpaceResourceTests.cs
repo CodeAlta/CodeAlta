@@ -686,7 +686,7 @@ public sealed partial class AltaLiveToolTests
         }).ConfigureAwait(false);
 
         fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", parent, "--with-children"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false),
-            "session.running");
+            "session.queuePending");
         Assert.AreEqual(queueItemId, (await fixture.Runtime.GetQueuedPromptsAsync(descriptor).ConfigureAwait(false)).Single().QueueItemId);
         Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(parent, CancellationToken.None).ConfigureAwait(false));
     }

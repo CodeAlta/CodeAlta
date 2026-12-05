@@ -6,7 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "../browserTarget";
+import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
+import { regionalFormatScript } from "../testRegion";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
 const edge = browserExecutable;
@@ -87,6 +88,7 @@ async function withGallery(body: (page: Page) => Promise<void>, options: { reduc
     };
     await command("Page.enable"); await command("Runtime.enable"); await command("Log.enable");
     await command("Emulation.setDeviceMetricsOverride", { width: 1200, height: 2600, deviceScaleFactor: 1, mobile: false });
+    await command("Page.addScriptToEvaluateOnNewDocument", { source: regionalFormatScript() });
     if (options.reducedMotion) await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     await command("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
     await command("Page.navigate", { url: pageUrl });
@@ -94,8 +96,9 @@ async function withGallery(body: (page: Page) => Promise<void>, options: { reduc
     await body({ evaluate, command, until, shot, problems });
     assert.deepEqual(problems, [], "no exception, console error or policy violation");
   } finally {
-    socket?.close(); browser?.kill();
-    await new Promise(resolve => setTimeout(resolve, 300));
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 99_999, method: "Browser.close" }));
+    socket?.close();
+    await endBrowser(browser);
     await rm(directory, { recursive: true, force: true, maxRetries: 5 }).catch(() => { });
   }
 }
@@ -277,6 +280,9 @@ test("the heat maps take the focus by day, move with the arrow keys and report a
     await page.until(`document.querySelectorAll('[data-chart="calendar"] .heat-cell').length >= 365`, "the calendar");
     assert.equal(await page.evaluate(`document.querySelectorAll('[data-chart="calendar"] .heat-cell[tabindex="0"]').length`), 1, "one tab stop");
     assert.equal(await page.evaluate(`document.querySelectorAll('[data-chart="weekday"] .heat-cell').length`), 168);
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('[data-chart="weekday"] text[data-top]')].map(label => label.textContent)`),
+      ["12:00 AM", "6:00 AM", "12:00 PM", "6:00 PM"]);
+    assert.match(await page.evaluate<string>(`document.querySelector('[data-chart="weekday"] .heat-cell[data-key="2-14"]').getAttribute('aria-label')`), /2:00 PM:/);
     const key = (name: string, code: number) => async () => {
       await page.command("Input.dispatchKeyEvent", { type: "keyDown", key: name, code: name, windowsVirtualKeyCode: code });
       await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: name, code: name, windowsVirtualKeyCode: code });

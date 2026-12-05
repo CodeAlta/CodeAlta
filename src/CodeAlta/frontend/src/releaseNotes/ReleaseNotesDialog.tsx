@@ -11,6 +11,7 @@ import { StarOnGitHub } from "../StarOnGitHub";
 import { useShellLanguage } from "../shellLanguage";
 import { createReleaseNotesImages, matchesRelease, sameVersion, shownVersion } from "./releaseNotes";
 import "./releaseNotes.css";
+import { formatLocale } from "../localization";
 
 /** What the dialog reads: the window's service unless a test brings its own. */
 export type ReleaseNotesApi = Readonly<{ list: typeof releaseNotes.list; read: typeof releaseNotes.read; picture: typeof releaseNotes.picture }>;
@@ -35,8 +36,8 @@ export function ReleaseNotesDialog({ version: initial = null, api = releaseNotes
   const [selected, setSelected] = useState<string | null>(null);
   const [notes, setNotes] = useState<ReleaseNotesReadResponse | null>(null);
   const [generation, setGeneration] = useState(0);
-  const date = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "long" }), [locale]);
-  const shortDate = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }), [locale]);
+  const date = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "long" }), [locale]);
+  const shortDate = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium" }), [locale]);
   // The pictures of the notes, read by the host and kept while the dialog is open.
   const images = useMemo(() => createReleaseNotesImages(api.picture), [api]);
 

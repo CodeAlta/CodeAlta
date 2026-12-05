@@ -7,6 +7,7 @@ import { tableFromOption, tableToText, type ChartTable } from "./table";
 import { buildChartTheme } from "./theme";
 import { readChartTokens, type ChartTokens } from "./tokens";
 import { carryViewState, emptyViewState, legendEntries, periodOfOption, prepareOption, zoomOfOption, type ChartPeriod, type ChartViewState } from "./viewState";
+import { formatLocale } from "../localization";
 
 /** What a click on a chart is about: the item the user clicked. */
 export type ChartDatum = Readonly<{ name: string; seriesName: string; seriesIndex: number; dataIndex: number; value: unknown; data: unknown }>;
@@ -292,7 +293,7 @@ export function Chart(props: ChartProps) {
         <caption>{ariaLabel}</caption>
         <thead><tr>{shown.columns.map((column, index) => <th key={index} scope="col">{column}</th>)}</tr></thead>
         <tbody>{shown.rows.map((row, index) => <tr key={index}>{row.map((value, at) =>
-          at === 0 ? <th key={at} scope="row">{value ?? ""}</th> : <td key={at}>{typeof value === "number" ? value.toLocaleString(locale) : value ?? ""}</td>)}</tr>)}</tbody>
+          at === 0 ? <th key={at} scope="row">{value ?? ""}</th> : <td key={at}>{typeof value === "number" ? value.toLocaleString(formatLocale(locale)) : value ?? ""}</td>)}</tr>)}</tbody>
       </HTMLTable>
       <Button variant="minimal" size="small" className="chart-table-copy" onClick={copy}>{t("Copy")}</Button>
     </div>}

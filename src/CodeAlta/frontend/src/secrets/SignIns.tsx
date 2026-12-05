@@ -9,6 +9,7 @@ import { useShellLanguage } from "../shellLanguage";
 import { CredentialIcon } from "./CredentialIcon";
 import { signInDraftProblem, siteList, type SignInDraft } from "./credentials";
 import { VaultBrowser, type BrowseVault } from "./VaultPicker";
+import { formatLocale } from "../localization";
 
 type Result = Promise<{ status: string; message?: string | null }>;
 
@@ -33,7 +34,7 @@ export function SignInsTable({ signIns, providers, types, busy, run, actions, ad
   const { t, locale } = useShellLanguage();
   const [editing, setEditing] = useState<SignInView | null>(null);
   const [sort, setSort] = useState<TableSort | null>({ column: "name", direction: "asc" });
-  const date = (value: string) => new Date(value).toLocaleDateString(locale, { dateStyle: "medium" });
+  const date = (value: string) => new Date(value).toLocaleDateString(formatLocale(locale), { dateStyle: "medium" });
   const columns: DataColumn<SignInView>[] = [
     { id: "name", label: "Sign-in", sort: signIn => signIn.label, cell: signIn => <span className="credential-provider-cell">
       <span className="credential-provider-icon"><CredentialIcon icon={signIn.icon} size={16} /></span>

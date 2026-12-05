@@ -6,6 +6,7 @@ import { useShellLanguage } from "../shellLanguage";
 import { bookmarkStep, bookmarkTitle, sessionBookmarks, type Bookmark } from "./bookmarks";
 import type { BookmarksHub } from "./bookmarksHub";
 import type { TimelineBookmarks } from "./timelineBookmarks";
+import { formatLocale } from "../localization";
 
 /** Where a bookmark is from the rows in view: before them, among them or after them. */
 type Position = -1 | 0 | 1;
@@ -14,7 +15,7 @@ type Position = -1 | 0 | 1;
 export function bookmarkMoment(value: string | null | undefined, locale: string): string {
   const date = value ? new Date(value) : null;
   if (!date || Number.isNaN(date.getTime())) return "";
-  return date.toLocaleString(locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleString(formatLocale(locale), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 /**

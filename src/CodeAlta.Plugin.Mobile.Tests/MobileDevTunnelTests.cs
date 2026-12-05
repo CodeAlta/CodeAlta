@@ -169,6 +169,30 @@ public sealed class MobileDevTunnelTests
     }
 
     [TestMethod]
+    public async Task ADeveloperInstance_KeepsItsOwnDevTunnel()
+    {
+        var (port, developerPort) = (FreePort.Next(), FreePort.Next());
+        var state = new MemoryState();
+        await state.WriteJsonAsync(PluginStateScope.User, "mobile.json", new MobileSettings { Mode = DevTunnelNetwork.ProviderId, Port = port });
+        var tailscale = new FakeTailscaleCli(installed: false);
+        var normalTunnel = new FakeDevTunnelCli { Port = port };
+        await using var normal = new Fixture(tailscale, state, plugin: MobileFakes.Plugin(tailscale, normalTunnel));
+        await normal.StartAsync(port, 4443, write: false);
+        Assert.AreEqual("host bold-tree-x1y2.euw", normalTunnel.Hosts.Single().Args);
+
+        const string developerTunnelId = "quiet-hill-y2z3.euw";
+        var developerTunnel = new FakeDevTunnelCli { Port = developerPort }.Answer("create", 0, $"Tunnel ID : {developerTunnelId}");
+        await using var developer = new Fixture(tailscale, state, plugin: MobileFakes.Plugin(tailscale, developerTunnel, developerPort)) { IsDeveloper = true };
+        await developer.StartAsync(port, 4443, write: false);
+
+        Assert.AreEqual($"host {developerTunnelId}", developerTunnel.Hosts.Single().Args, "the second host must not take over the normal instance's tunnel");
+        var saved = await state.ReadJsonAsync<Dictionary<string, string>>(PluginStateScope.User, "mobile-networks.json");
+        Assert.AreEqual("bold-tree-x1y2.euw", saved?["devtunnel/" + DevTunnelNetwork.TunnelKey]);
+        var savedForDeveloper = await state.ReadJsonAsync<Dictionary<string, string>>(PluginStateScope.Instance, "mobile-networks.json");
+        Assert.AreEqual(developerTunnelId, savedForDeveloper?["devtunnel/" + DevTunnelNetwork.TunnelKey]);
+    }
+
+    [TestMethod]
     public async Task ThePortTheViewLeft_IsTakenOffTheTunnel_EvenWhenItsHostDidNotStart()
     {
         var cli = new FakeDevTunnelCli { HostLines = ["Error: the tunnel host failed"] };

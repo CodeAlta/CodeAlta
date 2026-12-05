@@ -12,10 +12,10 @@ namespace CodeAlta.Plugin.Mobile.Tests;
 internal static class MobileFakes
 {
     /// <summary>The plugin with Tailscale over <paramref name="tailscale"/> and Dev Tunnels over <paramref name="tunnel"/> (the one of this computer when null).</summary>
-    internal static MobilePlugin Plugin(ITailscaleCli tailscale, IDevTunnelCli? tunnel = null)
+    internal static MobilePlugin Plugin(ITailscaleCli tailscale, IDevTunnelCli? tunnel = null, int developerPort = MobilePlugin.DefaultDeveloperPort)
     {
         IReadOnlyList<IPrivateNetworkProvider> networks = [new TailscaleNetwork(tailscale), new DevTunnelNetwork(tunnel ?? new DevTunnelCli())];
-        return new MobilePlugin(() => networks);
+        return new MobilePlugin(() => networks) { DeveloperPort = developerPort };
     }
 }
 

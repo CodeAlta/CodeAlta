@@ -11,6 +11,7 @@ import type { MessageKey } from "../localization";
 import { isSecretName, referenceOf, secretNameProblem } from "../secrets/secrets";
 import { serverProblem } from "./fleetServer";
 import { holderNames, isEnvironmentName, needsRotation, parseLabels, scopeLabel, scopeOptions, waitingApprovals } from "./fleetSecrets";
+import { formatLocale } from "../localization";
 
 export type FleetSecretsApi = Pick<typeof fleetServer, "status" | "secrets" | "setSecret" | "rotateSecret" | "deleteSecret" | "grantSecret" | "withdrawSecret"
   | "setEnvironment" | "approveRun">;
@@ -143,7 +144,7 @@ function ValueRow({ secret, overview, busy, rotate, give, withdraw, remove }: {
   const scope = scopeLabel(secret);
   const holders = holderNames(secret);
   const held = new Set(secret.holders.map(holder => holder.id));
-  const date = new Date(secret.setAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  const date = new Date(secret.setAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
   const submit = async () => {
     const typed = value;
     setValue("");
@@ -306,7 +307,7 @@ function NewEnvironmentForm({ overview, busy, onSave }: { overview: FleetSecrets
 /** One run that waits for this computer's person: its environment, its machine, what it is; Approve, confirmed beside it. */
 function ApprovalRow({ approval, busy, onApprove }: { approval: FleetApprovalView; busy: boolean; onApprove: () => void }) {
   const { t, locale } = useShellLanguage();
-  const asked = new Date(approval.requestedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  const asked = new Date(approval.requestedAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
   return <li className="secret-row fleet-approval-row" data-approval={approval.id}>
     <span className="secret-name"><code title={approval.environment}>{approval.environment}</code>
       <span className="secret-reference" title={approval.runId}>{approval.title ?? approval.runId}</span></span>

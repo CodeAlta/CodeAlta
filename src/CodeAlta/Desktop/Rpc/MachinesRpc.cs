@@ -261,6 +261,28 @@ internal sealed partial class MachinesService
         catch (Exception exception) when (exception is IOException or TimeoutException) { return new(RemoteSessionHost.MachineOfflineCode, null, exception.Message); }
     }
 
+    /// <summary>Deletes an idle session of a machine with its history, as the window of that machine would; never its project or files.</summary>
+    [NeoRpcMethod("deleteSession")]
+    public async Task<MachineDeleteSessionResult> DeleteSessionAsync(MachineDeleteSessionRequest request, CancellationToken cancellationToken)
+    {
+        if (Refuse(request?.ExpectedEpoch) is { } refused) return new(refused, null);
+        if (request!.MachineId is not { Length: > 0 and <= 64 } id || request.ClientRequestId is not { Length: > 0 and <= 256 } key
+            || request.SessionId is not { Length: > 0 and <= MaximumNameLength } sessionId
+            || request.ConfirmedTitle is not { Length: > 0 and <= MaximumNameLength } title)
+            return new("invalid_request", null);
+        if (_fleet!.Find(id) is not { } host) return new("not_found", null);
+        try
+        {
+            var result = await host.DeleteRemoteSessionAsync(new FleetDeleteSessionParams(sessionId, title), key, cancellationToken).ConfigureAwait(false);
+            // The page lists the machine's sessions next: the machine is asked until it no longer lists this one.
+            if (result.Status == "ok") await host.WaitUnlistedAsync(sessionId, ListedWait, cancellationToken).ConfigureAwait(false);
+            return new(result.Status, null);
+        }
+        catch (ObjectDisposedException) { return new(RemoteSessionHost.Describe(host.State), null); }
+        catch (Exception exception) when (exception is FleetConnectionClosedException or IOException or TimeoutException) { return new("delete_unconfirmed", null); }
+        catch (FleetException exception) { return new(exception.Error.Code, exception.Error.Message); }
+    }
+
     /// <summary>Whether this computer receives sessions moved from its machines, and its name.</summary>
     [NeoRpcMethod("moveSettings")]
     public MachineMoveSettings MoveSettings(MachinesRequest request)
@@ -623,6 +645,20 @@ internal sealed record MachineNewSessionResult(string Status, string? SessionId,
     /// <summary>Gets the place of its prompt in the queue of the machine, for <c>queued</c>: 1 for the next one.</summary>
     public int? Position { get; init; }
 }
+
+/// <summary>Asks a machine to delete one of its sessions.</summary>
+/// <param name="ExpectedEpoch">The host epoch the page read.</param>
+/// <param name="MachineId">The machine.</param>
+/// <param name="ClientRequestId">The key of the deletion: a retry with the same key gets the same answer.</param>
+/// <param name="SessionId">The session on that machine.</param>
+/// <param name="ConfirmedTitle">The title the page showed when asking.</param>
+internal sealed record MachineDeleteSessionRequest(string ExpectedEpoch, string MachineId, string ClientRequestId, string SessionId, string ConfirmedTitle);
+
+/// <summary>What deleting a session of a machine did.</summary>
+/// <param name="Status"><c>ok</c>, what the machine answered (<see cref="FleetDeleteSessionResult"/>), or why it was not asked
+/// (<c>stale_epoch</c>, <c>invalid_request</c>, <c>not_found</c>, <c>machine_offline</c>, a permission code).</param>
+/// <param name="Message">What the machine said of a refusal.</param>
+internal sealed record MachineDeleteSessionResult(string Status, string? Message);
 
 /// <summary>Whether this computer receives sessions moved from its machines.</summary>
 /// <param name="Status"><c>ok</c>, <c>write_failed</c>, <c>stale_epoch</c> or <c>unavailable</c>.</param>

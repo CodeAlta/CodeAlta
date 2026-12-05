@@ -20,6 +20,7 @@ import { reviewSessions } from "../review/reviewSessions";
 import { ReviewOpenerContext, useReviewsHub } from "../review/useReviews";
 import { sessionTime } from "../sessionTime";
 import { checkoutName, isReviewItem, plansUnderReview, reviewCountsText, reviewItems, type ReviewWorkItem } from "./reviewItems";
+import { formatLocale } from "../localization";
 
 /**
  * The Work items tab: the follow-up tasks agents proposed and the plans, of one project or of all. What waits
@@ -136,9 +137,9 @@ export function WorkItemsPanel({ hub, projects, sessions, runningSessions, proje
   // By project only while every project is listed: one project is one group.
   const byProject = scoped === null && view.grouping === "project";
   const groups = listGroups(shown, byProject ? withItems : null, t, locale);
-  const dayFormat = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short" });
-  const yearFormat = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" });
-  const longFormat = new Intl.DateTimeFormat(locale, { dateStyle: "full" });
+  const dayFormat = new Intl.DateTimeFormat(formatLocale(locale), { day: "numeric", month: "short" });
+  const yearFormat = new Intl.DateTimeFormat(formatLocale(locale), { day: "numeric", month: "short", year: "numeric" });
+  const longFormat = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "full" });
   return <div className="work-page" onPointerDown={onActivate} data-empty={all.length === 0 || undefined}>
     <header className="work-header">
       <span className="work-emblem"><AppIcon name="task" size={22} /></span>
@@ -268,7 +269,7 @@ type ListGroup = Readonly<{ key: string; label: string; items: readonly WorkItem
 function listGroups(items: readonly WorkItem[], projects: readonly WorkspaceProject[] | null, t: ReturnType<typeof useShellLanguage>["t"], locale: string): ListGroup[] {
   if (projects) return projects.map(project => ({ key: project.id, label: project.name, items: items.filter(item => item.projectId === project.id) })).filter(group => group.items.length > 0);
   const now = new Date();
-  const month = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" });
+  const month = new Intl.DateTimeFormat(formatLocale(locale), { month: "long", year: "numeric" });
   const groups: { key: string; label: string; items: WorkItem[] }[] = [];
   for (const item of items) {
     const group = workDateGroup(item.created, now);

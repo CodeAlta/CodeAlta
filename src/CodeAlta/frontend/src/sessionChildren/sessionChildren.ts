@@ -2,7 +2,9 @@
 import type { WorkspaceDeleteSessionTreeRequest, WorkspaceDeleteSessionTreeResponse, WorkspaceSession, WorkspaceSessionChild,
   WorkspaceSessionChildrenRequest, WorkspaceSessionChildrenResponse } from "#neoastra";
 import type { MessageKey } from "../localization";
+import type { RemoteSessionDeletion } from "../machines/remoteSessionDeletion";
 import type { RenameTarget } from "../sessionRename";
+import { remoteDeletionMessage } from "../sessionDeletionMessages";
 
 type ReadInvoke = (request: WorkspaceSessionChildrenRequest, options: { timeoutMilliseconds: number }) => Promise<WorkspaceSessionChildrenResponse>;
 type DeleteInvoke = (request: WorkspaceDeleteSessionTreeRequest, options: { timeoutMilliseconds: number }) => Promise<WorkspaceDeleteSessionTreeResponse>;
@@ -52,34 +54,69 @@ export function sessionsAtWork(tree: SessionChildren): readonly WorkspaceSession
 }
 
 /**
- * Whether the tree can be deleted in one go: it has descendants, the host listed them all, and nothing goes on in
- * any of them. A run is never stopped to delete its session.
+ * How many descendants of the tree are of this computer: the host counts those of other machines in `total` and shows
+ * them, but gives the identities of its own only, which a deletion of the tree confirms.
  */
-export function treeDeletable(tree: SessionChildren): boolean {
-  return tree.total > 0 && tree.descendantIds.length === tree.total && sessionsAtWork(tree).length === 0;
+export function localDescendantCount(tree: SessionChildren): number {
+  return tree.total - remoteChildren(tree).length;
 }
 
-export type SessionTreeDeletion = Readonly<{ kind: "deleted"; deleted: readonly string[] }>
-  | Readonly<{ kind: "error"; code: string; deleted: readonly string[]; blocking: string | null }>;
+/** The sessions below the session that run on other machines, which those machines delete. */
+export function remoteChildren(tree: SessionChildren): readonly WorkspaceSessionChild[] {
+  return tree.children.filter(child => child.session.machineId);
+}
+
+/**
+ * Whether the tree can be deleted in one go: it has descendants, the host listed those of this computer all, and
+ * nothing goes on in any of them. A run is never stopped to delete its session.
+ */
+export function treeDeletable(tree: SessionChildren): boolean {
+  return tree.total > 0 && tree.descendantIds.length === localDescendantCount(tree) && sessionsAtWork(tree).length === 0;
+}
+
+/**
+ * `kept` lists the sessions of machines that cannot delete from here (a version without the call): they stay there.
+ * `remote` says the session that blocked the deletion, `blocking`, runs on another machine, and `code` is that machine's.
+ */
+export type SessionTreeDeletion = Readonly<{ kind: "deleted"; deleted: readonly string[]; kept: readonly string[] }>
+  | Readonly<{ kind: "error"; code: string; deleted: readonly string[]; blocking: string | null; remote?: true }>;
+
+/** A refusal after a deletion must not be reported as if nothing happened. */
+export function sessionTreeFailureMessages(result: Extract<SessionTreeDeletion, { kind: "error" }>): readonly MessageKey[] {
+  const reason = result.remote ? remoteDeletionMessage(result.code) : sessionTreeMessage(result.code);
+  if (!result.deleted.length || result.code === "delete_partial") return [reason];
+  const partial = sessionTreeMessage("delete_partial");
+  return ["busy", "server_busy", "closed", "unconfigured"].includes(result.code) ? [partial] : [partial, reason];
+}
 
 /**
  * Deletes a session with the sessions below it, those the user saw: the host refuses when they changed, and when one
- * of them is at work. The session is named by its title as the list shows it, as Delete does.
+ * of them is at work. The session is named by its title as the list shows it, as Delete does. The sessions of other
+ * machines go first, each deleted by its machine: one that refuses leaves the sessions of this computer whole, except a
+ * machine that cannot delete at all, whose sessions are left where they are.
  */
 export async function deleteSessionTree(invoke: DeleteInvoke, epoch: string | null | undefined, target: RenameTarget,
-  tree: SessionChildren): Promise<SessionTreeDeletion> {
+  tree: SessionChildren, deleteRemote: (session: WorkspaceSession) => Promise<RemoteSessionDeletion>): Promise<SessionTreeDeletion> {
   if (!epoch) return { kind: "error", code: "unconfigured", deleted: [], blocking: null };
+  const remote: string[] = [];
+  const kept: string[] = [];
+  for (const child of remoteChildren(tree)) {
+    const result = await deleteRemote(child.session);
+    if (result.kind === "error" && result.code === "method_not_found") { kept.push(child.session.id); continue; }
+    if (result.kind !== "deleted") return { kind: "error", code: result.code, deleted: remote, blocking: child.session.id, remote: true };
+    remote.push(child.session.id);
+  }
   const request: WorkspaceDeleteSessionTreeRequest = { expectedHostEpoch: epoch, scope: target.scope,
     projectId: target.scope === "project" ? target.projectId : null, projectPath: target.projectPath,
     sessionId: tree.root.id, confirmedTitle: tree.root.title, descendants: [...tree.descendantIds] };
   try {
     const reply = await invoke(request, { timeoutMilliseconds: 120_000 });
     if (!reply || reply.hostEpoch !== epoch || reply.sessionId !== tree.root.id)
-      return { kind: "error", code: "delete_unconfirmed", deleted: [], blocking: null };
-    const deleted = reply.deleted.filter(id => typeof id === "string");
-    if (reply.status === "ok") return { kind: "deleted", deleted };
+      return { kind: "error", code: "delete_unconfirmed", deleted: remote, blocking: null };
+    const deleted = [...remote, ...reply.deleted.filter(id => typeof id === "string")];
+    if (reply.status === "ok") return { kind: "deleted", deleted, kept };
     return { kind: "error", code: reply.status, deleted, blocking: reply.blockingSessionId };
-  } catch { return { kind: "error", code: "delete_unconfirmed", deleted: [], blocking: null }; }
+  } catch { return { kind: "error", code: "delete_unconfirmed", deleted: remote, blocking: null }; }
 }
 
 /** Why the child sessions could not be read or deleted, in the words of the window. */
@@ -87,6 +124,8 @@ export function sessionTreeMessage(code: string): MessageKey {
   switch (code) {
     case "descendants_changed": return "The child sessions changed. Check them again before deleting.";
     case "session_in_use": return "A session of this tree is at work. Wait for it to finish.";
+    case "queue_pending": return "A session in this tree has queued prompts. Wait for them to send or remove them before deleting.";
+    case "invalid_lineage": return "This session tree has conflicting parent links. Nothing was deleted.";
     case "session_missing": case "scope_missing": return "The session, its title or its project changed. Check it again before deleting.";
     case "delete_partial": return "Some sessions were deleted, then one could not be. The list shows what is left.";
     case "busy": return "A session operation is in progress. Nothing was deleted.";

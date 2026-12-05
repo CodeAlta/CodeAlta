@@ -20,6 +20,7 @@ import { campaignProgress, campaignStateIntent, campaignStateLabel, canCancelCam
   machineStateLabel, orderedDevices, policyDraft, policyDraftProblem, policySummary, recoveryCheckPasses, recoveryCheckPositions, recoveryWordCount, serverAddressOf, serverConnection,
   serverConnectionIntent, serverConnectionLabel, serverProblem, telemetryDraft, telemetryHeaderEdits, telemetryProblem, telemetrySignals, telemetrySummary, updateDraftProblem,
   updateProblem, updateStart, type PolicyDraft, type TelemetryDraft, type TelemetrySignal, type UpdateDraft } from "./fleetServer";
+import { formatLocale } from "../localization";
 
 export type FleetServerApi = Pick<typeof fleetServer, "status" | "create" | "join" | "leave" | "createToken" | "devices" | "approve" | "revoke" | "watch" | "telemetry"
   | "setTelemetry" | "updates" | "startUpdate" | "cancelUpdate" | "setUpdatePolicy" | "createRecoveryKey" | "recover" | "signInMethods" | "joinWithSignIn" | "signInSettings"
@@ -234,7 +235,7 @@ function DeviceTable({ devices, acting, act }: {
     { id: "state", label: "Status", icon: "issueOpen", options: options("state", value => t(deviceStateLabels[value as ReturnType<typeof deviceState>])) },
     { id: "kind", label: "Kind", icon: "computer", options: options("kind", kindLabel) },
   ];
-  const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium" });
+  const date = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium" });
   const columns: DataColumn<FleetDeviceView>[] = [
     { id: "name", label: "Device", sort: device => device.name, cell: device => <span className="fleet-device-title">
       <AppIcon name={deviceKindIcons[device.kind] ?? "computer"} size={14} /><strong title={device.name}>{device.name}</strong></span> },
@@ -257,7 +258,7 @@ function DeviceTable({ devices, acting, act }: {
         <dl>
           <div><dt>{t("Kind")}</dt><dd>{kindLabel(device.kind)}</dd></div>
           <div><dt>{t("Status")}</dt><dd>{t(deviceStateLabels[deviceState(device)])}</dd></div>
-          <div><dt>{t("Added")}</dt><dd>{new Date(device.createdAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}</dd></div>
+          <div><dt>{t("Added")}</dt><dd>{new Date(device.createdAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" })}</dd></div>
           <div><dt>{t("ID")}</dt><dd><code>{device.id}</code></dd></div>
           {/* The words of a new device are compared in its approval only, beside the button that trusts them. */}
           {device.status !== "pending" && keyWords(device.words).length > 0 && <div className="fleet-device-details-words"><dt>{t("The words of its key")}</dt>

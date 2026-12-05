@@ -140,7 +140,13 @@ public sealed partial class FleetNodeService
         {
             // Kept before the answer says it waits: a send accepted is never lost with the process.
             // Its place among the sends kept is when it joined the queue, not when a budget first held it: a restart keeps the order.
-            HeldSends.Add(held with { Reason = FleetHeldSend.QueueReason, HeldAt = held.IsQueued ? held.HeldAt : _options.TimeProvider.GetUtcNow() });
+            if (!TryKeepSend(held with { Reason = FleetHeldSend.QueueReason, HeldAt = held.IsQueued ? held.HeldAt : _options.TimeProvider.GetUtcNow() }))
+            {
+                _seatHolds.TryRemove(id, out _);
+                Seats.Cancel(id);
+                FailScriptSend(held, "The session is being deleted.");
+                return new FleetCommandResult("busy", Code: "busy");
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException
             or CodeAlta.Catalog.Secrets.SecretStoreUnavailableException or FleetHeldSendsFullException)

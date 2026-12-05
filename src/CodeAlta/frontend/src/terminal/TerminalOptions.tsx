@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { HTMLSelect, NumericInput, SegmentedControl, Switch } from "@blueprintjs/core";
 import { useShellLanguage } from "../shellLanguage";
 import { maximumTerminalFontSize, minimumTerminalFontSize, terminalCursors, terminalScrollbacks, type TerminalCursor, type TerminalLook } from "./terminalLook";
+import { formatLocale } from "../localization";
 
 const cursorLabels: Readonly<Record<TerminalCursor, "Bar" | "Block" | "Underline">> = { bar: "Bar", block: "Block", underline: "Underline" };
 
@@ -49,7 +50,7 @@ export function TerminalOptions({ look, onLook, shells = [] }: {
     <div className="terminal-option">
       <label htmlFor={`${id}-scrollback`}>{t("Scrollback")}</label>
       <HTMLSelect id={`${id}-scrollback`} value={look.scrollback} onChange={event => onLook({ ...look, scrollback: Number(event.currentTarget.value) })}
-        options={terminalScrollbacks.map(lines => ({ value: lines, label: t("{count} lines", { count: lines.toLocaleString(locale) }) }))} />
+        options={terminalScrollbacks.map(lines => ({ value: lines, label: t("{count} lines", { count: lines.toLocaleString(formatLocale(locale)) }) }))} />
     </div>
     {shells.length > 1 && <div className="terminal-option" title={t("Applies to new terminals")}>
       <label htmlFor={`${id}-shell`}>{t("Shell")}</label>

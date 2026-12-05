@@ -48,6 +48,15 @@ public sealed partial class FleetNodeService
 
     private FleetHeldSends? _heldSends;
 
+    private bool TryKeepSend(FleetHeldSend send)
+    {
+        // A send may have resolved its session before a deletion completed. Do not promise to run it afterwards.
+        using var session = _host.RuntimeService.TryHoldForSessionWork(send.SessionId);
+        if (session is null) return false;
+        HeldSends.Add(send);
+        return true;
+    }
+
     // A send of the node API as it is kept while a budget holds it.
     private static FleetHeldSend HeldSendOf(string runId, string sessionId, string text, string? title, OwnedSessionSelection? selection)
         => new(runId, sessionId, text, title, System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)),
@@ -267,7 +276,11 @@ public sealed partial class FleetNodeService
         try
         {
             // Kept before the answer says it waits: a send accepted is never lost with the process.
-            HeldSends.Add(held);
+            if (!TryKeepSend(held))
+            {
+                _budgetHolds.TryRemove(runId, out _);
+                return new FleetCommandResult("busy", Code: "busy");
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or CodeAlta.Catalog.Secrets.SecretStoreUnavailableException)
         {

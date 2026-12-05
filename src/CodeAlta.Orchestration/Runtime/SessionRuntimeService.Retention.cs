@@ -9,6 +9,17 @@ public sealed partial class SessionRuntimeService
     private readonly HashSet<string> _retentionClaims = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _retiredSessionIds = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Keeps a session from being retired while an external owner is admitting work for it.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <returns>The hold, or null when the session has been retired or is being retired.</returns>
+    /// <exception cref="ArgumentException">The session identity is blank.</exception>
+    public IDisposable? TryHoldForSessionWork(string sessionId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        try { return ClaimRetentionWork(sessionId); }
+        catch (InvalidOperationException) { return null; }
+    }
+
     // Shared by lineage publication and direct runtime mutation, not just the owned-command entry point.
     // A queued actor command cannot become new work after deletion: its original admission remains owned.
     private IDisposable ClaimRetentionWork(params string?[] sessionIds)

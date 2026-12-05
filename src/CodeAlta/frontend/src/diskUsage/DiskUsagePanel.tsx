@@ -16,6 +16,7 @@ import { DiskUsageClean } from "./DiskUsageClean";
 import { checkoutsByPath, cleanBlock, cleanBlockText, drillable, levelDonut, nodePath, sizeText, sortNodes, usageTree, verdictLabel, verdictReasons,
   type SpaceName, type Sort, type SortColumn, type UsageNode } from "./diskUsage";
 import type { DiskUsageHub } from "./diskUsageHub";
+import { formatLocale } from "../localization";
 
 /** What the panel asks of the worktrees: their list, to remove one as their window does. */
 export type DiskUsageWorktreesApi = Pick<WorktreeManagerApi, "inventory" | "removeMany">;
@@ -237,7 +238,7 @@ export function DiskUsagePanel({ epoch, spaces, hub, worktreesApi = worktreesHos
         <ActivitySpinner size={14} />
         <span>{!progress || progress.phase === "sessions" ? t("Measuring the sessions…")
           : t("Measuring the projects: {done} of {total} checkouts", { done: progress.checkoutsDone, total: progress.checkoutsTotal })}</span>
-        {progress && storageBytes(progress.files) > 0 && <small>{t("{count} files counted", { count: new Intl.NumberFormat(locale).format(storageBytes(progress.files)) })}</small>}
+        {progress && storageBytes(progress.files) > 0 && <small>{t("{count} files counted", { count: new Intl.NumberFormat(formatLocale(locale)).format(storageBytes(progress.files)) })}</small>}
         {progress?.current && <code title={progress.current}>{progress.current}</code>}
       </div>}
       {!scan && shown && <p className="disk-usage-hint">{t("Git state is as of the last fetch: measuring never contacts a remote.")}</p>}

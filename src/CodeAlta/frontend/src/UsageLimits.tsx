@@ -6,6 +6,7 @@ import { AppIcon } from "./AppIcon";
 import type { MessageKey } from "./localization";
 import { useShellLanguage } from "./shellLanguage";
 import { elapsedPercent, limitAmount, limitIntent, limitLabel, planLabel, providerLimits, resetMoment, timeLeft, type UsageLimit } from "./subscriptionUsage";
+import { formatLocale } from "./localization";
 
 type Api = Pick<typeof providerUsage, "read">;
 const units: Record<string, MessageKey> = { requests: "requests", credits: "credits" };
@@ -102,7 +103,7 @@ export function ProviderUsagePanel({ epoch, providerKey, api, whenSupported = fa
   if (response ? !response.supported : whenSupported) return null;
   const note = usageNote(response);
   const observed = response?.observedAt && !Number.isNaN(new Date(response.observedAt).getTime())
-    ? new Date(response.observedAt).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) : null;
+    ? new Date(response.observedAt).toLocaleTimeString(formatLocale(locale), { hour: "2-digit", minute: "2-digit" }) : null;
   return <section className="provider-usage provider-settings-wide" aria-label={t("Usage")} aria-busy={loading}>
     <header>
       <h4><AppIcon name="usage" size={15} />{t("Usage")}</h4>

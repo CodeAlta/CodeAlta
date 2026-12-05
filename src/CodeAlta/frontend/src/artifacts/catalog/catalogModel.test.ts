@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { pinRegionalFormat } from "../../testRegion";
 import { artifactNameOf, artifactsOf, byProject, chosenProject, createdOf, creationProjects, formatRelativeTime, groupArtifacts, isArtifactName, isArtifactZip, isFullPath, isPartial, problemOf, projectsOf, recordsOf, repositoryOf, sortArtifacts, spacesOf, storesOf, typesOf, type CatalogAnswer } from "./catalogModel";
+
+pinRegionalFormat("en-GB");
 
 const answer = (records: unknown[], exitCode = 0): CatalogAnswer => ({ exitCode, records: records.map(record => typeof record === "string" ? record : JSON.stringify(record)).join("\n") });
 
@@ -155,4 +158,10 @@ test("enriched catalog fields, sorting, grouping, and relative timestamps behave
   assert.equal(formatRelativeTime("2026-11-30T10:30:00Z", "en-US", now), "2h ago");
   assert.equal(formatRelativeTime("2026-11-27T12:30:00Z", "en-US", now), "3d ago");
   assert.equal(formatRelativeTime(null, "en-US", now), null);
+});
+
+test("older artifacts use the regional calendar date of the UI language", () => {
+  const now = new Date(2026, 10, 30, 12).getTime();
+  assert.equal(formatRelativeTime(new Date(2026, 10, 20, 12).toISOString(), "en", now), "20 Nov");
+  assert.equal(formatRelativeTime(new Date(2025, 10, 20, 12).toISOString(), "en", now), "20 Nov 2025");
 });

@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import type { StorageMaintenance, StorageRetentionMaintenance } from "#neoastra";
+import { pinRegionalFormat } from "../testRegion";
 import { disconnectedMaintenance, followMaintenance, retentionProgress, scratchpadReason, type MaintenanceApi, type MaintenanceState } from "./maintenance";
+
+pinRegionalFormat();
 
 const scratchpad = (state: string): StorageMaintenance => ({ state, removedFiles: "9223372036854775807", removedDirectories: "2",
   processedFiles: "9223372036854775807", processedDirectories: "2", removedBytes: "0", skippedEntries: "0", reasons: [], startedAt: null, completedAt: null });

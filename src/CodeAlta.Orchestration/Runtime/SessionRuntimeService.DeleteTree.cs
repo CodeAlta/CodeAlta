@@ -9,7 +9,7 @@ namespace CodeAlta.Orchestration.Runtime;
 /// <summary>What deleting a session with all its descendants did.</summary>
 /// <param name="Status"><c>ok</c>, or why nothing (or not everything) was deleted: <c>busy</c>, <c>closed</c>,
 /// <c>session_missing</c>, <c>descendants_changed</c>, <c>session_in_use</c>, <c>not_authorized</c>,
-/// <c>remote_children</c>, <c>invalid_lineage</c>, <c>delete_partial</c> or <c>delete_unconfirmed</c>.</param>
+/// <c>remote_children</c>, <c>queue_pending</c>, <c>invalid_lineage</c>, <c>delete_partial</c> or <c>delete_unconfirmed</c>.</param>
 /// <param name="Deleted">The sessions that were deleted, the descendants first and the session last.</param>
 /// <param name="BlockingSessionId">The session that stopped the deletion: the one at work for <c>session_in_use</c>,
 /// the one whose deletion failed or could not be confirmed for <c>delete_partial</c>; null otherwise.</param>
@@ -37,10 +37,12 @@ public sealed partial class SessionRuntimeService
         => AdmitAsync<IReadOnlySet<string>>(async () =>
         {
             var atWork = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
             foreach (var id in sessionIds)
             {
                 if (isBusy(id) || Jobs.List(id).Any(static job => job.State == SessionJobState.Running)
-                    || await IsAtWorkAsync(id).ConfigureAwait(false))
+                    || await IsAtWorkAsync(id).ConfigureAwait(false)
+                    || HasQueuedPromptForDeletion(await store.GetSessionAsync(id, CancellationToken.None).ConfigureAwait(false)))
                     atWork.Add(id);
             }
 
@@ -85,7 +87,7 @@ public sealed partial class SessionRuntimeService
                 return OwnedSessionTreeDeletion.Refused("remote_children");
             foreach (var id in members)
             {
-                if (!await ClaimIdleForDeletionAsync(id, isBusy, claims).ConfigureAwait(false))
+                if (!TryClaimForDeletion(id, isBusy, claims))
                     return OwnedSessionTreeDeletion.Refused("session_in_use", id);
             }
 
@@ -116,7 +118,9 @@ public sealed partial class SessionRuntimeService
             foreach (var member in tree)
             {
                 if (FolderOf(member) is null) return OwnedSessionTreeDeletion.Refused("session_missing", member.SessionId);
-                if (member.ViewState?.QueuedPromptCount is > 0) return OwnedSessionTreeDeletion.Refused("session_in_use", member.SessionId);
+                if (await IsAtWorkAsync(member.SessionId).ConfigureAwait(false))
+                    return OwnedSessionTreeDeletion.Refused("session_in_use", member.SessionId);
+                if (HasQueuedPromptForDeletion(member)) return OwnedSessionTreeDeletion.Refused("queue_pending", member.SessionId);
             }
 
             // All recorded parent links count. Reverse display order alone can delete a parent before a child
@@ -181,7 +185,7 @@ public sealed partial class SessionRuntimeService
     // The session as the list shows it: in that scope, with that title. For a session that was never named, the title
     // is the first line of its summary.
     private async Task<string> ValidateListedSessionAsync(AgentSessionMetadata metadata, string? projectId, string workspacePath, string confirmedTitle,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool requireRemoteAccess = false)
     {
         if (metadata.WorkspacePath != workspacePath) return "session_missing";
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
@@ -189,6 +193,8 @@ public sealed partial class SessionRuntimeService
         if (session is null || session.SessionId != metadata.SessionId || session.ProjectRef != projectId
             || session.Kind != (projectId is null ? SessionViewKind.GlobalSession : SessionViewKind.ProjectSession))
             return "session_missing";
-        return ListedTitle(metadata, session.Kind, ProjectOf(session, projects)) == confirmedTitle ? "ok" : "session_missing";
+        var project = ProjectOf(session, projects);
+        if (requireRemoteAccess && project is { Archived: true }) return "scope_missing";
+        return ListedTitle(metadata, session.Kind, project) == confirmedTitle ? "ok" : "session_missing";
     }
 }

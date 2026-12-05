@@ -12,6 +12,7 @@ import { watchIndex } from "./canvasWatch";
 import { activityDays, activityOption, emptyPercent, browseLimit, embeddingSpeed, exploreView, formatSize, historyData, historyRange, hitTarget, indexState, kindCounts, kindLabels, keptOutCount, meaningTile, moveActive,
   passProgress, projectCells, projectTreemapOption, queryDelayMilliseconds, queryLimit, queryMode, rankParts, searchKinds, shownDate, snippetParts, sourceLabel, totalItems,
   wordsOnlyDays, type IndexState, type MeaningTile, type SearchKindName, type SearchMode } from "./model";
+import { formatLocale } from "../../localization";
 
 // The Search canvas: Overview (what the index holds for the space) and Explore (what a query finds in it, and why). It asks `api` for
 // everything, reads again when the host says the index changed, and asks nothing while it is hidden. While search by meaning is on, it says
@@ -171,7 +172,7 @@ function OverviewPage({ index, projects, visible, colors, onKind, onProject, onM
 }>) {
   const { t, locale } = useText();
   const { status, overview } = index;
-  const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const number = useMemo(() => new Intl.NumberFormat(formatLocale(locale)), [locale]);
   const query = { loading: !overview && !index.failed, error: !overview && index.failed ? new Error(t("The index could not be read.")) : null, retry: index.reload, refreshing: false, placeholder: false };
   const excluded = status?.settings?.excludedProjects ?? noIds;
   const keptOut = keptOutCount(projects, excluded);
@@ -193,7 +194,7 @@ function OverviewPage({ index, projects, visible, colors, onKind, onProject, onM
   const hatched = useMemo(() => meaningOn && overview?.meaning ? wordsOnlyDays(overview.meaning.days, range) : [], [meaningOn, overview, range]);
   const wordsOnly = useMemo(() => new Set(hatched), [hatched]);
   const speed = embeddingSpeed(semantic?.chunksPerSecondTenths);
-  const time = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }), [locale]);
+  const time = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }), [locale]);
   const sourceColumns: Column<LocalSearchOverviewResponse["sources"][number]>[] = [
     { id: "family", header: t("Source"), wide: true, sort: row => row.family, render: row => { const label = sourceLabel(row.family); return label ? t(label) : row.family; } },
     { id: "sources", header: t("Read from"), align: "end", sort: row => row.sources, render: row => number.format(row.sources) },
@@ -215,7 +216,7 @@ function OverviewPage({ index, projects, visible, colors, onKind, onProject, onM
         span={12} minHeight={96} query={query} empty={overview !== null && days.length === 0} emptyText={t("No turn is indexed yet.")}>
         <div className="stats-calendar"><CalendarHeatmap data={days} from={range.from} to={range.to} ariaLabel={t("The turns indexed per day over the last year")} hatched={hatched}
           describe={(date, value) => {
-            const day = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
+            const day = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
             return wordsOnly.has(date) ? t("{date}: {count} turns, by words only", { date: day, count: number.format(value ?? 0) }) : t("{date}: {count} turns", { date: day, count: number.format(value ?? 0) });
           }} /></div>
       </Block>
@@ -247,7 +248,7 @@ function OverviewPage({ index, projects, visible, colors, onKind, onProject, onM
           <div className="search-index-line">
             <span className="search-index-badge" data-state={semantic.state === "ready" ? "ready" : semantic.state === "failed" ? "failed" : semantic.state === "paused" ? "starting" : "building"}>{t("By meaning")}</span>
             <span className="search-index-count">{meaningStateText(semantic, t, locale)}</span>
-            {speed !== null && semantic.state === "indexing" && <span className="search-index-pass">{t("{speed} passages a second", { speed: speed.toLocaleString(locale, { maximumFractionDigits: 1 }) })}</span>}
+            {speed !== null && semantic.state === "indexing" && <span className="search-index-pass">{t("{speed} passages a second", { speed: speed.toLocaleString(formatLocale(locale), { maximumFractionDigits: 1 }) })}</span>}
           </div>
           {(semantic.state === "indexing" || semantic.state === "paused") && semantic.total > 0 && <ProgressBar className="search-index-progress" value={semantic.embedded / semantic.total} animate={false} stripes={false}
             intent={semantic.state === "paused" ? "none" : "primary"} />}
@@ -268,7 +269,7 @@ function ExplorePage({ api, state, onState, overview, projects, visible, actions
   meaningOn: boolean;
 }>) {
   const { t, locale } = useText();
-  const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const number = useMemo(() => new Intl.NumberFormat(formatLocale(locale)), [locale]);
   const view = exploreView(state.text, state.kind);
   const mode = queryMode(state.mode, meaningOn);
   const key = JSON.stringify([view, state.text.trim(), state.kind, state.projectId, view === "query" ? mode : null]);
@@ -327,7 +328,7 @@ function ExplorePage({ api, state, onState, overview, projects, visible, actions
     }
   }
 
-  const time = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }), [locale]);
+  const time = useMemo(() => new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium" }), [locale]);
   const counts = overview ? kindCounts(overview.items) : [];
   const response = result?.response;
   return <div className="search-explore">
@@ -409,7 +410,7 @@ function ActivityPage({ api, visible, colors, revision, meaningOn }: Readonly<{
   meaningOn: boolean;
 }>) {
   const { t, locale } = useText();
-  const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const number = useMemo(() => new Intl.NumberFormat(formatLocale(locale)), [locale]);
   const [state, setState] = useState<Readonly<{ data: LocalSearchActivityResponse | null; failed: boolean; attempt: number }>>({ data: null, failed: false, attempt: 0 });
   const attempt = state.attempt;
   useEffect(() => {
@@ -421,7 +422,7 @@ function ActivityPage({ api, visible, colors, revision, meaningOn }: Readonly<{
   }, [api, visible, revision, attempt]);
   const data = state.data;
   const days = useMemo(() => activityDays(data?.days ?? [], new Date()), [data]);
-  const dayLabel = useMemo(() => { const format = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: "UTC" }); return (day: string) => format.format(new Date(`${day}T00:00:00Z`)); }, [locale]);
+  const dayLabel = useMemo(() => { const format = new Intl.DateTimeFormat(formatLocale(locale), { month: "short", day: "numeric", timeZone: "UTC" }); return (day: string) => format.format(new Date(`${day}T00:00:00Z`)); }, [locale]);
   const chart = useMemo(() => activityOption(days, { window: t("Window"), agent: t("Agents"), toolSearch: t("Tool search"), other: t("Other") }, colors.series, dayLabel),
     [days, t, colors, dayLabel]);
   const query = { loading: !data && !state.failed, error: !data && state.failed ? new Error(t("The activity could not be read.")) : null,
@@ -436,7 +437,7 @@ function ActivityPage({ api, visible, colors, revision, meaningOn }: Readonly<{
       <StatTile label={t("Found nothing")} value={empty === null ? "–" : `${empty}%`} note={data && data.empty > 0 ? t("{count} searches", { count: number.format(data.empty) }) : undefined} />
       <StatTile label={t("Median time by words")} value={milliseconds(data?.medianWordsMilliseconds)} />
       <StatTile label={t("Median time by meaning")} value={milliseconds(data?.medianMeaningMilliseconds)} note={meaningOn ? undefined : t("Search by meaning is off")} />
-      {data && data.tokens > 0 && <StatTile label={t("Kept out of prompts")} value={t("{count} tokens", { count: new Intl.NumberFormat(locale, { notation: "compact" }).format(data.tokens) })}
+      {data && data.tokens > 0 && <StatTile label={t("Kept out of prompts")} value={t("{count} tokens", { count: new Intl.NumberFormat(formatLocale(locale), { notation: "compact" }).format(data.tokens) })}
         note={t("By tool search, estimated")} />}
     </div>
     <div className="stats-grid">
