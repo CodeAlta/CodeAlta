@@ -7,7 +7,7 @@ const epoch = "11111111-1111-4111-8111-111111111111";
 const setting = (id: string): SettingsDescriptor => ({ id, label: id, help: null, page: "plugin/builtin:pseudonymizer", section: null, kind: "text", choices: [], minimum: null,
   maximum: null, default: null, owner: "plugin", agents: "read", writable: true, managedBy: null, applies: "now", scopes: ["user"], keywords: [], plugin: "pseudonymizer",
   pluginName: "Pseudonymizer", available: true, project: null });
-const catalogEvent: SettingsEvent = { kind: "catalog", id: null, expires: null, origin: null, page: null, previous: null, projectId: null, requestId: null, sessionId: null, value: null, who: null };
+const catalogEvent: SettingsEvent = { kind: "catalog", change: null, id: null, expires: null, origin: null, page: null, previous: null, projectId: null, requestId: null, sessionId: null, value: null, who: null };
 const settled = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };
 
 // A host whose list of settings the test changes, whose answers it can fail, and whose watches it opens and ends.
