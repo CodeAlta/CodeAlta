@@ -27,9 +27,9 @@ public sealed partial class SessionRuntimeService
     // the sessions of a deleted project are, before the first one is deleted.
     internal Task<OwnedSessionTreeDeletion> DeleteOwnedCatalogSessionTreeAsync(string sessionId, string? projectId, string workspacePath,
         string confirmedTitle, IReadOnlyCollection<string> expectedDescendants, Func<string, bool> isBusy,
-        Func<SessionViewDescriptor, ValueTask<bool>>? authorize, bool localOnly)
+        Func<SessionViewDescriptor, ValueTask<bool>>? authorize, bool localOnly, Func<string, bool>? hasQueuedSend)
         => AdmitAsync(() => DeleteOwnedCatalogSessionTreeBodyAsync(sessionId, projectId, workspacePath, confirmedTitle, expectedDescendants, isBusy,
-            authorize, localOnly),
+            authorize, localOnly, hasQueuedSend),
             CancellationToken.None);
 
     // The sessions among these that something goes on in, as a deletion would find them; nothing is claimed.
@@ -66,7 +66,7 @@ public sealed partial class SessionRuntimeService
 
     private async Task<OwnedSessionTreeDeletion> DeleteOwnedCatalogSessionTreeBodyAsync(string sessionId, string? projectId, string workspacePath,
         string confirmedTitle, IReadOnlyCollection<string> expectedDescendants, Func<string, bool> isBusy,
-        Func<SessionViewDescriptor, ValueTask<bool>>? authorize, bool localOnly)
+        Func<SessionViewDescriptor, ValueTask<bool>>? authorize, bool localOnly, Func<string, bool>? hasQueuedSend)
     {
         var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
         var all = await ListSessionRowsAsync(store).ConfigureAwait(false);
@@ -120,7 +120,8 @@ public sealed partial class SessionRuntimeService
                 if (FolderOf(member) is null) return OwnedSessionTreeDeletion.Refused("session_missing", member.SessionId);
                 if (await IsAtWorkAsync(member.SessionId).ConfigureAwait(false))
                     return OwnedSessionTreeDeletion.Refused("session_in_use", member.SessionId);
-                if (HasQueuedPromptForDeletion(member)) return OwnedSessionTreeDeletion.Refused("queue_pending", member.SessionId);
+                if (HasQueuedPromptForDeletion(member) || hasQueuedSend?.Invoke(member.SessionId) == true)
+                    return OwnedSessionTreeDeletion.Refused("queue_pending", member.SessionId);
             }
 
             // All recorded parent links count. Reverse display order alone can delete a parent before a child

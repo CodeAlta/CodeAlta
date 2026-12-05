@@ -40,7 +40,7 @@ public sealed partial class FleetNodeService
         // Seat and budget queues live outside the owned runtime. Check them under its deletion claim, as their writer
         // takes a work claim before promising to send a prompt later.
         var status = await _host.Commands.DeleteCatalogSessionAsync(id, project?.Id, project?.ProjectPath ?? _host.CatalogOptions.GlobalRoot, title,
-            requireRemoteAccess: true, hasQueuedSend: sessionId => HeldSends.HasSendFor(sessionId)).ConfigureAwait(false);
+            requireRemoteAccess: true, hasQueuedSend: _hasQueuedSend).ConfigureAwait(false);
         return new(status);
     }
 }

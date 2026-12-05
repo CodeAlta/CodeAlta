@@ -212,6 +212,22 @@ public sealed class WorkspaceSessionChildrenTests
     }
 
     [TestMethod]
+    public async Task DeletingATreeKeepsEverySessionWhileAnExternalQueueHoldsAChildPrompt()
+    {
+        var f = await CreateAsync();
+        try
+        {
+            await using var host = f.Host;
+            host.HasExternalQueuedSend = id => id == f.ChatGrandchild.SessionId;
+            ISessionDeletion deletion = host.Commands;
+            var refused = await deletion.DeleteSessionAsync(f.Parent.SessionId, withChildren: true);
+            Assert.AreEqual(("queue_pending", f.ChatGrandchild.SessionId, 0), (refused.Status, refused.BlockingSessionId, refused.Deleted.Count));
+            Assert.AreEqual(7, (await new WorkspaceService(f.Global).SnapshotAsync(new(), CancellationToken.None)).Sessions.Length);
+        }
+        finally { Directory.Delete(f.Root, recursive: true); }
+    }
+
+    [TestMethod]
     public async Task ADescendantThatWaitsForAnAnswer_IsShownAtWork_AndKeepsTheWholeTree()
     {
         var f = await CreateAsync();
