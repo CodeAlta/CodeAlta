@@ -251,6 +251,8 @@ CodeAlta Desktop ships this guide and shows it in a tab, without a connection. O
 
 Open **About** with `Ctrl+G Ctrl+A` or `/about`: it shows the version and whether a newer one exists.
 
+In CodeAlta Desktop, About also says which .NET CodeAlta runs with: the version of the runtime, its folder, the .NET installation it belongs to and the executable that was started. With several .NET installations on a computer, this is the one that was picked. The copy button copies these details, for a bug report.
+
 CodeAlta checks NuGet for a newer package at startup; CodeAlta Desktop checks again every ten minutes and when you open About. A notice gives the new version and its release notes:
 
 - CodeAlta Desktop: **Update and restart** runs `dotnet tool update -g CodeAlta` and starts again.

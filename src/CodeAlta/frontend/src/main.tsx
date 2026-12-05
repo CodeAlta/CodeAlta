@@ -43,7 +43,7 @@ import {
   type ReminderListResponse,
   type ReminderDetailRequest,
   type ConfigurationSnapshot, type WorkspaceClaudeCodeConversation, type WorkspaceMovedSession, type WorkspaceProject, type WorkspaceSession, type WorkspaceSnapshot, type WorkspaceWantedSearch,
-  desktopShell, type DesktopShellPreferences, appUpdate, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
+  desktopShell, type DesktopShellPreferences, appUpdate, type AppRuntimeResponse, type AppUpdateResponse, terminals, type TerminalItem, automations, workflows as workflowsApi, workItems as workItemsApi, reviews as reviewsApi, issues as issuesApi, pullRequestPrompts, markdownLinks, settingsFiles,
   skills as skillsApi,
 } from "#neoastra";
 import type { SkillChoice } from "./search/skillResults";
@@ -2571,12 +2571,15 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       if (!signal.aborted && !updateChecked.current) setAppUpdateResult({ status: "failed", packageId: "CodeAlta", currentVersion: "", latestVersion: null, command: null, releaseNotes: null, canInstall: false, installed: null });
     });
   }
-  // A .NET runtime that can crash the application is said once a window, with the way to the download page.
+  // A .NET runtime that can crash the application is said once a window, with the way to the download page. The About
+  // page shows what the host said of that runtime.
+  const [appRuntime, setAppRuntime] = useState<AppRuntimeResponse | null>(null);
   const runtimeChecked = useRef(false);
   useEffect(() => {
     if (!status?.hostEpoch || runtimeChecked.current) return;
     runtimeChecked.current = true;
     void appUpdate.runtimeStatus({}, { timeoutMilliseconds: 15_000 }).then(runtime => {
+      setAppRuntime(runtime);
       const toast = runtimeNotification(runtime, shownLocale.current,
         () => void appUpdate.openRuntimeDownload({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* The page names the version to install. */ }));
       if (toast) showToast(toast, "runtime-update");
@@ -7458,7 +7461,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "labels" ? <LabelSettings hub={labelsHub} spaces={spacesState.spaces} projects={catalog.current?.projects ?? []} shownId={spaceId}
         canEdit={owned && !!mutation?.capability.canMutate()} />
       : settingsSection === "about" ? <AboutSettings status={status} bootError={!!error} demo={demoMode} logo={logoUrl}
-        update={owned ? appUpdateResult : undefined} onOpenReleaseNotes={openReleaseNotes} onInstallUpdate={installUpdate} />
+        update={owned ? appUpdateResult : undefined} runtime={owned ? appRuntime : undefined} onOpenReleaseNotes={openReleaseNotes} onInstallUpdate={installUpdate} />
       : settingsSection === "plugin" && pluginPage && !pluginPage.canvasId ? pluginPage.pluginKey === pseudonymizerPageKey
         // The Pseudonymizer: what each project chooses is in its Project security, and the models it downloads are freed here.
         ? <PluginSettingsForm key={pluginPageId(pluginPage)} page={pluginPage} entries={pluginSettingEntries(pluginPage).filter(entry => !entry.scopes.includes("project"))}

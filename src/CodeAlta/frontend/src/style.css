@@ -1906,6 +1906,7 @@ dialog > .app-window .file-dialog-summary > span:first-child { padding: 1px 8px;
 .about-settings-card > div { display: grid; gap: 2px; }
 .about-settings-card strong { font-size: 20px; letter-spacing: -.01em; }
 .about-settings-card span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.about-settings-card > .tool-copy { align-self: flex-start; margin-left: auto; }
 .about-settings-facts { margin: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .about-settings-facts > div { display: grid; grid-template-columns: minmax(120px, 28%) minmax(0, 1fr); gap: 12px; padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .about-settings-facts > div:last-child { border-bottom: 0; }

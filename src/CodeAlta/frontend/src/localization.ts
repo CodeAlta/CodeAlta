@@ -879,6 +879,12 @@ export const messages = dictionary({
   "Running host build information": ["Información de compilación del host en ejecución", "Informations de compilation de l'hôte en cours", "Build-Informationen des laufenden Hosts", "実行中ホストのビルド情報", "运行中主机的构建信息"],
   "Version": ["Versión", "Version", "Version", "バージョン", "版本"],
   "Build metadata": ["Metadatos de compilación", "Métadonnées de compilation", "Build-Metadaten", "ビルドのメタデータ", "构建元数据"],
+  // Which .NET the application runs with, on the About page.
+  ".NET runtime": ["Runtime de .NET", "Runtime .NET", ".NET-Laufzeit", ".NET ランタイム", ".NET 运行时"],
+  "Runtime folder": ["Carpeta del runtime", "Dossier du runtime", "Ordner der Laufzeit", "ランタイムのフォルダー", "运行时文件夹"],
+  ".NET installation": ["Instalación de .NET", "Installation de .NET", ".NET-Installation", ".NET のインストール先", ".NET 安装位置"],
+  "Executable": ["Ejecutable", "Exécutable", "Ausführbare Datei", "実行ファイル", "可执行文件"],
+  "Copy the details": ["Copiar los detalles", "Copier les détails", "Details kopieren", "詳細をコピー", "复制详细信息"],
   "Recent": ["Reciente", "Récent", "Zuletzt", "最近", "最近"],
   "Path metadata observed; Send revalidates": ["Metadatos de ruta observados; Enviar revalida", "Métadonnées du chemin observées ; l'envoi les revalide", "Pfadmetadaten beobachtet; Senden validiert erneut", "パスのメタデータを確認済み。送信時に再検証します", "已观察路径元数据；发送时重新验证"],
   "Escaped at sign; literal text": ["Arroba escapada; texto literal", "Arobase échappée ; texte littéral", "Maskiertes At-Zeichen; wörtlicher Text", "エスケープされた @。文字列のまま扱います", "已转义的 @；保留原文"],

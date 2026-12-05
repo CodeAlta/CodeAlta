@@ -88,7 +88,7 @@ On its first start, the desktop app adds itself to the Start Menu on Windows, to
 
 ### What the script installs
 
-- **The runtime**: CodeAlta runs on .NET 11. A .NET 11 SDK you already have, of the system or of your account, is used as it is. Without one, the script installs it for your account, in `~/.dotnet` (`%LOCALAPPDATA%\Microsoft\dotnet` on Windows), with the install script of Microsoft and without administrator rights. A .NET of the system that is too old is updated where it is, which asks for your password or your permission.
+- **The runtime**: CodeAlta runs on .NET 11. A .NET 11 SDK you already have, of the system or of your account, is used as it is. Without one, the script installs it for your account, in `~/.dotnet` (`%LOCALAPPDATA%\Microsoft\dotnet` on Windows), with the install script of Microsoft and without administrator rights. A .NET of the system that is too old is updated where it is, which asks for your password or your permission. In CodeAlta Desktop, [About](workspace/readme.md#about-and-updates) says which .NET runs it.
 - **The window of the desktop app**: on Linux, GTK 4 and WebKitGTK 6.0, and on Ubuntu 24.04 or later the AppArmor profile that lets the window open, with `sudo`; on Windows, the WebView2 runtime when it is missing.
 - **CodeAlta**: the latest release, as a .NET tool.
 - **`PATH`**: `~/.dotnet/tools`, where the commands are, is added to the profile of your shell (to the `PATH` of your account on Windows) when it is not there.

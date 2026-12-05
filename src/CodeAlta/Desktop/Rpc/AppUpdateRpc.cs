@@ -86,6 +86,15 @@ internal sealed class AppUpdateService : IAsyncDisposable
     /// <summary>The version of the .NET runtime the application runs on; its tests choose it.</summary>
     internal Version Runtime { get; init; } = Environment.Version;
 
+    /// <summary>The folder of the .NET runtime the application runs on, null when it is not known; its tests choose it.</summary>
+    internal string? RuntimeDirectory { get; init; } = Path.GetDirectoryName(typeof(object).Assembly.Location) is { Length: > 0 } folder ? folder : null;
+
+    /// <summary>The .NET installation that runtime belongs to, null when it is not known; its tests choose it.</summary>
+    internal string? DotnetRoot { get; init; } = DesktopIntegration.DotnetRoot();
+
+    /// <summary>The program that was started, null when it is not known; its tests choose it.</summary>
+    internal string? Executable { get; init; } = Environment.ProcessPath;
+
     /// <summary>Whether the application runs on macOS; its tests choose it.</summary>
     internal bool MacOS { get; init; } = OperatingSystem.IsMacOS();
 
@@ -166,13 +175,17 @@ internal sealed class AppUpdateService : IAsyncDisposable
 
     /// <summary>
     /// Whether the .NET runtime should be updated: <c>outdated</c> on macOS before <see cref="MacMinimumRuntime"/>,
-    /// <c>current</c> otherwise, with the running version and the oldest one that is safe.
+    /// <c>current</c> otherwise, with the running version and the oldest one that is safe; and where that runtime, its
+    /// .NET installation and the program are, for the About page.
     /// </summary>
     [NeoRpcMethod("runtimeStatus")]
     public AppRuntimeResponse RuntimeStatus(AppUpdateRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return new(MacOS && Runtime < MacMinimumRuntime ? "outdated" : "current", Runtime.ToString(3), MacMinimumRuntime.ToString(3));
+        return new(MacOS && Runtime < MacMinimumRuntime ? "outdated" : "current", Runtime.ToString(3), MacMinimumRuntime.ToString(3))
+        {
+            Directory = RuntimeDirectory, DotnetRoot = DotnetRoot, Executable = Executable,
+        };
     }
 
     /// <summary>Opens the download page of the .NET runtime in the user's browser.</summary>
@@ -302,4 +315,14 @@ internal sealed record AppUpdateOpenResponse(string Status);
 /// <param name="Status"><c>outdated</c> when the .NET runtime should be updated, <c>current</c> otherwise.</param>
 /// <param name="Version">The version of the .NET runtime the application runs on.</param>
 /// <param name="MinimumVersion">The oldest version that is safe.</param>
-internal sealed record AppRuntimeResponse(string Status, string Version, string MinimumVersion);
+internal sealed record AppRuntimeResponse(string Status, string Version, string MinimumVersion)
+{
+    /// <summary>The folder of the .NET runtime the application runs on; null when it is not known.</summary>
+    public string? Directory { get; init; }
+
+    /// <summary>The .NET installation that runtime belongs to, the folder of <c>dotnet</c>; null when it is not known.</summary>
+    public string? DotnetRoot { get; init; }
+
+    /// <summary>The program that was started; null when it is not known.</summary>
+    public string? Executable { get; init; }
+}
