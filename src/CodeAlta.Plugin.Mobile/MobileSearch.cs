@@ -11,7 +11,7 @@ namespace CodeAlta.Plugin.Mobile;
 /// search and of the agents. Only the sessions the phone sees are given, those of the spaces of the plugin, the archived ones
 /// in a group of their own. Cached titles and index hits are candidates only; the session catalogue decides current access.
 /// </summary>
-internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessions)
+internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessions, bool hasConversationIndex = true)
 {
     /// <summary>The fewest characters a search looks for.</summary>
     internal const int MinimumQuery = 2;
@@ -55,7 +55,8 @@ internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessi
 
         var assigned = sessions.Spaces.ToArray();
         var listing = ListAsync(assigned, cancellationToken);
-        var finding = MobileAlta.RunAsync(alta, MessageSearch(projects, assigned), text, cancellationToken);
+        var finding = hasConversationIndex ? MobileAlta.RunAsync(alta, MessageSearch(projects, assigned), text, cancellationToken)
+            : Task.FromResult(new MobileAltaResult(Unavailable, null, []));
         var names = sessions.ProjectNamesAsync(cancellationToken);
         await Task.WhenAll(listing, finding, names).ConfigureAwait(false);
         var listed = await listing.ConfigureAwait(false);
@@ -106,10 +107,7 @@ internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessi
             });
         }
 
-        // Node serves the phone but has no search command in its registry. In that case the first command token is unknown.
-        var off = found.ExitCode == Unavailable || (bool?)found.OfType("alta.search.summary").FirstOrDefault()?["enabled"] == false
-            || (found.Error?.Contains("`search`", StringComparison.Ordinal) == true
-                && found.Error.StartsWith("Unknown command or option", StringComparison.Ordinal));
+        var off = found.ExitCode == Unavailable || (bool?)found.OfType("alta.search.summary").FirstOrDefault()?["enabled"] == false;
         var error = listed.Error ?? checkedSessions.Error ?? (off ? null : found.Error);
         return Answer(text, open, archived, messages, off, error);
     }

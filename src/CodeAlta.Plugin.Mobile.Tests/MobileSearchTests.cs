@@ -177,13 +177,12 @@ public sealed class MobileSearchTests
     [TestMethod]
     public async Task Search_OnAHeadlessHostWithNoSearchCommand_StillFindsTitles()
     {
-        var alta = new FakeAlta().Answer("session list", FakeAlta.Session("old", "p1", "work", "2026-10-24T11:00:00Z", "Parser notes"))
-            .Answer("search", new JsonObject { ["type"] = "alta.error", ["code"] = "usage.invalid",
-                ["message"] = "Unknown command or option `search`." });
-        var search = new MobileSearch(alta, new MobileSessions(alta, new FakeSpaces(), new MobileLive()));
+        var alta = new FakeAlta().Answer("session list", FakeAlta.Session("old", "p1", "work", "2026-10-24T11:00:00Z", "Parser notes"));
+        var search = new MobileSearch(alta, new MobileSessions(alta, new FakeSpaces(), new MobileLive()), hasConversationIndex: false);
         var found = await search.SearchAsync("parser", null, default);
         Assert.IsTrue((bool)found["searchOff"]!);
         Assert.IsNull(found["error"]);
+        Assert.IsEmpty(alta.CallsOf("search"));
         CollectionAssert.AreEqual(new[] { "old" }, Ids(found["sessions"]));
     }
 

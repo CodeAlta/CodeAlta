@@ -58,6 +58,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
 
     // The networks of the tests; null for those of the host.
     private readonly Func<IReadOnlyList<IPrivateNetworkProvider>>? _networks;
+    private readonly bool _hasConversationIndex;
     private readonly MobileLive _live;
     private readonly MobilePushEvents _pushEvents = new();
     private volatile MobilePush? _push;
@@ -83,14 +84,22 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
 
     /// <summary>Creates the plugin with the private networks of the host.</summary>
     public MobilePlugin()
-        : this(networks: null)
+        : this(hasConversationIndex: true)
+    {
+    }
+
+    /// <summary>Creates the plugin with the private networks of a host with or without a conversation index.</summary>
+    /// <param name="hasConversationIndex">Whether this host supports searching its conversations.</param>
+    public MobilePlugin(bool hasConversationIndex)
+        : this(networks: null, hasConversationIndex)
     {
     }
 
     /// <summary>Creates the plugin with private networks of the tests; null for those of the host.</summary>
-    internal MobilePlugin(Func<IReadOnlyList<IPrivateNetworkProvider>>? networks)
+    internal MobilePlugin(Func<IReadOnlyList<IPrivateNetworkProvider>>? networks, bool hasConversationIndex = true)
     {
         _networks = networks;
+        _hasConversationIndex = hasConversationIndex;
         _live = new MobileLive { SteerProbe = CanSteerAsync };
     }
 
@@ -251,7 +260,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         var server = new MobileServer(new MobileServerOptions
         {
             Port = port, Access = _access!, Hosts = () => _state.PublicHost is { } host ? [host] : [],
-            Files = Services.AppFiles, Sessions = sessions, Api = api, Search = new MobileSearch(Services.Alta, sessions),
+            Files = Services.AppFiles, Sessions = sessions, Api = api, Search = new MobileSearch(Services.Alta, sessions, _hasConversationIndex),
             Asks = asks, Permissions = permissions, Live = _live, Push = _push, Machines = machines, Logger = Logger,
         });
         try

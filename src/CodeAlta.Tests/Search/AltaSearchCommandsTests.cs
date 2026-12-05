@@ -270,8 +270,6 @@ public sealed class AltaSearchCommandsTests
         await using var _ = fixture;
         var missing = await dispatcher.InvokeAsync(["search", "--stdin", "--kind", "message"], stdin: "anything", caller: Mcp);
         Assert.AreEqual(AltaExitCodes.Usage, missing.ExitCode);
-        StringAssert.StartsWith(missing.Error, "Unknown command or option");
-        StringAssert.Contains(missing.Error, "`search`");
         Assert.DoesNotContain("search", (await dispatcher.InvokeAsync(["tool", "list"], caller: Mcp)).Stdout);
     }
 }
