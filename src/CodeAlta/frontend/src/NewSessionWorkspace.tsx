@@ -9,8 +9,10 @@ import { welcomeLogo } from "./welcomeLogo";
 
 const noChrome: ComposerChromeValue = {};
 
-export function NewSessionWorkspace({ project, worktree = false, existingWorktree = null, cloud = false, machine = null, machineSetup, preferredHeight, onHeight, chrome, starting, worktreeStatus, shellSlot, children }: {
+export function NewSessionWorkspace({ project, worktree = false, existingWorktree = null, cloud = false, machine = null, machineSetup, preferredHeight, onHeight, chrome, starting, worktreeStatus, shellSlot, onActivate, children }: {
   project?: WorkspaceProject; preferredHeight?: number; onHeight: (height: number | undefined) => void; children: ReactNode;
+  /** The keyboard or the pointer came into the pane: it is the one shown from then on, as the pane of a session is. */
+  onActivate?: () => void;
   /** The next session of the project works in a new git worktree, not in the folder of the project. */
   worktree?: boolean;
   /** The name of the worktree that exists the next session of the project works in. */
@@ -33,7 +35,8 @@ export function NewSessionWorkspace({ project, worktree = false, existingWorktre
   const { t } = useShellLanguage();
   const logo = useMemo(() => welcomeLogo(font), []);
   const composer = useComposerLayout(preferredHeight, onHeight);
-  return <div className="session-workspace blank-project" data-active="true" data-cloud={cloud || undefined} ref={composer.workspaceRef}>
+  return <div className="session-workspace blank-project" data-active="true" data-cloud={cloud || undefined} ref={composer.workspaceRef}
+    onFocusCapture={onActivate} onPointerDownCapture={onActivate}>
     <div className="session-timeline-area">
     <div className="timeline-scroll new-session-welcome">
       {starting ?? <div className="welcome-content">

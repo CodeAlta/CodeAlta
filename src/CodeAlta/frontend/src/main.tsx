@@ -4421,7 +4421,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "reviewChanges": return ownedSession && !!selectedSession?.projectId
         && !currentSnapshot.current?.projects.some(project => project.id === selectedSession.projectId && project.noRepository);
       // The Workspace chip of the composer in front decides: the command opens what a press on its changes would.
-      case "viewChanges": return view === "workspace" && !!changesControl();
+      case "viewChanges": return view === "workspace" && !fileTabs.active && !!changesControl();
       case "expandPrompt": case "insertEquation": case "focusPrompt": return view === "workspace" && !fileTabs.active;
       // The composer in front attaches, when it can (an editable session or a new-session draft).
       case "attachFiles": case "attachFolder": case "attachIssues":
@@ -4498,13 +4498,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   const activeComposerControl = (selector: string) => Array.from(workspaceShell.current?.querySelectorAll<HTMLButtonElement>(selector) ?? [])
     .find(button => button.offsetParent !== null && !inHiddenPane(button));
-  // The changes of the Workspace chip above a prompt: the prompt of the pane the keyboard is in, as several can be shown
-  // side by side; else the prompt in front (the session shown, or a new session), unless a tab that is no session is shown.
-  const changesControl = () => {
-    const held = document.activeElement?.closest(".session-workspace")?.querySelector<HTMLButtonElement>("button.workspace-chip-changes");
-    if (held && workspaceShell.current?.contains(held) && held.offsetParent !== null && !inHiddenPane(held)) return held;
-    return fileTabs.active ? undefined : activeComposerControl('.session-workspace[data-active="true"] button.workspace-chip-changes');
-  };
+  // The changes of the Workspace chip above the prompt in front: of the session shown, or of the new-session prompt.
+  const changesControl = () => activeComposerControl('.session-workspace[data-active="true"] button.workspace-chip-changes');
 
   function runCommand(command: CommandId) {
     // Only a shortcut gets here with a command that is not offered: it is told why, as the picker shows it.
@@ -7370,6 +7365,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               description={t("Drag a tab to this window, or choose Move to window in the menu of a tab.")} />
             : !selectedSession
             ? <NewSessionComposer key={draftScope} epoch={owned ? status?.hostEpoch ?? null : null} place={draftPlaceControl}
+                // The prompt of a new session is the tab shown once the keyboard or the pointer is in it, beside a tab that is no session too.
+                onActivate={() => { if (fileTabs.active) activateFile(null); }}
                 // A session of another machine works in a folder of that machine: the chips of the folder of the project here are not shown.
                 chromeProject={draftMachine && selectedProject && !scopeMachine ? { ...selectedProject, machineId: draftMachine } : selectedProject}
                 project={selectedProject} worktree={!!draftPlaceControl && draftPlace.worktree} existingWorktree={draftPlaceControl ? draftPlace.existing?.name ?? null : null} cloud={draftCloud}
