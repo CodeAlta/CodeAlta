@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import * as demo from "./demo-api";
-import { boot, configuration, workspace } from "./demo-api";
+import { boot, configuration, globalConfig, workspace } from "./demo-api";
 import { listedSchemes } from "./colorSchemeLibrary";
+import { createTierStore, noTiers } from "./modelTiers";
 
 test("browser demo loads without a host or external data", async () => {
   const status = await boot.status();
@@ -78,6 +79,31 @@ test("browser demo keeps the user's color schemes in the browser", async () => {
   } finally {
     if (before) Object.defineProperty(globalThis, "localStorage", before); else delete (globalThis as { localStorage?: unknown }).localStorage;
   }
+});
+
+test("browser demo answers the model tiers as a host where none is set, and keeps what is saved", async () => {
+  // The store of the window reads them: the pages over this backend, and the tests of the window, show tiers that are read.
+  const store = createTierStore(request => globalConfig.modelTiers(request));
+  await store.refresh("epoch");
+  await store.refresh("epoch", { spaceId: "work" });
+  await store.refresh("epoch", { sessionId: "one" });
+  assert.equal(store.failed("epoch"), false);
+  for (const scope of [null, { spaceId: "work" }, { sessionId: "one" }]) {
+    const read = store.of("epoch", scope)!;
+    assert.ok(noTiers(read), "no tier is set");
+    assert.deepEqual([read.source, read.fallback.enabled, read.adaptive], ["global", false, null]);
+  }
+
+  // A space that saves tiers has its own, until it uses the global ones again; the fallback and Adaptive are kept too.
+  const fallback = { enabled: true, onQuota: true, onUnavailable: false, resume: false, maxResumes: 5 };
+  const tiers = [{ tier: "quick", targets: [{ providerKey: "codex", modelId: "gpt-6.1", reasoning: ["Low"] }], choice: null }];
+  const own = await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: "work", useGlobal: false, tiers, fallback });
+  assert.deepEqual([own.status, own.source, own.tiers[0].targets[0].modelId, own.fallback?.enabled], ["ok", "space", "gpt-6.1", true]);
+  assert.equal((await globalConfig.modelTiers({ expectedEpoch: "epoch", spaceId: null, sessionId: null })).tiers.every(list => list.targets.length === 0), true, "the global tiers are not the space's");
+  assert.equal((await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: "work", useGlobal: true, tiers: [], fallback })).source, "global");
+  const adaptive = { level: "medium", levels: [{ level: "medium", model: tiers[0].targets[0], critics: [], choice: null, criticNames: null }] };
+  assert.deepEqual((await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive })).adaptive, adaptive);
+  assert.equal((await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive: null })).adaptive, null);
 });
 
 test("a listing keeps the entries that are color schemes", () => {

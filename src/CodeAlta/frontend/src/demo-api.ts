@@ -1,10 +1,12 @@
 /* Local Vite-only demo backend. The packaged desktop always resolves #neoastra to the generated bridge. */
 import type {
+  AdaptiveSetting,
   BootStatus,
   ColorSchemeColors,
   ColorSchemeDocument,
   ColorSchemeSaveRequest,
   ConfigurationSnapshot,
+  GlobalConfigModelTiersRequest, GlobalConfigModelTiersResponse, GlobalConfigSaveAdaptiveRequest, GlobalConfigSaveModelTiersRequest,
   HistoryRequest,
   HistoryResponse,
   SessionClaudeCodeRequest,
@@ -356,8 +358,28 @@ export const settings = Object.freeze({ catalog: async () => ({ status: "unavail
 const demoAttribution = Object.freeze({ status: "unavailable", coAuthor: true, coAuthorTrailer: "", defaultCoAuthorTrailer: "", externalWriting: true,
   externalWritingInstruction: "", defaultExternalWritingInstruction: "", message: null });
 
+// The demo keeps the model tiers in memory, as a host where none is set yet: Settings > Models, the page of a space and
+// the composers read them, and what they save is kept until the page loads again.
+type DemoTiers = Pick<GlobalConfigSaveModelTiersRequest, "tiers" | "fallback">;
+const demoTiers = new Map<string, DemoTiers>([["", { tiers: ["complex", "standard", "quick"].map(tier => ({ tier, targets: [], choice: null })),
+  fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 } }]]);
+let demoAdaptive: AdaptiveSetting | null = null;
+// The tiers of a space are its own once it saved some; the global ones otherwise, as for a session.
+function demoTierReply(spaceId: string | null): GlobalConfigModelTiersResponse {
+  const own = spaceId ? demoTiers.get(spaceId) : undefined;
+  return { status: "ok", message: null, source: own ? "space" : "global", spaceId, pending: false, ...(own ?? demoTiers.get("")!),
+    adaptive: demoAdaptive, adaptiveReady: false, adaptiveProposal: null };
+}
+
 // The demo has no host configuration file: the editor reports itself unavailable.
 export const globalConfig = Object.freeze({
+  modelTiers: async (request: GlobalConfigModelTiersRequest) => demoTierReply(request.spaceId),
+  saveModelTiers: async (request: GlobalConfigSaveModelTiersRequest) => {
+    if (request.spaceId && request.useGlobal) demoTiers.delete(request.spaceId);
+    else demoTiers.set(request.spaceId ?? "", { tiers: request.tiers, fallback: request.fallback });
+    return demoTierReply(request.spaceId);
+  },
+  saveAdaptive: async (request: GlobalConfigSaveAdaptiveRequest) => { demoAdaptive = request.adaptive; return demoTierReply(null); },
   read: async () => ({ status: "unavailable", content: null, revision: null }),
   reviewSettings: async () => ({ status: "unavailable", beforeCommit: false }),
   saveReviewSettings: async () => ({ status: "unavailable", beforeCommit: false }),

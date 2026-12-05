@@ -33,8 +33,11 @@ test("the search of Settings opens Models on the tab of the setting it finds, an
     await open("resume when the limit resets");
     await until(`document.querySelector('.settings-dialog-content h1')?.textContent === 'Models' && ${tab} === 'tiers'`, "the Tiers tab of Models");
     await until(`(${glowing} ?? '').split(' ').includes('models.fallback.resume')`, "the fallback, which glows");
-    assert.deepEqual(await evaluate("[...document.querySelector('.settings-dialog-content [role=\"tab\"][aria-selected=\"true\"]').querySelectorAll('span[class^=\"space-section-tab-\"]')].map(part => part.textContent)"),
-      ["Tiers", "1 model · fallback on"]);
+    // The tab shows the tiers the host holds, none here, and what is changed on it is saved and said by its status.
+    const selectedTab = "[...document.querySelector('.settings-dialog-content [role=\"tab\"][aria-selected=\"true\"]').querySelectorAll('span[class^=\"space-section-tab-\"]')].map(part => part.textContent).join(': ')";
+    assert.equal(await evaluate(selectedTab), "Tiers: 0 models");
+    await evaluate("document.querySelector('.settings-dialog-content .model-tier-fallback .bp6-switch input').click()");
+    await until(`${selectedTab} === 'Tiers: 0 models · fallback on'`, "the fallback turned on, saved by the host");
     await open("set up adaptive");
     await until(`${tab} === 'adaptive'`, "the Adaptive tab of Models");
     await until(`${glowing} === 'models.adaptive'`, "Adaptive, which glows");
@@ -49,5 +52,5 @@ test("the search of Settings opens Models on the tab of the setting it finds, an
     await open("models shown in the model list of the prompt");
     await until(`${tab} === 'models' && ${glowing} === 'models.picker_rows'`, "the setting of the Models tab, which glows");
     assert.deepEqual(exceptions, []);
-  }, new URL("./modelsSettings.neoastra.mount.ts", import.meta.url));
+  });
 });
