@@ -63,7 +63,10 @@ test("dates follow the regional format of the system when it speaks the language
   assert.equal(formatLocale(undefined), undefined);
   t.mock.restoreAll();
   regional("zh-TW");
-  assert.equal(formatLocale("zh-CN"), "zh-TW");
+  assert.equal(formatLocale("zh-CN"), "zh-CN", "Traditional Chinese must not replace the Simplified Chinese UI");
+  t.mock.restoreAll();
+  regional("zh-Hans-SG");
+  assert.equal(formatLocale("zh-CN"), "zh-Hans-SG", "another Simplified Chinese region is supported");
   t.mock.restoreAll();
   t.mock.method(Intl, "DateTimeFormat", function () { throw new Error("unavailable"); });
   assert.equal(formatLocale("en"), "en");
