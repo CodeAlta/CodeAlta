@@ -47,7 +47,7 @@ internal static class Packages
         var path = System.IO.Path.Combine(folder, $"{Product.RuntimePackageId(runtime)}.{version}.nupkg");
         using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
         Add(archive, $"{Product.RuntimePackageId(runtime)}.nuspec", "<package/>");
-        var prefix = $"tools/net10.0/{runtime}/";
+        var prefix = $"tools/net11.0/{runtime}/";
         if (withAssembly) Add(archive, prefix + Product.AssemblyFileName, "assembly " + version);
         Add(archive, prefix + Product.AppHostFileName(windows: true), "host " + version);
         Add(archive, prefix + Product.AppHostFileName(windows: false), "host " + version);
@@ -63,7 +63,7 @@ internal static class Packages
         if (File.Exists(path)) return path;
         using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
         Add(archive, $"{Product.PackageId}.nuspec", "<package/>");
-        Add(archive, "tools/net10.0/any/DotnetToolSettings.xml", "<DotNetCliTool Version=\"2\" />");
+        Add(archive, "tools/net11.0/any/DotnetToolSettings.xml", "<DotNetCliTool Version=\"2\" />");
         return path;
     }
 

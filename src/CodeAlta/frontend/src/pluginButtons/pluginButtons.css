@@ -2,12 +2,17 @@
 .ide-shell { --plugin-buttons-width: 0px; }
 .plugin-buttons { flex: none; display: flex; align-items: center; gap: 2px; }
 .window-actions > .plugin-buttons { margin-right: 2px; }
-.plugin-buttons > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; color: var(--muted); }
+.plugin-buttons > .bp6-button { min-width: 28px; min-height: 28px; padding: 0; }
 .window-brand .activity-rail > .plugin-buttons > .bp6-button { min-width: 26px; }
-.plugin-buttons > .bp6-button:hover, .plugin-buttons > .bp6-button.bp6-active, .bp6-popover-open > .plugin-button.bp6-button { color: var(--text); }
-.plugin-button.bp6-button[data-tone="Success"] { color: var(--green); }
-.plugin-button.bp6-button[data-tone="Warning"] { color: var(--yellow); }
-.plugin-button.bp6-button[data-tone="Error"] { color: var(--red); }
+/* Muted until pointed at, active or open, as the buttons around them in the title bar and in the rail, unless a tone colors
+   them. The rules have the weight of Blueprint's colors of a minimal button of the dark theme
+   (`.bp6-dark .bp6-button.bp6-minimal`, with `:hover` or `.bp6-active`), which come first; a disabled button keeps
+   Blueprint's color. */
+.plugin-buttons .plugin-button.bp6-minimal:not(.bp6-disabled) { color: var(--muted); }
+.plugin-buttons .plugin-button.bp6-minimal:not(.bp6-disabled):is(:hover, .bp6-active), .plugin-buttons .bp6-popover-open > .plugin-button.bp6-minimal:not(.bp6-disabled) { color: var(--text); }
+.plugin-buttons .plugin-button.bp6-minimal:not(.bp6-disabled)[data-tone="Success"] { color: var(--green); }
+.plugin-buttons .plugin-button.bp6-minimal:not(.bp6-disabled)[data-tone="Warning"] { color: var(--yellow); }
+.plugin-buttons .plugin-button.bp6-minimal:not(.bp6-disabled)[data-tone="Error"] { color: var(--red); }
 .plugin-button.bp6-button[data-tone="Muted"] { opacity: .7; }
 .plugin-button.bp6-button[data-tone="Success"]:hover, .plugin-button.bp6-button[data-tone="Warning"]:hover, .plugin-button.bp6-button[data-tone="Error"]:hover { filter: brightness(1.15); }
 

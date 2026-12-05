@@ -9,6 +9,7 @@ import { landingPreferences, useLandingPreferences } from "../landing/landingPre
 import { validLanguage } from "../localization";
 import { maximumModelPickerRows, minimumModelPickerRows, modelPickerPreferences, useModelPickerRows } from "../modelPicker";
 import { useTimelineEmphasis } from "../timelineEmphasis/useTimelineEmphasis";
+import { titleBarButtonsChoices, type TitleBarButtons } from "../titleBar/titleBarFold";
 import { themes, type Confirmation, type Theme } from "../windowPreferences";
 import type { SettingsHub } from "./settingsHub";
 import { writeExpired } from "./settingValues";
@@ -16,7 +17,7 @@ import { writeExpired } from "./settingValues";
 /** The settings the page keeps: those `builtInSettings.json` declares with the owner `window`. */
 export const windowSettingIds = Object.freeze(["appearance.theme", "appearance.darker", "appearance.color_scheme", "appearance.code_font", "appearance.prompt_font",
   "appearance.code_font_size", "appearance.interface_text_size", "appearance.project_sort", "appearance.recent_sessions", "appearance.sub_agents",
-  "appearance.collapse_rail", "appearance.focused_timeline", "appearance.folded_images",
+  "appearance.collapse_rail", "appearance.title_bar_buttons", "appearance.focused_timeline", "appearance.folded_images",
   "appearance.entry_appearance", "appearance.changes_view", "general.language", "general.welcome_at_startup", "general.animate_welcome",
   "permissions.confirm_session_delete", "permissions.confirm_project_archive", "permissions.confirm_plugin_stop", "sessions.single_tab", "models.picker_rows",
   "speech.microphone"] as const);
@@ -34,6 +35,7 @@ export type WindowSettingSources = Readonly<{
   recentSessionCount: number; setRecentSessionCount(value: number): void;
   subAgentCount: number; setSubAgentCount(value: number): void;
   railCollapsed: boolean; setRailCollapsed(value: boolean): void;
+  titleBarButtons: TitleBarButtons; setTitleBarButtons(value: TitleBarButtons): void;
   confirms: Readonly<Record<Confirmation, boolean>>; setConfirm(confirmation: Confirmation, ask: boolean): void;
   singleTab: boolean; setSingleTab(value: boolean): void;
   language: string; setLanguage(value: string): void;
@@ -54,7 +56,7 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
   const landing = useLandingPreferences();
   const pickerRows = useModelPickerRows();
   const latest = useRef(sources); latest.current = sources;
-  const { theme, darker, colorScheme, customSchemes, projectSort, recentSessionCount, subAgentCount, railCollapsed, confirms, singleTab, language } = sources;
+  const { theme, darker, colorScheme, customSchemes, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, confirms, singleTab, language } = sources;
   return useMemo(() => {
     const now = () => latest.current;
     const schemeChoices = [...colorSchemes.map(scheme => ({ value: scheme.id, label: scheme.name })),
@@ -76,6 +78,8 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
       "appearance.recent_sessions": { value: recentSessionCount, set: value => integer(value, 1, 50) ? (now().setRecentSessionCount(value as number), null) : "A count from 1 to 50." },
       "appearance.sub_agents": { value: subAgentCount, set: value => integer(value, 1, 50) ? (now().setSubAgentCount(value as number), null) : "A count from 1 to 50." },
       "appearance.collapse_rail": { value: railCollapsed, set: bool(value => now().setRailCollapsed(value)) },
+      "appearance.title_bar_buttons": { value: titleBarButtons,
+        set: value => titleBarButtonsChoices.includes(value as TitleBarButtons) ? (now().setTitleBarButtons(value as TitleBarButtons), null) : "The title bar buttons are auto (hidden when unused) or always." },
       "appearance.focused_timeline": { value: emphasis.focused, set: bool(value => setEmphasis({ ...emphasis, focused: value })) },
       "appearance.folded_images": { value: emphasis.foldedImages, set: bool(value => setEmphasis({ ...emphasis, foldedImages: value })) },
       "appearance.entry_appearance": { value: { enabled: emphasis.enabled, types: emphasis.types }, set: () => "The appearance of the entries is changed on its page." },
@@ -91,7 +95,7 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
         set: value => integer(value, minimumModelPickerRows, maximumModelPickerRows) ? (modelPickerPreferences.set(value as number), null) : `A count from ${minimumModelPickerRows} to ${maximumModelPickerRows}.` },
     };
     return new Map(Object.entries(entries));
-  }, [theme, darker, colorScheme, customSchemes, fonts, setFonts, projectSort, recentSessionCount, subAgentCount, railCollapsed, emphasis, setEmphasis, changes, setChanges,
+  }, [theme, darker, colorScheme, customSchemes, fonts, setFonts, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, emphasis, setEmphasis, changes, setChanges,
     landing, confirms, singleTab, language, pickerRows]);
 }
 

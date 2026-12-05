@@ -85,7 +85,7 @@ export function menuNeighbors(items: readonly DocumentationMenuItem[], page: str
 const menuIcons: Readonly<Record<string, IconName>> = Object.freeze({
   book: "documentation", "rocket-takeoff": "play", "window-split": "columns", compass: "locate", cpu: "model", "chat-square-text": "chat", display: "themeSystem",
   collection: "space", "diagram-3": "tree", tree: "worktree", "lightning-charge": "automation", "list-check": "task", "record-circle": "issueOpen", github: "branch",
-  cursor: "hand", stars: "prompt", puzzle: "plugin", "life-preserver": "ask", gear: "settings", terminal: "terminal", search: "search", "bar-chart": "usage",
+  cursor: "hand", stars: "prompt", puzzle: "plugin", "file-earmark-richtext": "artifact", "life-preserver": "ask", gear: "settings", terminal: "terminal", search: "search", "bar-chart": "usage",
 });
 
 /** The icon of an entry of the navigation; a name the window has no icon for is shown as a page. */

@@ -87,6 +87,12 @@ internal sealed partial class AcpAgentSession
     {
         var executable = ResolveExecutable();
         var workingDirectory = WorkingDirectoryOf(request);
+        var launch = request.ProcessHost is null ? _options.Quirks.ResolveLaunch(_options.Agent) : null;
+        if (launch?.DataDirectory is { } dataDirectory)
+        {
+            Directory.CreateDirectory(dataDirectory);
+        }
+
         if (request.ProcessHost is null)
         {
             _standaloneFolder = Path.Combine(Path.GetTempPath(), "codealta-side-questions", Guid.CreateVersion7().ToString("N"));
@@ -95,7 +101,8 @@ internal sealed partial class AcpAgentSession
         }
 
         var connection = await StartAgentAsync(
-                new AcpConnectionRequest(executable, _options.Agent.Arguments, CreateEnvironment(request), workingDirectory, _options.InitializeTimeout)
+                new AcpConnectionRequest(executable, launch?.Arguments ?? _options.Agent.Arguments,
+                    CreateEnvironment(request, launch?.Environment ?? _options.Agent.Environment), workingDirectory, _options.InitializeTimeout)
                 {
                     Host = request.ProcessHost,
                     Needs = request.ProcessHost is null ? AcpAgentNeeds.None : _options.Quirks.SandboxNeeds(_options.Agent, executable, _options.ProviderKey),
@@ -104,6 +111,7 @@ internal sealed partial class AcpAgentSession
                 cancellationToken)
             .ConfigureAwait(false);
 
+        var (systemPrompt, systemPromptMeta) = connection.Capabilities.SystemPrompt && !string.IsNullOrWhiteSpace(request.SystemMessage) ? CreateSystemPrompt(request.SystemMessage) : default;
         NewSessionResponse created;
         try
         {
@@ -112,7 +120,8 @@ internal sealed partial class AcpAgentSession
                     {
                         Cwd = workingDirectory,
                         McpServers = [],
-                        SystemPrompt = connection.Capabilities.SystemPrompt && !string.IsNullOrWhiteSpace(request.SystemMessage) ? CreateSystemPrompt(request.SystemMessage) : null,
+                        SystemPrompt = systemPrompt,
+                        Meta = systemPromptMeta,
                     },
                     Timeout(cancellationToken))
                 .ConfigureAwait(false);

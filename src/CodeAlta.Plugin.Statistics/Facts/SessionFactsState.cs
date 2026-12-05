@@ -27,8 +27,9 @@ internal sealed class SessionFactsState
     /// Version 10 counts the start and the time of a run, until its first request reports its model, under the model that request
     /// reports (an alias, or what it stood for in an earlier turn, until then). Version 11 takes that model from a request of the
     /// conversation only, never from a compaction, and moves all the time a run counted before it, however many quarter hours.
+    /// Version 12 counts skills automatically bound by an agent prompt in <c>system_prompt</c> records, once per distinct skill per session.
     /// </summary>
-    public const int CurrentVersion = 11;
+    public const int CurrentVersion = 12;
 
     /// <summary>The number of runs whose end is remembered, so that a late record of a run that ended does not open it again.</summary>
     public const int MaxClosedRuns = 32;
@@ -129,6 +130,9 @@ internal sealed class SessionFactsState
 
     /// <summary>Gets or sets the agent prompt in force.</summary>
     public string AgentPrompt { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the prompt-bound skills already counted for this session, so instruction updates do not double-count them.</summary>
+    public List<string> BoundSkillsCounted { get; set; } = [];
 
     /// <summary>Gets or sets the permission mode in force.</summary>
     public string PermissionMode { get; set; } = string.Empty;

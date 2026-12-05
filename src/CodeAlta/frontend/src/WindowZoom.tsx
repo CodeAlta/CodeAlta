@@ -38,6 +38,6 @@ export function WindowZoom({ zoom, run }: { zoom: number; run: (command: WindowZ
     <Button variant="minimal" size="small" icon={<AppIcon name="zoomIn" size={14} />} aria-label={t("Zoom in")} title={title("Zoom in", "zoomIn")}
       disabled={zoom >= maximumWindowZoom} onClick={() => run("zoomIn")} />
   </div>}>
-    <Button variant="minimal" size="small" className="window-zoom" aria-label={`${t("Zoom")}: ${zoom}%`} title={t("Zoom")}>{zoom}%</Button>
+    <Button variant="minimal" size="small" className="window-zoom" data-zoomed={zoom !== 100 ? "true" : undefined} aria-label={`${t("Zoom")}: ${zoom}%`} title={t("Zoom")}>{zoom}%</Button>
   </PopoverNext>;
 }

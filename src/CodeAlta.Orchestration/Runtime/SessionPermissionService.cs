@@ -50,6 +50,8 @@ public sealed record SessionPermissionSnapshot(
     /// </summary>
     public bool OutsideSandbox { get; init; }
 
+    internal bool RequiresUserDecision { get; init; }
+
     /// <summary>
     /// Gets a value indicating whether a denial of the request takes the words of the user with it
     /// (<see cref="AgentPermissionRequest.DenialTakesFeedback"/>).
@@ -243,7 +245,8 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             : AgentPermissionDecision.DeniedByPolicy("the permission mode of this session does not approve it, and this run does not ask the user");
 
     private static string OnlyTheUserReason(AgentPermissionRequest request)
-        => IsOutsideSandbox(request)
+        => request.RequiresUserDecision ? "the provider requires approval by a user, and this run has no user"
+            : IsOutsideSandbox(request)
             ? "only the user can let a command run outside the sandbox of the session, and this run has no user"
             : request is AgentCredentialPermissionRequest { Action: AgentCredentialPermissionRequest.SignInAction }
             ? "only the user can let a session sign in to a website with their sign-in, and this run has no user"
@@ -254,7 +257,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
     // A request no permission mode answers for the user: the load of a skill of an MCP server, whose instructions may ask
     // for commands, and a command a sandboxed session asks to run outside its sandbox. It waits for the user, or is
     // denied where nobody can be asked.
-    internal static bool AlwaysAsks(AgentPermissionRequest request) => request is AgentSkillPermissionRequest or AgentBrowserPermissionRequest or AgentCredentialPermissionRequest
+    internal static bool AlwaysAsks(AgentPermissionRequest request) => request.RequiresUserDecision || request is AgentSkillPermissionRequest or AgentBrowserPermissionRequest or AgentCredentialPermissionRequest
         || IsOutsideSandbox(request);
 
     // A host that trusts its sessions fully still has nobody to let a command out of a sandbox: the user chose the sandbox.
@@ -262,7 +265,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
 
     // Nor has it anybody to let a session into the user's own browser, with the user's sign-ins.
     // Nor anybody to change where the secrets of the user are kept.
-    private static bool OnlyTheUserAllows(AgentPermissionRequest request) => IsOutsideSandbox(request) || request is AgentBrowserPermissionRequest or AgentCredentialPermissionRequest;
+    private static bool OnlyTheUserAllows(AgentPermissionRequest request) => request.RequiresUserDecision || IsOutsideSandbox(request) || request is AgentBrowserPermissionRequest or AgentCredentialPermissionRequest;
 
     /// <summary>
     /// Gets or sets whether every request the host answers by default is granted, the loads of skills that otherwise
@@ -545,10 +548,10 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             {
                 if (pending.OwnedExecution is not { FollowsSessionPolicy: true } execution || execution.SessionId != sessionId) continue;
                 if (policy == SessionPermissionPolicy.AcceptEdits && pending.Snapshot.Kind != FileChangeKind) continue;
-                // The load of a skill of an MCP server, and a command out of a sandbox, wait for the user whatever the mode.
+                // A request that requires a person keeps waiting even if the session policy changes.
                 if (pending.Snapshot.Kind is AgentSkillPermissionRequest.SkillKind or AgentBrowserPermissionRequest.BrowserKind or AgentCredentialPermissionRequest.CredentialKind
-                    || pending.Snapshot.OutsideSandbox) continue;
-                if (Complete(pending.Snapshot.Handle, AgentPermissionDecisionKind.AllowOnce)) allowed++;
+                    || pending.Snapshot.OutsideSandbox || pending.Snapshot.RequiresUserDecision) continue;
+                if (Complete(pending.Snapshot.Handle, AgentPermissionDecisionKind.AllowOnce, source: AgentPermissionDecisionSource.Policy)) allowed++;
             }
             return allowed;
         }, 0);
@@ -699,6 +702,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
                 && ValidOwnedText(command.Reason, int.MaxValue, required: false)
                 && command.ApprovalId is null && command.Actions is null && command.Network is null
                 && command.ProposedExecPolicyAmendment is null && command.ProposedNetworkPolicyAmendments is null,
+            AgentGenericPermissionRequest { Kind: "providerAction" } action => ValidOwnedText(action.ReviewDescription, int.MaxValue, required: true),
             AgentFileChangePermissionRequest change => request.Kind == "fileChange"
                 && ValidOwnedText(change.GrantRoot, OwnedDirectoryLimit, required: true)
                 && ValidOwnedText(change.Reason, int.MaxValue, required: false),
@@ -727,7 +731,7 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
     // The presented form of an eligible request: a command carries its command line and folder, a file change
     // carries the root it asks to write under. Only a kind <see cref="Eligible"/> accepted reaches this.
     private static SessionPermissionSnapshot OwnedSnapshot(SessionPermissionHandle handle, AgentPermissionRequest request)
-        => OwnedShape(handle, request) with { DenialTakesFeedback = request.DenialTakesFeedback };
+        => OwnedShape(handle, request) with { DenialTakesFeedback = request.DenialTakesFeedback, RequiresUserDecision = request.RequiresUserDecision };
 
     private static SessionPermissionSnapshot OwnedShape(SessionPermissionHandle handle, AgentPermissionRequest request)
         => request switch
@@ -737,6 +741,10 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
             {
                 Shortened = command.Command!.Length > OwnedCommandLimit || command.Reason?.Length > OwnedReasonLimit,
                 OutsideSandbox = command.OutsideSandbox,
+            },
+            AgentGenericPermissionRequest action => new(handle, request.ProviderId, request.Timestamp, request.Kind, null, null, Shown(action.ReviewDescription, OwnedReasonLimit), null)
+            {
+                Shortened = action.ReviewDescription?.Length > OwnedReasonLimit,
             },
             AgentFileChangePermissionRequest change => new(handle, request.ProviderId, request.Timestamp, request.Kind,
                 null, null, Shown(change.Reason, OwnedReasonLimit), change.GrantRoot)
@@ -798,12 +806,13 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
         var command = request as AgentCommandPermissionRequest;
         var file = request as AgentFileChangePermissionRequest;
         var snapshot = new SessionPermissionSnapshot(handle, request.ProviderId, request.Timestamp, request.Kind,
-            command?.Command, command?.WorkingDirectory, command?.Reason ?? file?.Reason, file?.GrantRoot)
+            command?.Command, command?.WorkingDirectory, command?.Reason ?? file?.Reason ?? (request as AgentGenericPermissionRequest)?.ReviewDescription, file?.GrantRoot)
         {
             Skill = request is AgentSkillPermissionRequest skill ? new(skill.Server, skill.SkillName, skill.Uri, skill.FileCount, skill.TotalBytes, skill.Dynamic) : null,
             Browser = request is AgentBrowserPermissionRequest browser ? new(browser.Browser, browser.Profile, browser.Site) : null,
             Credential = request is AgentCredentialPermissionRequest credential ? new(credential.Action, credential.Subject, credential.Detail) : null,
             OutsideSandbox = command?.OutsideSandbox == true,
+            RequiresUserDecision = request.RequiresUserDecision,
             DenialTakesFeedback = request.DenialTakesFeedback,
         };
         var completion = new TaskCompletionSource<AgentPermissionDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1054,7 +1063,8 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
         }
     }
 
-    private bool Complete(SessionPermissionHandle handle, AgentPermissionDecisionKind decision, string? userFeedback = null)
+    private bool Complete(SessionPermissionHandle handle, AgentPermissionDecisionKind decision, string? userFeedback = null,
+        AgentPermissionDecisionSource source = AgentPermissionDecisionSource.User)
     {
         if (!_pending.TryGetValue(handle, out var entry))
         {
@@ -1067,9 +1077,8 @@ public sealed partial class SessionPermissionService : IAsyncDisposable
         if (!canceled && entry.OwnedExecution is not null
             && decision is not (AgentPermissionDecisionKind.AllowOnce or AgentPermissionDecisionKind.Deny or AgentPermissionDecisionKind.Cancel or AgentPermissionDecisionKind.AllowAlways)) return false;
         _pending.Remove(handle);
-        // Every answer that resolves a waiting request is the user's: on the card of its session, in a dialog, on a phone.
         entry.Completion.SetResult(canceled ? new(AgentPermissionDecisionKind.Cancel)
-            : new(decision) { Source = AgentPermissionDecisionSource.User, UserFeedback = decision == AgentPermissionDecisionKind.Deny ? userFeedback : null });
+            : new(decision) { Source = source, UserFeedback = decision == AgentPermissionDecisionKind.Deny ? userFeedback : null });
         return !canceled || decision == AgentPermissionDecisionKind.Cancel;
     }
 

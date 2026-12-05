@@ -60,11 +60,11 @@ internal static class Program
         var repository = FindRepository();
         var configuration = AppContext.BaseDirectory.Contains($"{Path.DirectorySeparatorChar}Debug{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ? "Debug" : "Release";
         // Absolute: each run starts altacli in the folder of its fixture.
-        var altacli = options.TryGetValue("altacli", out var given) ? Path.GetFullPath(given) : Path.Combine(repository, "src", "CodeAlta.Cli", "bin", configuration, "net10.0", OperatingSystem.IsWindows() ? "altacli.exe" : "altacli");
+        var altacli = options.TryGetValue("altacli", out var given) ? Path.GetFullPath(given) : Path.Combine(repository, "src", "CodeAlta.Cli", "bin", configuration, "net11.0", OperatingSystem.IsWindows() ? "altacli.exe" : "altacli");
         if (!File.Exists(altacli)) { Console.Error.WriteLine($"{altacli} does not exist: build the solution in {configuration} first, or name one with --altacli."); return 2; }
         if (options.ContainsKey("scenarios")) return await RunScenariosAsync(options, repository, altacli).ConfigureAwait(false);
         var modelList = options["models"];
-        var tiny = Path.Combine(repository, "src", "CodeAlta.Tests.TinyMcpServer", "bin", configuration, "net10.0", "CodeAlta.Tests.TinyMcpServer.dll");
+        var tiny = Path.Combine(repository, "src", "CodeAlta.Tests.TinyMcpServer", "bin", configuration, "net11.0", "CodeAlta.Tests.TinyMcpServer.dll");
         var models = Split(modelList);
         var modes = Split(options.GetValueOrDefault("modes") ?? "off,on");
         var wanted = options.TryGetValue("tasks", out var taskList) ? Split(taskList) : null;

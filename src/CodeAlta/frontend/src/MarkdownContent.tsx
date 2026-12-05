@@ -305,11 +305,16 @@ export function MarkdownContent({ source, timelineCodeBlocks = false, document: 
   }
   // The menu of a link that can be followed. A link in a selected text keeps the menu of the system, which copies the text.
   const [linkMenu, setLinkMenu] = useState<LinkMenu | null>(null);
+  // Whether a text was selected as the button that opens a menu went down: WebKit on macOS selects the word or the link
+  // under the pointer itself before the menu opens, which is no selection of the user's.
+  const selectedBeforeMenu = useRef<boolean | null>(null);
   function openLinkMenu(target: EventTarget, at?: LinkMenu["at"]): boolean {
     const link = target instanceof Element ? target.closest("a") : null;
     if (!link || !content.current?.contains(link) || link.closest("[inert], [hidden]") || modalDialogOpen() && !inModalDialog(link)) return false;
     const selection = window.getSelection();
-    if (selection && !selection.isCollapsed && selection.containsNode(link, true)) return false;
+    const selected = selectedBeforeMenu.current ?? (selection && !selection.isCollapsed);
+    selectedBeforeMenu.current = null;
+    if (selected && selection && !selection.isCollapsed && selection.containsNode(link, true)) return false;
     const address = link.getAttribute("href");
     if (!address || (sessionLinkTarget(address) ? !sessions : !openLink || !markdownHrefKind(address))) return false;
     setLinkMenu({ address, anchor: link, at });
@@ -348,6 +353,7 @@ export function MarkdownContent({ source, timelineCodeBlocks = false, document: 
     if (!handled && event.target instanceof Element && (followFootnote(event.target) || expandDiagram(event.target) || toggleRenderedSource(event.target))) return;
     if (!handled && !pasteCode(event)) copyCode(event); // Our navigation suppression must not swallow Copy inside an anchor.
   }} onAuxClick={activateLink}
+    onPointerDownCapture={event => { if (event.button === 2) selectedBeforeMenu.current = window.getSelection()?.isCollapsed === false; }}
     onContextMenu={event => { if (!event.defaultPrevented && openLinkMenu(event.target, { x: event.clientX, y: event.clientY })) event.preventDefault(); }}
     onPointerOver={event => showTaskCard(event.target)} onPointerOut={event => hideTaskCard(event.relatedTarget)}
     onFocus={event => showTaskCard(event.target)} onBlur={event => hideTaskCard(event.relatedTarget)}

@@ -339,6 +339,7 @@ internal sealed class SessionPromptDispatchCoordinator
             Model = source.Model,
             ReasoningEffort = source.ReasoningEffort,
             AgentPromptId = source.AgentPromptId,
+            SessionKind = source.SessionKind,
             Tools = augmentation.Tools ?? source.Tools,
             AdditionalSystemMessage = augmentation.AdditionalSystemMessage ?? source.AdditionalSystemMessage,
             AdditionalDeveloperInstructions = augmentation.AdditionalDeveloperInstructions ?? source.AdditionalDeveloperInstructions,

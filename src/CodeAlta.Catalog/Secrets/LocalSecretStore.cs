@@ -35,6 +35,15 @@ public interface ISecretLookup
     IReadOnlyCollection<string> GetSecretValues();
 }
 
+/// <summary>A source of secrets that knows which of them only the project of the work gets.</summary>
+internal interface IProjectSecretLookup
+{
+    /// <summary>Gets whether a secret this source gives is given to the project of the work alone, never to every work of the machine.</summary>
+    /// <param name="name">The name of the secret.</param>
+    /// <returns>True for a secret limited to projects that the project of the work is one of, or given for that project.</returns>
+    bool IsGivenToProjectAlone(string name);
+}
+
 /// <summary>What is known of a secret, never its value.</summary>
 /// <param name="Name">Its name, such as <c>GRAFANA_TOKEN</c>.</param>
 /// <param name="Version">Its version: 1 when set, one more at each rotation.</param>
@@ -78,7 +87,7 @@ public sealed record VariableInfo(string Name, string Value, int Version, string
 /// The desktop, the terminal application, the command line and the node of one profile share the store: each change
 /// reads the file again and writes it back while it holds the lock of the file, and each read follows the file.
 /// </remarks>
-public sealed partial class LocalSecretStore : ISecretLookup
+public sealed partial class LocalSecretStore : ISecretLookup, IProjectSecretLookup
 {
     /// <summary>The scope of the values of a machine.</summary>
     public const string MachineScope = "machine";
@@ -172,6 +181,34 @@ public sealed partial class LocalSecretStore : ISecretLookup
         return CommandSecretKeyStore.IsAvailable(kind)
             ? new MasterKeySecretProtector(new CommandSecretKeyStore(kind, CommandSecretKeyStore.AccountOf(folder)))
             : new MasterKeySecretProtector(new FileSecretKeyStore(Path.Combine(folder, KeyFileName)));
+    }
+
+    /// <summary>
+    /// Makes the protection a file of a folder says it was written with (<see cref="ISecretProtector.Kind"/>): a file is
+    /// opened by what protected it, whatever <see cref="ForThisMachine"/> would choose now (a key store that is locked
+    /// today was not when the file was written).
+    /// </summary>
+    /// <param name="kind">The kind of protection, one of <see cref="SecretProtectionKinds"/>.</param>
+    /// <param name="folder">The folder of the file.</param>
+    /// <returns>The protection.</returns>
+    /// <exception cref="SecretStoreUnavailableException">The protection is not one of this system.</exception>
+    public static ISecretProtector ForKind(string kind, string folder)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kind);
+        ArgumentException.ThrowIfNullOrWhiteSpace(folder);
+        return kind switch
+        {
+            SecretProtectionKinds.Dpapi => OperatingSystem.IsWindows() ? new DpapiSecretProtector() : throw new SecretStoreUnavailableException("It was protected by Windows: it cannot be read on this system."),
+            SecretProtectionKinds.File => new MasterKeySecretProtector(new FileSecretKeyStore(Path.Combine(folder, KeyFileName))),
+            // The key store of a system is asked on that system only: its program is not looked for on another one.
+            SecretProtectionKinds.Keychain => OperatingSystem.IsMacOS()
+                ? new MasterKeySecretProtector(new CommandSecretKeyStore(kind, CommandSecretKeyStore.AccountOf(folder)))
+                : throw new SecretStoreUnavailableException("It was protected by the Keychain of macOS: it cannot be read on this system."),
+            SecretProtectionKinds.Libsecret => OperatingSystem.IsLinux()
+                ? new MasterKeySecretProtector(new CommandSecretKeyStore(kind, CommandSecretKeyStore.AccountOf(folder)))
+                : throw new SecretStoreUnavailableException("It was protected by the secret service of Linux: it cannot be read on this system."),
+            _ => throw new SecretStoreUnavailableException($"It was protected in a way this CodeAlta does not know ({kind})."),
+        };
     }
 
     /// <summary>Lists the secrets, by name, without their values.</summary>
@@ -367,6 +404,9 @@ public sealed partial class LocalSecretStore : ISecretLookup
         return true;
     }
 
+    bool IProjectSecretLookup.IsGivenToProjectAlone(string name)
+        => ProjectScope is { } scope && Bindings.ProjectsOf(name) is { Count: > 0 } projects && SecretProject.Refusal(name, projects, scope) is null;
+
     private void CheckProjectRestriction(string name)
     {
         if (SecretProject.Refusal(name, Bindings.ProjectsOf(name), ProjectScope) is not { } refusal) return;
@@ -385,7 +425,18 @@ public sealed partial class LocalSecretStore : ISecretLookup
 
     /// <inheritdoc />
     /// <remarks>A value that cannot be read back is left out: what is not read cannot leak.</remarks>
-    public IReadOnlyCollection<string> GetSecretValues()
+    public IReadOnlyCollection<string> GetSecretValues() => SecretValues(required: false);
+
+    /// <summary>
+    /// Gets the values of the secrets to look for in what is about to leave this computer. Where
+    /// <see cref="GetSecretValues"/> leaves out a value that cannot be read back, which is right for masking, this
+    /// fails: a value that is not read cannot be looked for, and what holds a copy of it would leave unseen.
+    /// </summary>
+    /// <returns>The values.</returns>
+    /// <exception cref="SecretStoreUnavailableException">The protected store of the machine cannot be used now.</exception>
+    public IReadOnlyCollection<string> ReadSecretValues() => SecretValues(required: true);
+
+    private List<string> SecretValues(bool required)
     {
         var snapshot = Read();
         if (snapshot.Document.Secrets.Count == 0 && snapshot.Document.Fleet.Count == 0 && snapshot.Document.Retired.Count == 0) return [];
@@ -394,7 +445,7 @@ public sealed partial class LocalSecretStore : ISecretLookup
         {
             values.AddRange(Values(snapshot).Values);
         }
-        catch (SecretStoreUnavailableException)
+        catch (SecretStoreUnavailableException) when (!required)
         {
             // What is not read cannot leak.
         }

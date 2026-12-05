@@ -758,6 +758,24 @@ internal sealed class BrowserSession : IAsyncDisposable
 
     internal static string Truncate(string text, int limit) => text.Length <= limit ? text : string.Concat(text.AsSpan(0, limit - 3), "...");
 
+    /// <summary>
+    /// Closes the tabs of the session as the user or the agent asked, the tabs a context keeps beyond its end
+    /// (<see cref="ISharedTabsContext"/>) included, then ends the session.
+    /// </summary>
+    public async ValueTask CloseAsync()
+    {
+        if (Volatile.Read(ref _context) is ISharedTabsContext shared)
+        {
+            try { await shared.CloseTabsAsync(CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception exception) when (exception is BrowserToolException or InvalidOperationException or ObjectDisposedException)
+            {
+                // The tabs are gone already.
+            }
+        }
+
+        await DisposeAsync().ConfigureAwait(false);
+    }
+
     /// <summary>Closes the tabs of the session; the browser closes with the last session that uses it.</summary>
     public async ValueTask DisposeAsync()
     {

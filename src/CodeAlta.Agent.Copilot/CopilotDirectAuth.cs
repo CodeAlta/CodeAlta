@@ -91,6 +91,10 @@ internal sealed class CopilotDirectAuthManager
     private async ValueTask<CopilotDirectCredential> ResolveDeviceFlowCredentialAsync(bool forceRefresh, CancellationToken cancellationToken)
     {
         var cache = await _credentialStore.ReadAsync(cancellationToken).ConfigureAwait(false);
+        if (cache is not null && !cache.IsForHost(CopilotDirectAuthUtilities.NormalizeGitHubHost(_provider.Auth.EnterpriseDomain)))
+        {
+            cache = null;
+        }
         if (!forceRefresh && cache?.ToCredential(_provider.Auth.TokenRefreshSkew) is { } cachedCredential)
         {
             return cachedCredential;
@@ -119,7 +123,7 @@ internal sealed class CopilotDirectAuthManager
 
     private async ValueTask<string> RunDeviceFlowAsync(CancellationToken cancellationToken)
     {
-        var domain = NormalizeGitHubHost(_provider.Auth.EnterpriseDomain);
+        var domain = CopilotDirectAuthUtilities.NormalizeGitHubHost(_provider.Auth.EnterpriseDomain);
         var clientId = string.IsNullOrWhiteSpace(_provider.Auth.DeviceFlowClientId)
             ? "Iv1.b507a08c87ecfe98" // GitHub Copilot extension OAuth app id. Ideally we should use our own, but for now we do what others do.
             : _provider.Auth.DeviceFlowClientId.Trim();
@@ -201,7 +205,7 @@ internal sealed class CopilotDirectAuthManager
 
     private async ValueTask<CopilotDirectCredential> ExchangeGitHubTokenAsync(string githubToken, bool persistCache, CancellationToken cancellationToken)
     {
-        var domain = NormalizeGitHubHost(_provider.Auth.EnterpriseDomain);
+        var domain = CopilotDirectAuthUtilities.NormalizeGitHubHost(_provider.Auth.EnterpriseDomain);
         var apiDomain = string.Equals(domain, "github.com", StringComparison.OrdinalIgnoreCase)
             ? "api.github.com"
             : $"api.{domain}";
@@ -262,22 +266,6 @@ internal sealed class CopilotDirectAuthManager
 
         return value.Trim();
     }
-
-    private static string NormalizeGitHubHost(string? enterpriseDomain)
-    {
-        if (string.IsNullOrWhiteSpace(enterpriseDomain))
-        {
-            return "github.com";
-        }
-
-        var value = enterpriseDomain.Trim();
-        if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
-        {
-            return uri.Host;
-        }
-
-        return value.Trim('/');
-    }
 }
 
 internal sealed record CopilotDirectCredential(string Token, DateTimeOffset? ExpiresAt, Uri BaseUri)
@@ -302,12 +290,7 @@ internal sealed class CopilotDirectCredentialStore
     {
         try
         {
-            // A refresh may replace the file while it is read: the read finds the previous credential or the new one,
-            // never none, and keeps the content it opened.
-            await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(_path, cancellationToken).ConfigureAwait(false);
-            return stream is null
-                ? null
-                : await JsonSerializer.DeserializeAsync(stream, CopilotDirectJsonContext.Default.CopilotDirectCredentialCache, cancellationToken).ConfigureAwait(false);
+            return await ReadForPolicyAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -315,6 +298,15 @@ internal sealed class CopilotDirectCredentialStore
 
             return null;
         }
+    }
+
+    // Policy must distinguish a missing file (signed out) from an unreadable one (retain the last policy).
+    internal async ValueTask<CopilotDirectCredentialCache?> ReadForPolicyAsync(CancellationToken cancellationToken)
+    {
+        await using var stream = await StagedFileReplacement.OpenReplacedFileAsync(_path, cancellationToken).ConfigureAwait(false);
+        if (stream is null) return null;
+        return await JsonSerializer.DeserializeAsync(stream, CopilotDirectJsonContext.Default.CopilotDirectCredentialCache, cancellationToken).ConfigureAwait(false)
+            ?? throw new JsonException("Empty GitHub credential cache.");
     }
 
     public async ValueTask WriteAsync(CopilotDirectCredentialCache cache, CancellationToken cancellationToken)
@@ -459,6 +451,9 @@ internal sealed class CopilotDirectCredentialCache
     [JsonPropertyName("copilot_api_base_uri")]
     public string? CopilotApiBaseUri { get; set; }
 
+    internal bool IsForHost(string normalizedHost)
+        => CopilotDirectAuthUtilities.TryNormalizeGitHubHost(EnterpriseDomain) == normalizedHost;
+
     public CopilotDirectCredential? ToCredential(TimeSpan skew)
     {
         if (string.IsNullOrWhiteSpace(CopilotToken) || !Uri.TryCreate(CopilotApiBaseUri, UriKind.Absolute, out var baseUri))
@@ -499,13 +494,7 @@ internal static partial class CopilotDirectBaseUriResolver
 
         if (!string.IsNullOrWhiteSpace(enterpriseDomain))
         {
-            var domain = enterpriseDomain.Trim();
-            if (Uri.TryCreate(domain, UriKind.Absolute, out var enterpriseUri))
-            {
-                domain = enterpriseUri.Host;
-            }
-
-            return new Uri($"https://copilot-api.{domain.Trim('/')}");
+            return new Uri($"https://copilot-api.{CopilotDirectAuthUtilities.NormalizeGitHubHost(enterpriseDomain)}");
         }
 
         return new Uri("https://api.individual.githubcopilot.com");
@@ -537,21 +526,22 @@ internal static partial class CopilotDirectBaseUriResolver
 
 internal static class CopilotDirectAuthUtilities
 {
-    public static string NormalizeGitHubHost(string? enterpriseDomain)
+    public const string PublicHost = "github.com";
+
+    // Both providers route GitHub credentials to HTTPS origins on the default port. Never discard a scheme,
+    // non-default port or user information and silently turn an invalid origin into a different one.
+    public static string? TryNormalizeGitHubHost(string? enterpriseDomain)
     {
-        if (string.IsNullOrWhiteSpace(enterpriseDomain))
-        {
-            return "github.com";
-        }
-
+        if (string.IsNullOrWhiteSpace(enterpriseDomain)) return PublicHost;
         var value = enterpriseDomain.Trim();
-        if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
-        {
-            return uri.Host;
-        }
-
-        return value.Trim('/');
+        if (!value.Contains("://", StringComparison.Ordinal)) value = "https://" + value;
+        return Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+            && uri.HostNameType == UriHostNameType.Dns && uri.IsDefaultPort && uri.UserInfo.Length == 0
+            && uri.PathAndQuery == "/" && uri.Fragment.Length == 0 ? uri.IdnHost.ToLowerInvariant() : null;
     }
+
+    public static string NormalizeGitHubHost(string? enterpriseDomain)
+        => TryNormalizeGitHubHost(enterpriseDomain) ?? throw new InvalidOperationException("The GitHub host must be an HTTPS origin without a path, credentials or a custom port.");
 }
 
 internal sealed class CopilotDeviceCodeResponse

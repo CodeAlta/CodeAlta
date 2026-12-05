@@ -7,7 +7,8 @@ namespace CodeAlta.Plugin.Statistics.Query;
 
 public sealed partial class StatisticsQueries
 {
-    private static readonly DetailList[] SkillLists = [DetailList.Skill, DetailList.SkillAttached, DetailList.SkillRead];
+    private static readonly DetailList[] SkillLists = [DetailList.Skill, DetailList.SkillAttached, DetailList.SkillRead, DetailList.SkillBound];
+    private static readonly DetailList[] SkillPreferenceLists = [DetailList.Skill, DetailList.SkillAttached, DetailList.SkillRead];
 
     /// <summary>
     /// The skills used in a period: each with where it comes from (a project, the user, CodeAlta, a plugin, Claude Code), its uses,
@@ -73,7 +74,7 @@ public sealed partial class StatisticsQueries
             var rows = sql.Query(
                 $"SELECT s.project_ref, s.folder_key, COALESCE(s.space_id, ''), f.name, f.q, SUM(f.n) FROM {table} f"
                 + $" LEFT JOIN {P}session s ON s.session_id = f.session_id"
-                + $" WHERE f.q >= @p0 AND f.q < @p1 AND {ListsWhere(SkillLists)} AND f.name <> ''"
+                + $" WHERE f.q >= @p0 AND f.q < @p1 AND {ListsWhere(SkillPreferenceLists)} AND f.name <> ''"
                 + " GROUP BY 1, 2, 3, 4, 5",
                 reader => (Project: sessionProjects.Resolve(reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1)) ?? string.Empty,
                     Space: reader.GetString(2), Name: reader.GetString(3), Quarter: reader.GetInt32(4), Uses: reader.GetInt64(5)),
@@ -107,7 +108,7 @@ public sealed partial class StatisticsQueries
                 var (source, name) = SkillSources.Split(use.Name);
                 var projects = use.Projects.Select(project => project.Length == 0 ? "(no project)" : query.ProjectName(project)).ToArray();
                 return (Key: use.Name, Row: new SkillRow(name, source, use.Total, use.Of(DetailList.Skill), use.Of(DetailList.SkillAttached), use.Of(DetailList.SkillRead),
-                    use.Sessions, projects, use.Spaces, use.LastUsed, []));
+                    use.Sessions, projects, use.Spaces, use.LastUsed, [], use.Of(DetailList.SkillBound)));
             })
             .OrderByDescending(static pair => pair.Row.Uses)
             .ThenBy(static pair => pair.Row.Name, StringComparer.Ordinal)

@@ -6,7 +6,7 @@ using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
 
-/// <summary>Persisted catalog browsing for one explicitly admitted task-owned copy.</summary>
+/// <summary>Projects the host's workspace into bounded lists of projects, sessions, and their history.</summary>
 /// <remarks>
 /// Listing can create/rebuild data/alta.sqlite3 and SQLite sidecars. It never falls back to header scans.
 /// AgentSessionCatalog starts its shared load using Task.Run and CancellationToken.None: canceling a waiter
@@ -20,7 +20,7 @@ internal sealed partial class WorkspaceService
     /// <summary>The most projects a snapshot lists: room for the sub-projects of monorepos.</summary>
     internal const int MaximumProjects = 1000;
 
-    private readonly Func<WorkspaceRequest, CancellationToken, Task<WorkspaceSnapshot>>? _read;
+    private readonly Func<WorkspaceRequest, CancellationToken, Task<WorkspaceSnapshot>> _read;
 
     internal WorkspaceService(CodeAlta.Orchestration.Runtime.OwnedSessionWorkspace reads)
     {
@@ -57,6 +57,22 @@ internal sealed partial class WorkspaceService
                 ? project with { Secure = true } : project)],
         };
 
+    // Gives the row of each artifact its manifest type, icon and color, which the Explorer and draft prompts use.
+    internal static WorkspaceSnapshot WithArtifactCards(WorkspaceSnapshot snapshot, Func<string, (string? Type, string? Icon, string? Color)> card)
+    {
+        if (snapshot.Projects.All(static project => project.Artifact is null)) return snapshot;
+        return snapshot with { Projects = [.. snapshot.Projects.Select(Drawn)] };
+
+        WorkspaceProject Drawn(WorkspaceProject project)
+        {
+            if (project.Artifact is null || project.Archived || project.MachineId is not null) return project;
+            var (type, icon, color) = card(project.Path);
+            return type is null && icon is null && color is null
+                ? project
+                : project with { ArtifactType = type, ArtifactIcon = icon, ArtifactColor = color };
+        }
+    }
+
     // Marks the projects whose folder is in no git repository: the window offers them no worktree and no branch.
     internal static WorkspaceSnapshot WithRepositories(WorkspaceSnapshot snapshot, Func<string, bool> inRepository)
         => snapshot with
@@ -71,9 +87,8 @@ internal sealed partial class WorkspaceService
             : [.. unreadable.Select(static file => file.SourcePath).Where(static path => path.Length <= 4096 && !path.Any(char.IsControl))
                 .Order(StringComparer.Ordinal).Take(20)];
 
-    internal WorkspaceService(string? catalogRoot)
+    internal WorkspaceService(string catalogRoot)
     {
-        if (catalogRoot is null) return;
         ArgumentException.ThrowIfNullOrWhiteSpace(catalogRoot);
         var options = new CatalogOptions { GlobalRoot = catalogRoot };
         var projects = new ProjectCatalog(options);
@@ -92,9 +107,7 @@ internal sealed partial class WorkspaceService
     public Task<WorkspaceSnapshot> SnapshotAsync(WorkspaceRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return _read is null
-            ? Task.FromResult(new WorkspaceSnapshot(false, [], [], false, false, false))
-            : ServeAsync(_read(request, cancellationToken));
+        return ServeAsync(_read(request, cancellationToken));
 
         async Task<WorkspaceSnapshot> ServeAsync(Task<WorkspaceSnapshot> read)
         {
@@ -228,11 +241,17 @@ internal sealed partial class WorkspaceService
             var parentId = project.ParentId is { Length: <= 256 } parent && subPath is not null ? parent : null;
             var repositoryName = parentId is not null && names.TryGetValue(parentId, out var repository) && !string.IsNullOrWhiteSpace(repository)
                 ? DisplayText(repository, ref shortened) : null;
-            var cost = 224 + 6 * (project.Id.Length + name.Length + project.ProjectPath.Length + (parentId?.Length ?? 0) + (subPath?.Length ?? 0) + (repositoryName?.Length ?? 0));
+            // (An artifact has 128 bytes more, for the icon and the color of its card, which are given to its row after this.)
+            var cost = 224 + 6 * (project.Id.Length + name.Length + project.ProjectPath.Length + (parentId?.Length ?? 0) + (subPath?.Length ?? 0) + (repositoryName?.Length ?? 0))
+                + (project.Kind == ProjectKind.Artifact ? 128 : 0);
             if (cost > remaining || cost > projectsRemaining) break;
             remaining -= cost;
             projectsRemaining -= cost;
-            displayedProjects.Add(new WorkspaceProject(project.Id, name, project.ProjectPath, project.Archived) { ParentId = parentId, SubPath = subPath, RepositoryName = repositoryName });
+            displayedProjects.Add(new WorkspaceProject(project.Id, name, project.ProjectPath, project.Archived)
+            {
+                ParentId = parentId, SubPath = subPath, RepositoryName = repositoryName,
+                Artifact = project.Kind != ProjectKind.Artifact ? null : project.Installed ? "installed" : "declared",
+            });
         }
         // The sessions in the order the lists show them: the archived ones after the others, then the newest first.
         var ordered = sessions.OrderBy(static value => value.ViewState?.Archived == true).ThenByDescending(value => value.UpdatedAt)
@@ -253,12 +272,16 @@ internal sealed partial class WorkspaceService
         var shownSpace = spaces is not null && wanted?.Space is { } asked && spaces.Any(space => space.Id == asked) ? asked : null;
         bool Shown(int position) => shownSpace is null || InSpace(scopes[position],
             scopes[position].ProjectId is { } owner ? projectsById.GetValueOrDefault(owner) : null, shownSpace, spaces!);
+        // What the session browser's "All projects" scope can actually show: chats and sessions of projects present in this snapshot.
+        bool InBrowser(int position) => scopes[position].ScopeKind == "global"
+            ? scopes[position].ProjectId is null
+            : scopes[position].ScopeKind == "project" && scopes[position].ProjectId is { } id && shownProjects.Contains(id);
         // What the window asks for comes first, whatever its age; then what every list shows at first, which is the same
         // whatever was asked for: a list that is extended, or a search, does not change what the other lists show.
         var wantedCut = false;
         var first = FairOrder(ordered, ListOf).Take(MaximumSessions).ToArray();
         foreach (var (index, ofList) in WantedOrder(wanted, ordered, ListOf, SourceTitle,
-                     position => scopes[position].ProjectId is { } named ? projectsById.GetValueOrDefault(named)?.DisplayName : null, first.ToHashSet().Contains, Shown))
+                     position => scopes[position].ProjectId is { } named ? projectsById.GetValueOrDefault(named)?.DisplayName : null, first.ToHashSet().Contains, Shown, InBrowser))
         {
             // No row fits any more: the smallest one takes more than what is left.
             if (remaining < 512 + 64) { wantedCut = true; break; }
@@ -307,10 +330,11 @@ internal sealed partial class WorkspaceService
             }
 
             var cost = 512 + 64 + WireLength(session.SessionId) + WireLength(title) + WireLength(fullTitle) + WireLength(parent)
-                + WireLength(session.WorkspacePath) + WireLength(session.ProviderKey) + WireLength(projectId) + WireLength(automationId)
+                + WireLength(session.ViewState?.SessionKind) + WireLength(session.WorkspacePath) + WireLength(session.ProviderKey) + WireLength(projectId) + WireLength(automationId)
                 + WireLength(worktreePath) + WireLength(worktreeRoot) + WireLength(worktreeName)
                 + WireLength(forkedFrom) + WireLength(forkedTitle) + WireLength(spaceId) + 6 * 24
-                + (session.ViewState?.Cloud is null ? 0 : 6 * 900);
+                + (session.ViewState?.Cloud is null ? 0 : 6 * 900)
+                + (session.ViewState?.Labels?.Sum(static label => label.Length + 4) ?? 0);
             if (cost > remaining) return false;
             remaining -= cost;
             kept.Add(index);
@@ -323,6 +347,8 @@ internal sealed partial class WorkspaceService
             {
                 ProviderConversation = (session.Details as RawApiSessionMetadataDetails)?.ProviderSessionId is { Length: > 0 } ? true : null,
                 Cloud = WorkspaceSessionCloud.Of(session.ViewState?.Cloud),
+                SessionKind = session.ViewState?.SessionKind,
+                Labels = session.ViewState?.Labels is { Count: > 0 } labels ? labels : null,
             }));
             return true;
         }
@@ -402,7 +428,8 @@ internal sealed partial class WorkspaceService
     /// The sessions a window asks for beyond what every list shows at first, as positions in <paramref name="ordered"/>, the
     /// most wanted first: the sessions it names (those of its tabs, one it opens) with the sessions they are under; the
     /// sessions a text it searches finds, the newest first and at most <see cref="MaximumFoundSessions"/> more than those
-    /// listed at first (<see cref="MaximumFoundInList"/> for a search of one list); the first rows of the lists it extends, each with its sub-agents; then the archived sessions, when
+    /// listed at first (<see cref="MaximumFoundInList"/> for a search of one list, or of every list as one); the first rows of the lists it extends, each with its sub-agents
+    /// (the list of every project of the space has a tree as a row, whatever the lists of its sessions); then the archived sessions, when
     /// it shows them. A text finds a session that has each of its words in its title, its identifier or the name of its
     /// project, and one of them at least in its title or its identifier.
     /// </summary>
@@ -415,13 +442,41 @@ internal sealed partial class WorkspaceService
     /// <param name="shown">Whether the window lists a session: the rows of a list and what a search finds are among those.</param>
     /// <returns>The positions, each with whether it is a row of a list the window extends.</returns>
     internal static List<(int Position, bool OfList)> WantedOrder(WorkspaceRequest? wanted, IReadOnlyList<AgentSessionMetadata> ordered, Func<int, string?> listOf,
-        Func<int, string> title, Func<int, string?> projectName, Func<int, bool> listedAtFirst, Func<int, bool> shown)
+        Func<int, string> title, Func<int, string?> projectName, Func<int, bool> listedAtFirst, Func<int, bool> shown, Func<int, bool>? inBrowser = null)
     {
         var order = new List<(int Position, bool OfList)>();
         if (wanted is null || ordered.Count == 0) return order;
         var positions = PositionsById(ordered);
         var seen = new HashSet<int>();
         void Add(int position, bool ofList = false) { if (seen.Add(position)) order.Add((position, ofList)); }
+        bool AllEligible(int position) => shown(position) && (inBrowser is null || inBrowser(position));
+        int ParentShown(int position)
+        {
+            var parent = ordered[position].ParentSessionId ?? ordered[position].ViewState?.ParentSessionId;
+            return !string.IsNullOrWhiteSpace(parent) && positions.TryGetValue(parent, out var above) && above != position
+                && ordered[above].ViewState?.Archived != true && AllEligible(above) ? above : -1;
+        }
+        var live = 0;
+        while (live < ordered.Count && ordered[live].ViewState?.Archived != true) live++;
+        int[]? rows = null, allRows = null;
+        int[] NoRows() { var found = new int[live]; Array.Fill(found, -1); return found; }
+        int RowOf(int[] found, bool all, int position)
+        {
+            if (found[position] >= 0) return found[position];
+            var path = new List<int>();
+            var current = position;
+            while (found[current] < 0 && !path.Contains(current))
+            {
+                path.Add(current);
+                var above = all ? ParentShown(current) : ParentInList(ordered, positions, listOf, current);
+                if (above < 0) break;
+                current = above;
+            }
+            // A lineage that loops has no row above it: the session it came back to is the row.
+            var row = found[current] >= 0 ? found[current] : current;
+            foreach (var member in path) found[member] = row;
+            return row;
+        }
 
         foreach (var id in (wanted.Sessions ?? []).Take(MaximumWantedSessions))
         {
@@ -434,40 +489,30 @@ internal sealed partial class WorkspaceService
             }
         }
 
-        AddFound(wanted, ordered, listOf, title, projectName, listedAtFirst, shown, position => Add(position));
+        var matchedAllRoots = AddFound(wanted, ordered, listOf, title, projectName, listedAtFirst, shown, AllEligible, ParentShown, position => Add(position));
+        if (matchedAllRoots is { Count: > 0 } && live > 0)
+        {
+            var found = allRows ??= NoRows();
+            for (var position = 0; position < live; position++)
+                if (AllEligible(position) && matchedAllRoots.Contains(RowOf(found, all: true, position))) Add(position);
+        }
 
         var lists = (wanted.Lists ?? []).Where(static list => list is { Count: > 0 }).Take(MaximumWantedLists).ToArray();
         if (lists.Length > 0)
         {
-            var live = 0;
-            while (live < ordered.Count && ordered[live].ViewState?.Archived != true) live++;
-            // The row each live session is under, itself for a row: found once for every list asked for.
-            var rows = new int[live];
-            Array.Fill(rows, -1);
-            int RowOf(int position)
-            {
-                var path = new List<int>();
-                var current = position;
-                while (rows[current] < 0 && !path.Contains(current))
-                {
-                    path.Add(current);
-                    var above = ParentInList(ordered, positions, listOf, current);
-                    if (above < 0) break;
-                    current = above;
-                }
-                // A lineage that loops has no row above it: the session it came back to is the row.
-                var row = rows[current] >= 0 ? rows[current] : current;
-                foreach (var member in path) rows[member] = row;
-                return row;
-            }
+            // The row each live session is under, itself for a row: found once for every list asked for. In a list, a session
+            // is under its parent of the same list; in the list of every project, under its parent wherever the window lists it.
             foreach (var list in lists)
             {
+                var all = list.All == true;
+                var found = all ? allRows ??= NoRows() : rows ??= NoRows();
+                bool InList(int position) => all ? AllEligible(position) : listOf(position) == list.ProjectId && shown(position);
                 // The rows of a list are in the order of what was done last under them: the first session of each tree.
                 var chosen = new HashSet<int>();
                 for (var position = 0; position < live && chosen.Count < list.Count; position++)
-                    if (listOf(position) == list.ProjectId && shown(position)) chosen.Add(RowOf(position));
+                    if (InList(position)) chosen.Add(RowOf(found, all, position));
                 for (var position = 0; position < live; position++)
-                    if (listOf(position) == list.ProjectId && chosen.Contains(RowOf(position))) Add(position, ofList: true);
+                    if (InList(position) && chosen.Contains(RowOf(found, all, position))) Add(position, ofList: true);
             }
         }
 
@@ -481,23 +526,33 @@ internal sealed partial class WorkspaceService
     }
 
     // What a search of the window finds, before the rows of the lists: a session that is looked for is not kept out by them.
-    private static void AddFound(WorkspaceRequest wanted, IReadOnlyList<AgentSessionMetadata> ordered, Func<int, string?> listOf, Func<int, string> title,
-        Func<int, string?> projectName, Func<int, bool> listedAtFirst, Func<int, bool> shown, Action<int> add)
+    private static HashSet<int>? AddFound(WorkspaceRequest wanted, IReadOnlyList<AgentSessionMetadata> ordered, Func<int, string?> listOf, Func<int, string> title,
+        Func<int, string?> projectName, Func<int, bool> listedAtFirst, Func<int, bool> shown, Func<int, bool> allEligible, Func<int, int> parentShown, Action<int> add)
     {
+        HashSet<int>? matchedAllRoots = null;
         foreach (var search in (wanted.Searches ?? []).Take(MaximumWantedSearches))
         {
             if (search?.Text is not { Length: > 0 and <= 256 } query) continue;
             var words = query.Split((char[]?)null, 16, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (words.Length == 0) continue;
             var found = 0;
-            var most = search.Scoped ? MaximumFoundInList : MaximumFoundSessions;
+            var everyList = search.All == true;
+            var most = search.Scoped || everyList ? MaximumFoundInList : MaximumFoundSessions;
             for (var position = 0; position < ordered.Count && found < most; position++)
             {
-                if (search.Scoped && listOf(position) != search.ProjectId || !shown(position)) continue;
+                if (everyList ? !allEligible(position) : (search.Scoped && listOf(position) != search.ProjectId || !shown(position))) continue;
                 string? text = null, project = null;
                 var (all, own) = (true, false);
                 foreach (var word in words)
                 {
+                    // A word `label:audit` asks for a label whose id starts so, as the window reads it.
+                    if (word.StartsWith(LabelWordPrefix, StringComparison.Ordinal))
+                    {
+                        if (ordered[position].ViewState?.Labels?.Any(id => id.StartsWith(word.AsSpan(LabelWordPrefix.Length), StringComparison.OrdinalIgnoreCase)) == true) { own = true; continue; }
+                        all = false;
+                        break;
+                    }
+
                     if (ordered[position].SessionId.Contains(word, StringComparison.OrdinalIgnoreCase)
                         || (text ??= title(position)).Contains(word, StringComparison.OrdinalIgnoreCase)) { own = true; continue; }
                     if ((project ??= projectName(position) ?? string.Empty).Contains(word, StringComparison.OrdinalIgnoreCase)) continue;
@@ -508,9 +563,26 @@ internal sealed partial class WorkspaceService
                 // One that is listed at first is asked for too, in case the snapshot has no room for all of those; it is not counted.
                 if (!listedAtFirst(position)) found++;
                 add(position);
+                // In the session browser's All projects search, pull ancestors right away and record the tree root so cross-project relatives come with the match.
+                if (everyList && ordered[position].ViewState?.Archived != true)
+                {
+                    var current = position;
+                    for (var depth = 0; depth < 64; depth++)
+                    {
+                        var above = parentShown(current);
+                        if (above < 0 || above == current) break;
+                        add(above);
+                        current = above;
+                    }
+                    (matchedAllRoots ??= []).Add(current);
+                }
             }
         }
+        return matchedAllRoots;
     }
+
+    // What starts a word of a search that names a label of sessions (`labelWordPrefix` of the page).
+    private const string LabelWordPrefix = "label:";
 
     /// <summary>The most sessions a snapshot lists.</summary>
     internal const int MaximumSessions = 500;
@@ -667,12 +739,28 @@ internal sealed record WorkspaceRequest
 /// <param name="Text">The words: a session found has each of them in its title or its identifier, whatever the case.</param>
 /// <param name="Scoped">Whether one list is searched; every list otherwise.</param>
 /// <param name="ProjectId">The project of that list, or null for the chats.</param>
-internal sealed record WorkspaceWantedSearch(string Text, bool Scoped, string? ProjectId);
+internal sealed record WorkspaceWantedSearch(string Text, bool Scoped, string? ProjectId)
+{
+    /// <summary>
+    /// Whether every list of the space shown is searched as one, as the session browser shows every project: it finds as
+    /// many sessions as a search of one list. <see cref="Scoped"/> and <see cref="ProjectId"/> are then not looked at.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? All { get; init; }
+}
 
 /// <summary>A list of sessions a window shows, and how many of its rows.</summary>
 /// <param name="ProjectId">The project of the list, or null for the chats.</param>
 /// <param name="Count">The rows wanted, from the newest: each comes with its sub-agents.</param>
-internal sealed record WorkspaceWantedList(string? ProjectId, int Count);
+internal sealed record WorkspaceWantedList(string? ProjectId, int Count)
+{
+    /// <summary>
+    /// Whether the list is every list of the space shown as one, as the session browser shows every project with its chats:
+    /// a row is a session with all that is below it, wherever they are listed. <see cref="ProjectId"/> is then not looked at.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? All { get; init; }
+}
 internal sealed record WorkspaceSnapshot(bool Configured, WorkspaceProject[] Projects, WorkspaceSession[] Sessions,
     bool ProjectsTruncated, bool SessionsTruncated, bool DisplayTextTruncated)
 {
@@ -721,6 +809,24 @@ internal sealed record WorkspaceProject(string Id, string Name, string Path, boo
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RepositoryName { get; init; }
 
+    // For a project whose folder is an artifact: "declared" (a map of its repository declares it) or "installed" (a
+    // copy that came from outside, under .alta/artifacts). The Explorer draws it as an artifact and opens it in a tab.
+    // Absent for any other project.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Artifact { get; init; }
+
+    // For an artifact project, the manifest type identifier (for example "page") so draft sessions propose its authoring prompt.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArtifactType { get; init; }
+
+    // For such a project, the icon of the card of the artifact (the name of an icon) and its color (#rgb or #rrggbb),
+    // else those of its type; each absent when there is none, and the Explorer then draws the artifact as any.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArtifactIcon { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ArtifactColor { get; init; }
+
     // Whether the project is secure: its sessions are confidential ([privacy] pseudonymize of its configuration); absent
     // for a normal project.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -746,6 +852,9 @@ internal sealed record WorkspaceSession(string Id, string Title, string? Workspa
     // which VS Code and a terminal can open); absent otherwise.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ProviderConversation { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SessionKind { get; init; }
 
     // The cloud session the session runs as, or ran as before it was brought back; absent for any other session.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -778,6 +887,10 @@ internal sealed record WorkspaceSession(string Id, string Title, string? Workspa
     // The name of its provider as that machine names it: a provider of the same key here may be another one.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? MachineProviderName { get; init; }
+
+    // The identifiers of its labels for sessions, in their order; absent for a session without a label.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Labels { get; init; }
 }
 
 /// <summary>What the Explorer shows of the cloud session a session runs as, or ran as.</summary>

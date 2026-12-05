@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
 import { pressElement } from "../browserPointer";
-import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "../browserTarget";
-import { devToolsAnswerLimit, pageWaitLimit, testLimitRanOut } from "../testTime";
+import { browserBaseArgs, browserCommands, browserExecutable, endBrowser, waitForBrowserPort } from "../browserTarget";
 import { regionalFormatScript } from "../testRegion";
+import { pageWaitLimit } from "../testTime";
 
 // Runs the Statistics canvas in headless Edge, under the page's production content security policy, over the fixture API, and
 // hands the test a page to drive: evaluate, wait until, click and type with real input events, take screenshots.
@@ -63,18 +63,8 @@ export async function withCanvas(body: (page: Page) => Promise<void>, options: H
     const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; url: string; webSocketDebuggerUrl: string }[];
     socket = new WebSocket(tabs.find(tab => tab.type === "page" && tab.url === "about:blank")!.webSocketDebuggerUrl);
     await new Promise<void>((resolve, reject) => { socket!.addEventListener("open", () => resolve(), { once: true }); socket!.addEventListener("error", reject, { once: true }); });
-    let sequence = 0;
-    const waiting = new Map<number, (value: any) => void>();
     const problems: string[] = [];
-    const command = (method: string, params: object = {}) => new Promise<Record<string, any>>((resolve, reject) => {
-      const id = ++sequence;
-      const timer = setTimeout(() => { waiting.delete(id); reject(new Error(testLimitRanOut(devToolsAnswerLimit, `the answer to ${method}`))); }, devToolsAnswerLimit);
-      waiting.set(id, reply => { clearTimeout(timer); reply.error ? reject(new Error(JSON.stringify(reply.error))) : resolve(reply.result ?? {}); });
-      socket!.send(JSON.stringify({ id, method, params }));
-    });
-    socket.addEventListener("message", event => {
-      const message = JSON.parse(String(event.data));
-      if (waiting.has(message.id)) { waiting.get(message.id)!(message); waiting.delete(message.id); return; }
+    const command = browserCommands(browser, socket, message => {
       if (message.method === "Fetch.requestPaused") {
         const { requestId, request } = message.params, asset = assets.get(request.url);
         void (asset ? command("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: asset.type }, { name: "Content-Security-Policy", value: config.assets.csp }],
@@ -130,8 +120,9 @@ export async function withCanvas(body: (page: Page) => Promise<void>, options: H
     await body({ evaluate, command, until, shot, click, clickText, key, type, resize, problems });
     assert.deepEqual(problems, [], "no exception, console error or policy violation");
   } finally {
-    socket?.close(); browser?.kill();
-    await new Promise(resolve => setTimeout(resolve, 300));
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 99_999, method: "Browser.close" }));
+    socket?.close();
+    await endBrowser(browser);
     await rm(directory, { recursive: true, force: true, maxRetries: 5 }).catch(() => { });
   }
 }

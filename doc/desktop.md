@@ -3,7 +3,7 @@
 CodeAlta Desktop (`src/CodeAlta`, package `CodeAlta`, command `alta`) is the host of CodeAlta in a native
 window: a .NET process that owns the runtime, and a React page in a web view that shows it. This page explains
 how it is put together and why. What the user sees and does is in the user guide under `site/docs`; build and
-run steps are in [`src/CodeAlta/README.md`](../src/CodeAlta/README.md) and `AGENTS.md`.
+run steps are in [`src/CodeAlta/README.md`](../src/CodeAlta/README.md).
 
 ## Responsibilities
 
@@ -44,7 +44,7 @@ Two processes must never write the same session files, so a profile has one runn
 - **The developer instance** (`--dev`) shares the configuration, providers, plugins and project catalog of
   `~/.alta`, and keeps its own sessions, database and lock under `~/.alta/dev/`, its own web view data and its
   own MCP port. It is how CodeAlta is developed with CodeAlta: the instance the user works in builds and drives
-  another one (`AGENTS.md`, "Developer instance").
+  another one (see [Developer instance](../src/CodeAlta/README.md#developer-instance)).
 - **The command line beside it.** `altacli` writes its sessions into the same sessions folder without the lock, and
   each session has a lease ([runtime](runtime.md#sessions-shared-with-other-processes)). The pages tell the host the
   session tabs they have (`spaces.openSessions`, every space for the main page), so a session open in a tab keeps its
@@ -164,9 +164,14 @@ images.
 Channels are the exception, and the reason for the budget. A channel the host's limit refuses is refused after its
 handler ran, so the page cannot simply send it again. Channels are therefore few and long-lived: one per kind of
 push (a `watch`), or one per open pane, multiplexing what flows through it, never one per call. The services offer
-a fixed set of channel methods, counted against a budget of 36 by `RpcChannelBudgetTests`: a new channel takes room
-from it and is counted there. The answer of a side question streams on the channel of its panel, one at a time per session; a shell command of the prompt streams on a channel of its own while it runs, four at most per session. What a plugin canvas calls (`alta.rpc`) rides the single `canvases.watch` channel with
-a run-time NeoAstra host per instance ([plugins](plugins.md), "The carrier of `alta.rpc`"). The open channels stay
+a fixed set of channel methods, counted against a budget by `RpcChannelBudgetTests`, the one place where the budget
+and the count are written: a new channel takes room from it and is counted there. The answer of a side question
+streams on the channel of its panel, one at a time per session; a shell command of the prompt streams on a channel of
+its own while it runs, four at most per session; a measurement of the disk usage and a clean of build output each hold
+one while they run. What a plugin canvas calls (`alta.rpc`) rides the single `canvases.watch` channel with a run-time
+NeoAstra host per instance ([plugins](plugins.md), "The carrier of `alta.rpc`"). The tab of an artifact is no canvas
+of a plugin: the one thing the host pushes to it, "show this artifact", has a channel of its own, `artifacts.watch`,
+routed per window; its live reload is a question of the tab, not a push ([artifacts](artifacts.md)). The open channels stay
 far under the per-session limit, and at most two items of a channel wait for the page's acknowledgement: a slow page
 holds its stream back instead of letting it pile up.
 
@@ -256,7 +261,7 @@ icons, localization, Markdown) stays at the root.
   its boxes moved, and on Windows the host's UI thread then spends kernel time on every frame, until the mouse of the
   whole desktop lags. What animates there changes opacity, color or paint only (a painted angle, `clip-path`), and
   `regionChurn.browser.test.ts` measures it. Toasts are no region: they sit below the title bar, and Blueprint slides
-  each one in, the ones of every start included.
+  each one in.
 - **The regions of the window stay few and plain.** `app-region` is inherited, and every box that has one goes to the
   window, so a popover, a dialog or the tab strip is one box and what is inside takes `app-region: initial` (Chromium
   takes `none` for `no-drag`). The window has a child window for each rectangle of the area that moves it, made again
@@ -314,6 +319,12 @@ setting `general.turn_alerts`, NeoAstra's notifications, badge and attention):
 
 - **Sessions** (`DesktopTurnAlerts`): a session that is done or waits, read every second, notified only while no window
   has the focus, with the mark of the application; both go once a window has the focus again.
+- **Unread marks** (`DesktopUnreadSessions`): every reading of `DesktopTurnAlerts`, whatever the setting and the focus,
+  marks a top-level session whose turn ended while it is not in view: its tab is not in front of a pane of a focused
+  window. The pages report the tabs in front of their panes with their tabs (`windows.report`), which
+  `DesktopWindows.SessionsInView` reads; a report or a focus that changes the view clears what is now in view. The marks
+  live in the host for the life of the application, so that every window shows the same ones: the pages read them with
+  the activity of the sessions (`SpaceSessionActivity.Unread`), at once on the `activity` event of `spaces.watch`.
 - **Notices** (`DesktopNotices`, an `IUserNotifications`): what an automation whose run ended (`AutomationDefinition.Notify`),
   a plugin (`IPluginUiService.NotifyAsync(PluginNotification)`) or a script (`notify()`) tells. In the background, and
   with the setting on, a notification of the system; otherwise a notice in the window (`PluginUiEvent` `notify`): the
@@ -332,8 +343,8 @@ The page is trusted; what it shows often is not. Each boundary has one owner:
 - **The view.** It loads the two documents of the application and nothing else (`DesktopApplication.DecideNavigation`),
   has no history navigation, opens no new window, and grants permissions (microphone while speech is on, local
   fonts) only to `app://codealta`. Its content security policy is in `neoastra.json`: scripts only from the
-  application, `connect-src 'self'`, `frame-src mcpapp:` and nothing more, and `base-uri 'none'`, which the Markdown
-  boundary relies on.
+  application, `connect-src 'self'`, `frame-src mcpapp: artifact:` (the two schemes of the views it shows in
+  frames) and nothing more, and `base-uri 'none'`, which the Markdown boundary relies on.
 - **Markdown.** The parser (`markdown.ts`) returns HTML that is explicitly unsanitized; its only consumer is the
   instance-owned boundary of `MarkdownContent` (`markdownBoundary.ts`, DOMPurify), with an explicit list of tags and
   attributes. After sanitization the renderer may add only what it computes from text (highlighted code, the SVG
@@ -406,7 +417,7 @@ a worker: the same executable started with `--speech-worker` or `--embedding-wor
   the margin one font gives, and press the modifier of the system.
 - **The real window.** Headless Edge is not WebView2, WKWebView or WebKitGTK. A visual or native change is checked in
   the developer instance, driven over its MCP server (`codealta-dev`: snapshot, screenshot, click, `evaluate_script`),
-  in both themes and a narrow window; `AGENTS.md` ("Working on the desktop WebApp") has the loop.
+  in both themes and a narrow window; see the [developer-instance loop](../src/CodeAlta/README.md#developer-instance).
 
 ## Charts
 

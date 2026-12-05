@@ -240,7 +240,8 @@ test("a chart whose option cannot be drawn says so and leaves the page around it
     // An option that can be drawn is drawn, and the message goes.
     await page.evaluate(`chartsFixture.set({ fragile: chartsLate })`);
     await page.until(`document.querySelector('[data-chart="fragile"] .chart-surface svg') && !document.querySelector('[data-chart="fragile"] .chart-failure')`, "the chart drawn again");
-    assert.equal(await page.evaluate(`chartsFixture.instance('fragile').getOption().series[0].data.length`), 2);
+    // (The chart is in the page a moment before its instance holds the option: waited for, not read once.)
+    await page.until(`chartsFixture.instance('fragile')?.getOption()?.series?.[0]?.data.length === 2`, "the option of the chart drawn again");
     // A change of theme builds the charts on screen again: the one that cannot be drawn fails again, quietly, beside one that is drawn.
     await page.evaluate(`chartsFixture.setTheme(false)`);
     await page.until(`[...document.querySelectorAll('[data-chart="fragile"] .chart-surface svg path')].some(p => (p.getAttribute('fill') || '').toLowerCase() === '#147eb3')`, "the light theme");

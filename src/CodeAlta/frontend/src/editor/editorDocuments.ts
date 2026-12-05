@@ -51,6 +51,9 @@ export function nextUntitledPath(open: Iterable<string>): string {
   for (let number = 1; ; number++) if (!taken.has(`${untitledPrefix}${number}`)) return `${untitledPrefix}${number}`;
 }
 /** What a file is called where it is shown: its name, or "Untitled-1" for a new file. */
+/** Whether a path names an HTML document: a file the window can show as its page (`.html`, `.htm`). */
+export const isHtmlDocument = (path: string): boolean => /[^\\/]\.html?$/iu.test(path);
+
 export function documentName(path: string): string {
   return isUntitledPath(path) ? `Untitled-${path.slice(untitledPrefix.length)}` : path.slice(path.lastIndexOf("/") + 1);
 }

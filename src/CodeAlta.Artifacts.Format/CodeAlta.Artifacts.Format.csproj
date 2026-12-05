@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <!-- The format of an artifact and its rules: its types are in the namespace of artifacts, as those of the engine above. -->
+    <RootNamespace>CodeAlta.Artifacts</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CodeAlta.Tests" />
+    <!-- The test that the files an artifact may not carry are those a page of the browser never gets. -->
+    <InternalsVisibleTo Include="CodeAlta.Browser.Tests" />
+    <!-- The engine above the format reads and upgrades manifests with the same steps. -->
+    <InternalsVisibleTo Include="CodeAlta.Artifacts" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CodeAlta.Core\CodeAlta.Core.csproj" />
+  </ItemGroup>
+</Project>

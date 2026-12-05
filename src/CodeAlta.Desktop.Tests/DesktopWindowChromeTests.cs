@@ -62,6 +62,9 @@ public sealed class DesktopWindowChromeTests
         Assert.IsFalse(options.BrowserFeatures.ContextMenus);
         Assert.IsFalse(options.BrowserFeatures.StatusBar);
         Assert.IsFalse(options.BrowserFeatures.ZoomControls);
+        // The page of an artifact is a frame of this view: no peer connection, where the engine can turn them off.
+        Assert.AreEqual(false, options.BrowserFeatures.PeerConnections);
+        Assert.AreEqual(false, DesktopWindowChrome.ViewOptions("window-2").BrowserFeatures.PeerConnections);
         // The history of the view holds the start-up screen, which nothing leaves: back never loads it again.
         Assert.IsFalse(options.BrowserFeatures.HistoryNavigation);
         Assert.IsTrue(options.BrowserFeatures.TabFocusesLinks);

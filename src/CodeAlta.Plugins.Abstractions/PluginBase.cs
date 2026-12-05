@@ -238,6 +238,36 @@ public abstract class PluginBase : IAsyncDisposable
     public virtual IEnumerable<PluginCredentialProviderContribution> GetCredentialProviders() => [];
 
     /// <summary>
+    /// Gets the types of artifact the plugin brings: what gives a kind of artifact its own way to be created, checked,
+    /// changed and upgraded.
+    /// </summary>
+    /// <returns>Artifact type contributions.</returns>
+    public virtual IEnumerable<ArtifactTypeContribution> GetArtifactTypes() => [];
+
+    /// <summary>Gets the stores of artifacts the plugin brings: the places where people keep their files and an artifact can be kept.</summary>
+    /// <returns>Artifact store contributions.</returns>
+    public virtual IEnumerable<ArtifactStoreContribution> GetArtifactStores() => [];
+
+    /// <summary>Gets the formats the plugin exports artifacts to.</summary>
+    /// <returns>Artifact exporter contributions.</returns>
+    public virtual IEnumerable<ArtifactExporterContribution> GetArtifactExporters() => [];
+
+    /// <summary>
+    /// Gets the operations the plugin an artifact carries (<c>plugin/plugin.cs</c>) adds to that artifact, beside those of
+    /// its type. It is read for such a plugin only, once the artifact is trusted: any other plugin brings operations with
+    /// a type (<see cref="GetArtifactTypes"/>).
+    /// </summary>
+    /// <returns>The operations of the artifact.</returns>
+    public virtual IEnumerable<ArtifactOperation> GetArtifactOperations() => [];
+
+    /// <summary>
+    /// Gets what the page of an artifact can ask of the plugin that artifact carries (<c>plugin/plugin.cs</c>). It is
+    /// read for such a plugin only, once the artifact is trusted.
+    /// </summary>
+    /// <returns>The handlers of the page.</returns>
+    public virtual IEnumerable<ArtifactPageHandler> GetArtifactPageHandlers() => [];
+
+    /// <summary>
     /// A hook that observes or transforms a prompt when it is submitted.
     /// </summary>
     /// <param name="context">The prompt submission context.</param>

@@ -26,8 +26,22 @@ internal sealed class CliHostCommands(CliStreams streams, CliOutput output, CliE
             var result = await host.Alta.InvokeAsync(options.Arguments, stdin, AltaCallerIdentity.Cli, folder, cancellationToken: processToken).ConfigureAwait(false);
             if (result.Stdout.Length > 0) output.WriteText(result.Stdout);
             if (result.Stderr.Length > 0) output.Error(result.Stderr.TrimEnd());
+            // An artifact shown in the web browser is served by this process: it stays until it is interrupted.
+            if (result.ExitCode == 0 && host.Host.ArtifactBrowser.Count > 0)
+            {
+                output.Error("The artifact is served from this computer until this command is interrupted (Ctrl+C).");
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, processToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Interrupted: what was asked for was done.
+                }
+            }
+
             return result.ExitCode;
-        }).ConfigureAwait(false);
+        }, showsArtifacts: true).ConfigureAwait(false);
     }
 
     /// <summary><c>altacli models</c>: the models of the providers that are ready, or of one provider.</summary>
@@ -170,7 +184,7 @@ internal sealed class CliHostCommands(CliStreams streams, CliOutput output, CliE
     }
 
     // The host of a command: its storage, its configuration, its logging; the command runs once it is created.
-    private async ValueTask<int> WithHostAsync(CliCommonOptions options, Func<CliHost, string, Task<int>> command)
+    private async ValueTask<int> WithHostAsync(CliCommonOptions options, Func<CliHost, string, Task<int>> command, bool showsArtifacts = false)
     {
         var folder = Path.GetFullPath(options.Project ?? environment.CurrentDirectory, environment.CurrentDirectory);
         if (!Directory.Exists(folder)) return Invalid($"The project folder '{folder}' does not exist.");
@@ -188,6 +202,7 @@ internal sealed class CliHostCommands(CliStreams streams, CliOutput output, CliE
                 StartPlugins = !options.NoPlugins,
                 StartMcp = !options.NoMcp,
                 ListsSkills = !options.NoSkills,
+                ShowsArtifacts = showsArtifacts,
                 Offline = options.Offline,
                 InteractiveVault = options.InteractiveVault,
             }, environment, processToken).ConfigureAwait(false);

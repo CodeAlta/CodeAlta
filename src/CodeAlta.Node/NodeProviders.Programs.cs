@@ -81,6 +81,7 @@ internal sealed partial class NodeProviders
 
             if (snapshot.Error is { } failed) error ??= $"{catalog.Title}: {failed}";
             var installed = InstalledEntries(external, contribution.ProviderType);
+            var isSingleEntryCatalog = snapshot.Entries.Count == 1;
             foreach (var entry in snapshot.Entries)
             {
                 if (offers.Count >= MaxOffers) break;
@@ -90,7 +91,7 @@ internal sealed partial class NodeProviders
                 {
                     Description = Bounded(entry.Description), IconSvg = entry.IconSvg is { Length: <= 64 * 1024 } svg ? svg : null, Unavailable = Bounded(entry.Unavailable),
                     Catalog = Bounded(catalog.Title),
-                    ConfiguredKey = installed.GetValueOrDefault(entry.Id) ?? (isCodex ? Configured(contribution.ProviderType) : null),
+                    ConfiguredKey = installed.GetValueOrDefault(entry.Id) ?? (isSingleEntryCatalog ? Configured(contribution.ProviderType) : null),
                     Program = isCodex ? CodexProgram(null) : new FleetProviderProgram(entry.InstallKind switch
                     {
                         PluginProviderCatalogInstallKind.PackageRunner => "runner",
@@ -322,9 +323,41 @@ internal sealed partial class NodeProviders
         {
             var store = Store;
             if (key is not null && Exists(store, key)) throw new InvalidOperationException($"Another provider of this machine has the key {key}.");
+            var external = TryRead(store.LoadGlobalExternalProviders) ?? [];
+            var sameType = external.Where(provider => string.Equals(provider.ProviderType, contribution.ProviderType, StringComparison.OrdinalIgnoreCase)).ToList();
+            var normalizedEntry = entry.Trim();
+            var resultAgent = result.Values.TryGetValue("agent", out var rawAgent) && rawAgent is string agentId && !string.IsNullOrWhiteSpace(agentId)
+                ? agentId.Trim()
+                : null;
+            var isSingleEntryFallback = string.Equals(normalizedEntry, contribution.ProviderType, StringComparison.OrdinalIgnoreCase);
+            var alreadyInstalled = sameType.Any(provider =>
+            {
+                var existingId = CatalogEntryId(provider);
+                if (existingId is not null)
+                {
+                    return string.Equals(existingId, normalizedEntry, StringComparison.OrdinalIgnoreCase);
+                }
+
+                return isSingleEntryFallback;
+            });
             added = key ?? FreeKey(store, result.SuggestedKey);
-            var values = new Dictionary<string, object?>(result.Values, StringComparer.OrdinalIgnoreCase) { ["enabled"] = true, ["display_name"] = result.DisplayName };
+            var displayName = FreeDisplayName(store, external, result.DisplayName, contribution.Tag, contribution.ProviderType);
+            var values = new Dictionary<string, object?>(result.Values, StringComparer.OrdinalIgnoreCase) { ["enabled"] = true, ["display_name"] = displayName };
+            if (!string.Equals(resultAgent, normalizedEntry, StringComparison.OrdinalIgnoreCase))
+            {
+                values["catalog_entry"] = normalizedEntry;
+            }
+
             if (result.Icon is { } icon) values["icon"] = icon;
+            if (alreadyInstalled && contribution.PrepareAdditionalInstance?.Invoke(added, values) is { } prepared)
+            {
+                foreach (var (settingKey, settingValue) in prepared)
+                {
+                    if (settingValue is null) values.Remove(settingKey);
+                    else values[settingKey] = settingValue;
+                }
+            }
+
             store.SaveGlobalExternalProvider(added, contribution.ProviderType, values);
             if (makeDefault) store.SaveGlobalDefaultProvider(added);
             RememberApplied(added);
@@ -418,16 +451,66 @@ internal sealed partial class NodeProviders
         }
     }
 
-    // The keys of the providers of a type of a plugin that run an entry of its catalog, by the entry (the "agent" setting).
+    private static string FreeDisplayName(CodeAltaConfigStore store, IReadOnlyList<CodeAltaExternalProvider> external, string name, string? tag, string providerType)
+    {
+        var existing = new List<(string Name, string Type)>();
+        try
+        {
+            foreach (var definition in store.LoadGlobalProviderDefinitions(includeDisabled: true))
+            {
+                var display = definition.DisplayName
+                    ?? (definition.ProviderType is { } defType ? CodeAltaConfigStore.CreateProviderTypeDefaults(defType).DisplayName : null)
+                    ?? definition.ProviderKey;
+                existing.Add((display, definition.ProviderType ?? string.Empty));
+            }
+        }
+        catch (InvalidDataException)
+        {
+        }
+
+        foreach (var provider in external)
+        {
+            var display = provider.Values.GetValueOrDefault("display_name") is string text && !string.IsNullOrWhiteSpace(text) ? text.Trim() : provider.ProviderKey;
+            existing.Add((display, provider.ProviderType));
+        }
+
+        var takenByOtherType = existing.Any(item =>
+            string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(item.Type, providerType, StringComparison.OrdinalIgnoreCase));
+        var baseName = takenByOtherType && !string.IsNullOrWhiteSpace(tag) ? $"{name} ({tag})" : name;
+        if (!existing.Any(item => string.Equals(item.Name, baseName, StringComparison.OrdinalIgnoreCase))) return baseName;
+        for (var number = 2; ; number++)
+        {
+            var candidate = $"{baseName} {number}";
+            if (!existing.Any(item => string.Equals(item.Name, candidate, StringComparison.OrdinalIgnoreCase))) return candidate;
+        }
+    }
+
+    // The keys of the providers of a type of a plugin that run an entry of its catalog, by the entry ("catalog_entry" or "agent").
     private static Dictionary<string, string> InstalledEntries(IReadOnlyList<CodeAltaExternalProvider> external, string type)
     {
         var installed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var provider in external.Where(provider => string.Equals(provider.ProviderType, type, StringComparison.OrdinalIgnoreCase)))
         {
-            if (provider.Values.GetValueOrDefault("agent") is string id) installed.TryAdd(id, provider.ProviderKey);
+            if (CatalogEntryId(provider) is { } id) installed.TryAdd(id, provider.ProviderKey);
         }
 
         return installed;
+    }
+
+    private static string? CatalogEntryId(CodeAltaExternalProvider provider)
+    {
+        if (provider.Values.GetValueOrDefault("catalog_entry") is string catalogEntry && !string.IsNullOrWhiteSpace(catalogEntry))
+        {
+            return catalogEntry.Trim();
+        }
+
+        if (provider.Values.GetValueOrDefault("agent") is string agent && !string.IsNullOrWhiteSpace(agent))
+        {
+            return agent.Trim();
+        }
+
+        return null;
     }
 
     // How the picker groups a type of the node: a local model server, a subscription signed in, or an API key.

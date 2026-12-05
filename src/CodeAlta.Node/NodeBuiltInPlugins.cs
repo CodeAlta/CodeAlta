@@ -1,5 +1,6 @@
 using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.CodexCli;
+using CodeAlta.Plugin.CopilotSdk;
 using CodeAlta.Plugin.Git;
 using CodeAlta.Plugin.Jira;
 using CodeAlta.Plugin.Mcp;
@@ -96,6 +97,27 @@ internal static class NodeBuiltInPlugins
         },
         new()
         {
+            Id = CodeAlta.Plugin.Artifacts.ArtifactsPlugin.Id, DisplayName = "Artifacts",
+            Description = "Brings the page, the plain type of artifact: an HTML or Markdown page with its files.",
+            PluginType = typeof(CodeAlta.Plugin.Artifacts.ArtifactsPlugin), Factory = static () => new CodeAlta.Plugin.Artifacts.ArtifactsPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
+            Id = CodeAlta.Plugin.DesignSystem.DesignSystemPlugin.Id, DisplayName = "Design System",
+            Description = "Brings the design-system artifact type: W3C DTCG 2025.10 tokens, multi-mode themes, WCAG 2.2 AA audit, component specimens, and deck masters.",
+            PluginType = typeof(CodeAlta.Plugin.DesignSystem.DesignSystemPlugin), Factory = static () => new CodeAlta.Plugin.DesignSystem.DesignSystemPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
+            Id = CodeAlta.Plugin.Slides.SlidesPlugin.Id, DisplayName = "Slides",
+            Description = "Brings the slides artifact type: Markdown-first presentation decks with live stage editing, audience-safe presenting, and editable PPTX/PDF/HTML export.",
+            PluginType = typeof(CodeAlta.Plugin.Slides.SlidesPlugin), Factory = static () => new CodeAlta.Plugin.Slides.SlidesPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
             Id = AcpPlugin.PluginId, DisplayName = "ACP",
             Description = "Runs the agents of the Agent Client Protocol (ACP) as model providers.",
             PluginType = typeof(AcpPlugin), Factory = static () => new AcpPlugin(),
@@ -106,6 +128,13 @@ internal static class NodeBuiltInPlugins
             Id = CodexCliPlugin.PluginId, DisplayName = "Codex CLI",
             Description = "Runs OpenAI's Codex app-server as a model provider.",
             PluginType = typeof(CodexCliPlugin), Factory = static () => new CodexCliPlugin(),
+            Frontends = PluginFrontends.All | PluginFrontends.Cli,
+        },
+        new()
+        {
+            Id = CopilotSdkPlugin.PluginId, DisplayName = "Copilot SDK",
+            Description = "Runs the GitHub Copilot coding agent through its native SDK.",
+            PluginType = typeof(CopilotSdkPlugin), Factory = static () => new CopilotSdkPlugin(),
             Frontends = PluginFrontends.All | PluginFrontends.Cli,
         },
     ];

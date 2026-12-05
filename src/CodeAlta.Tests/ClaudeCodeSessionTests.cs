@@ -39,9 +39,10 @@ public sealed class ClaudeCodeSessionTests
         Assert.IsTrue(process.Launch.Arguments.Any(static argument => argument.StartsWith("--session-id=", StringComparison.Ordinal)));
         Assert.AreEqual(directory.Path, process.Launch.WorkingDirectory);
         Assert.AreEqual("hello", ClaudeCodeFakeProcess.UserText(process.UserMessages.Single()));
-        Assert.IsFalse(
-            process.Launch.Arguments.Any(static argument => argument.StartsWith("--disallowedTools", StringComparison.Ordinal)),
-            "A session without the live tool has no child sessions to delegate to: Claude Code keeps its subagents.");
+        Assert.AreEqual(
+            "--disallowedTools=Artifact",
+            process.Launch.Arguments.Single(static argument => argument.StartsWith("--disallowedTools", StringComparison.Ordinal)),
+            "A session without the live tool has no child sessions to delegate to: Claude Code keeps its subagents. It never has the tool that publishes a page to its provider.");
 
         var delta = events.Snapshot().OfType<AgentContentDeltaEvent>().Single(static e => e.Kind == AgentContentKind.Assistant);
         var completed = events.Snapshot().OfType<AgentContentCompletedEvent>().Single(static e => e.Kind == AgentContentKind.Assistant);
@@ -82,7 +83,7 @@ public sealed class ClaudeCodeSessionTests
         // What the model delegates is a child session, which the user sees: the CLI starts without its own
         // subagent tool, under its name and the one older versions gave it, and without the one that runs agents
         // from a script, and the model is told so.
-        CollectionAssert.Contains(process.Launch.Arguments.ToArray(), "--disallowedTools=Agent,Task,Workflow");
+        CollectionAssert.Contains(process.Launch.Arguments.ToArray(), "--disallowedTools=Agent,Task,Workflow,Artifact");
         StringAssert.Contains(appended, "`alta session` for everything you delegate");
         StringAssert.Contains(appended, "no subagent tool of Claude Code");
         Assert.IsFalse(appended.Contains("stay yours", StringComparison.Ordinal));
@@ -1254,6 +1255,82 @@ public sealed class ClaudeCodeSessionTests
         Assert.AreEqual(AgentToolHookCapabilities.Block | AgentToolHookCapabilities.Approve, offered["toolu_1"]);
     }
 
+    [TestMethod]
+    [DataRow(false, DisplayName = "Disabled by name")]
+    [DataRow(true, DisplayName = "Disabled by pattern")]
+    public async Task AConnectorTheSessionTurnsOff_IsDeniedBeforeTheAutomationCanApproveIt(bool usePattern)
+    {
+        using var directory = TestTempDirectory.Create();
+        var cli = new ClaudeCodeFakeCli();
+        const string SendMessage = "mcp__claude_ai_Slack__slack_send_message";
+        const string ReadChannel = "mcp__claude_ai_Slack__slack_read_channel";
+        var decisions = new Dictionary<string, (string? Hook, string? Permission)>();
+        cli.OnUserMessage = async (process, user) =>
+        {
+            process.EmitInit();
+            foreach (var (id, tool, hasHook) in new[]
+            {
+                ("toolu_off", SendMessage, true),
+                ("toolu_on", ReadChannel, true),
+                ("toolu_permission_only", SendMessage, false),
+            })
+            {
+                var input = new JsonObject { ["channel_id"] = "C1" };
+                process.EmitAssistant("msg_" + id, new JsonArray(ClaudeCodeFakeProcess.ToolUseBlock(id, tool, (JsonObject)input.DeepClone())));
+                string? hook = null;
+                if (hasHook)
+                {
+                    var answer = await process.RequestAsync(new JsonObject
+                    {
+                        ["subtype"] = "hook_callback",
+                        ["callback_id"] = "codealta_tool_hooks",
+                        ["tool_use_id"] = id,
+                        ["input"] = new JsonObject { ["hook_event_name"] = "PreToolUse", ["tool_name"] = tool, ["tool_input"] = input.DeepClone() },
+                    });
+                    if (answer.GetProperty("response") is { ValueKind: JsonValueKind.Object } response &&
+                        response.TryGetProperty("hookSpecificOutput", out var output))
+                    {
+                        hook = output.GetProperty("permissionDecision").GetString();
+                    }
+                }
+
+                // The CLI asks for permission only when the hook did not decide. Also check a permission request on its own.
+                var permission = hook == "deny" ? null : (await process.AskPermissionAsync(tool, input, id)).GetProperty("behavior").GetString();
+                decisions.Add(id, (hook, permission));
+                var denied = hook == "deny" || permission == "deny";
+                process.EmitToolResult(id, denied ? "Denied." : "Done.", isError: denied);
+            }
+
+            process.EmitResult("Done.", user);
+        };
+        // The automation would approve either connector call if asked.
+        var hooks = new ApprovingToolHooks(SendMessage, ReadChannel);
+        var asked = 0;
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = runtime.Descriptor.ProviderId.Value,
+            WorkingDirectory = directory.Path,
+            PermissionMode = "default",
+            DisabledBuiltInTools = usePattern ? null : new HashSet<string>(StringComparer.Ordinal) { SendMessage },
+            DisabledToolPatterns = usePattern ? ["MCP__CLAUDE_AI_*__SLACK_SEND_*"] : null,
+            OnPermissionRequest = (_, _) =>
+            {
+                Interlocked.Increment(ref asked);
+                return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce));
+            },
+            ToolInterceptor = hooks,
+        });
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("work in Slack") }).WithinAsync(Timeout);
+
+        Assert.AreEqual(("deny", (string?)null), decisions["toolu_off"], "a disabled tool is denied in PreToolUse");
+        Assert.AreEqual(((string?)null, "allow"), decisions["toolu_on"], "a tool that is not disabled can still be approved by the automation");
+        Assert.AreEqual(((string?)null, "deny"), decisions["toolu_permission_only"], "a permission prompt cannot allow a disabled tool");
+        CollectionAssert.AreEqual(new[] { ReadChannel }, hooks.Calls.Select(static call => call.Invocation.ToolName).ToArray());
+        Assert.AreEqual(0, asked, "none of the calls need a user permission prompt");
+    }
+
     // Approves the calls of the tools it names, where the hooks can approve them.
     private sealed class ApprovingToolHooks(params string[] tools) : AgentToolInterceptor
     {
@@ -2273,7 +2350,7 @@ public sealed class ClaudeCodeSessionTests
         await events.WaitForAsync(static e => e is AgentBackgroundTasksEvent { Tasks: [{ ToolCallId: "toolu_bg" }] }, Timeout);
         var task = tasks.BackgroundTasks.Single();
         Assert.AreEqual(("b1", "command", "Run the tests", "toolu_bg", (string?)null), (task.TaskId, task.Kind, task.Description, task.ToolCallId, task.ParentTaskId));
-        Assert.IsTrue(task.StartedAt > DateTimeOffset.UtcNow.AddMinutes(-1));
+        Assert.IsTrue(task.StartedAt > DateTimeOffset.UtcNow.AddMinutes(-1)); // not a limit
         var told = events.Snapshot().OfType<AgentBackgroundTasksEvent>().ToArray();
         // The tasks go on outside the runs: their event names no run, which would show the session as running.
         Assert.IsTrue(told.All(static e => e.RunId is null && e.Ended.Count == 0 && e.Tasks.All(static item => item.TaskId == "b1")));

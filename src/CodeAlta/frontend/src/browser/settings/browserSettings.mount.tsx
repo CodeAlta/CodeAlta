@@ -11,7 +11,7 @@ const edge = { id: "edge", name: "Microsoft Edge", version: "156.0.3485.54", eng
 const firefox = { id: "firefox", name: "Firefox", version: "150.0", engine: "firefox" as const, path: "C:/Firefox/firefox.exe", isDefault: false,
   lastUsed: null, measurable: true, supportsUserProfile: true };
 const state = { calls: [] as string[], settings: {
-  browsers: [edge, firefox], browser: "auto", engine: null, profile: "isolated", headless: false, evaluateScript: true,
+  browsers: [edge, firefox], browser: "auto", engine: null, profile: "isolated", headless: false, evaluateScript: true, embeddedKeepsSignIns: false, embeddedPrivateOnly: false,
   user: { enabled: false, allowedSites: ["github.com"], blockedSites: [] },
   choice: { id: "edge", name: "Microsoft Edge", source: "auto", reason: "the default browser, used just now" },
   automatic: { id: "edge", name: "Microsoft Edge", source: "auto", reason: "the default browser, used just now" },
@@ -26,6 +26,7 @@ const api: BrowserSettingsApi = {
       ...state.settings,
       browser: change.browser ?? state.settings.browser, profile: change.profile ?? state.settings.profile,
       headless: change.headless ?? state.settings.headless, evaluateScript: change.evaluateScript ?? state.settings.evaluateScript,
+      embeddedKeepsSignIns: change.embeddedKeepsSignIns ?? state.settings.embeddedKeepsSignIns,
       user: {
         enabled: change.userProfileEnabled ?? state.settings.user.enabled,
         allowedSites: change.allowedSites ?? state.settings.user.allowedSites, blockedSites: change.blockedSites ?? state.settings.user.blockedSites,

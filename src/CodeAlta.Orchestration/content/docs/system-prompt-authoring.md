@@ -46,7 +46,7 @@ Always mention this team's release freeze window before proposing publish steps.
 
 ## Agent prompts
 
-Agent prompts are selectable session profiles and use the suffix `.prompt.md`. The `name` frontmatter field is required for replacement prompts and inherited for appended prompts. `description` is optional. `system` is optional and defaults to `default`.
+Agent prompts define session profiles and use the suffix `.prompt.md`. The `name` frontmatter field is required for replacement prompts and inherited for appended prompts. `description` is optional. `system` is optional and defaults to `default`.
 
 ```markdown
 ---
@@ -90,4 +90,4 @@ Review the requested changes for correctness, regressions, test coverage,
 and actionable risks before summarizing.
 ```
 
-Supported generated-section composition fields are `skills`, `project_context`, `runtime_context`, and `tool_guidance`. Each value must be `true` or `false`. Prompt files also support `mode: append`/`mode: replace`; `append: true` is accepted as an alias for append mode.
+Supported generated-section composition fields are `skills`, `project_context`, `runtime_context`, and `tool_guidance`. A boolean enables or disables the section. Alternatively, `skills: [name, ...]` binds catalog skills to load from turn zero. Bindings accumulate through inheritance. Use `abstract: true` for an inheritance-only base; `targets: [artifact/page]` selects a kind and its descendants. Without its own targets, a prompt takes its parents’ targets, or `[session]` if it has no parents. Prompt files also support `mode: append`/`mode: replace`; `append: true` is accepted as an alias for append mode.

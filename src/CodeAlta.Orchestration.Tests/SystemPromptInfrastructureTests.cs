@@ -1095,6 +1095,75 @@ public sealed class SystemPromptInfrastructureTests
         CollectionAssert.AreEqual(new[] { "webget" }, inheritance.DisabledTools.ToArray());
     }
 
+    [TestMethod]
+    public void TypedInheritanceUsesEffectiveParentTargetsAndOnlyTheCurrentPromptsAbstractFlag()
+    {
+        using var temp = TempDirectory.Create();
+        var app = Path.Combine(temp.Path, "app");
+        var global = Path.Combine(temp.Path, "global");
+        void Write(string id, params string[] fields) => WritePrompt(app, id, id, "default", id, frontmatterLines: fields);
+        Write("core", "abstract: true", "skills: [shared]");
+        Write("artifact", "abstract: true", "inherit: [core]", "targets: [artifact]");
+        Write("page", "inherit: [artifact]", "targets: [artifact/page]", "skills: [page-skill, shared]");
+        Write("custom", "inherit: [page]");
+        Write("coding", "inherit: [core]");
+        Write("both", "inherit: [custom, coding]");
+        Write("board", "targets: [artifact/acme.board]");
+        Write("any", "targets: ['*']");
+        WritePrompt(global, "custom", null, "default", "Layer", frontmatterLines: ["mode: append", "skills: [extra]"]);
+        var prompts = new AgentPromptCatalog(new FileSystemPromptContentLocator(app))
+            .ListEffectivePrompts(new() { UserCodeAltaRoot = global }).ToDictionary(p => p.PromptName);
+        Assert.IsFalse(prompts["artifact"].IsSelectable("artifact/page"));
+        var custom = prompts["custom"];
+        CollectionAssert.AreEqual(new[] { "shared", "page-skill", "extra" }, custom.Skills.ToArray());
+        CollectionAssert.AreEqual(new[] { "artifact/page" }, custom.Targets.ToArray());
+        Assert.IsTrue(custom.IsSelectable(" ARTIFACT/PAGE/child "));
+        Assert.IsFalse(custom.IsSelectable("artifact/pages"));
+        Assert.IsFalse(custom.IsSelectable(null));
+        Assert.IsTrue(prompts["both"].IsSelectable(""));
+        Assert.IsTrue(prompts["both"].IsSelectable("artifact/page"));
+        Assert.IsTrue(prompts["any"].IsSelectable("other"));
+        Assert.IsTrue(prompts["board"].IsSelectable("artifact/acme.board"));
+        Assert.IsTrue(PromptTargets.Match(["artifact"], "artifact/page"));
+    }
+
+    [TestMethod]
+    public void MissingCustomPromptOnTypedSessionFallsBackToMatchingKindPrompt()
+    {
+        using var temp = TempDirectory.Create();
+        var app = Path.Combine(temp.Path, "app");
+        var global = Path.Combine(temp.Path, "global");
+        WriteSystem(app, "default", "Base system instructions.");
+        WritePrompt(app, "default", "Default", "default", "Default body.");
+        WritePrompt(app, "artifact", "Artifact", "default", "Artifact base.", frontmatterLines: ["abstract: true", "targets: [artifact]"]);
+        WritePrompt(app, "artifact-page", "Artifact Page", "default", "Page body.", frontmatterLines: ["inherit: [artifact]", "targets: [artifact/page]"]);
+
+        var builder = new SystemPromptBuilder(new FileSystemPromptContentLocator(app));
+        var session = new SessionViewDescriptor
+        {
+            SessionId = "s-fallback",
+            Title = "Page",
+            ProviderKey = "codex",
+            SessionKind = "artifact/page",
+            AgentPromptId = "deleted-custom-page",
+        };
+        var bundle = builder.Build(new SystemPromptBuildRequest
+        {
+            ProviderKey = "codex",
+            ProviderType = "codex",
+            ProtocolFamily = "openai-codex",
+            Model = "gpt-5",
+            Session = session,
+            UserCodeAltaRoot = global,
+            SelectedPromptName = "deleted-custom-page",
+        });
+
+        Assert.AreEqual("artifact-page", bundle.Manifest.Composition.AgentPromptName);
+        Assert.AreEqual("fallback-default", bundle.Manifest.Composition.AgentPromptReason);
+        Assert.IsTrue(bundle.Diagnostics.Any(d => d.Code == "agent_prompt_fallback_default"));
+        StringAssert.Contains(bundle.DeveloperInstructions!, "Page body.");
+    }
+
     // The developer instructions and the Session Context, as a provider is sent them.
     private static string All(SystemPromptBundle bundle) => bundle.DeveloperInstructions + "\n\n" + bundle.SessionInstructions;
 

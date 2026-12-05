@@ -33,7 +33,7 @@ function Fixture() {
         externalEditor={{ api: editors }} />
         : page === "permissions" ? <PermissionSettings permissions={null} confirms={{ sessionDelete: true, projectArchive: true, pluginStop: true, set: () => {} }} />
         : <AppearanceSettings theme="dark" setTheme={() => { }} darker={false} setDarker={() => { }} sort="name" setSort={() => { }}
-        desktopCollapsed={false} setDesktopCollapsed={() => { }} recentSessionCount={6} setRecentSessionCount={() => { }} subAgentCount={4} setSubAgentCount={() => { }} notices={{}}
+        desktopCollapsed={false} setDesktopCollapsed={() => { }} recentSessionCount={6} setRecentSessionCount={() => { }} subAgentCount={4} setSubAgentCount={() => { }} titleBarButtons="auto" setTitleBarButtons={() => { }} notices={{}}
         schemes={{ colorScheme: defaultColorScheme, setColorScheme: () => { }, shownScheme: colorSchemeOf(defaultColorScheme), variant: "dark", customSchemes: [],
           library, preview, platform: "windows" }} />}
     </div></div>

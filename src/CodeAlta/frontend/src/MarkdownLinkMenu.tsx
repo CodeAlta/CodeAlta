@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState } from "react";
+import { OpenBrowserContext } from "./browser/openBrowser";
 import { ExternalEditorIcon, useExternalOpener } from "./externalEditors/externalEditors";
 import { markdownHrefKind, type MarkdownLinkScope } from "./markdownLinks";
 import { sessionLinkTarget } from "./sessionLinks";
@@ -27,8 +28,8 @@ export type LinkMenu = Readonly<{ address: string; anchor: HTMLElement; at?: Rea
 const copy = (text: string) => void navigator.clipboard?.writeText(text).catch(() => { /* The clipboard is unavailable: nothing was copied. */ });
 
 /**
- * The context menu of a link of the Markdown: it opens the link, copies it, and shows its file outside CodeAlta. A link
- * to a session opens it, and copies its id or the link.
+ * The context menu of a link of the Markdown: it opens the link, copies it, and shows its file outside CodeAlta. A web
+ * page also opens in the built-in browser of the session. A link to a session opens it, and copies its id or the link.
  */
 export function MarkdownLinkMenu({ menu, scope, onOpen, onClose }: {
   menu: LinkMenu; scope: MarkdownLinkScope | null; onOpen: (address: string) => void; onClose: () => void;
@@ -36,6 +37,7 @@ export function MarkdownLinkMenu({ menu, scope, onOpen, onClose }: {
   const { t } = useShellLanguage();
   const files = useContext(MarkdownLinkFilesContext);
   const external = useExternalOpener();
+  const openBrowser = useContext(OpenBrowserContext);
   const { address } = menu;
   const session = sessionLinkTarget(address);
   const web = markdownHrefKind(address) === "web";
@@ -53,7 +55,11 @@ export function MarkdownLinkMenu({ menu, scope, onOpen, onClose }: {
     ? [{ ...open, icon: "childSession" }, { key: "copyId", label: t("Copy session id"), icon: "copy", onSelect: () => copy(session.sessionId) },
       { key: "copy", label: t("Copy link"), icon: "copy", onSelect: () => copy(address) }]
     : web
-    ? [open, { key: "copy", label: t("Copy link"), icon: "copy", onSelect: () => copy(address) }]
+    ? [open,
+      // A page in the built-in browser of the session of the message, beside it.
+      ...(openBrowser && scope?.sessionId ? [{ key: "browser", label: t("Open in the built-in browser"), icon: "globe" as const,
+        onSelect: () => openBrowser(scope.sessionId!, address) }] : []),
+      { key: "copy", label: t("Copy link"), icon: "copy", onSelect: () => copy(address) }]
     : [open,
       // A link the host cannot read is copied as it is written.
       { key: "copy", label: t("Copy path"), icon: "copy", disabled: !!files && fullPath === undefined, onSelect: () => copy(fullPath ?? address) },

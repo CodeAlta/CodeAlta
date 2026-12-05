@@ -531,7 +531,12 @@ public sealed record AgentSystemPromptEvent(
 /// <param name="PromptName">File-derived prompt identifier.</param>
 /// <param name="DisplayName">User-facing prompt name, when known.</param>
 /// <param name="SourcePath">Prompt source path, project-relative when it is under the project root.</param>
-public sealed record AgentPromptUsageInfo(string PromptName, string? DisplayName, string? SourcePath);
+public sealed record AgentPromptUsageInfo(string PromptName, string? DisplayName, string? SourcePath)
+{
+    /// <summary>Gets the skills automatically bound and activated by this prompt, scoped by source when known (for example <c>builtin/artifact-page</c>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? BoundSkills { get; init; }
+}
 
 /// <summary>
 /// Provider payload mapping summary for a system prompt event.

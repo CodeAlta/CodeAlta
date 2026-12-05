@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "01a246cb-2140-7b12-9e50-6c7d9e3f4a12",
+  "type": "slides",
+  "typeVersion": 1,
+  "bridgeVersion": "1.0",
+  "entry": "index.html",
+  "card": {
+    "title": "Q4 Business & Platform Review",
+    "description": "Corporate quarterly executive & engineering review showcasing KPIs, native charts, tables, LaTeX equations, Mermaid diagrams, syntax-highlighted code, sections, and speaker notes.",
+    "icon": "presentation",
+    "color": "#8f4722"
+  },
+  "provenance": {
+    "createdAt": "2026-12-05T15:20:00Z",
+    "updatedAt": "2026-12-05T15:20:00Z",
+    "appVersion": "4.5.5"
+  }
+}

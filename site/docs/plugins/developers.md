@@ -4,7 +4,7 @@ title: For developers
 
 # Plugin development
 
-A source plugin is one C# file that CodeAlta builds and loads. CodeAlta Desktop builds it again while it runs, so a change shows at once. The same plugin runs in CodeAlta Desktop and CodeAlta TUI.
+A source plugin is a `plugin.cs` file (with any extra C# files it includes) that CodeAlta builds and loads. CodeAlta Desktop builds it again while it runs, so a change shows at once. The same plugin runs in CodeAlta Desktop and CodeAlta TUI.
 
 > [!WARNING]
 > Build and load only plugins you trust. Building runs the .NET SDK, NuGet and MSBuild; loading runs the plugin's code inside CodeAlta.
@@ -81,12 +81,12 @@ A plugin is a public class that inherits `PluginBase`, with a public parameterle
 
 What CodeAlta does with the folder:
 
-- It runs `dotnet build plugin.cs` with the .NET 10 SDK. No project file is needed.
+- It runs `dotnet build plugin.cs` with the .NET 11 SDK. No project file is needed.
 - It writes `Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props`, `global.json` and a `.gitignore` in the plugin root. Do not edit them; git keeps only your sources.
 - It references `CodeAlta.Plugins.Abstractions`, `CodeAlta.Plugins.Tui` and `XenoAtom.Terminal.UI` for you.
 - At start, it builds again a plugin whose source changed.
 
-Add NuGet packages with `#:package Name@Version` at the top of `plugin.cs`, and more source files with `#:include`. An optional `README.md` beside `plugin.cs` describes the plugin in the plugin list.
+Add NuGet packages with `#:package Name@Version` at the top of `plugin.cs`, and split larger plugins across multiple C# files with .NET 11's `#:include` (individual files or globs such as `#:include "helpers/**/*.cs"`) and `#:exclude`. An optional `README.md` beside `plugin.cs` describes the plugin in the plugin list.
 
 ### The card of a plugin
 
@@ -170,6 +170,9 @@ Override only the methods the plugin needs. A `Get…()` method is called once w
 | `GetPromptPickers()` | A picker opened by a character typed in the prompt | yes | yes |
 | `GetSessionEventProjections()` | Cards in the session timeline | yes | yes |
 | `GetCanvases()` | Tabs the plugin fills, or its settings page | yes | no |
+| `GetArtifactTypes()` | Custom [artifact types](../artifacts/developers.md) with operations, Inspector script, `ViewActions`, and optional `IArtifactDocumentSource` for shared Word/PowerPoint/PDF export | yes | yes (no Inspector) |
+| `GetArtifactExporters()` | Custom artifact export formats (`IArtifactExporter`) | yes | yes |
+| `GetArtifactStores()` | Custom artifact storage providers (`IArtifactStore`) | yes | yes |
 | `GetLandingCards()` | Cards on the welcome page | yes | no |
 | `GetSettings()` | Settings the user changes in Settings, found by its search and by agents: see [Settings](#settings) | yes | no |
 | `GetAgentTools()` | Tools the model can call | yes | yes |
@@ -516,6 +519,7 @@ The `codealta-plugin-runtime` skill ships complete plugins that CodeAlta's tests
 | `settings` | Settings declared with `GetSettings()`, read with `Services.Settings` |
 | `canvas-checklist` | A canvas for the application, a project and a session, ticked from the page, a command or an agent; buttons in the title bar and the project menu |
 | `canvas-board` | A canvas drawn by a React script with Blueprint, a chart and `alta.host`, whose board lives in the plugin and is read with `alta.rpc` |
+| `artifact-type` | A custom artifact type (`acme.checklist`) with operations, undo, `IArtifactDocumentSource` (automatic Word/PowerPoint/PDF export), a CSV exporter, a Blueprint Inspector script, and a `useArtifactAction` live view action |
 | `canvas-flow` | A canvas that draws a pipeline with React Flow: custom nodes, links, a minimap, the graph kept in the plugin |
 | `canvas-plot` | A canvas of charts drawn with Observable Plot in the colors of the window, its data read from the plugin, and one chart from a Vega-Lite spec |
 | `landing-card` | A welcome page card, two commands and a canvas |
@@ -530,4 +534,5 @@ The `codealta-plugin-runtime` skill ships complete plugins that CodeAlta's tests
 | `background-task` | Tracked background work |
 | `package-reference` | A NuGet package |
 | `skill-root` | A skill shipped by a plugin |
+| `multi-file` | A plugin split across multiple C# files with `#:include` and `#:exclude` |
 | `multi-plugin-assembly` | Several plugins in one file |

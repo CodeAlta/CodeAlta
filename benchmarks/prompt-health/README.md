@@ -29,7 +29,7 @@ The agents run with `altacli`, with the providers of its user. Results: [2026-11
 
    `<folder>` is outside this repository, so that the agents do not read its `AGENTS.md`. The project gets the agent prompts `bench-before` and `bench-after`, each with its system prompt. `name=<agent revision>,<system revision>` mixes two versions, to see what each file contributes. Run it again after a change of the prompts or of the fixture.
 
-2. Copy a build of `altacli` (`src/CodeAlta.Cli/bin/Release/net10.0`) into `<folder>/altacli`, so that the runs do not lock the files of a build.
+2. Copy a build of `altacli` (`src/CodeAlta.Cli/bin/Release/net11.0`) into `<folder>/altacli`, so that the runs do not lock the files of a build.
 
 3. Run the matrix:
 

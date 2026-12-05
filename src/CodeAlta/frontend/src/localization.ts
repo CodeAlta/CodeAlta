@@ -46,6 +46,7 @@ import { sessionLinkMessages } from "./sessionLinkMessages";
 import { referencePickerMessages } from "./referencePickerMessages";
 import { fontMessages } from "./fonts/messages";
 import { timelineActivityMessages } from "./timelineActivity/messages";
+import { titleBarMessages } from "./titleBar/messages";
 import { localSearchMessages } from "./search/localSearchMessages";
 import { skillSearchMessages } from "./search/skillMessages";
 import { searchCanvasMessages } from "./search/canvas/messages";
@@ -58,6 +59,7 @@ import { sessionLeasesMessages } from "./sessionLeases/messages";
 import { claudeCodeImportMessages } from "./claudeCodeImport/messages";
 import { claudeCodeOpenMessages } from "./claudeCodeOpen/messages";
 import { mcpAppMessages } from "./mcpApps/messages";
+import { artifactMessages } from "./artifacts/messages";
 import { mobileCanvasMessages } from "./mobile/canvas/messages";
 import { labelMessages } from "./labels/messages";
 import { subProjectMessages } from "./subprojects/messages";
@@ -1236,6 +1238,7 @@ export const messages = dictionary({
   "Saved": ["Guardado", "Enregistré", "Gespeichert", "保存済み", "已保存"],
   "Modified": ["Modificado", "Modifié", "Geändert", "変更あり", "已修改"],
   "Read-only": ["Solo lectura", "Lecture seule", "Schreibgeschützt", "読み取り専用", "只读"],
+  "Disabled by repository": ["Desactivado por el repositorio", "Désactivé par le dépôt", "Vom Repository deaktiviert", "リポジトリで無効", "已由仓库禁用"],
   "Unavailable": ["No disponible", "Indisponible", "Nicht verfügbar", "利用不可", "不可用"],
   "Changed on disk": ["Cambiado en disco", "Modifié sur le disque", "Auf Datenträger geändert", "ディスク上で変更", "磁盘上已更改"],
   "Ln {line}, Col {column}": ["Lín. {line}, col. {column}", "Li {line}, col {column}", "Zeile {line}, Spalte {column}", "{line} 行、{column} 列", "行 {line}，列 {column}"],
@@ -1398,21 +1401,8 @@ export const messages = dictionary({
   "Update and restart": ["Actualizar y reiniciar", "Mettre à jour et redémarrer", "Aktualisieren und neu starten", "更新して再起動", "更新并重新启动"],
   "CodeAlta was updated to {version}.": ["CodeAlta se actualizó a {version}.", "CodeAlta a été mis à jour vers {version}.", "CodeAlta wurde auf {version} aktualisiert.", "CodeAlta を {version} に更新しました。", "CodeAlta 已更新到 {version}。"],
   "The update did not complete. Run the command in a terminal.": ["La actualización no se completó. Ejecuta el comando en un terminal.", "La mise à jour n’a pas abouti. Exécutez la commande dans un terminal.", "Das Update wurde nicht abgeschlossen. Führen Sie den Befehl in einem Terminal aus.", "更新は完了しませんでした。ターミナルでコマンドを実行してください。", "更新未完成。请在终端中运行该命令。"],
-  "CodeAlta runs on .NET {version}, which can make it crash. Update .NET 10 to {minimum} or later.": ["CodeAlta se ejecuta en .NET {version}, que puede hacer que se cierre inesperadamente. Actualiza .NET 10 a {minimum} o posterior.", "CodeAlta s’exécute sur .NET {version}, qui peut le faire planter. Mettez à jour .NET 10 vers {minimum} ou une version ultérieure.", "CodeAlta läuft auf .NET {version}, wodurch es abstürzen kann. Aktualisieren Sie .NET 10 auf {minimum} oder neuer.", "CodeAlta は .NET {version} で動作しており、クラッシュする可能性があります。.NET 10 を {minimum} 以降に更新してください。", "CodeAlta 运行在 .NET {version} 上，可能会因此崩溃。请将 .NET 10 更新到 {minimum} 或更高版本。"],
+  "CodeAlta runs on .NET {version}, which can make it crash. Update .NET to {minimum} or later.": ["CodeAlta se ejecuta en .NET {version}, que puede hacer que se cierre inesperadamente. Actualiza .NET a {minimum} o posterior.", "CodeAlta s’exécute sur .NET {version}, qui peut le faire planter. Mettez à jour .NET vers {minimum} ou une version ultérieure.", "CodeAlta läuft auf .NET {version}, wodurch es abstürzen kann. Aktualisieren Sie .NET auf {minimum} oder neuer.", "CodeAlta は .NET {version} で動作しており、クラッシュする可能性があります。.NET を {minimum} 以降に更新してください。", "CodeAlta 运行在 .NET {version} 上，可能会因此崩溃。请将 .NET 更新到 {minimum} 或更高版本。"],
   "Download .NET": ["Descargar .NET", "Télécharger .NET", ".NET herunterladen", ".NET をダウンロード", "下载 .NET"],
-  // The .NET the next major version runs on (#209): proposed at the start, and again at the exit.
-  "Prepare for the next version of CodeAlta": ["Prepárate para la próxima versión de CodeAlta", "Préparez la prochaine version de CodeAlta", "Auf die nächste Version von CodeAlta vorbereiten", "CodeAlta の次のバージョンに備える", "为下一版 CodeAlta 做准备"],
-  "The next major version of CodeAlta runs on .NET {version}. Install it now, and the update to that version starts at once.": ["La próxima versión principal de CodeAlta se ejecuta en .NET {version}. Instálalo ahora y la actualización a esa versión se iniciará al momento.", "La prochaine version majeure de CodeAlta s’exécute sur .NET {version}. Installez-le maintenant, et la mise à jour vers cette version démarrera aussitôt.", "Die nächste Hauptversion von CodeAlta läuft auf .NET {version}. Installieren Sie es jetzt, dann startet das Update auf diese Version sofort.", "CodeAlta の次のメジャー バージョンは .NET {version} で動作します。今インストールしておくと、そのバージョンへの更新がすぐに始まります。", "下一个主要版本的 CodeAlta 运行在 .NET {version} 上。现在安装，更新到该版本时即可立即开始。"],
-  "The system asks for your permission.": ["El sistema te pedirá permiso.", "Le système vous demande votre autorisation.", "Das System fragt nach Ihrer Erlaubnis.", "システムが許可を求めます。", "系统会请求你的许可。"],
-  "Install now": ["Instalar ahora", "Installer maintenant", "Jetzt installieren", "今すぐインストール", "立即安装"],
-  "Installing .NET {version}…": ["Instalando .NET {version}…", "Installation de .NET {version}…", ".NET {version} wird installiert…", ".NET {version} をインストールしています…", "正在安装 .NET {version}…"],
-  ".NET {version} is installed: CodeAlta is ready for its next major version.": [".NET {version} está instalado: CodeAlta está listo para su próxima versión principal.", ".NET {version} est installé : CodeAlta est prêt pour sa prochaine version majeure.", ".NET {version} ist installiert: CodeAlta ist bereit für seine nächste Hauptversion.", ".NET {version} をインストールしました。CodeAlta は次のメジャー バージョンの準備ができています。", ".NET {version} 已安装：CodeAlta 已为下一个主要版本做好准备。"],
-  "The installation of .NET {version} failed.": ["La instalación de .NET {version} falló.", "L’installation de .NET {version} a échoué.", "Die Installation von .NET {version} ist fehlgeschlagen.", ".NET {version} のインストールに失敗しました。", ".NET {version} 安装失败。"],
-  "Install the .NET {version} SDK with the package manager of your system.": ["Instala el SDK de .NET {version} con el gestor de paquetes de tu sistema.", "Installez le SDK .NET {version} avec le gestionnaire de paquets de votre système.", "Installieren Sie das .NET {version} SDK mit dem Paketmanager Ihres Systems.", "システムのパッケージ マネージャーで .NET {version} SDK をインストールしてください。", "请使用系统的包管理器安装 .NET {version} SDK。"],
-  "Download .NET {version}": ["Descargar .NET {version}", "Télécharger .NET {version}", ".NET {version} herunterladen", ".NET {version} をダウンロード", "下载 .NET {version}"],
-  "Install .NET {version} before you exit?": ["¿Instalar .NET {version} antes de salir?", "Installer .NET {version} avant de quitter ?", ".NET {version} vor dem Beenden installieren?", "終了する前に .NET {version} をインストールしますか?", "退出前安装 .NET {version}？"],
-  "Install and exit": ["Instalar y salir", "Installer et quitter", "Installieren und beenden", "インストールして終了", "安装并退出"],
-  "CodeAlta exits once it is installed.": ["CodeAlta se cerrará cuando esté instalado.", "CodeAlta se fermera une fois l’installation terminée.", "CodeAlta wird beendet, sobald es installiert ist.", "インストールが終わると CodeAlta は終了します。", "安装完成后 CodeAlta 将退出。"],
   // A project file of the catalog that cannot be read: its project is left out of the lists.
   "The project file {file} cannot be read, so its project is not listed.": ["No se puede leer el archivo de proyecto {file}, así que su proyecto no aparece.", "Le fichier de projet {file} ne peut pas être lu, et son projet n’est pas listé.", "Die Projektdatei {file} kann nicht gelesen werden, daher wird ihr Projekt nicht aufgeführt.", "プロジェクト ファイル {file} を読み取れないため、そのプロジェクトは表示されません。", "无法读取项目文件 {file}，因此未列出其项目。"],
   "These project files cannot be read, so their projects are not listed: {files}": ["No se pueden leer estos archivos de proyecto, así que sus proyectos no aparecen: {files}", "Ces fichiers de projet ne peuvent pas être lus, et leurs projets ne sont pas listés : {files}", "Diese Projektdateien können nicht gelesen werden, daher werden ihre Projekte nicht aufgeführt: {files}", "次のプロジェクト ファイルを読み取れないため、それらのプロジェクトは表示されません: {files}", "无法读取以下项目文件，因此未列出其项目：{files}"],
@@ -1952,6 +1942,13 @@ export const messages = dictionary({
     "CLI がセッションを開始するモード。モードが自分で決めないことはここで確認されます。",
     "CLI 启动会话时使用的模式。模式自身无法决定的内容会在此询问。"],
   "Accept edits": ["Aceptar ediciones", "Accepter les modifications", "Änderungen annehmen", "編集を許可", "接受编辑"],
+  "Assisted Permissions": ["Permisos asistidos", "Autorisations assistées", "Assistierte Berechtigungen", "アシスト付き権限", "辅助权限"],
+  "Copilot reviews actions; asks when unsure.": [
+    "Copilot revisa las acciones y pregunta en caso de duda.",
+    "Copilot examine les actions et demande en cas de doute.",
+    "Copilot prüft Aktionen und fragt im Zweifel nach.",
+    "Copilot が操作を確認し、判断できない場合に尋ねます。",
+    "Copilot 审查操作，不确定时会询问。"],
   "Don't ask": ["No preguntar", "Ne pas demander", "Nicht fragen", "確認しない", "不询问"],
   "Bypass permissions": ["Omitir permisos", "Contourner les permissions", "Berechtigungen umgehen", "権限をバイパス", "绕过权限"],
   "Always ask before making changes.": [
@@ -3176,6 +3173,7 @@ export const messages = dictionary({
   ...referencePickerMessages,
   ...fontMessages,
   ...timelineActivityMessages,
+  ...titleBarMessages,
   ...skillSearchMessages,
   ...localSearchMessages,
   ...searchCanvasMessages,
@@ -3188,6 +3186,7 @@ export const messages = dictionary({
   ...claudeCodeImportMessages,
   ...claudeCodeOpenMessages,
   ...mcpAppMessages,
+  ...artifactMessages,
   ...mobileCanvasMessages,
   ...labelMessages,
   ...subProjectMessages,
@@ -3196,6 +3195,33 @@ export const messages = dictionary({
   ...sideQuestionMessages,
   ...shellCommandMessages,
   ...releaseNotesMessages,
+  // The built-in browser of a session.
+  "Browser": ["Navegador", "Navigateur", "Browser", "ブラウザー", "浏览器"],
+  "Browser tabs": ["Pestañas del navegador", "Onglets du navigateur", "Browser-Tabs", "ブラウザーのタブ", "浏览器标签页"],
+  "New tab": ["Nueva pestaña", "Nouvel onglet", "Neuer Tab", "新しいタブ", "新标签页"],
+  "Forward": ["Adelante", "Suivant", "Vorwärts", "進む", "前进"],
+  "More ways to open {name}": ["Más formas de abrir {name}", "Autres façons d’ouvrir {name}", "Weitere Wege, {name} zu öffnen", "{name} を開くほかの方法", "打开 {name} 的其他方式"],
+  "Open the built-in browser beside this session": ["Abrir el navegador integrado junto a esta sesión", "Ouvrir le navigateur intégré à côté de cette session", "Integrierten Browser neben dieser Sitzung öffnen", "このセッションの横に内蔵ブラウザーを開く", "在此会话旁打开内置浏览器"],
+  "Open in the built-in browser": ["Abrir en el navegador integrado", "Ouvrir dans le navigateur intégré", "Im integrierten Browser öffnen", "内蔵ブラウザーで開く", "在内置浏览器中打开"],
+  "Show the session “{title}”": ["Mostrar la sesión «{title}»", "Afficher la session « {title} »", "Sitzung „{title}“ anzeigen", "セッション「{title}」を表示", "显示会话“{title}”"],
+  "Show the session of this browser": ["Mostrar la sesión de este navegador", "Afficher la session de ce navigateur", "Sitzung dieses Browsers anzeigen", "このブラウザーのセッションを表示", "显示此浏览器的会话"],
+  "Built-in browser": ["Navegador integrado", "Navigateur intégré", "Eingebauter Browser", "内蔵ブラウザー", "内置浏览器"],
+  "{origin} says": ["{origin} dice", "{origin} indique", "{origin} meldet", "{origin} の表示", "{origin} 显示"],
+  "This page says": ["Esta página dice", "Cette page indique", "Diese Seite meldet", "このページの表示", "此页面显示"],
+  "Leave this page? Changes you made may not be saved.": ["¿Salir de esta página? Es posible que no se guarden los cambios que hiciste.", "Quitter cette page ? Les modifications que vous avez apportées ne seront peut-être pas enregistrées.", "Diese Seite verlassen? Ihre Änderungen werden möglicherweise nicht gespeichert.", "このページを離れますか？行った変更は保存されない可能性があります。", "要离开此页面吗？你所做的更改可能不会保存。"],
+  "Answer for the page": ["Respuesta para la página", "Réponse pour la page", "Antwort für die Seite", "ページへの回答", "对页面的回答"],
+  "Stay": ["Quedarse", "Rester", "Bleiben", "留まる", "留下"],
+  "Leave": ["Salir", "Quitter", "Verlassen", "離れる", "离开"],
+  "This page waits for an answer.": ["Esta página espera una respuesta.", "Cette page attend une réponse.", "Diese Seite wartet auf eine Antwort.", "このページは回答を待っています。", "此页面正在等待回答。"],
+  "Open the built-in browser of the session beside it, in a tab of its own.": ["Abre el navegador integrado de la sesión a su lado, en una pestaña propia.", "Ouvre le navigateur intégré de la session à côté d’elle, dans un onglet à part.", "Öffnet den eingebauten Browser der Session daneben, in einem eigenen Tab.", "セッションの内蔵ブラウザーを、その横の専用タブで開きます。", "在会话旁边的独立标签页中打开该会话的内置浏览器。"],
+  "Type an address, such as localhost:5173": ["Escribe una dirección, como localhost:5173", "Saisissez une adresse, comme localhost:5173", "Adresse eingeben, z. B. localhost:5173", "アドレスを入力（例: localhost:5173）", "输入地址，例如 localhost:5173"],
+  "Type an address above, such as the one of your application on localhost.": ["Escribe arriba una dirección, como la de tu aplicación en localhost.", "Saisissez une adresse ci-dessus, comme celle de votre application sur localhost.", "Gib oben eine Adresse ein, etwa die deiner Anwendung auf localhost.", "上にアドレスを入力してください（localhost 上のアプリケーションのアドレスなど）。", "在上方输入地址，例如你在 localhost 上的应用的地址。"],
+  "The page could not be shown. Try again.": ["No se pudo mostrar la página. Inténtalo de nuevo.", "La page n’a pas pu être affichée. Réessayez.", "Die Seite konnte nicht angezeigt werden. Versuche es noch einmal.", "ページを表示できませんでした。もう一度お試しください。", "无法显示该页面。请重试。"],
+  "This browser has too many tabs. Close one to open another.": ["Este navegador tiene demasiadas pestañas. Cierra una para abrir otra.", "Ce navigateur a trop d’onglets. Fermez-en un pour en ouvrir un autre.", "Dieser Browser hat zu viele Tabs. Schließe einen, um einen neuen zu öffnen.", "このブラウザーのタブが多すぎます。別のタブを開くには、どれかを閉じてください。", "此浏览器的标签页过多。请关闭一个再打开新的。"],
+  "This address cannot be opened. The browser opens http and https addresses.": ["No se puede abrir esta dirección. El navegador abre direcciones http y https.", "Cette adresse ne peut pas être ouverte. Le navigateur ouvre les adresses http et https.", "Diese Adresse kann nicht geöffnet werden. Der Browser öffnet http- und https-Adressen.", "このアドレスは開けません。ブラウザーは http と https のアドレスを開きます。", "无法打开此地址。浏览器只打开 http 和 https 地址。"],
+  "A sandboxed session cannot use the built-in browser. Use Chrome, Edge or Firefox.": ["Una sesión en entorno aislado no puede usar el navegador integrado. Usa Chrome, Edge o Firefox.", "Une session en bac à sable ne peut pas utiliser le navigateur intégré. Utilisez Chrome, Edge ou Firefox.", "Eine Sitzung in einer Sandbox kann den eingebauten Browser nicht nutzen. Nutze Chrome, Edge oder Firefox.", "サンドボックス内のセッションでは内蔵ブラウザーを使えません。Chrome、Edge、Firefox を使ってください。", "沙盒中的会话无法使用内置浏览器。请使用 Chrome、Edge 或 Firefox。"],
+  "This system cannot show a browser inside the window.": ["Este sistema no puede mostrar un navegador dentro de la ventana.", "Ce système ne peut pas afficher de navigateur dans la fenêtre.", "Dieses System kann keinen Browser im Fenster anzeigen.", "このシステムではウィンドウ内にブラウザーを表示できません。", "此系统无法在窗口内显示浏览器。"],
+  "The browser is not available right now.": ["El navegador no está disponible ahora mismo.", "Le navigateur n’est pas disponible pour le moment.", "Der Browser ist gerade nicht verfügbar.", "現在ブラウザーは利用できません。", "浏览器暂时不可用。"],
   ...applicationLogMessages,
   ...mcpSessionMessages,
   ...cloudSessionMessages,

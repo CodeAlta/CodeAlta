@@ -119,12 +119,12 @@ export const createServerMessages = {
   "Joined": ["Unida", "Ajoutée", "Beigetreten", "参加済み", "已加入"],
   "Not added": ["No añadida", "Non ajoutée", "Nicht hinzugefügt", "追加されていません", "未添加"],
   "Add": ["Añadir", "Ajouter", "Hinzufügen", "追加", "添加"],
-  "This computer has no .NET SDK to install CodeAlta Server: install .NET 10 (dotnet.microsoft.com/download), then try again.": [
-    "Este ordenador no tiene el SDK de .NET para instalar CodeAlta Server: instala .NET 10 (dotnet.microsoft.com/download) y vuelve a intentarlo.",
-    "Cet ordinateur n’a pas de SDK .NET pour installer CodeAlta Server : installez .NET 10 (dotnet.microsoft.com/download), puis réessayez.",
-    "Dieser Computer hat kein .NET SDK, um CodeAlta Server zu installieren: .NET 10 installieren (dotnet.microsoft.com/download), dann erneut versuchen.",
-    "このコンピューターには CodeAlta Server をインストールする .NET SDK がありません。.NET 10 をインストールしてから (dotnet.microsoft.com/download) 再試行してください。",
-    "本机没有用于安装 CodeAlta Server 的 .NET SDK：请安装 .NET 10（dotnet.microsoft.com/download），然后重试。"],
+  "This computer has no .NET SDK to install CodeAlta Server: install .NET 11 (dotnet.microsoft.com/download), then try again.": [
+    "Este ordenador no tiene el SDK de .NET para instalar CodeAlta Server: instala .NET 11 (dotnet.microsoft.com/download) y vuelve a intentarlo.",
+    "Cet ordinateur n’a pas de SDK .NET pour installer CodeAlta Server : installez .NET 11 (dotnet.microsoft.com/download), puis réessayez.",
+    "Dieser Computer hat kein .NET SDK, um CodeAlta Server zu installieren: .NET 11 installieren (dotnet.microsoft.com/download), dann erneut versuchen.",
+    "このコンピューターには CodeAlta Server をインストールする .NET SDK がありません。.NET 11 をインストールしてから (dotnet.microsoft.com/download) 再試行してください。",
+    "本机没有用于安装 CodeAlta Server 的 .NET SDK：请安装 .NET 11（dotnet.microsoft.com/download），然后重试。"],
   "dotnet could not install CodeAlta Server.": ["dotnet no pudo instalar CodeAlta Server.", "dotnet n’a pas pu installer CodeAlta Server.", "dotnet konnte CodeAlta Server nicht installieren.",
     "dotnet は CodeAlta Server をインストールできませんでした。", "dotnet 无法安装 CodeAlta Server。"],
   "The folder has no CodeAlta Server package.": ["La carpeta no tiene ningún paquete de CodeAlta Server.", "Le dossier n’a aucun paquet CodeAlta Server.", "Der Ordner hat kein CodeAlta-Server-Paket.",
@@ -185,12 +185,12 @@ export const createServerMessages = {
   "Your server runs on {host}, and you are its owner.": ["Tu servidor se ejecuta en {host} y eres su propietario.", "Votre serveur tourne sur {host}, et vous en êtes le propriétaire.",
     "Ihr Server läuft auf {host}, und Sie sind sein Besitzer.", "サーバーは {host} で動作しており、あなたが所有者です。", "你的服务器在 {host} 上运行，你是其所有者。"],
   "Check that it answers from here": ["Comprobar que responde desde aquí", "Vérifier qu’il répond d’ici", "Prüfen, dass er von hier antwortet", "ここから応答するか確認", "检查能否从本机访问"],
-  "The machine has no .NET 10 SDK to install CodeAlta Server: install it there (dotnet.microsoft.com/download), then try again.": [
-    "La máquina no tiene el SDK de .NET 10 para instalar CodeAlta Server: instálalo allí (dotnet.microsoft.com/download) y vuelve a intentarlo.",
-    "La machine n’a pas de SDK .NET 10 pour installer CodeAlta Server : installez-le (dotnet.microsoft.com/download), puis réessayez.",
-    "Die Maschine hat kein .NET 10 SDK, um CodeAlta Server zu installieren: Es dort installieren (dotnet.microsoft.com/download), dann erneut versuchen.",
-    "マシンに CodeAlta Server をインストールする .NET 10 SDK がありません。インストールしてから (dotnet.microsoft.com/download) 再試行してください。",
-    "该机器没有用于安装 CodeAlta Server 的 .NET 10 SDK：请在其上安装（dotnet.microsoft.com/download），然后重试。"],
+  "The machine has no .NET 11 SDK to install CodeAlta Server: install it there (dotnet.microsoft.com/download), then try again.": [
+    "La máquina no tiene el SDK de .NET 11 para instalar CodeAlta Server: instálalo allí (dotnet.microsoft.com/download) y vuelve a intentarlo.",
+    "La machine n’a pas de SDK .NET 11 pour installer CodeAlta Server : installez-le (dotnet.microsoft.com/download), puis réessayez.",
+    "Die Maschine hat kein .NET 11 SDK, um CodeAlta Server zu installieren: Es dort installieren (dotnet.microsoft.com/download), dann erneut versuchen.",
+    "マシンに CodeAlta Server をインストールする .NET 11 SDK がありません。インストールしてから (dotnet.microsoft.com/download) 再試行してください。",
+    "该机器没有用于安装 CodeAlta Server 的 .NET 11 SDK：请在其上安装（dotnet.microsoft.com/download），然后重试。"],
   "The service of CodeAlta Server could not be started on the machine.": ["No se pudo iniciar el servicio de CodeAlta Server en la máquina.", "Le service de CodeAlta Server n’a pas pu démarrer sur la machine.",
     "Der Dienst von CodeAlta Server konnte auf der Maschine nicht gestartet werden.", "マシンで CodeAlta Server のサービスを起動できませんでした。", "无法在该机器上启动 CodeAlta Server 的服务。"],
   "The server runs but does not answer from here: the firewall of {host} blocks port {port}. On {host}, run sudo ufw allow {port}/tcp, then try again.": [

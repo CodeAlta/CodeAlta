@@ -15,6 +15,16 @@ public enum ProjectWriteScope
     Folder,
 }
 
+/// <summary>What a folder that a project map declares is.</summary>
+public enum ProjectKind
+{
+    /// <summary>A project of its own: code, with its sessions.</summary>
+    Project,
+
+    /// <summary>An artifact: a folder with its manifest <c>artifact.json</c>, shown and worked on as a sub-project is.</summary>
+    Artifact,
+}
+
 /// <summary>A problem of a project map: an entry or a value that was left out, or a file that could not be read.</summary>
 /// <param name="Key">The key of the project or of the label at fault; null for the whole file.</param>
 /// <param name="Code">What is wrong, such as <c>path.outside</c>.</param>
@@ -40,7 +50,11 @@ public sealed record ProjectManifestLabel(string Key, string Name, string? Paren
 /// <param name="Optional">Whether it is listed only for those who add it.</param>
 /// <param name="Write">What its sessions may write.</param>
 public sealed record ProjectManifestEntry(string Key, string Path, string? Name, string? Description, IReadOnlyList<string> Labels, bool Optional,
-    ProjectWriteScope Write);
+    ProjectWriteScope Write)
+{
+    /// <summary>Gets what the folder is: a project, declared under <c>[projects.&lt;key&gt;]</c>, or an artifact, declared under <c>[artifacts.&lt;key&gt;]</c>.</summary>
+    public ProjectKind Kind { get; init; }
+}
 
 /// <summary>Where the folder of an entry of a project map is, as the file system says.</summary>
 public enum ProjectManifestFolderState
@@ -317,7 +331,7 @@ public sealed class ProjectManifest
 
         foreach (var (key, _) in table)
         {
-            if (key is not ("labels" or "projects"))
+            if (key is not ("labels" or "projects" or "artifacts"))
                 problems.Add(new(null, "key.unknown", $"`{key}` is not a setting of a project map: it is left out."));
         }
 
@@ -425,59 +439,79 @@ public sealed class ProjectManifest
         return ordered;
     }
 
+    // The folders of a map: its projects, then its artifacts. An artifact is declared as a project is, in a table of its
+    // own, so that a CodeAlta that does not know artifacts leaves them out and does not show them as code. A key and a
+    // folder belong to one entry, whatever its table.
     private static List<ProjectManifestEntry> ReadProjects(TomlTable table, IReadOnlyList<ProjectManifestLabel> labels, List<ProjectManifestProblem> problems)
     {
         var read = new List<ProjectManifestEntry>();
-        if (!table.TryGetValue("projects", out var value)) return read;
-        if (value is not TomlTable projects)
-        {
-            problems.Add(new(null, "projects.invalid", "`projects` must be a table of projects, such as `[projects.billing]`."));
-            return read;
-        }
-
         var known = labels.Select(static label => label.Key).ToHashSet(StringComparer.Ordinal);
         var paths = new Dictionary<string, string>(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        ReadEntries(table, ProjectKind.Project, known, paths, read, problems);
+        ReadEntries(table, ProjectKind.Artifact, known, paths, read, problems);
+        return read;
+    }
+
+    private static void ReadEntries(TomlTable table, ProjectKind kind, HashSet<string> known, Dictionary<string, string> paths, List<ProjectManifestEntry> read,
+        List<ProjectManifestProblem> problems)
+    {
+        // The words of the problems: `project.path`, "The project `billing`...".
+        var (tableName, noun) = kind == ProjectKind.Artifact ? ("artifacts", "artifact") : ("projects", "project");
+        if (!table.TryGetValue(tableName, out var value)) return;
+        if (value is not TomlTable projects)
+        {
+            problems.Add(new(null, $"{tableName}.invalid", $"`{tableName}` must be a table of {tableName}, such as `[{tableName}.billing]`."));
+            return;
+        }
+
         foreach (var (key, item) in projects)
         {
             if (read.Count >= MaximumProjects)
             {
-                problems.Add(new(key, "projects.tooMany", $"A project map declares {MaximumProjects} projects at most: the others are left out."));
+                problems.Add(new(key, $"{tableName}.tooMany", $"A project map declares {MaximumProjects} projects and artifacts at most: the others are left out."));
                 break;
             }
 
             if (!IsValidKey(key))
             {
-                problems.Add(new(key, "project.key", $"`{key}` is not a key of a project: lower-case letters, digits, `-` and `_`."));
+                problems.Add(new(key, $"{noun}.key", $"`{key}` is not a key of a {noun}: lower-case letters, digits, `-` and `_`."));
                 continue;
             }
 
             if (item is not TomlTable entry)
             {
-                problems.Add(new(key, "project.invalid", $"The project `{key}` must be a table with its `path`."));
+                problems.Add(new(key, $"{noun}.invalid", $"The {noun} `{key}` must be a table with its `path`."));
+                continue;
+            }
+
+            if (read.Any(existing => string.Equals(existing.Key, key, StringComparison.Ordinal)))
+            {
+                problems.Add(new(key, $"{noun}.duplicate", $"The {noun} `{key}` is left out: the map already has a project with that key."));
                 continue;
             }
 
             var path = NormalizePath(Text(entry, "path", key, problems, MaximumPathLength), out var pathProblem);
             if (path is null)
             {
-                problems.Add(new(key, "project.path", $"The project `{key}` is left out: {pathProblem}"));
+                problems.Add(new(key, $"{noun}.path", $"The {noun} `{key}` is left out: {pathProblem}"));
                 continue;
             }
 
             if (paths.TryGetValue(path, out var other))
             {
-                problems.Add(new(key, "project.duplicate", $"The project `{key}` is left out: `{other}` already names the folder `{path}`."));
+                problems.Add(new(key, $"{noun}.duplicate", $"The {noun} `{key}` is left out: `{other}` already names the folder `{path}`."));
                 continue;
             }
 
-            var name = Text(entry, "name", key, problems, 256);
+            // An artifact has its name and its description on its card, in its manifest: the map says where it is.
+            var name = kind == ProjectKind.Artifact ? null : Text(entry, "name", key, problems, 256);
             if (name is not null && (name != name.Trim() || name.Any(char.IsControl)))
             {
                 problems.Add(new(key, "project.name", $"The name of the project `{key}` is one line without spaces around it: the name of its folder is shown."));
                 name = null;
             }
 
-            var description = Text(entry, "description", key, problems, MaximumDescriptionLength);
+            var description = kind == ProjectKind.Artifact ? null : Text(entry, "description", key, problems, MaximumDescriptionLength);
             var own = new List<string>();
             if (entry.TryGetValue("labels", out var labelValue))
             {
@@ -489,37 +523,37 @@ public sealed class ProjectManifest
                         {
                             if (!own.Contains(text, StringComparer.Ordinal)) own.Add(text);
                         }
-                        else problems.Add(new(key, "project.label", $"The project `{key}` names `{labelKey}`, which is no label of the map."));
+                        else problems.Add(new(key, $"{noun}.label", $"The {noun} `{key}` names `{labelKey}`, which is no label of the map."));
                     }
                 }
-                else problems.Add(new(key, "project.labels", $"`labels` of the project `{key}` must be a list of keys of labels."));
+                else problems.Add(new(key, $"{noun}.labels", $"`labels` of the {noun} `{key}` must be a list of keys of labels."));
             }
 
             var optional = false;
             if (entry.TryGetValue("optional", out var optionalValue))
             {
                 if (optionalValue is bool flag) optional = flag;
-                else problems.Add(new(key, "project.optional", $"`optional` of the project `{key}` must be true or false."));
+                else problems.Add(new(key, $"{noun}.optional", $"`optional` of the {noun} `{key}` must be true or false."));
             }
 
-            var write = ProjectWriteScope.Repository;
+            // A session of a project often changes the folders around it; a session of an artifact keeps to its folder.
+            var write = kind == ProjectKind.Artifact ? ProjectWriteScope.Folder : ProjectWriteScope.Repository;
             if (Text(entry, "write", key, problems, 32) is { } scope)
             {
                 if (scope == "folder") write = ProjectWriteScope.Folder;
-                else if (scope != "repository") problems.Add(new(key, "project.write", $"`write` of the project `{key}` is `repository` or `folder`."));
+                else if (scope == "repository") write = ProjectWriteScope.Repository;
+                else problems.Add(new(key, $"{noun}.write", $"`write` of the {noun} `{key}` is `repository` or `folder`."));
             }
 
             foreach (var (setting, _) in entry)
             {
-                if (setting is not ("path" or "name" or "description" or "labels" or "optional" or "write"))
-                    problems.Add(new(key, "key.unknown", $"`{setting}` is not a setting of a project: it is left out."));
+                if (setting is not ("path" or "labels" or "optional" or "write") && (kind == ProjectKind.Artifact || setting is not ("name" or "description")))
+                    problems.Add(new(key, "key.unknown", $"`{setting}` is not a setting of {(kind == ProjectKind.Artifact ? "an artifact" : "a project")}: it is left out."));
             }
 
             paths[path] = key;
-            read.Add(new(key, path, name, description, own, optional, write));
+            read.Add(new(key, path, name, description, own, optional, write) { Kind = kind });
         }
-
-        return read;
     }
 
     // A text setting; null when absent. A value of another kind, or one that is too long, is a problem and read as absent.

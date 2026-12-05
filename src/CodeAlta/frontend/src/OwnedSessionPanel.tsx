@@ -1,4 +1,5 @@
 import { Button, HTMLSelect } from "@blueprintjs/core";
+import { ArtifactTypeChoice } from "./artifacts/ArtifactTypeChoice";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { createPortal } from "react-dom";
 import { AttachMenu, AttachMenuItems, PromptImageAttachments } from "./PromptImageAttachments";
@@ -17,7 +18,7 @@ import { ProjectReferenceContext, ProjectReferencePicker } from "./ProjectRefere
 import { ReferencePicker } from "./ReferencePicker";
 import { PluginPromptPickers } from "./PluginPromptPicker";
 import { SkillPromptPicker } from "./SkillPromptPicker";
-import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext } from "./skillMentions";
+import { caretAfterEdit, skillCallAtCaret, SkillChoicesContext, textAtCaret } from "./skillMentions";
 import { pluginComposerEvent, type PluginComposerRequest } from "./pluginUi";
 import { desktopShell, markdownLinks, modelCatalog, toolCalls, sessionOperations as sessions, sessionPermissions, sandboxSettings as sandboxSessions, type ConfigurationSnapshot, type SessionPromptImage, type SessionReceiptPage, type SessionReceiptView, type SessionSteerRequest, type SessionChoicesResponse, type SessionSelection, type ReminderListRequest, type ReminderListResponse, type SessionOptionsChoice } from "#neoastra";
 import { SessionOptionsFields } from "./sessionSettings/SessionOptionsFields";
@@ -980,9 +981,21 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   });
   // Writes `/name` and what goes with it at the caret of the prompt, as a skill chosen in the search of the window: the
   // caret goes after it, where the user goes on typing.
+  // Writes plain text at the caret of the prompt, where the user goes on typing; false when the prompt did not take it.
+  function insertTextAtCaret(value: string): boolean {
+    // Not in a command for a shell, and not while the prompt takes nothing.
+    if (shell.mode || pending || invalidEpoch || expanded) return false;
+    const next = textAtCaret(promptInput.current, latestText.current, value);
+    if (!next) return false;
+    editText(next.text);
+    if (latestText.current !== next.text) return false;
+    caretAfterEdit(promptInput, next.caret);
+    return true;
+  }
   function insertAtCaret(value: string): boolean {
     // Not where the prompt names no skill: a command for a shell, a session whose prompts are not read for skills.
-    if (shell.mode || !skillChoices) return false;
+    // Nor under the large editor, which holds the prompt while it is open.
+    if (shell.mode || !skillChoices || expanded) return false;
     const next = skillCallAtCaret(promptInput.current, latestText.current, value);
     if (!next) return false;
     editText(next.text);
@@ -1063,6 +1076,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       }
       if (request.kind === "draft") { editText(value); request.result = true; }
       else if (request.kind === "insert") request.result = insertAtCaret(value);
+      else if (request.kind === "text") request.result = !!value.trim() && insertTextAtCaret(value);
       else if (request.kind === "compact" || value.trim()) { request.completion = submitPlugin(request); request.result = true; }
     };
     window.addEventListener(pluginComposerEvent, run);
@@ -1638,24 +1652,33 @@ ${value}` : value);
     {!expanded && attachmentStrip}
     <ComposerSurface busy={composerBusy || compacting} place={shell.button} status={<>
       {shell.mode && !pending && !invalidEpoch ? shell.status
-      : <span className="composer-foreground-status" data-tone={stopShown || !composerBusy && !compacting && (invalidEpoch || sendFailure || compactFailure || spaceProblem) || !compacting && !invalidEpoch && pluginOutcome?.cancelled ? "danger"
-        : !compacting && !invalidEpoch && pluginOutcome ? "notice" : undefined}>
-        {stopShown ? <AppIcon name="error" size={14} /> : composerBusy || compacting || checkingModel ? <ActivitySpinner size={14} /> : <AppIcon name={invalidEpoch || sendFailure || compactFailure || spaceProblem || pluginOutcome?.cancelled ? "error" : pluginOutcome ? "plugin" : "prompt"} size={14} />}
-        {/* A steering prompt a plugin answered says so while its turn goes on. */}
-        <span className="composer-foreground-text">{stopShown ? t(stopShown.key, stopShown.parameters) : composerBusy && !invalidEpoch && !compacting && pluginOutcome ? t(pluginOutcome.key, pluginOutcome.parameters)
+      : (() => {
+        const foregroundText = stopShown ? t(stopShown.key, stopShown.parameters) : composerBusy && !invalidEpoch && !compacting && pluginOutcome ? t(pluginOutcome.key, pluginOutcome.parameters)
           : composerBusy ? thinkingSeconds > 0 ? t("Thinking · {elapsed}", { elapsed: formatThinkingElapsed(thinkingSeconds) }) : t("Thinking…")
           : compacting ? t("Compacting…")
           : checkingModel ? t("Checking the models of {provider}…", { provider: activeChoices?.providerName ?? activeChoices?.current?.providerKey ?? t("the provider") })
           : !invalidEpoch && (sendFailure || spaceProblem) ? sendFailure || spaceProblem
           : !invalidEpoch && pluginOutcome ? t(pluginOutcome.key, pluginOutcome.parameters)
-          : !invalidEpoch && compactFailure ? t(compactFailure.key, compactFailure.parameters) : t(invalidEpoch ? "Reload required." : pending ? "Exact-request waiter pending" : currentLive && !liveConnected ? "Run status unavailable" : draft.editGeneration !== null ? "Draft edited..." : suggestion ? "Tab or → takes the suggestion" : "Prompt ready")}</span></span>}
+          : !invalidEpoch && compactFailure ? t(compactFailure.key, compactFailure.parameters) : t(invalidEpoch ? "Reload required." : pending ? "Exact-request waiter pending" : currentLive && !liveConnected ? "Run status unavailable" : draft.editGeneration !== null ? "Draft edited..." : suggestion ? "Tab or → takes the suggestion" : "Prompt ready");
+        return <span className="composer-foreground-status" title={foregroundText ?? undefined} data-tone={stopShown || !composerBusy && !compacting && (invalidEpoch || sendFailure || compactFailure || spaceProblem) || !compacting && !invalidEpoch && pluginOutcome?.cancelled ? "danger"
+          : !compacting && !invalidEpoch && pluginOutcome ? "notice" : undefined}>
+          {stopShown ? <AppIcon name="error" size={14} /> : composerBusy || compacting || checkingModel ? <ActivitySpinner size={14} /> : <AppIcon name={invalidEpoch || sendFailure || compactFailure || spaceProblem || pluginOutcome?.cancelled ? "error" : pluginOutcome ? "plugin" : "prompt"} size={14} />}
+          {/* A steering prompt a plugin answered says so while its turn goes on. */}
+          <span className="composer-foreground-text">{foregroundText}</span></span>;
+      })()}
       {/* A prompt that waits for a reload offers it: the window would otherwise have no way out. */}
       {invalidEpoch && !composerBusy && !compacting && <Button variant="minimal" size="small" intent="danger" className="composer-reload"
         icon={<AppIcon name="refresh" size={13} />} onClick={() => window.location.reload()}>{t("Reload")}</Button>}
       <BackgroundTasksStatus tasks={background} disabled={invalidEpoch} onStop={stopBackgroundTask} onReveal={revealBackground}
         renderOutput={props => <BackgroundJobDialog key={props.task.id} {...props} outputs={toolOutputs} readJob={readBackgroundJob} />} />
-      {providerState.errors > 0 && <Button variant="minimal" size="small" className="composer-provider-alert" icon={<AppIcon name="warning" size={13} />}
-        onClick={() => onOpenCatalog?.("providers")} title={t("Providers")}>{t(providerState.errors === 1 ? "{count} provider error" : "{count} provider errors", { count: providerState.errors })}</Button>}
+      {providerState.errors > 0 && (() => {
+        const alertLabel = t(providerState.errors === 1 ? "{count} provider error" : "{count} provider errors", { count: providerState.errors });
+        return <Button variant="minimal" size="small" className="composer-provider-alert" icon={<AppIcon name="warning" size={13} />}
+          onClick={() => onOpenCatalog?.("providers")} aria-label={alertLabel} title={`${alertLabel} — ${t("Providers")}`}>
+          <span className="composer-provider-alert-full">{alertLabel}</span>
+          <span className="composer-provider-alert-short" aria-hidden="true">{providerState.errors}</span>
+        </Button>;
+      })()}
       <ObservationStatus unavailable={!invalidEpoch && (receiptUnavailable || runtimeState?.kind === "error")} /></>}
     expandedEditor={expanded && !pending && !invalidEpoch && <ExpandedPromptEditor text={text} onChange={editText} onPaste={pasteImages} onCompositionStart={() => { inputRevision.current++; }} attachments={attachmentStrip} onClose={() => { inputRevision.current++; setExpanded(false); }} />}
     editor={{ id: active ? "session-prompt" : `session-prompt-${sessionId}`, ref: promptInput, onPaste: pastePrompt, onType: shell.takeText, label: t("Message"), value: pending?.request.text ?? text, disabled: !!pending || invalidEpoch || expanded,
@@ -1693,7 +1716,7 @@ ${value}` : value);
     onDropFolders={!pending && !invalidEpoch ? addFolders : null}
     options={<><AttachMenu id={`attach-files-${sessionId}`} disabled={!!pending || invalidEpoch} {...attachActions} />
       <ComposerSelectionFields sessionId={sessionId} onOpenCatalog={onOpenCatalog} locked={providerBusy} openRequest={selectionOpenRequest} notice={spaceProblem}
-      summary={{ agent: activeChoices?.prompts.find(p => p.id === selected?.agentPromptId)?.name ?? selected?.agentPromptId ?? "…",
+      summary={{ agent: activeChoices?.prompts.find(p => p.id === selected?.agentPromptId)?.name ?? "…",
         provider: selectedProviderName, providerKey: selected?.providerKey, modelId: selected?.modelId,
         // A session on Adaptive names the model its next turn runs on, the one of its level.
         model: activeChoices?.adaptive && adaptiveChoice(tierState, activeChoices.adaptiveLevel)
@@ -1707,8 +1730,10 @@ ${value}` : value);
         reasoningNote: reasoning.note === "none" ? t("{model} has no reasoning effort", { model: selectedModel!.name })
           : reasoning.note === "unused" ? `${t("Reasoning")}: ${selected?.reasoningEffort} · ${t("Not used")}` : null,
         modelMissing: modelNotOffered(activeChoices, selected?.modelId) }}
-      agent={<HTMLSelect fill id={`composer-agent-${sessionId}`} aria-label={t("Agent prompt")} value={selected?.agentPromptId ?? ""} disabled={selectionDisabled} onChange={event => select("agentPromptId", event.target.value)} title={t("Agent prompt for the next Send")}>
-        {!activeChoices?.prompts.some(p => p.id === selected?.agentPromptId) && <option value={selected?.agentPromptId ?? ""}>{selected?.agentPromptId ?? t("Loading…")}</option>}
+      agent={<HTMLSelect fill id={`composer-agent-${sessionId}`} aria-label={t("Agent prompt")}
+        value={activeChoices?.prompts.some(p => p.id === selected?.agentPromptId) ? (selected?.agentPromptId ?? "") : ""}
+        disabled={selectionDisabled} onChange={event => select("agentPromptId", event.target.value)} title={t("Agent prompt for the next Send")}>
+        {!activeChoices?.prompts.some(p => p.id === selected?.agentPromptId) && <option disabled value="">{t(loadingChoices ? "Loading…" : "Not offered")}</option>}
         {activeChoices?.prompts.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </HTMLSelect>}
       provider={<ProviderChooser epoch={epoch} sessionId={sessionId} providerKey={selected?.providerKey ?? t("session provider")}
@@ -1789,6 +1814,8 @@ ${value}` : value);
       <Button id={active ? "insert-equation" : `insert-equation-${sessionId}`} variant="minimal" icon={<AppIcon name="sigma" size={16} />} disabled={!!pending || invalidEpoch || expanded}
         aria-label={t("Insert equation")} title={t("Write an equation and insert it in the prompt (Alt+=)")} onClick={() => promptInput.current?.editEquation()}
         endIcon={<kbd>{equationKey}</kbd>}>{t("Insert equation")}</Button>
+      {/* A type of artifact starts the prompt for one: a command of a shell names none. */}
+      {!shell.mode && <ArtifactTypeChoice projectPath={referenceScope?.projectPath ?? null} disabled={!!pending || invalidEpoch || expanded} onSkill={insertAtCaret} onText={value => { insertTextAtCaret(value); }} />}
       {(!activeChoices?.models.length || choicesNotice.includes("could not")) && <Button variant="minimal" icon={<AppIcon name="refresh" size={16} />}
         disabled={invalidEpoch || !!pending || loadingChoices} aria-label={t("Refresh composer choices")} title={t("Refresh composer choices")} onClick={loadModelChoices}>{t("Refresh composer choices")}</Button>}
       <ActiveProviderStatus epoch={epoch} onOpen={() => onOpenCatalog?.("providers")} onState={setProviderState} providers={activeChoices?.spaceProviders ?? null} />

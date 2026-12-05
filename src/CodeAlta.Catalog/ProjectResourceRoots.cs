@@ -37,6 +37,55 @@ public static class ProjectResourceRoots
         => project is { IsSubProject: true, WriteScope: ProjectWriteScope.Repository, RepositoryPath: { } repository, SubPath: { } subPath }
             && ProjectManifest.ResolveFolder(repository, subPath).State == ProjectManifestFolderState.Ok ? [repository] : [];
 
+    /// <summary>The folder of the code of an artifact, in its folder.</summary>
+    public const string ArtifactCodeFolder = "plugin";
+
+    /// <summary>The note of where an installed artifact came from, in its folder.</summary>
+    public const string ArtifactSourceFile = ".source.json";
+
+    /// <summary>
+    /// Gets what a session attached to an installed artifact never writes inside the folder it works in: the code of
+    /// the artifact, which a person trusted as it was or did not, and the note of where it came from. The folder is
+    /// under <c>.alta</c> of its project, whose protection does not reach it once it is the folder of the session.
+    /// </summary>
+    /// <param name="project">The project; null for none.</param>
+    /// <returns>The paths; empty for a project that is no installed artifact.</returns>
+    public static IReadOnlyList<string> Protected(ProjectDescriptor? project)
+        => project is { ProjectPath: { Length: > 0 } folder } ? [.. ProtectedIn(folder).Concat(project.Installed ? ProtectedOf(folder) : []).Distinct(StringComparer.OrdinalIgnoreCase)] : [];
+
+    /// <summary>
+    /// Gets the same for a folder a session works in, by where the folder is and whatever the catalog says of it: a
+    /// folder <c>.alta/artifacts/&lt;name&gt;</c> is one of an installed artifact, also once its manifest is gone or a
+    /// project file names it. What is kept from a session does not depend on what the session can change.
+    /// </summary>
+    /// <param name="folder">The folder; null for none.</param>
+    /// <returns>The paths; empty for a folder that is not the one of an installed artifact.</returns>
+    public static IReadOnlyList<string> ProtectedIn(string? folder)
+        => IsInstalledArtifactFolder(folder) ? ProtectedOf(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder!))) : [];
+
+    /// <summary>Tells whether a folder is, by where it is, the one of an installed artifact: <c>.alta/artifacts/&lt;name&gt;</c> of some folder.</summary>
+    /// <param name="folder">The folder; null for none.</param>
+    /// <returns>Whether it is.</returns>
+    public static bool IsInstalledArtifactFolder(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder)) return false;
+        try
+        {
+            var store = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)));
+            return string.Equals(Path.GetFileName(store), InstalledFolderName, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetFileName(Path.GetDirectoryName(store)), ".alta", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The folder of <c>.alta</c> of a project where the artifacts that came from outside are installed.</summary>
+    public const string InstalledFolderName = "artifacts";
+
+    private static string[] ProtectedOf(string folder) => [Path.Combine(folder, ArtifactCodeFolder), Path.Combine(folder, ArtifactSourceFile)];
+
     /// <summary>
     /// Gets the folders a session of a sub-project writes besides its own folder when it works in a git worktree: the
     /// folder of its repository in that checkout, as <see cref="WriteRoots"/> gives it in the folder of the project. A
