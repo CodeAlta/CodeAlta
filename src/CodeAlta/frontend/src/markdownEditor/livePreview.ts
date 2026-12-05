@@ -14,6 +14,7 @@ import {
   isLineActive,
   isRangeActive,
   overlapsAny,
+  parseInlineImage,
   parseInlineLink,
   trimTrailingColonFenceFromTable,
   type ColonContainerLine,
@@ -634,6 +635,21 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
             }
           }
           return;
+        }
+
+        // Images (`![alt](url)`) while the cursor is editing the link syntax (when inactive, richBlocks renders the image inline)
+        if (name === "Image") {
+          const parsed = parseInlineImage(doc, nFrom, nTo);
+          if (!parsed) return false;
+          const active = !readMode && isRangeActive(selection, nFrom, parsed.fullTo);
+          if (active) {
+            addMark(entries, nFrom, parsed.altFrom, "cm-md-syntax-muted");
+            if (parsed.altTo > parsed.altFrom) {
+              addMark(entries, parsed.altFrom, parsed.altTo, "cm-md-link cm-md-link-active");
+            }
+            addMark(entries, parsed.altTo, parsed.fullTo, "cm-md-syntax-muted cm-md-link-url");
+          }
+          return false;
         }
 
         // Links ([label](url))

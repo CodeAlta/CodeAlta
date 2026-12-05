@@ -4,6 +4,7 @@ import { AppIcon } from "../AppIcon";
 import { ArtifactBridge, originOfView, pageOfPath, type ArtifactPick, type ArtifactPreviewPatch, type ArtifactThreadClick } from "../artifacts/artifactBridge";
 import { threadMarks } from "../artifacts/ArtifactComments";
 import type { ArtifactThread } from "../artifacts/artifactHost";
+import type { MarkdownLinkScope } from "../markdownLinks";
 import { MarkdownEditor, type MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 import {
   alignArtboards,
@@ -65,6 +66,7 @@ export type ArtboardCanvasProps = Readonly<{
   editingLoading?: boolean;
   editingError?: string | null;
   editingSourceLabel?: string | null;
+  editingLinkScope?: MarkdownLinkScope | null;
   onOpenFullSource?: () => void;
   artboardEditorRef?: Ref<MarkdownEditorHandle>;
   onStartEditBoard?: (artboard: BoardArtboard) => void;
@@ -135,6 +137,7 @@ export function ArtboardCanvas({
   editingLoading = false,
   editingError = null,
   editingSourceLabel = null,
+  editingLinkScope = null,
   onOpenFullSource,
   artboardEditorRef,
   onStartEditBoard,
@@ -891,6 +894,7 @@ export function ArtboardCanvas({
           value={editingMarkdown}
           scale={fullBleed ? 1 : camera.zoom}
           toc={board.kind === "slides" ? "hidden" : "auto"}
+          linkScope={editingLinkScope}
           autoFocus
           ariaLabel={`Markdown editor for ${artboard.title}`}
           onChange={next => onChangeEditMarkdown?.(next)}

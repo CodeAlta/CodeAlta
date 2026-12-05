@@ -11,6 +11,7 @@ import {
   overlapsAny,
   parseFencedCodeInfo,
   parseGfmAlertBlockquote,
+  parseInlineImage,
   trimTrailingColonFenceFromTable,
   type SourceRange,
 } from "./markdownParser";
@@ -64,17 +65,18 @@ class ReactPortalBlockWidget extends WidgetType {
     readonly cacheKey: string,
     readonly renderFn: (view: EditorView) => ReactNode,
     readonly ignoreAllEvents = true,
+    readonly inlineHost = false,
   ) {
     super();
   }
 
   eq(other: ReactPortalBlockWidget): boolean {
-    return this.cacheKey === other.cacheKey;
+    return this.cacheKey === other.cacheKey && this.inlineHost === other.inlineHost;
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const container = document.createElement("div");
-    container.className = "ca-md-portal-host";
+    const container = document.createElement(this.inlineHost ? "span" : "div");
+    container.className = this.inlineHost ? "ca-md-portal-inline-host" : "ca-md-portal-host";
     const registry = view.state.facet(portalRegistryFacet);
     if (registry) {
       const id = `md-portal-${nextPortalId++}`;
@@ -396,31 +398,76 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
         }
       }
 
-      // Standalone image paragraph (`![alt](src)`)
+      // Standalone image paragraph (`![alt](src)` or `![alt](src){.shot}`)
       if (name === "Paragraph") {
-        const raw = doc.sliceString(from, to).trim();
-        const imgMatch = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)$/.exec(raw);
-        if (imgMatch) {
-          const active = !readMode && isRangeActive(selection, from, to);
-          if (!active) {
-            const alt = imgMatch[1]!;
-            const src = imgMatch[2]!;
-            const widget = new ReactPortalBlockWidget(
-              `img:${from}`,
-              `img:${from}:${to}:${alt}:${src}:${readOnly}`,
-              view => (
-                <ImageBlockWidget
-                  alt={alt}
-                  src={src}
-                  readOnly={readOnly}
-                  onEditSource={() => focusRange(view, from)}
-                />
-              ),
-            ).attachRegistry(registry);
-            entries.push({ from, to, deco: Decoration.replace({ widget, block: true }) });
-            return false;
+        const raw = doc.sliceString(from, to);
+        const leadWs = raw.length - raw.trimStart().length;
+        const trailWs = raw.length - raw.trimEnd().length;
+        const trimmedFrom = from + leadWs;
+        const trimmedTo = to - trailWs;
+        if (trimmedTo > trimmedFrom && doc.sliceString(trimmedFrom, trimmedFrom + 1) === "!") {
+          const firstChild = node.node.firstChild;
+          if (firstChild && firstChild.name === "Image" && firstChild.from === trimmedFrom) {
+            const parsed = parseInlineImage(doc, firstChild.from, firstChild.to);
+            if (parsed && parsed.fullTo === trimmedTo) {
+              excludedRanges.push({ from, to });
+              const active = !readMode && isRangeActive(selection, from, to);
+              if (!active) {
+                const widget = new ReactPortalBlockWidget(
+                  `img:${from}`,
+                  `img:${from}:${to}:${parsed.alt}:${parsed.url}:${parsed.attrText ?? ""}:${readOnly}`,
+                  view => (
+                    <ImageBlockWidget
+                      alt={parsed.alt}
+                      src={parsed.url}
+                      title={parsed.title}
+                      attrBadge={parsed.attrText}
+                      readOnly={readOnly}
+                      onEditSource={() => focusRange(view, trimmedFrom)}
+                    />
+                  ),
+                ).attachRegistry(registry);
+                entries.push({ from, to, deco: Decoration.replace({ widget, block: true }) });
+              }
+              return false;
+            }
           }
         }
+      }
+
+      // Inline or container-nested Markdown images (`![alt](src)` / `![alt](src){.shot}` inside paragraphs,
+      // `:::` containers, list items, blockquotes, or links) — rendered inline whenever the cursor is not editing the link.
+      if (name === "Image") {
+        if (doc.lineAt(from).number !== doc.lineAt(to).number) return false;
+        const parsed = parseInlineImage(doc, from, to);
+        if (!parsed) return false;
+        const replaceTo = parsed.fullTo;
+        const active = !readMode && isRangeActive(selection, from, replaceTo);
+        if (!active) {
+          const line = doc.lineAt(from);
+          const soloOnLine = line.text.slice(0, from - line.from).trim() === ""
+            && line.text.slice(replaceTo - line.from).trim() === "";
+          const widget = new ReactPortalBlockWidget(
+            `inline-img:${from}`,
+            `inline-img:${from}:${replaceTo}:${soloOnLine ? "b" : "i"}:${parsed.alt}:${parsed.url}:${parsed.attrText ?? ""}:${readOnly}`,
+            view => (
+              <ImageBlockWidget
+                alt={parsed.alt}
+                src={parsed.url}
+                title={parsed.title}
+                attrBadge={parsed.attrText}
+                inline={!soloOnLine}
+                asSpan
+                readOnly={readOnly}
+                onEditSource={() => focusRange(view, from)}
+              />
+            ),
+            true,
+            true,
+          ).attachRegistry(registry);
+          entries.push({ from, to: replaceTo, deco: Decoration.replace({ widget }) });
+        }
+        return false;
       }
     },
   });

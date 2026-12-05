@@ -410,6 +410,52 @@ export function parseInlineLink(doc: Text, from: number, to: number): ParsedInli
   };
 }
 
+/** Parsed inline Markdown image (`![alt](url "title"){.attrs}`). */
+export type ParsedInlineImage = Readonly<{
+  alt: string;
+  altFrom: number;
+  altTo: number;
+  url: string;
+  title: string | null;
+  /** End offset including any immediately following `{...}` Pandoc/Slides attribute block on the same line. */
+  fullTo: number;
+  /** Trimmed trailing `{...}` attribute text when present, otherwise null. */
+  attrText: string | null;
+}>;
+
+/**
+ * Parses an inline Markdown image `![alt](url "title")` at `[from, to)`, optionally extending across a
+ * same-line trailing Pandoc/Slides attribute block (`{.shot .tall}` or ` {.shot}`).
+ */
+export function parseInlineImage(doc: Text, from: number, to: number): ParsedInlineImage | null {
+  if (from < 0 || to > doc.length || to - from < 4) return null;
+  if (doc.sliceString(from, from + 1) !== "!") return null;
+  const link = parseInlineLink(doc, from + 1, to);
+  if (!link || !link.url) return null;
+
+  let fullTo = to;
+  let attrText: string | null = null;
+  const line = doc.lineAt(to);
+  if (to < line.to) {
+    const rest = doc.sliceString(to, line.to);
+    const attrMatch = /^([ \t]?\{[^{}\r\n]+\})/.exec(rest);
+    if (attrMatch) {
+      fullTo = to + attrMatch[1]!.length;
+      attrText = attrMatch[1]!.trim();
+    }
+  }
+
+  return {
+    alt: doc.sliceString(link.labelFrom, link.labelTo),
+    altFrom: link.labelFrom,
+    altTo: link.labelTo,
+    url: link.url,
+    title: link.title,
+    fullTo,
+    attrText,
+  };
+}
+
 function unquoteTitle(raw: string): string | null {
   if (raw.length < 2) return null;
   const first = raw[0];

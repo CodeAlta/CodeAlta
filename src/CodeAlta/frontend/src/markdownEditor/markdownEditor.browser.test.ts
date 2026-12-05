@@ -178,14 +178,45 @@ test("MarkdownEditor renders live preview, Mermaid, interactive table, checkboxe
     const afterReadClick = await evaluate<string>("window.markdownEditorFixture.getValue()");
     assert.equal(afterReadClick, beforeReadClick, "Clicking checkbox in read mode must not mutate document");
 
-    // 8. Verify CRLF preservation on external sync and edit without inserting extra blank lines
+    // 8. Verify standalone, container-nested, and inline images display as <img> when not editing the link,
+    // and reveal raw Markdown when clicked to edit, returning to <img> when the cursor leaves.
+    const imageDoc = [
+      "# Visuals",
+      "",
+      "Standalone shot:",
+      "",
+      "![Hero shot](assets/hero.png){.shot}",
+      "",
+      "::: slot {name=media}",
+      "![Container shot](assets/slot.png){.compare-shot}",
+      ":::",
+      "",
+      "Inline ![Badge](assets/badge.png) inside a sentence.",
+    ].join("\n");
+    await evaluate(`window.markdownEditorFixture.render(${JSON.stringify(imageDoc)})`);
+    assert.equal(await wait("document.querySelectorAll('.ca-md-editor img:not(.cm-widgetBuffer)').length === 3"), true,
+      "Standalone, container-nested, and inline images should all render as <img> when cursor is elsewhere");
+    assert.equal(await evaluate("Boolean(document.querySelector('.ca-md-inline-image-widget img[alt=\"Badge\"]'))"), true,
+      "Inline image inside text should render with .ca-md-inline-image-widget");
+    assert.equal(await evaluate("Boolean(document.querySelector('.ca-md-image-widget img[alt=\"Container shot\"]'))"), true,
+      "Solo image inside ::: slot container should render as a full preview image");
+    // Click the inline image to edit its Markdown link -> raw syntax appears and img count drops to 2
+    await evaluate("document.querySelector('.ca-md-inline-image-widget').click()");
+    assert.equal(await wait("document.querySelectorAll('.ca-md-editor img:not(.cm-widgetBuffer)').length === 2 && document.querySelector('.cm-content').textContent.includes('![Badge](assets/badge.png)')"), true,
+      "Clicking an image should reveal raw Markdown link syntax for editing");
+    // Move cursor back to line 1 -> inline image renders again (back to 3 images)
+    await evaluate("window.markdownEditorFixture.revealLine(1)");
+    assert.equal(await wait("document.querySelectorAll('.ca-md-editor img:not(.cm-widgetBuffer)').length === 3"), true,
+      "Leaving the image link should restore inline image rendering");
+
+    // 9. Verify CRLF preservation on external sync and edit without inserting extra blank lines
     const crlfDoc = "# Title\r\n\r\nLine A\r\nLine B";
     await evaluate(`window.markdownEditorFixture.render(${JSON.stringify(crlfDoc)})`);
     assert.equal(await wait("window.markdownEditorFixture.getValue().includes('\\r\\n')"), true);
     const crlfVal = await evaluate<string>("window.markdownEditorFixture.getValue()");
     assert.equal(crlfVal, crlfDoc, "CRLF document should round-trip verbatim");
 
-    // 9. Clean unmount should leave zero dangling widgets/portals
+    // 10. Clean unmount should leave zero dangling widgets/portals
     await evaluate("window.markdownEditorFixture.clear()");
     assert.equal(await wait("!document.querySelector('.ca-md-editor')"), true);
   } finally {

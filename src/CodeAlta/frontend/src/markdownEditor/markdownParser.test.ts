@@ -13,6 +13,7 @@ import {
   isHttpUrl,
   parseFencedCodeInfo,
   parseGfmAlertBlockquote,
+  parseInlineImage,
   parseInlineLink,
   trimTrailingColonFenceFromTable,
 } from "./markdownParser";
@@ -225,4 +226,27 @@ test("findSlideDirectiveLines and extractMarkdownToc parse Slides decks and regu
   assert.equal(incToc.items.length, 2);
   assert.equal(incToc.items[0]!.kind === "slide" ? incToc.items[0]!.slideId : "", "intro");
   assert.equal(incToc.items[1]!.kind === "slide" ? incToc.items[1]!.slideId : "", "real-slide");
+});
+
+test("parseInlineImage parses titles, angle-bracket paths, nested brackets, and trailing slide attributes", () => {
+  const line1 = '![CodeAlta Desktop](assets/split-three.webp){.shot .tall}';
+  const doc1 = Text.of([line1]);
+  const parsed1 = parseInlineImage(doc1, 0, line1.indexOf("{"));
+  assert.ok(parsed1);
+  assert.equal(parsed1.alt, "CodeAlta Desktop");
+  assert.equal(parsed1.url, "assets/split-three.webp");
+  assert.equal(parsed1.attrText, "{.shot .tall}");
+  assert.equal(parsed1.fullTo, line1.length);
+
+  const line2 = 'See ![Diagram [v2]](<assets/my chart.png> "Overview") here.';
+  const doc2 = Text.of([line2]);
+  const start2 = line2.indexOf("![");
+  const end2 = line2.indexOf(")") + 1;
+  const parsed2 = parseInlineImage(doc2, start2, end2);
+  assert.ok(parsed2);
+  assert.equal(parsed2.alt, "Diagram [v2]");
+  assert.equal(parsed2.url, "assets/my chart.png");
+  assert.equal(parsed2.title, "Overview");
+  assert.equal(parsed2.attrText, null);
+  assert.equal(parsed2.fullTo, end2);
 });

@@ -349,15 +349,23 @@ export function FrontMatterWidget({
   );
 }
 
-/** Local or web image widget resolved through CodeAlta's `MarkdownImagesContext`. */
+/** Local or web image widget resolved through CodeAlta's `MarkdownImagesContext` (block or inline). */
 export function ImageBlockWidget({
   alt,
   src,
+  title,
+  attrBadge,
+  inline = false,
+  asSpan = false,
   readOnly,
   onEditSource,
 }: Readonly<{
   alt: string;
   src: string;
+  title?: string | null;
+  attrBadge?: string | null;
+  inline?: boolean;
+  asSpan?: boolean;
   readOnly: boolean;
   onEditSource: () => void;
 }>) {
@@ -366,46 +374,79 @@ export function ImageBlockWidget({
   const kind = markdownHrefKind(src);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(() => {
     if (kind === "file" && images) return images.peek(src, scope)?.url ?? null;
-    if (kind === "web") return src;
     return null;
   });
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-    if (kind === "web") {
-      setResolvedUrl(src);
-      return;
-    }
     if (kind === "file" && images) {
       const known = images.peek(src, scope);
-      if (known) {
-        setResolvedUrl(known.url);
+      if (known !== undefined) {
+        setResolvedUrl(known?.url ?? null);
         return;
       }
+      setResolvedUrl(null);
       let active = true;
       void images.load(src, scope).then(img => {
-        if (active && img) setResolvedUrl(img.url);
+        if (active) setResolvedUrl(img?.url ?? null);
+      }, () => {
+        if (active) setResolvedUrl(null);
       });
       return () => { active = false; };
     }
     setResolvedUrl(null);
   }, [src, kind, images, scope]);
 
+  const tooltip = readOnly
+    ? (title || alt || src)
+    : `${title || alt || src} — Click to edit image link`;
+  const handleClick = (event: React.MouseEvent) => {
+    if (readOnly) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onEditSource();
+  };
+
+  if (inline) {
+    return (
+      <span
+        className="ca-md-inline-image-widget"
+        title={tooltip}
+        onClick={handleClick}
+      >
+        {resolvedUrl && !failed ? (
+          <img src={resolvedUrl} alt={alt} draggable={false} onError={() => setFailed(true)} />
+        ) : (
+          <span className="ca-md-inline-image-fallback">
+            <AppIcon name="fileImage" size={12} /> {alt || src}
+          </span>
+        )}
+      </span>
+    );
+  }
+
+  const Tag = asSpan ? "span" : "div";
   return (
-    <div
+    <Tag
       className="ca-md-block-widget ca-md-image-widget"
-      onClick={() => { if (!readOnly) onEditSource(); }}
+      title={tooltip}
+      onClick={handleClick}
     >
       {resolvedUrl && !failed ? (
-        <img src={resolvedUrl} alt={alt} onError={() => setFailed(true)} />
+        <img src={resolvedUrl} alt={alt} draggable={false} onError={() => setFailed(true)} />
       ) : (
         <span className="ca-md-image-caption">
           <AppIcon name="fileImage" size={13} /> {alt || src}
         </span>
       )}
-      {alt && resolvedUrl && !failed && <span className="ca-md-image-caption">{alt}</span>}
-    </div>
+      {resolvedUrl && !failed && (alt || attrBadge) && (
+        <span className="ca-md-image-caption">
+          {alt}
+          {attrBadge && <code className="ca-md-image-attr-badge">{attrBadge}</code>}
+        </span>
+      )}
+    </Tag>
   );
 }
 

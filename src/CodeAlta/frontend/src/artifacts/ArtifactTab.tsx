@@ -1990,6 +1990,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 editingLoading={editingLoading}
                 editingError={editingError}
                 editingSourceLabel={editingSlideMeta ? `${editingSlideMeta.sourceFile}:${editingSlideMeta.startLine}` : null}
+                editingLinkScope={shell?.resolveLinkScope ? shell.resolveLinkScope(view.folder, view.projectId, editingSlideMeta?.sourceFile ?? focusedBoard?.docPath ?? null) : null}
                 onOpenFullSource={board.kind === "slides" && shell?.openArtifactFiles && focusedBoard ? () => { void openSlideInFullEditor(focusedBoard); } : undefined}
                 artboardEditorRef={artboardEditorRef}
                 onStartEditBoard={stageAdapter?.supportsInlineDocEdit && !view.fromOutside ? b => { void startEditArtboard(b); } : undefined}

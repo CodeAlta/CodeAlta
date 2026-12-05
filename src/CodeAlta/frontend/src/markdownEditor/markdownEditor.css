@@ -706,12 +706,18 @@
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 
-/* Image widget */
+/* Image widgets (block and inline) */
+.ca-md-portal-inline-host {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 100%;
+}
+
 .ca-md-image-widget {
   display: inline-flex;
   flex-direction: column;
   gap: 4px;
-  margin: 0;
+  margin: 4px 0;
   max-width: 100%;
   cursor: pointer;
 }
@@ -720,11 +726,58 @@
   display: block;
   max-width: 100%;
   max-height: 380px;
+  width: auto;
+  height: auto;
   border-radius: 6px;
   border: 1px solid var(--line);
 }
 
 .ca-md-image-caption {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ca-md-image-attr-badge {
+  font-family: var(--code-font);
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.ca-md-inline-image-widget {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  max-width: 100%;
+  margin: 0 2px;
+  cursor: pointer;
+}
+
+.ca-md-inline-image-widget img {
+  display: block;
+  max-width: min(100%, 420px);
+  max-height: 220px;
+  width: auto;
+  height: auto;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+}
+
+.ca-md-inline-image-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
   font-size: 11.5px;
   color: var(--muted);
 }

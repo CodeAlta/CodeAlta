@@ -4069,6 +4069,24 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         }
         openEditorLatest.current({ id: existing.id, path: existing.path }, { path: filePath, line: line ?? null, column: null, explorer: true });
       },
+      resolveLinkScope: (folder, projId, entry) => {
+        const projects = currentSnapshot.current?.projects ?? [];
+        const norm = (value: string) => value.replace(/[\\/]+$/u, "").replace(/\\/gu, "/").toLowerCase();
+        const targetFolder = norm(folder);
+        const exact = projects.find(p => !p.archived && norm(p.path) === targetFolder);
+        const existing = exact ?? (projId ? projects.find(p => !p.archived && p.id === projId) : undefined);
+        if (!existing) return null;
+        let baseDir = "";
+        if (!exact) {
+          const root = norm(existing.path);
+          if (!targetFolder.startsWith(`${root}/`)) return null;
+          baseDir = folder.replace(/[\\/]+$/u, "").replace(/\\/gu, "/").slice(existing.path.replace(/[\\/]+$/u, "").length + 1);
+        }
+        const cleanEntry = entry?.replace(/^\/+/u, "").replace(/\\/gu, "/") ?? "";
+        const entryDir = cleanEntry.includes("/") ? cleanEntry.slice(0, cleanEntry.lastIndexOf("/")) : "";
+        const directory = [baseDir, entryDir].filter(Boolean).join("/") || undefined;
+        return { projectId: existing.id, directory };
+      },
       renameArtifact: async (folder, title, description) => {
         const reply = await artifactsApi.rename({ expectedEpoch: epoch, folder, title, description: description ?? null });
         if (reply.status !== "ok") return { ok: false, error: reply.error };
