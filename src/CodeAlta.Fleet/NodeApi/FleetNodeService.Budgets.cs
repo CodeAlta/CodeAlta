@@ -119,6 +119,8 @@ public sealed partial class FleetNodeService
         const int MaxRestarts = 8;
         CodeAlta.Agent.Runtime.AgentSessionHistoryCursor? cursor = null;
         var restarts = 0;
+        // The last record of the journal was left out by the page that met it: it may be the prompt.
+        var tailOmitted = false;
         for (var page = 0; page < MaxPages; page++)
         {
             CodeAlta.Agent.Runtime.AgentSessionHistoryPage read;
@@ -130,6 +132,7 @@ public sealed partial class FleetNodeService
             {
                 restarts++;
                 cursor = null;
+                tailOmitted = false;
                 page = -1;
                 await Task.Delay(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
                 continue;
@@ -143,8 +146,9 @@ public sealed partial class FleetNodeService
             if (read.Entries.Any(entry => entry.Event is CodeAlta.Agent.AgentContentCompletedEvent { Kind: CodeAlta.Agent.AgentContentKind.User } prompt
                     && string.Equals(PromptImageHistory.ReadClientRequestId(prompt.Details), retryKey, StringComparison.Ordinal)))
                 return true;
-            // A journal whose end did not read (a record written while it was read) is not known to hold none.
-            if (read.Next is not { } next) return read.TailOmitted ? null : false;
+            // A journal whose end did not read (a record written while it was read, or cut) is not known to hold none.
+            tailOmitted |= read.TailOmitted;
+            if (read.Next is not { } next) return tailOmitted ? null : false;
             cursor = next;
         }
 
