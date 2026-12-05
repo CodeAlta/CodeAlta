@@ -295,9 +295,10 @@ public sealed class SessionNotesReadCostTests
     {
         // Deliberately corrupt persisted data; the production event contract is non-nullable.
         var withoutMarkdown = Note(null!).ToJson();
+        // A malformed record that has its line end, or a whole one that is no valid event: a record without its line
+        // end that is cut is removed instead (SessionJournalCutTailTests).
         (string Tail, Type Error)[] cases =
         [
-            ("{broken", typeof(JsonException)),
             ("{broken\n", typeof(JsonException)),
             ("{broken\n" + Update("hidden").ToJson() + "\n", typeof(JsonException)),
             (withoutMarkdown, typeof(InvalidDataException)),
@@ -372,9 +373,10 @@ public sealed class SessionNotesReadCostTests
             await AssertAppendAsync(content[..length], "Prefix " + length);
             await AssertAppendAsync(content, "Continuation of " + length);
 
-            async Task AssertAppendAsync(byte[] existing, string message)
+            async Task AssertAppendAsync(byte[] written, string message)
             {
-                await File.WriteAllBytesAsync(journal, existing);
+                await File.WriteAllBytesAsync(journal, written);
+                var existing = WithWholeEnd(written);
                 var expected = StrictTextValidationError(existing);
                 var committed = false;
                 var thrown = await ThrownByAsync(() => journalFile.AppendNotesLineAsync(journal, appended.ToJson(), Utf8,
@@ -390,11 +392,51 @@ public sealed class SessionNotesReadCostTests
                     return;
                 }
 
-                // The new record is separated from an unterminated final one, so it is the last complete record.
+                // The new record follows a line end, so it is the last complete record.
                 Assert.AreEqual(appended, (await store.ReadEventsAsync("session"))[^1], message);
                 Assert.AreEqual(appended, await store.ReadLatestNotesAsync("session"), message);
             }
         }
+    }
+
+    // What a write first does to a journal that does not end with a line feed: a last record that is whole is given
+    // its line end, one that is cut is removed, and a carriage return that ends the journal is given its line feed.
+    private static byte[] WithWholeEnd(byte[] journal)
+    {
+        if (journal.Length == 0 || journal[^1] == (byte)'\n')
+        {
+            return journal;
+        }
+
+        if (journal[^1] == (byte)'\r')
+        {
+            return [.. journal, (byte)'\n'];
+        }
+
+        var start = journal.AsSpan().LastIndexOfAny((byte)'\n', (byte)'\r') + 1;
+        if (start == 0 && journal.AsSpan().StartsWith(Encoding.UTF8.GetPreamble()))
+        {
+            start = 3;
+        }
+
+        if (start == journal.Length)
+        {
+            return journal;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(journal.AsMemory(start));
+            if (document.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                return [.. journal, .. Utf8.GetBytes(Environment.NewLine)];
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return WithWholeEnd(journal[..start]);
     }
 
     // What the append validation did before it resumed from a scanned prefix: every line through the text reader.

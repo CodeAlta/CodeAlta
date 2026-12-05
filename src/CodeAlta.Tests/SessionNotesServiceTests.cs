@@ -321,17 +321,37 @@ public sealed class SessionNotesServiceTests
     }
 
     [TestMethod]
-    [DataRow("{\"$type\":\"notes\",\"markdown\":\"truncated", false)]
-    [DataRow("{\"$type\":\"notes\",\"markdown\":\"truncated", true)]
-    [DataRow("not-json", false)]
-    [DataRow("not-json", true)]
-    public async Task MalformedTail_SetRefusesWithoutSuccessChangedOrByteMutation(string tail, bool newline)
+    [DataRow("{\"$type\":\"notes\",\"markdown\":\"truncated")]
+    [DataRow("not-json")]
+    public async Task CutTail_SetRemovesItAndWritesTheNotes(string tail)
     {
         await using var fixture = new NotesFixture();
         await fixture.SeedAsync("closed");
         var service = new RuntimeAltaNotesService(fixture.Runtime);
         await service.SetMarkdownAsync("retained", Caller("closed"));
-        await File.AppendAllTextAsync(fixture.JournalPath("closed"), tail + (newline ? "\n" : string.Empty));
+        var whole = await File.ReadAllBytesAsync(fixture.JournalPath("closed"));
+        // A record without its line end: its writer stopped before it finished.
+        await File.AppendAllTextAsync(fixture.JournalPath("closed"), tail);
+
+        var result = await fixture.Dispatcher(service).InvokeAsync(["notes", "set"], "after the cut", Caller("closed"));
+
+        Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Stdout + result.Stderr);
+        Assert.AreEqual("after the cut", await service.GetMarkdownAsync(Caller("closed")));
+        var bytes = await File.ReadAllBytesAsync(fixture.JournalPath("closed"));
+        CollectionAssert.AreEqual(whole, bytes[..whole.Length]);
+        Assert.IsFalse(System.Text.Encoding.UTF8.GetString(bytes).Contains(tail, StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow("{\"$type\":\"notes\",\"markdown\":\"truncated")]
+    [DataRow("not-json")]
+    public async Task MalformedTail_SetRefusesWithoutSuccessChangedOrByteMutation(string tail)
+    {
+        await using var fixture = new NotesFixture();
+        await fixture.SeedAsync("closed");
+        var service = new RuntimeAltaNotesService(fixture.Runtime);
+        await service.SetMarkdownAsync("retained", Caller("closed"));
+        await File.AppendAllTextAsync(fixture.JournalPath("closed"), tail + "\n");
         var before = await File.ReadAllBytesAsync(fixture.JournalPath("closed"));
         var changes = 0;
         service.Changed += (_, _) => changes++;
