@@ -228,6 +228,34 @@ public sealed class SessionJournalCutTailTests
         Assert.AreEqual("history_changed", changed.Code);
     }
 
+    // A whole record whose line end was never written, with the next record on its line: the repair gives it its line
+    // end, and the start of the line still names it, as before a reader could take the line.
+    [TestMethod]
+    [DataRow("\r")]
+    [DataRow("\0\0\0")]
+    public async Task StartOfARepairedLine_ThatStartsWithAWholeRecord_StillNamesThatRecord(string inPlaceOfTheLineEnd)
+    {
+        using var temp = TestTempDirectory.Create();
+        var fixture = new Fixture(temp.Path);
+        var store = fixture.CreateStore();
+        var session = await CreateSessionAsync(fixture, store).ConfigureAwait(false);
+        await AppendTurnAsync(store, session, "run-1").ConfigureAwait(false);
+        var time = DateTimeOffset.UtcNow;
+        var prompt = new AgentContentCompletedEvent(session.ProviderId, Source, time, new AgentRunId("run-2"), AgentContentKind.User, "user:run-2", null, "Prompt of run-2");
+        var next = RunEvents(session, "run-2", time).First();
+        var lineStart = new FileInfo(fixture.JournalPath).Length;
+        var head = System.Text.Encoding.UTF8.GetBytes(prompt.ToJson() + inPlaceOfTheLineEnd);
+        await File.AppendAllTextAsync(fixture.JournalPath, prompt.ToJson() + inPlaceOfTheLineEnd + next.ToJson() + "\n").ConfigureAwait(false);
+        var restarted = fixture.CreateStore();
+
+        // The timeline meets the line and repairs it.
+        var page = await restarted.ReadTimelinePageAsync(Source, null, CancellationToken.None).ConfigureAwait(false);
+
+        CollectionAssert.AreEqual(new[] { lineStart, lineStart + head.Length }, page.Entries.Where(entry => entry.Offset >= lineStart).Select(static entry => entry.Offset).ToArray());
+        Assert.AreEqual(prompt.ToJson(), (await restarted.ReadHistoryRecordAsync(Source, lineStart, CancellationToken.None).ConfigureAwait(false))!.ToJson());
+        Assert.AreEqual(next.ToJson(), (await restarted.ReadHistoryRecordAsync(Source, lineStart + head.Length, CancellationToken.None).ConfigureAwait(false))!.ToJson());
+    }
+
     private sealed record Reads(bool TailOmitted, int Timeline, int TailPage, int ForwardPage, int Events, AgentSessionTurn[] Turns, long EndOffset,
         long HistoryCount, string[] Usage, string? Notes);
 

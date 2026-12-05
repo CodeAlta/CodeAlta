@@ -160,6 +160,38 @@ public sealed class AgentSessionJournalFileTests
         await File.WriteAllTextAsync(path, "{\"a\":1}\r\n{\"b\":2}\r\0\0", encoding).ConfigureAwait(false);
         await new AgentSessionJournalFile().AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
         Assert.AreEqual("{\"a\":1}\r\n{\"b\":2}\r\n{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+
+        // A second write was cut after such zeros, or after such a carriage return: the whole record before them stays.
+        await File.WriteAllTextAsync(path, "{\"a\":1}\n{\"b\":2}\0\0\0{\"cut\":", encoding).ConfigureAwait(false);
+        await new AgentSessionJournalFile().AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
+        Assert.AreEqual("{\"a\":1}\n{\"b\":2}" + Environment.NewLine + "{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+        await File.WriteAllTextAsync(path, "{\"a\":1}\r\n{\"b\":2}\r{\"cut\":", encoding).ConfigureAwait(false);
+        await new AgentSessionJournalFile().AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
+        Assert.AreEqual("{\"a\":1}\r\n{\"b\":2}\r\n{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+        // Zeros that follow no whole record are of the cut record, and go with it.
+        await File.WriteAllTextAsync(path, "{\"a\":1}\n{\"b\":\0\0\0{\"cut\":", encoding).ConfigureAwait(false);
+        await new AgentSessionJournalFile().AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
+        Assert.AreEqual("{\"a\":1}\n{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+    }
+
+    // The end that is remembered as whole is the one that was looked at: a journal of another encoding, which is left
+    // as it is, is appended to again and again without an error.
+    [TestMethod]
+    public async Task Append_ToAJournalOfAnotherEncoding_LeavesWhatItHolds()
+    {
+        using var temp = TestTempDirectory.Create();
+        var path = Path.Combine(temp.Path, "journal.jsonl");
+        var unicode = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
+        await File.WriteAllTextAsync(path, "{\"a\":1}\n", unicode).ConfigureAwait(false);
+        var before = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+        var file = new AgentSessionJournalFile();
+
+        await file.AppendLinesAsync(path, ["{\"b\":2}"], new UnicodeEncoding(false, false), CancellationToken.None).ConfigureAwait(false);
+        await file.AppendLinesAsync(path, ["{\"c\":3}"], new UnicodeEncoding(false, false), CancellationToken.None).ConfigureAwait(false);
+
+        var after = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+        CollectionAssert.AreEqual(before, after[..before.Length]);
+        Assert.AreEqual("{\"a\":1}\n{\"b\":2}" + Environment.NewLine + "{\"c\":3}" + Environment.NewLine, unicode.GetString(after[2..]));
     }
 
     // A write of normal operation reads no journal: one whose end a store vouches for, or that this instance wrote last,

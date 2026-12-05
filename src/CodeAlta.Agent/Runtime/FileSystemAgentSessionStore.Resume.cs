@@ -94,12 +94,33 @@ public sealed partial class FileSystemAgentSessionStore
     /// <exception cref="IOException">The journal cannot be read.</exception>
     /// <exception cref="JsonException">A record before the offset cannot be read.</exception>
     /// <exception cref="OperationCanceledException">The read is canceled.</exception>
-    internal async Task<IReadOnlyList<AgentEvent>> ReadEventsBeforeAsync(string sessionId, long end, CancellationToken cancellationToken)
+    internal Task<IReadOnlyList<AgentEvent>> ReadEventsBeforeAsync(string sessionId, long end, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(end);
+        return ReadEventsBeforeAsync(sessionId, _ => end, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reads the events a journal held when it had a stamp, as a read of the whole history reads them: what was
+    /// appended since is not read, and neither is a cut last record the journal had then and a write removed since.
+    /// </summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="noted">The stamp the journal had, from <see cref="GetJournalStampAsync"/>.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The events, in journal order; none when the session has no journal.</returns>
+    /// <exception cref="ArgumentException"><paramref name="sessionId"/> is empty.</exception>
+    /// <exception cref="IOException">The journal cannot be read.</exception>
+    /// <exception cref="JsonException">A record of that journal cannot be read.</exception>
+    /// <exception cref="OperationCanceledException">The read is canceled.</exception>
+    internal Task<IReadOnlyList<AgentEvent>> ReadEventsBeforeAsync(string sessionId, JournalStamp noted, CancellationToken cancellationToken)
+        // A length noted before a write removed a cut last record: the records written since start before it.
+        => ReadEventsBeforeAsync(sessionId, path => _journalFile.EndBeforeRemovedRecord(path, noted), cancellationToken);
+
+    private async Task<IReadOnlyList<AgentEvent>> ReadEventsBeforeAsync(string sessionId, Func<string, long> endOf, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        ArgumentOutOfRangeException.ThrowIfNegative(end);
         var path = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (path is null || end == 0)
+        if (path is null)
         {
             return [];
         }
@@ -107,9 +128,15 @@ public sealed partial class FileSystemAgentSessionStore
         return await _journalFile.WithPathLockAsync(path, () => ReadSeparatingJoinedRecordsAsync(path, gated: true, async () =>
         {
             var history = new List<AgentEvent>();
+            // Under the journal gate: a write that removes a cut last record is before or after this read.
+            var end = endOf(path);
+            if (end == 0)
+            {
+                return (IReadOnlyList<AgentEvent>)history;
+            }
+
             await using var file = await OpenReadStreamAsync(path, cancellationToken).ConfigureAwait(false);
-            // A length noted before a write removed a cut last record: the records written since start before it.
-            await using var stream = new JournalPrefixStream(file, _journalFile.EndBeforeRemovedRecord(path, end));
+            await using var stream = new JournalPrefixStream(file, end);
             await foreach (var @event in ReadJournalEventsAsync(stream, tolerateIncompleteTail: true, cancellationToken).ConfigureAwait(false))
             {
                 if (@event is AgentRawEvent { BackendEventType: SessionSummaryEventType or SessionStateEventType or CodeAltaSessionHeaderEventType or CodeAltaSessionStateEventType })

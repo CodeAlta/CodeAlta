@@ -265,6 +265,7 @@ public sealed class AgentRuntimeResumeHistoryTests
             await stream.WriteAsync((byte[])[.. "{\"$type\":\"contentCompleted\",\"kind\":\"Assistant\",\"contentId\":\"cut\",\"content\":\"caf"u8, .. new byte[16 * 1024]]);
         }
 
+        var withCutRecord = new FileInfo(journal).Length;
         var kept = new KeptConversationExecutor();
         await using var resumedRuntime = CreateRuntime(temp.Path, kept, new ApiExecutor());
         await using var resumed = await resumedRuntime.ResumeSessionAsync(sessionId, ResumeOptions());
@@ -273,6 +274,17 @@ public sealed class AgentRuntimeResumeHistoryTests
         var earlier = await kept.Requests.Single().EarlierConversation!.LoadAsync();
         CollectionAssert.AreEqual(new[] { "one", "kept #1", "two", "kept #2" }, Texts(earlier));
         CollectionAssert.AreEqual(new[] { "one", "two", "three" }, Prompts(await resumed.GetHistoryAsync()));
+
+        // Read again by the same runtime, the journal ends inside what the cut record took: the turn written there
+        // is of the history before, and is read.
+        Assert.IsLessThan(withCutRecord, new FileInfo(journal).Length);
+        await resumed.DisposeAsync();
+        await using var again = await resumedRuntime.ResumeSessionAsync(sessionId, ResumeOptions());
+        CollectionAssert.AreEqual(new[] { "one", "two", "three" }, Prompts(await again.GetHistoryAsync()));
+        await again.SendAsync(new AgentSendOptions { Input = AgentInput.Text("four") });
+        var before = await kept.Requests[^1].EarlierConversation!.LoadAsync();
+        CollectionAssert.AreEqual(new[] { "one", "kept #1", "two", "kept #2", "three", "kept #1" }, Texts(before));
+        CollectionAssert.AreEqual(new[] { "one", "two", "three", "four" }, Prompts(await again.GetHistoryAsync()));
     }
 
     private static AgentSessionCreateOptions CreateOptions(string providerKey)

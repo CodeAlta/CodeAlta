@@ -19,8 +19,8 @@ internal sealed class AgentSessionJournalFile
     // The stamp each journal had when this instance last wrote it or looked at its end: a journal that still has it
     // ends with a line end, and its end is not looked at again.
     private readonly ConcurrentDictionary<string, JournalStamp> _wholeEnds = new(StringComparer.Ordinal);
-    // The last record removed from the end of each journal: where the journal ended then, and where it had ended before.
-    private readonly ConcurrentDictionary<string, (long Kept, long Removed)> _removedEnds = new(StringComparer.Ordinal);
+    // The last record removed from the end of each journal: the stamp the journal had with it, and where it ends without it.
+    private readonly ConcurrentDictionary<string, (JournalStamp Before, long Kept)> _removedEnds = new(StringComparer.Ordinal);
     // The stamp each journal had when it was read whole for records to separate, and held none.
     private readonly ConcurrentDictionary<string, JournalStamp> _nothingJoined = new(StringComparer.Ordinal);
 
@@ -461,28 +461,42 @@ internal sealed class AgentSessionJournalFile
             return stamp;
         }
 
-        // A few looks: the repair leaves an end another writer changed meanwhile to the next one.
-        for (var look = 1; ; look++)
+        // A few looks: an end another writer changed meanwhile, and an end that was just repaired, are looked at again.
+        for (var look = 1; look <= MaximumEndLooks; look++)
         {
+            if (JournalStamp.Read(info.FullName) is not { } before)
+            {
+                return null;
+            }
+
             // Read as any reader reads it: a journal that ends with its line feed, as nearly all do, is not opened for writing.
-            var endsWithLineFeed = await RetryFileOperationAsync(
+            var lineFeedAt = await RetryFileOperationAsync(
                     async () =>
                     {
                         await using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, useAsync: true);
-                        if (stream.Length == 0)
+                        var length = stream.Length;
+                        if (length == 0)
                         {
-                            return true;
+                            return 0L;
                         }
 
                         var last = new byte[1];
-                        stream.Position = stream.Length - 1;
-                        return await stream.ReadAtLeastAsync(last, 1, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false) == 1 && last[0] == (byte)'\n';
+                        stream.Position = length - 1;
+                        return await stream.ReadAtLeastAsync(last, 1, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false) == 1 && last[0] == (byte)'\n' ? length : -1L;
                     },
                     cancellationToken)
                 .ConfigureAwait(false);
-            if (endsWithLineFeed)
+            if (lineFeedAt >= 0)
             {
-                break;
+                // Only the end that was looked at is remembered: the stamp the journal had before the look and still
+                // has after it, with the length whose last byte was read.
+                if (before.Length == lineFeedAt && JournalStamp.Read(info.FullName) == before)
+                {
+                    _wholeEnds[info.FullName] = before;
+                    return before;
+                }
+
+                continue;
             }
 
             var repair = await RetryFileOperationAsync(
@@ -494,24 +508,27 @@ internal sealed class AgentSessionJournalFile
                     },
                     cancellationToken)
                 .ConfigureAwait(false);
-            if (repair.Settled)
+            if (repair.LeftAsItIs)
             {
-                if (repair.Removed is { } removed)
+                // Left as it is, and not looked at again while it has this stamp.
+                if (JournalStamp.Read(info.FullName) == before)
                 {
-                    _removedEnds[info.FullName] = (repair.Kept, removed);
+                    _wholeEnds[info.FullName] = before;
+                    return before;
                 }
 
-                break;
+                continue;
             }
 
-            if (look == MaximumEndLooks)
+            // The stamp of a journal whose length is the one the repair found is the stamp it had with the record.
+            if (repair is { Settled: true, Removed: { } removed } && before.Length == removed)
             {
-                // Never remembered as whole: an append after an end nobody looked at could join two records.
-                throw new IOException("The end of the session journal changes while it is looked at: another program writes it.");
+                _removedEnds[info.FullName] = (before, repair.Kept);
             }
         }
 
-        return EndsWhole(path);
+        // Never remembered as whole: an append after an end nobody looked at could join two records.
+        throw new IOException("The end of the session journal changes while it is looked at: another program writes it.");
     }
 
     // Whether this instance knows that the journal, as it is now, ends with a line end: nothing is read to look at it.
@@ -527,16 +544,16 @@ internal sealed class AgentSessionJournalFile
     internal void TrustEnd(string path, JournalStamp stamp)
         => _wholeEnds[Path.GetFullPath(path)] = stamp;
 
-    // The offset to read a journal up to, for a reader that noted a length of the journal before its last record was
-    // removed: the records written since start where that record did, before the length it noted.
-    internal long EndBeforeRemovedRecord(string path, long offset)
-        => _removedEnds.TryGetValue(Path.GetFullPath(path), out var removed) && offset > removed.Kept && offset <= removed.Removed
-            ? removed.Kept
-            : offset;
+    // The offset to read a journal up to, for a reader that noted the stamp of the journal before its last record was
+    // removed: the records written since start where that record did, before the length it noted. A stamp noted
+    // later is of the journal without that record, whatever its length: its length is the offset.
+    internal long EndBeforeRemovedRecord(string path, JournalStamp noted)
+        => _removedEnds.TryGetValue(Path.GetFullPath(path), out var removed) && removed.Before == noted ? removed.Kept : noted.Length;
 
     // What a look at the end of a journal did: whether it is settled (false when another writer changed the end
-    // meanwhile), and the bytes that were removed, from Kept to Removed, when a record was.
-    private readonly record struct EndRepair(bool Settled, long Kept = 0, long? Removed = null);
+    // meanwhile), the bytes that were removed, from Kept to Removed, when a record was, and whether the journal has
+    // nothing to settle: an encoding whose line ends are not looked for, or no record after its byte order mark.
+    private readonly record struct EndRepair(bool Settled, long Kept = 0, long? Removed = null, bool LeftAsItIs = false);
 
     // After a write that ended with a line end, or a look at the end of the journal: its stamp, remembered.
     private JournalStamp? EndsWhole(string path)
@@ -575,14 +592,13 @@ internal sealed class AgentSessionJournalFile
         if ((read >= 2 && ((block[0] == 0xff && block[1] == 0xfe) || (block[0] == 0xfe && block[1] == 0xff)))
             || (read == 4 && block[0] == 0 && block[1] == 0 && block[2] == 0xfe && block[3] == 0xff))
         {
-            return new(true);
+            return new(true, LeftAsItIs: true);
         }
 
         var kept = length;
         var start = read >= 3 && block[0] == 0xef && block[1] == 0xbb && block[2] == 0xbf ? 3L : 0L;
         if (last != (byte)'\r')
         {
-            var final = last;
             // The last record starts after the last line end: a line feed, or a carriage return alone, which ends a
             // line for the readers of text (the serializer writes neither inside a record).
             last = 0;
@@ -605,18 +621,15 @@ internal sealed class AgentSessionJournalFile
 
             if (start == length)
             {
-                return new(true);
+                return new(true, LeftAsItIs: true);
             }
 
-            // A record is removed only once it is known to be cut. One that ends with a byte no object ends with is,
-            // whatever its size; any other is read whole to know. One too large to read is given its line end unread:
-            // left cut inside the journal, it is an error for the page that holds it, and nothing is lost.
+            // A record is removed only once it is known to be cut: it is read whole to know. One too large to read is
+            // given its line end unread: left cut inside the journal, it is an error for the page that holds it, and
+            // nothing is lost.
             var whole = false;
             var carriageReturn = false;
-            if (length - start > AgentJournalHistoryReader.TimelineRecordBytes && final is not ((byte)'}' or (byte)' ' or (byte)'\t' or 0))
-            {
-            }
-            else if (length - start > Array.MaxLength)
+            if (length - start > Array.MaxLength)
             {
                 whole = true;
             }
@@ -669,10 +682,11 @@ internal sealed class AgentSessionJournalFile
 
     // Whether a last record without its line end is whole, and how many of its bytes are the record. Zeros can stand
     // for the line end alone, in place of bytes that were never written: the record before them is whole, and stays
-    // (with the carriage return a journal written on Windows ends its lines with, when it was written).
+    // (with the carriage return a journal written on Windows ends its lines with, when it was written). So it is when
+    // a later write that was cut too follows the zeros: the serializer writes no zero inside a record.
     private static (bool Whole, int Size, bool CarriageReturn) ExamineLastRecord(ReadOnlySpan<byte> record)
     {
-        var body = record.TrimEnd((byte)0);
+        var body = record.IndexOf((byte)0) is >= 0 and var zero ? record[..zero] : record;
         var carriageReturn = body.Length < record.Length && body.Length > 0 && body[^1] == (byte)'\r';
         return (body.Length > 0 && AgentJournalJoinedRecords.IsWholeRecord(carriageReturn ? body[..^1] : body), body.Length, carriageReturn);
     }

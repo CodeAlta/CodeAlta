@@ -483,7 +483,9 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
     /// <param name="cancellationToken">Cancels lookup, gate admission and asynchronous reads.</param>
     /// <returns>At most 100 physical records' projected events and an optional continuation.</returns>
     /// <remarks>
-    /// Journal input is bounded to 256 KiB plus five probe bytes per page; records to 128 KiB.
+    /// Journal input is bounded to 256 KiB plus five probe bytes per page; records to 128 KiB. The one exception is
+    /// a last record too large for a page: up to 8 MiB after its start are scanned for its line end, without which it
+    /// is left out, not decoded.
     /// Only UTF-8 LF/CRLF journals are supported here. Existing complete-history readers are unchanged.
     /// Lookup retains normal cache errors and directory discovery; those costs are not bounded by paging.
     /// Containment guards the history open, not earlier cache existence probes or copied-cache metadata.
@@ -1096,6 +1098,19 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         var path = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (path is null) return null;
         try { return new FileInfo(path).Length; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>Gets the stamp of the journal of a session: its length and when it was last written.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="cancellationToken">Cancels the lookup.</param>
+    /// <returns>The stamp, or null when the session has no journal.</returns>
+    /// <exception cref="ArgumentException"><paramref name="sessionId"/> is empty.</exception>
+    internal async Task<JournalStamp?> GetJournalStampAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        var path = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (path is null) return null;
+        try { return JournalStamp.Read(path); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
