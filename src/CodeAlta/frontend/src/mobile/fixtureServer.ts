@@ -509,7 +509,7 @@ export function workItem(id: string, title: string, projectId: string, extra: Pa
 export const fixtureRemoteFeatures: readonly string[] = ["sessions.read", "provider", "archive", "jobs", "jobs.stop", "questions", "permissions"];
 
 /** What this computer offers. */
-export const fixtureLocalFeatures: readonly string[] = [...fixtureRemoteFeatures, "attachments", "linked-files", "reviews", "takeover", "worktree-choice"];
+export const fixtureLocalFeatures: readonly string[] = [...fixtureRemoteFeatures, "attachments", "linked-files", "reviews", "takeover", "worktree-choice", "work-items"];
 
 /**
  * The machines of a phone that reaches two others: this computer, `m2` (online, direct) and `m3` (offline since a while). `deviceId` of

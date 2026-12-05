@@ -897,7 +897,7 @@ public sealed partial class MobileServerTests
         /// <summary>The pairing token of the QR code.</summary>
         internal string Token => Access.PairingToken!;
 
-        internal static async Task<Fixture> StartAsync(IPluginMachineService? machines = null, Func<bool>? enabled = null, FakeSpaces? scope = null)
+        internal static async Task<Fixture> StartAsync(IPluginMachineService? machines = null, Func<bool>? enabled = null, FakeSpaces? scope = null, bool workItems = true)
         {
             var port = FreePort.Next();
             var alta = new FakeAlta();
@@ -924,7 +924,7 @@ public sealed partial class MobileServerTests
             {
                 Port = port, Access = access, Hosts = () => ["desk.tail1234.ts.net:2584"], Files = files, Sessions = sessions,
                 // An answer the session takes long to take is said pending at once: no test waits the seconds of a phone.
-                Api = api, Search = new MobileSearch(alta, sessions), Asks = mobileAsks, Permissions = mobilePermissions, Live = live, Push = push, Machines = router, Logger = XenoAtom.Logging.LogManager.GetLogger("mobile-tests"),
+                Api = api, Search = new MobileSearch(alta, sessions), Asks = mobileAsks, Permissions = mobilePermissions, Live = live, Push = push, Machines = router, Logger = XenoAtom.Logging.LogManager.GetLogger("mobile-tests"), WorkItems = workItems,
             });
             await server.StartAsync(default);
             var client = new HttpClient(new HttpClientHandler { UseCookies = true }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };

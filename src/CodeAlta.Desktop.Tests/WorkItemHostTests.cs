@@ -524,6 +524,16 @@ public sealed class WorkItemHostTests
             Assert.AreEqual(named.SessionId, items.GetLink(project.Id, WorkItemKinds.Plan, plan.Id)?.Runner);
             Assert.AreEqual("Mine", (await host.RuntimeService.GetSessionTitleAsync(named.SessionId))?.Title);
 
+            // A task that was set aside is in progress once given, as after `alta task start`: nothing offers to start it again
+            // before its session says it does it.
+            var aside = items.CreateTask(project, new WorkTaskDraft("Set aside", null, null, "Body."), proposedBy: null).Task!;
+            Assert.IsTrue(items.SetTaskStatus(project, aside.Id, WorkTaskStatus.Later));
+            provider.Script(Answer());
+            var asideGiven = await commands.InvokeAsync(["task", "give", aside.Id, "--session", named.SessionId, "--project", project.Id], caller: AltaCallerIdentity.Cli);
+            Assert.AreEqual(AltaExitCodes.Success, asideGiven.ExitCode, asideGiven.Transcript);
+            await IdleAsync(named, 3);
+            Assert.AreEqual((WorkTaskStatus.Pending, named.SessionId), (items.GetTask(project, aside.Id)!.Status, items.GetLink(project.Id, WorkItemKinds.Task, aside.Id)?.Runner));
+
             // What cannot carry the item out is refused before anything is sent, and nobody is recorded for it.
             var other = items.CreateTask(project, new WorkTaskDraft("Another one", null, null, "Body."), proposedBy: null).Task!;
             var chat = await host.Commands.CreateDraftSessionAsync(null, provider.Descriptor, "A chat");
@@ -551,7 +561,7 @@ public sealed class WorkItemHostTests
             Assert.AreNotEqual(AltaExitCodes.Success, denied.ExitCode, denied.Transcript);
             Assert.AreEqual(before, await host.RuntimeService.GetSessionTitleAsync(elsewhere.SessionId), "a refused send names nothing");
             Assert.IsNull(items.GetLink(project.Id, WorkItemKinds.Task, other.Id)?.Runner);
-            Assert.AreEqual(2, asked.Count, "nothing more was sent");
+            Assert.AreEqual(3, asked.Count, "nothing more was sent");
         }
         finally
         {

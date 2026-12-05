@@ -63,23 +63,57 @@ public sealed partial class MobileServerTests
     }
 
     [TestMethod]
-    public async Task AStartMadeAgain_CreatesOneSession_AndGivesTheItemOnce()
+    public async Task AStartMadeAgain_StartsNothingMore_AndIsToldTheItemHasItsSession()
     {
         const string Task = "2026-11-08-fix-the-parser-p53b";
         await using var fixture = await Fixture.StartAsync(new Machines(), scope: new FakeSpaces("personal"));
+        // As alta: once the task is given, it is in progress with its session.
+        var given = false;
         fixture.Alta.Answer("project list --detailed --space personal", FakeAlta.Project("p1", "Parser", "C:\\code\\parser", "personal"))
-            .Answer($"task show {Task} --project p1", new JsonObject { ["type"] = "alta.task", ["id"] = Task, ["projectId"] = "p1", ["title"] = "Fix the parser", ["status"] = "pending" })
-            .Answer("session create", new JsonObject { ["type"] = "alta.session.created", ["sessionId"] = "new-1" });
+            .Answer($"task show {Task} --project p1", (_, _) =>
+            {
+                var task = new JsonObject { ["type"] = "alta.task", ["id"] = Task, ["projectId"] = "p1", ["title"] = "Fix the parser", ["status"] = given ? "in-progress" : "pending" };
+                if (given) task["sessionId"] = "new-1";
+                return FakeAlta.Transcript(0, task);
+            })
+            .Answer("session status new-1", FakeAlta.Status("new-1", "p1", "personal"))
+            .Answer("session create", new JsonObject { ["type"] = "alta.session.created", ["sessionId"] = "new-1" })
+            .Answer("task give", (_, _) => { given = true; return FakeAlta.Transcript(0); });
         await fixture.SignInAsync();
 
-        // The answer of the first request was lost: the phone makes the same one again, under the id it chose once.
+        // The same request made again, under the id the phone chose once, and a second tap under another one.
         fixture.Client.DefaultRequestHeaders.Add("X-Alta-Request-Id", "3c113744-8e75-491c-a87c-e22b228cc987");
         using var first = await fixture.PostAsync($"/api/work/p1/task/{Task}/start", new JsonObject { ["tier"] = "standard" });
         using var again = await fixture.PostAsync($"/api/work/p1/task/{Task}/start", new JsonObject { ["tier"] = "standard" });
+        fixture.Client.DefaultRequestHeaders.Remove("X-Alta-Request-Id");
+        using var tapped = await fixture.PostAsync($"/api/work/p1/task/{Task}/start", new JsonObject { ["tier"] = "standard" });
 
-        foreach (var answer in (HttpResponseMessage[])[first, again])
-            Assert.AreEqual("new-1", (string?)JsonNode.Parse(await answer.Content.ReadAsStringAsync())!["id"]);
+        Assert.AreEqual("new-1", (string?)JsonNode.Parse(await first.Content.ReadAsStringAsync())!["id"]);
+        foreach (var answer in (HttpResponseMessage[])[again, tapped])
+        {
+            Assert.AreEqual(HttpStatusCode.BadRequest, answer.StatusCode);
+            Assert.AreEqual("A session already carries it out.", (string?)JsonNode.Parse(await answer.Content.ReadAsStringAsync())!["error"]);
+        }
+
         Assert.AreEqual(1, fixture.Alta.CallsOf("session create").Length);
-        Assert.AreEqual(1, fixture.Alta.CallsOf("task give").Length, "the item is given once, as a prompt is sent once");
+        Assert.AreEqual(1, fixture.Alta.CallsOf("task give").Length);
+    }
+
+    [TestMethod]
+    public async Task AComputerThatServesNoWorkItems_HasNoneOfTheirRoutes()
+    {
+        // A node: the commands of its page know neither tasks nor plans.
+        await using var fixture = await Fixture.StartAsync(scope: new FakeSpaces("personal"), workItems: false);
+        fixture.Alta.Answer("project list --detailed --space personal", FakeAlta.Project("p1", "Parser", "C:\\code\\parser", "personal"));
+        await fixture.SignInAsync();
+
+        using var list = await fixture.Client.GetAsync("/api/work");
+        using var item = await fixture.Client.GetAsync("/api/work/p1/task/x");
+        using var start = await fixture.PostAsync("/api/work/p1/task/x/start", new JsonObject());
+        foreach (var answer in (HttpResponseMessage[])[list, item, start]) Assert.AreEqual(HttpStatusCode.NotFound, answer.StatusCode);
+        Assert.IsFalse(fixture.Alta.Calls.Any(static call => call.Args[0] is "task" or "plan"));
+        // The sessions are served as before.
+        using var sessions = await fixture.Client.GetAsync("/api/sessions");
+        Assert.AreEqual(HttpStatusCode.OK, sessions.StatusCode);
     }
 }

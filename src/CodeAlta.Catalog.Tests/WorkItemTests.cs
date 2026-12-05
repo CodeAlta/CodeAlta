@@ -217,6 +217,7 @@ public sealed class WorkItemTests
         Assert.AreEqual(task.Id, items.FindTasks(project, task.Id).Single().Id);
         Assert.AreEqual(task.Id, items.FindTasks(project, shortId).Single().Id);
         Assert.AreEqual(task.Id, items.FindTasks(project, " " + shortId.ToUpperInvariant() + " ").Single().Id, "What a person types is taken as it is meant.");
+        Assert.AreEqual(task.Id, items.FindTasks(project, shortId + ".md").Single().Id, "A short id written as the name of a file names its task too.");
         Assert.IsEmpty(items.FindTasks(project, shortId == "2222" ? "3333" : "2222"));
         Assert.IsEmpty(items.FindTasks(project, "../" + task.Id));
 

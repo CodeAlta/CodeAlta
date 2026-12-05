@@ -180,3 +180,33 @@ test("the phone lists the work items of the computer, opens one from the list, f
     assert.deepEqual(phone.failures, []);
   } finally { await phone.close(); }
 });
+
+test("a computer that serves no work items, such as a node, shows none of them on the phone", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  const now = new Date().toISOString();
+  const phone = await openPhone(server => {
+    // This computer alone, saying what it offers: what a node offers, without the work items.
+    server.state.machines = [{ id: "local", deviceId: "device-local", name: "NODE", this: true, state: "online", path: null, lastSeen: null, can: { view: true, drive: true, start: true },
+      features: ["sessions.read", "provider", "archive", "jobs", "jobs.stop", "permissions"], waiting: 0 }];
+    server.state.sessions = [session("s1", "Review the parser", "p1", 1)];
+    server.state.events.set("s1", [{ seq: 1, at: now, kind: "assistant.message", activityId: null, text: `I proposed \`q9rh\`, and the plan is [ready](.alta/plans/${plan}.md).` }]);
+    server.state.linkedFiles.set(`s1/1/.alta/plans/${plan}.md`, "# Speed up the list");
+    server.state.work = [workItem(provider, "Report the provider error", "p1"), workItem(plan, "Speed up the list", "p1", { kind: "plan" })];
+  }, shots);
+  const { server, evaluate, waitFor, click } = phone;
+  try {
+    await phone.signIn();
+    assert.equal(await evaluate(`document.getElementById("work-link").hidden`), true, "no link to the work items");
+    // Their address shows the sessions, and asks the computer nothing.
+    await evaluate(`location.hash = "#/work"`);
+    await waitFor(`!document.getElementById("home").hidden && document.getElementById("work").hidden`, "the sessions");
+    // In a session, a task named in code stays code, and a link to the file of a plan is a link to a file, which a node does not hand over.
+    await click('#sessions .row[data-id="s1"] .card-link');
+    await waitFor(`document.querySelector('#timeline a[href$=".md"]')`, "the answer");
+    await click('#timeline a[href$=".md"]');
+    await waitFor(`!document.getElementById("toast").hidden && document.getElementById("toast").textContent.includes("does not hand over the files")`, "what a link to a file says on a node");
+    assert.equal(await evaluate("location.hash"), "#/session/s1");
+    assert.equal(await evaluate(`document.querySelectorAll("#timeline code[data-task-ref]").length`), 0);
+    assert.deepEqual(server.requests.filter(request => request.path.startsWith("/api/work")), []);
+    assert.deepEqual(phone.failures, []);
+  } finally { await phone.close(); }
+});

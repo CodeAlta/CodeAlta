@@ -736,6 +736,13 @@ internal sealed partial class BuiltInAltaCommandContributor
             return sent;
         }
 
+        // As `alta task start` by that session: a task that was set aside or closed waits again, and the session does it. Until
+        // then it would still be offered to start, and a second session would be given it.
+        if (kind == WorkItemKinds.Task && items.GetTask(project, itemId) is { Status: not WorkTaskStatus.Pending })
+        {
+            items.SetTaskStatus(project, itemId, WorkTaskStatus.Pending);
+        }
+
         items.SetRunner(project.Id, kind, itemId, session.SessionId);
         // A session nobody named is named for what it does, as the one the Work items tab creates: once it took the item, never
         // when the send was refused. The item is given whether or not the provider of the session lets it be named now.

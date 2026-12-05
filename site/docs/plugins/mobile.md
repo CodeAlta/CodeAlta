@@ -89,7 +89,7 @@ The computer must stay on with CodeAlta Desktop and the Mobile plugin running, a
 - **Start** opens the new-session form with the item in place of the prompt, in the project of the item: choose a tier or a model and its effort, and in **⋯** the agent prompt, the provider, the permissions and a worktree of its own, then **Start**. The session gets the prompt a start from the Work items tab sends, takes the title of the item, and opens. The item is then **In progress**.
 - **The other buttons** are those of the Work items tab. For a task: **Backlog**, **Back to Inbox**, **Mark done** and **Dismiss**. For a plan: **Mark ready**, **Mark done**, and **Reopen** once it is done. **Mark done** and **Dismiss** ask again in the button before they act, since the [settings](../work-items.md#files) may delete the file of the item.
 
-Creating a task, its tags, the review of a plan, removing an item and **Do it in this session** are on the computer.
+Creating a task, its tags, the review of a plan, removing an item and **Do it in this session** are on the computer. The page of [a node](#on-a-node) has no work items.
 
 ## On a node
 
@@ -112,7 +112,7 @@ The commands go through the node's local control, so they need the node running 
 
 What a node's page does:
 
-- It shows the sessions of that machine only, the way a desktop shows its own, and it **answers permission requests**. The agents of a node cannot ask questions or request reviews, so the page has none of them.
+- It shows the sessions of that machine only, the way a desktop shows its own, and it **answers permission requests**. The agents of a node cannot ask questions or request reviews, so the page has none of them. It has no [work items](#work-items) either: a task named in a message stays plain code.
 - A session the phone starts or prompts is run as the work of a paired computer is: under the policy of the machine, in a worktree of its own, within its budgets and seats. Files and photos do not go with a prompt.
 - **A node that other people use does not serve the page.** A phone has the access of the owner of the machine, with no person attached: a node that lets other people in (a team machine, a person it invited) refuses to turn it on, and stops serving when it becomes one.
 - It reaches phones through Tailscale or a Dev Tunnel, as a desktop does; when something keeps phones out, `altanode mobile` says what and how to fix it.

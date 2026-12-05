@@ -144,8 +144,9 @@ public sealed partial class WorkItemService
             }
         }
 
-        var shortId = reference.Trim().ToLowerInvariant();
-        return WorkItemFiles.IsShortId(shortId) ? [.. ListTasks(project).Where(candidate => candidate.ShortId == shortId)] : [];
+        // A short id is written alone, or as the name of a file (`p53b.md`), as an id is.
+        var shortId = WorkItemFiles.IdsOf(reference).Select(static id => id.ToLowerInvariant()).FirstOrDefault(static id => WorkItemFiles.IsShortId(id));
+        return shortId is not null ? [.. ListTasks(project).Where(candidate => candidate.ShortId == shortId)] : [];
     }
 
     private static string ShortSuffix()

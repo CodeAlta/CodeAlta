@@ -6,6 +6,7 @@ using CodeAlta.Plugins.Abstractions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -54,6 +55,9 @@ internal sealed record MobileServerOptions
 
     /// <summary>Gets the host's confined, opt-in machine router; null in a local-only fixture.</summary>
     public MobileMachines? Machines { get; init; }
+
+    /// <summary>Gets whether the tasks and the plans of this computer are served: not by a node, whose page has no commands for them.</summary>
+    public bool WorkItems { get; init; } = true;
 
     /// <summary>Gets the log of the plugin.</summary>
     public required XenoAtom.Logging.Logger Logger { get; init; }
@@ -194,20 +198,7 @@ internal sealed partial class MobileServer : IAsyncDisposable
         // The search of this computer's sessions, of the projects the phone keeps to: ?q=words&project=a&project=b.
         api.MapGet("/search", async (string? q, string[]? project, CancellationToken ct) =>
             Json(await _options.Search.SearchAsync(q, project, ct).ConfigureAwait(false)));
-        // The tasks and the plans of this computer, of the projects the phone keeps to: ?project=a&project=b. Each route finds the
-        // project among those the phone sees before it reads or changes anything.
-        api.MapGet("/work", async (string[]? project, CancellationToken ct) => Json(await _options.Api.WorkItemsAsync(project, ct).ConfigureAwait(false)));
-        api.MapGet("/work/{projectId}/{kind}/{id}", async (string projectId, string kind, string id, CancellationToken ct) =>
-            Json(await _options.Api.WorkItemAsync(projectId, kind, id, ct).ConfigureAwait(false), UnknownWorkItem));
-        api.MapPost("/work/{projectId}/{kind}/{id}/act", async (string projectId, string kind, string id, HttpRequest request, CancellationToken ct) =>
-            await BodyAsync(request, ct).ConfigureAwait(false) is { } body
-                ? Json(await _options.Api.ActOnWorkItemAsync(projectId, kind, id, body, ct).ConfigureAwait(false), UnknownWorkItem) : Invalid());
-        api.MapPost("/work/{projectId}/{kind}/{id}/start", async (string projectId, string kind, string id, HttpRequest request, CancellationToken ct) =>
-        {
-            var actions = await LocalActionsAsync(request, ct).ConfigureAwait(false);
-            return await BodyAsync(request, ct).ConfigureAwait(false) is { } body
-                ? Json(await actions.StartWorkItemAsync(projectId, kind, id, body, ct).ConfigureAwait(false), UnknownWorkItem) : Invalid();
-        });
+        if (_options.WorkItems) MapWorkItems(api);
         api.MapGet("/sessions/{id}", async (string id, CancellationToken ct) => Json(await _options.Sessions.GetAsync(id, ct).ConfigureAwait(false)));
         api.MapGet("/sessions/{id}/events", async (string id, long? since, CancellationToken ct) =>
             Json(await _options.Sessions.EventsAsync(id, Math.Max(0, since ?? 0), ct).ConfigureAwait(false)));
@@ -292,6 +283,27 @@ internal sealed partial class MobileServer : IAsyncDisposable
 
         // Server-sent events: the state of each session as it changes. The page opens the stream again when it closes.
         api.MapGet("/events", StreamAsync);
+    }
+
+    /// <summary>What this computer says it offers when it serves its tasks and its plans: the page shows them only then.</summary>
+    internal const string WorkItemsFeature = "work-items";
+
+    // The tasks and the plans of this computer, of the projects the phone keeps to: ?project=a&project=b. Each route finds the
+    // project among those the phone sees before it reads or changes anything.
+    private void MapWorkItems(RouteGroupBuilder api)
+    {
+        api.MapGet("/work", async (string[]? project, CancellationToken ct) => Json(await _options.Api.WorkItemsAsync(project, ct).ConfigureAwait(false)));
+        api.MapGet("/work/{projectId}/{kind}/{id}", async (string projectId, string kind, string id, CancellationToken ct) =>
+            Json(await _options.Api.WorkItemAsync(projectId, kind, id, ct).ConfigureAwait(false), UnknownWorkItem));
+        api.MapPost("/work/{projectId}/{kind}/{id}/act", async (string projectId, string kind, string id, HttpRequest request, CancellationToken ct) =>
+            await BodyAsync(request, ct).ConfigureAwait(false) is { } body
+                ? Json(await _options.Api.ActOnWorkItemAsync(projectId, kind, id, body, ct).ConfigureAwait(false), UnknownWorkItem) : Invalid());
+        api.MapPost("/work/{projectId}/{kind}/{id}/start", async (string projectId, string kind, string id, HttpRequest request, CancellationToken ct) =>
+        {
+            var actions = await LocalActionsAsync(request, ct).ConfigureAwait(false);
+            return await BodyAsync(request, ct).ConfigureAwait(false) is { } body
+                ? Json(await actions.StartWorkItemAsync(projectId, kind, id, body, ct).ConfigureAwait(false), UnknownWorkItem) : Invalid();
+        });
     }
 
     private async Task<MobileApi> LocalActionsAsync(HttpRequest request, CancellationToken cancellationToken)

@@ -58,8 +58,8 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
     private readonly TimeSpan _promptPatience = promptPatience ?? DefaultPromptPatience;
 
     // The work items whose start is under way, each until that start succeeded or failed: one set for the requests that each
-    // bind this to their own alta.
-    private readonly ConcurrentDictionary<string, byte> _workStarts = workStarts ?? new(StringComparer.OrdinalIgnoreCase);
+    // bind this to their own alta, and for the servers the plugin starts one after the other. An item is named as alta names it.
+    private readonly ConcurrentDictionary<string, byte> _workStarts = workStarts ?? new(StringComparer.Ordinal);
 
     internal IPluginAltaService Alta => alta;
     internal MobileApi Rebind(IPluginAltaService service, MobileSessions page) => new(service, page, _attachmentsDirectory, _clock, _promptPatience, _workStarts);

@@ -68,6 +68,8 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
     private readonly bool _hasConversationIndex;
     private readonly MobileLive _live;
     private readonly MobilePushEvents _pushEvents = new();
+    // The work items whose start is under way: a server that starts again (another port) still finds them being started.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _workStarts = new(StringComparer.Ordinal);
     private volatile MobilePush? _push;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Lock _canvases = new();
@@ -269,12 +271,14 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         var attachments = Path.Combine(Context.Host.UserDataDirectory, "plugin-data", "mobile");
         Directory.CreateDirectory(attachments);
         MobileApi.RemoveStaleAttachments(attachments);
-        var api = new MobileApi(Services.Alta, sessions, attachments);
+        var api = new MobileApi(Services.Alta, sessions, attachments, workStarts: _workStarts);
         var asks = new MobileAsks(Services.Asks, sessions);
         var permissions = new MobilePermissions(Services.Permissions, sessions, null, Services.Alta);
-        IReadOnlyList<string> features = Context.Host.Frontend == PluginFrontends.Node
+        // A node runs the commands of its page through the admission of its sessions, which knows neither tasks nor plans.
+        var node = Context.Host.Frontend == PluginFrontends.Node;
+        IReadOnlyList<string> features = node
             ? ["sessions.read", "provider", "archive", "jobs", "jobs.stop", "permissions"]
-            : ["sessions.read", "provider", "archive", "jobs", "jobs.stop", "questions", "permissions", "attachments", "linked-files", "reviews", "takeover", "worktree-choice"];
+            : ["sessions.read", "provider", "archive", "jobs", "jobs.stop", "questions", "permissions", "attachments", "linked-files", "reviews", "takeover", "worktree-choice", MobileServer.WorkItemsFeature];
         var machine = new PluginMachine(MobileMachines.Local, Environment.MachineName, "online", null, null, ["view", "drive", "start"], features, 0);
         var machines = new MobileMachines(Services.Machines, Services.Spaces, new(machine, sessions, api, asks, permissions), _live, _pushEvents, () => _settings.ShowOtherMachines);
         _machines = machines;
@@ -282,7 +286,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         {
             Port = port, Access = _access!, IsDeveloper = Context.Host.IsDeveloper, Hosts = () => _state.PublicHost is { } host ? [host] : [],
             Files = Services.AppFiles, Sessions = sessions, Api = api, Search = new MobileSearch(Services.Alta, sessions, _hasConversationIndex),
-            Asks = asks, Permissions = permissions, Live = _live, Push = _push, Machines = machines, Logger = Logger,
+            Asks = asks, Permissions = permissions, Live = _live, Push = _push, Machines = machines, Logger = Logger, WorkItems = !node,
         });
         try
         {

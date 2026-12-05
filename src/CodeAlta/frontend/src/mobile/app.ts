@@ -380,6 +380,8 @@ export function startMobile(window: Window & typeof globalThis) {
   let barPage: BarPage = "home";
   // The work items are this computer's: their list keeps to the projects of its list of sessions, chosen while that list is shown.
   const localList = () => sessions.scope === null || isLocalMachine(sessions.scope);
+  // A computer that serves no work items says so with what it offers: a node, whose page has no commands for them.
+  const offersWork = () => abilityOf(sessionKey(localMachineId, "-"), null, machines, Date.now()).offers("work-items");
   const showFilterButton = () => { filterButton.hidden = barPage === "session" || barPage === "work-item" || sessions.scope === allMachines || barPage === "work" && !localList(); };
   function showFilter() {
     const chosen = sessions.filter;
@@ -402,7 +404,7 @@ export function startMobile(window: Window & typeof globalThis) {
   };
   function showScope() {
     const where = $("scope-where");
-    $("work-link").hidden = signedOut || !localList();
+    $("work-link").hidden = signedOut || !localList() || !offersWork();
     where.replaceChildren();
     if (!sessions.machine && sessions.scope === null) return;
     const scope = sessions.scope;
@@ -539,7 +541,7 @@ export function startMobile(window: Window & typeof globalThis) {
   // chips that open them, and a link to the file of a task or a plan opens the item. The open tasks of the project are read when
   // a session of it opens, at most once a minute.
   const taskNames = new Map<string, { at: number; index: ReadonlyMap<string, ReadonlyMap<string, WorkItem>> }>();
-  const workProject = (id: string | null) => id && isLocalMachine(machineOf(id)) ? sessions.view(id)?.projectId ?? null : null;
+  const workProject = (id: string | null) => id && isLocalMachine(machineOf(id)) && offersWork() ? sessions.view(id)?.projectId ?? null : null;
   function dressTasks(root: HTMLElement) {
     const project = workProject(detail.id), index = project ? taskNames.get(project)?.index : undefined;
     dressTaskReferences<WorkItem>(root, index ? text => findTaskReference(index, project, text) : null, item => `${workKindLabel(item)} ${item.title}: ${workStatusLabel(item)}`);
@@ -2115,7 +2117,7 @@ export function startMobile(window: Window & typeof globalThis) {
     const opened = parseSessionHash(hash);
     let id: string | null = opened === null ? null : localKey(opened, machines.find(m => m.this)?.deviceId);
     // The work items: their list, one item, or the new-session form that starts one.
-    const work = signedOut ? null : parseWorkHash(hash);
+    const work = signedOut || !offersWork() ? null : parseWorkHash(hash);
     const creating = (hash === "#/new" || work?.page === "start") && !signedOut;
     if (signedOut) id = null;
     if (id !== detail.id) {

@@ -51,6 +51,20 @@ public sealed class MobileWorkItemsTests
     }
 
     [TestMethod]
+    public async Task EveryTaskOfTheList_IsWhereItIsWhenOpened_HoweverManySessionsCarriedTasksOut()
+    {
+        // Forty tasks, each left by a session that was deleted since: none is in progress, in the list as when it is opened.
+        var tasks = Enumerable.Range(0, 40).Select(static index => Task($"2026-11-08-task-{index:00}-ab{index:00}", "p1", status: "in-progress", session: $"gone-{index}")).ToArray();
+        var alta = Alta().Answer("task list --project p1", tasks).Answer($"task show {tasks[39]["id"]} --project p1", tasks[39]);
+        var api = Api(alta);
+
+        var listed = (await api.WorkItemsAsync(["p1"], default))["items"]!.AsArray();
+        Assert.AreEqual(40, listed.Count);
+        Assert.IsTrue(listed.All(static item => (string?)item!["stage"] == "todo"), "the link to a session that is gone says nothing, for every task");
+        Assert.AreEqual("todo", (string?)(await api.WorkItemAsync("p1", "task", (string)tasks[39]["id"]!, default))!["item"]!["stage"]);
+    }
+
+    [TestMethod]
     public async Task AnItem_IsReadWithItsText_AndOneOfAProjectThePhoneDoesNotSeeIsUnknown()
     {
         var alta = Alta().Answer($"task show {Parser} --project p1", Task(Parser, "p1", markdown: "## Why\n\nIt fails."))
@@ -100,6 +114,14 @@ public sealed class MobileWorkItemsTests
         alta.Answer("task dismiss gone", (_, _) => { alta.Answer("task show gone --project p1", (_, _) => FakeAlta.Transcript(0)); return FakeAlta.Transcript(0); });
         var dismissed = await api.ActOnWorkItemAsync("p1", "task", "gone", new JsonObject { ["action"] = "dismiss" }, default);
         Assert.AreEqual((true, true), ((bool)dismissed!["ok"]!, dismissed["item"] is null));
+
+        // The file of an item is gone, and its id now names another item by the name of its file (`notes.md` is the file of the
+        // task `notes`): the item is gone all the same, and the phone is not handed the other one.
+        var deleted = false;
+        alta.Answer("task show notes.md --project p1", (_, _) => FakeAlta.Transcript(0, Task(deleted ? "notes" : "notes.md", "p1")))
+            .Answer("task dismiss notes.md", (_, _) => { deleted = true; return FakeAlta.Transcript(0); });
+        var other = await api.ActOnWorkItemAsync("p1", "task", "notes.md", new JsonObject { ["action"] = "dismiss" }, default);
+        Assert.AreEqual((true, true), ((bool)other!["ok"]!, other["item"] is null), "never another item in the place of the one that went");
 
         // What alta refuses is said; what is no action of the kind, or names an item the phone does not see, runs nothing.
         alta.Answer($"task complete {Parser}", (_, _) => FakeAlta.Transcript(1, new JsonObject { ["type"] = "alta.error", ["message"] = "The file of the task could not be changed." }));
@@ -164,7 +186,8 @@ public sealed class MobileWorkItemsTests
             // The session takes its time to be created, then the item to be given to it.
             .Answer("session create", (_, _) => { creating.TrySetResult(); return created.Task; })
             .Answer("task give", (_, _) => giving.Task);
-        var api = new MobileApi(alta, new MobileSessions(alta, new FakeSpaces("personal"), new MobileLive()), clock: clock, promptPatience: TimeSpan.FromSeconds(50));
+        var starts = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        var api = new MobileApi(alta, new MobileSessions(alta, new FakeSpaces("personal"), new MobileLive()), clock: clock, promptPatience: TimeSpan.FromSeconds(50), workStarts: starts);
         async Task<string?> RefusalAsync(string id) => (string?)(await api.StartWorkItemAsync("p1", "task", id, new JsonObject(), default).WithinAsync(TestTime.Seconds(20)))!["error"];
 
         var first = api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default);
@@ -181,6 +204,9 @@ public sealed class MobileWorkItemsTests
         Assert.AreEqual(("new-1", true), ((string?)pending!["id"], (bool?)pending["pending"]));
         clock.Advance(TimeSpan.FromMinutes(10));
         Assert.AreEqual("It is being started.", await RefusalAsync(Parser), "no timer ends the start of an item");
+        // Nor does a server that starts again, which is given the starts under way: the plugin keeps them, not its server.
+        var restarted = new MobileApi(alta, new MobileSessions(alta, new FakeSpaces("personal"), new MobileLive()), workStarts: starts);
+        Assert.AreEqual("It is being started.", (string?)(await restarted.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default))!["error"]);
         Assert.AreEqual(1, alta.CallsOf("session create").Length);
 
         // Given: the next start finds the item with its session.

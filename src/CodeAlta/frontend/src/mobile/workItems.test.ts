@@ -64,7 +64,9 @@ test("a link to the file of a task or a plan names it and the folder it is in", 
   assert.deepEqual(workItemLink("C:\\code\\parser\\.alta\\plans\\2026-10-07-task-cards.md#L12"), { kind: "plan", id: "2026-10-07-task-cards", folder: "C:\\code\\parser" });
   assert.deepEqual(workItemLink("/home/me/parser/.alta/plans/a%20plan.md:40"), { kind: "plan", id: "a plan", folder: "/home/me/parser" });
   assert.deepEqual(workItemLink("../other/.alta/tasks/x.md"), { kind: "task", id: "x", folder: "../other" });
-  for (const href of [null, "", "readme.md", ".alta/tasks/", ".alta/tasks/x.txt", ".alta/tasks/sub/x.md", "alta/tasks/x.md", "https://example.org/.alta/issues/x.md"]) assert.equal(workItemLink(href), null, String(href));
+  for (const href of [null, "", "readme.md", ".alta/tasks/", ".alta/tasks/x.txt", ".alta/tasks/sub/x.md", "alta/tasks/x.md", "https://example.org/.alta/issues/x.md",
+    // Where cases tell folders apart, these are other files.
+    ".ALTA/tasks/x.md", ".alta/Plans/x.md", ".alta/tasks/x.MD"]) assert.equal(workItemLink(href), null, String(href));
 });
 
 test("only a file in the folder of the project is the item of the project: one of a worktree or of another project is the file it is", () => {

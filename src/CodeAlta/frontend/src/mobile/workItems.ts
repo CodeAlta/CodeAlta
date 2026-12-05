@@ -109,10 +109,11 @@ export function workItemLink(href: string | null | undefined): Readonly<{ kind: 
   if (!href) return null;
   let path = href.split("#", 1)[0].replace(/:\d+(?::\d+)?$/u, "");
   try { path = decodeURIComponent(path); } catch { /* Not escapes: the path is as it is written. */ }
-  const found = /^(?:(.*)[\\/])?\.alta[\\/](tasks|plans)[\\/]([^\\/]+)\.md$/iu.exec(path);
+  // As the folders are written: on a system that tells cases apart, `.ALTA` is another folder.
+  const found = /^(?:(.*)[\\/])?\.alta[\\/](tasks|plans)[\\/]([^\\/]+)\.md$/u.exec(path);
   if (!found) return null;
   const folder = (found[1] ?? "").replace(/^\.(?:[\\/]|$)/u, "");
-  return { kind: found[2].toLowerCase() === "tasks" ? "task" : "plan", id: found[3], folder };
+  return { kind: found[2] === "tasks" ? "task" : "plan", id: found[3], folder };
 }
 
 /**
