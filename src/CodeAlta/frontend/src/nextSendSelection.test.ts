@@ -33,6 +33,19 @@ test("the effort the details of a model show is the one a next Send takes, also 
     assert.equal(await applyCatalogNextSend({ ...target, reasoningEffort: shown }, admission, async () => choices, store), "applied");
     assert.equal(store.get("epoch", "one", choices)?.reasoningEffort, shown, chosen);
   }
+
+  // The host is read again when the model is applied. An effort it no longer offers for the model is refused, not
+  // replaced by another one behind the back of what was shown; a model that lists no effort any more takes none.
+  const changed = (efforts: string[], startEffort: string | null): SessionChoicesResponse =>
+    ({ ...choices, models: choices.models.map(value => value.id === "new" ? { ...value, efforts, startEffort } : value) });
+  const fresh = () => createNextSendSelectionStore(() => null, () => {});
+  assert.equal(await applyCatalogNextSend({ ...target, reasoningEffort: "Low" }, admission, async () => changed(["High"], "High"), fresh()), "unavailable");
+  const kept = fresh();
+  assert.equal(await applyCatalogNextSend({ ...target, reasoningEffort: "Low" }, admission, async () => changed(["Low", "High"], "High"), kept), "applied");
+  assert.equal(kept.get("epoch", "one", changed(["Low", "High"], "High"))?.reasoningEffort, "Low", "the effort shown, though the model now starts with another");
+  const none = fresh();
+  assert.equal(await applyCatalogNextSend({ ...target, reasoningEffort: "Low" }, admission, async () => changed([], null), none), "applied");
+  assert.equal(none.get("epoch", "one", changed([], null))?.reasoningEffort, null);
 });
 
 test("catalog model handoff preserves session prompt, starts the model with its effort and freezes the next Send", async () => {

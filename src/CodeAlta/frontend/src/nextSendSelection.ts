@@ -143,7 +143,10 @@ export async function applyCatalogNextSend(target: CatalogNextSendTarget,
   if (!stored && selections.current(target.epoch, target.sessionId)) return "selection_changed";
   const current = stored ?? choices.current;
   const next = changeSelection(choices, current, "modelId", target.modelId);
-  const selected = next && target.reasoningEffort ? changeSelection(choices, next, "reasoningEffort", target.reasoningEffort) : next;
+  // The effort was chosen among those the model listed when its details were shown. A model that lists none any more
+  // takes none from there: a selection accepts any effort for such a model, and this one was never offered for it.
+  const listsEfforts = choices.models.some(model => model.id === target.modelId && model.efforts.length > 0);
+  const selected = next && target.reasoningEffort && listsEfforts ? changeSelection(choices, next, "reasoningEffort", target.reasoningEffort) : next;
   if (!selected || !selections.set(target.epoch, target.sessionId, choices, selected)) return "unavailable";
   return "applied";
 }
