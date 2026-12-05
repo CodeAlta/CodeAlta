@@ -167,6 +167,67 @@ public sealed class SessionJournalCutTailTests
         }
     }
 
+    // The rows of a history name their records by their offset. A repair moves no byte: a row read before it still
+    // names its record, and the record that shared its line with the cut one is a row of its own, at its own offset.
+    // The start of that line names no record any more. An offset that named it (the index took the line for a record
+    // before the repair) gets a blank record, as any offset whose record is gone, never an event; and a page asked
+    // with a cursor of before the repair is told that the history changed, so that its reader asks again.
+    [TestMethod]
+    [DynamicData(nameof(CutRecords))]
+    public async Task RowsOfARepairedJournal_NameTheirRecords_AndTheOldStartOfTheLineNamesNone(byte[] cut)
+    {
+        using var temp = TestTempDirectory.Create();
+        var fixture = new Fixture(temp.Path);
+        var store = fixture.CreateStore();
+        var session = await CreateSessionAsync(fixture, store).ConfigureAwait(false);
+        await AppendTurnAsync(store, session, "run-1").ConfigureAwait(false);
+        var time = DateTimeOffset.UtcNow;
+        AgentEvent[] resumed =
+        [
+            new AgentContentCompletedEvent(session.ProviderId, Source, time, new AgentRunId("run-2"), AgentContentKind.User, "user:run-2", null, "Prompt of run-2"),
+            .. RunEvents(session, "run-2", time),
+        ];
+        var lineStart = new FileInfo(fixture.JournalPath).Length;
+        var lines = resumed.Select(static value => System.Text.Encoding.UTF8.GetBytes(value.ToJson() + Environment.NewLine)).ToArray();
+        await using (var journal = new FileStream(fixture.JournalPath, FileMode.Append, FileAccess.Write))
+        {
+            await journal.WriteAsync(cut).ConfigureAwait(false);
+            foreach (var line in lines) await journal.WriteAsync(line).ConfigureAwait(false);
+        }
+
+        // Where each record that was written after the cut starts: the first on the line of the cut record, the others
+        // on lines of their own, as a page read before the repair reported them.
+        var offsets = new long[lines.Length];
+        offsets[0] = lineStart + cut.Length;
+        for (var index = 1; index < lines.Length; index++) offsets[index] = offsets[index - 1] + lines[index - 1].Length;
+        var before = new AgentSessionHistoryCursor(Source, new FileInfo(fixture.JournalPath).Length, File.GetLastWriteTimeUtc(fixture.JournalPath).Ticks, offsets[1]);
+        var restarted = fixture.CreateStore();
+        for (var index = 1; index < lines.Length; index++)
+        {
+            Assert.AreEqual(resumed[index].ToJson(), (await restarted.ReadHistoryRecordAsync(Source, offsets[index], CancellationToken.None).ConfigureAwait(false))!.ToJson());
+        }
+
+        // The lookup at the start of the line meets the joined records, and repairs them.
+        Assert.IsNull(await restarted.ReadHistoryRecordAsync(Source, lineStart, CancellationToken.None).ConfigureAwait(false));
+
+        for (var index = 0; index < lines.Length; index++)
+        {
+            Assert.AreEqual(resumed[index].ToJson(), (await restarted.ReadHistoryRecordAsync(Source, offsets[index], CancellationToken.None).ConfigureAwait(false))!.ToJson());
+        }
+
+        var page = await restarted.ReadTimelinePageAsync(Source, null, CancellationToken.None).ConfigureAwait(false);
+        Assert.IsFalse(page.Entries.Any(entry => entry.Offset >= lineStart && entry.Offset < offsets[0]), "No row names the start of the line, nor the blank lines in place of the cut record.");
+        CollectionAssert.AreEqual(offsets, page.Entries.Where(entry => entry.Offset >= lineStart).Select(static entry => entry.Offset).ToArray());
+        foreach (var entry in page.Entries)
+        {
+            Assert.AreEqual(entry.Event.ToJson(), (await restarted.ReadHistoryRecordAsync(Source, entry.Offset, CancellationToken.None).ConfigureAwait(false))!.ToJson());
+        }
+
+        Assert.IsNull(await restarted.ReadHistoryRecordAsync(Source, lineStart, CancellationToken.None).ConfigureAwait(false), "Still no record there.");
+        var changed = await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() => restarted.ReadHistoryPageAsync(Source, before, CancellationToken.None)).ConfigureAwait(false);
+        Assert.AreEqual("history_changed", changed.Code);
+    }
+
     private sealed record Reads(bool TailOmitted, int Timeline, int TailPage, int ForwardPage, int Events, AgentSessionTurn[] Turns, long EndOffset,
         long HistoryCount, string[] Usage, string? Notes);
 
