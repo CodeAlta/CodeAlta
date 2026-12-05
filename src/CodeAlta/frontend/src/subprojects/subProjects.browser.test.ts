@@ -77,7 +77,7 @@ test("the window of the sub-projects shows each entry, hides one, edits one, add
     assert.equal((await calls()).find(call => call.startsWith("update billing")), "update billing name=Billing service labels=- write=folder");
 
     // The folders that could be added leave out those the map declares.
-    assert.equal(await click(".subprojects-tab:nth-child(3)"), true);
+    assert.equal(await click('.subprojects-tab[data-tab="add"]'), true);
     assert.equal(await until(`document.querySelectorAll(".subprojects-candidates li").length === 1`), true);
     assert.match(await evaluate(`document.querySelector(".subprojects-candidates li").textContent`) as string, /apps\/admin/);
     assert.equal(await click(".subprojects-candidates input"), true);
@@ -87,7 +87,7 @@ test("the window of the sub-projects shows each entry, hides one, edits one, add
     assert.equal(await until(`window.calls.includes("add apps/admin")`), true);
 
     // A new label of the map gets its key from its name.
-    assert.equal(await click(".subprojects-tab:nth-child(2)"), true);
+    assert.equal(await click('.subprojects-tab[data-tab="labels"]'), true);
     assert.equal(await until(`!!document.querySelector(".subprojects-new-label")`), true);
     assert.equal(await click(".subprojects-new-label"), true);
     assert.equal(await until(`!!document.querySelector(".subprojects-form input")`), true);
@@ -95,6 +95,23 @@ test("the window of the sub-projects shows each entry, hides one, edits one, add
     assert.equal(await until(`[...document.querySelectorAll(".subprojects-form input")][1]?.value === "front-end"`), true);
     assert.equal(await click(".subprojects-form button[type=submit]"), true);
     assert.equal(await until(`window.calls.includes("label front-end Front end remove=false")`), true);
+
+    // The artifacts that came from outside have a tab of their own: one is hidden and shown by its switch, for the user only.
+    assert.equal(await evaluate(`document.querySelector('.subprojects-tab[data-tab="artifacts"]').textContent`), "Artifacts2");
+    assert.equal(await click('.subprojects-tab[data-tab="artifacts"]'), true);
+    const artifacts = `[...document.querySelectorAll(".subprojects-installed .subprojects-row")].map(row => [row.querySelector("strong").textContent, row.dataset.state, row.querySelector("input").checked, row.querySelector(".subprojects-row-main").disabled, row.querySelector("input").getAttribute("aria-label")].join("|"))`;
+    assert.equal(await until(`${artifacts}.length === 2`), true);
+    assert.deepEqual(await evaluate(artifacts), ["Vendor deck|shown|true|false|Hide Vendor deck", "notes|hidden|false|true|Show notes"]);
+    const changed = (await calls()).filter(call => call === "changed").length;
+    assert.equal(await click(".subprojects-installed .subprojects-row:nth-child(1) input"), true);
+    assert.equal(await until(`${artifacts}[0] === "Vendor deck|hidden|false|true|Show Vendor deck"`), true, JSON.stringify(await evaluate(artifacts)));
+    assert.equal((await calls()).includes("showInstalled id-deck false"), true);
+    assert.equal((await calls()).filter(call => call === "changed").length, changed + 1, "The window reads the projects again.");
+    assert.equal(await click(".subprojects-installed .subprojects-row:nth-child(2) input"), true);
+    assert.equal(await until(`${artifacts}[1] === "notes|shown|true|false|Hide notes"`), true, JSON.stringify(await evaluate(artifacts)));
+    // A shown one is found in the Explorer from its row.
+    assert.equal(await click(".subprojects-installed .subprojects-row:nth-child(2) .subprojects-row-main"), true);
+    assert.equal((await calls()).includes("project id-notes"), true);
   } finally {
     // Edge's launcher can exit while the browser it started goes on: the browser itself is asked to close.
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));

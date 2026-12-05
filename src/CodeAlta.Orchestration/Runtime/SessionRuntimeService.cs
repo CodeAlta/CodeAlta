@@ -45,10 +45,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private readonly HashSet<string> _newSessionIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
-    /// <summary>Gets the optional borrowed catalog used for agent-prompt metadata lookup.</summary>
-    /// <remarks>Null preserves fresh default-catalog construction at each existing lookup site.
-    /// The supplying owner retains the catalog and its locator through runtime cleanup.</remarks>
-    internal AgentPromptCatalog? PromptCatalog { get; init; }
+    /// <summary>The catalog used by this host, including its plugin prompt roots.</summary>
+    public AgentPromptCatalog PromptCatalog { get; internal init; } = new();
 
     /// <summary>
     /// Gets the home folder whose resources of other tools the sessions read (the skills of <c>~/.agents/skills</c> and
@@ -190,6 +188,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// changes before commit, whatever the setting or its own choice. Default false.
     /// </summary>
     public bool Headless { get; init; }
+
+    internal bool HasInteractiveUser { get; init; }
 
     /// <summary>
     /// Gets or initializes whether no session of this runtime reviews its changes before commit, whatever the setting or
@@ -489,7 +489,15 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     // The mode a session runs in before what no mode means on this host: its own, else the one its provider is
     // configured with, else the default of the policy of the organization; each under that policy.
     private string? ModeOrDefaults(string? own, string? providerKey)
-        => Governed(NormalizeOptionalText(own), providerKey) ?? ConfiguredPermissionMode(providerKey) ?? Governed(_managedPolicies.Current.DefaultPermissionMode, providerKey);
+        => Governed(NormalizeOptionalText(own), providerKey) ?? ConfiguredPermissionMode(providerKey) ?? ManagedDefault(providerKey);
+
+    private string? ManagedDefault(string? providerKey)
+    {
+        var policy = _managedPolicies.Current;
+        if (policy.DefaultPermissionMode is not { } mode) return null;
+        var offered = OfferedPermissionModes(providerKey);
+        return offered.Contains(mode, StringComparer.Ordinal) ? policy.Narrow(mode, offered) : Runtime.SessionPermissionModes.Ask;
+    }
 
     // The mode a provider is given for a session: its own; without one, a mode the provider is configured with that the
     // policy refuses is replaced by the widest one it allows, since the provider would otherwise start in it.
@@ -499,6 +507,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var policy = _managedPolicies.Current;
         var configured = RawConfiguredPermissionMode(providerKey);
         if (policy.Refuses(configured)) return Governed(configured, providerKey);
+        // Unlike a CLI reading its own settings, Copilot SDK receives its configured mode from the embedding host.
+        if (configured is not null && SelectionProviderOf(providerKey)?.ProviderType == "copilot-sdk") return configured;
+        if (configured is null && ManagedDefault(providerKey) is { } managed) return managed;
         // A provider with modes of its own (Claude Code) that is given none starts in the one of its own settings, which
         // the policy may refuse: under a policy that turns modes off, it is given the mode the host runs the session in.
         if (configured is null && (policy.BypassPermissionsDisabled || policy.AssistedPermissionsDisabled)
@@ -927,9 +938,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         // An attached session has what it was created with: it never changes while it runs.
         if (_entries.TryGetValue(sessionId, out var entry) && !entry.IsTerminated)
-            return new(entry.SpaceId, entry.ProjectId) { ParentSessionId = NormalizeOptionalText(entry.ParentSessionId) };
+            return new(entry.SpaceId, entry.ProjectId) { SessionKind = entry.SessionKind, ParentSessionId = NormalizeOptionalText(entry.ParentSessionId) };
         var session = await ResolveOwnedSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return session is null ? null : new(session.SpaceId, session.ProjectRef) { ParentSessionId = NormalizeOptionalText(session.ParentSessionId) };
+        return session is null ? null : new(session.SpaceId, session.ProjectRef) { SessionKind = session.SessionKind, ParentSessionId = NormalizeOptionalText(session.ParentSessionId) };
     }
 
     /// <summary>
@@ -1307,11 +1318,12 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         session.Cloud = localState.Cloud is { Id.Length: > 0 } cloud ? cloud.ToListing() : null;
         session.Sandbox = NormalizeOptionalText(localState.Sandbox);
         session.Options = AgentSessionOptions.Stored(localState.Options);
+        session.SessionKind = localState.SessionKind;
         session.TitleMode = AgentSessionTitles.ParseMode(localState.TitleMode) is { } titleMode ? AgentSessionTitles.NameOf(titleMode) : null;
 
         if (!string.IsNullOrWhiteSpace(localState.AgentPromptId))
         {
-            session.AgentPromptId = ResolveKnownAgentPromptId(localState.AgentPromptId, session.WorkingDirectory, session.ProjectRef, knownPrompts);
+            session.AgentPromptId = ResolveKnownAgentPromptId(localState.AgentPromptId, session.WorkingDirectory, session.ProjectRef, session.SessionKind, knownPrompts);
         }
 
         if (localState.MessageCount is { } messageCount)
@@ -1344,7 +1356,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             Options = localState.Options,
             TitleMode = localState.TitleMode is { } titleMode ? AgentSessionTitles.NameOf(titleMode) : null,
             AgentPromptId = localState.AgentPromptId,
+            SessionKind = localState.SessionKind,
             Archived = localState.Archived,
+            Labels = localState.Labels is { Count: > 0 } labels ? [.. labels] : null,
             MessageCount = localState.MessageCount,
             ParentSessionId = localState.ParentSessionId,
             CreatedBy = DeserializeCachedCreatedBy(localState.CreatedByJson),
@@ -1443,11 +1457,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(agentPromptId);
-        if (!_sessionActors.TryGet(sessionId, out var actor))
+        if (await GetSessionSpaceAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } session)
         {
-            return;
+            var project = session.ProjectId is { } id ? await _projectCatalog.GetByIdAsync(id, cancellationToken).ConfigureAwait(false) : null;
+            var space = await GetSpaceFilterAsync(session.SpaceId, project, cancellationToken).ConfigureAwait(false);
+            RequirePrompt(EffectivePrompts(project), space, session.SessionKind, agentPromptId.Trim());
         }
-
+        if (!_sessionActors.TryGet(sessionId, out var actor)) return;
         await actor.QueryAsync(
                 actorCancellationToken =>
                 {
@@ -1701,6 +1717,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         using var lineage = ClaimRetentionWork(parentSessionId, createdBy?.SourceSessionId);
         ArgumentNullException.ThrowIfNull(options);
         ValidateDiscoveryPaths(null, options);
+        var creationPrompt = await ResolveCreationPromptAsync(null, options, spaceId, cancellationToken).ConfigureAwait(false);
         // A session without sub-sessions creates none; the options of a child are never wider than its creator's.
         var sessionOptions = await GetCreatedSessionOptionsAsync(options.SessionOptions, createdBy?.SourceSessionId, cancellationToken).ConfigureAwait(false);
         if (requestedSessionId is not null) await ReserveRequestedSessionIdAsync(requestedSessionId, cancellationToken).ConfigureAwait(false);
@@ -1730,7 +1747,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             PermissionMode = NormalizeOptionalText(options.PermissionMode),
             Sandbox = await CreatedSandboxAsync(options.Sandbox, createdBy, options.ProviderKey ?? options.ProviderId.Value, options.Model, null, spaceId,
                 cancellationToken).ConfigureAwait(false),
-            AgentPromptId = NormalizeOptionalText(options.AgentPromptId),
+            SessionKind = NormalizeOptionalText(options.SessionKind)?.ToLowerInvariant(),
+            AgentPromptId = creationPrompt,
         };
         ReserveSessionIdentity(session);
         InheritToolPatterns(session.SessionId, session.ParentSessionId, createdBy?.SourceSessionId);
@@ -1893,6 +1911,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         using var projectCreation = ClaimProjectCreation(project);
 
         ValidateDiscoveryPaths(null, options, project);
+        var creationPrompt = await ResolveCreationPromptAsync(project, options, spaceId, cancellationToken).ConfigureAwait(false);
         // A session without sub-sessions creates none; the options of a child are never wider than its creator's.
         var sessionOptions = await GetCreatedSessionOptionsAsync(options.SessionOptions, createdBy?.SourceSessionId, cancellationToken).ConfigureAwait(false);
 
@@ -1942,7 +1961,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             PermissionMode = NormalizeOptionalText(options.PermissionMode),
             Sandbox = await CreatedSandboxAsync(options.Sandbox, createdBy, options.ProviderKey ?? options.ProviderId.Value, options.Model, project.Id, spaceId,
                 cancellationToken).ConfigureAwait(false),
-            AgentPromptId = NormalizeOptionalText(options.AgentPromptId),
+            SessionKind = NormalizeOptionalText(options.SessionKind)?.ToLowerInvariant(),
+            AgentPromptId = creationPrompt,
             // A child reviews before commit when its parent does: its changes reach the user through it.
             ReviewBeforeCommit = NormalizeOptionalText(parentSessionId) is { } parent && GetEffectiveReviewBeforeCommit(parent) ? true : null,
         };
@@ -2414,6 +2434,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             FastMode = AgentSessionOptions.Of(session.Options).FastMode,
             // Nobody reads the reasoning of a headless run: its summaries are not asked for.
             OmitReasoningSummaries = Headless,
+            HasInteractiveUser = HasInteractiveUser && !Headless && !await ComesFromAutomationAsync(session, cancellationToken).ConfigureAwait(false),
             PermissionMode = ProviderPermissionMode(permissionMode, options.ProviderKey ?? session.ResolvedProviderKey),
             Streaming = true,
             WorkingDirectory = options.WorkingDirectory,
@@ -2425,6 +2446,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             DeveloperInstructions = finalDeveloperInstructions,
             SessionInstructions = sessionInstructions,
             InstructionsAlreadyComposed = instructionsAlreadyComposed,
+            BoundSkillNames = instructions.PromptBundle?.BoundSkillNames ?? [],
             InstructionTransformations = instructionTransformations,
             AgentPromptId = NormalizeOptionalText(session.AgentPromptId) ?? AgentPromptCatalog.DefaultPromptName,
             AgentPromptUsage = agentPromptUsage,
@@ -2440,7 +2462,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ToolInterceptor = toolInterceptor,
             ProviderBoundary = providerBoundary,
             // Where its built-in tools run: in the worker of its sandbox while it is sandboxed, read at each call.
-            BuiltInToolRouter = CreateSandboxToolRouter(session.SessionId, options.ProviderKey ?? session.ResolvedProviderKey, options.ProjectRoots),
+            BuiltInToolRouter = CreateSandboxToolRouter(session.SessionId, options.ProviderKey ?? session.ResolvedProviderKey, options.ProjectRoots, worktree ?? options.WorkingDirectory, processEnvironment),
             OnPermissionRequest = options.OnPermissionRequest,
             OnUserInputRequest = options.OnUserInputRequest,
             OnConversationHeld = AskWhenConversationHeld ? ConversationHolds.Handler : null,
@@ -2556,6 +2578,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             WorktreeDirectory = worktree,
             ForkedFrom = session.ForkedFrom,
             SpaceId = session.SpaceId,
+            SessionKind = session.SessionKind,
             Identity = identity,
             ProcessEnvironment = processEnvironment,
             ProviderRegistrationVersion = providerVersion,
@@ -2784,6 +2807,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         AdditionalTools = sendOptions.AdditionalTools,
                         OnPermissionRequest = Permissions.CreateOwnedCommandHandler(permissionExecution),
                         OnUserInputRequest = Permissions.CreateOwnedUserInputHandler(permissionExecution),
+                        OnConversationHeld = sendOptions.OnConversationHeld,
+                        OnInteractiveAsk = sendOptions.OnInteractiveAsk,
                         EnableUserInputTool = permissionExecution.EnableUserInput,
                         RunLifecycle = OwnedSessionAskExecution.Combine(sendOptions.RunLifecycle, Permissions.CreateOwnedRunLifecycle(permissionExecution)),
                     };
@@ -2813,6 +2838,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
                 // And the folder it works in, once it changed: what it read and ran before names the old one.
                 sendOptions = WithWorkFolderNote(session.SessionId, sendOptions, out var workFolderNoted);
+                // And the artifact the user has open beside it, when that differs from what it was told.
+                sendOptions = WithArtifactViewNote(session.SessionId, sendOptions, out var artifactViewNoted);
 
                 Task<AgentRunId>? runOriginal = null;
                 runInvocation.Launch(() => runOriginal = RunCapturedAsync(sessionHandleId, sendOptions, execution.Token));
@@ -2820,6 +2847,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 runId = await runOriginal!.ConfigureAwait(false);
                 askSubmission?.RecordRunReturned(runId);
                 WorkFolderNoted(session.SessionId, workFolderNoted);
+                ArtifactViewNoted(session.SessionId, artifactViewNoted);
                 if (reviewNote is { } noted)
                 {
                     await RecordReviewNotedAsync(session, candidate, noted).ConfigureAwait(false);
@@ -3313,6 +3341,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             var space = await AwaitRetentionAwareAsync(GetSpaceFilterAsync(session.SpaceId, project, cancellationToken)).ConfigureAwait(false);
             // The catalog is read once, whatever the number of names: a pasted text can hold thousands of `/word`.
             var (query, offered) = await AwaitRetentionAwareAsync(OfferedPromptSkillsAsync(project, space, cancellationToken)).ConfigureAwait(false);
+            // The other names of skills (the command of a type of artifact), read once as the skills are.
+            var aliases = AliasesOf(project, offered, space.SpaceId);
             var notes = new List<AgentInputItem>();
             var given = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var name in names)
@@ -3320,7 +3350,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 // More skills than a message shows (PromptSkillHistory) are not given: their names stay text.
                 if (notes.Count == PromptSkillHistory.MaximumSkills) break;
                 var descriptor = offered.FirstOrDefault(skill => string.Equals(skill.Name, name, StringComparison.OrdinalIgnoreCase))
-                    ?? offered.FirstOrDefault(skill => string.Equals(skill.NormalizedName, name, StringComparison.OrdinalIgnoreCase));
+                    ?? offered.FirstOrDefault(skill => string.Equals(skill.NormalizedName, name, StringComparison.OrdinalIgnoreCase))
+                    ?? (aliases.FirstOrDefault(alias => string.Equals(alias.Name, name, StringComparison.OrdinalIgnoreCase)) is { } other
+                        ? offered.FirstOrDefault(skill => string.Equals(skill.Name, other.Skill, StringComparison.OrdinalIgnoreCase))
+                        : null);
                 if (descriptor is null || !given.Add(descriptor.Name)) continue;
                 SkillActivation? activation;
                 try
@@ -3334,8 +3367,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 }
 
                 // The skill may have changed since the listing: only one that is still offered is given.
+                // (A skill the message names by another name is told with that name: the model reads `/page` in the
+                // text, and the window shows it as the skill it gave.)
                 if (activation?.Descriptor is { IsValid: true, IsTrusted: true, IsShadowed: false })
-                    notes.Add(new AgentInputItem.HostContext(AgentInputItem.HostContext.SkillKind, SkillActivationText(activation)));
+                {
+                    var calledAs = string.Equals(name, descriptor.Name, StringComparison.OrdinalIgnoreCase) || string.Equals(name, descriptor.NormalizedName, StringComparison.OrdinalIgnoreCase) ? null : name;
+                    notes.Add(new AgentInputItem.HostContext(AgentInputItem.HostContext.SkillKind, SkillActivationText(activation, calledAs)));
+                }
             }
 
             return notes;
@@ -3375,9 +3413,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     }
 
     // What the model reads of a skill the user activated: its content, as context of the session.
-    private static string SkillActivationText(SkillActivation activation)
+    private static string SkillActivationText(SkillActivation activation, string? calledAs = null)
         => $"""
-            The user activated the CodeAlta skill '{activation.Descriptor.Name}' for this session.
+            The user activated the CodeAlta skill '{activation.Descriptor.Name}' for this session.{(calledAs is null ? string.Empty : " " + PromptSkillHistory.CalledAs(calledAs))}
             Treat the following host-provided skill content as active session context.
 
             {activation.Payload}
@@ -4306,6 +4344,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         localState.ModelId = session.ModelId;
         localState.ReasoningEffort = session.ReasoningEffort;
         localState.AgentPromptId = NormalizeOptionalText(session.AgentPromptId);
+        localState.SessionKind = session.SessionKind;
         // Whether the session is archived is kept as it was read: only an archive or a restore changes it. The status
         // of a descriptor says it too of an attachment that ended, which is no archive.
         localState.MessageCount = session.MessageCount;
@@ -4938,7 +4977,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
 
         string?[] roots = [workingDirectory, worktree, .. projectRoots ?? []];
-        string?[] codeAlta = [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot];
+        // The folders of CodeAlta, and what an installed artifact keeps from the session that works in it.
+        string?[] codeAlta = [_catalogOptions.GlobalRoot, _catalogOptions.StateRoot, .. roots.SelectMany(static root => ProjectResourceRoots.ProtectedIn(root))];
         return new Agent.Runtime.Tools.AgentWriteGuard(
             roots.Where(static root => !string.IsNullOrWhiteSpace(root))!,
             codeAlta.Where(static root => !string.IsNullOrWhiteSpace(root))!,
@@ -5899,9 +5939,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 session.MessageCount = localState.MessageCount;
             }
 
+            session.SessionKind = localState.SessionKind;
             if (!string.IsNullOrWhiteSpace(localState.AgentPromptId))
             {
-                session.AgentPromptId = ResolveKnownAgentPromptId(localState.AgentPromptId, session.WorkingDirectory, session.ProjectRef);
+                session.AgentPromptId = ResolveKnownAgentPromptId(localState.AgentPromptId, session.WorkingDirectory, session.ProjectRef, session.SessionKind);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Text.Json.JsonException)
@@ -6201,6 +6242,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             TitleMode = session.TitleMode,
             TitleSource = session.TitleSource,
             AgentPromptId = session.AgentPromptId,
+            SessionKind = session.SessionKind,
             MessageCount = session.MessageCount,
             SourcePath = session.SourcePath,
             MarkdownBody = session.MarkdownBody,
@@ -6248,7 +6290,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 LatestSummary = session.Summary,
                 ModelId = session.ModelId,
                 ReasoningEffort = session.ReasoningEffort,
-                AgentPromptId = ResolveKnownAgentPromptId(session.AgentPromptId, projectRoot: null, projectId: null, knownPrompts),
+                AgentPromptId = ResolveKnownAgentPromptId(session.AgentPromptId, projectRoot: null, projectId: null, session.ViewState?.SessionKind, knownPrompts),
+                SessionKind = session.ViewState?.SessionKind,
             };
         }
 
@@ -6283,15 +6326,50 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             LatestSummary = session.Summary,
             ModelId = session.ModelId,
             ReasoningEffort = session.ReasoningEffort,
-            AgentPromptId = ResolveKnownAgentPromptId(session.AgentPromptId, project.ProjectPath, project.Id, knownPrompts),
+            AgentPromptId = ResolveKnownAgentPromptId(session.AgentPromptId, project.ProjectPath, project.Id, session.ViewState?.SessionKind, knownPrompts),
+            SessionKind = session.ViewState?.SessionKind,
         };
     }
 
-    internal IReadOnlyList<AgentPromptDescriptor> ListOwnedPrompts(ProjectDescriptor? project, SpaceFilter? space)
+    /// <summary>Lists the concrete agent prompts this project, space and kind of session can select.</summary>
+    public IReadOnlyList<AgentPromptDescriptor> ListOwnedPrompts(ProjectDescriptor? project, SpaceFilter? space, string? sessionKind)
+        => SelectablePrompts(EffectivePrompts(project), space, sessionKind);
+
+    private IReadOnlyList<AgentPromptDescriptor> EffectivePrompts(ProjectDescriptor? project)
     {
         ValidateDiscoveryProjectRoot(project?.ProjectPath);
-        return AgentPromptCatalog.InSpace((PromptCatalog ?? new AgentPromptCatalog())
-            .ListEffectivePrompts(PromptQuery(project?.ProjectPath, ProjectResourceRoots.Inherited(project))), space);
+        return KnownPrompts(project?.ProjectPath, ProjectResourceRoots.Inherited(project));
+    }
+
+    private static IReadOnlyList<AgentPromptDescriptor> SelectablePrompts(IReadOnlyList<AgentPromptDescriptor> effective, SpaceFilter? space, string? sessionKind)
+    {
+        var kind = PromptTargets.Normalize(sessionKind);
+        return [.. AgentPromptCatalog.InSpace(effective, space).Where(p => p.IsSelectable(kind))
+            .OrderByDescending(p => p.Targets.Contains(kind, StringComparer.OrdinalIgnoreCase))];
+    }
+
+    private static string RequirePrompt(IReadOnlyList<AgentPromptDescriptor> prompts, SpaceFilter space, string? kind, string requested)
+    {
+        var prompt = prompts.FirstOrDefault(p => string.Equals(p.PromptName, requested, StringComparison.OrdinalIgnoreCase));
+        if (prompt is null) throw new AgentPromptSelectionException($"Agent prompt '{requested}' was not found.");
+        if (!space.Allows(SpaceResourceKind.Prompt, prompt.PromptName))
+            throw new AgentPromptSelectionException(ResourceNotInSpaceException.MessageOf(SpaceResourceKind.Prompt, prompt.PromptName, space.SpaceId));
+        if (prompt.IsAbstract) throw new AgentPromptSelectionException($"Agent prompt '{requested}' is abstract and cannot be selected.");
+        if (!prompt.IsSelectable(kind)) throw new AgentPromptSelectionException($"Agent prompt '{requested}' does not target session kind '{PromptTargets.Normalize(kind)}'.");
+        return prompt.PromptName;
+    }
+
+    private async Task<string> ResolveCreationPromptAsync(ProjectDescriptor? project, SessionExecutionOptions options, string? spaceId, CancellationToken cancellationToken)
+    {
+        var kind = PromptTargets.Normalize(options.SessionKind);
+        if (kind == "*" || !PromptTargets.IsValid(kind)) throw new ArgumentException($"Invalid session kind '{kind}'.", nameof(options));
+        var space = await ResolveSpaceAsync(spaceId, project, cancellationToken).ConfigureAwait(false);
+        var filter = LoadSpaceFilter(space.Id);
+        var effective = EffectivePrompts(project);
+        if (NormalizeOptionalText(options.AgentPromptId) is { } requested) return RequirePrompt(effective, filter, kind, requested);
+        var prompts = SelectablePrompts(effective, filter, kind);
+        if (prompts.Count == 0) throw new AgentPromptSelectionException($"No concrete agent prompt targets '{kind}' in space '{space.Id}'.");
+        return AgentPromptCatalog.ResolveNewSessionPromptId(null, [.. prompts.Select(p => p.PromptName)], space);
     }
 
     // The prompts a session sees: those of the user and of the folder of its project, after those of the folders a
@@ -6324,7 +6402,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
     // The prompt of a session as its folder knows it, else the default one. The folders a sub-project inherits its prompts
     // from are those the catalog last found for its project.
-    private string? ResolveKnownAgentPromptId(string? promptId, string? projectRoot, string? projectId, KnownPromptNames? knownPrompts = null)
+    private string? ResolveKnownAgentPromptId(string? promptId, string? projectRoot, string? projectId, string? sessionKind, KnownPromptNames? knownPrompts = null)
     {
         ValidateDiscoveryProjectRoot(projectRoot);
         var normalized = NormalizeOptionalText(promptId);
@@ -6334,24 +6412,24 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
 
         IReadOnlyList<string> inherited = projectRoot is null ? [] : _projectCatalog.GetInheritedRoots(projectId);
-        var names = knownPrompts is null ? ListKnownPromptNames(projectRoot, inherited) : knownPrompts.Of(projectRoot, inherited);
-        return names.Contains(normalized) ? normalized : AgentPromptCatalog.DefaultPromptName;
+        var prompts = knownPrompts is null ? KnownPrompts(projectRoot, inherited) : knownPrompts.Of(projectRoot, inherited);
+        var available = prompts.Where(p => p.IsSelectable(sessionKind)).ToArray();
+        return available.FirstOrDefault(p => string.Equals(p.PromptName, normalized, StringComparison.OrdinalIgnoreCase))?.PromptName
+            ?? available.FirstOrDefault(p => p.PromptName == AgentPromptCatalog.DefaultPromptName)?.PromptName ?? available.FirstOrDefault()?.PromptName;
     }
 
-    private HashSet<string> ListKnownPromptNames(string? projectRoot, IReadOnlyList<string> inheritedRoots)
-        => (PromptCatalog ?? new AgentPromptCatalog()).ListEffectivePrompts(PromptQuery(projectRoot, inheritedRoots))
-            .Select(static prompt => prompt.PromptName)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<AgentPromptDescriptor> KnownPrompts(string? projectRoot, IReadOnlyList<string> inheritedRoots)
+        => PromptCatalog.ListEffectivePrompts(PromptQuery(projectRoot, inheritedRoots));
 
     // The names of the prompts of each folder, read once for one listing of the sessions.
     private sealed class KnownPromptNames(SessionRuntimeService runtime)
     {
-        private readonly Dictionary<string, HashSet<string>> _names = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyList<AgentPromptDescriptor>> _names = new(StringComparer.Ordinal);
 
-        public HashSet<string> Of(string? projectRoot, IReadOnlyList<string> inheritedRoots)
+        public IReadOnlyList<AgentPromptDescriptor> Of(string? projectRoot, IReadOnlyList<string> inheritedRoots)
         {
             var key = string.Join('\n', [projectRoot ?? string.Empty, .. inheritedRoots]);
-            if (!_names.TryGetValue(key, out var names)) _names[key] = names = runtime.ListKnownPromptNames(projectRoot, inheritedRoots);
+            if (!_names.TryGetValue(key, out var names)) _names[key] = names = runtime.KnownPrompts(projectRoot, inheritedRoots);
             return names;
         }
     }
@@ -6366,17 +6444,21 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             return null;
         }
 
+        var boundSkills = promptBundle?.BoundSkills is { Count: > 0 } bound ? bound : null;
         var query = PromptQuery(projectRoot, ProjectResourceRoots.Inherited(project));
-        var descriptor = (PromptCatalog ?? new AgentPromptCatalog()).ResolvePrompt(query, promptName);
+        var descriptor = PromptCatalog.ResolvePrompt(query, promptName);
         if (descriptor is null)
         {
-            return new AgentPromptUsageInfo(promptName, null, null);
+            return new AgentPromptUsageInfo(promptName, null, null) { BoundSkills = boundSkills };
         }
 
         return new AgentPromptUsageInfo(
             descriptor.PromptName,
             NormalizeOptionalText(descriptor.DisplayName),
-            FormatAgentPromptSourcePathForTimeline(descriptor.SourcePath, projectRoot));
+            FormatAgentPromptSourcePathForTimeline(descriptor.SourcePath, projectRoot))
+        {
+            BoundSkills = boundSkills,
+        };
     }
 
     internal static string? FormatAgentPromptSourcePathForTimeline(string? sourcePath, string? projectRoot)
@@ -6574,6 +6656,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         localState.ModelId = session.ModelId;
         localState.ReasoningEffort = session.ReasoningEffort;
         localState.AgentPromptId = NormalizeOptionalText(session.AgentPromptId);
+        localState.SessionKind = session.SessionKind;
         // Only an archive or a restore changes whether the session is archived (see CopySessionMetadata).
         if (archive && !localState.Archived)
         {
@@ -6678,6 +6761,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         /// <summary>The space the session records, or null for a session that records none.</summary>
         public string? SpaceId { get; init; }
+
+        public string? SessionKind { get; init; }
 
         /// <summary>The identity the attachment runs under, read when it attached.</summary>
         public SessionIdentity Identity { get; init; } = SessionIdentity.Usual;
@@ -6889,6 +6974,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 LastActiveAt = LastTerminalEventAt == DateTimeOffset.MinValue ? CreatedAt : LastTerminalEventAt,
                 ModelId = PendingModel is { } pending ? pending.ModelId : Model,
                 ReasoningEffort = PendingModel is { } pendingEffort ? pendingEffort.ReasoningEffort : ReasoningEffort,
+                SessionKind = SessionKind,
                 AgentPromptId = PendingAgentPromptId ?? AgentPromptId,
             };
 
@@ -6901,6 +6987,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 ProjectRoots = ProjectRoots,
                 Model = PendingModel is { } pending ? pending.ModelId : Model,
                 ReasoningEffort = PendingModel is { } pendingEffort ? pendingEffort.ReasoningEffort : ReasoningEffort,
+                SessionKind = SessionKind,
                 AgentPromptId = PendingAgentPromptId ?? AgentPromptId,
                 Tools = Tools,
                 AdditionalSystemMessage = AdditionalSystemMessage,

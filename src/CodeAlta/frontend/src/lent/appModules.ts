@@ -14,6 +14,7 @@ export type AppModule = Readonly<{
  */
 export const appModules: readonly AppModule[] = [
   { name: "statistics", entry: "src/statistics/canvas.tsx" },
+  { name: "artifacts", entry: "src/artifacts/catalog/canvas.tsx" },
   { name: "landing", entry: "src/landing/canvas.tsx" },
   { name: "search", entry: "src/search/canvas/canvas.tsx" },
   { name: "fleet", entry: "src/fleet/canvas/canvas.tsx" },
@@ -21,6 +22,8 @@ export const appModules: readonly AppModule[] = [
   { name: "mobile", entry: "src/mobile/canvas/canvas.tsx" },
   { name: "mobile-settings", entry: "src/mobile/settings/settings.tsx" },
   { name: "browser-settings", entry: "src/browser/settings/settings.tsx" },
+  { name: "artifact-design-system-editor", entry: "src/artifacts/designSystem/editor.tsx" },
+  { name: "artifact-slides-editor", entry: "src/artifacts/slides/editor.tsx" },
 ];
 
 /** The address of a module in the build output, relative to the application's origin. */

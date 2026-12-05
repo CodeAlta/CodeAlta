@@ -29,6 +29,9 @@ public sealed record SessionRuntimeOverview(string SessionId, string? ProjectId,
 /// <param name="ProjectId">Its project; <see langword="null"/> for a chat.</param>
 public sealed record SessionSpaceRecord(string? SpaceId, string? ProjectId)
 {
+    /// <summary>The kind this session selects its prompts for.</summary>
+    public string? SessionKind { get; init; }
+
     /// <summary>Gets the session that created this one, when one did; <see langword="null"/> otherwise.</summary>
     public string? ParentSessionId { get; init; }
 }

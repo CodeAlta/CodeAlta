@@ -47,7 +47,10 @@ public sealed class PluginRootBuildFileGeneratorTests
         Assert.IsTrue(first.Succeeded);
         Assert.AreEqual(4, first.WrittenFiles.Count);
         Assert.IsTrue(File.ReadAllText(propsPath).Contains("<OutputType>Library</OutputType>", StringComparison.Ordinal));
+        Assert.IsTrue(File.ReadAllText(propsPath).Contains("<TargetFramework>net11.0</TargetFramework>", StringComparison.Ordinal));
         Assert.IsTrue(File.ReadAllText(propsPath).Contains("<EnableDynamicLoading>true</EnableDynamicLoading>", StringComparison.Ordinal));
+        Assert.IsTrue(File.ReadAllText(propsPath).Contains("<NoWarn>$(NoWarn);CA2266</NoWarn>", StringComparison.Ordinal));
+        Assert.IsTrue(File.ReadAllText(propsPath).Contains("<Features>$(Features);runtime-async=on</Features>", StringComparison.Ordinal));
         Assert.IsTrue(File.ReadAllText(targetsPath).Contains("<Private>false</Private>", StringComparison.Ordinal));
         Assert.IsTrue(File.ReadAllText(targetsPath).Contains("<ExcludeAssets>runtime;native</ExcludeAssets>", StringComparison.Ordinal));
         Assert.IsTrue(File.ReadAllText(targetsPath).Contains("<PackageReference Include=\"XenoAtom.CommandLine\" Version=\"2.0.3\">", StringComparison.Ordinal));
@@ -119,7 +122,7 @@ public sealed class PluginRootBuildFileGeneratorTests
         => new()
         {
             CodeAltaExeFolder = codeAltaExeFolder,
-            GlobalJsonContent = "{\n  \"sdk\": {\n    \"version\": \"10.0.100\"\n  }\n}\n",
+            GlobalJsonContent = "{\n  \"sdk\": {\n    \"version\": \"11.0.100\"\n  }\n}\n",
             PackageVersions =
             [
                 new PluginPackageVersion { Include = "XenoAtom.CommandLine", Version = "2.0.3" },

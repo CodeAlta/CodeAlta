@@ -17,6 +17,11 @@ function rows(prompts: readonly AgentPromptEntry[], change: { locale?: typeof lo
 }
 const cards = (html: string) => html.split('<div class="bp6-card').slice(1);
 
+test("prompt rows distinguish inheritance bases, targets and bound skills", () => {
+  const html = rows([prompt("house", "Global", { isAbstract: true, targets: ["artifact/page"], skills: ["brand-kit"] })]);
+  for (const badge of ["abstract", "target: artifact/page", "skill: brand-kit"]) assert.ok(html.includes(badge));
+});
+
 test("the row of a prompt opens its file in the code editor, as the row of a plugin does, in every language", () => {
   const prompts = [prompt("reviewer", "Global", { name: "Reviewer" }), prompt("house", "Project"), prompt("default", "BuiltIn", { name: "Default" }), prompt("planner", "CopilotGlobal")];
   for (const locale of locales) {
@@ -37,6 +42,15 @@ test("a list without prompts shows nothing, and a page that opens no editor has 
   const closed = rows([prompt("reviewer", "Global")], { open: false });
   assert.ok(closed.includes("<strong>reviewer</strong>") && !closed.includes("<button"), closed);
   assert.match(rows([prompt("reviewer", "Global")], { disabled: true }), /<button[^>]*disabled=""/);
+});
+
+test("the row of an inherited prompt identifies its scope and opens a read-only file", () => {
+  const inherited = prompt("review", "Inherited:0");
+  const [row] = cards(rows([inherited]));
+  assert.match(row, />Inherited</);
+  assert.match(row, /aria-label="Open in the code editor: review"/);
+  assert.doesNotMatch(row, /Edit review/);
+  assert.ok(!promptHasSpaces(inherited));
 });
 
 test("an agent of a project, of CodeAlta, GitHub Copilot or Claude Code, follows the spaces of its project", () => {

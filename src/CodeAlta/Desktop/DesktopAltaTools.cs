@@ -65,6 +65,7 @@ internal static class DesktopAltaTools
     /// <param name="releaseNotes">The release notes the <c>alta release-notes</c> commands read.</param>
     /// <param name="modelServers">The model servers the <c>alta llama</c> commands manage; without them the commands do not exist.</param>
     /// <param name="providers">The providers of the configuration, which <c>alta provider refresh</c> applies again; without them it only tests the providers.</param>
+    /// <param name="artifactView">Where <c>alta artifact open</c> asks the window to show an artifact; without it that command does not exist.</param>
     /// <param name="notifications">Where the notifications of the scripts of sessions (<c>notify()</c>) reach the user; without them they are shown nowhere.</param>
     /// <returns>The dispatcher of the commands, for the other callers of the host (its MCP server).</returns>
     /// <exception cref="ArgumentNullException">The host or the reminders are null.</exception>
@@ -76,7 +77,7 @@ internal static class DesktopAltaTools
         CodeAlta.Catalog.Bookmarks.BookmarkService? bookmarks = null, Search.DesktopSearch? search = null,
         CodeAlta.Catalog.Reviews.ReviewService? reviews = null, IAltaReviewPolicy? reviewPolicy = null, IAltaWindows? windows = null, IAltaSettings? settings = null,
         IAltaSessionMachineMoves? machineMoves = null, IAltaFleet? fleet = null, IAltaReleaseNotes? releaseNotes = null, IAltaModelServers? modelServers = null,
-        IAltaProviderConfiguration? providers = null, CodeAlta.Orchestration.Runtime.IUserNotifications? notifications = null)
+        IAltaProviderConfiguration? providers = null, CodeAlta.Orchestration.Runtime.IUserNotifications? notifications = null, IAltaArtifactView? artifactView = null)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(reminders);
@@ -87,7 +88,7 @@ internal static class DesktopAltaTools
             .WithSpaces(async (sessionId, token) => await host.RuntimeService.GetSessionSpaceFilterAsync(sessionId, token).ConfigureAwait(false));
         if (notifications is not null) codeMode = codeMode.WithNotifications(notifications);
         var dispatcher = Compose(host, reminders, changes, editor, terminals, automations, worktrees, plugins, workItems, appearance, spaces, commands, canvases, documentation, documentationView, bookmarks, search,
-            reviews, reviewPolicy, windows, codeMode, settings, machineMoves, fleet, releaseNotes, modelServers, providers);
+            reviews, reviewPolicy, windows, codeMode, settings, machineMoves, fleet, releaseNotes, modelServers, providers, artifactView);
         pluginAlta?.SetDispatcher(dispatcher);
         host.Commands.SessionTools = CreateSessionTools(dispatcher, search?.Service, codeMode);
         return dispatcher;
@@ -102,7 +103,7 @@ internal static class DesktopAltaTools
         CodeAlta.Catalog.Bookmarks.BookmarkService? bookmarks = null, Search.DesktopSearch? search = null,
         CodeAlta.Catalog.Reviews.ReviewService? reviews = null, IAltaReviewPolicy? reviewPolicy = null, IAltaWindows? windows = null,
         CodeModeSessionTools? codeMode = null, IAltaSettings? settings = null, IAltaSessionMachineMoves? machineMoves = null, IAltaFleet? fleet = null,
-        IAltaReleaseNotes? releaseNotes = null, IAltaModelServers? modelServers = null, IAltaProviderConfiguration? providers = null)
+        IAltaReleaseNotes? releaseNotes = null, IAltaModelServers? modelServers = null, IAltaProviderConfiguration? providers = null, IAltaArtifactView? artifactView = null)
     {
         var permissions = host.RuntimeService.Permissions;
         var services = new AltaServiceCollection()
@@ -110,6 +111,10 @@ internal static class DesktopAltaTools
             .Add(host.CatalogOptions)
             .Add(host.SessionViewCatalog.TextFiles)
             .Add(host.ProjectCatalog)
+            .Add(host.Artifacts)
+            .Add(host.ArtifactCatalog)
+            .Add(host.ArtifactBrowser)
+            .Add(host.ArtifactFonts)
             .Add(host.SpaceCatalog)
             .Add(host.SessionViewCatalog)
             .Add(host.RuntimeService)
@@ -163,6 +168,8 @@ internal static class DesktopAltaTools
         if (releaseNotes is not null) services.Add(releaseNotes);
         if (modelServers is not null) services.Add(modelServers);
         if (providers is not null) services.Add(providers);
+        if (artifactView is not null) services.Add(artifactView);
+        if (artifactView is IAltaArtifactLiveViews artifactLiveViews) services.Add(artifactLiveViews);
         if (fleet is IAltaFleetAccess access) services.Add(access);
         if (fleet is IAltaFleetAudit audit) services.Add(audit);
         if (fleet is IAltaFleetPolicy policy) services.Add(policy);

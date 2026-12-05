@@ -7,7 +7,7 @@ export const managedPolicyMessages = {
   "Who to ask": ["A quién preguntar", "Qui contacter", "Ansprechpartner", "問い合わせ先", "联系谁"],
   "No policy of your organization applies.": ["No se aplica ninguna política de tu organización.", "Aucune politique de votre organisation ne s’applique.", "Keine Richtlinie Ihrer Organisation gilt.", "組織のポリシーは適用されていません。", "没有适用的组织策略。"],
   "Bypass permissions is turned off.": ["Omitir permisos está desactivado.", "Contourner les autorisations est désactivé.", "„Berechtigungen umgehen“ ist deaktiviert.", "「権限をバイパス」はオフです。", "“绕过权限”已关闭。"],
-  "Auto is turned off.": ["Auto está desactivado.", "Auto est désactivé.", "„Auto“ ist deaktiviert.", "「自動」はオフです。", "“自动”已关闭。"],
+  "Assisted Permissions and Claude Code Auto are turned off.": ["Los permisos asistidos y el modo Auto de Claude Code están desactivados.", "Les autorisations assistées et le mode Auto de Claude Code sont désactivés.", "Assistierte Berechtigungen und Claude Code Auto sind deaktiviert.", "アシスト付き権限と Claude Code の自動モードはオフです。", "辅助权限和 Claude Code 的自动模式已关闭。"],
   "New sessions start in {mode}.": ["Las sesiones nuevas empiezan en {mode}.", "Les nouvelles sessions démarrent en {mode}.", "Neue Sitzungen starten in {mode}.", "新しいセッションは {mode} で始まります。", "新会话以 {mode} 开始。"],
   "Every session runs in the sandbox.": ["Cada sesión se ejecuta en el sandbox.", "Chaque session s’exécute dans le bac à sable.", "Jede Sitzung läuft in der Sandbox.", "すべてのセッションはサンドボックスで実行されます。", "每个会话都在沙箱中运行。"],
   "No command runs outside the sandbox.": ["Ningún comando se ejecuta fuera del sandbox.", "Aucune commande ne s’exécute hors du bac à sable.", "Kein Befehl läuft außerhalb der Sandbox.", "サンドボックスの外ではコマンドを実行しません。", "没有命令在沙箱外运行。"],

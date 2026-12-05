@@ -6,7 +6,7 @@ import { createPreparedWorktrees, progressPercent, type PreparedWorktreesApi } f
 const epoch = "11111111-1111-4111-8111-111111111111";
 const project = { id: "project-1", path: "C:\\test-owned\\project" };
 const answer = (status: string, more: Partial<WorkspacePreparedWorktreeResponse> = {}): WorkspacePreparedWorktreeResponse => ({ status, hostEpoch: epoch, steps: [],
-  projectId: project.id, baseBranch: null, branch: null, reason: null, message: null, warning: null, ...more });
+  projectId: project.id, baseBranch: null, branch: null, root: null, reason: null, message: null, warning: null, ...more });
 const tick = () => new Promise(resolve => setTimeout(resolve, 15));
 // Every store of a test stops reading when the test ends, whatever its worktrees are left as.
 const stores: { dispose: () => void }[] = [];
@@ -25,6 +25,24 @@ function fixture(prepare: (id: string) => WorkspacePreparedWorktreeResponse = ()
   stores.push(store);
   return { store, states, calls };
 }
+
+test("the folder of the worktree of the next session is given once git made it, and none for one that failed or is no longer wanted", async () => {
+  const { store, states, calls } = fixture();
+  const folder = store.checkout(epoch, project, null);
+  assert.equal(store.preparing(project.id, null), true, "asking for its folder has the worktree made");
+  await tick();
+  states.set("id-1", answer("ready", { branch: "alta/quiet-heron-k2m4", root: "/test-owned/trees/quiet-heron" }));
+  assert.equal(await folder, "/test-owned/trees/quiet-heron");
+  assert.equal(await store.checkout(epoch, project, null), "/test-owned/trees/quiet-heron", "one that is ready is given at once");
+  assert.deepEqual(calls, ["prepare id-1 null"]);
+
+  // Another branch is wanted while git makes the worktree of the first: the first gives no folder.
+  const first = store.checkout(epoch, project, "main");
+  store.ensure(epoch, project, "develop");
+  assert.equal(await first, null);
+  states.set("id-3", answer("failed", { reason: "failed" }));
+  assert.equal(await store.checkout(epoch, project, "develop"), null, "one git could not make gives none");
+});
 
 test("a worktree is made once for a project, followed until it is ready, and named to its session", async () => {
   const { store, states, calls } = fixture();

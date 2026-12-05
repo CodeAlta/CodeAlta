@@ -1,5 +1,5 @@
 using System.Text.Json;
-using GitHub.Copilot.Rpc;
+using Microsoft.Copilot.Rpc;
 
 namespace CodeAlta.Agent.Copilot;
 

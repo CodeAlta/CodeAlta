@@ -10,10 +10,11 @@ namespace CodeAlta.Agent;
 /// </summary>
 public sealed record ManagedPolicy
 {
-    // The permission modes a policy knows: those of the host and of every provider (the ids of the Claude Code CLI).
+    // The permission modes a policy knows: those of the host and of providers that can judge an action.
     private const string Ask = "default";
     private const string AcceptEdits = "acceptEdits";
     private const string Assisted = "auto";
+    private const string CopilotAssisted = "assisted";
     private const string Bypass = "bypassPermissions";
     private static readonly FrozenSet<string> HostModes = FrozenSet.Create(StringComparer.Ordinal, Ask, AcceptEdits, Bypass);
 
@@ -30,12 +31,11 @@ public sealed record ManagedPolicy
     public bool BypassPermissionsDisabled { get; init; }
 
     /// <summary>
-    /// Gets whether a session may not run in a mode where the provider decides by itself what it asks, Claude Code's
-    /// <c>auto</c>, the nearest to the assisted mode of Copilot.
+    /// Gets whether a session may not run in Claude Code's <c>auto</c> or Copilot's <c>assisted</c> mode.
     /// </summary>
     public bool AssistedPermissionsDisabled { get; init; }
 
-    /// <summary>Gets the mode a new session runs in when it is given none, <c>default</c>, <c>acceptEdits</c> or <c>bypassPermissions</c>; null to leave it to the settings.</summary>
+    /// <summary>Gets the default mode of the organization; null to leave it to the settings. Providers without that mode ask first.</summary>
     public string? DefaultPermissionMode { get; init; }
 
     /// <summary>Gets whether every session runs in the sandbox, where the sandbox can run on this computer.</summary>
@@ -76,7 +76,7 @@ public sealed record ManagedPolicy
         => permissionMode?.Trim() switch
         {
             Bypass => BypassPermissionsDisabled,
-            Assisted => AssistedPermissionsDisabled,
+            Assisted or CopilotAssisted => AssistedPermissionsDisabled,
             _ => false,
         };
 
@@ -91,7 +91,7 @@ public sealed record ManagedPolicy
     {
         if (!Refuses(permissionMode)) return permissionMode;
         offered ??= HostModes;
-        foreach (var candidate in (string[])[Assisted, AcceptEdits])
+        foreach (var candidate in (string[])[CopilotAssisted, Assisted, AcceptEdits])
         {
             if (Rank(candidate) < Rank(permissionMode) && !Refuses(candidate)
                 && offered.Contains(candidate, StringComparer.Ordinal))
@@ -108,7 +108,7 @@ public sealed record ManagedPolicy
         {
             "plan" or "dontAsk" => 0,
             AcceptEdits => 2,
-            Assisted => 3,
+            Assisted or CopilotAssisted => 3,
             Bypass => 4,
             _ => 1,
         };

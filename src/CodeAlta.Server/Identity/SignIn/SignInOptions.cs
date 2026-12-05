@@ -1,3 +1,5 @@
+using CodeAlta.SignInClients;
+
 namespace CodeAlta.Server.Identity.SignIn;
 
 /// <summary>
@@ -11,28 +13,28 @@ namespace CodeAlta.Server.Identity.SignIn;
 public static class PublicSignInClients
 {
     /// <summary>The prefix of a placeholder.</summary>
-    public const string PlaceholderPrefix = "codealta-register-";
+    public const string PlaceholderPrefix = RegisteredClients.PlaceholderPrefix;
 
     /// <summary>
     /// The application (client) id of the CodeAlta application in Microsoft Entra: multitenant and personal accounts,
     /// platform "Mobile and desktop applications" with the redirect <c>http://127.0.0.1/callback</c> (Entra ignores the port of
     /// a loopback redirect, and the desktop listens on a port of its choice: <c>FleetLoopbackRedirect</c>), public client flows on.
     /// </summary>
-    public const string MicrosoftClientId = "8d3b8e84-8200-4fff-9272-cc4e01f075b1";
+    public const string MicrosoftClientId = RegisteredClients.MicrosoftClientId;
 
     /// <summary>
     /// The OAuth client id of the CodeAlta "Desktop app" client in Google Cloud, with its published consent screen. It is not
     /// in the source: the build takes it from <c>CODEALTA_SIGNIN_GOOGLE_CLIENT_ID</c> (a secret of the repository's CI, so that
     /// released packages carry it), and a build without it has a placeholder, which does not offer Google.
     /// </summary>
-    public const string GoogleClientId = PublicSignInBuild.GoogleClientId;
+    public const string GoogleClientId = RegisteredClients.GoogleClientId;
 
     /// <summary>
     /// The client "secret" Google gives a desktop client: Google requires it at the token endpoint, and documents that it
     /// is not secret for an installed application (the code is still bound to its PKCE verifier). Like the client id, the
     /// build takes it from <c>CODEALTA_SIGNIN_GOOGLE_CLIENT_SECRET</c>, so that it is not in the public repository.
     /// </summary>
-    public const string GoogleClientSecret = PublicSignInBuild.GoogleClientSecret;
+    public const string GoogleClientSecret = RegisteredClients.GoogleClientSecret;
 
     /// <summary>
     /// The client id of the CodeAlta GitHub App, with "Enable Device Flow" on: the device flow needs no client secret and
@@ -43,7 +45,7 @@ public static class PublicSignInClients
     /// <summary>Gets whether a client id is a placeholder (or missing).</summary>
     /// <param name="clientId">The client id.</param>
     /// <returns>Whether the method it is for cannot be used.</returns>
-    public static bool IsPlaceholder(string? clientId) => string.IsNullOrWhiteSpace(clientId) || clientId.StartsWith(PlaceholderPrefix, StringComparison.Ordinal);
+    public static bool IsPlaceholder(string? clientId) => RegisteredClients.IsPlaceholder(clientId);
 }
 
 /// <summary>The client of one identity provider at the server.</summary>

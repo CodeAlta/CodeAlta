@@ -865,6 +865,7 @@ public sealed record PluginAgentRunAugmentation
             PermissionMode = source.PermissionMode,
             SessionOptions = source.SessionOptions,
             AgentPromptId = source.AgentPromptId,
+            SessionKind = source.SessionKind,
             Tools = Tools ?? source.Tools,
             AdditionalSystemMessage = AppendPromptText(source.AdditionalSystemMessage, AdditionalSystemMessage),
             AdditionalDeveloperInstructions = AppendPromptText(source.AdditionalDeveloperInstructions, AdditionalDeveloperInstructions),

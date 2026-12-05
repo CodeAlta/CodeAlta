@@ -11,14 +11,12 @@ namespace CodeAlta.Desktop.Rpc;
 [NeoRpcService("subProjects", Version = 1)]
 internal sealed class SubProjectsService
 {
-    private readonly ProjectCatalog? _catalog;
-    private readonly DesktopSpaceView? _view;
-    private readonly string? _epoch;
+    /// <summary>The most installed artifacts a map lists.</summary>
+    internal const int MaximumInstalled = 500;
 
-    /// <summary>Creates the service of a window whose host keeps no projects: it answers <c>unavailable</c>.</summary>
-    public SubProjectsService()
-    {
-    }
+    private readonly ProjectCatalog _catalog;
+    private readonly DesktopSpaceView _view;
+    private readonly string _epoch;
 
     /// <summary>Creates the service of an owned host.</summary>
     /// <param name="catalog">The projects.</param>
@@ -41,8 +39,17 @@ internal sealed class SubProjectsService
         if (string.IsNullOrWhiteSpace(request.ProjectId)) return new("not_found", null);
         try
         {
-            var map = await _catalog!.ReadRepositoryMapAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-            return map is null ? new("not_found", null) : new("ok", View(map));
+            var map = await _catalog.ReadRepositoryMapAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
+            if (map is null) return new("not_found", null);
+            // The artifacts that came from outside and are installed in it: no map declares them.
+            var installed = (await _catalog.LoadAsync(cancellationToken).ConfigureAwait(false))
+                .Where(project => project.Installed && string.Equals(project.ParentId, map.Repository.Id, StringComparison.Ordinal))
+                // (Past what a list holds, the hidden ones are kept: each can be shown again.)
+                .OrderBy(static project => !project.Archived).ThenBy(static project => project.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(static project => project.Id, StringComparer.Ordinal)
+                .Take(MaximumInstalled)
+                .OrderBy(static project => project.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(static project => project.Id, StringComparer.Ordinal)
+                .Select(static project => new SubProjectInstalledView(project.Id, project.DisplayName, project.SubPath ?? string.Empty, project.Archived)).ToArray();
+            return new("ok", View(map) with { Installed = installed.Length == 0 ? null : installed });
         }
         catch (Exception exception) when (Unreadable(exception))
         {
@@ -62,7 +69,7 @@ internal sealed class SubProjectsService
         if (string.IsNullOrWhiteSpace(request.ProjectId)) return new("not_found", 0, 0, false, null, []);
         try
         {
-            var map = await _catalog!.ReadRepositoryMapAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
+            var map = await _catalog.ReadRepositoryMapAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
             if (map is null) return new("not_found", 0, 0, false, null, []);
             var declared = map.Entries.Count(static entry => entry.Folder == ProjectManifestFolderState.Ok);
             var optional = map.Entries.Count(static entry => entry.Entry.Optional && entry.Project is null);
@@ -87,7 +94,7 @@ internal sealed class SubProjectsService
         if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, [], false, null);
         try
         {
-            var projects = await _catalog!.LoadAsync(cancellationToken).ConfigureAwait(false);
+            var projects = await _catalog.LoadAsync(cancellationToken).ConfigureAwait(false);
             // A sub-project too: its own map is a nested map.
             if (projects.FirstOrDefault(project => project.Id == request.ProjectId) is not { } repository) return new("not_found", [], false, null);
             var map = await _catalog.ReadManifestAsync(repository.ProjectPath, cancellationToken).ConfigureAwait(false);
@@ -113,16 +120,41 @@ internal sealed class SubProjectsService
         ArgumentNullException.ThrowIfNull(request);
         if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null, null);
         if (string.IsNullOrWhiteSpace(request.ProjectId) || string.IsNullOrWhiteSpace(request.Key)) return new("not_found", null, null);
-        if (_catalog!.IsReadOnly) return new("invalid", "The projects are read-only in this process.", null);
+        if (_catalog.IsReadOnly) return new("invalid", "The projects are read-only in this process.", null);
         try
         {
             var (status, project) = await _catalog.SetSubProjectShownAsync(request.ProjectId, request.Key, request.Shown, cancellationToken).ConfigureAwait(false);
-            if (status == SubProjectShowStatus.Updated) _view!.NotifyChanged();
+            if (status == SubProjectShowStatus.Updated) _view.NotifyChanged();
             return status switch
             {
                 SubProjectShowStatus.Updated => new("ok", null, project?.Id),
                 SubProjectShowStatus.NotFound => new("not_found", null, null),
                 SubProjectShowStatus.FolderUnavailable => new("invalid", "The folder of this sub-project is not there.", null),
+                _ => new("conflict", null, null),
+            };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return new("write_failed", null, null);
+        }
+    }
+
+    /// <summary>Shows or hides, for the user, an artifact that came from outside and is installed in the project. Nothing of it changes.</summary>
+    [NeoRpcMethod("showInstalled")]
+    public async Task<SubProjectsChangeResponse> ShowInstalledAsync(SubProjectsInstalledRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null, null);
+        if (string.IsNullOrWhiteSpace(request.ProjectId) || string.IsNullOrWhiteSpace(request.ArtifactId)) return new("not_found", null, null);
+        if (_catalog.IsReadOnly) return new("invalid", "The projects are read-only in this process.", null);
+        try
+        {
+            var (status, project) = await _catalog.SetInstalledArtifactShownAsync(request.ProjectId, request.ArtifactId, request.Shown, cancellationToken).ConfigureAwait(false);
+            if (status == SubProjectShowStatus.Updated) _view.NotifyChanged();
+            return status switch
+            {
+                SubProjectShowStatus.Updated => new("ok", null, project?.Id),
+                SubProjectShowStatus.NotFound => new("not_found", null, null),
                 _ => new("conflict", null, null),
             };
         }
@@ -178,11 +210,11 @@ internal sealed class SubProjectsService
         if (string.IsNullOrWhiteSpace(projectId)) return new("not_found", null, null);
         try
         {
-            var projects = await _catalog!.LoadAsync(cancellationToken).ConfigureAwait(false);
+            var projects = await _catalog.LoadAsync(cancellationToken).ConfigureAwait(false);
             // A sub-project too: its own map is a nested map.
             if (projects.FirstOrDefault(project => project.Id == projectId) is not { } repository) return new("not_found", null, null);
             var result = await Task.Run(() => change(repository.ProjectPath), CancellationToken.None).ConfigureAwait(false);
-            if (result.Status == ProjectManifestChangeStatus.Updated) _view!.NotifyChanged();
+            if (result.Status == ProjectManifestChangeStatus.Updated) _view.NotifyChanged();
             return result.Status switch
             {
                 ProjectManifestChangeStatus.Updated or ProjectManifestChangeStatus.Unchanged => new("ok", null, result.Key),
@@ -217,7 +249,7 @@ internal sealed class SubProjectsService
     }
 
     private string? Refuse(string? expectedEpoch)
-        => _catalog is null ? "unavailable" : string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal) ? null : "stale_epoch";
+        => string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal) ? null : "stale_epoch";
 
     private static bool Unreadable(Exception exception)
         => exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or SharpYaml.YamlException;
@@ -242,7 +274,18 @@ internal sealed record SubProjectsMapResponse(string Status, SubProjectsMapView?
 /// <param name="Entries">The projects of the map, in the order of the file.</param>
 /// <param name="Problems">What was left out, and why.</param>
 internal sealed record SubProjectsMapView(string ProjectId, string Name, string Path, string ManifestPath, bool Exists, string? ClaimedBy, string? ParentId, string? ParentName,
-    IReadOnlyList<SubProjectLabelView> Labels, IReadOnlyList<SubProjectEntryView> Entries, IReadOnlyList<SubProjectProblemView> Problems);
+    IReadOnlyList<SubProjectLabelView> Labels, IReadOnlyList<SubProjectEntryView> Entries, IReadOnlyList<SubProjectProblemView> Problems)
+{
+    /// <summary>
+    /// The artifacts that came from outside and are installed in the project (under <c>.alta/artifacts</c>), which no map
+    /// declares; absent when there is none.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SubProjectInstalledView>? Installed { get; init; }
+}
+
+/// <summary>An artifact installed in a project: the identifier of its project, its name, its folder in the repository, and whether the user hid it.</summary>
+internal sealed record SubProjectInstalledView(string ProjectId, string Name, string Path, bool Hidden);
 
 /// <summary>A label of a map: its key, the identifier the labels of the window give it, and its look.</summary>
 internal sealed record SubProjectLabelView(string Key, string Id, string Name, string? Parent, string? Icon, string? Color, string? Description);
@@ -276,6 +319,9 @@ internal sealed record SubProjectCandidateView(string Path, string Key, IReadOnl
 
 /// <summary>Shows or hides a sub-project of a repository.</summary>
 internal sealed record SubProjectsShowRequest(string ExpectedEpoch, string? ProjectId, string? Key, bool Shown);
+
+/// <summary>Shows or hides an artifact installed in a project, named by the identifier of its own project.</summary>
+internal sealed record SubProjectsInstalledRequest(string ExpectedEpoch, string? ProjectId, string? ArtifactId, bool Shown);
 
 /// <summary>An entry to add or change: what is null stays; an empty name or description removes it.</summary>
 internal sealed record SubProjectsEntryRequest(string ExpectedEpoch, string? ProjectId, string? Key, string? Path, string? Name, string? Description,

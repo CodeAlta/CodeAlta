@@ -555,6 +555,33 @@ internal sealed class JournalPayloadParser
         return SkillNameOf(path[start..].ToString());
     }
 
+    // A bound skill recorded on `system_prompt.agentPromptUsage.boundSkills`: `<source>/<name>` or `<name>`.
+    private static string? BoundSkillOf(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        var slash = trimmed.IndexOf('/');
+        if (slash < 0)
+        {
+            return SkillNameOf(trimmed);
+        }
+
+        var source = trimmed[..slash];
+        var name = SkillNameOf(trimmed[(slash + 1)..]);
+        if (name is null)
+        {
+            return null;
+        }
+
+        return source is SkillSources.Project or SkillSources.User or SkillSources.Builtin or SkillSources.Plugin or SkillSources.ClaudeCode
+            ? SkillSources.Scoped(source, name)
+            : name;
+    }
+
     // A server or a tool of MCP as their keys are written: letters, digits, `.`, `_` and `-`, at most 64. A `/` would make
     // `server/tool` mean something else.
     private static string? McpNameOf(string? name)
@@ -1425,6 +1452,57 @@ internal sealed class JournalPayloadParser
                         }
 
                         record.ApproxTokens = ReadLong(ref reader) ?? 0;
+                    }
+                    else if (!SkipValue(ref reader))
+                    {
+                        return record;
+                    }
+                }
+            }
+            else if (reader.ValueTextEquals("agentPromptUsage"u8))
+            {
+                if (!reader.Read())
+                {
+                    break;
+                }
+
+                if (reader.TokenType != JsonTokenType.StartObject)
+                {
+                    if (!SkipCurrent(ref reader))
+                    {
+                        break;
+                    }
+
+                    continue;
+                }
+
+                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    if (reader.ValueTextEquals("boundSkills"u8))
+                    {
+                        if (!reader.Read())
+                        {
+                            return record;
+                        }
+
+                        if (reader.TokenType == JsonTokenType.StartArray)
+                        {
+                            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+                            {
+                                if (reader.TokenType == JsonTokenType.String && BoundSkillOf(ReadString(ref reader)) is { } skill)
+                                {
+                                    (record.BoundSkills ??= []).Add(skill);
+                                }
+                                else if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray && !reader.TrySkip())
+                                {
+                                    return record;
+                                }
+                            }
+                        }
+                        else if (!SkipCurrent(ref reader))
+                        {
+                            return record;
+                        }
                     }
                     else if (!SkipValue(ref reader))
                     {

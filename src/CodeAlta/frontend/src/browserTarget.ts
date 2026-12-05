@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
-import { testLimit } from "./testTime";
+import type { DevToolsCommand } from "./browserPointer";
+import { browserStartLimit, devToolsAnswerLimit, testLimit, testLimitRanOut } from "./testTime";
 
 /** The variable that names the browser to drive, in the place of the Edge the system has. */
 export const browserVariable = "CODEALTA_TEST_BROWSER";
@@ -82,13 +83,61 @@ export const browserBaseArgs: readonly string[] = Object.freeze([
   "--disable-extensions",
   "--edge-skip-compat-layer-relaunch",
   "--guest",
+  // Headless Edge still has an NSWindow. On navigation AppKit has crashed posting its title-change AX
+  // notification (EXC_GUARD in _XMIGPostNotification). Keep the native title fixed, not the page title.
+  ...(process.platform === "darwin" ? ["--window-name=CodeAlta browser test"] : []),
   "--lang=en-US",
   "--accept-lang=en-US",
   "--blink-settings=preferredColorScheme=0,primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2",
 ]);
 
+/**
+ * What a browser is doing when a DevTools command got no answer, for the message of that failure: whether the process
+ * the test started is still there, and whether the socket is open. A page that only waits and a browser that is gone
+ * read the same without it.
+ */
+export function browserStateOf(browser: ChildProcess | undefined, socket: { readyState: number } | undefined): string {
+  const process = !browser ? "no browser was started" : browser.exitCode !== null ? `the process the test started exited with code ${browser.exitCode}`
+    : browser.signalCode ? `the process the test started was ended by ${browser.signalCode}` : `the process the test started runs (pid ${browser.pid ?? "none"})`;
+  const state = socket ? ["connecting", "open", "closing", "closed"][socket.readyState] ?? String(socket.readyState) : "not there";
+  return `${process}; the DevTools socket is ${state}`;
+}
+
+/** Routes replies and page events on an open socket. A disconnected browser cannot answer any pending command. */
+export function browserCommands(browser: ChildProcess, socket: Pick<WebSocket, "readyState" | "addEventListener" | "send">, onEvent?: (event: Record<string, any>) => void): DevToolsCommand {
+  let sequence = 0;
+  const pending = new Map<number, { reply: (message: Record<string, any>) => void; fail: (reason: string) => void }>();
+  socket.addEventListener("close", event => {
+    for (const request of pending.values()) request.fail(`DevTools socket closed (code ${event.code})`);
+    pending.clear();
+  });
+  socket.addEventListener("message", event => {
+    const message = JSON.parse(String(event.data));
+    if (message.id === undefined) { onEvent?.(message); return; }
+    pending.get(message.id)?.reply(message);
+    pending.delete(message.id);
+  });
+  return (method, params = {}) => new Promise((resolve, reject) => {
+    const what = method === "Runtime.evaluate" && "expression" in params && typeof params.expression === "string"
+      ? `${method}: ${params.expression.replace(/\s+/g, " ").slice(0, 240)}` : method;
+    const failure = (reason: string) => new Error(`${reason} ${browserStateOf(browser, socket)}.`);
+    if (socket.readyState !== WebSocket.OPEN) { reject(failure(`Cannot send ${what}.`)); return; }
+    const id = ++sequence;
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(failure(testLimitRanOut(devToolsAnswerLimit, `the answer to ${what}`)));
+    }, devToolsAnswerLimit);
+    pending.set(id, {
+      reply: message => { clearTimeout(timer); message.error ? reject(new Error(JSON.stringify(message.error))) : resolve(message.result ?? {}); },
+      fail: reason => { clearTimeout(timer); reject(failure(`${reason} before the answer to ${what}.`)); },
+    });
+    try { socket.send(JSON.stringify({ id, method, params })); }
+    catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }
+  });
+}
+
 /** Waits through missing/partial port files, with a real deadline and bounded launch diagnostics. */
-export async function waitForBrowserPort(profile: string, browser: ChildProcess, timeoutMs = testLimit(5000)): Promise<string> {
+export async function waitForBrowserPort(profile: string, browser: ChildProcess, timeoutMs = browserStartLimit): Promise<string> {
   let stderr = "", probe = "not read", launchError: Error | undefined;
   let exitCode = browser.exitCode, signal = browser.signalCode;
   const capture = (chunk: Buffer | string) => { stderr = (stderr + chunk.toString()).slice(-4096); };

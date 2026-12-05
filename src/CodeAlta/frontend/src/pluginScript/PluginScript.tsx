@@ -79,6 +79,8 @@ function useHostBridge(pluginKey: string | null, pane: Partial<PluginPane> | und
     setTitle: title => latest.current.tab?.setTitle(title),
     setStatus: status => latest.current.tab?.setStatus(status),
     setBadge: badge => latest.current.tab?.setBadge(badge),
+    pickFolder: title => latest.current.shell?.pickFolder?.(title) ?? Promise.resolve({ status: "unavailable", path: null }),
+    pickFile: request => latest.current.shell?.pickFile?.(request) ?? Promise.resolve({ status: "unavailable", path: null }),
   }), []);
 }
 

@@ -41,6 +41,7 @@ Open it with **Sub-projects…** in the **⋯** menu of the repository row, or t
 | --- | --- |
 | Hide a sub-project you do not use | Turn its switch off. It leaves your Explorer only: the map stays as it is, and its sessions are kept. |
 | Add an optional sub-project | Turn its switch on. An optional sub-project is listed only for those who add it. |
+| Hide an [artifact that came from outside](artifacts/readme.md#copies-from-outside) | In the **Artifacts** tab, turn its switch off. The tab is there when the project has such copies, which no map declares. Nothing of the copy changes. |
 | Rename it, move its folder, describe it | Select it, change its form, **Save**. A folder that moves keeps its project and its sessions: the key of the entry is its identity. A folder you had added as a project before it was in the map keeps its own identity, and its file remembers which entry it is from its next session on. |
 | Give it labels of the map | Tick them in its form. |
 | Keep its sessions in its folder | **Its sessions write only its folder**. Otherwise they may write the whole repository: a change in a monorepo often crosses folders. |
@@ -100,6 +101,8 @@ A session of a sub-project works in its folder, and gets the setup of the reposi
 | Plans, tasks, automations | Its own only |
 | Issue views | Its own, else those of the repository |
 | Spaces, sandbox, added folders of skills | Those of the repository, unless you chose others for the sub-project |
+
+In a sub-project's Settings, inherited skills, prompts and source plugins are marked **Inherited** and are read-only. Select the project that owns an entry to change it. A skill or source plugin disabled by the repository stays off for the sub-project. Built-in plugins use the global setting.
 
 A sub-project is in the [spaces](spaces.md) of its repository. Its sessions write the whole repository unless the map says **write = "folder"**, and never the `.alta`, `.claude` and `.git` folders of any project in it. A session in a worktree writes the repository in that worktree; a sub-project that is a git submodule has worktrees of its own repository. A [worktree](worktrees.md) of a sub-project is a checkout of its repository, and the session works in the same folder of it; a sub-project that is a git submodule gets worktrees of the submodule.
 

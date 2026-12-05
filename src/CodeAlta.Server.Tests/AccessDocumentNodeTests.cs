@@ -215,6 +215,8 @@ public sealed class AccessDocumentNodeTests
         });
         connector.Start();
         await WaitForAsync(() => connector.Access.Current?.Number == 1, "the node reads the document when it connects");
+        // (The node holds the version before it tells that it changed: what it tells is waited for, not read at once.)
+        await WaitForAsync(() => !listedWhenRead.IsEmpty, "the node tells that its access changed");
         Assert.IsTrue(listedWhenRead.TryPeek(out var listed) && listed, "the server lists the node before the node reads what it would be told about");
 
         await owner.DeprovisionPersonAsync(invitation.Person.Id, new DeprovisionRequest());

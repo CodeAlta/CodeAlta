@@ -13,6 +13,9 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowDownUp,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
   CaseSensitive,
   CodeXml,
   Columns2,
@@ -26,6 +29,8 @@ import {
   FolderPlus,
   Hash,
   LayoutDashboard,
+  LayoutGrid,
+  LayoutTemplate,
   BookOpen,
   LocateFixed,
   Map as MapIcon,
@@ -275,6 +280,8 @@ const icons = {
   plugin: Puzzle,
   hide: EyeOff,
   canvases: LayoutDashboard,
+  grid: LayoutGrid,
+  artifact: LayoutTemplate,
   documentation: BookOpen,
   logs: ScrollText,
   server: Server,
@@ -339,6 +346,9 @@ const icons = {
   grip: GripVertical,
   arrowLeft: ArrowLeft,
   arrowRight: ArrowRight,
+  alignLeft: AlignLeft,
+  alignCenter: AlignCenter,
+  alignRight: AlignRight,
   inherit: Layers,
   sandbox: Box,
   secret: KeyRound,
@@ -351,6 +361,11 @@ const icons = {
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof icons;
+/**
+ * The name, in the icon library, of the icon of artifacts (`artifact`): for what names an icon that way, as an artifact
+ * or a type that has none of its own.
+ */
+export const artifactIconName = "layout-template";
 
 export function AppIcon({ name, ...props }: { name: IconName } & Omit<ComponentProps<LucideIcon>, "ref">) {
   const Icon = icons[name];

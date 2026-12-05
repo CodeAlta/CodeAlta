@@ -243,6 +243,7 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
             session.ReasoningEffort = localState.ReasoningEffort;
         }
 
+        session.SessionKind ??= localState?.SessionKind;
         if (!string.IsNullOrWhiteSpace(localState?.AgentPromptId))
         {
             session.AgentPromptId = knownPrompts.Resolve(session, localState.AgentPromptId);
@@ -257,6 +258,7 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
             ActivityKnown = includeActivity,
             ArchivedAt = localState?.ArchivedAt,
             QueuedPromptCount = localState?.QueuedPromptCount ?? 0,
+            Labels = localState?.Labels ?? [],
         };
     }
 
@@ -282,7 +284,11 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
                 cached.ModelId,
                 cached.ReasoningEffort,
                 cached.AgentPromptId,
-                queuedPromptCount);
+                queuedPromptCount)
+            {
+                SessionKind = cached.SessionKind,
+                Labels = cached.Labels ?? [],
+            };
         }
 
         if (sessionCatalog is not null)
@@ -318,6 +324,11 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
         string? AgentPromptId,
         int QueuedPromptCount)
     {
+        public string? SessionKind { get; init; }
+
+        // The identifiers of the labels of the session, in their order.
+        public IReadOnlyList<string> Labels { get; init; } = [];
+
         public static ListedState From(SessionViewLocalState state)
             => new(
                 state.Archived,
@@ -329,7 +340,11 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
                 state.ModelId,
                 state.ReasoningEffort,
                 state.AgentPromptId,
-                state.CountPendingQueuedPrompts());
+                state.CountPendingQueuedPrompts())
+            {
+                SessionKind = state.SessionKind,
+                Labels = LabelDescriptor.NormalizeIds(state.Labels),
+            };
     }
 
     private static SessionViewPreference? TryGetPreference(SessionViewViewState? viewState, string sessionId)
@@ -354,11 +369,11 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
     // each session that works there.
     private sealed class KnownPrompts(AltaCommandContext context, Func<AgentPromptCatalogQuery, IReadOnlyList<AgentPromptDescriptor>> listPrompts)
     {
-        private readonly Dictionary<(string? ProjectRoot, bool Trusted, string Inherited), HashSet<string>> _names = [];
+        private readonly Dictionary<(string? ProjectRoot, bool Trusted, string Inherited), IReadOnlyList<AgentPromptDescriptor>> _prompts = [];
         private string? _userCodeAltaRoot;
         private string? _userProfileRoot;
 
-        public string Resolve(SessionViewDescriptor session, string promptId)
+        public string? Resolve(SessionViewDescriptor session, string promptId)
         {
             var normalized = string.IsNullOrWhiteSpace(promptId) ? null : promptId.Trim();
             if (normalized is null)
@@ -369,7 +384,7 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
             // A sub-project also knows the prompts of the folders it inherits from, as the catalog last found them.
             IReadOnlyList<string> inherited = string.IsNullOrWhiteSpace(session.ProjectRef) ? [] : context.Services.Get<ProjectCatalog>()?.GetInheritedRoots(session.ProjectRef) ?? [];
             (string? ProjectRoot, bool Trusted, string Inherited) key = (session.WorkingDirectory, !string.IsNullOrWhiteSpace(session.ProjectRef), string.Join('\n', inherited));
-            if (!_names.TryGetValue(key, out var names))
+            if (!_prompts.TryGetValue(key, out var prompts))
             {
                 _userProfileRoot ??= BuiltInAltaCommandContributor.UserHomeOf(context);
                 _userCodeAltaRoot ??= context.Services.Get<CatalogOptions>()?.GlobalRoot
@@ -382,11 +397,13 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
                     UserCodeAltaRoot = _userCodeAltaRoot,
                     UserProfileRoot = _userProfileRoot,
                 };
-                names = new HashSet<string>(listPrompts(query).Select(static prompt => prompt.PromptName), StringComparer.OrdinalIgnoreCase);
-                _names[key] = names;
+                prompts = listPrompts(query);
+                _prompts[key] = prompts;
             }
 
-            return names.Contains(normalized) ? normalized : AgentPromptCatalog.DefaultPromptName;
+            var available = prompts.Where(prompt => prompt.IsSelectable(session.SessionKind));
+            return available.FirstOrDefault(p => string.Equals(p.PromptName, normalized, StringComparison.OrdinalIgnoreCase))?.PromptName
+                ?? available.FirstOrDefault(p => p.PromptName == AgentPromptCatalog.DefaultPromptName)?.PromptName ?? available.FirstOrDefault()?.PromptName;
         }
     }
 }
@@ -407,4 +424,7 @@ internal sealed record AltaSessionInfo(
 
     // How many queued prompts of the session wait to be sent.
     public int QueuedPromptCount { get; init; }
+
+    // The identifiers of the labels of the session, in their order; empty for none.
+    public IReadOnlyList<string> Labels { get; init; } = [];
 }

@@ -193,10 +193,19 @@ internal sealed class LocalSessionHost : ISessionHost
         => Commands.GetDraftPromptsAsync(scope, spaceId, cancellationToken);
 
     /// <inheritdoc />
-    public async Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
+    public Task<OwnedDraftPrompts?> GetDraftPromptsAsync(OwnedProjectReferenceScope? scope, string? spaceId, string? sessionKind, CancellationToken cancellationToken)
+        => Commands.GetDraftPromptsAsync(scope, spaceId, sessionKind, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
         string? spaceId, string? permissionMode, AgentSessionOptions? options)
+        => CreateSessionAsync(project, provider, title, worktreeDirectory, spaceId, permissionMode, options, agentPromptId: null);
+
+    /// <summary>Creates a session on the local host with an optional dedicated agent prompt.</summary>
+    public async Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
+        string? spaceId, string? permissionMode, AgentSessionOptions? options, string? agentPromptId, string? sessionKind = null)
     {
-        var session = await Commands.CreateDraftSessionAsync(project, provider, title, null, worktreeDirectory, spaceId, permissionMode, null, null, options)
+        var session = await Commands.CreateDraftSessionAsync(project, provider, title, null, worktreeDirectory, spaceId, permissionMode, null, null, options, agentPromptId, sessionKind)
             .ConfigureAwait(false);
         ImmutableInterlocked.Update(ref _createdSinceList, static (set, id) => set.Add(id), session.SessionId);
         ImmutableInterlocked.Update(ref _owned, static (set, id) => set.Add(id), session.SessionId);

@@ -85,6 +85,7 @@ export function ToolsPage() {
     { id: "activated", header: t("By agents"), sort: row => row.activated, align: "end", render: row => row.activated ? fmt.number(row.activated) : "–" },
     { id: "attached", header: t("Attached to prompts"), sort: row => row.attached, align: "end", render: row => row.attached ? fmt.number(row.attached) : "–" },
     { id: "read", header: t("SKILL.md read"), sort: row => row.read, align: "end", render: row => row.read ? fmt.number(row.read) : "–" },
+    { id: "bound", header: t("Bound to prompt"), sort: row => row.bound, align: "end", render: row => row.bound ? fmt.number(row.bound) : "–" },
     { id: "sessions", header: t("Sessions"), sort: row => row.sessions, align: "end", render: row => fmt.number(row.sessions) },
     { id: "where", header: t("Used in"), sort: row => row.projects[0] ?? "", render: row => <>{row.projects.join(", ")}
       {row.spaces.length > 1 || (row.spaces.length === 1 && row.spaces[0] !== "default") ? <small className="stats-cell-sub">{row.spaces.map(spaceName).join(", ")}</small> : null}</> },

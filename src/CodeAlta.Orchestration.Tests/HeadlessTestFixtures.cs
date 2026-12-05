@@ -202,7 +202,8 @@ internal sealed class HeadlessTestRoot : IAsyncDisposable
         string? scratchpadRoot = null, string? currentProject = null, bool fullTrust = false, bool headlessInstructions = false,
         CodeAltaConfigOptions? config = null, bool listsSkills = true, string? sessionLeaseOwner = null, bool followExternalSessions = false,
         bool enableOwnedAsks = false, bool sessionPermissionModes = false, bool inheritPermissionMode = false, ISandboxBackend? sandboxBackend = null,
-        bool runsQueuesOfDetachedSessions = true, Func<IReadOnlyCollection<int>>? reservedPorts = null)
+        Func<IReadOnlyCollection<int>>? reservedPorts = null,
+        bool runsQueuesOfDetachedSessions = true, bool interactive = false)
     {
         var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
         {
@@ -219,7 +220,8 @@ internal sealed class HeadlessTestRoot : IAsyncDisposable
             PluginEnvironment = FrozenDictionary<string, string?>.Empty,
             StartPlugins = false,
             OwnsLogging = false,
-            IsHeadless = true,
+            IsHeadless = !interactive,
+            HasInteractiveUi = interactive,
             ReadOnlyGlobalState = readOnlyGlobalState,
             ApplicationDatabase = readOnlyGlobalState ? CreateDatabase().Database : null,
             ScratchpadRoot = scratchpadRoot,

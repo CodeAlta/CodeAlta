@@ -524,23 +524,34 @@ public sealed class OwnedSessionWorkspace : IAsyncDisposable
         return (operation, work);
     }
 
-    private static async Task<T> RunAsync<T>(ReadOperation operation, Func<Task<T>> read)
+    private async Task<T> RunAsync<T>(ReadOperation operation, Func<Task<T>> read)
     {
-        await operation.Launch.Task.ConfigureAwait(false);
-        var actual = read();
-        return await actual.ConfigureAwait(false);
-    }
-
-    private async Task ObserveAsync(ReadOperation operation)
-    {
-        try { await operation.Work.ConfigureAwait(false); }
-        catch (OperationCanceledException) when (operation.ReadCancellation.IsCancellationRequested) { }
-        catch (Exception ex) { operation.Failure = ex; }
+        try
+        {
+            await operation.Launch.Task.ConfigureAwait(false);
+            var actual = read();
+            return await actual.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (operation.ReadCancellation.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            operation.Failure = ex;
+            throw;
+        }
         finally
         {
             lock (_gate) _active.Remove(operation);
             operation.Slots!.Release();
         }
+    }
+
+    private static async Task ObserveAsync(ReadOperation operation)
+    {
+        try { await operation.Work.ConfigureAwait(false); }
+        catch { }
     }
 
     /// <summary>Closes admission and joins all actual reads and their fault observers; does not dispose dependencies.</summary>

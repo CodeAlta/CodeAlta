@@ -143,7 +143,7 @@ export function PairMachineDialog({ epoch, api, guide = false, onClose }: { epoc
     <DialogBody>
       {guide && !preview && <div className="pair-machine-guide">
         <p className="muted-text">{t("In CodeAlta Desktop on the other computer: Settings > Fleet > Machines, turn on Let my other computers pair with this one, then Pair another computer….")}</p>
-        <p className="muted-text">{t("Or on a machine with CodeAlta Node and .NET 10, run these once:")}</p>
+        <p className="muted-text">{t("Or on a machine with CodeAlta Node and .NET 11, run these once:")}</p>
         <ol>
           <li><code>dotnet tool install -g CodeAlta.Node</code></li>
           <li><code>altanode install --listen-all</code> <span className="muted-text">{t("starts it as a service")}</span></li>

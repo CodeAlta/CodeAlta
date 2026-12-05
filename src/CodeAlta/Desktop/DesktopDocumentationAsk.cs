@@ -96,7 +96,7 @@ internal sealed class DocumentationAsker
             // The agent the space starts its new sessions with, else the default one.
             if (await _operations.DraftPrompts(cancellationToken).ConfigureAwait(false) is not { } drafts) return new("closing");
             var agent = drafts.DefaultPromptId;
-            if (!drafts.Prompts.Any(prompt => prompt.Id == agent)) return new("failed", Problem: $"There is no agent prompt '{agent}'.");
+            if (agent is null || !drafts.Prompts.Any(prompt => prompt.Id == agent)) return new("failed", Problem: $"There is no agent prompt '{agent}'.");
 
             if (!_operations.HasCapacity()) return new("busy");
             cancellationToken.ThrowIfCancellationRequested();

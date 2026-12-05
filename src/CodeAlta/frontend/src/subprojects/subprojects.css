@@ -52,6 +52,9 @@ dialog.subprojects-dialog[open] > .app-window > .app-window-body > .subprojects 
 .subprojects-row-tags { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 4px; min-width: 0; max-width: 55%; }
 .subprojects-chip { flex: none; padding: 1px 7px; border-radius: 9px; background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted); font-size: 11px; white-space: nowrap; }
 .subprojects-chip[data-state="missing"], .subprojects-chip[data-state="outside"] { background: color-mix(in srgb, #cd4246 16%, transparent); color: #cd4246; }
+.subprojects-installed { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; border-top: 1px solid var(--line); }
+.subprojects-installed > .subprojects-hint { padding: 12px 16px 8px; }
+.subprojects-installed .subprojects-row-main:disabled { cursor: default; }
 .subprojects-none { padding: 12px 16px; color: var(--muted); font-size: 12px; }
 .subprojects-detail { min-width: 0; min-height: 0; overflow: auto; }
 .subprojects-hint { margin: 0; padding: 4px 0; color: var(--muted); font-size: 12px; }

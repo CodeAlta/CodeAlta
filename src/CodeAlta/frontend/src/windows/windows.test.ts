@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WindowsCurrentResponse, WindowsEvent, WindowsWindow } from "#neoastra";
-import { automationsTab, canvasTab, changesTab, documentationTab, editorTab, terminalTab } from "../fileTabs";
+import { automationsTab, browserTab, canvasTab, changesTab, documentationTab, editorTab, terminalTab } from "../fileTabs";
 import { testLimit } from "../testTime";
 import { fileTabRef, readTransfer, sessionIdOfRef, sessionTabRef, spaceBound, tabRefKind, transferOf } from "./tabRefs";
 import { createWindowsHub, readWindowPage, writeWindowPage, type WindowsApi } from "./windowsHub";
@@ -16,6 +16,8 @@ test("a tab is named as the host and alta window name it", () => {
   assert.equal(fileTabRef(documentationTab), "documentation");
   assert.equal(fileTabRef(automationsTab), "automations");
   assert.equal(fileTabRef(canvasTab({ pluginKey: "git", canvasId: "board", project: { id: "p1", path: "C:\\code\\p1" } })), "canvas:git/board/p1//");
+  assert.equal(fileTabRef(browserTab({ id: "s1" })), "browser:s1", "One browser for each session.");
+  assert.equal(tabRefKind("browser:s1"), "browser");
   assert.equal(tabRefKind("session:s1"), "session");
   assert.equal(tabRefKind("documentation"), "documentation");
 });
@@ -29,6 +31,7 @@ test("what is of a project stays in a window of its space; what is of the applic
   assert.equal(spaceBound({ session: { sessionId: "s1", projectId: "p1", path: "C:\\code\\p1" } }), true);
   assert.equal(spaceBound({ file: editorTab(project) }), true);
   assert.equal(spaceBound({ file: changesTab(project) }), true);
+  assert.equal(spaceBound({ file: browserTab({ id: "s1" }) }), true, "The browser of a session goes where its session goes.");
   assert.equal(spaceBound({ file: documentationTab }), false);
   assert.equal(spaceBound({ file: terminalTab({ id: "t1", projectId: "p1", folder: "C:\\" }) }), false);
   assert.equal(spaceBound({ file: canvasTab({ pluginKey: "git", canvasId: "board" }) }), false);
@@ -178,8 +181,8 @@ test("what the host asks of the window reaches the shell, and the tabs are repor
   await settle(); await settle();
   assert.deepEqual(asked.map(value => value.kind), ["focus"]);
 
-  hub.report(["session:s1"], "session:s1", null);
-  hub.report(["session:s1"], "session:s1", null);
+  hub.report(["session:s1"], "session:s1", ["session:s1"], null);
+  hub.report(["session:s1"], "session:s1", ["session:s1"], null);
   await new Promise(resolve => setTimeout(resolve, 250));
   assert.equal(fake.calls.filter(([name]) => name === "report").length, 1);
   assert.equal(hub.ownerOf("session:s1"), "main", "the tabs of the window are its own at once");
@@ -187,6 +190,18 @@ test("what the host asks of the window reaches the shell, and the tabs are repor
   hub.claim("editor:p1");
   assert.equal(hub.ownerOf("editor:p1"), "main");
   stop();
+});
+
+test("the tabs in front of the panes are reported, and a change of them alone is reported again", async () => {
+  const fake = fakeApi(() => [window("main")]);
+  const hub = createWindowsHub(fake.api, current(window("main")));
+  // Two panes, one session in front of each; then another tab in front of the second pane.
+  hub.report(["session:s1", "session:s2", "editor:p1"], "session:s1", ["session:s1", "session:s2"], null);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  hub.report(["session:s1", "session:s2", "editor:p1"], "session:s1", ["session:s1", "editor:p1"], null);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  const shown = fake.calls.filter(([name]) => name === "report").map(([, request]) => (request as { shown: readonly string[] }).shown);
+  assert.deepEqual(shown, [["session:s1", "session:s2"], ["session:s1", "editor:p1"]]);
 });
 
 test("flushing a window report sends it without a timer and never passes an older in-flight report", { timeout: testLimit(5000) }, async () => {
@@ -203,11 +218,11 @@ test("flushing a window report sends it without a timer and never passes an olde
     return { status: "ok" };
   } }, current(secondary));
 
-  hub.report([], null, "old");
+  hub.report([], null, [], "old");
   hub.flushReport();
   assert.deepEqual(layouts, ["old"]);
-  hub.report([], null, "intermediate");
-  hub.report([], null, "latest");
+  hub.report([], null, [], "intermediate");
+  hub.report([], null, [], "latest");
   hub.flushReport();
   assert.deepEqual(layouts, ["old"]);
   acknowledgeFirst();
@@ -226,7 +241,7 @@ test("the tabs the windows hold do not change what the page shows of them", asyn
   const unsubscribe = hub.subscribe(() => notified++);
 
   // Switching the session in front reports the tabs, and the host lists the windows again with them: nothing to draw.
-  hub.report(["session:s1", "session:s3"], "session:s3", null);
+  hub.report(["session:s1", "session:s3"], "session:s3", ["session:s3"], null);
   windows = [window("main", { tabs: ["session:s1", "session:s3"], activeTab: "session:s3" }), windows[1]];
   fake.send({ kind: "changed", tab: null, payload: null, requestId: null, target: null, x: null, y: null, refused: false });
   await settle(); await settle();
