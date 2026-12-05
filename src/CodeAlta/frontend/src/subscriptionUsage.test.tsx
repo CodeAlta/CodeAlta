@@ -67,11 +67,14 @@ test("the time before a limit starts over, how far its period has gone, and its 
   assert.equal(planLabel(null), null);
 
   // The time today, the day this week, the date after.
-  const sameDay = new Date(now + 2 * 3600 * 1000).toISOString(), inDays = new Date(now + 4 * 24 * 3600 * 1000).toISOString();
-  assert.match(resetMoment(sameDay, now, "en-US")!, /^\d{1,2}:\d{2}/);
-  assert.match(resetMoment(inDays, now, "en-US")!, /^(Sun|Mon|Tues|Wednes|Thurs|Fri|Satur)day \d{1,2}:\d{2}/);
-  assert.match(resetMoment("2026-11-01T00:00:00Z", now, "en-US")!, /^(October 31|November 1)$/, "A billing period ends on a day.");
-  assert.equal(resetMoment(null, now), null);
+  const localNow = new Date(2026, 9, 8, 9).getTime();
+  const sameDay = new Date(2026, 9, 8, 11).toISOString();
+  const inDays = new Date(2026, 9, 12, 9).toISOString();
+  const nextBillingPeriod = new Date(2026, 10, 1).toISOString();
+  assert.match(resetMoment(sameDay, localNow, "en-US")!, /^\d{1,2}:\d{2}/);
+  assert.match(resetMoment(inDays, localNow, "en-US")!, /^(Sun|Mon|Tues|Wednes|Thurs|Fri|Satur)day \d{1,2}:\d{2}/);
+  assert.equal(resetMoment(nextBillingPeriod, localNow, "en-US"), "November 1", "A billing period ends on a day.");
+  assert.equal(resetMoment(null, localNow), null);
 });
 
 test("the limits a session reported are its two windows, which bring the answer of the provider up to date", () => {
