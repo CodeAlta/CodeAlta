@@ -128,8 +128,11 @@ function AllFixture() {
   state.threads = list.threads;
   const [register] = useState(() => () => () => { });
   const [drafts] = useState(createReviewDrafts);
-  const value = useMemo<ChangesReviewValue>(() => ({ threads: list.threads, actions, blocked: null, drafts, viewed: new Set(), setViewed: null, wanted: null, register,
-    commentFile: nothing, add: null, shown: nothing, sideBySide: null }), [list.threads, actions, drafts, register]);
+  const [wanted, setWanted] = useState<Readonly<{ thread: ReviewThread }> | null>(null);
+  state.want = thread => setWanted({ thread });
+  const value = useMemo<ChangesReviewValue>(() => ({ threads: list.threads, actions, blocked: null, drafts, viewed: new Set(), setViewed: null, wanted, register,
+    commentFile: nothing, add: null, sideBySide: null,
+    shown: done => { state.calls.push(`shown:${done.thread.id}`); setWanted(current => current === done ? null : current); } }), [list.threads, actions, drafts, wanted, register]);
   return <ChangesReviewContext.Provider value={value}>
     <div className="changes-diff-surface" style={{ width: 1100, height: 1000 }}>
       <AllChanges files={allFiles} scope="all" visible look={allLook} current="a.txt" reveal={null} collapsed={noFolds} truncated={false} read={readAll}

@@ -267,6 +267,25 @@ test("the review of the changes is written and shown in the diffs of the Changes
     const panel = `document.querySelector(".changes-panel")`;
     const diffOf = (path: string) => `${panel}.querySelector(".changes-diff")?.getAttribute("aria-label") === "${path}" && ${f}.shownText("new")?.first === "${path} line 1"`;
     const row = (path: string) => `${panel}.querySelector('.changes-file[data-path="${path}"]')`;
+    // The old side of a diff still being read was taken for a column that is not drawn: its thread was shown as a note
+    // that went away with the read, and the request was done before the thread was there.
+    await t.test("in the view of all files, a thread of the old side asked for before its diff is read waits for it, and takes the keyboard there", async () => {
+      // Without StrictMode, as above.
+      await evaluate(`${f}.show("all", false)`);
+      const id = await value<string>(`${f}.put({ path: "b.txt", side: "old", startLine: 150, endLine: 150, body: "Far on the old side of b" })`);
+      await until(`${f}.state.threads.length === 1 && document.querySelectorAll(".changes-all > .changes-section").length === 2`);
+      await evaluate(`${f}.want("${id}")`);
+      await frames();
+      await frames();
+      // Not read yet: no note says that the old side is not drawn, and the request is still to do.
+      assert.deepEqual(await value(`[${f}.reads.count, document.querySelectorAll(".changes-all .review-notes").length, ${f}.state.calls.filter(call => call.startsWith("shown:"))]`), [0, 0, []]);
+
+      await evaluate(`${f}.release()`);
+      await until(`document.activeElement?.dataset?.threadId === "${id}"`, `[document.activeElement?.tagName, document.activeElement?.className, ${f}.state.calls]`, testLimit(10_000));
+      assert.equal(await value(`!!document.activeElement.closest('.changes-section[data-path="b.txt"] .editor.original .review-zone')`), true);
+      assert.deepEqual(await value(`[${f}.state.calls.filter(call => call.startsWith("shown:")), document.querySelectorAll(".changes-all .review-notes").length]`), [[`shown:${id}`], 0]);
+    });
+
     // Whether the rows of a.txt and b.txt say that a comment is being written there.
     const writing = `JSON.stringify(["a.txt", "b.txt"].map(path => !!${panel}.querySelector(\`.changes-file[data-path="\${path}"] .changes-row-writing\`)))`;
     // The editors of new comments in the diff, as the name and the text of each, in the order of their names.

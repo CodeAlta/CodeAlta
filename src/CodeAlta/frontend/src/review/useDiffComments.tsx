@@ -96,9 +96,11 @@ export function useDiffComments({ editors, single = null, inline, path, unshown 
   const newLayer = useLineCommentLayer({ editor: review ? newEditor : null, path, side: "new", threads: newThreads, actions: review?.actions ?? null,
     onAdd: add && ((lines, body, suggestion) => add(path, "new", lines, body, suggestion)), blocked, drafts });
   // What no line of the diff holds: the whole file, a file that has no text to draw, the old side in one column (or of a
-  // file shown alone that has only its new side).
+  // file shown alone that has only its new side). A side whose editor is still to come holds its lines: its comments
+  // wait for it, and so does the thread a list asked for.
+  const lone = single?.side ?? null;
   const noLine = useMemo(() => (place: Readonly<{ side: DiffSide; startLine: number; endLine: number }>) => wholeFile(place) || unshown
-    || place.side === "old" && !oldEditor || place.side === "new" && !newEditor && !!single, [unshown, oldEditor, newEditor, single]);
+    || (lone ? place.side !== lone : place.side === "old" && inline), [unshown, lone, inline]);
   const apart = useMemo(() => orderThreads(threads).filter(thread => thread.path === path && thread.state !== "resolved" && noLine(thread)), [threads, path, noLine]);
   // The threads of the old side that two columns would draw: a file without a text has no column to show.
   const hiddenOld = unshown ? noThreads : apart.filter(thread => thread.side === "old" && !wholeFile(thread));
