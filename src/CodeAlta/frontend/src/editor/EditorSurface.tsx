@@ -20,6 +20,8 @@ export type EditorSurfaceHandle = Readonly<{
   reveal: (line: number, column: number, length?: number) => void;
   /** The text of a document as it is now, and the version to name once the disk holds that text. */
   read: (id: number) => Readonly<{ text: string; version: number }> | null;
+  /** Replaces the text of a document from an alternate view (such as the WYSIWYG Markdown editor), updating dirty state. */
+  write: (id: number, text: string) => void;
   /** The disk holds the text that had this version: the document is unsaved only if it changed since. */
   saved: (id: number, version: number) => void;
   /** Runs an action of the editor by its id ("editor.action.gotoLine", "actions.find"…). */
@@ -28,7 +30,7 @@ export type EditorSurfaceHandle = Readonly<{
   selection: () => string;
 }>;
 
-type Entry = { model: monaco.editor.ITextModel; generation: number; saved: number; dirty: boolean; language: EditorLanguage | null; applying: boolean;
+type Entry = { model: monaco.editor.ITextModel; generation: number; saved: number; savedText: string; dirty: boolean; language: EditorLanguage | null; applying: boolean;
   view: monaco.editor.ICodeEditorViewState | null; changed: monaco.IDisposable };
 
 const registered = (language: string) => monaco.languages.getLanguages().some(known => known.id === language);
@@ -134,7 +136,8 @@ export function EditorSurface({ documents, active, readOnly, wrap, minimap, labe
         instance.setSelection(range); instance.revealRangeInCenterIfOutsideViewport(range); instance.focus();
       },
       read: id => { const entry = models.current.get(id); return entry ? { text: entry.model.getValue(), version: entry.model.getAlternativeVersionId() } : null; },
-      saved: (id, version) => { const entry = models.current.get(id); if (entry) { entry.saved = version; report(id, entry); } },
+      write: (id, text) => { const entry = models.current.get(id); if (entry && !entry.model.isDisposed()) replaceText(entry.model, text); },
+      saved: (id, version) => { const entry = models.current.get(id); if (entry) { entry.saved = version; entry.savedText = entry.model.getValue(); report(id, entry); } },
       run: action => { instance.focus(); void instance.getAction(action)?.run(); },
       selection: () => {
         const model = instance.getModel(), selection = instance.getSelection();
@@ -155,7 +158,7 @@ export function EditorSurface({ documents, active, readOnly, wrap, minimap, labe
   }, []);
 
   function report(id: number, entry: Entry) {
-    const dirty = entry.model.getAlternativeVersionId() !== entry.saved;
+    const dirty = entry.model.getAlternativeVersionId() !== entry.saved && entry.model.getValue() !== entry.savedText;
     if (dirty === entry.dirty) return;
     entry.dirty = dirty;
     latest.current.onDirty(id, dirty);
@@ -183,7 +186,7 @@ export function EditorSurface({ documents, active, readOnly, wrap, minimap, labe
       let entry = known.get(document.id);
       if (!entry) {
         const model = monaco.editor.createModel(document.text, registered(language) ? language : "plaintext");
-        const created: Entry = { model, generation: document.generation, saved: model.getAlternativeVersionId(), dirty: false, language: null, applying: false, view: null,
+        const created: Entry = { model, generation: document.generation, saved: model.getAlternativeVersionId(), savedText: model.getValue(), dirty: false, language: null, applying: false, view: null,
           changed: model.onDidChangeContent(() => { if (!created.applying) report(document.id, created); }) };
         known.set(document.id, entry = created);
         setLanguage(entry, language);
@@ -197,6 +200,7 @@ export function EditorSurface({ documents, active, readOnly, wrap, minimap, labe
         if (view) instance.restoreViewState(view);
         entry.generation = document.generation;
         entry.saved = entry.model.getAlternativeVersionId();
+        entry.savedText = entry.model.getValue();
         if (entry.dirty) { entry.dirty = false; latest.current.onDirty(document.id, false); }
       }
       if (entry.language !== language) setLanguage(entry, language);

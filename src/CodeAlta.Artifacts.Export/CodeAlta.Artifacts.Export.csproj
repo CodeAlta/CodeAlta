@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Headless shared document export engine for CodeAlta artifacts: pure-C# OpenXML (.pptx, .docx) writers, native charts, and sealed Chromium layout/PDF rendering.</Description>
+    <Authors>Alexandre Mutel</Authors>
+    <PackageTags>codealta;artifacts;export;docx;pptx;pdf;openxml</PackageTags>
+    <PackageProjectUrl>https://github.com/xoofx/CodeAlta</PackageProjectUrl>
+    <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AngleSharp" />
+    <PackageReference Include="Markdig" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CodeAlta.Browser\CodeAlta.Browser.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugins.Abstractions\CodeAlta.Plugins.Abstractions.csproj" />
+    <InternalsVisibleTo Include="CodeAlta.Plugin.Slides" />
+    <InternalsVisibleTo Include="CodeAlta.Plugin.Artifacts" />
+    <InternalsVisibleTo Include="CodeAlta.Tests" />
+  </ItemGroup>
+</Project>

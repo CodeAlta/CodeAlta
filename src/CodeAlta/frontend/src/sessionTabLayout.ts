@@ -2,7 +2,7 @@ import { Actions, DockLocation, Model, RowNode, TabNode, TabSetNode, type Action
 import type { WorkspaceSnapshot } from "#neoastra";
 import { draftKey, draftTabLimit, draftTabOf, hasDraftTab, isPreviewTab, openSessionTab, reconcileSessionTabs, resolveDraftTab, resolveSessionTab, selectedTab, sessionTabLimit, singleSessionTab, tabKey,
   type DraftTab, type SessionTab, type SessionTabMode, type SessionTabs } from "./sessionTabs";
-import { emptyFileTabs, fileNodeId, fileTabLimit, isChangesTab, isClaudeCodeTab, isTerminalTab, type FileTab, type FileTabs } from "./fileTabs";
+import { emptyFileTabs, fileNodeId, fileTabLimit, isArtifactTab, isBrowserTab, isChangesTab, isClaudeCodeTab, isTerminalTab, sameFileTab, type FileTab, type FileTabs } from "./fileTabs";
 
 const panelId = "session-tabs-panel";
 // Presentation only: never persisted in the session list, recent history or draft owners.
@@ -79,7 +79,8 @@ const noFiles = emptyFileTabs();
 // `config`, which is how the one that leaves is found. The single tab of the sessions is replaced the same way: the
 // session or the prompt that takes it is where the one that leaves was.
 export function reconcileSessionTabModel(model: Model, state: SessionTabView, label: (tab: SessionTab | null) => string, files: FileTabs = noFiles,
-  fileLabel: (file: FileTab) => string = file => file.view, draftLabel: (draft: DraftTab) => string = () => label(null)) {
+  fileLabel: (file: FileTab) => string = file => file.view, draftLabel: (draft: DraftTab) => string = () => label(null),
+  parked: Map<string, BrowserPlace> = new Map()) {
   const open = state.open.slice(0, sessionTabLimit);
   const openFiles = files.open.slice(0, fileTabLimit);
   const drafts = (state.drafts ?? []).slice(0, draftTabLimit);
@@ -91,6 +92,7 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
   const existing: TabNode[] = [];
   model.visitNodes(node => { if (node instanceof TabNode) existing.push(node); });
   const changeIds = new Set(openFiles.filter(isChangesTab).map(fileNodeId));
+  const artifactIds = new Set(openFiles.filter(isArtifactTab).map(fileNodeId));
   const terminalIds = new Set(openFiles.filter(isTerminalTab).map(fileNodeId));
   // The pane a new tab opens in: the active one, unless it holds nothing but terminals; then one that holds something else.
   const home = () => {
@@ -128,7 +130,7 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
       model.doAction(Actions.addTab({ type: "tab", id, name, component: "session", config: { preview } }, at.pane, DockLocation.CENTER, at.index, false));
     } else if (node instanceof TabNode) {
       if (node.getName() !== name) model.doAction(Actions.renameTab(id, name));
-      if ((node.getConfig()?.preview === true) !== preview) model.doAction(Actions.updateNodeAttributes(id, { config: { preview } }));
+      if ((node.getConfig()?.preview === true) !== preview) model.doAction(Actions.updateNodeAttributes(id, { config: { ...node.getConfig(), preview } }));
     }
   }
   // What is in the transient tab now: the prompt of the scope, or the session that is looked at. A prompt that gets a
@@ -147,17 +149,55 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
       : beside instanceof TabSetNode ? { pane: beside.getId(), index: beside.getChildren().indexOf(replaced!) } : { pane: home(), index: -1 };
     model.doAction(Actions.addTab({ type: "tab", id, name, component: "new-session", config: { preview: false } }, at.pane, DockLocation.CENTER, at.index, false));
   }
+  parkBrowsers(model, open, openFiles, existing, files.active, parked);
   for (const file of openFiles) {
     const id = fileNodeId(file);
     const name = fileLabel(file);
     const node = model.getNodeById(id);
-    if (node instanceof TabNode) { if (node.getName() !== name) model.doAction(Actions.renameTab(id, name)); continue; }
+    if (node instanceof TabNode) {
+      if (node.getName() !== name) model.doAction(Actions.renameTab(id, name));
+      continue;
+    }
+    // The browser of a session that left this window waits for its session, out of the layout.
+    if (isBrowserTab(file) && parked.has(file.sessionId ?? "")) continue;
     if (isClaudeCodeTab(file)) {
       const at = leftConversation ? conversationPlace() : { pane: home(), index: -1 };
       model.doAction(Actions.addTab({ type: "tab", id, name, component: "claude-code-preview", config: { claudeCodePreview: true } }, at.pane, DockLocation.CENTER, at.index, false));
       continue;
     }
+    // The browser of a session open in this window comes and goes with it, below.
+    if (isBrowserTab(file) && open.some(tab => tab.sessionId === file.sessionId)) continue;
     const target = home();
+    if (isBrowserTab(file)) {
+      // In Artifact Mode, share the artifact pane on the right if one is open; otherwise open beside the session on the right.
+      const artifactPane = findArtifactPane(model, artifactIds, model.getNodeById(target));
+      model.doAction(Actions.addTab({ type: "tab", id, name, component: "browser" }, artifactPane ? artifactPane.getId() : target, artifactPane ? DockLocation.CENTER : DockLocation.RIGHT, -1, false));
+      continue;
+    }
+    if (isArtifactTab(file)) {
+      // In Artifact Mode (`origin === "beside"`), or when a session is in front of the target pane, place the artifact
+      // side-by-side on the right (reusing an existing artifact pane when one is already open).
+      let artifactPane: string | undefined;
+      model.visitNodes(other => { if (other instanceof TabNode && other.getId() !== id && artifactIds.has(other.getId())) artifactPane ??= other.getParent()?.getId(); });
+      const targetNode = model.getNodeById(target);
+      const targetSelected = targetNode instanceof TabSetNode ? targetNode.getSelectedNode() : undefined;
+      const sessionInFront = targetSelected instanceof TabNode && (targetSelected.getComponent() === "session" || targetSelected.getComponent() === "new-session");
+      const splitBeside = file.origin === "beside" || sessionInFront;
+      if (artifactPane) {
+        model.doAction(Actions.addTab({ type: "tab", id, name, component: "editor" }, artifactPane, DockLocation.CENTER, -1, false));
+        if (file.origin === "beside") model.doAction(Actions.selectTab(id));
+      } else if (splitBeside) {
+        model.doAction(Actions.addTab({ type: "tab", id, name, component: "editor" }, target, DockLocation.RIGHT, -1, false));
+        const pane = model.getNodeById(id)?.getParent();
+        const row = pane?.getParent();
+        if (pane instanceof TabSetNode && row instanceof RowNode && row.getChildren().length === 2) {
+          model.doAction(Actions.adjustWeights(row.getId(), row.getChildren().map(child => child === pane ? 56 : 44)));
+        }
+      } else {
+        model.doAction(Actions.addTab({ type: "tab", id, name, component: "editor" }, target, DockLocation.CENTER, -1, false));
+      }
+      continue;
+    }
     if (!isChangesTab(file) && !isTerminalTab(file)) { model.doAction(Actions.addTab({ type: "tab", id, name, component: "editor" }, target, DockLocation.CENTER, -1, false)); continue; }
     // The pane that already holds a tab of the same kind.
     const alike = isChangesTab(file) ? changeIds : terminalIds;
@@ -196,10 +236,120 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
   }
   const activeFile = files.active && openFiles.find(file => fileNodeId(file) === fileNodeId(files.active!));
   const active = activeFile ? fileNodeId(activeFile) : state.active ? sessionNodeId(state.active) : shownDraft;
-  const node = ids.has(active) ? model.getNodeById(active) : undefined;
-  if (node instanceof TabNode && !node.isSelected()) model.doAction(Actions.selectTab(node.getId()));
-  if (node instanceof TabNode && node.getParent() && model.getActiveTabset() !== node.getParent())
-    model.doAction(Actions.setActiveTabset(node.getParent()!.getId()));
+  const front = () => {
+    const node = ids.has(active) ? model.getNodeById(active) : undefined;
+    if (node instanceof TabNode && !node.isSelected()) model.doAction(Actions.selectTab(node.getId()));
+    if (node instanceof TabNode && node.getParent() && model.getActiveTabset() !== node.getParent())
+      model.doAction(Actions.setActiveTabset(node.getParent()!.getId()));
+  };
+  front();
+  // A browser that comes back gets a pane, which FlexLayout makes the active one: the tab in front is put back in front after.
+  let coupled = false;
+  for (const file of openFiles) if (isBrowserTab(file)) coupled = coupleBrowser(model, open, file, fileLabel(file), fileNodeId(file) === active, parked, artifactIds) || coupled;
+  if (coupled) front();
+}
+
+/** Where the browser of a session was beside it when it went: the side, its share of the room, and any shared pane it docked in. */
+export type BrowserPlace = Readonly<{ side: "center" | "left" | "right" | "top" | "bottom"; share: number | null; paneId?: string }>;
+
+const sides = { center: DockLocation.CENTER, left: DockLocation.LEFT, right: DockLocation.RIGHT, top: DockLocation.TOP, bottom: DockLocation.BOTTOM } as const;
+
+function findArtifactPane(model: Model, artifactIds: ReadonlySet<string>, exclude: LayoutNode | undefined): TabSetNode | undefined {
+  let found: TabSetNode | undefined;
+  model.visitNodes(other => {
+    if (!found && other instanceof TabNode && artifactIds.has(other.getId())) {
+      const parent = other.getParent();
+      if (parent instanceof TabSetNode && parent !== exclude) found = parent;
+    }
+  });
+  return found;
+}
+
+// The browser of a session open in the same window is shown while the session is: its tab in its pane is in front, or the
+// browser is the tab in front of that pane. When another session takes the place of its session, the browser leaves the
+// layout and the tab of the session keeps where it was; it comes back there with its session. The browser of a session that
+// is open in another window is a tab like any other: changing the session shown here changes nothing for it.
+// Whether it changed the layout. A browser asked to be in front (wanted) is shown, as when it was just opened.
+function coupleBrowser(model: Model, open: readonly SessionTab[], file: FileTab, name: string, wanted: boolean, parked: Map<string, BrowserPlace>,
+  artifactIds: ReadonlySet<string>): boolean {
+  const session = open.find(tab => tab.sessionId === file.sessionId);
+  const sessionNode = session ? model.getNodeById(sessionNodeId(session)) : undefined;
+  if (!(sessionNode instanceof TabNode) || !(sessionNode.getParent() instanceof TabSetNode)) return false;
+  const sessionPane = sessionNode.getParent() as TabSetNode;
+  const id = fileNodeId(file);
+  const node = model.getNodeById(id);
+  const browser = node instanceof TabNode ? node : null;
+  // The tab in front of the pane, as the pane says it: TabNode.isSelected tells what was rendered, not what is selected.
+  const inFront = sessionPane.getSelectedNode();
+  const shown = wanted || inFront === sessionNode || (browser !== null && inFront === browser);
+  if (shown && !browser) {
+    const place = parked.get(file.sessionId ?? "") ?? sessionNode.getConfig()?.browserPlace as BrowserPlace | undefined;
+    parked.delete(file.sessionId ?? "");
+    const savedPane = place?.paneId ? model.getNodeById(place.paneId) : undefined;
+    const targetPane = savedPane instanceof TabSetNode && savedPane !== sessionPane ? savedPane
+      : !place ? findArtifactPane(model, artifactIds, sessionPane)
+      : undefined;
+    if (targetPane) {
+      model.doAction(Actions.addTab({ type: "tab", id, name, component: "browser" }, targetPane.getId(), DockLocation.CENTER, -1, false));
+    } else {
+      model.doAction(Actions.addTab({ type: "tab", id, name, component: "browser" }, sessionPane.getId(), sides[place?.side ?? "right"], -1, false));
+      const pane = model.getNodeById(id)?.getParent();
+      const row = pane?.getParent();
+      if (place?.share && pane instanceof TabSetNode && pane !== sessionPane && row instanceof RowNode && row.getChildren().length === 2) {
+        model.doAction(Actions.adjustWeights(row.getId(), row.getChildren().map(child => child === pane ? place.share! * 100 : (1 - place.share!) * 100)));
+      }
+    }
+  } else if (!shown && browser) {
+    parked.delete(file.sessionId ?? "");
+    const browserPane = browser.getParent();
+    const saved = browserPlace(sessionPane, browserPane);
+    const sharedPane = browserPane instanceof TabSetNode && browserPane !== sessionPane && browserPane.getChildren().length > 1 ? browserPane.getId() : undefined;
+    model.doAction(Actions.updateNodeAttributes(sessionNode.getId(), { config: { ...sessionNode.getConfig(), browserPlace: sharedPane ? { ...saved, paneId: sharedPane } : saved } }));
+    model.doAction(Actions.deleteTab(id));
+  } else return false;
+  return true;
+}
+
+// The session of a browser can leave this window while its browser stays open: another session took its place in the
+// transient tab, or its tab was closed. The browser then leaves the layout too, and waits in `parked` with where it was,
+// for its session to come back. The session of a browser still had its tab here (its node is in `existing`) when it left:
+// the browser of a session open in another window is never parked. A browser asked to be in front comes back as a tab;
+// a browser that is no longer open is forgotten.
+function parkBrowsers(model: Model, open: readonly SessionTab[], openFiles: readonly FileTab[], existing: readonly TabNode[],
+  active: FileTab | null, parked: Map<string, BrowserPlace>) {
+  const browsers = new Map(openFiles.filter(isBrowserTab).map(file => [file.sessionId ?? "", file]));
+  for (const sessionId of [...parked.keys()]) if (!browsers.has(sessionId)) parked.delete(sessionId);
+  if (active && isBrowserTab(active)) parked.delete(active.sessionId ?? "");
+  for (const [sessionId, file] of browsers) {
+    const browser = model.getNodeById(fileNodeId(file));
+    if (!(browser instanceof TabNode) || open.some(tab => tab.sessionId === sessionId) || (active && sameFileTab(active, file))) continue;
+    const left = existing.find(node => node.getComponent() === "session" && sessionOfNode(node) === sessionId);
+    if (!left || !(left.getParent() instanceof TabSetNode)) continue;
+    const browserPane = browser.getParent();
+    const saved = browserPlace(left.getParent()!, browserPane);
+    const sharedPane = browserPane instanceof TabSetNode && browserPane !== left.getParent() && browserPane.getChildren().length > 1 ? browserPane.getId() : undefined;
+    parked.set(sessionId, sharedPane ? { ...saved, paneId: sharedPane } : saved);
+    model.doAction(Actions.deleteTab(browser.getId()));
+  }
+}
+
+// The session of the node of a session tab, by its id (`sessionNodeId`).
+function sessionOfNode(node: TabNode): string | null {
+  try {
+    const key = JSON.parse(node.getId().slice("session:".length)) as unknown;
+    return Array.isArray(key) && typeof key[1] === "string" ? key[1] : null;
+  } catch { return null; }
+}
+
+/** Where a pane of the browser is beside the pane of its session, by their boxes: a pane laid out nowhere yet is on the right. */
+export function browserPlace(sessionPane: LayoutNode, browserPane: LayoutNode | undefined): BrowserPlace {
+  if (!browserPane || browserPane === sessionPane) return { side: "center", share: null };
+  const a = sessionPane.getRect(), b = browserPane.getRect();
+  if (!(a.width > 0) || !(b.width > 0)) return { side: "right", share: null };
+  const dx = (b.x + b.width / 2) - (a.x + a.width / 2), dy = (b.y + b.height / 2) - (a.y + a.height / 2);
+  const across = Math.abs(dx) >= Math.abs(dy);
+  const share = across ? b.width / (a.width + b.width) : b.height / (a.height + b.height);
+  return { side: across ? (dx > 0 ? "right" : "left") : (dy > 0 ? "bottom" : "top"), share: Math.min(0.85, Math.max(0.15, share)) };
 }
 
 /** The node of the tab in front: the active tab of a project, else the session shown, else the prompt shown. */
@@ -212,6 +362,16 @@ export function dockNodeIds(model: Model): string[] {
   const order: string[] = [];
   model.visitNodes(node => { if (node instanceof TabNode && node.getParent() instanceof TabSetNode) order.push(node.getId()); });
   return order;
+}
+
+/** The tabs in front of the panes of the dock, one for each pane that has a tab: what the dock shows. */
+export function frontDockNodeIds(model: Model): string[] {
+  const front: string[] = [];
+  model.visitNodes(node => {
+    const selected = node instanceof TabSetNode ? node.getSelectedNode() : undefined;
+    if (selected instanceof TabNode) front.push(selected.getId());
+  });
+  return front;
 }
 
 /**

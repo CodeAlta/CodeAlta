@@ -221,6 +221,7 @@ internal sealed partial class WorkspaceService
             ProjectId = prepared.Project.Id,
             BaseBranch = prepared.BaseBranch,
             Branch = created?.Branch,
+            Root = created is { Succeeded: true } ? created.Root : null,
             Reason = created is { Succeeded: false } ? created.Status : null,
             Message = created is { Succeeded: false } ? created.Message : null,
             Warning = created?.Warning,
@@ -291,6 +292,8 @@ internal sealed record WorkspacePreparedWorktreeResponse(string Status, string? 
     public string? BaseBranch { get; init; }
     /// <summary>Gets the branch of the worktree, once git made it.</summary>
     public string? Branch { get; init; }
+    /// <summary>Gets the folder of the checkout, once git made it: what a terminal and the code editor open before the session starts.</summary>
+    public string? Root { get; init; }
     /// <summary>With <c>failed</c>: <c>not_repository</c>, <c>no_commit</c>, <c>git_unavailable</c>, <c>invalid</c>, <c>timeout</c> or <c>failed</c>.</summary>
     public string? Reason { get; init; }
     /// <summary>With <c>failed</c>: what git said.</summary>

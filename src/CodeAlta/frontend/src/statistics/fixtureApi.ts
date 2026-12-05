@@ -873,7 +873,7 @@ export function createFixtureApi(options: FixtureOptions = {}): FixtureApi {
         const uses = sum(rounded);
         const attached = Math.round(uses * attachedShare / (1 + attachedShare + readShare)), read = Math.round(uses * readShare / (1 + attachedShare + readShare));
         const projectNames = [...projects].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([project]) => data.projects.find(item => item.id === project)?.name ?? project);
-        return { name, source, uses, activated: uses - attached - read, attached, read, sessions: sessions.size, projects: projectNames, spaces: ["default"],
+        return { name, source, uses, activated: uses - attached - read, attached, read, bound: 0, sessions: sessions.size, projects: projectNames, spaces: ["default"],
           ...(last ? { lastUsed: `${last.day}T${String(last.hour).padStart(2, "0")}:00Z` } : {}), spark: rounded };
       }).filter(row => row.uses > 0).sort((a, b) => b.uses - a.uses || a.name.localeCompare(b.name));
       const limit = resolved.limit ?? 50;

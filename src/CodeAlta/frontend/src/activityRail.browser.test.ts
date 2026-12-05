@@ -12,7 +12,7 @@ const names = ["Explorer", "Search", "Automations", "Workflows", "Work items", "
 // The window itself (main.tsx) over an isolated host: every button of the title bar's navigation can be seen and clicked,
 // at the narrowest Explorer and without the Explorer. What has no room is in the "…" menu; the Explorer and Settings always show.
 test("the buttons of the title bar stay reachable at the narrowest Explorer and without it", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
-  await withSessionWindow({ settingsFixtureOwned: "true", "codealta.desktop.ide-width.v1": JSON.stringify({ width: 220 }) }, async ({ command, evaluate, until, press, exceptions }) => {
+  await withSessionWindow({ settingsFixtureOwned: "true", "codealta.desktop.ide-width.v1": JSON.stringify({ width: 220 }), "codealta.desktop.title-bar-buttons.v1": "always" }, async ({ command, evaluate, until, press, exceptions }) => {
     // Each button of the rail as the pointer finds it: the element at its center must be the button itself.
     const rail = () => evaluate(`[...document.querySelectorAll('.activity-rail > .bp6-button, .activity-rail > .bp6-popover-target > .bp6-button, .activity-rail > .activity-more')].map(button => {
       const r = button.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -84,7 +84,7 @@ test("the buttons of the title bar stay reachable at the narrowest Explorer and 
 // The dot of work items to do is drawn on the Work items button, or on the "…" button when Work items is folded into its menu,
 // with the Explorer shown or hidden and in a narrow window: never on another button or elsewhere in the title bar.
 test("the dot of a button of the title bar is on that button", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
-  await withSessionWindow({ settingsFixtureOwned: "true", settingsFixtureWorkTodo: "true", "codealta.desktop.ide-width.v1": JSON.stringify({ width: 220 }) }, async ({ command, evaluate, until, exceptions }) => {
+  await withSessionWindow({ settingsFixtureOwned: "true", settingsFixtureWorkTodo: "true", "codealta.desktop.ide-width.v1": JSON.stringify({ width: 220 }), "codealta.desktop.title-bar-buttons.v1": "always" }, async ({ command, evaluate, until, exceptions }) => {
     const toggle = `document.querySelector('.activity-rail button[aria-controls="project-rail"]')`;
     const dots = () => evaluate(`[...document.querySelectorAll('.window-brand .activity-rail-dot')].map(dot => {
       const button = dot.closest('.bp6-button'), d = dot.getBoundingClientRect(), b = button.getBoundingClientRect();

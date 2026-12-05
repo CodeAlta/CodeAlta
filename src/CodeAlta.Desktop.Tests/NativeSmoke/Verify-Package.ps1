@@ -16,7 +16,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Pack failed: $EvidenceRoot/pack.log" }
     $package = "$EvidenceRoot/feed/CodeAlta.Desktop.Probe.0.1.0.nupkg"
     $zip = [IO.Compression.ZipFile]::OpenRead($package)
-    $prefix = 'tools/net10.0/any/'
+    $prefix = 'tools/net11.0/any/'
     try {
         $reader = [IO.StreamReader]::new($zip.GetEntry("${prefix}assets/neoastra-assets.json").Open())
         try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }

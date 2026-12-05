@@ -196,7 +196,9 @@ Agents see the descriptions of the prompts, to choose one or delegate to it. Kee
 | `system` | No | Id of the system prompt in `prompts/system/<id>.system-prompt.md`; `default` when omitted. |
 | `mode` | No | `append` adds the body to the prompt with the same id before it; `replace`, the default, replaces it. |
 | `append` | No | `true` is the same as `mode: append`; prefer `mode`. |
-| `skills` | No | Include the guidance of available and active skills. |
+| `skills` | No | List skills to load from the first turn, for example `[artifact-page, brand-kit]`. Bindings from inherited prompts are included once; disabled or out-of-space skills are not loaded. The older boolean form switches the skills section on or off. |
+| `abstract` | No | Set to `true` for a shared base that other prompts can inherit but sessions cannot select. Children are concrete unless marked abstract themselves. |
+| `targets` | No | The session kinds this prompt serves. `[session]` selects normal sessions, `[artifact]` all artifact types, `[artifact/page]` pages, and `["*"]` every kind. Omit to take the parents' targets, or `[session]` with no parents. |
 | `project_context` | No | Include repository instructions such as `AGENTS.md`. |
 | `runtime_context` | No | Include the date, platform, working folder, project root, how to link a file, and the session kind. |
 | `tool_guidance` | No | Include the guidance of the host tools and the list of agent prompts. |
@@ -251,7 +253,7 @@ and a `maui-plan.prompt.md` that inherits `[plan, maui]`.
 - The last `system` and section fields win, and the prompt's own fields come last. Tools turned off by an inherited prompt are turned off too.
 - An id that names no agent prompt, or a loop back to the prompt itself, is left out.
 
-`inherit` takes a list in brackets (`inherit: [default, maui]`), `- id` lines as above, or ids separated by commas. Only agent prompts inherit.
+`inherit` takes a list in brackets (`inherit: [default, maui]`), `- id` lines as above, or ids separated by commas. Only agent prompts inherit. For a custom page author, use `inherit: [artifact-page]`: the new prompt appears in Page Artifact Mode and loads the page skill without another declaration.
 
 In CodeAlta Desktop, the editor of an agent prompt shows **Inherits from**: the inherited prompts in order, ending with the prompt itself.
 

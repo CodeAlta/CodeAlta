@@ -110,6 +110,8 @@ namespace CodeAlta.Browser.Cdp;
 [JsonSerializable(typeof(PageNavigateResult))]
 [JsonSerializable(typeof(PageNavigateToHistoryEntryParams))]
 [JsonSerializable(typeof(PageNavigatedWithinDocumentEvent))]
+[JsonSerializable(typeof(PagePrintToPDFParams))]
+[JsonSerializable(typeof(PagePrintToPDFResult))]
 [JsonSerializable(typeof(PageReloadParams))]
 [JsonSerializable(typeof(PageRemoveScriptToEvaluateOnNewDocumentParams))]
 [JsonSerializable(typeof(PageSetInterceptFileChooserDialogParams))]

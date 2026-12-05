@@ -401,6 +401,26 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
+    public void AgentInstructionComposer_AddsOnlyManualSkillsNotAlreadyBoundToThePrompt()
+    {
+        using var temp = TestTempDirectory.Create();
+        AgentLoadedSkillState Skill(string name) => new()
+        {
+            Name = name, SkillFilePath = Path.Combine(temp.Path, name, "SKILL.md"), SkillRootPath = Path.Combine(temp.Path, name),
+            SourceKind = "ProjectAlta", SourceId = "local", ActivatedAt = DateTimeOffset.UnixEpoch, ActivationMode = "user",
+            ActivationId = name, Payload = "manual " + name,
+        };
+        var bundle = AgentInstructionComposer.Compose(new AgentSessionCreateOptions
+        {
+            WorkingDirectory = temp.Path, BoundSkillNames = ["page"], DeveloperInstructions = "# Active Skills\n\nbound page",
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        }, [Skill("page"), Skill("notes")]);
+        StringAssert.Contains(bundle.DeveloperInstructions!, "bound page");
+        StringAssert.Contains(bundle.DeveloperInstructions!, "manual notes");
+        Assert.DoesNotContain("manual page", bundle.DeveloperInstructions!);
+    }
+
+    [TestMethod]
     public void AgentInstructionComposer_ComposesActiveSkillsSection()
     {
         var skillFilePath = @"C:\skills\code-review\SKILL.md";

@@ -328,6 +328,8 @@ public sealed class DesktopWorktreeTests
             // A worktree made ahead that no session took yet is not one to join: it goes when its page gives it up.
             var prepared = Path.Combine(host.CatalogOptions.WorktreesRoot, project.Slug, ready.Branch![GitWorktreeService.BranchPrefix.Length..]);
             Assert.IsTrue(Directory.Exists(prepared));
+            // Its folder is given with it: a terminal and the code editor open there before the session starts.
+            Assert.AreEqual(prepared, ready.Root);
             var join = new WorkspaceCreateSessionRequest(Epoch, "project", project.Id, project.ProjectPath, "Joined", null, Worktree: true, WorktreeFolder: prepared);
             var tooEarly = await service.CreateSessionAsync(join, CancellationToken.None);
             Assert.AreEqual(("worktree_failed", "existing_not_found", null), (tooEarly.Status, tooEarly.Reason, tooEarly.SessionId));

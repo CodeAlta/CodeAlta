@@ -45,7 +45,7 @@ test("the place of a project is its folder unless a new worktree was chosen, and
 });
 
 test("a worktree made ahead names its branch as soon as git does", () => {
-  const made: PreparedWorktree = { id: "1", projectId: "p", base: null, state: "preparing", steps: [], branch: null, reason: null, message: null, warning: null };
+  const made: PreparedWorktree = { id: "1", projectId: "p", base: null, state: "preparing", steps: [], branch: null, root: null, reason: null, message: null, warning: null };
   assert.equal(preparedBranch(undefined), null);
   assert.equal(preparedBranch(made), null);
   assert.equal(preparedBranch({ ...made, steps: [{ kind: "worktree", state: "running", detail: "alta/quiet-heron", elapsedMilliseconds: 1, message: null }] }), "alta/quiet-heron");

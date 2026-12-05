@@ -44,6 +44,33 @@ public sealed class AgentWriteGuardTests
     }
 
     [TestMethod]
+    public void TheGuard_OfASessionAttachedToAnInstalledArtifact_WritesItsFolder_ButNeitherItsCodeNorWhereItCameFrom()
+    {
+        using var temp = new Temp();
+        var project = temp.Folder("contoso");
+        var artifact = temp.Folder("contoso", ".alta", "artifacts", "report");
+        temp.Folder("contoso", ".alta", "artifacts", "report", "plugin");
+        temp.Folder("contoso", ".alta", "artifacts", "other");
+        // The folder of the artifact is the one the session works in: the `.alta` above it no longer protects what is in it.
+        var guard = new AgentWriteGuard([artifact], [Path.Combine(artifact, "plugin"), Path.Combine(artifact, ".source.json")], [], temp.Folder("home"));
+
+        foreach (var allowed in new[] { Path.Combine(artifact, "index.html"), Path.Combine(artifact, "assets", "chart.js"), Path.Combine(artifact, "artifact.json"), Path.Combine(artifact, "review", "comments.json") })
+            Assert.IsNull(guard.Check(allowed), allowed);
+        foreach (var refused in new[]
+                 {
+                     Path.Combine(artifact, "plugin", "plugin.cs"), Path.Combine(artifact, "plugin"), Path.Combine(artifact, "plugin", "lib", "more.cs"), Path.Combine(artifact, ".source.json"),
+                     // The rest of the project, and the other artifacts installed in it.
+                     Path.Combine(project, "src", "a.cs"), Path.Combine(project, ".alta", "artifacts", "other", "index.html"), Path.Combine(project, ".alta", "config.toml"),
+                 })
+        {
+            Assert.IsNotNull(guard.Check(refused), refused);
+        }
+
+        // The folder is not deleted or moved with what it protects in it.
+        Assert.IsNotNull(guard.CheckTree(artifact));
+    }
+
+    [TestMethod]
     public void TheGuard_OfASubProjectThatWritesItsRepository_RefusesTheSettingsOfEverySubProject()
     {
         using var temp = new Temp();

@@ -18,6 +18,7 @@ The architecture of CodeAlta for maintainers and agents: what each part owns, ho
 | [CodeAlta Desktop](desktop.md) | The host, the RPC, the React page, windows, security boundaries, native workers. |
 | [Statistics](statistics.md) | How the statistics read journals and keep their facts. |
 | [Reviews](review.md) | Review threads on plans, files and changes. |
+| [Artifacts](artifacts.md) | The folder a person opens, reviews and shares: its format, where a page is shown and what it reaches, trust and code, what leaves the computer, stores. |
 | [Site screenshots](site-screenshots.md) | How the pictures of the website are taken, for releases. |
 
 These documents describe the current architecture only: no history, plans or decision logs. A detail that explains one piece of code is a comment in that code.

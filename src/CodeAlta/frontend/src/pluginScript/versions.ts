@@ -1,5 +1,5 @@
 /** The version of the `alta` object and the `codealta` module that scripts of plugins are written against. It grows when either changes in a way a script can see. */
-export const altaInterfaceVersion = 1;
+export const altaInterfaceVersion = 2;
 
 /**
  * The versions of the libraries the application lends to scripts (`src/lent`), as `alta.versions` tells them. `pluginScript.test.ts`

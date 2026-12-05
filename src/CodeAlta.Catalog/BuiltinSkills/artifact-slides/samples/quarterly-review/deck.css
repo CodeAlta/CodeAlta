@@ -1,0 +1,206 @@
+/* Warm archival paper & espresso-brown editorial styling for Northstar Cloud Q4 Review */
+:root,
+[data-ds-mode="light"] {
+  --slide-p-surface: #f6f1e7;
+  --slide-p-surface-alt: #ece4d5;
+  --slide-p-ink: #261d17;
+  --slide-p-ink-muted: #6c5b4d;
+  --slide-p-accent: #8f4722;
+  --slide-p-on-accent: #faf6ef;
+  --slide-p-border: #d9cebc;
+}
+
+.slide-root {
+  background:
+    radial-gradient(1200px 680px at 92% 6%, rgba(176, 118, 72, 0.09), transparent 62%),
+    radial-gradient(960px 620px at 8% 96%, rgba(143, 71, 34, 0.06), transparent 60%),
+    var(--slide-surface);
+  --slide-series-1: #8f4722;
+  --slide-series-2: #c58443;
+  --slide-series-3: #5d7362;
+  --slide-series-4: #4d5d6b;
+}
+
+.slide-root::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 7px;
+  background: linear-gradient(90deg, #6e3518 0%, #8f4722 48%, #c58443 100%);
+  pointer-events: none;
+}
+
+.slide-root[data-tone="inverted"] {
+  --slide-surface: #261d17;
+  --slide-surface-alt: #342921;
+  --slide-ink: #f6f1e7;
+  --slide-ink-muted: #cbbba7;
+  --slide-accent: #d89b5d;
+  --slide-border: #4a3b30;
+  background:
+    radial-gradient(960px 620px at 84% 18%, rgba(216, 155, 93, 0.14), transparent 60%),
+    var(--slide-surface);
+}
+
+.slide-root h1,
+.slide-root h2 {
+  font-family: var(--slide-font-display);
+  letter-spacing: -0.02em;
+}
+
+.slide-root[data-slide-id="cover"] {
+  padding-top: 120px;
+}
+
+.slide-root[data-slide-id="cover"] .slot-title h1 {
+  font-size: 98px;
+  line-height: 1.05;
+  color: #211812;
+}
+
+.slide-root[data-slide-id="cover"] .slot-subtitle {
+  max-width: 1220px;
+  font-size: 36px;
+  color: #5b4c40;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 28px;
+  margin-top: 10px;
+}
+
+.kpi-grid > .slide-node {
+  display: contents;
+}
+
+.kpi-card {
+  padding: 30px 36px;
+  border-radius: 18px;
+  background: rgba(252, 249, 243, 0.88);
+  border: 1px solid #d9cebc;
+  box-shadow: 0 10px 28px rgba(48, 33, 21, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kpi-card .kpi-label {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #7c6756;
+}
+
+.kpi-card .kpi-value {
+  font-family: var(--slide-font-display);
+  font-size: 76px;
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+  color: #261d17;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-card .kpi-delta {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  padding: 4px 13px;
+  border-radius: 999px;
+  font-size: 17px;
+  font-weight: 700;
+  background: rgba(93, 115, 98, 0.14);
+  color: #3d5b44;
+  border: 1px solid rgba(93, 115, 98, 0.24);
+}
+
+.kpi-card p {
+  font-size: 21px;
+  line-height: 1.35;
+  margin: 4px 0 0;
+  color: #5f5043;
+}
+
+.exec-meta {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  font-size: 23px;
+  color: #6c5b4d;
+  padding-top: 22px;
+  border-top: 1px solid #d9cebc;
+}
+
+.exec-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 18px;
+  border-radius: 999px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: rgba(143, 71, 34, 0.11);
+  color: #8f4722;
+  border: 1px solid rgba(143, 71, 34, 0.28);
+}
+
+.slide-root pre {
+  background: #fbf8f2;
+  border: 1px solid #d8ccba;
+  box-shadow: 0 8px 22px rgba(48, 33, 21, 0.05);
+}
+
+.slide-root pre[data-code-lang]::before {
+  background: #ece4d5;
+  color: #7c6756;
+  border-color: #d8ccba;
+}
+
+.slide-root .slide-math-display {
+  background: rgba(251, 248, 242, 0.85);
+  border: 1px solid #d8ccba;
+}
+
+.slide-root .slide-mermaid {
+  background: rgba(251, 248, 242, 0.88);
+  border: 1px solid #d8ccba;
+  box-shadow: 0 8px 22px rgba(48, 33, 21, 0.04);
+  --pele-bg: transparent;
+  --pele-surface: #f4ede0;
+  --pele-border: #b99e84;
+  --pele-accent: #8f4722;
+  --pele-ink: #261d17;
+  --pele-line: #7a5f49;
+}
+
+.slide-root[data-slide-id="tech-architecture"] pre {
+  font-size: 19.5px;
+  line-height: 1.4;
+  padding: 34px 24px 20px;
+}
+
+.slide-root[data-slide-id="tech-architecture"] .slide-math-display {
+  font-size: 0.96em;
+  padding: 16px 22px;
+}
+
+.slide-root[data-slide-id="tech-architecture"] .slide-mermaid > svg.slide-mermaid-svg {
+  max-height: 350px;
+}
+
+.slide-root table {
+  background: rgba(252, 249, 243, 0.78);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.slide-root th {
+  background: #e9dfd0;
+  color: #3a2c22;
+}

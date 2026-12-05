@@ -22,9 +22,10 @@ internal static class AcpToolCalls
         string workingDirectory)
     {
         var title = AcpJson.GetString(update, "title");
+        var toolName = AcpJson.GetString(update, "name");
         var kind = AcpJson.GetString(update, "kind");
         update.TryGetProperty("rawInput", out var rawInput);
-        if (FindCodeAltaTool(title, rawInput, codeAltaTools) is { } tool)
+        if (kind is null or "other" && FindCodeAltaTool(toolName, title, rawInput, codeAltaTools) is { } tool)
         {
             return (tool.Name, tool.Arguments, true);
         }
@@ -40,7 +41,10 @@ internal static class AcpToolCalls
             "fetch" => "fetch",
             "think" => "think",
             "switch_mode" => "switch_mode",
-            _ => HarnessToolCallBridge.SanitizeName(title is { Length: > 0 and <= 40 } ? title : "tool"),
+            _ => HarnessToolCallBridge.SanitizeName(
+                toolName is { Length: > 0 and <= 40 } ? toolName
+                : title is { Length: > 0 and <= 40 } ? title
+                : "tool"),
         };
         var arguments = AcpJson.Build(writer =>
         {
@@ -58,7 +62,7 @@ internal static class AcpToolCalls
             if (path is not null)
             {
                 // The name the file tools of CodeAlta read the path of a change from: the session follows the file.
-                writer.WriteString("file_path", Path.IsPathFullyQualified(path) ? path : Path.GetFullPath(Path.Combine(workingDirectory, path)));
+                writer.WriteString("file_path", FullPath(path, workingDirectory));
             }
 
             if (rawInput.ValueKind == JsonValueKind.Object)
@@ -84,21 +88,91 @@ internal static class AcpToolCalls
         return (name, arguments, false);
     }
 
-    /// <summary>Creates the result of a call from its final update: its content, else its raw output.</summary>
-    public static AgentToolResult CreateResult(JsonElement update, bool success)
+    /// <summary>
+    /// Creates the result of a call from its final update: its content, else its raw output, with the pictures of its
+    /// content. A read of an image file that reports no picture (the Antigravity CLI says only
+    /// <c>Showing binary file of type image/png</c>) has the file as its picture: the session shows what the agent
+    /// looked at.
+    /// </summary>
+    public static AgentToolResult CreateResult(JsonElement update, bool success, string workingDirectory)
     {
-        var text = update.TryGetProperty("content", out var content) ? AcpPrompts.RenderToolContent(content) : string.Empty;
+        var images = new List<AgentToolResultItem>();
+        var text = update.TryGetProperty("content", out var content) ? AcpPrompts.RenderToolContent(content, images) : string.Empty;
         if (string.IsNullOrWhiteSpace(text) && update.TryGetProperty("rawOutput", out var rawOutput) && rawOutput.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
         {
             text = rawOutput.ValueKind == JsonValueKind.String ? rawOutput.GetString() ?? string.Empty : rawOutput.GetRawText();
         }
 
-        if (string.IsNullOrWhiteSpace(text))
+        if (success && images.Count == 0 && ReadImageFile(update, workingDirectory) is { } file)
+        {
+            images.Add(file);
+        }
+
+        if (string.IsNullOrWhiteSpace(text) && (!success || images.Count == 0))
         {
             text = success ? NoOutput : "The tool call failed.";
         }
 
-        return new AgentToolResult(success, [new AgentToolResultItem.Text(text)], success ? null : text);
+        return new AgentToolResult(success, string.IsNullOrWhiteSpace(text) ? images : [new AgentToolResultItem.Text(text), .. images], success ? null : text);
+    }
+
+    // The largest image file a session accepts.
+    private const long ImageFileLimit = 64L * 1024 * 1024;
+
+    // The file of a read of an image, known by its extension: the session checks its bytes.
+    private static AgentToolResultItem.Image? ReadImageFile(JsonElement update, string workingDirectory)
+    {
+        if (AcpJson.GetString(update, "kind") != "read")
+        {
+            return null;
+        }
+
+        update.TryGetProperty("rawInput", out var rawInput);
+        if (FirstPath(update, rawInput) is not { } path)
+        {
+            return null;
+        }
+
+        var mediaType = Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            ".bmp" => "image/bmp",
+            _ => null,
+        };
+        if (mediaType is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var file = new FileInfo(FullPath(path, workingDirectory));
+            return file.Exists && file.Length is > 0 and <= ImageFileLimit
+                ? new AgentToolResultItem.Image(Convert.ToBase64String(File.ReadAllBytes(file.FullName)), mediaType, file.Name)
+                : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Returns the full path of a file a call names: a path that is not rooted is in the working directory, and on
+    /// Windows the path of a file URI (<c>/C:/work/a.png</c>, as the Antigravity CLI names the file of a read that
+    /// ended) is the path on its drive.
+    /// </summary>
+    public static string FullPath(string path, string workingDirectory)
+    {
+        if (OperatingSystem.IsWindows() && path.Length > 3 && path[0] == '/' && char.IsAsciiLetter(path[1]) && path[2] == ':' && path[3] is '/' or '\\')
+        {
+            path = path[1..];
+        }
+
+        return Path.IsPathFullyQualified(path) ? path : Path.GetFullPath(Path.Combine(workingDirectory, path));
     }
 
     /// <summary>Creates the result of a call the agent went on from without reporting its end.</summary>
@@ -121,6 +195,24 @@ internal static class AcpToolCalls
         }
 
         return builder.Length == 0 ? "Plan updated." : builder.ToString().TrimEnd();
+    }
+
+    /// <summary>Renders a <c>plan_update</c> payload (either structured <c>items</c> or <c>markdown</c>).</summary>
+    public static string RenderPlanUpdate(JsonElement plan)
+    {
+        if (string.Equals(AcpJson.GetString(plan, "type"), "markdown", StringComparison.Ordinal))
+        {
+            var content = AcpJson.GetString(plan, "content");
+            if (!string.IsNullOrWhiteSpace(content))
+            {
+                return content.Trim();
+            }
+
+            var path = AcpJson.GetString(plan, "path");
+            return string.IsNullOrWhiteSpace(path) ? "Plan updated." : path.Trim();
+        }
+
+        return RenderPlan(plan);
     }
 
     /// <summary>Returns the command of the input of a call that runs one, or <see langword="null"/>.</summary>
@@ -182,11 +274,13 @@ internal static class AcpToolCalls
     private static readonly System.Collections.Immutable.ImmutableArray<string> WrappedArgumentKeys = ["arguments", "tool_input", "toolInput", "input"];
 
     // A call of a tool of the MCP server of CodeAlta: its title names the tool, alone or after the name of the server
-    // ("alta", "codealta/alta", "mcp__codealta__alta"), or a tool of the agent that relays calls names it in its input.
+    // ("alta", "codealta/alta", "mcp__codealta__alta", "mcp_codealta_alta"), or a tool of the agent that relays calls
+    // names it in its input.
     // A relayed call must be known as the tool of CodeAlta it is: the call the agent then makes on the MCP server is
     // matched to it and runs with the session's run, where a call matched to none runs by itself, without the run's
     // tools (a script of `exec` would have no `tools`).
     private static (string Name, JsonElement Arguments)? FindCodeAltaTool(
+        string? toolName,
         string? title,
         JsonElement rawInput,
         IReadOnlyDictionary<string, AgentToolDefinition> tools)
@@ -202,6 +296,11 @@ internal static class AcpToolCalls
             (FirstString(rawInput, WrappedServerKeys) ?? AcpPrompts.McpServerName) == AcpPrompts.McpServerName)
         {
             return (wrappedName, WrappedArguments(rawInput));
+        }
+
+        if (toolName is not null && MatchName(toolName.Trim(), tools) is { } matchedName)
+        {
+            return (matchedName, rawInput.ValueKind == JsonValueKind.Object ? rawInput.Clone() : AcpJson.EmptyObject);
         }
 
         if (title is null || MatchName(title.Trim(), tools) is not { } name)
@@ -267,7 +366,8 @@ internal static class AcpToolCalls
             return text;
         }
 
-        foreach (var prefix in (string[])["mcp__", ""])
+        // "mcp_codealta_alta" is how the Antigravity CLI names the tool, as of 1.5.20.
+        foreach (var prefix in (string[])["mcp__", "mcp_", ""])
         {
             foreach (var separator in ServerSeparators)
             {
@@ -318,9 +418,14 @@ internal static class AcpConfigOptions
         return byId;
     }
 
-    /// <summary>Lists the values of a select option, flattening its groups; a value listed twice is kept once.</summary>
+    /// <summary>Lists the values of a select or boolean option, flattening groups; a value listed twice is kept once.</summary>
     public static IReadOnlyList<AcpOptionValue> Values(JsonElement option)
     {
+        if (string.Equals(AcpJson.GetString(option, "type"), "boolean", StringComparison.Ordinal))
+        {
+            return [new AcpOptionValue("false", "Off", null, default), new AcpOptionValue("true", "On", null, default)];
+        }
+
         var values = new List<AcpOptionValue>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         if (option.TryGetProperty("options", out var items) && items.ValueKind == JsonValueKind.Array)
@@ -347,6 +452,23 @@ internal static class AcpConfigOptions
                 }
             }
         }
+    }
+
+    /// <summary>Returns the current value of a select or boolean config option as a string, or <see langword="null"/>.</summary>
+    public static string? CurrentValue(JsonElement option)
+    {
+        if (option.ValueKind != JsonValueKind.Object || !option.TryGetProperty("currentValue", out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -409,8 +531,32 @@ internal static class AcpConfigOptions
             var id = AcpJson.GetString(option, "id");
             var category = AcpJson.GetString(option, "category");
             if (string.IsNullOrWhiteSpace(id) || category is not ("model_config" or "thought_level") ||
-                string.Equals(id, effort, StringComparison.Ordinal) ||
-                AcpJson.GetString(option, "type") is { } type && !string.Equals(type, "select", StringComparison.Ordinal))
+                string.Equals(id, effort, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var type = AcpJson.GetString(option, "type");
+            if (string.Equals(type, "boolean", StringComparison.Ordinal))
+            {
+                var currentBool = CurrentValue(option);
+                if (currentBool is not ("true" or "false"))
+                {
+                    continue;
+                }
+
+                listed.Add(new AgentModelOption(
+                    id,
+                    AcpJson.GetString(option, "name") is { Length: > 0 } boolName ? boolName : id,
+                    [new AgentModelOptionValue("false", "Off"), new AgentModelOptionValue("true", "On")],
+                    currentBool)
+                {
+                    Description = AcpJson.GetString(option, "description"),
+                });
+                continue;
+            }
+
+            if (type is not null && !string.Equals(type, "select", StringComparison.Ordinal))
             {
                 continue;
             }
@@ -467,6 +613,21 @@ internal static class AcpConfigOptions
             }),
         };
 
+    /// <summary>Creates the request that sets a boolean option of a session.</summary>
+    public static SetSessionConfigOptionRequest CreateSetBooleanRequest(string sessionId, string configId, bool value)
+        => new()
+        {
+            Value = AcpJson.Build(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteString("sessionId", sessionId);
+                writer.WriteString("configId", configId);
+                writer.WriteString("type", "boolean");
+                writer.WriteBoolean("value", value);
+                writer.WriteEndObject();
+            }),
+        };
+
     public static AgentReasoningEffort? ToEffort(string? value)
         => value?.Trim().ToLowerInvariant() switch
         {
@@ -490,6 +651,7 @@ internal static class AcpStopReasons
             "max_tokens" => $"_{agentName} stopped: its output limit was reached._",
             "max_turn_requests" => $"_{agentName} stopped: the limit of its model requests for one turn was reached._",
             "refusal" => $"_{agentName} refused to go on with this request._",
+            "error" => $"_{agentName} stopped because of an error._",
             _ => null,
         };
 }

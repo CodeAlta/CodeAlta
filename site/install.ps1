@@ -4,13 +4,13 @@ CodeAlta installer for Windows: https://codealta.io
     irm https://codealta.io/install.ps1 | iex
 
 It installs what CodeAlta needs and CodeAlta itself, for the current user:
-  1. the .NET 10 SDK, when no suitable one is found: in %LOCALAPPDATA%\Microsoft\dotnet with Microsoft's dotnet-install
+  1. the .NET 11 SDK, when no suitable one is found: in %LOCALAPPDATA%\Microsoft\dotnet with Microsoft's dotnet-install
      script, without administrator rights. A .NET of the system that is too old is updated where it is, with winget or
      the installer of Microsoft, for which Windows asks your permission;
   2. the WebView2 runtime, which the window of the desktop app uses, on a Windows that lacks it;
   3. CodeAlta, a .NET tool of nuget.org (dotnet tool update -g CodeAlta);
   4. %USERPROFILE%\.dotnet\tools on your PATH, when it is not there yet.
-A .NET 10 that is already there, of the system or of the user, is used as it is. Run the script again to update CodeAlta.
+A .NET 11 that is already there, of the system or of the user, is used as it is. Run the script again to update CodeAlta.
 
 Options, for example for the terminal app:
 
@@ -51,8 +51,8 @@ block, which gets the arguments of the script. It does not end that session: onl
     # The only place CodeAlta is taken from, whatever feeds the user has: CODEALTA_NUGET_SOURCE names a mirror of nuget.org.
     $nugetSource = if ($env:CODEALTA_NUGET_SOURCE) { $env:CODEALTA_NUGET_SOURCE } else { 'https://api.nuget.org/v3/index.json' }
     $dotnetInstallUrl = 'https://dot.net/v1/dotnet-install.ps1'
-    $dotnetDownloadPage = 'https://dotnet.microsoft.com/download/dotnet/10.0'
-    $dotnetChannel = '10.0'
+    $dotnetDownloadPage = 'https://dotnet.microsoft.com/download/dotnet/11.0'
+    $dotnetChannel = '11.0'
     $webView2Url = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
     $webView2Client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
     $guide = 'https://codealta.io/docs/getting-started/'
@@ -194,17 +194,19 @@ block, which gets the arguments of the script. It does not end that session: onl
 
     # --- .NET -----------------------------------------------------------------------------------------------------------
 
-    # The newest SDK of a dotnet that has what CodeAlta needs: an SDK 10 or later (dotnet tool is part of the SDK) and the
-    # released .NET 10 runtimes its apps run on, .NET and ASP.NET Core. Null when it does not.
+    # The newest released .NET 11 SDK of a dotnet that has what CodeAlta needs: a released .NET 11 SDK (dotnet tool is part
+    # of the SDK, and source plugins pin to released .NET 11) and the released .NET 11 runtimes its apps run on, .NET and
+    # ASP.NET Core. Null when it does not.
     function Get-FittingSdk([string] $dotnet) {
+        # A preview SDK (11.0.100-rc.1) or another major (12.0.100) is rejected by plugin global.json.
         $sdks = Read-Program $dotnet @('--list-sdks') | ForEach-Object { ("$_" -split ' ')[0] } |
-            Where-Object { $_ -match '^(\d+)\.(\d+)\.(\d+)' -and [int]$Matches[1] -ge 10 } |
-            Sort-Object { [version](($_ -split '-')[0]) }
+            Where-Object { $_ -match '^11\.\d+\.\d+$' } |
+            Sort-Object { [version]$_ }
         if (-not $sdks) { return $null }
-        # A preview runtime (10.0.0-rc.1) does not run a released application.
+        # A preview runtime (11.0.0-rc.1) does not run a released application.
         $runtimes = Read-Program $dotnet @('--list-runtimes')
         foreach ($framework in 'Microsoft.NETCore.App', 'Microsoft.AspNetCore.App') {
-            if (-not ($runtimes | Where-Object { "$_" -match "^$([regex]::Escape($framework)) 10\.\d+\.\d+ " })) { return $null }
+            if (-not ($runtimes | Where-Object { "$_" -match "^$([regex]::Escape($framework)) 11\.\d+\.\d+ " })) { return $null }
         }
         return @($sdks)[-1]
     }
@@ -258,7 +260,7 @@ block, which gets the arguments of the script. It does not end that session: onl
         Write-Info "A .NET without the .NET $dotnetChannel SDK is installed in $systemDotnet`: updating it. Windows asks for your permission."
         $winget = Get-Command winget -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($winget) {
-            $null = Invoke-Quiet "Installing .NET $dotnetChannel with winget" $winget.Source @('install', '--id', 'Microsoft.DotNet.SDK.10', '--exact', '--silent',
+            $null = Invoke-Quiet "Installing .NET $dotnetChannel with winget" $winget.Source @('install', '--id', 'Microsoft.DotNet.SDK.11', '--exact', '--silent',
                 '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
             if (Find-Dotnet) { return }
         }

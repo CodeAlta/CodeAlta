@@ -39,8 +39,8 @@ public sealed class FleetBudgetsEndToEndTests
         var bin = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
         var configuration = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Parent!.Name;
         var exe = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
-        var altaserver = Path.Combine(bin, "CodeAlta.Server", "bin", configuration, "net10.0", "altaserver" + exe);
-        var altanode = Path.Combine(bin, "CodeAlta.Node", "bin", configuration, "net10.0", "altanode" + exe);
+        var altaserver = Path.Combine(bin, "CodeAlta.Server", "bin", configuration, "net11.0", "altaserver" + exe);
+        var altanode = Path.Combine(bin, "CodeAlta.Node", "bin", configuration, "net11.0", "altanode" + exe);
         if (!File.Exists(altaserver) || !File.Exists(altanode)) Assert.Inconclusive($"Build the solution first: {altaserver}, {altanode}.");
 
         var token = TestContext.CancellationToken;

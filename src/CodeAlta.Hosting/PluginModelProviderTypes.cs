@@ -371,8 +371,44 @@ public sealed class PluginModelProviderTypes
         return names;
     }
 
+    /// <summary>
+    /// Resolves <c>${secret:NAME}</c>, <c>${var:NAME}</c> and <c>${env:NAME}</c> references in the map settings of a
+    /// plugin provider (such as its <c>env</c>), telling <paramref name="secretIssued"/> before returning them.
+    /// Returns <see langword="null"/> and sets <paramref name="problem"/> when a referenced value is missing.
+    /// </summary>
+    public static PluginProviderSettings? ResolveSettings(
+        PluginProviderSettings settings,
+        string stateRootPath,
+        Action<string>? secretIssued,
+        CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets,
+        out string? problem)
+        => ResolveSettings(settings, stateRootPath, secretIssued, boundSecrets, valueResolved: null, out problem);
+
+    /// <summary>
+    /// Resolves <c>${secret:NAME}</c>, <c>${var:NAME}</c> and <c>${env:NAME}</c> references in the map settings of a
+    /// plugin provider (such as its <c>env</c>), telling <paramref name="secretIssued"/> for each secret and
+    /// <paramref name="valueResolved"/> for every substituted reference value (captured in the single resolution pass).
+    /// Returns <see langword="null"/> and sets <paramref name="problem"/> when a referenced value is missing.
+    /// </summary>
+    public static PluginProviderSettings? ResolveSettings(
+        PluginProviderSettings settings,
+        string stateRootPath,
+        Action<string>? secretIssued,
+        CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets,
+        Action<string>? valueResolved,
+        out string? problem)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentException.ThrowIfNullOrWhiteSpace(stateRootPath);
+        return ResolveReferences(settings, stateRootPath, secretIssued, boundSecrets, valueResolved, out problem);
+    }
+
     private static PluginProviderSettings? ResolveReferences(PluginProviderSettings settings, string stateRootPath, Action<string>? secretIssued,
         CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets, out string? problem)
+        => ResolveReferences(settings, stateRootPath, secretIssued, boundSecrets, valueResolved: null, out problem);
+
+    private static PluginProviderSettings? ResolveReferences(PluginProviderSettings settings, string stateRootPath, Action<string>? secretIssued,
+        CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets, Action<string>? valueResolved, out string? problem)
     {
         problem = null;
         Dictionary<string, object?>? values = null;
@@ -386,7 +422,7 @@ public sealed class PluginModelProviderTypes
             {
                 if (item is string text && text.Contains("${", StringComparison.Ordinal))
                 {
-                    if (!resolver.TryResolve(text, out var given, out var missing))
+                    if (!TryResolveText(resolver, text, valueResolved, out var given, out var missing))
                     {
                         problem = $"{key}.{name}: {missing}";
                         return null;
@@ -405,6 +441,69 @@ public sealed class PluginModelProviderTypes
         }
 
         return values is null ? settings : new PluginProviderSettings(settings.ProviderKey, settings.ProviderType, values) { IsDefault = settings.IsDefault };
+    }
+
+    private static bool TryResolveText(
+        CodeAlta.Catalog.Secrets.SecretReferenceResolver resolver,
+        string text,
+        Action<string>? valueResolved,
+        out string resolved,
+        out string? problem)
+    {
+        if (valueResolved is null)
+        {
+            if (resolver.TryResolve(text, out var given, out problem))
+            {
+                resolved = given;
+                return true;
+            }
+
+            resolved = string.Empty;
+            return false;
+        }
+
+        try
+        {
+            var start = text.IndexOf("${", StringComparison.Ordinal);
+            if (start < 0)
+            {
+                resolved = text;
+                problem = null;
+                return true;
+            }
+
+            var builder = new System.Text.StringBuilder(text.Length);
+            var offset = 0;
+            var substitutedAny = false;
+            for (; start >= 0; start = text.IndexOf("${", start + 2, StringComparison.Ordinal))
+            {
+                if (start < offset || !CodeAlta.Catalog.Secrets.SecretReferences.TryReadAt(text, start, out var reference, out var length))
+                {
+                    continue;
+                }
+
+                var substituted = resolver.Get(reference);
+                valueResolved(substituted);
+                substitutedAny = true;
+                builder.Append(text, offset, start - offset).Append(substituted);
+                offset = start + length;
+            }
+
+            resolved = builder.Append(text, offset, text.Length - offset).ToString();
+            if (substitutedAny)
+            {
+                valueResolved(resolved);
+            }
+
+            problem = null;
+            return true;
+        }
+        catch (CodeAlta.Catalog.Secrets.SecretReferenceException exception)
+        {
+            resolved = string.Empty;
+            problem = exception.Message;
+            return false;
+        }
     }
 
     // The catalog of the host as a plugin sees it: none yet describes nothing.

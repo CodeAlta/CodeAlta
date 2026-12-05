@@ -31,6 +31,7 @@ This guide applies to the two apps. Screenshots have a **Desktop / TUI** switch,
 - [Model Tiers](model-tiers.md): run a session on Complex, Standard or Quick, fall back to the next model when a provider runs out of quota, and resume when the limit resets.
 - [Spaces](spaces.md): a setup for each kind of work, with its projects, providers, tools and identity.
 - [Worktrees](worktrees.md): sessions that work in a git worktree of their own.
+- [Artifacts](artifacts/readme.md): pages an agent writes for you to read, comment and share, kept as folders of your project.
 - [Reviews](reviews.md): comment on a plan, a file or changes, and have agents wait for your approval before they commit.
 - [Work Items](work-items.md): the tasks agents propose, the plans you approved and the reviews in flight.
 - [Bookmarks](bookmarks.md): the messages and sessions you marked.

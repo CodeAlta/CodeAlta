@@ -16,3 +16,17 @@ test("the link of an agent of the catalog is opened by the host, not by the wind
     assert.equal(await page.evaluate<string>("location.href"), before, "the page did not follow the link");
   }, options);
 });
+
+test("an already-added catalog entry offers Add another and tracks the new count and key", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    const card = `[data-entry="antigravity-acp"]`;
+    await page.until(`!!document.querySelector('${card}')`, "the already-added Antigravity card");
+    await page.clickText(`${card} button`, "Add another");
+    await page.until(`window.catalogFixture.addedKeys.length === 1`, "second instance added");
+    assert.deepEqual(await page.evaluate<string[]>("window.catalogFixture.addedKeys"), ["antigravity-acp-2"]);
+    assert.match(String(await page.evaluate(`document.querySelector('${card}').textContent`)), /2 added/);
+    await page.clickText(`${card} button`, "Open");
+    await page.until(`window.catalogFixture.openedProviderKeys.length === 1`, "opened the new provider");
+    assert.deepEqual(await page.evaluate<string[]>("window.catalogFixture.openedProviderKeys"), ["antigravity-acp-2"]);
+  }, options);
+});

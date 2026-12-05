@@ -14,6 +14,7 @@ A session of an ACP agent is a CodeAlta session like the others: you can continu
 2. Choose **Add** on an agent.
    - An agent that comes as a program is downloaded into `~/.alta/cache/acp`, with its progress.
    - One that comes as a package runs with `npx` (Node.js) or `uvx` (uv), which fetch it when it first starts.
+   - Google Antigravity is installed as its command-line program, `agy`, from Google's releases: it starts faster than the program of the registry and shows the thoughts of the model.
    - An agent that cannot run on your computer says why, for example when Node.js is missing.
 3. Choose **Open**, then **Test selected provider**. The test starts the agent and reads its models without calling one.
 4. Start a session with it, and choose its model and reasoning below the prompt, as for any other provider.
@@ -32,6 +33,18 @@ After the test, the tags of the provider say what the agent can do: take CodeAlt
 
 An agent named like a provider you already have is added with **(ACP)** after its name, such as **Copilot (ACP)** beside the **Copilot** provider of CodeAlta.
 
+## Multiple accounts and Spaces
+
+You can run more than one configuration of the same ACP agent — for example, a personal and a work Google Antigravity account assigned to different [Spaces](../spaces.md):
+
+1. Open **Add provider > ACP registry…** and choose **Add another** on an already-added agent, or open an existing ACP provider in **Settings > Providers** and choose **Duplicate**.
+2. CodeAlta creates a numbered copy without the source's **Environment** secrets or **Spaces**, and assigns it its own **Data folder** (`data_dir`) under the active CodeAlta profile (`<profile>/plugin-data/acp/<provider key>`).
+3. Outside a sandbox, **Data folder** keeps the provider's cache, settings and sign-in separate from the agent's default folder:
+   - **Google Antigravity (`agy`)** passes `--gemini-dir <data_dir>/.gemini` and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, storing its cache, settings and OAuth token inside `<data_dir>` instead of the shared OS keyring.
+   - **Claude**, **Codex**, **Gemini CLI**, **GitHub Copilot** and **Cursor** receive their native config directory variable (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, `COPILOT_HOME`, `CURSOR_CONFIG_DIR`); other ACP agents receive `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` under `<data_dir>`.
+   - In a sandboxed session, the sandbox isolates each provider in its own sandbox home instead of mounting a host `data_dir`.
+4. Open the **Sessions** tab of the new provider to assign it to a Space (such as **Personal** or **Work**), then [sign in](#sign-in) and test it.
+
 ## Sign in
 
 When the agent is not signed in, its card in the list says **Signed out**, and its form says so above its fields and shows how to sign in, also when the agent says it in its own words rather than with the code of the protocol. A command to run in a terminal comes with **Run in a terminal**, which opens a terminal in CodeAlta with it. Test the provider again once you are signed in.
@@ -46,6 +59,7 @@ An agent that does not start for another reason says **Failed**: its form says s
 - The models are sorted by name, the newest version first: `Claude Fable 5.1` before `Claude Fable 5`. **Model order** in the form of the provider keeps the agent's own order instead (`models_order = "provider"`, see [Models of a provider](configuration.md#models-of-a-provider)).
 - A model that has other options, such as the context size or the fast mode of Cursor's models, shows them in the [Agent chip](../workspace/prompt.md#agent-and-model). CodeAlta sends them with every turn of that model.
 - Its tool calls, plan, thoughts and file changes appear in the timeline, and its usage, when it reports one, in the context usage of the session.
+- A picture the agent reads or a tool gives it shows under its tool call: the image the agent reports, or the image file it read when it reports none, as Google Antigravity does.
 - The agent keeps its own context and compacts it itself. After a restart, the session goes on in the same session of the agent when the agent can resume one; otherwise the agent is told the conversation.
 
 ## Limitations
@@ -61,7 +75,7 @@ An ACP agent runs its own loop with its own tools, context and account: CodeAlta
 
 ## Update or turn off
 
-- **Update** in the form of an agent installs the version the registry has now.
+- **Update** in the form of an agent installs the version the registry has now, or the latest `agy` for Google Antigravity. An Antigravity provider added with an earlier version of CodeAlta moves to `agy` with its update; [sign in](#sign-in) again when its card says **Signed out**.
 - The agents come from the built-in **ACP agents** plugin of **Settings > Plugins**. Turning it off while a session of an agent is at work asks first: the turn is stopped, and the session can go on later.
 
 ## Write one by hand
@@ -74,6 +88,7 @@ type = "acp"
 display_name = "My agent"
 command = "my-agent"         # a program on PATH, or a full path
 arguments = ["--acp"]        # what starts it in ACP mode
+data_dir = "~/.alta/plugin-data/acp/my-agent" # optional: isolated cache, settings and account state
 env = { MY_AGENT_LOG = "1" } # optional: variables of its process
 permission_mode = "default"  # optional: default, acceptEdits or bypassPermissions
 sandbox_hosts = ["api.example.com"] # optional: the hosts of its service, in a sandbox

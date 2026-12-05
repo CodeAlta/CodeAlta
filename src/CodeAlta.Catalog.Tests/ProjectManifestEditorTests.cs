@@ -58,6 +58,53 @@ public sealed class ProjectManifestEditorTests
     }
 
     [TestMethod]
+    public void AnArtifact_IsAddedChangedAndRemovedInItsOwnTable()
+    {
+        using var fixture = new Fixture("services/billing", "docs/designs/onboarding", "docs/decks/board");
+        fixture.Write("""
+            [projects.billing]
+            path = "services/billing"
+            """);
+
+        var added = ProjectManifestEditor.AddArtifact(fixture.Root, null, new ProjectManifestEdit("docs/designs/onboarding", Labels: ["design"]));
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, added.Status, added.Message);
+        Assert.AreEqual("onboarding", added.Key);
+        var text = fixture.Read();
+        StringAssert.Contains(text, "[artifacts.onboarding]\npath = \"docs/designs/onboarding\"");
+        Assert.IsTrue(text.IndexOf("[labels.design]", StringComparison.Ordinal) < text.IndexOf("[projects.billing]", StringComparison.Ordinal), "A label goes with the labels.");
+        var entry = ProjectManifest.Parse(text).Find("onboarding")!;
+        Assert.AreEqual((ProjectKind.Artifact, ProjectWriteScope.Folder), (entry.Kind, entry.Write));
+
+        // What differs from the usual scope of an artifact is written, and only that.
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.SetProject(fixture.Root, "onboarding", new ProjectManifestEdit(Write: ProjectWriteScope.Repository)).Status);
+        StringAssert.Contains(fixture.Read(), "write = \"repository\"");
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.SetProject(fixture.Root, "onboarding", new ProjectManifestEdit(Write: ProjectWriteScope.Folder)).Status);
+        Assert.IsFalse(fixture.Read().Contains("write =", StringComparison.Ordinal));
+        Assert.AreEqual(ProjectManifestChangeStatus.Invalid, ProjectManifestEditor.SetProject(fixture.Root, "onboarding", new ProjectManifestEdit(Name: "Onboarding")).Status,
+            "The name of an artifact is on its card.");
+
+        // A folder and a key belong to one entry, whatever its table.
+        Assert.AreEqual(ProjectManifestChangeStatus.Invalid, ProjectManifestEditor.AddArtifact(fixture.Root, null, new ProjectManifestEdit("services/billing")).Status);
+        Assert.AreEqual(ProjectManifestChangeStatus.Invalid, ProjectManifestEditor.AddArtifact(fixture.Root, "billing", new ProjectManifestEdit("docs/decks/board")).Status);
+        Assert.AreEqual(ProjectManifestChangeStatus.Invalid, ProjectManifestEditor.AddProject(fixture.Root, "onboarding", new ProjectManifestEdit("docs/decks/board")).Status);
+
+        // A label that is removed leaves the artifacts that have it, in the table they are in.
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.SetProject(fixture.Root, "onboarding", new ProjectManifestEdit(Labels: ["design", "ux"])).Status);
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.RemoveLabel(fixture.Root, "design").Status);
+        var unlabeled = ProjectManifest.Parse(fixture.Read());
+        Assert.IsEmpty(unlabeled.Problems);
+        CollectionAssert.AreEqual(new[] { "ux" }, unlabeled.Find("onboarding")!.Labels.ToArray());
+        Assert.IsFalse(fixture.Read().Contains("[projects.onboarding]", StringComparison.Ordinal));
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.RemoveLabel(fixture.Root, "ux").Status);
+        Assert.IsEmpty(ProjectManifest.Parse(fixture.Read()).Find("onboarding")!.Labels);
+
+        Assert.AreEqual(ProjectManifestChangeStatus.Updated, ProjectManifestEditor.RemoveProject(fixture.Root, "onboarding").Status);
+        var after = ProjectManifest.Parse(fixture.Read());
+        Assert.IsEmpty(after.Problems);
+        CollectionAssert.AreEqual(new[] { "billing" }, after.Projects.Select(static entry => entry.Key).ToArray());
+    }
+
+    [TestMethod]
     public void AnAdd_NamesAFolderOfTheRepository_OnceAndUnderAFreeKey()
     {
         using var fixture = new Fixture("services/billing", "apps/billing");

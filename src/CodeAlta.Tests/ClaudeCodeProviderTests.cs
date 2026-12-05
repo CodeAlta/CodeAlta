@@ -124,7 +124,7 @@ public sealed class ClaudeCodeProviderTests
                 "--replay-user-messages", "--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits", "--model", "sonnet",
                 "--effort", "xhigh", "--session-id=0f0e0d0c-0b0a-4908-8706-050403020100", "--mcp-config",
                 """{"mcpServers":{"codealta":{"type":"sdk","name":"codealta"}}}""", "--allowedTools=mcp__codealta",
-                "--thinking-display", "summarized", "--add-dir", "/data",
+                "--disallowedTools=Artifact", "--thinking-display", "summarized", "--add-dir", "/data",
             },
             launch.Arguments.ToArray());
         Assert.AreEqual("/bin/claude", launch.FileName);
@@ -258,10 +258,12 @@ public sealed class ClaudeCodeProviderTests
 
         // Without its subagents either, and the other tools that would run what this session does not. One option:
         // the CLI takes the last one it is given.
-        const string Disallowed = "--disallowedTools=Agent,Task,Workflow,Bash,PowerShell,Monitor,EnterWorktree,Skill,SendMessage,RemoteTrigger";
+        const string Disallowed = "--disallowedTools=Agent,Task,Workflow,Bash,PowerShell,Monitor,EnterWorktree,Skill,SendMessage,RemoteTrigger,Artifact";
         Assert.AreEqual(Disallowed, alone.Arguments.Single(static argument => argument.StartsWith("--disallowedTools", StringComparison.Ordinal)));
         Assert.AreEqual(Disallowed, both.Arguments.Single(static argument => argument.StartsWith("--disallowedTools", StringComparison.Ordinal)));
-        Assert.IsFalse(with.Arguments.Any(static argument => argument.StartsWith("--disallowedTools", StringComparison.Ordinal)));
+        // A session with its shell keeps the tools of the CLI, except the one that publishes a page to its provider: an
+        // artifact is a folder of the project, made with `alta artifact`.
+        Assert.AreEqual("--disallowedTools=Artifact", with.Arguments.Single(static argument => argument.StartsWith("--disallowedTools", StringComparison.Ordinal)));
         // Restricted: no settings files (their hooks run commands), no MCP server but the one of CodeAlta.
         CollectionAssert.IsSubsetOf(new[] { "--restricted", "--strict-mcp-config" }, alone.Arguments.ToArray());
         Assert.IsFalse(with.Arguments.Contains("--restricted") || with.Arguments.Contains("--strict-mcp-config"));
@@ -278,7 +280,7 @@ public sealed class ClaudeCodeProviderTests
         var key = new ClaudeCodeLaunchKey(null, null, null, WithoutWebTools: ClaudeCodeLaunchKey.WebToolsOf(disabled));
         var launch = ClaudeCodeLauncher.Create("/bin/claude", options, key, null, null, withTools: true);
 
-        Assert.AreEqual("--disallowedTools=WebSearch,WebFetch", launch.Arguments.Single(static argument => argument.StartsWith("--disallowedTools", StringComparison.Ordinal)));
+        Assert.AreEqual("--disallowedTools=WebSearch,WebFetch,Artifact", launch.Arguments.Single(static argument => argument.StartsWith("--disallowedTools", StringComparison.Ordinal)));
         Assert.IsNull(ClaudeCodeLaunchKey.WebToolsOf(new HashSet<string> { "webget" }), "The built-in webget is no tool of the CLI.");
         Assert.AreNotEqual(new ClaudeCodeLaunchKey(null, null, null), key);
     }

@@ -35,7 +35,7 @@ public sealed class MxcSandboxBackend : ISandboxBackend
 
     private async Task<ISandboxProcess> StartCoreAsync(SandboxPolicy policy, string commandLine, string? proxyEndpoint, CancellationToken cancellationToken)
     {
-        MxcRequests.Prepare(policy);
+        policy.PrepareFolders();
         // Held before the container starts, until it ends: the sandbox never finds them free.
         var holds = ProtectedEntryHolds.Take(policy);
         try

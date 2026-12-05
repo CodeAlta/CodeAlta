@@ -185,8 +185,44 @@ internal sealed class DesktopShellService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (_shell is null) return new("unavailable", null);
-        var pick = await _shell.PickFolderAsync(Title(request.Title), request.InitialDirectory, cancellationToken).ConfigureAwait(false);
-        return pick is not { } value
+        return Picked(await _shell.PickFolderAsync(Title(request.Title), request.InitialDirectory, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Lets the user choose one file of a kind with the dialog of the operating system and returns its full path.
+    /// The page decides what the file is for: choosing it opens nothing and trusts nothing.
+    /// </summary>
+    /// <remarks>The dialog may stay open as long as an invocation may last: ten minutes.</remarks>
+    [NeoRpcMethod("pickFile", TimeoutMilliseconds = 600_000)]
+    public async Task<DesktopShellPickFolderResponse> PickFileAsync(DesktopShellPickFileRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_shell is null) return new("unavailable", null);
+        // (Extensions are letters and digits: they name kinds of file to the dialog, and nothing else.)
+        List<string> extensions = [];
+        if (request.Extensions is { Length: > 0 and <= 16 } list)
+        {
+            foreach (var item in list)
+            {
+                if (item is not { Length: > 0 and <= 16 } clean || !clean.All(char.IsAsciiLetterOrDigit)) return new("failed", null);
+                if (!extensions.Contains(clean, StringComparer.OrdinalIgnoreCase)) extensions.Add(clean);
+            }
+        }
+        else if (request.Extension is { Length: > 0 and <= 16 } single && single.All(char.IsAsciiLetterOrDigit))
+        {
+            extensions.Add(single);
+        }
+        else
+        {
+            return new("failed", null);
+        }
+        var kind = string.IsNullOrWhiteSpace(request.Kind) ? extensions[0].ToUpperInvariant() : Title(request.Kind);
+        var title = string.IsNullOrWhiteSpace(request.Title) ? "Select a file" : Title(request.Title);
+        return Picked(await _shell.PickFileAsync(title, kind, extensions, request.InitialDirectory, cancellationToken).ConfigureAwait(false));
+    }
+
+    private static DesktopShellPickFolderResponse Picked(DesktopFolderPick? pick)
+        => pick is not { } value
             ? new("busy", null)
             : value.Status switch
             {
@@ -195,7 +231,6 @@ internal sealed class DesktopShellService
                 DesktopFolderPickStatus.Unavailable => new("unavailable", null),
                 _ => new("failed", null),
             };
-    }
 
     /// <summary>
     /// Reads, once, a file dropped on the window that a <c>files-dropped</c> notice of <see cref="Watch"/> named: its
@@ -274,11 +309,17 @@ internal sealed record DesktopShellHideResponse(string Status);
 /// <param name="InitialDirectory">The folder shown first; ignored unless it is an existing absolute folder.</param>
 internal sealed record DesktopShellPickFolderRequest(string? Title, string? InitialDirectory);
 
+/// <param name="Title">The title of the dialog; a default when blank.</param>
+/// <param name="Kind">The name of the kind of file the dialog shows, such as <c>Zip</c>; the extension when blank.</param>
+/// <param name="Extension">The extension of the files that can be chosen, without a dot.</param>
+/// <param name="InitialDirectory">The folder shown first; ignored unless it is an existing absolute folder.</param>
+internal sealed record DesktopShellPickFileRequest(string? Title, string? Kind, string? Extension, string? InitialDirectory, string[]? Extensions = null);
+
 /// <param name="Status">
-/// <c>ok</c>, <c>canceled</c> (the user chose nothing), <c>busy</c> (a folder dialog is already open),
-/// <c>unavailable</c> (no folder dialog on this system) or <c>failed</c>.
+/// <c>ok</c>, <c>canceled</c> (the user chose nothing), <c>busy</c> (a dialog is already open),
+/// <c>unavailable</c> (no such dialog on this system) or <c>failed</c>.
 /// </param>
-/// <param name="Path">The full path of the chosen folder; null unless <c>ok</c>.</param>
+/// <param name="Path">The full path of the chosen folder or file; null unless <c>ok</c>.</param>
 internal sealed record DesktopShellPickFolderResponse(string Status, string? Path);
 
 /// <param name="Id">The id of a dropped file, from a <c>files-dropped</c> notice.</param>

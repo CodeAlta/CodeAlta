@@ -213,7 +213,7 @@ public sealed class EmbeddingTests
         var root = Environment.GetEnvironmentVariable("CODEALTA_SEARCH_TEST_MODEL_ROOT");
         var runtime = Environment.GetEnvironmentVariable("CODEALTA_SEARCH_TEST_ONNXRUNTIME");
         var configuration = Path.GetFileName(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory))!);
-        var executable = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "CodeAlta", "bin", configuration, "net10.0", OperatingSystem.IsWindows() ? "alta.exe" : "alta"));
+        var executable = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "CodeAlta", "bin", configuration, "net11.0", OperatingSystem.IsWindows() ? "alta.exe" : "alta"));
         if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root) || string.IsNullOrWhiteSpace(runtime) || !File.Exists(runtime) || !File.Exists(executable))
         {
             Assert.Inconclusive("Set CODEALTA_SEARCH_TEST_MODEL_ROOT and CODEALTA_SEARCH_TEST_ONNXRUNTIME, and build the application, to run the worker.");

@@ -54,10 +54,12 @@ internal static class AgentInstructionComposer
             }
         }
 
-        if (!options.InstructionsAlreadyComposed && !ContainsSection(developerInstructionsInput, "# Active Skills") &&
-            !ContainsSection(developerInstructionsInput, "<active_skills>"))
+        if (!options.InstructionsAlreadyComposed && (options.BoundSkillNames.Count > 0 ||
+            (!ContainsSection(developerInstructionsInput, "# Active Skills") && !ContainsSection(developerInstructionsInput, "<active_skills>"))))
         {
-            var activeSkillsSection = BuildActiveSkillsSection(loadedSkills);
+            var activeSkillsSection = BuildActiveSkillsSection(options.BoundSkillNames.Count > 0 && loadedSkills is not null
+                ? [.. loadedSkills.Where(skill => skill.IsMcp || !options.BoundSkillNames.Contains(skill.Name, StringComparer.OrdinalIgnoreCase))]
+                : loadedSkills);
             if (!string.IsNullOrWhiteSpace(activeSkillsSection))
             {
                 developerSections.Add(activeSkillsSection);

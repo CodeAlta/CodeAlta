@@ -95,7 +95,7 @@ model and one permission path.
 | --- | --- |
 | `IAgentProviderToolHost` | The provider runs tools itself; the session shows and records each call and supplies host handlers (permissions, user input). Tools never run twice. |
 | `IAgentProviderKeptConversation` | The provider keeps the conversation (a CLI transcript): a resumed session does not read its history, and passes `AgentTurnRequest.EarlierConversation` unread, loaded only if the provider cannot continue its own. It compacts itself (`IAgentProviderCompaction`). |
-| `IAgentProviderStandaloneTurns` | The provider that keeps its conversation can still run a turn of no session: no tool, nothing kept, nothing changed. A side question about a session is asked that way; a provider without it does not answer side questions. |
+| `IAgentProviderStandaloneTurns` | The provider that keeps its conversation can still run a turn of no session: no tool, nothing kept, nothing changed. A side question about a session and the safety analysis of an artifact (`alta artifact analyze`) are asked that way; a provider without it answers neither. |
 | `IAgentProviderInstructionsChannel` | Instructions reach the model another way than system/developer messages (appended system prompt, first prompt); recorded with the system prompt. |
 | `IAgentProviderExternalTurns`, `IAgentProviderSharedConversation` | The conversation is shared with other programs (see "Turns made outside CodeAlta"). |
 
@@ -531,8 +531,8 @@ CPU time, CPU and allocations per streamed item, collections, lock contention, t
 ```sh
 cd src
 dotnet build CodeAlta.Benchmarks -c Release
-dotnet CodeAlta.Benchmarks/bin/Release/net10.0/CodeAlta.Benchmarks.dll --sessions 10 --turns 3
-dotnet CodeAlta.Benchmarks/bin/Release/net10.0/CodeAlta.Benchmarks.dll --sessions 50 --rate 50 --deltas 400
+dotnet CodeAlta.Benchmarks/bin/Release/net11.0/CodeAlta.Benchmarks.dll --sessions 10 --turns 3
+dotnet CodeAlta.Benchmarks/bin/Release/net11.0/CodeAlta.Benchmarks.dll --sessions 50 --rate 50 --deltas 400
 ```
 
 `--help` lists the options. For a CPU profile, run it under `dotnet-trace`.

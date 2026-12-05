@@ -238,12 +238,18 @@ internal static partial class AcpAgentInspector
                 NotInstalledCategory);
         }
 
+        var launch = options.Quirks.ResolveLaunch(options.Agent);
         Directory.CreateDirectory(options.ProbeDirectory);
+        if (launch.DataDirectory is { } dataDirectory)
+        {
+            Directory.CreateDirectory(dataDirectory);
+        }
+
         AcpClient? client = null;
         try
         {
             client = await options.ConnectionFactory.StartAsync(
-                    new AcpConnectionRequest(executable, options.Agent.Arguments, options.Agent.Environment, options.ProbeDirectory, options.InitializeTimeout),
+                    new AcpConnectionRequest(executable, launch.Arguments, launch.Environment, options.ProbeDirectory, options.InitializeTimeout),
                     message =>
                     {
                         // The probe answers no request of the agent: it sends no prompt.
@@ -254,7 +260,8 @@ internal static partial class AcpAgentInspector
                     },
                     cancellationToken)
                 .ConfigureAwait(false);
-            var capabilities = AcpAgentCapabilities.Read(JsonSerializer.SerializeToElement(client.InitializeResponse, AcpClient.CreateJsonSerializerOptions()));
+            var initialize = JsonSerializer.SerializeToElement(client.InitializeResponse, AcpClient.CreateJsonSerializerOptions());
+            var capabilities = options.Quirks.Capabilities(AcpAgentCapabilities.Read(initialize), initialize);
             options.Profile.Capabilities = capabilities;
             var name = capabilities.AgentName ?? options.AgentName;
             var version = capabilities.AgentVersion is { } agentVersion ? $" {agentVersion}" : string.Empty;

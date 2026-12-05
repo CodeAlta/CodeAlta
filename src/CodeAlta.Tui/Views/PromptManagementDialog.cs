@@ -1090,6 +1090,10 @@ internal sealed class PromptManagementDialog
             body,
             _loadedMode == PromptCompositionMode.Append)
         {
+            IsAbstract = loaded?.IsAbstract,
+            Targets = loaded?.Targets,
+            Skills = loaded?.Skills ?? [],
+            SkillsEnabled = loaded?.SkillsEnabled,
             DisabledTools = loaded?.DisabledTools ?? [],
             Inherits = loaded?.Inherits ?? [],
         };

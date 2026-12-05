@@ -35,6 +35,10 @@ public abstract record AgentPermissionRequest(
     /// agent, Codex): the words of the user are then sent to the session as a prompt, after the denial.
     /// </summary>
     public bool DenialTakesFeedback { get; init; }
+
+    /// <summary>Gets whether the provider requires a human decision, even when the host would otherwise grant the request.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequiresUserDecision { get; init; }
 }
 
 /// <summary>
@@ -55,7 +59,12 @@ public sealed record AgentGenericPermissionRequest(
     string InteractionId,
     string Kind,
     JsonElement Raw)
-    : AgentPermissionRequest(ProviderId, SessionId, Timestamp, RunId, InteractionId, Kind);
+    : AgentPermissionRequest(ProviderId, SessionId, Timestamp, RunId, InteractionId, Kind)
+{
+    /// <summary>Gets a human-readable description for review. The host never displays the opaque raw payload.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReviewDescription { get; init; }
+}
 
 /// <summary>
 /// Permission request for command execution.

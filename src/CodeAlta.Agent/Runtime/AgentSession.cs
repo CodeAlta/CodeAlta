@@ -845,7 +845,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 userInputRequestHandler, options.EnableUserInputTool), options.AdditionalTools)));
             providerToolHost?.AttachRun(new AgentProviderRunContext(SessionId, runId, permissionRequestHandler,
                 options.EnableUserInputTool ? userInputRequestHandler : null, options.IsProviderInitiated,
-                options.OnConversationHeld ?? _options.OnConversationHeld));
+                options.OnConversationHeld ?? _options.OnConversationHeld)
+            {
+                OnInteractiveAsk = options.OnInteractiveAsk ?? _options.OnInteractiveAsk,
+            });
             var modelInfo = await ResolveModelInfoAsync(linkedCts.Token).ConfigureAwait(false);
             var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
             var runTools = new AgentRunTools(toolMap.Keys, allTools.Where(static tool => tool.Spec.Deferred).Select(static tool => tool.Spec));
@@ -1904,6 +1907,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         AgentCompactionOutcome outcome;
         try
         {
+            // A cold provider compaction can create a native session before its first send. Resolve the sandbox
+            // for this operation, rather than using a missing (or stale) process host from a previous run.
+            if (_turnExecutor is IAgentProviderToolHost && _options.BuiltInToolRouter is { } router
+                && await router.RefuseRunAsync(true, cancellationToken).ConfigureAwait(false) is { } refusal)
+                throw new InvalidOperationException(refusal);
             var request = CreateTurnRequest(
                 new AgentRunId($"provider-compaction:{Guid.CreateVersion7()}"),
                 instructionBundle.SystemMessage,
@@ -2454,6 +2462,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             // runs outside one takes the current mode.
             PermissionMode = _activeRun is { } active && active.Id == runId ? active.PermissionMode : PermissionMode,
             DisabledTools = _options.DisabledBuiltInTools,
+            DisabledToolPatterns = _options.DisabledToolPatterns,
             WriteGuard = _options.WriteGuard,
             CommandGuard = _options.CommandGuard,
             ToolInterceptor = _options.ToolInterceptor,
@@ -2586,11 +2595,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     {
         // What the host says the prompt is; else what its identity says: a turn the provider started by itself, or the
         // answer to a question. A prompt with neither is one the user typed.
+        var interactive = _options.HasInteractiveUser && !providerInitiated && sourceSessionId is null
+            && provenance is null or AgentPromptProvenance.UserAnswer or AgentPromptProvenance.UserReview;
         provenance = AgentPromptProvenance.Normalize(provenance)
             ?? (providerInitiated ? AgentPromptProvenance.Provider : !string.IsNullOrWhiteSpace(askId) ? AgentPromptProvenance.UserAnswer : null);
         var message = new AgentConversationMessage(
             AgentConversationRole.User,
-            MapInputItems(input.Items));
+            MapInputItems(input.Items)) { IsInteractiveUserInput = interactive };
         _conversation.Add(message);
 
         var rawEvent = new AgentRawEvent(
@@ -3350,6 +3361,20 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 if (!string.IsNullOrWhiteSpace(agentPromptUsage.SourcePath))
                 {
                     writer.WriteString("sourcePath", agentPromptUsage.SourcePath);
+                }
+
+                if (agentPromptUsage.BoundSkills is { Count: > 0 } boundSkills)
+                {
+                    writer.WriteStartArray("boundSkills");
+                    foreach (var skill in boundSkills)
+                    {
+                        if (!string.IsNullOrWhiteSpace(skill))
+                        {
+                            writer.WriteStringValue(skill);
+                        }
+                    }
+
+                    writer.WriteEndArray();
                 }
 
                 writer.WriteEndObject();

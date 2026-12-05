@@ -69,6 +69,9 @@ internal sealed class ProjectFileServer : IAsyncDisposable
         var realRoot = BrowserFiles.RealPath(root);
         var realFile = BrowserFiles.RealPath(file);
         if (!BrowserFiles.IsWithin(realFile, realRoot)) throw new ArgumentException($"{file} is not inside {root}.", nameof(file));
+        // An installed artifact is not served as the files of a project are: its folder would be the root, and nothing
+        // above it would say that it came from outside.
+        if (BrowserFiles.IsInArtifactStore(realRoot) || BrowserFiles.IsInArtifactStore(realFile)) throw new ArgumentException($"{file} is of an installed artifact.", nameof(file));
         string token;
         lock (_gate)
         {

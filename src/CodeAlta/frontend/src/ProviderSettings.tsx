@@ -10,7 +10,7 @@ import { ProviderUsagePanel } from "./UsageLimits";
 import { ManagedPolicyPanel } from "./managedPolicy/ManagedPolicyPanel";
 import type { ManagedPolicyApi } from "./managedPolicy/managedPolicy";
 import { ProviderModelVisibility } from "./ProviderModelVisibility";
-import { hasSubscriptionUsage } from "./subscriptionUsage";
+import { hasSubscriptionUsage, mayHaveSubscriptionUsage } from "./subscriptionUsage";
 import { providerDefault } from "./providerSignIn";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { AppIcon, type IconName } from "./AppIcon";
@@ -497,10 +497,10 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                       onUse={name => settle(() => secretKeys.useSecretForKey({ expectedEpoch: epoch, expectedRevision: listing!.revision, key: original.key, secretName: name },
                         { timeoutMilliseconds: 60000 }), original.key)} /></div>}
                 </FormSection>}
-              {original && original.type === form.type && hasSubscriptionUsage(form.type)
-                && <ProviderUsagePanel key={`${original.key}:usage`} epoch={epoch} providerKey={original.key} api={usage} />}
+              {original && original.type === form.type && (hasSubscriptionUsage(form.type) || mayHaveSubscriptionUsage(form.type))
+                && <ProviderUsagePanel key={`${original.key}:usage`} epoch={epoch} providerKey={original.key} api={usage} whenSupported={mayHaveSubscriptionUsage(form.type)} />}
               {/* The organization of a Copilot account can set a policy that every session follows. */}
-              {original && original.type === form.type && form.type === "copilot" && <ManagedPolicyPanel key={`${original.key}:policy`} epoch={epoch} api={policy} />}
+              {original && original.type === form.type && (form.type === "copilot" || form.type === "copilot-sdk") && <ManagedPolicyPanel key={`${original.key}:policy`} epoch={epoch} api={policy} />}
               <FormSection icon="newSession" title={t("New sessions")}>
                 <FormGroup label={t("Default model")} labelFor="provider-model">
                   <div className="provider-model-field">
@@ -614,7 +614,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
             <span className="provider-settings-spacer" />
             {original && <Button icon={probing ? <ActivitySpinner size={14} /> : <AppIcon name="check" size={15} />} disabled={!original.enabled || probing || busy || dirty}
               title={dirty ? t("Save before testing.") : undefined} onClick={() => void test()}>{t(probing ? "Testing selected provider…" : "Test selected provider")}</Button>}
-            {original && !formPlugin && <Button variant="minimal" icon={<AppIcon name="duplicate" size={15} />} disabled={busy || dirty}
+            {original && <Button variant="minimal" icon={<AppIcon name="duplicate" size={15} />} disabled={busy || dirty}
               title={t(dirty ? "Save before duplicating." : "Another account of the same type: a copy of this provider with a folder of its own.")} onClick={duplicate}>{t("Duplicate")}</Button>}
             {/* The question is of one provider: it closes once answered, and when another provider is selected. */}
             {original && <PopoverNext placement="top-end" isOpen={confirmRemove} onInteraction={setConfirmRemove} content={<div className="provider-settings-confirm"><p>{t("Remove {name} from the configuration? Sessions that use it keep their history.", { name: original.effectiveName })}</p>

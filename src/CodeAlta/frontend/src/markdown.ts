@@ -16,6 +16,13 @@ export type MarkdownSourceLines = Readonly<{ mark: string; firstLine: number }>;
  * address to the sanitizer, which removes it).
  */
 export const footnoteAttribute = "data-footnote";
+/**
+ * The attributes of a fenced `:::` container (or a `<!-- slide ... -->` divider) produced by the parser:
+ * `<mark>:<kind>` on `data-container`, and optionally `<mark>:<info>` on `data-container-info`.
+ * The boundary strips the mark and refuses any authored `data-container*` attribute.
+ */
+export const containerAttribute = "data-container";
+export const containerInfoAttribute = "data-container-info";
 
 /**
  * Creates an instance-owned, browser-independent parser. Output is UNSANITIZED HTML:
@@ -33,6 +40,126 @@ export function createMarkdownParser(options: Readonly<{ breaks?: boolean;
     .enable(["table", "strikethrough", "linkify"]);
   const placeholderMark = options.placeholderMark ?? "";
   markdownMath(md, placeholderMark);
+  // Fenced `:::` containers (`::: notes`, `::: slot {name=media}`, `::: tip`, etc.), with nesting support.
+  md.block.ruler.before("fence", "colon_container", (state, startLine, endLine, silent) => {
+    const startPos = state.bMarks[startLine] + state.tShift[startLine];
+    const startMax = state.eMarks[startLine];
+    if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+    const firstLine = state.src.slice(startPos, startMax);
+    const openMatch = /^(:{3,})[ \t]*([^\s:][^\n]*?)[ \t]*$/.exec(firstLine);
+    if (!openMatch) return false;
+    const openLen = openMatch[1].length;
+    // O(N) guard: if a previous scan already proved no bare closing fence of length >= openLen exists at or after startLine, skip rescanning.
+    const envObj = (state.env ??= {}) as { _noColonCloseByLen?: Map<number, number> };
+    const noCloseFrom = envObj._noColonCloseByLen?.get(openLen);
+    if (noCloseFrom !== undefined && startLine >= noCloseFrom) return false;
+    const rawHeader = openMatch[2].trim();
+    const headerParts = /^([a-zA-Z0-9_-]{1,32})(?:\s+(.*))?$/.exec(rawHeader);
+    const kind = (headerParts?.[1] ?? "container").toLowerCase();
+    const rest = (headerParts ? (headerParts[2] ?? "") : rawHeader).trim().slice(0, 200);
+    // Find matching closing fence, tracking nested openers and fenced code blocks.
+    let closeLine = -1;
+    let lastClosingSeen = -1;
+    let depth = 0;
+    let codeFenceChar = "";
+    let codeFenceLen = 0;
+    for (let line = startLine + 1; line < endLine; line++) {
+      const pos = state.bMarks[line] + state.tShift[line];
+      const max = state.eMarks[line];
+      const text = state.src.slice(pos, max);
+      if (state.sCount[line] - state.blkIndent < 4) {
+        if (codeFenceChar) {
+          const cfClose = new RegExp(`^${codeFenceChar}{${codeFenceLen},}[ \\t]*$`);
+          if (cfClose.test(text)) { codeFenceChar = ""; codeFenceLen = 0; }
+          continue;
+        }
+        const cfOpen = /^(`{3,}|~{3,})/.exec(text);
+        if (cfOpen) {
+          codeFenceChar = cfOpen[1][0];
+          codeFenceLen = cfOpen[1].length;
+          continue;
+        }
+        if (/^(:{3,})[ \t]*([^\s:][^\n]*?)[ \t]*$/.test(text)) {
+          depth++;
+          continue;
+        }
+        const closeMatch = /^(:{3,})[ \t]*$/.exec(text);
+        if (closeMatch) {
+          if (closeMatch[1].length >= openLen) lastClosingSeen = line;
+          if (depth > 0) {
+            depth--;
+          } else if (closeMatch[1].length >= openLen) {
+            closeLine = line;
+            break;
+          }
+        }
+      }
+    }
+    if (closeLine < 0) {
+      if (lastClosingSeen < 0) {
+        envObj._noColonCloseByLen ??= new Map();
+        const prev = envObj._noColonCloseByLen.get(openLen);
+        if (prev === undefined || startLine < prev) envObj._noColonCloseByLen.set(openLen, startLine);
+      }
+      return false;
+    }
+    if (silent) return true;
+    const oldParent = state.parentType;
+    const oldLineMax = state.lineMax;
+    state.parentType = "container" as typeof state.parentType;
+    state.lineMax = closeLine;
+    const openToken = state.push("colon_container_open", "div", 1);
+    openToken.block = true;
+    openToken.map = [startLine, closeLine + 1];
+    openToken.attrSet(containerAttribute, `${placeholderMark}:${kind}`);
+    if (rest) openToken.attrSet(containerInfoAttribute, `${placeholderMark}:${rest}`);
+    state.md.block.tokenize(state, startLine + 1, closeLine);
+    const closeToken = state.push("colon_container_close", "div", -1);
+    closeToken.block = true;
+    state.parentType = oldParent;
+    state.lineMax = oldLineMax;
+    state.line = closeLine + 1;
+    return true;
+  }, { alt: ["paragraph", "reference", "blockquote", "list"] });
+  // Slide directive comments (`<!-- slide ... -->` and `<!-- include: ... -->`) render as clean visual dividers in Preview.
+  md.block.ruler.before("html_block", "slide_directive", (state, startLine, _endLine, silent) => {
+    const pos = state.bMarks[startLine] + state.tShift[startLine];
+    const max = state.eMarks[startLine];
+    if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+    const line = state.src.slice(pos, max).trim();
+    const slideMatch = /^<!--\s*slide\b(.*?)-->$/i.exec(line);
+    const incSrcMatch = !slideMatch ? /^<!--\s*include\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))[^>]*-->$/i.exec(line) : null;
+    const incColonMatch = !slideMatch && !incSrcMatch ? /^<!--\s*include\s*:\s*([^\s>]+)\s*-->$/i.exec(line) : null;
+    const incPath = incSrcMatch ? (incSrcMatch[1] ?? incSrcMatch[2] ?? incSrcMatch[3] ?? "") : (incColonMatch?.[1] ?? "");
+    if (!slideMatch && !incPath) return false;
+    if (silent) return true;
+    let summary = "";
+    if (slideMatch) {
+      let id = "", layout = "", section = "";
+      const attrRe = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))/g;
+      let m: RegExpExecArray | null;
+      while ((m = attrRe.exec(slideMatch[1])) !== null) {
+        const k = m[1].toLowerCase();
+        const v = (m[2] ?? m[3] ?? m[4] ?? "").trim();
+        if (!v) continue;
+        if (k === "section") section = v;
+        else if (k === "id") id = v;
+        else if (k === "layout") layout = v;
+      }
+      summary = [section, id, layout].filter(Boolean).join(" · ") || "slide";
+    } else if (incPath) {
+      summary = `include ${incPath}`;
+    }
+    const openToken = state.push("slide_directive_open", "div", 1);
+    openToken.block = true;
+    openToken.map = [startLine, startLine + 1];
+    openToken.attrSet(containerAttribute, `${placeholderMark}:slide`);
+    openToken.attrSet(containerInfoAttribute, `${placeholderMark}:${summary.slice(0, 200)}`);
+    const closeToken = state.push("slide_directive_close", "div", -1);
+    closeToken.block = true;
+    state.line = startLine + 1;
+    return true;
+  });
   // Footnotes are placeholders too, numbered as the plugin numbers them: a reference, the list of the notes and each
   // note, with no id and no link. The boundary makes buttons of them that move between a reference and its note.
   md.use(footnote);
@@ -64,7 +191,7 @@ export function createMarkdownParser(options: Readonly<{ breaks?: boolean;
   md.renderer.rules.code_block = (tokens, index) => code(tokens[index].content, "", tokens[index].attrGet(sourceLinesAttribute));
   // Asked for, each block says which lines of the document it comes from: a paragraph, a heading, an item of a list, a
   // row of a table, a code block, a quote, a rule, a display formula. A block of HTML says nothing: its elements are the text's own.
-  const sourceBlock = /^(?:paragraph_open|heading_open|list_item_open|tr_open|blockquote_open|hr|fence|code_block|math_block)$/;
+  const sourceBlock = /^(?:paragraph_open|heading_open|list_item_open|tr_open|blockquote_open|colon_container_open|slide_directive_open|hr|fence|code_block|math_block)$/;
   md.core.ruler.push("source_lines", state => {
     const sourceLines = (state.env as { sourceLines?: MarkdownSourceLines } | undefined)?.sourceLines;
     if (!sourceLines) return;

@@ -122,6 +122,7 @@
 .editor-empty-actions { display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .editor-markdown { overflow: auto; padding: 18px clamp(16px, 6%, 64px) 48px; outline: none; }
 .editor-markdown > .markdown-content { max-width: 880px; margin-inline: auto; }
+.editor-stage > .ca-md-editor { flex: 1 1 auto; min-width: 0; min-height: 0; }
 
 /* A picture */
 .editor-image { position: relative; display: flex; }

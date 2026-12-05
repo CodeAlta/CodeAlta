@@ -72,37 +72,3 @@ export function scratchpadReason(reasons: readonly string[]): MessageKey | undef
   if (reasons.length) return "Some scratchpad items were kept.";
   return undefined;
 }
-
-/** Only known, bounded host codes become text. Unknown codes never masquerade as success. */
-export function maintenanceNotice(kind: "scratchpad" | "retention", value: { state: string; reason?: string | null; reasons?: readonly string[] })
-  : { key: MessageKey; intent: "primary" | "success" | "warning" | "none" } | undefined {
-  if (value.state === "not_started" || value.state === "notstarted") return undefined;
-  if (kind === "scratchpad") {
-    switch (value.state) {
-      case "running": return { key: "Scratchpad cleanup is running…", intent: "primary" };
-      case "completed": return { key: "Scratchpad cleanup completed.", intent: "success" };
-      case "partial": return { key: "Scratchpad cleanup was partial.", intent: "warning" };
-      case "skipped": return value.reasons?.includes("platform-path-safety-unavailable")
-        ? { key: "Scratchpad cleanup does not run on this system.", intent: "none" }
-        : { key: "Scratchpad cleanup was skipped.", intent: "none" };
-      case "canceled": return { key: "Scratchpad cleanup was canceled.", intent: "warning" };
-      default: return { key: "Scratchpad cleanup status is unavailable.", intent: "warning" };
-    }
-  }
-  switch (value.state) {
-    case "running": return { key: "Session cleanup is running…", intent: "primary" };
-    case "completed": return { key: "Session cleanup completed.", intent: "success" };
-    case "partial": return { key: "Session cleanup was partial.", intent: "warning" };
-    case "skipped":
-      switch (value.reason) {
-        case "disabled": return { key: "Session cleanup is off.", intent: "none" };
-        case "archive_unavailable": return { key: "Saved Statistics are unavailable.", intent: "warning" };
-        case "invalid_cutoff": return { key: "Check the retention duration.", intent: "warning" };
-        case "external_admission_unqualified": case "desktop_admission_unqualified": case "protection_unavailable":
-          return { key: "Session cleanup is not available yet.", intent: "none" };
-        default: return { key: "Session cleanup was skipped.", intent: "none" };
-      }
-    case "canceled": return { key: "Session cleanup was canceled.", intent: "warning" };
-    default: return { key: "Session cleanup status is unavailable.", intent: "warning" };
-  }
-}

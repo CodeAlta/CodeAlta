@@ -1,11 +1,13 @@
 using System.Collections;
 using CodeAlta.Agent.Claude;
+using CodeAlta.Agent.Copilot;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Agent.Telemetry;
 using CodeAlta.CodexAppServer;
 using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.CodexCli;
+using CodeAlta.Plugin.CopilotSdk;
 
 namespace CodeAlta.Tests;
 
@@ -106,6 +108,22 @@ public sealed class OpenTelemetryEnvironmentTests
         var environment = host.Launch!.Environment;
         Assert.IsTrue(environment.TryGetValue(Endpoint, out var endpoint) && endpoint is null);
         Assert.IsTrue(environment.TryGetValue(ServiceName, out var service) && service is null);
+    }
+
+    [TestMethod]
+    public void CopilotStdio_ReceivesACleanEnvironmentAndKeepsProviderOverrides()
+    {
+        using var scope = new VariablesScope((Endpoint, "http://collector:4318"), (ServiceName, "ci"), ("CODEX_HOME", "other"), ("CLAUDECODE", "1"));
+        using var temp = TestTempDirectory.Create();
+        using var installer = new CopilotRuntimeInstaller(temp.Path);
+        var settings = CopilotSdkSettingsTests.Provider(("env", new Dictionary<string, object?> { [ServiceName] = "copilot" }));
+        var options = new CopilotSdkRuntimeOptions(settings, temp.Path, installer, new CopilotSdkClientFactory());
+        var env = options.ChildEnvironment();
+        Assert.IsFalse(env.ContainsKey(Endpoint));
+        Assert.IsFalse(env.ContainsKey("CODEX_HOME"));
+        Assert.IsFalse(env.ContainsKey("CLAUDECODE"));
+        Assert.AreEqual("copilot", env[ServiceName]);
+        Assert.AreEqual("true", env["COPILOT_TELEMETRY_DISABLED"]);
     }
 
     [TestMethod]

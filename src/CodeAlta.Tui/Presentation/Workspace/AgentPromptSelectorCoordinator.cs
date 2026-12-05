@@ -104,7 +104,7 @@ internal sealed class AgentPromptSelectorCoordinator : IShellAgentPromptCommandS
         {
             _preferences.ApplySessionAgentPromptId(tab, _getViewState());
             var project = _sessionSelection.GetProjectById(tab.SessionView.ProjectRef);
-            var prompts = LoadPromptOptions(project);
+            var prompts = LoadPromptOptions(project, tab.SessionView.SessionKind);
             if (prompts.Count == 0)
             {
                 SetPromptSelection([], -1, canSelect: false);
@@ -218,7 +218,7 @@ internal sealed class AgentPromptSelectorCoordinator : IShellAgentPromptCommandS
         }
     }
 
-    private IReadOnlyList<AgentPromptOption> LoadPromptOptions(ProjectDescriptor? project)
+    private IReadOnlyList<AgentPromptOption> LoadPromptOptions(ProjectDescriptor? project, string? sessionKind = null)
     {
         var prompts = _promptCatalog.ListEffectivePrompts(new AgentPromptCatalogQuery
         {
@@ -227,7 +227,7 @@ internal sealed class AgentPromptSelectorCoordinator : IShellAgentPromptCommandS
             ProjectRoot = project?.ProjectPath,
             ProjectPromptResourcesTrusted = project is not null,
         });
-        return AgentPromptPresentation.BuildPromptOptions(prompts);
+        return AgentPromptPresentation.BuildPromptOptions([.. prompts.Where(p => p.IsSelectable(sessionKind))]);
     }
 
     private void SetPromptSelection(IReadOnlyList<AgentPromptOption> prompts, int selectedIndex, bool canSelect)

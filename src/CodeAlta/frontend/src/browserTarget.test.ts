@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { browserVariable, endBrowser, findBrowser, waitForBrowserPort } from "./browserTarget";
+import { browserCommands, browserStateOf, browserVariable, endBrowser, findBrowser, waitForBrowserPort } from "./browserTarget";
 import { testLimit, testLimitRanOut } from "./testTime";
 
 test("an existing empty DevTools file is still a pending browser launch", async () => {
@@ -98,4 +98,29 @@ test("an owned browser is ended before its profile is removed", async () => {
   assert.ok(browser.exitCode !== null || browser.signalCode !== null);
   await endBrowser(browser); // One that is gone, or was never started, is nothing to end.
   await endBrowser(undefined);
+});
+
+test("a command without an answer says what the browser was doing", () => {
+  const process = (state: object) => state as unknown as ChildProcess;
+  assert.equal(browserStateOf(process({ exitCode: null, signalCode: null, pid: 42 }), { readyState: 1 }), "the process the test started runs (pid 42); the DevTools socket is open");
+  assert.equal(browserStateOf(process({ exitCode: 1, signalCode: null }), { readyState: 3 }), "the process the test started exited with code 1; the DevTools socket is closed");
+  assert.equal(browserStateOf(process({ exitCode: null, signalCode: "SIGKILL" }), undefined), "the process the test started was ended by SIGKILL; the DevTools socket is not there");
+  assert.equal(browserStateOf(undefined, undefined), "no browser was started; the DevTools socket is not there");
+});
+
+test("a lost DevTools socket rejects outstanding commands without waiting for their time limits", async () => {
+  const sent: string[] = [];
+  const socket = Object.assign(new EventTarget(), { readyState: WebSocket.OPEN as WebSocket["readyState"], send: (message: string) => sent.push(message) });
+  const command = browserCommands(new ChildProcess(), socket);
+  const first = command("Runtime.evaluate", { expression: "window.fileReviewFixture" });
+  const second = command("Page.enable");
+  const third = command("Runtime.enable");
+  socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ id: JSON.parse(sent[1]).id, result: {} }) }));
+  socket.readyState = WebSocket.CLOSED;
+  socket.dispatchEvent(new CloseEvent("close", { code: 1006 }));
+  assert.deepEqual(await second, {});
+  await assert.rejects(first, /closed \(code 1006\) before the answer to Runtime.evaluate: window.fileReviewFixture/);
+  await assert.rejects(third, /closed \(code 1006\) before the answer to Runtime.enable/);
+  await assert.rejects(command("Page.enable"), /Cannot send Page.enable/);
+  assert.equal(sent.length, 3);
 });

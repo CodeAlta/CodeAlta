@@ -17,6 +17,14 @@ export type HostDropDetail = Readonly<{ files: File[]; folders: string[] }>;
 /** The event the composer surface under a host drop receives. */
 export const hostDropEvent = "codealta-host-drop";
 
+/** The event a focused slide stage under a host drop receives when media files are dropped onto it. */
+export const slideHostDropEvent = "codealta-slide-host-drop";
+
+/** Dropped media files delivered to a focused slide stage. */
+export type SlideHostDropDetail = Readonly<{ files: readonly Readonly<{ name: string; base64: string }>[] }>;
+
+const slideMediaName = /\.(?:png|jpe?g|webp|gif|svg|mp4|webm)$/iu;
+
 /**
  * A dropped file that was not attached: larger than an attachment, past what the prompt can still take in all, or that
  * the host could not read.
@@ -82,6 +90,25 @@ export function dropSurface(root: Document, x: number, y: number): HTMLElement |
  */
 export async function deliverHostDrop(drop: HostDrop, read: ReadDroppedFile, root: Document = document,
   normalize: NormalizeDroppedFile = file => readAttachedFile(file, null)): Promise<{ delivered: boolean; problems: HostDropProblem[] }> {
+  const hit = root.elementFromPoint(drop.x, drop.y);
+  const slideTarget = hit?.closest<HTMLElement>("[data-slide-drop-target]");
+  if (slideTarget && slideTarget.getClientRects().length > 0 && !slideTarget.closest("[inert]") && !inHiddenPane(slideTarget) && drop.files.length > 0) {
+    const mediaFiles: { name: string; base64: string }[] = [];
+    const slideProblems: HostDropProblem[] = [];
+    for (const file of drop.files) {
+      if (!slideMediaName.test(file.name)) continue;
+      if (file.size > attachmentLimits.fileBytes) { slideProblems.push({ name: file.name, reason: "too_large" }); continue; }
+      const reply = await readReply(read, file.id);
+      if (reply.status === "too_large") { slideProblems.push({ name: file.name, reason: "too_large" }); continue; }
+      if (reply.status !== "ok" || typeof reply.base64 !== "string" || !reply.base64) { slideProblems.push({ name: file.name, reason: "unreadable" }); continue; }
+      mediaFiles.push({ name: file.name, base64: reply.base64 });
+    }
+    if (slideTarget.isConnected && mediaFiles.length > 0) {
+      slideTarget.dispatchEvent(new CustomEvent<SlideHostDropDetail>(slideHostDropEvent, { detail: Object.freeze({ files: Object.freeze(mediaFiles) }) }));
+      return { delivered: true, problems: slideProblems };
+    }
+    if (slideProblems.length > 0) return { delivered: true, problems: slideProblems };
+  }
   const target = dropSurface(root, drop.x, drop.y);
   if (!target) return { delivered: false, problems: [] };
   const files: File[] = [];
