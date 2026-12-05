@@ -1,8 +1,9 @@
 # Plugins
 
 A plugin is trusted local .NET code loaded into the CodeAlta process. It adds commands, agent tools, `alta` commands,
-prompt text, model provider types, issue trackers, and in CodeAlta Desktop tabs (canvases), buttons, landing cards and
-scripts that draw with the window's own components. Plugins are how CodeAlta extends itself too: Git, Jira, MCP,
+prompt text, model provider types, issue trackers, artifact types/exporters/stores, and in CodeAlta Desktop tabs
+(canvases), artifact editor scripts, buttons, landing cards and scripts that draw with the window's own components.
+Plugins are how CodeAlta extends itself too: Artifacts, Slides, Design System, Artifact Drives, Git, Jira, MCP,
 Statistics, ACP and Search are built-in plugins on the same contracts.
 
 Plugins are not sandboxed. Building one runs SDK, NuGet and MSBuild logic, and loading one runs its code in the

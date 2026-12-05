@@ -95,3 +95,24 @@ return { rev, deckCheck, artCheck, sheets: previews.output.sheets };
 - Run `alta artifact op <ref> check-deck` and `alta artifact check <ref>` before finishing, and resolve what they report (including any `slides.contentOverflow` or `slides.missingAsset` in `output.issues`).
 - **Visually verify every deck with `render-previews`:** call `alta.artifact.op({ ref, operation: "render-previews", stdin: { contactSheet: true } })` (read-only; renders all slides in one sealed Chromium pass to PNGs + labeled 3×3 contact sheets in a temp folder without touching the artifact), then inspect every contact sheet PNG with `view_image` / `read_file` to check visual hierarchy, contrast, spacing, alignment, chart legibility, and image framing. To inspect a specific slide up close, pass `stdin: { slides: ["slide-id"], scale: 1.0, contactSheet: false }`. Never write custom headless-browser scripts when `render-previews` is available.
 - Report any export fallbacks or losses honestly when exporting to `.pptx`, `.pdf`, `.html`, `slides-web-zip`, or `.md` notes.
+
+## Rich technical content (LaTeX, Mermaid, syntax highlighting)
+
+Slides natively compiles and bundles three rich formats (served offline via host vendor libraries in live view, Present mode, offline HTML, Web ZIP, PDF, PPTX, and DOCX):
+
+- **LaTeX equations (KaTeX + mhchem):** write inline math `$O(n \log n)$`, chemistry `$\ce{CO2 + H2O}$` (currency prose like `$12M to $18M` stays literal text), display blocks `$$ ... $$`, or fenced ```math` / ```latex` blocks.
+- **Mermaid diagrams (Pele):** write standard fenced ```mermaid` blocks (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `gantt`, `timeline`, etc.). Diagrams automatically inherit the active slide's dark/light palette and design-system series colors.
+- **Language syntax highlighting (highlight.js):** add a language tag to any fenced code block (```csharp`, ```typescript`, ```python`, ```sql`, ```bash`, etc.). Token colors adapt to each slide's `dark` / `light` mode and export as native colored editable runs in PowerPoint and Word.
+
+## Drive the open deck from an agent or Code Mode
+
+When a deck is open in CodeAlta Desktop (or after opening it with `alta artifact open <ref> --wait`), inspect or drive the live view with `alta artifact view` (and in `exec` via `alta.artifact.view.*`):
+
+- `alta artifact view list` / `alta artifact view show <ref>` — list open tabs and inspect live state (active slide, stage mode, panels, presentation status; speaker notes are never exposed).
+- `alta artifact view do <ref> view.stage --input '{"mode":"focused|board|grid"}'` — switch between Focus, Board, and Sorter.
+- `alta artifact view do <ref> slides.goto --input '{"slide":"intro|2|next|previous|first|last"}'` — navigate slides in Focus view.
+- `alta artifact view do <ref> slides.notes --input '{"open":true}'` / `slides.inspector --input '{"tab":"slide|element|motion|deck"}'` — toggle the notes drawer or switch Inspector tabs.
+- `alta artifact view do <ref> present.start --input '{"from":1,"speaker":false}'` — start Present mode, then drive with `present.next`, `present.previous`, `present.goto`, `present.blackout`, `present.pause`, `present.speaker`, `present.timer`, `present.state`, `present.restart`, and `present.stop`.
+- `alta artifact view close <ref>` — close the open tab.
+
+Reference decks shipped in `samples/`: `codealta-presentation` (dark developer keynote with shaders, Magic Move, LaTeX, Mermaid, and code) and `quarterly-review` (executive corporate review with KPIs, native charts, tables, sections, and speaker notes).

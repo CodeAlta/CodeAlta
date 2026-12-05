@@ -4,7 +4,7 @@ title: Slides
 
 # Slides
 
-A slides artifact is a presentation deck kept as a folder of your project, by default `artifacts/<name>/`. Its source is plain Markdown (`deck.md`, plus optional per-slide files under `slides/`), which CodeAlta compiles into 16:9 slides you edit, present and export to PowerPoint (`.pptx`), PDF and offline HTML.
+A slides artifact is a presentation deck kept as a folder of your project, by default `artifacts/<name>/`. Its source is plain Markdown (`deck.md`, plus optional per-slide files under `slides/`), which CodeAlta compiles into 16:9 slides you edit, present and export to PowerPoint (`.pptx`), Word (`.docx`), PDF and offline HTML.
 
 ## Create a presentation deck
 
@@ -47,6 +47,9 @@ A picture or a video whose file is not yet in the deck shows as a labelled place
 
 - **Data charts** (`::: chart`): write the data as CSV or a Markdown table, with `type=bar|column|line|pie`. The chart is drawn in the colors of the theme, and exported to PowerPoint as a real chart with its data.
 - **Animated backgrounds** (`::: shader`): animate a picture of the deck (`image="assets/…"`) or a backdrop in the colors of the theme with a built-in preset (`aurora`, `ripple`, `kenburns`, `mesh`, `waves`) or your own shader. They pause when the system asks for reduced motion, and exports use a still frame (`still=<ms>`).
+- **LaTeX equations**: write inline `$O(n \log n)$`, chemistry `$\ce{CO2 + H2O}$`, display `$$ ... $$`, or fenced ```math` blocks rendered offline with KaTeX.
+- **Mermaid diagrams**: write standard fenced ```mermaid` blocks (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `gantt`, `timeline`, and more) rendered as theme-matched SVGs that follow each slide's light or dark palette.
+- **Language syntax highlighting**: add a language tag (```csharp`, ```typescript`, ```python`, ```sql`, etc.) to any fenced code block for light/dark token highlighting that exports as native colored editable runs in PowerPoint and Word.
 - **SVG diagrams**: inline SVG is drawn as written; scripts and other unsafe parts are removed.
 
 ## Bind a design system theme
@@ -78,13 +81,24 @@ Select **Export** in the header of the artifact: a dialog asks for the format an
 
 | Format | Output |
 | --- | --- |
-| **PowerPoint deck** (`.pptx`) | Editable text, tables, shapes and charts, click builds and Morph transitions. The **Visual copy** profile writes each slide as one exact picture instead; **Strict** refuses an export in which anything would become a picture |
+| **PowerPoint deck** (`.pptx`) | Editable text, syntax-highlighted code, tables, shapes, native charts, click builds and Morph transitions. The **Visual copy** profile writes each slide as one exact picture instead; **Strict** refuses an export in which anything would become a picture |
+| **Word document** (`.docx`) | Landscape 1-slide-per-page Word document with native editable text, tables, charts and pictures (or exact visual-copy pages) and optional speaker notes |
 | **PDF slides** (`.pdf`) | One 16:9 page per slide |
 | **Offline HTML deck** (`.html`) | One file that plays the deck in a browser, without CodeAlta |
 | **Offline web bundle** (`.zip`) | The same player with its media as separate files, for large decks or hosting |
 | **Speaker notes** (`.md`) | The titles of the slides with their notes |
 
 Speaker notes, skipped slides and review comments stay out of an export unless you include them.
+
+## Drive the deck from an agent or Code Mode
+
+Agents and Code Mode scripts can control an open Slides tab directly through `alta artifact view` (`alta.artifact.view.*` in `exec`):
+
+- Open and wait for the tab: `alta artifact open <ref> --wait`
+- Switch views and navigate: `alta artifact view do <ref> view.stage --input '{"mode":"board"}'`, `slides.goto`, `slides.notes`, `slides.inspector`
+- Control Present mode: `present.start`, `present.next`, `present.previous`, `present.goto`, `present.blackout`, `present.pause`, `present.speaker`, `present.timer`, `present.state`, `present.restart`, `present.stop`
+
+Speaker notes are never returned in live view state or action outputs.
 
 ## Folder layout
 

@@ -184,3 +184,16 @@ pickFile({ extension, kind?, title? })  — one file of a kind ("zip"); same ans
 A pick opens nothing: the script decides what the path is for. `status` is `ok` (with the full `path`), `canceled`, `busy` (another dialog is open), `unavailable` (no dialog here: ask for the path another way) or `failed`.
 
 Do not append the project name to the title: the window already labels project-scoped tabs with their project. Icons on C# contributions use Lucide names; Blueprint button `icon` props use Blueprint's names.
+
+## Artifact editor scripts
+
+An `ArtifactTypeContribution` can supply an `Editor` script (`PluginScript.File("ui/editor.js")`) that CodeAlta Desktop mounts in the Inspector side panel beside the artifact page. The script uses the same `codealta` module (including the Blueprint v6 Inspector kit) and talks to its artifact through reserved `alta.rpc` calls:
+
+| Call / hook | Purpose |
+| --- | --- |
+| `alta.rpc.invoke("artifact.state")` / `subscribe("artifact.state", fn)` | Reads and follows `{ id, type, folder, revision, page, selection, viewMode, activePage, canUndo, canRedo }`. Selected artboards use `board:<id>` ids. |
+| `alta.rpc.invoke("artifact.operate", { operation, input, expectedRevision })` | Runs a declared `IArtifactType` operation and returns `{ status, revision, changed, output, hotApplied, undo }` (errors: `artifact.conflict`, `invalid_request`, or the type's `ArtifactOperationException` code). |
+| `alta.rpc.invoke("artifact.select", { ids })` | Updates the tab selection. |
+| `alta.rpc.invoke("artifact.stage.set", { viewMode?, activePage?, editBoardId? })` | Switches `focused` / `board` / `grid` stage mode or active board page. |
+| `alta.rpc.invoke("artifact.undo")` / `"artifact.redo"` | Triggers host per-tab undo or redo. |
+| `useArtifactAction(name, handler)` | Registers a type-declared `ArtifactViewAction` handler so agents and Code Mode scripts can invoke it via `alta artifact view do <ref> <name>`. |

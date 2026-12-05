@@ -170,6 +170,9 @@ Override only the methods the plugin needs. A `Get…()` method is called once w
 | `GetPromptPickers()` | A picker opened by a character typed in the prompt | yes | yes |
 | `GetSessionEventProjections()` | Cards in the session timeline | yes | yes |
 | `GetCanvases()` | Tabs the plugin fills, or its settings page | yes | no |
+| `GetArtifactTypes()` | Custom [artifact types](../artifacts/developers.md) with operations, Inspector script, `ViewActions`, and optional `IArtifactDocumentSource` for shared Word/PowerPoint/PDF export | yes | yes (no Inspector) |
+| `GetArtifactExporters()` | Custom artifact export formats (`IArtifactExporter`) | yes | yes |
+| `GetArtifactStores()` | Custom artifact storage providers (`IArtifactStore`) | yes | yes |
 | `GetLandingCards()` | Cards on the welcome page | yes | no |
 | `GetSettings()` | Settings the user changes in Settings, found by its search and by agents: see [Settings](#settings) | yes | no |
 | `GetAgentTools()` | Tools the model can call | yes | yes |
@@ -516,6 +519,7 @@ The `codealta-plugin-runtime` skill ships complete plugins that CodeAlta's tests
 | `settings` | Settings declared with `GetSettings()`, read with `Services.Settings` |
 | `canvas-checklist` | A canvas for the application, a project and a session, ticked from the page, a command or an agent; buttons in the title bar and the project menu |
 | `canvas-board` | A canvas drawn by a React script with Blueprint, a chart and `alta.host`, whose board lives in the plugin and is read with `alta.rpc` |
+| `artifact-type` | A custom artifact type (`acme.checklist`) with operations, undo, `IArtifactDocumentSource` (automatic Word/PowerPoint/PDF export), a CSV exporter, a Blueprint Inspector script, and a `useArtifactAction` live view action |
 | `canvas-flow` | A canvas that draws a pipeline with React Flow: custom nodes, links, a minimap, the graph kept in the plugin |
 | `canvas-plot` | A canvas of charts drawn with Observable Plot in the colors of the window, its data read from the plugin, and one chart from a Vega-Lite spec |
 | `landing-card` | A welcome page card, two commands and a canvas |
