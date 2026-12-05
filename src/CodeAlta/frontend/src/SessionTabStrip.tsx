@@ -247,10 +247,16 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   // FlexLayout mounts its tab bars after our layout effect. Mark them in the commit that inserts their
   // toolbar, before its geometry observer measures them: a later 34 -> title-bar-height change makes
   // that observer resize an ancestor panel during descendant delivery, leaving a skipped notification.
+  // Blueprint hands its button a new ref on every render, so React attaches this one again each time:
+  // only a button seen for the first time is a new toolbar. Measuring forces the style and layout of the
+  // whole page; what changes later is marked in a frame (a resize, a change of the panes, the title bar room).
+  const [markedButtons] = useState(() => new WeakSet<HTMLButtonElement>());
   const markMountedTitleBar = useCallback((button: HTMLButtonElement | null) => {
-    const host = button?.closest<HTMLElement>(".workspace-layout");
+    if (!button || markedButtons.has(button)) return;
+    markedButtons.add(button);
+    const host = button.closest<HTMLElement>(".workspace-layout");
     if (host) markTitleBars(host);
-  }, []);
+  }, [markedButtons]);
   useLayoutEffect(() => {
     const host = root.current;
     if (!host) return;
