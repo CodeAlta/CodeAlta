@@ -105,7 +105,9 @@ to it.
   missing is not offered. Google's client id and desktop secret ship in the packages but not in the source: the CI build
   writes them from repository secrets (`CODEALTA_SIGNIN_GOOGLE_CLIENT_ID`, `_CLIENT_SECRET`), so that secret scanners
   of the public repository have nothing to flag, and a build without them does not offer Google. Google documents that
-  this secret is not confidential for an installed application; the code stays bound to its PKCE verifier.
+  this secret is not confidential for an installed application; the code stays bound to its PKCE verifier. The ids are
+  shared as source with the drive plugin of the artifacts (`src/Shared/SignInClients`), which asks the same clients for
+  the files the user gives it.
 - **Registering the GitHub App** is one confirmation in a browser: `pwsh src/CodeAlta.Server/Identity/SignIn/register-github-app.ps1`
   posts `github-app-manifest.json` (public, no permission, no webhook) to the CodeAlta organization, converts the code
   GitHub sends back (`POST /app-manifests/{code}/conversions`) and prints the app id, slug and client id. The owner

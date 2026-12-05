@@ -59,7 +59,7 @@ test("the settings page of Browser shows the choice and the browsers found, chan
     assert.equal(await wait("document.getElementById('browser-settings-browser')?.value === 'auto'"), true);
     assert.equal(await evaluate("document.querySelector('[data-browser-choice]').textContent"), "A session gets Microsoft Edge: the default browser, used just now.");
     assert.equal(await evaluate("[...document.getElementById('browser-settings-browser').options].map(option => option.textContent).join('|')"),
-      "Automatic (Microsoft Edge)|Microsoft Edge|Firefox|A program…");
+      "Automatic external (Microsoft Edge)|Microsoft Edge|Firefox|A program…");
     assert.equal(await evaluate("document.querySelector('[data-browser=edge] .browser-settings-default')?.textContent"), "Default");
     assert.equal(await evaluate("document.querySelector('[data-browser=firefox] .browser-settings-used').textContent"), "No use found");
     assert.equal(await evaluate("document.querySelector('#browser-settings-profile option[value=user]').disabled"), true, "the user's browser is offered once it is turned on");

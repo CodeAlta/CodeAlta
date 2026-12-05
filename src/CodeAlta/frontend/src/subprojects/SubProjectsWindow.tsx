@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Callout, Checkbox, FormGroup, HTMLSelect, InputGroup, NonIdealState, Switch, TextArea } from "@blueprintjs/core";
-import type { subProjects as subProjectsService, SubProjectCandidateView, SubProjectEntryView, SubProjectLabelView, SubProjectsMapView } from "#neoastra";
+import type { subProjects as subProjectsService, SubProjectCandidateView, SubProjectEntryView, SubProjectInstalledView, SubProjectLabelView, SubProjectsMapView } from "#neoastra";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
 import { AppWindow } from "../AppWindow";
@@ -15,9 +15,9 @@ import { LabelIcon, labelTint } from "../labels/LabelViews";
 import { addableCandidates, entryChanges, entryCounts, entryDraft, entryName, entryState, filterEntries, keyFrom, mapLabelAncestors, mapLabelPath, normalizeFolder,
   parentChoices, validKey, type EntryDraft, type EntryState } from "./subProjects";
 
-export type SubProjectsApi = Pick<typeof subProjectsService, "map" | "scan" | "show" | "add" | "update" | "remove" | "label">;
+export type SubProjectsApi = Pick<typeof subProjectsService, "map" | "scan" | "show" | "showInstalled" | "add" | "update" | "remove" | "label">;
 
-type Tab = "projects" | "labels" | "add";
+type Tab = "projects" | "labels" | "artifacts" | "add";
 type Selection = Readonly<{ kind: "entry"; key: string }> | Readonly<{ kind: "label"; key: string | null }> | null;
 type Change = Readonly<{ status: string; message?: string | null; key?: string | null }>;
 
@@ -28,7 +28,8 @@ const stateText: Readonly<Record<EntryState, "Shown" | "Hidden" | "Optional" | "
 /**
  * The sub-projects of a repository: the entries of its project map, each shown or hidden for the user, the labels of
  * the map, and the folders that can be added. What changes the map writes `.alta/projects.toml`, a file of the
- * repository that the user reviews and commits; showing or hiding writes only the user's files.
+ * repository that the user reviews and commits; showing or hiding writes only the user's files. The artifacts that came
+ * from outside and are installed in the project, which no map declares, are shown or hidden there too.
  */
 export function SubProjectsWindow({ epoch, project, api, onClose, onOpenMap, onSetUp, onOpenProject, onChanged }: {
   epoch: string;
@@ -49,7 +50,7 @@ export function SubProjectsWindow({ epoch, project, api, onClose, onOpenMap, onS
   const titleId = useId();
   const [map, setMap] = useState<SubProjectsMapView | null>(null);
   const [status, setStatus] = useState<string>("loading");
-  const [tab, setTab] = useState<Tab>("projects");
+  const [chosenTab, setTab] = useState<Tab>("projects");
   const [filter, setFilter] = useState("");
   const [selection, setSelection] = useState<Selection>(null);
   const [busy, setBusy] = useState(false);
@@ -86,6 +87,9 @@ export function SubProjectsWindow({ epoch, project, api, onClose, onOpenMap, onS
 
   const entries = map?.entries ?? [];
   const labels = map?.labels ?? [];
+  const installed = map?.installed ?? [];
+  // The last installed artifact gone, its tab goes with it.
+  const tab = chosenTab === "artifacts" && installed.length === 0 ? "projects" : chosenTab;
   const shown = useMemo(() => filterEntries(entries, labels, filter), [entries, labels, filter]);
   const counts = entryCounts(entries);
   const selectedEntry = selection?.kind === "entry" ? entries.find(entry => entry.key === selection.key) ?? null : null;
@@ -94,13 +98,17 @@ export function SubProjectsWindow({ epoch, project, api, onClose, onOpenMap, onS
 
   const toggle = (entry: SubProjectEntryView, value: boolean) => void change(() => api.show({ expectedEpoch: epoch, projectId: project.id, key: entry.key, shown: value },
     { timeoutMilliseconds: 30_000 }), "The sub-project could not be changed.");
+  const toggleInstalled = (artifact: SubProjectInstalledView, value: boolean) => void change(() => api.showInstalled(
+    { expectedEpoch: epoch, projectId: project.id, artifactId: artifact.projectId, shown: value }, { timeoutMilliseconds: 30_000 }), "The artifact could not be changed.");
 
   const bar = <header className="subprojects-bar">
     <span className="subprojects-tabs" role="tablist" aria-label={t("Sub-projects")}>
-      {(["projects", "labels", "add"] as const).map(value => <button key={value} type="button" role="tab" aria-selected={tab === value} className="subprojects-tab"
+      {(installed.length > 0 ? ["projects", "labels", "artifacts", "add"] as const : ["projects", "labels", "add"] as const).map(value => <button key={value} type="button"
+        role="tab" aria-selected={tab === value} className="subprojects-tab" data-tab={value}
         onClick={() => { if (!busy) { setTab(value); setSelection(null); setError(null); setDirty(false); } }}>
         {value === "projects" ? <>{t("Projects")}<span className="subprojects-tab-count">{entries.length}</span></>
           : value === "labels" ? <>{t("Labels")}<span className="subprojects-tab-count">{labels.length}</span></>
+          : value === "artifacts" ? <>{t("Artifacts")}<span className="subprojects-tab-count">{installed.length}</span></>
           : <><AppIcon name="plus" size={13} />{t("Add folders")}</>}
       </button>)}
     </span>
@@ -114,6 +122,8 @@ export function SubProjectsWindow({ epoch, project, api, onClose, onOpenMap, onS
   const body = status === "loading" ? <NonIdealState className="subprojects-empty" icon={<ActivitySpinner size={28} />} title={t("Loading…")} />
     : !map ? <NonIdealState className="subprojects-empty" icon={<AppIcon name="folder" size={36} />} title={t("The project map cannot be read")}
       action={<Button icon={<AppIcon name="refresh" size={15} />} text={t("Refresh")} onClick={() => void read()} />} />
+    // (The artifacts that came from outside belong to no map: they are listed also when the map of the project is not read.)
+    : tab === "artifacts" ? <InstalledPane installed={installed} busy={busy} error={error} onToggle={toggleInstalled} onOpen={onOpenProject} />
     : map.claimedBy ? <NonIdealState className="subprojects-empty" icon={<AppIcon name="folder" size={36} />} title={t("Its project map is not read")}
       description={t("The problem above says why. Declare its sub-projects in the map of the repository above it.")}
       action={<Button text={t("Open that repository")} onClick={() => onOpenProject(map.claimedBy!)} />} />
@@ -226,6 +236,32 @@ function ProjectsPane({ map, entries, total, filter, onFilter, selected, onSelec
     <section className="subprojects-detail" aria-label={t("Details")}>
       {children ?? <p className="subprojects-hint">{t("Select a sub-project to change its name, its folder or its labels. Its switch shows or hides it in your Explorer only: the map stays as it is.")}</p>}
     </section>
+  </div>;
+}
+
+/**
+ * The artifacts that came from outside and are installed in the project: each is shown or hidden in the Explorer of the
+ * user. No map declares them, so nothing else of them is set here.
+ */
+function InstalledPane({ installed, busy, error, onToggle, onOpen }: {
+  installed: readonly SubProjectInstalledView[]; busy: boolean; error: string | null;
+  onToggle: (artifact: SubProjectInstalledView, shown: boolean) => void; onOpen: (projectId: string) => void;
+}) {
+  const { t } = useShellLanguage();
+  return <div className="subprojects-installed">
+    <p className="subprojects-hint">{t("Artifacts that came from outside, installed in this project. No project map declares them: a switch shows or hides one in your Explorer only, and nothing of the artifact changes.")}</p>
+    {error && <Callout intent="danger" compact role="alert" className="subprojects-error">{error}</Callout>}
+    <ul className="subprojects-list" aria-label={t("Artifacts that came from outside")}>
+      {installed.map(artifact => <li key={artifact.projectId} className="subprojects-row" data-state={artifact.hidden ? "hidden" : "shown"}>
+        <Switch className="subprojects-switch" checked={!artifact.hidden} disabled={busy}
+          aria-label={t(artifact.hidden ? "Show {name}" : "Hide {name}", { name: artifact.name })} onChange={event => onToggle(artifact, event.currentTarget.checked)} />
+        <button type="button" className="subprojects-row-main" title={artifact.path} disabled={artifact.hidden} onClick={() => onOpen(artifact.projectId)}>
+          <span className="project-icon" data-file-tone={artifact.hidden ? "muted" : "blue"}><AppIcon name="artifact" size={15} /></span>
+          <span className="subprojects-row-text"><strong>{artifact.name}</strong><code>{artifact.path}</code></span>
+          {artifact.hidden && <span className="subprojects-row-tags"><span className="subprojects-chip" data-state="hidden">{t("Hidden")}</span></span>}
+        </button>
+      </li>)}
+    </ul>
   </div>;
 }
 

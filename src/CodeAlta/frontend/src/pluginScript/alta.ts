@@ -23,6 +23,9 @@ export type AltaTheme = Readonly<{
 }>;
 
 /** What a script asks of the window. A request the window cannot serve here (no host, no such command) does nothing, and never throws. */
+/** How asking the user for a folder or a file ended: its full path when `status` is `ok`, else null. */
+export type AltaPick = Readonly<{ status: "ok" | "canceled" | "busy" | "unavailable" | "failed"; path: string | null }>;
+
 export type AltaHost = Readonly<{
   /** Opens a file in the code editor. A relative path starts from the project of the context. */
   openFile(path: string, options?: Readonly<{ line?: number; column?: number }>): void;
@@ -49,6 +52,14 @@ export type AltaHost = Readonly<{
   setStatus(status: string | null): void;
   /** Sets a short mark on the tab (a count, a word); null clears it. */
   setBadge(badge: string | number | null): void;
+  /**
+   * Asks the user for a folder with the dialog of the operating system. Choosing opens nothing: the script decides what
+   * the folder is for. `status` is `ok` with the full `path`, `canceled` when they chose none, `busy` while another
+   * dialog is open, `unavailable` where there is no such dialog (the script then asks for the path another way), or `failed`.
+   */
+  pickFolder(options?: Readonly<{ title?: string }>): Promise<AltaPick>;
+  /** Asks the user for one file of a kind, named by its extension without a dot (`"zip"`), as `pickFolder` asks for a folder. */
+  pickFile(options: Readonly<{ extension: string; kind?: string; title?: string }>): Promise<AltaPick>;
 }>;
 
 /**
@@ -101,6 +112,8 @@ export type AltaHostBridge = Readonly<Partial<{
   setTitle: (title: string | null) => void;
   setStatus: (status: string | null) => void;
   setBadge: (badge: string | null) => void;
+  pickFolder: (title: string | null) => Promise<AltaPick>;
+  pickFile: (request: Readonly<{ extension: string; kind: string | null; title: string | null }>) => Promise<AltaPick>;
 }>>;
 
 /** What `createAlta` needs from the window. */
@@ -142,6 +155,20 @@ const unavailableRpc: AltaRpc = Object.freeze({ invoke: unavailable, stream: una
 
 function textOf(value: unknown, limit: number): string | null {
   return typeof value === "string" && value.length > 0 && value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value) ? value : null;
+}
+
+const pickStatuses: readonly string[] = ["ok", "canceled", "busy", "unavailable", "failed"];
+
+// What the window answered to a pick, as a script is told: a window that has no dialog, or gave none, has none.
+async function picked(asked: Promise<AltaPick> | undefined): Promise<AltaPick> {
+  if (!asked) return { status: "unavailable", path: null };
+  try {
+    const pick = await asked;
+    if (pick?.status === "ok") return typeof pick.path === "string" && pick.path.length > 0 && pick.path.length <= 4096 ? { status: "ok", path: pick.path } : { status: "failed", path: null };
+    return { status: pickStatuses.includes(pick?.status) ? pick.status : "failed", path: null };
+  } catch {
+    return { status: "failed", path: null };
+  }
 }
 
 function placeOf(value: unknown): number | null {
@@ -222,6 +249,12 @@ export function createAlta(options: AltaOptions): AltaHandle {
     setBadge(badge) {
       const text = typeof badge === "number" && Number.isFinite(badge) ? String(Math.trunc(badge)).slice(0, 8) : textOf(badge, 8);
       if (badge === null || text !== null) host.setBadge?.(text);
+    },
+    pickFolder(place) { return picked(host.pickFolder?.(textOf(place?.title, 120))); },
+    pickFile(place) {
+      const extension = textOf(place?.extension, 16);
+      if (!extension || !/^[A-Za-z0-9]+$/u.test(extension)) return Promise.resolve({ status: "failed", path: null });
+      return picked(host.pickFile?.({ extension, kind: textOf(place?.kind, 60), title: textOf(place?.title, 120) }));
     },
   });
   const alta: Alta = Object.freeze({

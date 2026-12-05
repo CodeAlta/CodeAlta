@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -14,5 +14,8 @@
     <ProjectReference Include="..\CodeAlta.Browser\CodeAlta.Browser.csproj" />
     <ProjectReference Include="..\CodeAlta.Plugins.Abstractions\CodeAlta.Plugins.Abstractions.csproj" />
     <InternalsVisibleTo Include="CodeAlta.Browser.Tests" />
+    <!-- The desktop application gives the plugin the browser built into it. -->
+    <InternalsVisibleTo Include="alta" />
+    <InternalsVisibleTo Include="CodeAlta.Desktop.Tests" />
   </ItemGroup>
 </Project>

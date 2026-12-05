@@ -1,15 +1,49 @@
 using System.Text.Json;
 using CodeAlta.Agent.Copilot;
-using GitHub.Copilot.Rpc;
+using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
 
 // The managed-settings surface of the Copilot SDK is marked experimental; these tests build its answers.
-#pragma warning disable GHCP001
+#pragma warning disable MCPSDK001
 
 namespace CodeAlta.Tests;
 
 [TestClass]
 public sealed class CopilotManagedSettingsTests
 {
+    [TestMethod]
+    [DoNotParallelize] // Exercise a replacement environment even on a machine with no Copilot settings.
+    public void Reader_BindsTheSpawnedRuntimeAndItsCacheToOneOrigin()
+    {
+        using var temp = TestTempDirectory.Create();
+        var reader = new CopilotManagedSettingsReader("unused", temp.Path);
+        SpawnedStdioRuntimeConnection Connection(string origin)
+        {
+            var options = reader.CreateClientOptions(origin);
+            Assert.AreEqual(false, options.GitHub.UseLoggedInUser);
+            Assert.IsNull(options.GitHub.Token, "The token belongs on its resolve request, not in the runtime environment.");
+            return (SpawnedStdioRuntimeConnection)options.Runtime!;
+        }
+        var publicHost = Connection("github.com");
+        var enterprise = Connection("https://COMPANY.ghe.com:443/");
+        Assert.AreEqual("github.com", publicHost.Environment!["COPILOT_GH_HOST"]);
+        Assert.AreEqual("company.ghe.com", enterprise.Environment!["COPILOT_GH_HOST"]);
+        Assert.AreNotEqual(publicHost.BaseDirectory, enterprise.BaseDirectory);
+        Assert.AreEqual(enterprise.BaseDirectory, Connection("company.ghe.com").BaseDirectory);
+        Assert.AreEqual(enterprise.BaseDirectory, enterprise.WorkingDirectory);
+        foreach (var name in new[] { "COPILOT_DEBUG_GITHUB_API_URL", "GITHUB_API_URL", "GH_HOST", "GITHUB_TOKEN", "COPILOT_MANAGED_SETTINGS_CACHE" })
+        {
+            var previous = Environment.GetEnvironmentVariable(name);
+            try
+            {
+                Environment.SetEnvironmentVariable(name, "ambient-test-value");
+                Assert.IsFalse(Connection("company.ghe.com").Environment!.ContainsKey(name), name);
+            }
+            finally { Environment.SetEnvironmentVariable(name, previous); }
+        }
+        Assert.ThrowsExactly<InvalidOperationException>(() => Connection("https://company.ghe.com:8443/"));
+    }
+
     [TestMethod]
     public void From_ReadsWhatCodeAltaEnforces_NestedOrFlat()
     {

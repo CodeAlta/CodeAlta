@@ -15,6 +15,7 @@ const modes: Readonly<Record<string, Readonly<{ name: MessageKey; description: M
   acceptEdits: { name: "Accept edits", description: "Accept file edits; ask before commands." },
   plan: { name: "Plan", description: "Claude Code plans and changes nothing." },
   auto: { name: "Auto", description: "Claude Code handles permission decisions." },
+  assisted: { name: "Assisted Permissions", description: "Copilot reviews actions; asks when unsure." },
   dontAsk: { name: "Don't ask", description: "Never ask; refuse what is not already allowed." },
   bypassPermissions: { name: "Bypass permissions", description: "Accept all permissions." },
 });
@@ -40,7 +41,7 @@ export function permissionModeDescription(id: string): MessageKey | null {
 export function permissionModeTone(id: string | null): "ask" | "edits" | "open" | "plan" | "other" {
   switch (id) {
     case "default": return "ask";
-    case "acceptEdits": case "auto": return "edits";
+    case "acceptEdits": case "auto": case "assisted": return "edits";
     case "bypassPermissions": case "dontAsk": return "open";
     case "plan": return "plan";
     default: return "other";

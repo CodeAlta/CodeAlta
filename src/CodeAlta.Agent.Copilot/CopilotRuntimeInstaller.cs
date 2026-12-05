@@ -38,7 +38,7 @@ public sealed class CopilotRuntimeInstallException : Exception
 /// <summary>
 /// Downloads the runtime of the pinned Copilot CLI release (<see cref="CopilotPinnedRuntime"/>) into the cache of
 /// CodeAlta, the first time a Copilot provider needs it. It keeps what the Copilot SDK keeps of the package for an
-/// application that embeds it (<c>GitHub.Copilot.SDK.targets</c>): the runtime and the files beside it, not the
+/// application that embeds it (<c>Microsoft.Copilot.SDK.targets</c>): the runtime and the files beside it, not the
 /// terminal CLI. One download runs at a time for this installer, and the lock of <see cref="PinnedDownloader"/> keeps
 /// the normal and the developer instance from writing the same files: an instance that finds the other one
 /// downloading waits for it.
@@ -186,6 +186,15 @@ public sealed class CopilotRuntimeInstaller : IDisposable
         var segments = entryName.Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (segments.Length < 2 || segments.Contains("..") || segments.Contains(".")) return null;
         var path = segments.AsSpan(1);
+        foreach (var segment in path)
+        {
+            if (segment == "copilot-voice" || segment.StartsWith("copilot-voice.", StringComparison.Ordinal)
+                || segment.StartsWith("copilot-voice-assets.", StringComparison.Ordinal))
+            {
+                return null;
+            }
+        }
+
         if (path[0] == "prebuilds")
         {
             if (path.Length < 3 || path[1] != platform) return null;

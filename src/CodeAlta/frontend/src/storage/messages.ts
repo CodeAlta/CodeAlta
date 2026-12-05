@@ -9,8 +9,6 @@ export const storageMessages = {
   "Scratchpad cleanup does not run on this system.": ["La limpieza del bloc temporal no se ejecuta en este sistema.", "Le nettoyage du brouillon temporaire ne s’exécute pas sur ce système.", "Scratchpad-Bereinigung läuft auf diesem System nicht.", "このシステムではスクラッチパッドのクリーンアップは実行されません。", "此系统上不运行暂存区清理。"],
   "Some scratchpad items were kept.": ["Se conservaron algunos elementos del bloc temporal.", "Certains éléments du brouillon temporaire ont été conservés.", "Einige Scratchpad-Einträge wurden behalten.", "一部のスクラッチパッド項目を保持しました。", "已保留部分暂存区项目。"],
   "Check the storage configuration.": ["Revisa la configuración de almacenamiento.", "Vérifiez la configuration du stockage.", "Speicherkonfiguration prüfen.", "ストレージ設定を確認してください。", "请检查存储配置。"],
-  "Session cleanup completed.": ["Limpieza de sesiones completada.", "Nettoyage des sessions terminé.", "Sitzungsbereinigung abgeschlossen.", "セッションのクリーンアップが完了しました。", "会话清理已完成。"],
-  "Session cleanup was partial.": ["Limpieza de sesiones parcial.", "Nettoyage partiel des sessions.", "Sitzungen teilweise bereinigt.", "セッションを一部クリーンアップしました。", "会话仅部分清理。"],
   "Storage": ["Almacenamiento", "Stockage", "Speicher", "ストレージ", "存储"],
   "File sizes": ["Tamaños de archivos", "Tailles des fichiers", "Dateigrößen", "ファイルサイズ", "文件大小"],
   "Cancel scan": ["Cancelar análisis", "Annuler l’analyse", "Messung abbrechen", "スキャンをキャンセル", "取消扫描"],

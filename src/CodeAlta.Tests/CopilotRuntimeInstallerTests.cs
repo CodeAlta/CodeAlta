@@ -149,6 +149,22 @@ public sealed class CopilotRuntimeInstallerTests
     }
 
     [TestMethod]
+    [DataRow("copilot-voice")]
+    [DataRow("copilot-voice.exe")]
+    [DataRow("copilot-voice-assets.zip")]
+    [DataRow("copilot-voice-assets.en/models/voice.bin")]
+    [DataRow("nested/copilot-voice-assets.en/voice.bin")]
+    public void Destination_ExcludesVoiceFromRootAndPrebuilds(string path)
+    {
+        Assert.IsNull(CopilotRuntimeInstaller.Destination($"package/{path}", Platform));
+        Assert.IsNull(CopilotRuntimeInstaller.Destination($"package/prebuilds/{Platform}/{path}", Platform));
+    }
+
+    [TestMethod]
+    public void PinnedRuntime_MatchesTheRestoredSdk()
+        => Assert.AreEqual(CopilotPinnedRuntime.Version, CopilotPinnedRuntime.SdkVersion);
+
+    [TestMethod]
     public void PinnedRuntime_HasAPackageForEachPlatformOfTheRelease()
     {
         CollectionAssert.AreEquivalent(

@@ -80,7 +80,9 @@ internal sealed class BrowserPool : IAsyncDisposable
         {
             var connection = await connecting.WaitAsync(cancellationToken).ConfigureAwait(false);
             var context = await connection.CreateContextAsync(options, cancellationToken).ConfigureAwait(false);
-            return new LeasedContext(context, () => ReleaseAsync(entry));
+            return context is ISharedTabsContext shared
+                ? new SharedTabsLeasedContext(context, shared, () => ReleaseAsync(entry))
+                : new LeasedContext(context, () => ReleaseAsync(entry));
         }
         catch
         {
@@ -98,6 +100,10 @@ internal sealed class BrowserPool : IAsyncDisposable
         {
             switch (target.Profile.Kind, browser.Engine)
             {
+                case (_, BrowserEngine.Embedded):
+                    return _host.Embedded is { } embedded
+                        ? await embedded(CancellationToken.None).ConfigureAwait(false)
+                        : throw new BrowserToolException("not-supported", $"{browser.Name} is only in CodeAlta Desktop.");
                 case (BrowserProfileKind.User, BrowserEngine.Chromium):
                     return await AttachChromiumAsync(browser).ConfigureAwait(false);
                 case (BrowserProfileKind.User, BrowserEngine.Firefox):
@@ -273,7 +279,7 @@ internal sealed class BrowserPool : IAsyncDisposable
     }
 
     /// <summary>A context that gives its browser back to the pool once it is closed.</summary>
-    private sealed class LeasedContext(IBrowserContext inner, Func<Task> release) : IBrowserContext
+    private class LeasedContext(IBrowserContext inner, Func<Task> release) : IBrowserContext
     {
         private int _disposed;
 
@@ -307,5 +313,11 @@ internal sealed class BrowserPool : IAsyncDisposable
                 await release().ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>A leased context whose tabs stay beyond disposal and close only when explicitly asked (<see cref="ISharedTabsContext"/>).</summary>
+    private sealed class SharedTabsLeasedContext(IBrowserContext inner, ISharedTabsContext shared, Func<Task> release) : LeasedContext(inner, release), ISharedTabsContext
+    {
+        public Task CloseTabsAsync(CancellationToken cancellationToken) => shared.CloseTabsAsync(cancellationToken);
     }
 }

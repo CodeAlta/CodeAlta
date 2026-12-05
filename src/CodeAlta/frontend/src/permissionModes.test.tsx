@@ -3,7 +3,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionChoicesResponse, SessionSelection } from "#neoastra";
 import { PermissionModeSelect } from "./PermissionModeSelect";
-import { chosenPermissionMode, offeredPermissionModes, providerPermissionMode } from "./permissionModes";
+import { chosenPermissionMode, offeredPermissionModes, permissionModeDescription, permissionModeName, permissionModeTone, providerPermissionMode } from "./permissionModes";
 import { captureSubmission } from "./sessionOperations";
 import { changeSelection, completeSelection, restoreSelection, validSelection } from "./sessionSelection";
 
@@ -17,6 +17,16 @@ const choices: SessionChoicesResponse = { status: "ok", epoch: "epoch", sessionI
 // What a provider without modes reports, and what a host before the modes sent.
 const without: SessionChoicesResponse = { ...choices, permissionModes: [], defaultPermissionMode: null };
 const older: SessionChoicesResponse = { status: "ok", epoch: "epoch", sessionId: "session", current, prompts: choices.prompts, models: choices.models };
+
+test("Copilot Assisted Permissions is distinct from Claude Auto", () => {
+  assert.equal(permissionModeName("assisted"), "Assisted Permissions");
+  assert.equal(permissionModeDescription("assisted"), "Copilot reviews actions; asks when unsure.");
+  assert.equal(permissionModeTone("assisted"), "edits");
+  const picker = renderToStaticMarkup(<PermissionModeSelect id="mode" value={null} modes={[{ id: "default" }, { id: "assisted" }]} defaultMode="assisted" onChange={() => {}} />);
+  assert.match(picker, /Assisted Permissions · Default/);
+  assert.match(picker, /title="Copilot reviews actions; asks when unsure."/);
+  assert.equal(validSelection(choices, { ...current, permissionMode: "assisted" }), false);
+});
 
 test("a mode is one the provider offers, the provider's own, or none, which keeps the one of the session", () => {
   assert.equal(validSelection(choices, current), true);

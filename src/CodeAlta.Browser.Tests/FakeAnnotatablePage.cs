@@ -41,7 +41,7 @@ internal sealed class FakeAnnotatablePage(string url) : IBrowserPage, IAnnotatab
     /// <summary>Waits until the toolbar was called with a call that starts with a text.</summary>
     public async Task WaitForCallAsync(string start)
     {
-        for (var deadline = DateTime.UtcNow.AddSeconds(10); !Calls.Any(call => call.StartsWith(start, StringComparison.Ordinal)); await Task.Delay(20).ConfigureAwait(false))
+        for (var deadline = DateTime.UtcNow + TestTime.Seconds(10); !Calls.Any(call => call.StartsWith(start, StringComparison.Ordinal)); await Task.Delay(20).ConfigureAwait(false))
         {
             if (DateTime.UtcNow > deadline) throw new TimeoutException($"The toolbar was never called with {start}: {string.Join(", ", Calls)}");
         }
@@ -111,6 +111,8 @@ internal sealed class FakeAnnotatablePage(string url) : IBrowserPage, IAnnotatab
 
     public Task<byte[]> ScreenshotAsync(ScreenshotRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+    public Task<byte[]> PrintAsync(PrintRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     public Task HandleDialogAsync(bool accept, string? promptText, CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public IDisposable AnswerDialogs(Func<PageDialog, (bool Accept, string? Text)?> policy) => throw new NotSupportedException();
@@ -121,9 +123,25 @@ internal sealed class FakeAnnotatablePage(string url) : IBrowserPage, IAnnotatab
 
     public Task EmulateAsync(EmulationSettings settings, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    public Task BringToFrontAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+    /// <summary>Gets how many times the tab was brought to the front.</summary>
+    public int BroughtToFront => _broughtToFront;
 
-    public Task CloseAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+    private int _broughtToFront;
+
+    public Task BringToFrontAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _broughtToFront);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>How many times the tab was closed.</summary>
+    public int Closed { get; private set; }
+
+    public Task CloseAsync(CancellationToken cancellationToken)
+    {
+        Closed++;
+        return Task.CompletedTask;
+    }
 
     private sealed class Registration : IAsyncDisposable
     {

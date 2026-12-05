@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { tabKey, type SessionTab } from "./sessionTabs";
 import { BackgroundMark } from "./BackgroundTaskViews";
@@ -11,15 +11,18 @@ export type RuntimeObservationControls = { store: ReturnType<typeof createRuntim
  * Sidebar activity: a spinner while an observed session (or any observed session of a project) is running, and
  * a quieter mark for a session that runs no turn while its provider still works in the background.
  */
-export function RunningSessionBadge({ controls, tab, projectId, projectIds }: {
+export function RunningSessionBadge({ controls, tab, projectId, projectIds, tabs }: {
   controls: RuntimeObservationControls; tab?: SessionTab; projectId?: string | null;
   /** The projects of a label and of the labels under it: the badge counts the sessions that run in any of them. */
   projectIds?: ReadonlySet<string>;
+  /** The sessions of a group of sessions under a label: the badge counts those that run. */
+  tabs?: readonly SessionTab[];
 }) {
   const { t } = useShellLanguage();
   // The answer is followed, not the observations: a refresh that changes nothing of it renders nothing.
   const running = useSyncExternalStore(controls.store.subscribe,
     () => tab ? sessionRunning(controls.store.getSnapshot(), tab) ? 1 : 0
+      : tabs ? tabs.reduce((count, value) => count + (sessionRunning(controls.store.getSnapshot(), value) ? 1 : 0), 0)
       : runningCount(controls.store.getSnapshot(), projectIds ? id => id !== null && projectIds.has(id) : id => id === (projectId ?? null)));
   const background = useSyncExternalStore(controls.store.subscribe, () => tab ? sessionBackground(controls.store.getSnapshot(), tab) : 0);
   if (!controls.enabled || tab && !controls.canObserve(tab)) return null;
@@ -33,14 +36,14 @@ export function RunningSessionBadge({ controls, tab, projectId, projectIds }: {
     : background > 0 ? <BackgroundMark count={background} /> : null;
 }
 
-/** Tab-title activity: a spinner while the session runs, a quieter mark while only its background tasks go on, nothing otherwise. */
-export function SessionTabActivity({ controls, tab }: { controls: RuntimeObservationControls; tab: SessionTab }) {
+/** Tab-title activity: a spinner while the session runs, a quieter mark while only its background tasks go on, `idle` otherwise. */
+export function SessionTabActivity({ controls, tab, idle = null }: { controls: RuntimeObservationControls; tab: SessionTab; idle?: ReactNode }) {
   const { t } = useShellLanguage();
   const running = useSyncExternalStore(controls.store.subscribe, () => sessionRunning(controls.store.getSnapshot(), tab));
   const background = useSyncExternalStore(controls.store.subscribe, () => sessionBackground(controls.store.getSnapshot(), tab));
-  if (!controls.enabled || !controls.canObserve(tab)) return null;
+  if (!controls.enabled || !controls.canObserve(tab)) return idle;
   return running ? <span className="session-running"><ActivitySpinner size={12} label={t("Running")} /></span>
-    : background > 0 ? <BackgroundMark count={background} /> : null;
+    : background > 0 ? <BackgroundMark count={background} /> : idle;
 }
 
 export function RuntimeObservationBadge({ controls, tab }: { controls: RuntimeObservationControls; tab: SessionTab }) {

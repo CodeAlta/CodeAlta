@@ -123,7 +123,7 @@ test("a limit is scaled by the factor of the run, and a time that is no limit st
 });
 
 test("the answer to a DevTools command has longer than the wait in the page it can carry", () => {
-  assert.equal(pageWaitLimit, testLimit(20_000));
+  assert.equal(pageWaitLimit, testLimit(40_000));
   assert.ok(devToolsAnswerLimit > pageWaitLimit, `${devToolsAnswerLimit} ms for a command that can wait ${pageWaitLimit} ms in the page`);
 });
 

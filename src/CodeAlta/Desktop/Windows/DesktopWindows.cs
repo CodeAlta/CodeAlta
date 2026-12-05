@@ -90,6 +90,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
     // The windows that were open at the last exit and open again at this start, as the file had them.
     private readonly DesktopWindowRecord[] _restoring;
     private readonly List<Entry> _entries = [];
+    private readonly Dictionary<string, AudienceWindowEntry> _audienceWindows = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _owners = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<DesktopTabMove>> _moves = new(StringComparer.Ordinal);
     private readonly List<Task> _disposals = [];
@@ -134,6 +135,12 @@ internal sealed class DesktopWindows : IAsyncDisposable
     /// <summary>Raised on the thread of the windows when the windows, their names or the tabs they hold changed.</summary>
     internal event Action? Changed;
 
+    /// <summary>
+    /// Raised when what the user looks at may have changed (<see cref="SessionsInView"/>): a window got the focus, or the page
+    /// of a window put other tabs in front of its panes.
+    /// </summary>
+    internal event Action? ViewChanged;
+
     /// <summary>Gets whether the secondary windows that were open come back at the next start.</summary>
     internal bool RestoreAtStartup { get { lock (_gate) return _file.RestoreAtStartup; } }
 
@@ -159,6 +166,17 @@ internal sealed class DesktopWindows : IAsyncDisposable
     internal static string? IdOf(string? label)
         => label == MainLabel ? MainId
             : label is not null && label.StartsWith(LabelPrefix, StringComparison.Ordinal) && DesktopWindowRecord.IsValidId(label[LabelPrefix.Length..]) ? label[LabelPrefix.Length..] : null;
+
+    /// <summary>The sessions the user looks at: those whose tab is in front of a pane of a window that has the focus.</summary>
+    internal IReadOnlyList<string> SessionsInView()
+    {
+        lock (_gate)
+        {
+            return [.. _entries.Where(static entry => entry.Window is { IsClosed: false, IsFocused: true })
+                .SelectMany(static entry => entry.Shown).Where(static tab => tab.StartsWith("session:", StringComparison.Ordinal))
+                .Select(static tab => tab["session:".Length..]).Where(static id => id.Length > 0)];
+        }
+    }
 
     /// <summary>The sessions whose tabs the secondary windows hold, which no page of the main window claims.</summary>
     internal IReadOnlyList<string> SecondarySessions()
@@ -310,12 +328,14 @@ internal sealed class DesktopWindows : IAsyncDisposable
     /// <param name="label">The label of the view of the page.</param>
     /// <param name="tabs">The tabs, as <c>session:&lt;id&gt;</c>, <c>editor:&lt;project&gt;</c> and so on.</param>
     /// <param name="active">The tab in front; null for none.</param>
+    /// <param name="shown">The tabs in front of its panes, one for each pane: what the window shows.</param>
     /// <param name="pageState">What the page keeps of its tabs and panes, for a secondary window; null to leave it.</param>
     /// <returns>False for a label that is no window's.</returns>
-    internal bool Report(string label, IReadOnlyList<string> tabs, string? active, string? pageState)
+    internal bool Report(string label, IReadOnlyList<string> tabs, string? active, IReadOnlyList<string> shown, string? pageState)
     {
         ArgumentNullException.ThrowIfNull(tabs);
-        bool changed, empty;
+        ArgumentNullException.ThrowIfNull(shown);
+        bool changed, viewChanged, empty;
         Entry? entry;
         lock (_gate)
         {
@@ -328,6 +348,9 @@ internal sealed class DesktopWindows : IAsyncDisposable
             foreach (var tab in held) _owners[tab] = entry.Id;
             entry.Record.Tabs = [.. held];
             entry.ActiveTab = active;
+            var front = shown.Where(tab => held.Contains(tab, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal).ToArray();
+            viewChanged = !front.SequenceEqual(entry.Shown, StringComparer.Ordinal);
+            entry.Shown = front;
             if (!entry.IsMain && pageState is { Length: <= DesktopWindowRecord.MaximumPageState }) entry.Record.PageState = pageState;
             if (held.Length > 0) entry.HadTabs = true;
             // A secondary window is never empty: the last tab that leaves it closes it.
@@ -336,6 +359,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
 
         if (!entry.IsMain) Persist();
         if (changed) RaiseChanged();
+        if (viewChanged) RaiseViewChanged();
         if (empty) Post(() => CloseNow(entry));
         return true;
     }
@@ -924,6 +948,24 @@ internal sealed class DesktopWindows : IAsyncDisposable
                 }
                 catch (Exception exception) when (exception is InvalidOperationException or NeoAstraException or NotSupportedException) { /* The OS keeps it where it put it. */ }
             }
+
+            // Security boundary: if an external display hosting an audience presentation window disconnects,
+            // immediately blank, close the window, and revoke the frozen presentation show token.
+            AudienceWindowEntry[] revokedAudience;
+            lock (_gate)
+            {
+                revokedAudience = [.. _audienceWindows.Values.Where(aw =>
+                    !string.IsNullOrEmpty(aw.TargetDisplayId)
+                    && !displays.Any(d => string.Equals(d.Id, aw.TargetDisplayId, StringComparison.Ordinal)))];
+                foreach (var aw in revokedAudience) _audienceWindows.Remove(aw.ShowId);
+            }
+            foreach (var aw in revokedAudience)
+            {
+                try { _ = aw.View?.NavigateAsync(new Uri("about:blank")); } catch { }
+                try { if (aw.Window is { IsClosed: false }) aw.Window.Close(); } catch { }
+                try { aw.OnRevoked(aw.ShowId); } catch { }
+            }
+
             RaiseChanged();
         });
     }
@@ -1017,6 +1059,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
             bool changed;
             lock (_gate) { changed = _focused != entry.Id; _focused = entry.Id; }
             if (changed) RaiseChanged();
+            RaiseViewChanged();
         };
     }
 
@@ -1044,6 +1087,12 @@ internal sealed class DesktopWindows : IAsyncDisposable
         foreach (var entry in entries) Deliver(entry, new WindowsEvent("changed"), queue: false);
         try { Changed?.Invoke(); }
         catch (Exception exception) { Warn($"A watcher of the windows failed: {exception.Message}"); }
+    }
+
+    private void RaiseViewChanged()
+    {
+        try { ViewChanged?.Invoke(); }
+        catch (Exception exception) { Warn($"A watcher of what the windows show failed: {exception.Message}"); }
     }
 
     /// <summary>Whether the main window has something of its own to keep: a name, an icon, a color or a pinned display.</summary>
@@ -1218,6 +1267,147 @@ internal sealed class DesktopWindows : IAsyncDisposable
         await started.ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Opens a separate, explicitly RPC-free OS window displaying strictly the frozen <paramref name="audienceUrl"/>.
+    /// Closing the window or disconnecting its target display invokes <paramref name="onRevoked"/> to invalidate the show.
+    /// </summary>
+    internal Task<(bool Opened, string? DisplayId, string? Error)> OpenAudienceWindowAsync(
+        string showId,
+        string title,
+        string audienceUrl,
+        string? displayId,
+        Action<string> onRevoked)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(showId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(audienceUrl);
+        ArgumentNullException.ThrowIfNull(onRevoked);
+
+        return OnWindowThreadAsync(async () =>
+        {
+            DesktopWindowServices? services;
+            lock (_gate) services = _services;
+            if (services is null || _exiting || _disposed)
+                return (false, (string?)null, "Desktop window host is unavailable.");
+
+            await CloseAudienceWindowCoreAsync(showId, invokeRevoked: false).ConfigureAwait(true);
+
+            try
+            {
+                var displays = DesktopWindowState.Displays(_application);
+                NeoDisplay? targetDisplay = null;
+                if (!string.IsNullOrWhiteSpace(displayId))
+                    targetDisplay = displays.FirstOrDefault(d => string.Equals(d.Id, displayId, StringComparison.Ordinal));
+                targetDisplay ??= displays.FirstOrDefault(static d => !d.IsPrimary) ?? displays.FirstOrDefault();
+
+                var options = DesktopWindowChrome.WindowOptions(_developer, services.Appearance());
+                options.Label = $"audience-{showId[..Math.Min(8, showId.Length)]}";
+                options.Title = string.IsNullOrWhiteSpace(title) ? "Presentation — Audience" : $"{title} — Audience";
+
+                var window = _application.CreateWindow(options);
+                var entry = new AudienceWindowEntry(showId, targetDisplay?.Id, window, onRevoked);
+                lock (_gate) _audienceWindows[showId] = entry;
+
+                window.Closed += (_, _) =>
+                {
+                    var shouldRevoke = false;
+                    lock (_gate)
+                    {
+                        if (_audienceWindows.TryGetValue(showId, out var current) && ReferenceEquals(current, entry))
+                        {
+                            _audienceWindows.Remove(showId);
+                            shouldRevoke = true;
+                        }
+                    }
+                    if (shouldRevoke)
+                    {
+                        try { onRevoked(showId); } catch { }
+                    }
+                };
+
+                await services.Chrome.ApplyWindowIconAsync(window).ConfigureAwait(true);
+                var view = await services.Environment.CreateWebViewAsync(NeoAstraHost.FillWindow(window), DesktopWindowChrome.ViewOptions(options.Label)).ConfigureAwait(true);
+                entry.View = view;
+                // Intentionally DO NOT call NeoRpcViewBinding.Bind: the audience window must have zero application RPC surface.
+
+                if (targetDisplay is not null)
+                {
+                    try { window.MoveToDisplay(targetDisplay); } catch { }
+                    if (!targetDisplay.IsPrimary)
+                    {
+                        try { window.State = NeoWindowState.Maximized; } catch { }
+                    }
+                }
+                else
+                {
+                    Cascade(window);
+                }
+
+                window.Show();
+                await view.NavigateAsync(new Uri(audienceUrl)).ConfigureAwait(true);
+                return (true, targetDisplay?.Id, (string?)null);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await CloseAudienceWindowCoreAsync(showId, invokeRevoked: false).ConfigureAwait(true);
+                return (false, (string?)null, ex.Message);
+            }
+        });
+    }
+
+    /// <summary>Blanks and closes the separate audience window for <paramref name="showId"/>, if open.</summary>
+    internal Task CloseAudienceWindowAsync(string showId)
+    {
+        if (string.IsNullOrWhiteSpace(showId)) return Task.CompletedTask;
+        return OnWindowThreadAsync(() => CloseAudienceWindowCoreAsync(showId, invokeRevoked: false));
+    }
+
+    /// <summary>Dispatches a one-way JSON command to the open RPC-free audience window and returns its authoritative JSON state snapshot.</summary>
+    internal Task<string?> SendAudienceCommandAsync(string showId, string commandJson, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(showId)) return Task.FromResult<string?>(null);
+        return OnWindowThreadAsync(async () =>
+        {
+            AudienceWindowEntry? entry;
+            lock (_gate) _audienceWindows.TryGetValue(showId, out entry);
+            if (entry?.View is not { } view || entry.Window is null || entry.Window.IsClosed)
+                return null;
+            try
+            {
+                var script = $"(() => {{ const s = window.__codealtaPresentCommand ? window.__codealtaPresentCommand({commandJson}) : (window.__codealtaPresentState ? window.__codealtaPresentState() : null); return s ? JSON.stringify(s) : null; }})()";
+                return await view.EvaluateScriptAsync(script, cancellationToken).ConfigureAwait(true);
+            }
+            catch
+            {
+                return null;
+            }
+        });
+    }
+
+    private async Task CloseAudienceWindowCoreAsync(string showId, bool invokeRevoked)
+    {
+        AudienceWindowEntry? entry;
+        lock (_gate)
+        {
+            if (!_audienceWindows.TryGetValue(showId, out entry)) return;
+            _audienceWindows.Remove(showId);
+        }
+        try { if (entry.View is not null) await entry.View.NavigateAsync(new Uri("about:blank")).ConfigureAwait(true); } catch { }
+        try { if (entry.Window is { IsClosed: false }) entry.Window.Close(); } catch { }
+        if (invokeRevoked)
+        {
+            try { entry.OnRevoked(showId); } catch { }
+        }
+    }
+
+    private sealed class AudienceWindowEntry(string showId, string? targetDisplayId, NeoWindow window, Action<string> onRevoked)
+    {
+        internal string ShowId { get; } = showId;
+        internal string? TargetDisplayId { get; } = targetDisplayId;
+        internal NeoWindow Window { get; } = window;
+        internal global::NeoAstra.NeoAstra? View { get; set; }
+        internal Action<string> OnRevoked { get; } = onRevoked;
+    }
+
     private sealed class Entry(string id, string label, DesktopWindowRecord record)
     {
         internal string Id { get; } = id;
@@ -1232,6 +1422,7 @@ internal sealed class DesktopWindows : IAsyncDisposable
         internal List<Action<WindowsEvent>> Watchers { get; } = [];
         internal List<WindowsEvent> Queued { get; } = [];
         internal string? ActiveTab { get; set; }
+        internal string[] Shown { get; set; } = [];
         internal string? ShownSpace { get; set; }
         internal bool HadTabs { get; set; }
         internal bool CloseAllowed { get; set; }

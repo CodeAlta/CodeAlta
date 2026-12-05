@@ -33,4 +33,13 @@ export const promptInheritanceMessages = {
   "Turned off by an inherited prompt": ["Desactivada por un prompt heredado", "Désactivé par un prompt hérité", "Von einem geerbten Prompt ausgeschaltet",
     "継承したプロンプトでオフ", "已被继承的提示词关闭"],
   "Inherits {names}": ["Hereda {names}", "Hérite de {names}", "Erbt {names}", "{names} を継承", "继承 {names}"],
+  "Session targets": ["Destinos de sesión", "Cibles de session", "Sitzungsziele", "セッション対象", "会话目标"],
+  "Inherited when empty": ["Heredado si está vacío", "Hérité si vide", "Wird geerbt, wenn leer", "空欄の場合は継承", "留空时继承"],
+  "Bound skills": ["Habilidades vinculadas", "Compétences liées", "Gebundene Fähigkeiten", "紐付けスキル", "绑定技能"],
+  "Abstract base prompt (for inheritance only)": [
+    "Prompt base abstracto (solo para herencia)",
+    "Prompt de base abstrait (pour héritage uniquement)",
+    "Abstrakter Basis-Prompt (nur zur Vererbung)",
+    "抽象ベースプロンプト（継承専用）",
+    "抽象基础提示词（仅用于继承）"],
 } as const;

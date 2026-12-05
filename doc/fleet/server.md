@@ -35,7 +35,7 @@ Only configured proxies may supply the public host and scheme; a tunnel's intern
 
 ## Stack
 
-- **.NET 10, ASP.NET Core minimal APIs and WebSockets on Kestrel.** One process.
+- **.NET 11, ASP.NET Core minimal APIs and WebSockets on Kestrel.** One process.
 - **Packaged** as a self-contained single file per platform (ReadyToRun) and a container image (`linux/amd64`,
   `linux/arm64`). Not Native AOT: the OpenID Connect authentication it needs is not supported under AOT, and SignalR is
   only partly.

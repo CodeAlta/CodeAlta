@@ -41,8 +41,48 @@ internal sealed record ScreenshotRequest
     /// <summary>Gets the box to capture in CSS pixels of the document, or null for the viewport.</summary>
     public (double X, double Y, double Width, double Height)? Clip { get; init; }
 
+    /// <summary>Gets the scale factor for a clipped capture (default 1).</summary>
+    public double Scale { get; init; } = 1;
+
     /// <summary>Gets whether to capture the whole document beyond the viewport.</summary>
     public bool FullPage { get; init; }
+
+    /// <summary>Gets the most pixels a capture of the whole document holds, or null for any: a larger document is refused.</summary>
+    public long? MaximumPixels { get; init; }
+}
+
+/// <summary>How to print a page as a PDF document.</summary>
+internal sealed record PrintRequest
+{
+    /// <summary>Gets whether the paper lies on its long side.</summary>
+    public bool Landscape { get; init; }
+
+    /// <summary>Gets whether the backgrounds of the page are printed: they are what a page looks like on a screen.</summary>
+    public bool Backgrounds { get; init; } = true;
+
+    /// <summary>Gets whether CSS <c>@page</c> size rules take precedence over explicit paper dimensions.</summary>
+    public bool PreferCssPageSize { get; init; } = true;
+
+    /// <summary>Gets the optional paper width in inches; null uses the browser default.</summary>
+    public double? PaperWidth { get; init; }
+
+    /// <summary>Gets the optional paper height in inches; null uses the browser default.</summary>
+    public double? PaperHeight { get; init; }
+
+    /// <summary>Gets the optional top margin in inches; null uses the browser default.</summary>
+    public double? MarginTop { get; init; }
+
+    /// <summary>Gets the optional bottom margin in inches; null uses the browser default.</summary>
+    public double? MarginBottom { get; init; }
+
+    /// <summary>Gets the optional left margin in inches; null uses the browser default.</summary>
+    public double? MarginLeft { get; init; }
+
+    /// <summary>Gets the optional right margin in inches; null uses the browser default.</summary>
+    public double? MarginRight { get; init; }
+
+    /// <summary>Gets the most bytes the document holds: a larger one is refused.</summary>
+    public long MaximumBytes { get; init; } = 256L * 1024 * 1024;
 }
 
 /// <summary>The emulation of a page, which a call of <c>emulate</c> replaces whole.</summary>
@@ -167,6 +207,9 @@ internal interface IBrowserPage
     /// <summary>Captures the page.</summary>
     Task<byte[]> ScreenshotAsync(ScreenshotRequest request, CancellationToken cancellationToken);
 
+    /// <summary>Prints the page as a PDF document, on the paper the page asks for or the one of the browser.</summary>
+    Task<byte[]> PrintAsync(PrintRequest request, CancellationToken cancellationToken);
+
     /// <summary>Answers the open dialog.</summary>
     Task HandleDialogAsync(bool accept, string? promptText, CancellationToken cancellationToken);
 
@@ -229,6 +272,17 @@ internal interface IBrowserContext : IAsyncDisposable
     /// it to the front; empty when the browser does not tell.
     /// </summary>
     Task<IReadOnlyList<IBrowserPage>> FrontPagesAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// A context whose tabs stay when it is disposed, since they are the user's too, as the tabs of the browser built into
+/// CodeAlta Desktop: they close only when the user or the agent asks to close them.
+/// </summary>
+internal interface ISharedTabsContext
+{
+    /// <summary>Closes the tabs of the session.</summary>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    Task CloseTabsAsync(CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -296,6 +350,12 @@ internal sealed record BrowserContextOptions
 
     /// <summary>How long the overlay stays visible after the last agent action in this context.</summary>
     public TimeSpan AgentActivityDuration { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Gets the session whose tabs these are, or null. The browser built into the application shows the tabs of a
+    /// session in its window, so it needs to know whose they are; the other browsers do not.
+    /// </summary>
+    public string? SessionId { get; init; }
 }
 
 /// <summary>A browser CodeAlta drives: one it started, or the user's own it attached to.</summary>

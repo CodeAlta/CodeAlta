@@ -124,8 +124,8 @@ All signed (Authenticode, Apple notarization, NuGet signatures, cosign for image
 **The runtime of a node.** `altanode` declares two shared frameworks in its runtime configuration: `Microsoft.NETCore.App` and
 `Microsoft.AspNetCore.App`, the second because its Mobile plugin serves the phone page with Kestrel ([plugins](../plugins.md)).
 The tool package and the runtime package of each system (`CodeAlta.Node.<rid>`) are framework-dependent, so a machine needs
-.NET 10 **and** its ASP.NET Core runtime: the .NET SDK and the installers have both, a distribution package of the runtime alone
-(`dotnet-runtime-10.0`) does not (`aspnetcore-runtime-10.0` adds it). A self-contained publish carries both. Without the
+.NET 11 **and** its ASP.NET Core runtime: the .NET SDK and the installers have both, a distribution package of the runtime alone
+(`dotnet-runtime-11.0`) does not (`aspnetcore-runtime-11.0` adds it). A self-contained publish carries both. Without the
 framework the .NET host refuses to run the application before any CodeAlta code, and names the missing framework, so the check
 happens where a person can still act: the SSH setup reads `dotnet --list-runtimes` in its check step and stops with
 `aspnetcore_missing`, before it installs anything. A self-update runs the new version on the runtime of the installed one, so the

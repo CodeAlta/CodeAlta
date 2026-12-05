@@ -24,6 +24,8 @@ The window has four areas:
 
 In CodeAlta Desktop, the title bar has the buttons of the Explorer, the search, **Automations**, **Work items**, **Issues**, **Canvases**, **Bookmarks** and **Settings**; those that do not fit go in the **…** menu. It also has the space switch, the zoom and the theme switch. A [space](../spaces.md) is a group of projects with its own setup: the window shows one space at a time.
 
+The buttons at the right of the title bar show when CodeAlta starts, then fold into a **‹** handle once unused, so that the tabs take their room. Point at the handle, tap it, or reach it with the keyboard (`Tab` then moves into the buttons), to show them over the tabs; `Esc` folds them again and keeps the focus on the handle. What needs your attention stays in sight: a zoom other than 100%, a Fleet stop or waiting approvals, a space or a plugin button with a mark. To keep them all shown, set **Settings > Appearance > Title bar buttons** to **Always show**.
+
 In CodeAlta Desktop, right-click a text field, the prompt or a code editor, or press the menu key or `Shift+F10` in it, for **Cut**, **Copy**, **Paste** and **Select all**; a read-only field or editor only copies, and the text of a password is never copied. Right-click text you selected in the timeline or a dialog to **Copy** it.
 
 | Shortcut | Action |
@@ -47,10 +49,11 @@ In CodeAlta Desktop, right-click a text field, the prompt or a code editor, or p
 
 The Explorer lists the projects of the space the window shows. **Chats**, at the top, are sessions of no project. With several spaces, its foot has a button for each space and says what its sessions are doing.
 
-- **Filter sessions**, at the top, keeps the sessions, chats, projects and Claude Code conversations whose title has every word you type, however old the sessions are. `Esc` or **×** clears it.
+- When you pause typing in **Filter sessions**, at the top, the Explorer keeps the sessions, chats, projects and Claude Code conversations whose title has every word you typed, however old the sessions are. A word `label:audit` keeps the sessions with a [label](../labels.md#labels-of-sessions) whose id starts with `audit`. `Esc` or **×** clears the filter immediately.
 - Click the arrow of a project to show or hide its sessions; **Collapse all** closes them all. Open projects stay open at the next start.
 - A project lists its most recent sessions. **Show more…** says how many older ones it has and lists a few more at each click ([Settings > Appearance](settings.md) sets that number); **Browse all…** opens the [session browser](#session-browser) on all of them.
 - A project or a [label](../labels.md) shows a spinner while sessions run in it, with their number when there are several, and a yellow mark with the number of sessions that wait for you: a folded one tells it without being opened. A project with no session or terminal has no arrow.
+- A dot of the accent color before the time of a session, **New since you last looked**, says that its turn ended (done, failed, or waiting for you) while you were looking at another session or another application. It goes once you show the session in a tab. The tab of the session has the same dot while another tab is in front of its pane, unless the tab says that the session runs or waits for you. A sub-agent gets none: its end goes to the session that created it. The dots are for the sessions this CodeAlta runs, and are not kept when it starts again.
 - Click a project to write the prompt of a new session in it. Click a session to look at it; double-click it to keep its tab (see [Tabs](#tabs)). After a click, the prompt has the keyboard; `Enter` on a row keeps it in the Explorer, where the arrow keys go from row to row.
 - Point at a project for its buttons: the star (adds it to **Favorites**), its [changes](code.md#changes), its [code editor](code.md#code-editor) and a [terminal](code.md#terminals).
 - The `…` button or a right-click (`Ctrl`+click on macOS) opens the menu of a project or a session.
@@ -79,7 +82,7 @@ Press `Ctrl+P` to search and run any command. In CodeAlta Desktop, `Ctrl+P` or t
 - the **commands**, each with its slash command and its shortcut. A command that cannot run now is dimmed, and when the session in front knows why, the reason replaces its description;
 - the **skills** of the current project.
 
-`Tab` switches between **All**, **Sessions**, **Conversations**, **Projects**, **Files**, **Commands**, **Skills**, **Docs**, **Tools** and **Archived** (`Enter` restores an archived session). **Conversations**, **Docs** and **Tools** come from the [search index](../search.md). Start with `/` for a command or a skill. A **?** beside a category means it has not been searched yet.
+`Tab` switches between **All**, **Sessions**, **Conversations**, **Projects**, **Files**, **Commands**, **Skills**, **Docs**, **Tools** and **Archived** (`Enter` restores an archived session). A word `label:pr-review` keeps the sessions of that [label](../labels.md#labels-of-sessions). **Conversations**, **Docs** and **Tools** come from the [search index](../search.md). Start with `/` for a command or a skill. A **?** beside a category means it has not been searched yet.
 
 `Ctrl+F` in a session [finds in that session](../search.md#find-in-a-session). `Ctrl+Shift+F` opens this search on **Sessions**.
 
@@ -98,14 +101,14 @@ A prompt can name several skills anywhere in its text, such as `/grilling the pl
 
 ### Session browser
 
-In CodeAlta Desktop, `Ctrl+Alt+B`, **Browse saved sessions** in the menu of a project, or **Browse all…** at the end of a list of sessions, opens the session browser: a searchable table of all the sessions of a project or of the global scope, with their provider, last update and message count. **Archived** shows the [archived sessions](../sessions/readme.md#archive-a-session) instead: **Restore** (or `Enter`, or a double-click) restores and opens one, **Info…** shows what is recorded of it, and **Delete** deletes it.
+In CodeAlta Desktop, `Ctrl+Alt+B`, **Browse saved sessions** in the menu of a project, or **Browse all…** at the end of a list of sessions, opens the session browser: a searchable table of all the sessions of a project, with their provider, last update and message count. Its scope list also shows **Chats**, the sessions of no project, and **All projects**: every project of the space shown, with its chats, and a **Project** column that says where each session is and sorts by it. **Show more…** lists older sessions of every project. **Archived** shows the [archived sessions](../sessions/readme.md#archive-a-session) instead: **Restore** (or `Enter`, or a double-click) restores and opens one, **Info…** shows what is recorded of it, and **Delete** deletes it.
 
-Child sessions are listed under the session they come from. Typing a few words shows the sessions they find, each with the whole tree it belongs to, grayed: what a check of its top session would check too.
+Child sessions are listed under the session they come from, in **All projects** also when they are in another project. Typing a few words shows the sessions they find, each with the whole tree it belongs to, grayed: what a check of its top session would check too. A word `label:audit` keeps the sessions of that [label](../labels.md#labels-of-sessions), such as the runs of an automation to archive together.
 
-To clean up a project, check the sessions in the first column: checking a session checks its child sessions too, and Shift-click checks the rows down to the one clicked before. The box of the header checks every session the search finds. Sort by **Updated** to put the oldest together. Then:
+To clean up a project, or a whole space with **All projects**, check the sessions in the first column: checking a session checks its child sessions too, and Shift-click checks the rows down to the one clicked before. The box of the header checks every session the search finds. Sort by **Updated** to put the oldest together. Then:
 
 - **Archive N** archives them at once; under **Archived**, **Restore N** brings them back.
-- **Delete N…** asks once for all of them. A session whose child sessions are not all checked, such as one with a child in another project, is kept. The question also names their [worktrees](../worktrees.md), which it can remove with them.
+- **Delete N…** asks once for all of them. A session whose child sessions are not all checked, such as one with a child in another project when one project is shown, is kept. The question also names their [worktrees](../worktrees.md), which it can remove with them.
 - A session at work, or one of an archived project, cannot be checked.
 
 <figure class="alta-figure my-4">
@@ -297,4 +300,4 @@ When a session finishes its work, or waits for your answer or approval, while yo
 
 An [automation](../automations.md#follow-the-runs) whose run ends, a [plugin](../plugins/developers.md) and a [script](../sessions/code-mode.md#what-a-script-can-call) (`notify()`) tell you the same way: a notification of the system while you are in another application, which opens its session when clicked, and a notice in the window otherwise. When the setting below turns the notifications off, or the system has none, the notice waits in the window until you close it.
 
-The badge and the notifications of the sessions go once you are back in CodeAlta. A session is done when nothing goes on for it any more, its background jobs included; a sub-agent's end is told to the session that created it, not to you, but its questions are. **Settings > General > Notifications > When a session is done or waits for you** chooses the notification and the mark, the mark alone, or nothing. On macOS the notification needs CodeAlta started as an application (from the Applications folder, Launchpad, Spotlight or the Dock); started with `alta` in a terminal, it has the Dock badge alone.
+The badge and the notifications of the sessions go once you are back in CodeAlta; the [Explorer](#explorer) keeps a dot on such a session until you show it, whatever the setting below. A session is done when nothing goes on for it any more, its background jobs included; a sub-agent's end is told to the session that created it, not to you, but its questions are. **Settings > General > Notifications > When a session is done or waits for you** chooses the notification and the mark, the mark alone, or nothing. On macOS the notification needs CodeAlta started as an application (from the Applications folder, Launchpad, Spotlight or the Dock); started with `alta` in a terminal, it has the Dock badge alone.

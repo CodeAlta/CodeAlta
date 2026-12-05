@@ -358,14 +358,18 @@ public sealed class ModelCatalogRpcTests
     }
 
     [TestMethod]
-    public async Task FailedProbeNamesAKnownReasonWithoutItsMessage()
+    [DataRow("claude-code-signed-out")]
+    [DataRow("copilot-sdk-signed-out")]
+    [DataRow("copilot-sdk-not-found")]
+    [DataRow("copilot-sdk-unavailable")]
+    public async Task FailedProbeNamesAKnownReasonWithoutItsMessage(string category)
     {
         await using var registry = new ModelProviderRegistry();
         var signedOut = new ModelProviderDescriptor(new("signed-out"), "Signed out");
         registry.RegisterOrReplace(signedOut, () => new ResultRuntime(signedOut, new ModelProviderProbeResult
         {
             ProviderId = signedOut.ProviderId, Availability = ModelProviderAvailability.Failed,
-            StatusMessage = "private provider diagnostic", ErrorCategory = "claude-code-signed-out",
+            StatusMessage = "private provider diagnostic", ErrorCategory = category,
         }));
         var other = new ModelProviderDescriptor(new("other"), "Other");
         registry.RegisterOrReplace(other, () => new ResultRuntime(other, new ModelProviderProbeResult
@@ -376,13 +380,13 @@ public sealed class ModelCatalogRpcTests
         var ready = new ModelProviderDescriptor(new("ready"), "Ready");
         registry.RegisterOrReplace(ready, () => new ResultRuntime(ready, new ModelProviderProbeResult
         {
-            ProviderId = ready.ProviderId, Availability = ModelProviderAvailability.Ready, ErrorCategory = "claude-code-signed-out",
+            ProviderId = ready.ProviderId, Availability = ModelProviderAvailability.Ready, ErrorCategory = category,
         }));
         var service = new ModelCatalogService(registry, new ModelProviderInitializationService(registry), "epoch");
 
         var result = await service.Probe(new("epoch", "signed-out"), default);
         Assert.AreEqual("Failed", result.Availability);
-        Assert.AreEqual("claude-code-signed-out", result.Reason);
+        Assert.AreEqual(category, result.Reason);
         Assert.IsFalse(JsonSerializer.Serialize(result).Contains("private", StringComparison.Ordinal));
 
         var unknown = await service.Probe(new("epoch", "other"), default);
@@ -393,11 +397,11 @@ public sealed class ModelCatalogRpcTests
 
         // The list of the providers and the models of one say it too: a signed-out provider is shown as such, not as failed.
         var listed = service.Providers(new("epoch")).Providers.ToDictionary(static provider => provider.Id, static provider => provider.Reason);
-        Assert.AreEqual("claude-code-signed-out", listed["signed-out"]);
+        Assert.AreEqual(category, listed["signed-out"]);
         Assert.IsNull(listed["other"]);
         Assert.IsNull(listed["ready"]);
         var models = await service.Models(new("epoch", "signed-out"), default);
-        Assert.AreEqual(("unavailable", "claude-code-signed-out"), (models.Status, models.Reason));
+        Assert.AreEqual(("unavailable", category), (models.Status, models.Reason));
         Assert.IsFalse(JsonSerializer.Serialize(service.Providers(new("epoch"))).Contains("private", StringComparison.Ordinal));
     }
 

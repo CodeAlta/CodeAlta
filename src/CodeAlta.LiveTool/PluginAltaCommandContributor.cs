@@ -18,6 +18,7 @@ public sealed class PluginAltaCommandContributor : IAltaCommandContributor
         "version",
         "ask",
         "project",
+        "artifact",
         "space",
         "session",
         "sandbox",

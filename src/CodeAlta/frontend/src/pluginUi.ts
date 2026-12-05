@@ -21,7 +21,9 @@ export type PluginContributionsView = Readonly<{ commands: readonly PluginComman
 export const noPluginContributions: PluginContributionsView = Object.freeze({ commands: Object.freeze([]), pickers: Object.freeze([]), regions: false });
 
 /** The pane a plugin command runs for. */
-export type PluginPane = Readonly<{ projectId: string | null; sessionId: string | null; busy: boolean; draftText: string | null }>;
+export type PluginPane = Readonly<{ projectId: string | null; sessionId: string | null; busy: boolean; draftText: string | null;
+  /** What the command is run with: the argument of the alternative of a status item that was chosen. */
+  argument?: string | null }>;
 
 /**
  * What the shell gives the parts of the window that show plugin content: the commands and pickers of the
@@ -44,13 +46,14 @@ export const PluginPaneContext = createContext<Partial<PluginPane> | undefined>(
 /**
  * A request the shell addresses to the composer of a session, as a `codealta:plugin` window event: to read
  * its draft and state before a plugin command runs (`state`), to do what a plugin asked (`send`,
- * `enqueue`, `steer`, `compact`, `draft`), or to write `text` at the caret of its prompt, as a skill chosen in the
- * search of the window is (`insert`). `sessionId` null means the composer of the focused pane. The
+ * `enqueue`, `steer`, `compact`, `draft`), or to write `text` at the caret of its prompt: the call of a skill, as one
+ * chosen in the search of the window (`insert`), or plain words the person asked for, as the message a page of an
+ * artifact proposed (`text`). `sessionId` null means the composer of the focused pane. The
  * composer that takes the request sets `handled`, and `result` when it did what was asked. `agentPromptId`
  * names the agent prompt a `send` or an `enqueue` goes with, when it is not the one the composer shows.
  */
 export type PluginComposerRequest = {
-  kind: "state" | "send" | "enqueue" | "steer" | "compact" | "draft" | "insert";
+  kind: "state" | "send" | "enqueue" | "steer" | "compact" | "draft" | "insert" | "text";
   sessionId: string | null; text: string | null; agentPromptId?: string | null;
   handled: boolean; result: boolean;
   /** Downstream owner acknowledgement; null is uncertain and must not release a host handoff claim. */

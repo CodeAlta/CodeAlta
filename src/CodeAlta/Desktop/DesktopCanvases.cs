@@ -144,6 +144,29 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
     /// <summary>The server of the scripts that canvases and other HTML of plugins bring: it answers the page from the plugins that are active.</summary>
     internal DesktopPluginModules Modules { get; }
 
+    /// <summary>
+    /// Makes a script of an active plugin loadable by the window, outside a canvas: the editor of a type of artifact.
+    /// </summary>
+    /// <param name="pluginKey">The key of the running plugin: the very one that brings the script, not another package of the same id.</param>
+    /// <param name="script">The script.</param>
+    /// <param name="spaceId">The space of what asks for the script; null for the space the window shows.</param>
+    /// <returns>
+    /// The path of its module; null when the plugin is not active, is not available in that space, or the script
+    /// cannot be served.
+    /// </returns>
+    internal string? PublishScriptOf(string pluginKey, PluginScript script, string? spaceId)
+    {
+        ArgumentNullException.ThrowIfNull(pluginKey);
+        ArgumentNullException.ThrowIfNull(script);
+        PluginRuntimeManager? runtime;
+        Func<string?> shownSpace;
+        lock (_gate) (runtime, shownSpace) = (_runtime, _shownSpace);
+        var plugin = runtime?.ActivePlugins.FirstOrDefault(candidate => candidate.Instance is not null && candidate.RuntimeContext.IsValid
+            && string.Equals(candidate.Descriptor.RuntimeKey, pluginKey, StringComparison.Ordinal));
+        if (plugin is null || !InSpace(runtime!, plugin, spaceId ?? shownSpace())) return null;
+        return Modules.Publish(DesktopPluginModules.OwnerOf(plugin), script);
+    }
+
     private IReadOnlyList<PluginModuleOwner> ActivePlugins()
     {
         PluginRuntimeManager? runtime;

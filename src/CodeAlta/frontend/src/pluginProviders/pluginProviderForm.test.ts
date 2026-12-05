@@ -80,10 +80,20 @@ test("an agent of no known brand is shown with the icon of its plugin, a known o
   assert.deepEqual(providerBrand({ key: "cursor", type: "acp", iconData: "javascript:alert(1)" }), { icon: null });
 });
 
+test("a Copilot SDK probe explains whether to sign in, check the download, or check the command", () => {
+  assert.equal(isSignedOut("copilot-sdk-signed-out"), true);
+  assert.match(providerProblem("copilot-sdk-signed-out")!, /not signed in/);
+  assert.match(providerProblem("copilot-sdk-not-found")!, /could not find or download Copilot/);
+  assert.match(providerProblem("copilot-sdk-unavailable")!, /Check its command/);
+});
+
 test("the sign-in command is written for the shell of the system", () => {
   assert.equal(terminalCommandLine(["C:\\Program Files\\copilot.exe", "login"], [], true), "& 'C:\\Program Files\\copilot.exe' login");
   assert.equal(terminalCommandLine(["npx", "--yes", "@scope/agent@1.0", "--login"], [{ name: "A", value: "x y" }], true), "$env:A='x y'; npx --yes @scope/agent@1.0 --login");
   assert.equal(terminalCommandLine(["/usr/bin/agent", "log in"], [{ name: "A", value: "1" }], false), "A=1 /usr/bin/agent 'log in'");
+  assert.equal(terminalCommandLine(["agent", "--login"], [{ name: "BAD;NAME", value: "1" }, { name: "NEWLINE", value: "a\nb" }, { name: "GOOD_1", value: "ok" }], true), "$env:GOOD_1='ok'; agent --login");
+  assert.equal(terminalCommandLine(["copilot", "login"], [{ name: "COPILOT_HOME", value: "C:\\Users\\me\\.alta\\plugin-data\\acp\\copilot-2" }], true), "$env:COPILOT_HOME='C:\\Users\\me\\.alta\\plugin-data\\acp\\copilot-2'; copilot login");
+  assert.equal(terminalCommandLine(["copilot", "login"], [{ name: "COPILOT_HOME", value: "C:\\Users\\O\u2019Connor\\copilot" }], true), "$env:COPILOT_HOME='C:\\Users\\O\u2019\u2019Connor\\copilot'; copilot login");
   assert.equal(terminalCommandLine([], [], false), "");
 });
 

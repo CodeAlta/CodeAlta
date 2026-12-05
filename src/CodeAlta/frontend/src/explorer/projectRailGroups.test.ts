@@ -148,3 +148,11 @@ test("while the list is filtered, a repository whose projects do not match is le
   const projects = [project("solo")];
   assert.deepEqual(shape(projectRailGroups(projects, 0, [label("contoso.backend", ["billing"], { repository: "contoso" })], false)), []);
 });
+
+test("artifact sub-projects do not wrap their parent repository into a monorepo group", () => {
+  const artifact: WorkspaceProject = { ...sub("shaders", "codealta", "/codealta/artifacts/shaders"), artifact: "page" };
+  assert.deepEqual(projectRailGroups([project("codealta"), artifact, project("solo")], 0, []), []);
+  // When labels exist, the artifact stays nested inside its parent project rather than appearing in "other".
+  const groups = projectRailGroups([project("codealta"), artifact, project("solo")], 0, [label("work", ["codealta"])]);
+  assert.deepEqual(shape(groups), ["work@0:codealta", "other:solo"]);
+});

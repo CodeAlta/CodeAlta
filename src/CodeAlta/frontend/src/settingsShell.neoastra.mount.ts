@@ -193,6 +193,11 @@ const choices = (request: { expectedEpoch: string; sessionId: string }) => ({ st
   prompts: [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }],
   models: [{ id: "old", name: "Old", efforts: ["Low"], imageInput: false, startEffort: "Low" }, ...(localStorage.getItem("settingsFixtureNewChoices") === "true"
     ? [{ id: "new", name: "New", efforts: ["High"], imageInput: true, startEffort: "High" }] : [])] });
+// The built-in browser is not on this system here.
+const browserUnsupported = async () => ({ status: "unsupported", session: null, pageId: null });
+export const browser = { state: browserUnsupported, open: browserUnsupported, close: browserUnsupported, select: browserUnsupported, move: browserUnsupported,
+  navigate: browserUnsupported, command: browserUnsupported, answerDialog: browserUnsupported, place: async () => ({ status: "unsupported" }),
+  capture: async () => ({ status: "unsupported", data: null, mediaType: null, width: 0, height: 0 }) };
 // The disk usage measures nothing here.
 export const diskUsage = { last: async () => ({ status: "unavailable", measurement: null, running: false, current: false }), scan: unavailable, clean: unavailable };
 export const boot = { status: async () => ({ state: owned() ? "owned" : "catalog", hostAvailable: owned(),

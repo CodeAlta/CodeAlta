@@ -40,6 +40,12 @@ public sealed record PluginProviderSetting(string Key, string Label, PluginProvi
 
     /// <summary>Gets whether the form shows the field read-only: the plugin writes it (a version it installed).</summary>
     public bool ReadOnly { get; init; }
+
+    /// <summary>
+    /// Gets whether duplicating a provider leaves this setting unset on the copy: a folder, a token or an environment
+    /// that belongs to the account of the source.
+    /// </summary>
+    public bool OmitOnDuplicate { get; init; }
 }
 
 /// <summary>
@@ -480,6 +486,13 @@ public sealed record PluginModelProviderContribution
 
     /// <summary>Gets the catalog of providers the Add provider dialog lists, or <see langword="null" />.</summary>
     public IPluginProviderCatalog? Catalog { get; init; }
+
+    /// <summary>
+    /// Gets what adjusts the settings of a new provider that runs alongside another of the same type or catalog entry
+    /// (a duplicate, or a catalog entry added again): given the key of the new provider and its settings, returns values
+    /// to write into its section, or <see langword="null" /> to change nothing.
+    /// </summary>
+    public Func<string, IReadOnlyDictionary<string, object?>, IReadOnlyDictionary<string, object?>>? PrepareAdditionalInstance { get; init; }
 
     /// <summary>Gets a message that says why the contribution is not valid, or <see langword="null" /> when it is.</summary>
     /// <returns>The reason, in a sentence.</returns>

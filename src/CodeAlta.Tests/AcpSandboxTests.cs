@@ -73,6 +73,71 @@ public sealed class AcpSandboxTests
         Assert.IsTrue(host.Ended);
     }
 
+    [TestMethod]
+    public async Task ASandboxedSession_LeavesHostDataDirectoryOutAndUsesOwnHome()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "codealta-acp-sandbox-datadir-" + Guid.NewGuid().ToString("N"));
+        var dataDir = Path.Combine(tempRoot, "host-profile");
+        var fakeExe = Path.Combine(tempRoot, OperatingSystem.IsWindows() ? "agy.exe" : "antigravity");
+        Directory.CreateDirectory(tempRoot);
+        File.WriteAllText(fakeExe, string.Empty);
+        await using var endpoints = new CodeAlta.Agent.Harness.LoopbackHarnessToolEndpoints();
+        try
+        {
+            var agent = new AcpFakeAgent();
+            var host = new FakeHost(agent);
+            var settings = new AcpAgentSettings(fakeExe, ["acp"], new Dictionary<string, string> { ["EXTRA"] = "1" }, "antigravity-acp", "1.5.24")
+            {
+                DataDirectory = dataDir,
+            };
+            var options = new AcpRuntimeOptions
+            {
+                ProviderKey = "antigravity-work",
+                AgentName = "Google Antigravity Work",
+                Agent = settings,
+                Quirks = AcpAgentQuirks.For(settings),
+                ToolEndpoints = endpoints,
+                ProbeDirectory = Path.Combine(tempRoot, ".probe"),
+                ConnectionFactory = AcpProcessConnectionFactory.Instance,
+            };
+            await using var runtime = new AcpModelProviderRuntime(
+                new CodeAlta.Agent.ModelProviderDescriptor(new CodeAlta.Agent.ModelProviderId("antigravity-work"), "Google Antigravity Work", "acp"),
+                options,
+                new AcpModelCacheStore(Path.Combine(tempRoot, ".models")));
+            var executor = (AcpTurnExecutor)runtime.CreateTurnExecutor();
+            await executor.ExecuteTurnAsync(
+                new AgentTurnRequest
+                {
+                    Provider = runtime.RuntimeDescriptor,
+                    ProviderId = new CodeAlta.Agent.ModelProviderId("antigravity-work"),
+                    SessionId = "s1",
+                    RunId = new CodeAlta.Agent.AgentRunId("r1"),
+                    WorkingDirectory = tempRoot,
+                    Conversation = [new AgentConversationMessage(AgentConversationRole.User, [new AgentMessagePart.Text("hi")])],
+                    Tools = [],
+                    State = new AgentSessionState { SessionId = "s1", UpdatedAt = DateTimeOffset.UtcNow },
+                    ProcessHost = host,
+                },
+                static (_, _) => ValueTask.CompletedTask,
+                static (_, _) => ValueTask.CompletedTask,
+                CancellationToken.None);
+
+            var launch = host.Launch!;
+            Assert.AreEqual("acp-antigravity-work", launch.OwnHome);
+            CollectionAssert.AreEqual(new[] { "acp" }, launch.Arguments.ToArray(), "Host --gemini-dir must not be passed into a sandbox.");
+            Assert.IsFalse(launch.Environment.ContainsKey("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), "Host data_dir isolation env must not be applied inside a sandbox.");
+            Assert.AreEqual("1", launch.Environment["EXTRA"]);
+            Assert.IsFalse(Directory.Exists(dataDir), "Host data_dir must not be created for a sandboxed run.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
     // A host that runs the fake agent on pipes, as the sandbox runs a process, and records what it was asked to start.
     private sealed class FakeHost(AcpFakeAgent agent) : IAgentProcessHost
     {
