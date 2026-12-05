@@ -69,8 +69,10 @@ internal static class AgentJournalJoinedRecords
         foreach (var (cutOffset, length) in cuts)
         {
             // Blank lines, each short enough for the readers that tell a blank line by its end (AgentJournalRecordText).
+            // The first byte is a line feed too: it ends the whole record that the bytes may follow.
             var blank = new byte[length];
             blank.AsSpan().Fill((byte)' ');
+            blank[0] = (byte)'\n';
             for (var end = length - 1; end >= 0; end -= BlankLineBytes)
             {
                 blank[end] = (byte)'\n';
@@ -173,8 +175,8 @@ internal static class AgentJournalJoinedRecords
     }
 
     // The bytes of a line to overwrite so that the event that ends it starts a line of its own: the cut record before
-    // it, or the carriage return alone when the record before it is whole (the cut fell between its carriage return
-    // and its line feed). False for any other line: nothing a reader can read is ever overwritten.
+    // it, or only what follows a whole record there (zeros in place of its line end, or its carriage return when the
+    // cut fell before its line feed). False for any other line: nothing a reader can read is ever overwritten.
     private static bool TryFindCut(ReadOnlySpan<byte> line, out int start, out int length)
     {
         start = length = 0;
@@ -200,11 +202,23 @@ internal static class AgentJournalJoinedRecords
                 continue;
             }
 
+            // What precedes the event may be a whole record whose line end was never written: zeros stand for it, or a
+            // carriage return is all of it. That record stays, and only what follows it is overwritten.
             var before = line[..at];
-            if (before[^1] == (byte)'\r')
+            var kept = before.TrimEnd((byte)0);
+            var record = kept.Length > 0 && kept[^1] == (byte)'\r' ? kept[..^1] : kept;
+            if (record.Length > 0 && IsWholeRecord(record))
             {
-                if (!IsWholeRecord(before[..^1]))
+                if (kept.Length < at)
                 {
+                    start = kept.Length;
+                    length = at - kept.Length;
+                    return true;
+                }
+
+                if (record.Length == kept.Length)
+                {
+                    // Nothing between the two records: no byte can be given to a line end.
                     return false;
                 }
 
@@ -214,8 +228,8 @@ internal static class AgentJournalJoinedRecords
                 return true;
             }
 
-            // A whole record before the event has no byte to spare for a line end, and other line ends are not ours.
-            if (before.Contains((byte)'\r') || IsWholeRecord(before))
+            // Other line ends are not ours.
+            if (before.Contains((byte)'\r'))
             {
                 return false;
             }

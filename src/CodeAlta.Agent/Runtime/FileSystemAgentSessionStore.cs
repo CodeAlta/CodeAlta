@@ -1099,24 +1099,6 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>
-    /// Gets the length of the journal of a session that is read again to go on, once it ends with a whole record: what
-    /// the session appends from then on starts at that length. A record its last writer left unfinished is removed
-    /// first, as before any write, so that none of the records to come lies before the length.
-    /// </summary>
-    /// <param name="sessionId">The session.</param>
-    /// <param name="cancellationToken">Cancels the lookup.</param>
-    /// <returns>The length in bytes, or null when the session has no journal.</returns>
-    /// <exception cref="ArgumentException"><paramref name="sessionId"/> is empty.</exception>
-    /// <exception cref="IOException">The journal cannot be read or written.</exception>
-    internal async Task<long?> GetResumedJournalLengthAsync(string sessionId, CancellationToken cancellationToken)
-    {
-        var path = await TryGetSessionFilePathAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        if (path is null) return null;
-        return await _journalFile.WithPathLockAsync(path,
-            async () => (await _journalFile.EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false))?.Length, cancellationToken).ConfigureAwait(false);
-    }
-
     /// <summary>Creates the snapshot record of a session state, as <see cref="UpsertStateAsync"/> appends it.</summary>
     /// <param name="providerId">The provider of the session.</param>
     /// <param name="state">The state.</param>
@@ -1740,6 +1722,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             ?? throw new InvalidOperationException($"Path '{path}' did not resolve to a parent directory.");
         Directory.CreateDirectory(directory);
         await SeedMetadataProjectionFromCacheAsync(path, cancellationToken).ConfigureAwait(false);
+        await TrustIndexedEndAsync(path, cancellationToken).ConfigureAwait(false);
 
         var result = default(JournalAppend);
         await _journalFile.AppendLinesTrackedAsync(

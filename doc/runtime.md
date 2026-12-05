@@ -131,12 +131,14 @@ rewind count), `local.sessionState` (provider state, compaction, loaded skills, 
 and the session-view records `codealta.sessionHeader` (first line: scope, working directory, space) and
 `codealta.sessionState` (local state: selection, queue, tier, archive, permission mode, options). An append is one write: a
 crash leaves all records of an append or none. A power loss can still leave a last record without its line end, cut
-anywhere or replaced by zeros: every reader leaves that record out, and the next write removes it before it writes
-(a record that is whole only gets its line end), so that it never ends up inside the journal. A malformed record that
-has its line end is an error for the readers of pages, and a writer of notes refuses to append after one. The one
-exception is the line a version before 5.0 left by appending after a cut record, which holds the cut record and then a
-whole one: the read that meets it overwrites the cut record with spaces and a line feed, so that no byte moves, and
-reads again.
+anywhere or replaced by zeros. Every reader leaves that record out. A write removes it first (a record that is whole
+only gets its line end) when it looks at the end of the journal, which it does unless the journal file wrote the
+journal last or the session index read it to its end at the stamp it has now: a write of normal operation reads no
+journal. So a cut record can still be followed by a write, when zeros took its place under a length the index had
+recorded, as it was by every write of a version before 5.0: the line then holds the cut record and a whole one. The
+read that meets such a line overwrites the cut record with line feeds and spaces, so that no byte moves, and reads
+again. Any other malformed record that has its line end is an error for the readers of pages, and a writer of notes
+refuses to append after one.
 
 **Normal operation never reads a journal.** Journals grow to hundreds of megabytes, and listing, sending, notes,
 `alta` queries and bookmarks run constantly. So the journal is projected into the application database (see

@@ -108,6 +108,45 @@ public sealed partial class FileSystemAgentSessionStore
         return replaced;
     }
 
+    /// <summary>
+    /// Before a write to a journal: tells the journal file that the journal ends with a line end, when the index read it
+    /// to its end at the stamp it has now. The write then opens no journal to look at its end, as a write of normal
+    /// operation reads none; without such a row the end is looked at, as a journal the index does not cover is read.
+    /// </summary>
+    /// <param name="path">The journal.</param>
+    /// <param name="cancellationToken">Cancels the read of the index.</param>
+    /// <returns>A task that completes once the row was read.</returns>
+    /// <remarks>
+    /// The stamp cannot tell a journal whose last bytes a power loss replaced by zeros while its length stayed: a
+    /// write then follows the zeros, and the read that meets that line repairs it (<c>SeparateJoinedRecordsAsync</c>).
+    /// </remarks>
+    internal async Task TrustIndexedEndAsync(string path, CancellationToken cancellationToken)
+    {
+        if (JournalIndex is not { } index || _journalFile.IsEndKnown(path))
+        {
+            return;
+        }
+
+        var fullPath = Path.GetFullPath(path);
+        if (GetFileStamp(fullPath) is not { } stamp)
+        {
+            return;
+        }
+
+        try
+        {
+            if (await index.ReadRowAsync(IndexKey(fullPath), cancellationToken).ConfigureAwait(false) is { Supported: true } row
+                && IsIndexOf(row, fullPath, stamp.Length, stamp.LastWriteTimeUtc.Ticks) && row.EndOffset == row.Length)
+            {
+                _journalFile.TrustEnd(fullPath, new JournalStamp(stamp.LastWriteTimeUtc, stamp.Length));
+            }
+        }
+        catch (Exception exception) when (exception is AgentSessionCacheLockedException or IOException)
+        {
+            // Without the row, the end of the journal is looked at.
+        }
+    }
+
     private static async Task<bool> HasIndexGuardAsync(Stream stream, AgentSessionJournalIndexRow row, CancellationToken cancellationToken)
     {
         if (row.Guard.Length > row.EndOffset)

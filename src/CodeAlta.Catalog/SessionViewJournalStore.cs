@@ -159,6 +159,9 @@ public sealed partial class SessionViewJournalStore
         // Only the stamp and the header of the row are compared: its state record is not read.
         var row = await TryReadStateRowAsync(session.SessionId, path, cancellationToken, withState: false).ConfigureAwait(false);
         var compact = CompactForJournal(state);
+        // Nor is its end looked at, when the index read the journal to its end as it is.
+        var store = CreateSessionStore();
+        await store.TrustIndexedEndAsync(path, cancellationToken).ConfigureAwait(false);
         var append = await _journalFile.AppendLinesWithRequiredFirstLineTrackedAsync(
                 path,
                 CreateHeaderEvent(session).ToJson(),
@@ -168,7 +171,7 @@ public sealed partial class SessionViewJournalStore
                 stamp => row is { HeaderRead: true, HeaderJson: not null } && stamp is { } current && row.Stamp == ToCacheStamp(current),
                 cancellationToken)
             .ConfigureAwait(false);
-        await CreateSessionStore().AdvanceIndexAsync(path, append.ToAppend(), cancellationToken).ConfigureAwait(false);
+        await store.AdvanceIndexAsync(path, append.ToAppend(), cancellationToken).ConfigureAwait(false);
         // The journal is written: the row follows it, with the stamp the journal has just after the record, in one write.
         // A row that was not the projection of the journal before (another writer changed it) is projected again.
         await _sessionCache.UpsertSessionViewStateAsync(

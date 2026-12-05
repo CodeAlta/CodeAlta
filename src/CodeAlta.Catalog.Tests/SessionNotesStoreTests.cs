@@ -30,18 +30,40 @@ public sealed class SessionNotesStoreTests
         Assert.AreEqual(1, notifications);
     }
 
+    // A record without its line end is one its writer did not finish (a crash, a power loss): the notes are written
+    // in its place, as any write removes it first.
     [TestMethod]
-    [DataRow("{\"$type\":\"notes\",\"markdown\":\"truncated", false)]
-    [DataRow("{\"$type\":\"notes\",\"markdown\":\"truncated", true)]
-    [DataRow("not-json", false)]
-    [DataRow("not-json", true)]
-    public async Task AppendNotes_RefusesMalformedTailWithoutChangingUserBytes(string tail, bool newline)
+    [DataRow("{\"$type\":\"notes\",\"markdown\":\"truncated")]
+    [DataRow("not-json")]
+    public async Task AppendNotes_AfterACutLastRecord_RemovesItAndWritesTheNotes(string tail)
     {
         using var fixture = new Fixture();
         await fixture.SeedAsync();
         var store = fixture.Catalog.JournalStore.CreateSessionStore();
         await store.AppendNotesAsync(Note("retained"), () => Task.CompletedTask);
-        await File.AppendAllTextAsync(fixture.Path, tail + (newline ? "\n" : string.Empty));
+        var whole = await File.ReadAllBytesAsync(fixture.Path);
+        await File.AppendAllTextAsync(fixture.Path, tail);
+        var notified = false;
+
+        await store.AppendNotesAsync(Note("after the cut"), () => { notified = true; return Task.CompletedTask; });
+
+        Assert.IsTrue(notified);
+        Assert.AreEqual("after the cut", (await store.ReadLatestNotesAsync("notes"))!.Markdown);
+        var bytes = await File.ReadAllBytesAsync(fixture.Path);
+        CollectionAssert.AreEqual(whole, bytes[..whole.Length]);
+        Assert.IsFalse(System.Text.Encoding.UTF8.GetString(bytes).Contains(tail, StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow("{\"$type\":\"notes\",\"markdown\":\"truncated")]
+    [DataRow("not-json")]
+    public async Task AppendNotes_RefusesMalformedTailWithoutChangingUserBytes(string tail)
+    {
+        using var fixture = new Fixture();
+        await fixture.SeedAsync();
+        var store = fixture.Catalog.JournalStore.CreateSessionStore();
+        await store.AppendNotesAsync(Note("retained"), () => Task.CompletedTask);
+        await File.AppendAllTextAsync(fixture.Path, tail + "\n");
         var before = await File.ReadAllBytesAsync(fixture.Path);
         var notified = false;
 

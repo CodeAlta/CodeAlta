@@ -108,7 +108,8 @@ public sealed partial class FileSystemAgentSessionStore
         {
             var history = new List<AgentEvent>();
             await using var file = await OpenReadStreamAsync(path, cancellationToken).ConfigureAwait(false);
-            await using var stream = new JournalPrefixStream(file, end);
+            // A length noted before a write removed a cut last record: the records written since start before it.
+            await using var stream = new JournalPrefixStream(file, _journalFile.EndBeforeRemovedRecord(path, end));
             await foreach (var @event in ReadJournalEventsAsync(stream, tolerateIncompleteTail: true, cancellationToken).ConfigureAwait(false))
             {
                 if (@event is AgentRawEvent { BackendEventType: SessionSummaryEventType or SessionStateEventType or CodeAltaSessionHeaderEventType or CodeAltaSessionStateEventType })

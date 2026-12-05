@@ -152,6 +152,37 @@ public sealed class AgentSessionJournalFileTests
         await File.WriteAllTextAsync(path, "{\"a\":1}\r\n{\"b\":2}\r", encoding).ConfigureAwait(false);
         await new AgentSessionJournalFile().AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
         Assert.AreEqual("{\"a\":1}\r\n{\"b\":2}\r\n{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+
+        // Zeros stand for the line end that was never written, after the carriage return or in place of both: only they go.
+        await File.WriteAllTextAsync(path, "{\"a\":1}\n{\"b\":2}\0\0\0", encoding).ConfigureAwait(false);
+        await new AgentSessionJournalFile().AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
+        Assert.AreEqual("{\"a\":1}\n{\"b\":2}" + Environment.NewLine + "{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+        await File.WriteAllTextAsync(path, "{\"a\":1}\r\n{\"b\":2}\r\0\0", encoding).ConfigureAwait(false);
+        await new AgentSessionJournalFile().AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
+        Assert.AreEqual("{\"a\":1}\r\n{\"b\":2}\r\n{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+    }
+
+    // A write of normal operation reads no journal: one whose end a store vouches for, or that this instance wrote last,
+    // is appended to while nothing can open it for reading.
+    [TestMethod]
+    public async Task Append_ToAJournalWhoseEndIsKnown_OpensNoJournalForReading()
+    {
+        using var temp = TestTempDirectory.Create();
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        var path = Path.Combine(temp.Path, "journal.jsonl");
+        await File.WriteAllTextAsync(path, "{\"a\":1}" + Environment.NewLine, encoding).ConfigureAwait(false);
+        var file = new AgentSessionJournalFile();
+        Assert.IsFalse(file.IsEndKnown(path));
+        file.TrustEnd(path, JournalStamp.Read(path)!.Value);
+        Assert.IsTrue(file.IsEndKnown(path));
+
+        await using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Write))
+        {
+            await file.AppendLinesAsync(path, ["{\"b\":2}"], encoding, CancellationToken.None).WithinAsync(TestTime.Seconds(30)).ConfigureAwait(false);
+            await file.AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).WithinAsync(TestTime.Seconds(30)).ConfigureAwait(false);
+        }
+
+        Assert.AreEqual(string.Concat(new[] { "{\"a\":1}", "{\"b\":2}", "{\"c\":3}" }.Select(static line => line + Environment.NewLine)), await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
     }
 
     // A record larger than a page of the history is not taken for a cut one because of its size: a reader of the whole
@@ -220,19 +251,24 @@ public sealed class AgentSessionJournalFileTests
             // A whole record and the next one with nothing between them: no byte can be given to a line end.
             other + whole + "\n",
             longCut + other + "\n",
+            // Zeros stand for the line end of a whole record, after its carriage return or in place of both: it is kept.
+            other + "\0\0\0" + whole + "\n",
+            other + "\r\0\0" + whole + "\n",
             cut,
         ];
         string[] separated =
         [
             lines[0],
-            new string(' ', cut.Length - 1) + "\n" + whole + "\r\n",
+            "\n" + new string(' ', cut.Length - 2) + "\n" + whole + "\r\n",
             lines[2],
-            new string(' ', zeros.Length - 1) + "\n" + whole + "\n",
+            "\n" + new string(' ', zeros.Length - 2) + "\n" + whole + "\n",
             lines[4],
             other + "\n" + whole + "\r\n",
             lines[6],
-            new string(' ', 175) + "\n" + new string(' ', 511) + "\n" + new string(' ', 511) + "\n" + other + "\n",
-            lines[8],
+            "\n" + new string(' ', 174) + "\n" + new string(' ', 511) + "\n" + new string(' ', 511) + "\n" + other + "\n",
+            other + "\n \n" + whole + "\n",
+            other + "\r\n\n" + whole + "\n",
+            lines[10],
         ];
         var path = Path.Combine(temp.Path, "journal.jsonl");
         await File.WriteAllTextAsync(path, string.Concat(lines), encoding).ConfigureAwait(false);
