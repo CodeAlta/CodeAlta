@@ -8,6 +8,28 @@ namespace CodeAlta.Tests;
 public sealed class FileSystemAgentSessionStoreTests
 {
     [TestMethod]
+    public async Task DeleteSessionAsync_DoesNotFollowAShardDirectoryOutsideTheSessionsRoot()
+    {
+        if (!TestLinks.CanCreateSymbolicLinks) Assert.Inconclusive("This process cannot create symbolic links.");
+        using var temp = TestTempDirectory.Create();
+        var layout = new AgentRuntimePathLayout(Path.Combine(temp.Path, "profile"));
+        var store = new FileSystemAgentSessionStore(layout);
+        var session = CreateSession("linked-session", createdAt: "2026-04-05T10:00:00+00:00", updatedAt: "2026-04-05T11:00:00+00:00");
+        await store.UpsertSessionAsync(session).ConfigureAwait(false);
+        var journal = layout.GetSessionFilePath(session.SessionId, session.CreatedAt);
+        var shard = Path.GetDirectoryName(journal)!;
+        var outside = Path.Combine(temp.Path, "unrelated");
+        Directory.Move(shard, outside);
+        Directory.CreateSymbolicLink(shard, outside);
+        try
+        {
+            Assert.IsFalse(await store.DeleteSessionAsync(session.SessionId).ConfigureAwait(false));
+            Assert.IsTrue(File.Exists(Path.Combine(outside, Path.GetFileName(journal))));
+        }
+        finally { Directory.Delete(shard); }
+    }
+
+    [TestMethod]
     public async Task UpsertSessionAndStateAsync_PersistsSessionJournalSnapshotsAndListsMostRecentFirst()
     {
         using var temp = TestTempDirectory.Create();
