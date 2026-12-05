@@ -4,8 +4,8 @@ import { Button } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { sourceBlocks, sourceLinesAttribute } from "../markdownSourceLines";
 import { useShellLanguage } from "../shellLanguage";
-import { createReviewDrafts, useReviewDrafts, type ReviewDraft, type ReviewDrafts } from "./reviewDrafts";
-import { blockCommented, blockRange, neighbourThread, orderThreads, placementBlock, textLines, type ReviewThread, type SourceBlock } from "./reviewThreads";
+import { createReviewDrafts, draftLines, useReviewDrafts, type ReviewDraft, type ReviewDrafts } from "./reviewDrafts";
+import { blockCommented, blockRange, lastCommentableLine, neighbourThread, orderThreads, placementBlock, textLines, type ReviewThread, type SourceBlock } from "./reviewThreads";
 import { ReviewCommentEditor, ReviewThreadCard, threadLabel, type ReviewThreadActions } from "./ReviewThreadCard";
 
 type Lines = Readonly<{ startLine: number; endLine: number }>;
@@ -120,8 +120,13 @@ export function useMarkdownBlockComments({ container, source, path, threads, act
       groups.set(after, group);
     }
     for (const [after, group] of groups) {
-      // A thread past the last block (the text was cut) goes at the end of the document.
-      if (after === document) { for (const host of group) if (host.parentElement !== document || host.nextSibling) document.append(host); continue; }
+      // What is past the last block (the text was cut) goes at the end of the document, in order. Nothing moves when
+      // it is there already: a move is a change of the document, which places everything again.
+      if (after === document) {
+        const last = Array.from(document.children).slice(-group.length);
+        if (group.some((host, index) => last[index] !== host)) document.append(...group);
+        continue;
+      }
       let previous: Element = after;
       for (const host of group) { if (previous.nextSibling !== host) previous.after(host); previous = host; }
     }
@@ -294,23 +299,25 @@ export function useMarkdownBlockComments({ container, source, path, threads, act
       onClick={event => clicked(hovered.lines, event.shiftKey)} />}
     {hovered && !canAdd && blocked && <span className="review-block-blocked" style={{ top: hovered.top }} title={blocked}><AppIcon name="info" size={12} /></span>}
   </div> : null;
+  // A comment being written is on its lines, or on the last ones of a text that got shorter: the host takes no line past its end.
+  const lastLine = useMemo(() => { const lines = source.split(/\r\n|\r|\n/u); return lastCommentableLine(lines.length, lines[lines.length - 1] === ""); }, [source]);
   const portals = !container ? null : <>
     {placed.map(thread => createPortal(<ReviewThreadCard thread={thread} actions={actions} drafts={drafts} original={textLines(source, thread.startLine, thread.endLine)}
       cardRef={card => { if (card) cards.current.set(thread.id, card); else cards.current.delete(thread.id); }} onLeave={() => backToBlock(thread.endLine)} />,
       hostFor(thread.id), thread.id))}
-    {onAdd && composers.map(draft => { const key = composerKey(draft), kept = drafts.text(draft.id); return createPortal(<div onFocus={() => { extended.current = draft.id; }}><ReviewCommentEditor
-      label={threadLabel(t, draft, path)} lines={draft} autoFocus={false} editorRef={box => { if (box) boxes.current.set(draft.id, box); else boxes.current.delete(draft.id); }}
-      original={textLines(source, draft.startLine, draft.endLine)} suggestButton={false}
+    {onAdd && composers.map(draft => { const key = composerKey(draft), lines = draftLines(draft, lastLine), kept = drafts.text(draft.id); return createPortal(<div onFocus={() => { extended.current = draft.id; }}><ReviewCommentEditor
+      label={threadLabel(t, lines, path)} lines={lines} autoFocus={false} busy={draft.saving} editorRef={box => { if (box) boxes.current.set(draft.id, box); else boxes.current.delete(draft.id); }}
+      original={textLines(source, lines.startLine, lines.endLine)} suggestButton={false}
       initialBody={kept.body} initialSuggestion={kept.suggestion} onDraft={(body, suggestion) => drafts.write(draft.id, { body, suggestion })}
       actions={controls => <>
         <Button size="small" variant="minimal" icon={<AppIcon name="edit" size={12} />} disabled={controls.saving} onClick={controls.suggest}>{t("Suggest edit")}</Button>
         <Button size="small" variant="minimal" icon={<AppIcon name="trash" size={12} />} disabled={controls.saving} title={t("Suggest deleting these lines")}
           onClick={() => controls.save("")}>{t("Delete block")}</Button>
       </>}
-      onCancel={() => { drafts.remove(draft.id); backToBlock(draft.startLine); }}
+      onCancel={() => { drafts.remove(draft.id); backToBlock(lines.startLine); }}
       onSave={async (body, suggestion) => {
-        const done = await onAdd({ startLine: draft.startLine, endLine: draft.endLine }, body, suggestion);
-        if (done) { drafts.remove(draft.id); requestAnimationFrame(() => backToBlock(draft.endLine)); }
+        const done = await drafts.save(draft.id, () => onAdd(lines, body, suggestion));
+        if (done) requestAnimationFrame(() => backToBlock(lines.endLine));
         return done;
       }} /></div>, hostFor(key), key); })}
   </>;

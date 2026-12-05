@@ -334,13 +334,13 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
     {onAdd && composers.map(draft => {
       const key = composerKey(draft), lines = model ? draftLines(draft, lastCommentable(model)) : draft, kept = drafts.text(draft.id);
       return createPortal(<Measured onHeight={height => sized(key, height)} onFocus={() => { extended.current = draft.id; }}>
-        <ReviewCommentEditor label={threadLabel(t, lines, path)} lines={lines} autoFocus={false} original={model ? lineText(model, lines) : ""}
+        <ReviewCommentEditor label={threadLabel(t, lines, path)} lines={lines} autoFocus={false} busy={draft.saving} original={model ? lineText(model, lines) : ""}
           editorRef={box => { if (box) boxes.current.set(draft.id, box); else boxes.current.delete(draft.id); }}
           initialBody={kept.body} initialSuggestion={kept.suggestion} onDraft={(body, suggestion) => drafts.write(draft.id, { body, suggestion })}
           onCancel={() => { drafts.remove(draft.id); backToLine(lines.startLine); }}
           onSave={async (body, suggestion) => {
-            const done = await onAdd(lines, body, suggestion);
-            if (done) { drafts.remove(draft.id); backToLine(lines.endLine + 1); }
+            const done = await drafts.save(draft.id, () => onAdd(lines, body, suggestion));
+            if (done) backToLine(lines.endLine + 1);
             return done;
           }} />
       </Measured>, nodeFor(key), key);

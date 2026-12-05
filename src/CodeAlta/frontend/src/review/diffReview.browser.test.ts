@@ -413,6 +413,8 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await evaluate(`document.activeElement.select()`);
       await type("First words, and more");
       await until(`${writing} === "[true,false]"`, writing);
+      // The card being edited grew with its text, and pushed the one below: it is clicked once the diff is drawn again.
+      await frames();
       await clickOn(button(answered, "Reply"));
       await until(`document.activeElement === ${card(answered)}.querySelector(".review-reply textarea")`, active);
       await type("Because of the caller");
@@ -443,21 +445,110 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await are(["Comment on line 20 of b.txt", "On a line that goes"]);
       await under("new", null, 20);
       assert.equal(await value(writing), "[false,true]");
+      await clickOn(box("Comment on line 20 of b.txt"));
+      await until(`document.activeElement === ${box("Comment on line 20 of b.txt")}`, active);
+      await key("Enter", ctrl);
+      await until(`!!${threadWith("On a line that goes")}`);
+      assert.deepEqual(await placeOf("On a line that goes"), ["b.txt", "new", 20, 20]);
+      await are();
 
-      // The file has no changes any more: the comment is with the comments on files without changes, where it is written.
+      // The file has no changes any more: the comment being written on it is with the comments on files without changes.
+      await begin(5, "Comment on line 5 of b.txt", "On a file that goes");
       await evaluate(`${f}.play({ files: ["a.txt"] })`);
       await clickOn(`${panel}.querySelector(".changes-refresh")`);
       await until(`!${row("b.txt")} && ${diffOf("a.txt")}`, `${panel}.querySelector(".changes-rows")?.textContent`, testLimit(10_000));
       await clickOn(`[...${panel}.querySelectorAll(".changes-side-view")].find(tab => tab.textContent.startsWith("Comments"))`);
       const kept = `${panel}.querySelector(".changes-comments-elsewhere .review-editor textarea")`;
-      await until(`${kept}?.value === "On a line that goes"`, `${panel}.querySelector(".changes-comments")?.textContent`);
-      assert.equal(await value(`${kept}.getAttribute("aria-label")`), "Comment on line 51 of b.txt");
+      await until(`${kept}?.value === "On a file that goes"`, `${panel}.querySelector(".changes-comments")?.textContent`);
+      assert.equal(await value(`${kept}.getAttribute("aria-label")`), "Comment on line 5 of b.txt");
+      // No file has changes any more: there is no list of files, and the comments are still within reach, where it is written.
+      await evaluate(`${f}.play({ files: [] })`);
+      await clickOn(`${panel}.querySelector(".changes-refresh")`);
+      await until(`!${panel}.querySelector(".changes-file") && ${panel}.querySelector(".changes-empty")?.textContent.includes("No changes")`, `${panel}.textContent`, testLimit(10_000));
+      await until(`${kept}?.value === "On a file that goes" && !!${kept}.offsetParent`, `${panel}.querySelector(".changes-files")?.textContent`);
       await clickOn(kept);
       await until(`document.activeElement === ${kept}`, active);
       await key("Enter", ctrl);
-      await until(`!!${threadWith("On a line that goes")} && !${kept}`);
-      assert.deepEqual(await placeOf("On a line that goes"), ["b.txt", "new", 51, 51]);
-      await until(`!!${panel}.querySelector('.changes-comments-elsewhere [data-thread-id="' + ${threadWith("On a line that goes")}.id + '"]')`);
+      await until(`!!${threadWith("On a file that goes")} && !${kept}`);
+      assert.deepEqual(await placeOf("On a file that goes"), ["b.txt", "new", 5, 5]);
+      await until(`!!${panel}.querySelector('.changes-comments-elsewhere [data-thread-id="' + ${threadWith("On a file that goes")}.id + '"]')`);
+    });
+
+    await t.test("the Changes tab: a file with no text to compare any more keeps the comment being written on its lines, above it", async () => {
+      await reviewPanel();
+      await begin(51, "Comment on line 51 of a.txt", "Before it was binary");
+      await evaluate(`${f}.play({ binary: ["a.txt"] })`);
+      await clickOn(`${panel}.querySelector(".changes-refresh")`);
+      const note = `${panel}.querySelector(".changes-diff > .review-notes .review-editor textarea")`;
+      await until(`${note}?.value === "Before it was binary"`, `${panel}.querySelector(".changes-diff")?.textContent`, testLimit(10_000));
+      assert.equal(await value(`${note}.getAttribute("aria-label")`), "Comment on line 51 of a.txt");
+      assert.equal(await value(writing), "[true,false]");
+    });
+
+    await t.test("the Changes tab: a comment being written in a region the diff folds away shows when its file is shown again", async () => {
+      await reviewPanel();
+      // Line 200 of a.txt is folded away: a comment of the list unfolds it, and another one is started on the line after.
+      const far = await value<string>(`${f}.put({ path: "a.txt", side: "new", startLine: 200, endLine: 200, body: "Far" })`);
+      const tab = (name: string) => `[...${panel}.querySelectorAll(".changes-side-view")].find(tab => tab.textContent.startsWith("${name}"))`;
+      await clickOn(tab("Comments"));
+      await until(`!!${panel}.querySelector('.changes-comments [data-thread-row="${far}"]')`);
+      await clickOn(`${panel}.querySelector('.changes-comments [data-thread-row="${far}"]')`);
+      await until(`document.activeElement?.dataset?.threadId === "${far}" && ${f}.lineTop("new", 201) !== null`, active);
+      await clickOn(tab("Files"));
+      await until(`!!${row("b.txt")}`);
+      await frames();
+      await begin(201, "Comment on line 201 of a.txt", "In a folded region");
+      await select("b.txt");
+      await select("a.txt");
+      await are(["Comment on line 201 of a.txt", "In a folded region"]);
+      await until(`!!${box("Comment on line 201 of a.txt")}.offsetParent`, `${f}.lineTop("new", 201)`, testLimit(10_000));
+      await under("new", null, 201);
+    });
+
+    await t.test("the Changes tab: the comments being written for the uncommitted changes and for the branch are apart", async () => {
+      await reviewPanel();
+      const note = `${panel}.querySelector(".changes-diff > .review-notes .review-editor textarea")`;
+      const whole = `${panel}.querySelector('.changes-diff-header button[aria-label="Comment on the whole file"]')`;
+      const branch = `!!${panel}.querySelector(".changes-scope")`;
+      await clickOn(whole);
+      await until(`!!${note} && document.activeElement === ${note}`, active);
+      await type("For the changes");
+      // The review of the branch shows the same file: it has no comment being written, and gets its own.
+      await evaluate(`${f}.review("branch")`);
+      await until(`${branch} && !${note} && ${diffOf("a.txt")}`, `[${branch}, ${note}?.value]`, testLimit(10_000));
+      await frames();
+      await clickOn(whole);
+      await until(`!!${note} && document.activeElement === ${note}`, active);
+      assert.equal(await value(`${note}.value`), "");
+      await type("For the branch");
+      // Back: each review has what was written for it, and writes it in its own review.
+      await evaluate(`${f}.review("changes")`);
+      await until(`!${branch} && ${note}?.value === "For the changes"`, `[${branch}, ${note}?.value]`, testLimit(10_000));
+      await clickOn(note);
+      await until(`document.activeElement === ${note}`, active);
+      await key("Enter", ctrl);
+      await until(`!!${threadWith("For the changes")}`);
+      assert.equal(await value(`${threadWith("For the changes")}.target`), "changes");
+      await evaluate(`${f}.review("branch")`);
+      await until(`${branch} && ${note}?.value === "For the branch"`, `[${branch}, ${note}?.value]`, testLimit(10_000));
+    });
+
+    await t.test("the Changes tab: a comment being saved waits for the host when its file is shown again, and is written once", async () => {
+      await reviewPanel();
+      await begin(51, "Comment on line 51 of a.txt", "Sent once");
+      await evaluate(`${f}.holdAdds(true)`);
+      await key("Enter", ctrl);
+      await until(`${box("Comment on line 51 of a.txt")}.disabled`);
+      // Shown again while the host has not answered: the comment is there, and takes no text and no second Comment.
+      await select("b.txt");
+      await select("a.txt");
+      await are(["Comment on line 51 of a.txt", "Sent once"]);
+      assert.deepEqual(await value(`[${box("Comment on line 51 of a.txt")}.disabled, [...${box("Comment on line 51 of a.txt")}.closest(".review-editor").querySelectorAll("button")].every(button => button.disabled)]`), [true, true]);
+      await evaluate(`${f}.holdAdds(false)`);
+      await until(`!!${threadWith("Sent once")}`);
+      await are();
+      assert.equal(await value(`${f}.server.asked.filter(entry => entry.call === "add").length`), 1);
+      await until(`${writing} === "[false,false]"`, writing);
     });
 
     // What the issue reported: files that are new are shown whole, each in an editor of its own, and the comment being
@@ -478,7 +569,7 @@ test("the review of the changes is written and shown in the diffs of the Changes
     });
 
     await t.test("the Changes tab, all files in one view: Comment on the whole file writes on the file of its header, and the comment is the same one file at a time", async () => {
-      // Without StrictMode, as the view of all files above.
+      // Without StrictMode, as the view of all files above: its second mount of each diff makes Monaco log a comparison it lost.
       await reviewPanel(false);
       const view = (label: string) => `${panel}.querySelector('.changes-mode button[aria-label="${label}"]')`;
       await clickOn(view("All files in one view"));

@@ -79,13 +79,13 @@ test("the edit of a thread and the reply to it are kept by thread: an edit even 
   const listed = drafts.list();
   drafts.writeOnThread(thread("c1", "a.ts"), "edit", { body: "", suggestion: null });
   assert.equal(drafts.list(), listed, "typing in an edit tells nobody");
-  assert.deepEqual(drafts.onThread("c1"), { kind: "edit", body: "", suggestion: null });
+  assert.deepEqual(drafts.onThread("c1"), { kind: "edit", saving: false, body: "", suggestion: null });
   assert.deepEqual(drafts.list().map(draft => [draft.kind, draft.thread, draft.path, draft.written]), [["edit", "c1", "a.ts", true]]);
 
   drafts.writeOnThread(thread("c2", "b.ts"), "reply", { body: "", suggestion: null });
   assert.equal(drafts.onThread("c2"), null, "a reply without a text is not one being written");
   drafts.writeOnThread(thread("c2", "b.ts"), "reply", { body: "Because", suggestion: null });
-  assert.deepEqual(drafts.onThread("c2"), { kind: "reply", body: "Because", suggestion: null });
+  assert.deepEqual(drafts.onThread("c2"), { kind: "reply", saving: false, body: "Because", suggestion: null });
   drafts.writeOnThread(thread("c2", "b.ts"), "reply", { body: " ", suggestion: null });
   assert.equal(drafts.onThread("c2"), null);
 
@@ -113,4 +113,39 @@ test("a draft is drawn on its lines, or on the last ones of a text that got shor
   assert.deepEqual(draftLines({ startLine: 15, endLine: 18 }, 16), { startLine: 15, endLine: 16 });
   assert.deepEqual(draftLines({ startLine: 15, endLine: 18 }, 10), { startLine: 10, endLine: 10 });
   assert.deepEqual(draftLines({ startLine: 3, endLine: 4 }, 0), { startLine: 1, endLine: 1 }, "an empty text has its first line");
+});
+
+test("the stores a host names never give the same id, so a view given another store shows other editors", () => {
+  const changes = createReviewDrafts("changes:"), branch = createReviewDrafts("branch:");
+  const first = changes.start(place("a.ts", 0)), second = branch.start(place("a.ts", 0));
+  assert.notEqual(first.id, second.id);
+  changes.writeOnThread(thread("c1", "a.ts"), "edit", { body: "x", suggestion: null });
+  branch.writeOnThread(thread("c1", "a.ts"), "edit", { body: "y", suggestion: null });
+  assert.notEqual(changes.list()[1].id, branch.list()[1].id);
+});
+
+test("a draft being saved says so until the host answers: gone once saved, as it was when refused", async () => {
+  const drafts = createReviewDrafts();
+  const draft = drafts.start(place("a.ts", 3));
+  drafts.write(draft.id, { body: "To save", suggestion: null });
+  let answer: (done: boolean) => void = () => { };
+  const refused = drafts.save(draft.id, () => new Promise<boolean>(resolve => { answer = resolve; }));
+  assert.equal(drafts.list()[0].saving, true);
+  answer(false);
+  assert.equal(await refused, false);
+  assert.deepEqual(drafts.list().map(value => [value.id, value.saving, value.written]), [[draft.id, false, true]]);
+  assert.deepEqual(drafts.text(draft.id), { body: "To save", suggestion: null });
+  // A host that fails is a refusal too: the draft stays to be saved again.
+  await assert.rejects(drafts.save(draft.id, () => Promise.reject(new Error("lost"))));
+  assert.equal(drafts.list()[0].saving, false);
+  assert.equal(await drafts.save(draft.id, async () => true), true);
+  assert.deepEqual(drafts.list(), []);
+
+  // The edit of a thread or the reply to it, the same way.
+  drafts.writeOnThread(thread("c1", "a.ts"), "reply", { body: "Because", suggestion: null });
+  const sent = drafts.saveOnThread("c1", () => new Promise<boolean>(resolve => { answer = resolve; }));
+  assert.equal(drafts.onThread("c1")?.saving, true);
+  answer(true);
+  assert.equal(await sent, true);
+  assert.equal(drafts.onThread("c1"), null);
 });

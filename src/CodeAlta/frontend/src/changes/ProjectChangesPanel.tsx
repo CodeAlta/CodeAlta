@@ -362,7 +362,8 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   const drafts = useMemo(() => {
     const key = JSON.stringify([checkout, reviewTarget?.kind ?? null]);
     let store = draftStores.current.get(key);
-    if (!store) draftStores.current.set(key, store = createReviewDrafts());
+    // Named for what it reviews: a draft of one review is never taken for one of another.
+    if (!store) draftStores.current.set(key, store = createReviewDrafts(`${key}:`));
     return store;
   }, [checkout, reviewTarget]);
   const written = useReviewDrafts(reviewing ? drafts : null);
@@ -535,7 +536,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   const [singleEditor, setSingleEditor] = useState<monaco.editor.ICodeEditor | null>(null);
   const shownCompared = !all && compared && (!current || current.value === compared) ? compared : null;
   const fileComments = useDiffComments({ editors: shownCompared && !oneSided ? diffEditors : null, inline: diffInline || !preferences.sideBySide,
-    single: shownCompared && oneSided ? { editor: singleEditor, side: shownCompared.modifiedState === "absent" ? "old" : "new" } : null,
+    single: shownCompared && oneSided ? { editor: singleEditor, side: shownCompared.modifiedState === "absent" ? "old" : "new" } : null, unshown: !!current && (!current.value || !!notice),
     // Where all the files are shown, each has its own comments: this one draws none, and is not the one the panel asks.
     path: shownCompared?.path ?? file?.path ?? "", unfold: (side, line) => diff.current?.reveal(side, line), review: all ? null : reviewValue });
   const folders = layout === "tree" ? visibleRows.filter(row => row.kind === "folder") : [];
@@ -643,16 +644,16 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   // So are the comments being written on such a file: its diff is gone, not what was typed.
   const add = reviewValue?.add ?? null;
   const writtenElsewhere = add && list ? written.filter(draft => draft.kind === "new" && !list.files.some(changed => changed.path === draft.path)) : noDrafts;
+  const apart = elsewhere.length > 0 || writtenElsewhere.length > 0;
   const commentsView = <div className="changes-comments">
     <ReviewCommentsList threads={reviewList.threads} filter={commentsFilter} onFilter={setCommentsFilter} onReveal={revealThread} selected={wanted?.thread.id ?? null} />
-    {(elsewhere.length > 0 || writtenElsewhere.length > 0) && <section className="changes-comments-elsewhere" aria-label={t("Comments on files without changes")}>
+    {apart && <section className="changes-comments-elsewhere" aria-label={t("Comments on files without changes")}>
       <h4>{t("Comments on files without changes")}</h4>
       {add && writtenElsewhere.map(draft => {
         const lines = { startLine: draft.startLine, endLine: draft.endLine }, kept = drafts.text(draft.id);
         return <ReviewCommentEditor key={draft.id} label={threadLabel(t, lines, draft.path)} lines={lines} old={draft.side === "old" && draft.startLine > 0} original="" suggestButton={false}
-          autoFocus={false} initialBody={kept.body} initialSuggestion={kept.suggestion} onDraft={(body, suggestion) => drafts.write(draft.id, { body, suggestion })}
-          onCancel={() => drafts.remove(draft.id)}
-          onSave={async (body, suggestion) => { const done = await add(draft.path, draft.side, lines, body, suggestion); if (done) drafts.remove(draft.id); return done; }} />;
+          autoFocus={false} busy={draft.saving} initialBody={kept.body} initialSuggestion={kept.suggestion} onDraft={(body, suggestion) => drafts.write(draft.id, { body, suggestion })}
+          onCancel={() => drafts.remove(draft.id)} onSave={(body, suggestion) => drafts.save(draft.id, () => add(draft.path, draft.side, lines, body, suggestion))} />;
       })}
       {orderThreads(elsewhere).map(thread => <ReviewThreadCard key={thread.id} thread={thread} actions={reviewActions} drafts={drafts} />)}
     </section>}
@@ -663,7 +664,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
     <header className="changes-header">
       <Button ref={sidebarToggle} variant="minimal" size="small" className="changes-side-toggle" icon={<AppIcon name="sidebar" size={15} />}
         active={preferences.sidebarVisible} aria-expanded={preferences.sidebarVisible}
-        aria-controls={worktreeRows || list && (list.files.length > 0 || historyRows) ? sidebarId : undefined}
+        aria-controls={worktreeRows || list && (list.files.length > 0 || historyRows || apart) ? sidebarId : undefined}
         aria-label={t(preferences.sidebarVisible ? "Hide the files" : "Show the files")} title={t(preferences.sidebarVisible ? "Hide the files" : "Show the files")}
         onClick={() => update({ sidebarVisible: !preferences.sidebarVisible })} />
       <span className="changes-project" title={list?.root ?? tab.projectPath}>
@@ -700,7 +701,9 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
           {splitter}{state}</div> : state;
       })()
       : list.files.length === 0 ? <div className="changes-body">
-        {(historyRows || worktreeRows) && <><aside id={sidebarId} className="changes-files" hidden={!preferences.sidebarVisible} style={{ width: preferences.listWidth }}>{worktreeRows}<div className="changes-rows" />{historyRows}</aside>
+        {/* Without a changed file, the comments of the review are all on files without changes: they stay within reach. */}
+        {(historyRows || worktreeRows || apart) && <><aside id={sidebarId} className="changes-files" hidden={!preferences.sidebarVisible} style={{ width: preferences.listWidth }}>{worktreeRows}
+          {apart ? commentsView : <div className="changes-rows" />}{historyRows}</aside>
           {splitter}</>}
         <NonIdealState className="changes-empty" icon={<AppIcon name="checked" size={36} />} title={t("No changes")}
           description={t(list.comparison === "commit" ? "This commit changed no file." : list.comparison === "branch" ? "The work tree matches the base of the branch."

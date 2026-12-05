@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 import type { ReviewViewedDto } from "#neoastra";
 import { AllChanges } from "../changes/AllChanges";
 import { ProjectChangesPanel } from "../changes/ProjectChangesPanel";
-import type { ChangeContent, ChangedFile } from "../changes/projectChanges";
+import type { ChangeContent, ChangedFile, ChangesFocus } from "../changes/projectChanges";
 import type { FileTab } from "../fileTabs";
 import { DiffEditor, type DiffEditorHandle, type DiffEditors, type DiffSide } from "../monaco/DiffEditor";
 import { monaco } from "../monaco/monacoEnvironment";
@@ -32,8 +32,14 @@ const changes = { kind: "changes" } as const;
 const server = createReviewServer(modified);
 const viewed: ReviewViewedDto[] = [];
 const viewedAsked: { target: string; path: string; revision: string | null }[] = [];
+// The page can make the host wait before it writes a comment, as a slow host does.
+const adds = { held: false, waiting: [] as (() => void)[] };
 const api: ReviewsApi = {
   ...server.api,
+  async add(request, options) {
+    if (adds.held) await new Promise<void>(resolve => adds.waiting.push(resolve));
+    return server.api.add(request, options);
+  },
   async list(request, options) { const reply = await server.api.list(request, options); return { ...reply, viewed: [...viewed] }; },
   async viewed(request) {
     viewedAsked.push({ target: request.target, path: request.path, revision: request.revision });
@@ -57,6 +63,7 @@ const state = {
   threads: [] as readonly ReviewThread[],
   set: (_: Partial<DiffLook>) => { },
   want: (_: ReviewThread) => { },
+  review: (_: "changes" | "branch") => { },
 };
 
 // One diff and its comments, as the Changes tab shows the selected file.
@@ -133,11 +140,11 @@ function AllFixture() {
 
 // The Changes tab over a played git host: two changed files, a.txt and b.txt, with the texts of the single diff but
 // for their first line, which names them. The page can take a file out of the changes, cut it to its first lines (its
-// third line is then the one that changed) or make it a new file, with no old side: the host says so the next time it
-// is asked.
-type Played = { files: string[]; cut: Record<string, number>; added: string[] };
-const played = { files: ["a.txt", "b.txt"], cut: {}, added: [], version: 1 } as Played & { version: number };
-const revisionOf = (file: string) => played.cut[file] ? `rev-${file}-${played.cut[file]}` : `rev-${file}`;
+// third line is then the one that changed), make it a new file, with no old side, or a file whose new side is binary: the
+// host says so the next time it is asked.
+type Played = { files: string[]; cut: Record<string, number>; added: string[]; binary: string[] };
+const played = { files: ["a.txt", "b.txt"], cut: {}, added: [], binary: [], version: 1 } as Played & { version: number };
+const revisionOf = (file: string) => played.binary.includes(file) ? `rev-${file}-binary` : played.cut[file] ? `rev-${file}-${played.cut[file]}` : `rev-${file}`;
 const panelText = (text: string, file: string, changed = false) => {
   const named = text.replace("line 1\n", `${file} line 1\n`), cut = played.cut[file];
   return cut ? named.split("\n").slice(0, cut).join("\n").replace("line 3", changed ? "line 3 changed" : "line 3") + "\n" : named;
@@ -147,8 +154,9 @@ const gitApi = {
     comparison: request.comparison ?? "head", baseReference: null, baseAhead: null, insertions: 8, deletions: 16, truncated: false,
     files: played.files.map((name): ChangedFile => ({ path: name, originalPath: null, status: "modified", insertions: 4, deletions: 8, binary: false, revision: revisionOf(name) })) }),
   commits: async () => ({ status: "ok", projectId: "p", revision: "c", commits: [], more: false }),
-  file: async (request: { path: string }) => played.added.includes(request.path)
-    ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "absent", modifiedState: "text", original: null, modified: panelText(modified, request.path, true) }
+  file: async (request: { path: string }) => played.binary.includes(request.path)
+    ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "binary", original: panelText(original, request.path), modified: null }
+    : played.added.includes(request.path) ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "absent", modifiedState: "text", original: null, modified: panelText(modified, request.path, true) }
     : { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "text",
       original: panelText(original, request.path), modified: panelText(modified, request.path, true) },
 };
@@ -159,9 +167,12 @@ const trees = {
 };
 const tab: FileTab = { projectId: "p", projectPath: "/repo", view: "changes" };
 function PanelFixture() {
+  // What an agent or a session asks of the tab: the review of the uncommitted changes, or of the branch.
+  const [request, setRequest] = useState<ChangesFocus | null>(null);
+  state.review = kind => setRequest({ path: null, review: kind });
   return <ReviewsHubContext.Provider value={hub}>
     <div style={{ width: 1180, height: 1000 }}>
-      <ProjectChangesPanel tab={tab} projectName="App" epoch="epoch" visible active onActivate={nothing} onOpenFile={nothing} sessions={[]}
+      <ProjectChangesPanel tab={tab} projectName="App" epoch="epoch" visible active onActivate={nothing} onOpenFile={nothing} sessions={[]} request={request}
         api={gitApi as never} trees={trees as never} />
     </div>
   </ReviewsHubContext.Provider>;
@@ -187,7 +198,8 @@ Object.assign(window, { diffReviewFixture: {
     state.mode = null; state.editors = null; state.calls.splice(0); state.inline.splice(0); state.threads = [];
     server.threads.splice(0); server.asked.splice(0); viewed.splice(0); viewedAsked.splice(0);
     reads.open = false; reads.waiting.splice(0); reads.count = 0;
-    Object.assign(played, { files: ["a.txt", "b.txt"], cut: {}, added: [], version: 1 }, play);
+    Object.assign(played, { files: ["a.txt", "b.txt"], cut: {}, added: [], binary: [], version: 1 }, play);
+    adds.held = false; adds.waiting.splice(0);
     localStorage.clear();
     await hub.refresh();
     const shown = mode === "diff" ? <DiffFixture /> : mode === "all" ? <AllFixture /> : <PanelFixture />;
@@ -205,6 +217,10 @@ Object.assign(window, { diffReviewFixture: {
   release() { reads.open = true; for (const go of reads.waiting.splice(0)) go(); },
   /** What the played git host says the next time it is asked: the changed files, and a file cut to its first lines. */
   play(change: Partial<Played>) { Object.assign(played, change, { version: played.version + 1 }); },
+  /** Asks the Changes tab for the review of the uncommitted changes or of the branch, as an agent does. */
+  review(kind: "changes" | "branch") { state.review(kind); },
+  /** Makes the host wait before it writes the comments it is asked from now on, or lets it write them. */
+  holdAdds(held: boolean) { adds.held = held; if (!held) for (const go of adds.waiting.splice(0)) go(); },
   /** The first line of the text a side shows and how many lines it has, or null while no editor shows one. */
   shownText(side: DiffSide) {
     const model = (state.mode === "panel" && !panelDiff() && !panelSingle() ? null : editorOf(side))?.getModel();

@@ -89,7 +89,7 @@ const Section = memo(function Section({ file, scope, near, visible, collapsed, v
   const value = content?.value ?? null;
   const notice = value ? changeContentNotice(value) : null;
   const oneSided = !!value && !notice && (value.originalState === "absent" || value.modifiedState === "absent");
-  const comments = useDiffComments({ editors: value && !notice && !oneSided ? editors : null, inline: inline || !look.sideBySide, path: file.path,
+  const comments = useDiffComments({ editors: value && !notice && !oneSided ? editors : null, inline: inline || !look.sideBySide, path: file.path, unshown: !!content && (!value || !!notice),
     single: value && oneSided ? { editor: single, side: value.modifiedState === "absent" ? "old" : "new" } : null, unfold: (side, line) => diff.current?.reveal(side, line) });
   // Before the diff is read, its threads count in the room it is given: the view does not jump once they are drawn.
   const threads = review ? review.threads.filter(thread => thread.path === file.path && thread.state !== "resolved" && thread.startLine > 0).length : 0;

@@ -66,7 +66,7 @@ export type ReviewEditorControls = Readonly<{ suggest: () => void; save: (sugges
  * `initialSuggestion`) after its view went.
  */
 export function ReviewCommentEditor({ label, lines, old = false, original, initialBody = "", initialSuggestion = null, submitText, actions, suggestButton = true, autoFocus = true,
-  onSave, onCancel, onDraft, editorRef }: {
+  busy = false, onSave, onCancel, onDraft, editorRef }: {
   /** What a screen reader says of the editor. */
   label: string;
   lines: Lines;
@@ -82,6 +82,8 @@ export function ReviewCommentEditor({ label, lines, old = false, original, initi
   suggestButton?: boolean;
   /** Whether the editor takes the keyboard when it shows: not one that comes back with its file. */
   autoFocus?: boolean;
+  /** The comment is being saved, by an editor that showed it before this one: nothing is written until the host answers. */
+  busy?: boolean;
   /** Saves the comment; false keeps the editor open, with what the user wrote. */
   onSave: (body: string, suggestion: string | null) => Promise<boolean>;
   onCancel: () => void;
@@ -92,7 +94,8 @@ export function ReviewCommentEditor({ label, lines, old = false, original, initi
   const [body, setBody] = useState(initialBody);
   const [suggestion, setSuggestion] = useState<string | null>(initialSuggestion);
   const write = (nextBody: string, nextSuggestion: string | null) => { setBody(nextBody); setSuggestion(nextSuggestion); onDraft?.(nextBody, nextSuggestion); };
-  const [saving, setSaving] = useState(false);
+  const [sending, setSending] = useState(false);
+  const saving = sending || busy;
   const [failed, setFailed] = useState(false);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -100,10 +103,10 @@ export function ReviewCommentEditor({ label, lines, old = false, original, initi
   const empty = body.trim() === "" && suggestion === null;
   async function save(chosen = suggestion) {
     if (saving || body.trim() === "" && chosen === null) return;
-    setSaving(true); setFailed(false);
+    setSending(true); setFailed(false);
     const done = await onSave(body, chosen).catch(() => false);
     if (!alive.current) return;
-    setSaving(false);
+    setSending(false);
     if (!done) setFailed(true);
   }
   const keys = (event: ReactKeyboardEvent) => editorKey(event, () => void save(), onCancel);
@@ -155,11 +158,14 @@ export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, 
 }) {
   const { t, locale } = useShellLanguage();
   const canEdit = thread.state === "draft" || thread.state === "open", canReply = thread.state === "open" || thread.state === "addressed";
-  // What was being written on the thread when its card last showed, where the thread still takes it.
+  // What was being written on the thread when its card last showed, where the thread still takes it; not what is
+  // being saved: the thread says it once the host has answered.
   const [kept] = useState(() => {
     const draft = drafts?.onThread(thread.id) ?? null;
-    return draft && (draft.kind === "edit" ? canEdit : canReply) ? draft : null;
+    return draft && !draft.saving && (draft.kind === "edit" ? canEdit : canReply) ? draft : null;
   });
+  // Saves what is written on the thread: its draft is gone once the host has saved it.
+  const saved = (run: () => Promise<boolean>) => drafts ? drafts.saveOnThread(thread.id, run) : run();
   const [mode, setMode] = useState<"view" | "edit" | "reply" | "delete">(kept?.kind ?? "view");
   const [reply, setReply] = useState(kept?.kind === "reply" ? kept.body : "");
   // An editor the user asks for takes the keyboard; one that comes back with its card does not.
@@ -182,7 +188,7 @@ export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, 
   const edited = mode === "edit" ? drafts?.onThread(thread.id) ?? null : null;
   const writeReply = (body: string) => { setReply(body); drafts?.writeOnThread(thread, "reply", { body, suggestion: null }); };
   const sendReply = () => {
-    if (reply.trim()) void act(async () => { const done = await actions!.reply(thread.id, reply); if (done) drafts?.endOnThread(thread.id); if (done && alive.current) setReply(""); return done; });
+    if (reply.trim()) void act(async () => { const done = await saved(() => actions!.reply(thread.id, reply)); if (done && alive.current) setReply(""); return done; });
   };
   // A reply that is cancelled stays in the card, as before, but is no longer one being written.
   const leaveReply = () => { drafts?.endOnThread(thread.id); setMode("view"); };
@@ -198,8 +204,7 @@ export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, 
       onDraft={(body, suggestion) => drafts?.writeOnThread(thread, "edit", { body, suggestion })}
       onCancel={() => { drafts?.endOnThread(thread.id); setMode("view"); }}
       onSave={async (body, suggestion) => {
-        const done = await actions.update(thread.id, body, suggestion);
-        if (done) drafts?.endOnThread(thread.id);
+        const done = await saved(() => actions.update(thread.id, body, suggestion));
         if (done && alive.current) setMode("view");
         return done;
       }} />

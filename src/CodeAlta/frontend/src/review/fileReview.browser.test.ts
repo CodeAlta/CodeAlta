@@ -118,6 +118,18 @@ test("a Markdown file is reviewed block by block, and a review request is answer
       assert.equal(await value(`${add}?.getBoundingClientRect().top`), top);
     });
 
+    // Several cards past the last block were each moved to the end of the document in turn: a move is a change of
+    // the document, which placed them again, without end.
+    await t.test("the cards of a text cut above them go to the end of the document, in order, and the page goes on", async () => {
+      await evaluate(`${f}.setFile("# Plan")`);
+      await clickOn(`document.querySelector('#file button[aria-label="Reload"]')`);
+      await until(`document.querySelectorAll("#file .markdown-content [data-source-lines]").length === 1 && ${block("1-1")}?.textContent === "Plan"`);
+      await frames();
+      // The three threads, in the order of their lines, after the one block that is left.
+      assert.deepEqual(await value(`[...document.querySelector("#file .markdown-content").children].map(node => node.classList.contains("review-block-host")
+        ? node.querySelector("[data-thread-id]")?.dataset.threadId ?? null : node.tagName)`), ["H1", "c3", "c1", "c2"]);
+    });
+
     await t.test("a review request shows its file and its verdict, and Submit review answers with the verdict and the overall comment", async () => {
       await away();
       await evaluate(`${f}.state.show("ask")`);
