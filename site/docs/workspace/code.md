@@ -99,7 +99,7 @@ The Markdown page shows the front matter as a table, task lists as check boxes, 
   <figcaption class="small text-secondary mt-2">The changed files of a project, its recent commits, and the diff of the selected file.</figcaption>
 </figure>
 
-The Changes tab shows what changed in the git repository of a project. Open it with the `+` / `−` numbers of the **Workspace** chip above the prompt, **View changes** in its popover, or the changes button of a project in the Explorer. Each project has its own Changes tab. An agent opens it for you with `alta diff show`.
+The Changes tab shows what changed in the git repository of a project. Open it with the `+` / `−` numbers of the **Workspace** chip above the prompt or `Ctrl+Shift+G`, **View changes** in its popover, or the changes button of a project in the Explorer. Each project has its own Changes tab. An agent opens it for you with `alta diff show`.
 
 - **Worktrees**: the [worktrees](../worktrees.md) of the project, above the files; click one for its changes. `/worktree` lists them all and removes those you no longer need.
 - **Files**: the changed files as a tree or a list, with the lines added and removed, and a filter.

@@ -295,6 +295,7 @@ Both apps use the same shortcuts and slash commands unless noted.
 | Compact idle session | `Ctrl+F11` or `/compact` |
 | [Fork a session, or rewind it](sessions/readme.md#fork-and-rewind) to an earlier turn (desktop) | `Ctrl+Shift+B` or `/fork`, `/rewind` |
 | [Archive the selected session](sessions/readme.md#archive-a-session) (desktop) | `Ctrl+Shift+A` or `/archive` |
+| Open the [changes](workspace/code.md#changes) of the folder the session works in (desktop) | `Ctrl+Shift+G` or `/changes` |
 | Clear prompt queue | `F10` |
 | Previous/next user or assistant message | `F3` / `F4` |
 | Switch tabs | `Ctrl+Alt+Left` / `Ctrl+Alt+Right` (also `Ctrl+PageUp` / `Ctrl+PageDown` in the desktop app). In the desktop app `Ctrl+Tab` goes to the tab shown before, see [Workspace](workspace/readme.md) |

@@ -72,4 +72,8 @@ export const promptSurfaceMessages = {
   "Copy the path": ["Copiar la ruta", "Copier le chemin", "Pfad kopieren", "パスをコピー", "复制路径"],
   "Open editor": ["Abrir el editor", "Ouvrir l’éditeur", "Editor öffnen", "エディターを開く", "打开编辑器"],
   "View changes": ["Ver cambios", "Voir les modifications", "Änderungen ansehen", "変更を表示", "查看更改"],
+  // The command that opens them, in the search window and in the help.
+  "View Changes": ["Ver cambios", "Voir les modifications", "Änderungen ansehen", "変更を表示", "查看更改"],
+  "Open the changes of the folder the session works in.": ["Abre los cambios de la carpeta en la que trabaja la sesión.", "Ouvre les modifications du dossier où travaille la session.",
+    "Öffnet die Änderungen des Ordners, in dem die Sitzung arbeitet.", "セッションが作業するフォルダーの変更を開きます。", "打开会话工作文件夹的更改。"],
 } as const;

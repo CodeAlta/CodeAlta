@@ -177,6 +177,23 @@ test("a session is forked and archived with Ctrl and Shift from the prompt as fr
   assert.deepEqual([archive.name, archive.category, archive.keys], ["archive", "Session", ["Ctrl+Shift+A"]]);
 });
 
+test("the changes of a session open with the key of the Source Control view of VS Code, beside the Ctrl+G of the two-stroke keys", () => {
+  const changes = commandDefinitions.find(command => command.id === "viewChanges")!;
+  assert.deepEqual([changes.name, changes.category, commandKeys(changes, false), commandKeys(changes, true)], ["changes", "Session", ["Ctrl+Shift+G"], ["Ctrl+Shift+G"]]);
+  for (const mac of [false, true]) for (const focus of ["prompt", "text", "none"] as const) {
+    assert.deepEqual(resolveCommandKey(ctrl("G", { shiftKey: true }), false, focus, mac), { command: "viewChanges", chord: false, handled: true }, `${focus} ${mac}`);
+    // Ctrl+G alone still starts a two-stroke key, and with Shift it is no second stroke of one.
+    assert.deepEqual(resolveCommandKey(ctrl("g"), false, focus, mac), { command: null, chord: true, handled: true });
+    assert.equal(resolveCommandKey(ctrl("G", { shiftKey: true }), true, focus, mac).command, null);
+    // Held down, it opens them once.
+    assert.deepEqual(resolveCommandKey(ctrl("G", { shiftKey: true, repeat: true }), false, focus, mac), { command: null, chord: false, handled: true });
+  }
+  const label = (command: { label: string }) => command.label;
+  const description = (command: { description: string }) => command.description;
+  assert.equal(searchCommands("/changes", label, description)[0]?.id, "viewChanges");
+  for (const word of ["diff", "git", "source control"]) assert.ok(searchCommands(word, label, description).some(command => command.id === "viewChanges"), word);
+});
+
 test("zoom takes the keys of a browser, with or without Shift for the plus key", () => {
   for (const focus of ["prompt", "text", "none"] as const) {
     assert.equal(resolveCommandKey(ctrl("="), false, focus).command, "zoomIn");

@@ -11,6 +11,10 @@ import type { FolderSwitchResult, FolderTarget } from "../worktrees/sessionFolde
 import type { WorkPlace, Worktree } from "../worktrees/worktrees";
 import { worktrees as worktreesApi } from "#neoastra";
 import { formatLocale } from "../localization";
+import { commandDefinitions, commandKeys } from "../commandRegistry";
+
+// The key of the View Changes command on this platform, as the help lists it: it presses the changes of the chip in front.
+const changesKey = () => commandKeys(commandDefinitions.find(command => command.id === "viewChanges")!)[0];
 
 /**
  * Where the session works, above its prompt: the project, the worktree or the branch, the lines changed against HEAD
@@ -148,7 +152,7 @@ export function WorkspaceChip({ epoch, project, sessionId = null, read, refreshK
     {view && (onShowChanges
       ? <button type="button" className="workspace-chip-part workspace-chip-changes" onClick={onShowChanges}
         aria-label={changes ? `${t("View changes")}: +${changes.insertions} −${changes.deletions}` : t("View changes")}
-        title={changes ? `${t("View changes")}\n${t("{files} changed file(s) against HEAD", { files: changes.files })}` : t("View changes")}>
+        title={changes ? `${t("View changes")} (${changesKey()})\n${t("{files} changed file(s) against HEAD", { files: changes.files })}` : `${t("View changes")} (${changesKey()})`}>
         <AppIcon name="changes" size={14} />{counts}</button>
       : counts && <span className="workspace-chip-part workspace-chip-changes">{counts}</span>)}
     {onOpenArtifact && <button type="button" className="workspace-chip-part workspace-chip-artifact" title={t("Show the artifact")}

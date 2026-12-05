@@ -12,7 +12,7 @@ export type CommandId =
   | "expandPrompt" | "insertEquation" | "dictate" | "sideQuestion" | "shellCommand" | "releaseNotes" | "send" | "steer" | "abort" | "closeTab" | "previousTab" | "nextTab" | "switchTabs" | "reopenTab" | "moveTabToNewWindow" | "clearQueue" | "compact" | "fork" | "rewind" | "archiveSession"
   | "newSession" | "browseSessions" | "searchSessions" | "findInSession" | "toggleNotes" | "previousSession" | "nextSession"
   | "previousProject" | "nextProject" | "renameProject" | "refreshStatuses" | "zoomIn" | "zoomOut" | "resetZoom" | "exit"
-  | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "reviewChanges"
+  | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "viewChanges" | "reviewChanges"
   | "openInVsCode" | "copyResumeCommand" | "runInTerminal"
   | "newWorktreeSession" | "newCloudSession" | "bringCloudSession" | "continueHere" | "openOnClaudeAi";
 export type CommandCategory = "General" | "Prompt" | "Session" | "Navigation" | "Inspection";
@@ -112,6 +112,9 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
   { id: "rewind", name: "rewind", label: "Rewind Session", description: "Take the session back to an earlier turn.", category: "Session", search: "undo roll back revert" },
   { id: "archiveSession", name: "archive", label: "Archive Session", description: "Archive the selected session: it leaves the Explorer and keeps its history.", category: "Session",
     keys: ["Ctrl+Shift+A"], search: "hide put away done finished close" },
+  // The key of the Source Control view in VS Code, the same on every system: G for git, beside the Ctrl+G of the two-stroke keys.
+  { id: "viewChanges", name: "changes", label: "View Changes", description: "Open the changes of the folder the session works in.", category: "Session",
+    keys: ["Ctrl+Shift+G"], search: "diff git modified files source control status view_changes" },
   { id: "reviewChanges", name: "review_changes", label: "Review Changes", description: "Comment on the changes of the session's checkout, then submit the review.", category: "Session",
     search: "review comment diff changes approve request" },
   { id: "bookmarkSession", name: "bookmark", label: "Bookmark Session", description: "Bookmark or remove the bookmark of this session.", category: "Session", search: "bookmark mark save favorite star pin keep" },
