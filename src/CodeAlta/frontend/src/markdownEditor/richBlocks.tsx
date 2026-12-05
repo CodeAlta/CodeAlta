@@ -11,6 +11,7 @@ import {
   overlapsAny,
   parseFencedCodeInfo,
   parseGfmAlertBlockquote,
+  trimTrailingColonFenceFromTable,
   type SourceRange,
 } from "./markdownParser";
 import type { WidgetPortalRegistry } from "./portalRegistry";
@@ -18,6 +19,7 @@ import {
   CodeBlockWidget,
   FrontMatterWidget,
   GfmAlertWidget,
+  HtmlBlockWidget,
   ImageBlockWidget,
   MathBlockWidget,
   MermaidBlockWidget,
@@ -123,7 +125,7 @@ function focusRange(view: EditorView, pos: number) {
   view.focus();
 }
 
-/** Verifies the exact Table AST node at `[from, to)` still matches `expectedRaw` before mutating. */
+/** Verifies the exact Table AST node at `[from, to)` (after trimming any trailing `:::` fence) still matches `expectedRaw` before mutating. */
 function verifyExactTableRange(state: EditorState, from: number, to: number, expectedRaw: string): SourceRange | null {
   const doc = state.doc;
   if (from < 0 || to > doc.length || from > to) return null;
@@ -133,8 +135,10 @@ function verifyExactTableRange(state: EditorState, from: number, to: number, exp
     if (!node.parent) return null;
     node = node.parent;
   }
-  if (!node || node.from !== from || node.to !== to) return null;
-  return { from: node.from, to: node.to };
+  if (!node || node.from !== from) return null;
+  const trimmed = trimTrailingColonFenceFromTable(doc, node.from, node.to);
+  if (trimmed.to !== to) return null;
+  return { from: trimmed.from, to: trimmed.to };
 }
 
 function buildRichBlockDecorations(state: EditorState): DecorationSet {
@@ -183,14 +187,17 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
 
       // GFM Table -> Full Interactive React Table Editor (unless explicitly toggled to raw Markdown)
       if (name === "Table") {
-        excludedRanges.push({ from, to });
-        const raw = doc.sliceString(from, to);
-        const isRaw = !readMode && rawTableRange !== null && rawTableRange.from <= to && rawTableRange.to >= from;
+        const trimmedTable = trimTrailingColonFenceFromTable(doc, from, to);
+        const tFrom = trimmedTable.from;
+        const tTo = trimmedTable.to;
+        const raw = trimmedTable.raw;
+        excludedRanges.push({ from: tFrom, to: tTo });
+        const isRaw = !readMode && rawTableRange !== null && rawTableRange.from <= tTo && rawTableRange.to >= tFrom;
         if (!isRaw) {
-          const tableIndex = doc.lineAt(from).number;
+          const tableIndex = doc.lineAt(tFrom).number;
           const widget = new ReactPortalBlockWidget(
             `table:${tableIndex}`,
-            `table:${from}:${to}:${raw}:${readOnly}`,
+            `table:${tFrom}:${tTo}:${raw}:${readOnly}`,
             view => (
               <TableWidget
                 key={`tbl:${tableIndex}`}
@@ -198,7 +205,7 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
                 readOnly={readOnly}
                 onCommit={nextMarkdown => {
                   if (view.state.readOnly || view.state.facet(markdownReadModeFacet)) return;
-                  const liveRange = verifyExactTableRange(view.state, from, to, raw);
+                  const liveRange = verifyExactTableRange(view.state, tFrom, tTo, raw);
                   if (!liveRange) return;
                   view.dispatch({
                     changes: { from: liveRange.from, to: liveRange.to, insert: nextMarkdown },
@@ -207,7 +214,7 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
                 }}
                 onDeleteTable={() => {
                   if (view.state.readOnly || view.state.facet(markdownReadModeFacet)) return;
-                  const liveRange = verifyExactTableRange(view.state, from, to, raw);
+                  const liveRange = verifyExactTableRange(view.state, tFrom, tTo, raw);
                   if (!liveRange) return;
                   const endWithNewline = liveRange.to < view.state.doc.length && view.state.doc.sliceString(liveRange.to, liveRange.to + 1) === "\n"
                     ? liveRange.to + 1
@@ -221,7 +228,7 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
                 }}
                 onSwitchToRaw={() => {
                   if (view.state.readOnly || view.state.facet(markdownReadModeFacet)) return;
-                  const liveRange = verifyExactTableRange(view.state, from, to, raw);
+                  const liveRange = verifyExactTableRange(view.state, tFrom, tTo, raw);
                   if (!liveRange) return;
                   view.dispatch({
                     effects: setRawTableRangeEffect.of(liveRange),
@@ -230,11 +237,11 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
                   view.focus();
                 }}
                 onExitAbove={() => {
-                  const before = Math.max(0, from - 1);
+                  const before = Math.max(0, tFrom - 1);
                   focusRange(view, before);
                 }}
                 onExitBelow={() => {
-                  const after = Math.min(view.state.doc.length, to + 1);
+                  const after = Math.min(view.state.doc.length, tTo + 1);
                   focusRange(view, after);
                 }}
                 onOpenLink={(url, e) => {
@@ -245,12 +252,12 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
               />
             ),
           ).attachRegistry(registry);
-          entries.push({ from, to, deco: Decoration.replace({ widget, block: true }) });
+          entries.push({ from: tFrom, to: tTo, deco: Decoration.replace({ widget, block: true }) });
         } else {
           // Raw Markdown table mode: show a clean banner button above the raw pipes so the user can return to Visual table mode in one click
           const bannerWidget = new ReactPortalBlockWidget(
-            `raw-table-bar:${from}`,
-            `raw-table-bar:${from}:${to}`,
+            `raw-table-bar:${tFrom}`,
+            `raw-table-bar:${tFrom}:${tTo}`,
             view => (
               <div className="ca-md-raw-table-bar" onMouseDown={e => e.stopPropagation()}>
                 <span>Raw Markdown table</span>
@@ -266,7 +273,7 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
               </div>
             ),
           ).attachRegistry(registry);
-          entries.push({ from, to: from, deco: Decoration.widget({ widget: bannerWidget, side: -1, block: true }) });
+          entries.push({ from: tFrom, to: tFrom, deco: Decoration.widget({ widget: bannerWidget, side: -1, block: true }) });
         }
         return false;
       }
@@ -357,6 +364,33 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
               ),
             ).attachRegistry(registry);
             entries.push({ from, to, deco: Decoration.replace({ widget, block: true }) });
+          }
+          return false;
+        }
+      }
+
+      // Raw HTML / inline SVG blocks (excluding HTML comments such as `<!-- slide ... -->` handled as banners)
+      if (name === "HTMLBlock") {
+        const trimmedBlock = trimTrailingColonFenceFromTable(doc, from, to);
+        const hFrom = trimmedBlock.from;
+        const hTo = trimmedBlock.to;
+        const raw = trimmedBlock.raw.trim();
+        if (raw && !raw.startsWith("<!--")) {
+          excludedRanges.push({ from: hFrom, to: hTo });
+          const active = !readMode && isRangeActive(selection, hFrom, hTo);
+          if (!active) {
+            const widget = new ReactPortalBlockWidget(
+              `html:${hFrom}`,
+              `html:${hFrom}:${hTo}:${raw}:${readOnly}`,
+              view => (
+                <HtmlBlockWidget
+                  html={raw}
+                  readOnly={readOnly}
+                  onEditSource={() => focusRange(view, hFrom)}
+                />
+              ),
+            ).attachRegistry(registry);
+            entries.push({ from: hFrom, to: hTo, deco: Decoration.replace({ widget, block: true }) });
           }
           return false;
         }

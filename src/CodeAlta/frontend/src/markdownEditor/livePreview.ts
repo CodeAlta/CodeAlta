@@ -4,14 +4,20 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, typ
 import { markdownHrefKind, markdownLinkActivation } from "../markdownLinks";
 import { loadedMath, loadMath } from "../math";
 import {
+  findCodeFenceRanges,
+  findColonContainers,
   findDisplayMathBlocks,
   findFootnoteRefsInLine,
   findFrontMatter,
   findInlineMathInLine,
+  findSlideDirectiveLines,
   isLineActive,
   isRangeActive,
   overlapsAny,
   parseInlineLink,
+  trimTrailingColonFenceFromTable,
+  type ColonContainerLine,
+  type SlideDirectiveLine,
   type SourceRange,
 } from "./markdownParser";
 
@@ -197,6 +203,144 @@ class FootnoteRefWidget extends WidgetType {
   }
 }
 
+/** Sleek header pill widget replacing `::: kind {attrs}` opening lines when cursor is elsewhere. */
+class ColonFenceOpenWidget extends WidgetType {
+  constructor(
+    readonly kind: string,
+    readonly label: string,
+    readonly depth: number,
+  ) {
+    super();
+  }
+
+  eq(other: ColonFenceOpenWidget): boolean {
+    return this.kind === other.kind && this.label === other.label && this.depth === other.depth;
+  }
+
+  toDOM(): HTMLElement {
+    const wrap = document.createElement("span");
+    wrap.className = "cm-md-container-chip";
+    wrap.dataset.kind = this.kind;
+    wrap.dataset.depth = String(this.depth);
+    const kindEl = document.createElement("span");
+    kindEl.className = "cm-md-container-chip-kind";
+    kindEl.textContent = this.kind === "notes" ? "Speaker notes" : this.kind;
+    wrap.appendChild(kindEl);
+    if (this.label) {
+      const labelEl = document.createElement("span");
+      labelEl.className = "cm-md-container-chip-label";
+      labelEl.textContent = this.label;
+      wrap.appendChild(labelEl);
+    }
+    return wrap;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+/** Subtle closing cap widget replacing `:::` / `::::` closing lines when cursor is elsewhere. */
+class ColonFenceCloseWidget extends WidgetType {
+  constructor(readonly kind: string, readonly depth: number) {
+    super();
+  }
+
+  eq(other: ColonFenceCloseWidget): boolean {
+    return this.kind === other.kind && this.depth === other.depth;
+  }
+
+  toDOM(): HTMLElement {
+    const cap = document.createElement("span");
+    cap.className = "cm-md-container-close-cap";
+    cap.dataset.kind = this.kind;
+    cap.dataset.depth = String(this.depth);
+    cap.setAttribute("aria-hidden", "true");
+    return cap;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+/** Sleek Slide Banner widget replacing `<!-- slide ... -->` / `<!-- include: ... -->` lines when cursor is elsewhere. */
+class SlideDirectiveWidget extends WidgetType {
+  constructor(readonly directive: SlideDirectiveLine) {
+    super();
+  }
+
+  eq(other: SlideDirectiveWidget): boolean {
+    const a = this.directive;
+    const b = other.directive;
+    return a.kind === b.kind
+      && a.slideNumber === b.slideNumber
+      && a.slideId === b.slideId
+      && a.layout === b.layout
+      && a.section === b.section
+      && a.skip === b.skip
+      && a.includePath === b.includePath;
+  }
+
+  toDOM(): HTMLElement {
+    const d = this.directive;
+    const bar = document.createElement("span");
+    bar.className = "cm-md-slide-banner";
+    if (d.skip) bar.dataset.skipped = "true";
+
+    const num = document.createElement("span");
+    num.className = "cm-md-slide-banner-num";
+    num.textContent = d.kind === "include"
+      ? `INCLUDE ${d.slideNumber ?? ""}`
+      : `SLIDE ${String(d.slideNumber ?? 0).padStart(2, "0")}`;
+    bar.appendChild(num);
+
+    if (d.kind === "include" && d.includePath) {
+      const inc = document.createElement("span");
+      inc.className = "cm-md-slide-banner-id";
+      inc.textContent = d.includePath;
+      bar.appendChild(inc);
+      return bar;
+    }
+
+    if (d.slideId) {
+      const idEl = document.createElement("span");
+      idEl.className = "cm-md-slide-banner-id";
+      idEl.textContent = d.slideId;
+      bar.appendChild(idEl);
+    }
+    if (d.section) {
+      const secEl = document.createElement("span");
+      secEl.className = "cm-md-slide-banner-pill cm-md-slide-banner-section";
+      secEl.textContent = d.section;
+      bar.appendChild(secEl);
+    }
+    if (d.layout) {
+      const layEl = document.createElement("span");
+      layEl.className = "cm-md-slide-banner-pill";
+      layEl.textContent = d.layout;
+      bar.appendChild(layEl);
+    }
+    if (d.mode) {
+      const modeEl = document.createElement("span");
+      modeEl.className = "cm-md-slide-banner-pill";
+      modeEl.textContent = d.mode;
+      bar.appendChild(modeEl);
+    }
+    if (d.skip) {
+      const skipEl = document.createElement("span");
+      skipEl.className = "cm-md-slide-banner-pill cm-md-slide-banner-skip";
+      skipEl.textContent = "skipped";
+      bar.appendChild(skipEl);
+    }
+    return bar;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 type DecoEntry = {
   from: number;
   to: number;
@@ -264,8 +408,9 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
           return false;
         }
         if (node.name === "Table") {
-          tableRanges.push({ from: node.from, to: node.to });
-          excludedInline.push({ from: node.from, to: node.to });
+          const trimmed = trimTrailingColonFenceFromTable(doc, node.from, node.to);
+          tableRanges.push({ from: trimmed.from, to: trimmed.to });
+          excludedInline.push({ from: trimmed.from, to: trimmed.to });
           return false;
         }
         if (node.name === "InlineCode" || node.name === "Image" || node.name === "Autolink") {
@@ -681,6 +826,49 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
         }
       }
     }
+  }
+
+  // Decorate `:::` / `::::` fenced containers and `<!-- slide -->` banners using full-document code-fence exclusions
+  // so offscreen fenced code examples never distort visible container nesting or slide numbering.
+  const allCodeFences = findCodeFenceRanges(doc);
+  const containerExcluded: SourceRange[] = frontMatter ? [{ from: frontMatter.from, to: frontMatter.to }, ...allCodeFences] : allCodeFences;
+  const colonLines: ColonContainerLine[] = findColonContainers(doc, containerExcluded);
+  for (const cl of colonLines) {
+    const safeKind = /^[a-z0-9_-]+$/.test(cl.kind) ? cl.kind : "generic";
+    const depthCls = cl.depth > 1 ? "cm-md-container-nested" : "";
+    const active = !readMode && isLineActive(selection, cl.from, cl.to);
+    if (cl.role === "open") {
+      addLine(entries, cl.from, `cm-md-container-line cm-md-container-open cm-md-container-kind-${safeKind} ${depthCls}`.trim());
+      if (!active) {
+        addReplace(entries, doc, cl.from, cl.to, new ColonFenceOpenWidget(cl.kind, cl.label, cl.depth));
+      } else {
+        addMark(entries, cl.from, cl.to, "cm-md-container-syntax");
+      }
+      excludedInline.push({ from: cl.from, to: cl.to });
+    } else if (cl.role === "close") {
+      addLine(entries, cl.from, `cm-md-container-line cm-md-container-close cm-md-container-kind-${safeKind} ${depthCls}`.trim());
+      if (!active) {
+        addReplace(entries, doc, cl.from, cl.to, new ColonFenceCloseWidget(cl.kind, cl.depth));
+      } else {
+        addMark(entries, cl.from, cl.to, "cm-md-container-syntax");
+      }
+      excludedInline.push({ from: cl.from, to: cl.to });
+    } else {
+      addLine(entries, cl.from, `cm-md-container-line cm-md-container-body cm-md-container-kind-${safeKind} ${depthCls}`.trim());
+    }
+  }
+
+  // Decorate `<!-- slide ... -->` and `<!-- include: ... -->` directive banners
+  const slideDirectives = findSlideDirectiveLines(doc, containerExcluded);
+  for (const sd of slideDirectives) {
+    const active = !readMode && isLineActive(selection, sd.from, sd.to);
+    addLine(entries, sd.from, "cm-md-slide-banner-line");
+    if (!active) {
+      addReplace(entries, doc, sd.from, sd.to, new SlideDirectiveWidget(sd));
+    } else {
+      addMark(entries, sd.from, sd.to, "cm-md-container-syntax");
+    }
+    excludedInline.push({ from: sd.from, to: sd.to });
   }
 
   // Resolve overlapping replace decorations explicitly, then delegate final startSide sorting to CodeMirror's `Decoration.set(..., true)`.

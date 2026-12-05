@@ -426,3 +426,508 @@ export function isHttpUrl(text: string): boolean {
   if (!trimmed || /\s/.test(trimmed)) return false;
   return /^https?:\/\/[^\s<>]+$/i.test(trimmed);
 }
+
+/** One line of a fenced colon container (`::: kind {attrs} ... :::`). */
+export type ColonContainerLine = Readonly<{
+  role: "open" | "body" | "close";
+  lineNo: number;
+  from: number;
+  to: number;
+  depth: number;
+  kind: string;
+  colons: number;
+  rawAttrs: string;
+  label: string;
+}>;
+
+/** Parsed `<!-- slide ... -->` or `<!-- include: ... -->` directive comment line. */
+export type SlideDirectiveLine = Readonly<{
+  kind: "slide" | "include";
+  lineNo: number;
+  from: number;
+  to: number;
+  slideNumber?: number;
+  slideId?: string;
+  layout?: string;
+  section?: string;
+  mode?: string;
+  tone?: string;
+  skip?: boolean;
+  includePath?: string;
+}>;
+
+/** One entry in the floating Table of Contents of the Markdown editor. */
+export type MarkdownTocItem =
+  | Readonly<{
+      kind: "heading";
+      line: number;
+      level: number;
+      title: string;
+    }>
+  | Readonly<{
+      kind: "slide";
+      line: number;
+      slideNumber: number;
+      slideId: string;
+      title: string;
+      layout?: string;
+      section?: string;
+      skipped?: boolean;
+      hasNotes?: boolean;
+    }>;
+
+/** Extracted Table of Contents model for either a Slides deck or a regular Markdown document. */
+export type MarkdownTocModel = Readonly<{
+  isSlidesDeck: boolean;
+  items: readonly MarkdownTocItem[];
+}>;
+
+/** Formats the concise badge subtitle of a `::: kind {attrs}` opening line. */
+function formatContainerLabel(kind: string, rawAttrs: string): string {
+  const trimmed = rawAttrs.trim();
+  if (!trimmed) return "";
+  const inner = trimmed.startsWith("{") && trimmed.endsWith("}") ? trimmed.slice(1, -1).trim() : trimmed;
+  if (!inner) return "";
+  const parts: string[] = [];
+  const nameMatch = /\bname=(?:"([^"]+)"|'([^']+)'|([^\s}]+))/i.exec(inner);
+  const typeMatch = /\btype=(?:"([^"]+)"|'([^']+)'|([^\s}]+))/i.exec(inner);
+  const titleMatch = /\btitle=(?:"([^"]+)"|'([^']+)')/i.exec(inner);
+  const presetMatch = /\bpreset=(?:"([^"]+)"|'([^']+)'|([^\s}]+))/i.exec(inner);
+  const classMatches = [...inner.matchAll(/(?:^|\s)(\.[A-Za-z0-9_-]+)/g)].map(m => m[1]!);
+  const idMatch = /(?:^|\s)(#[A-Za-z0-9_-]+)/.exec(inner);
+  if (nameMatch) parts.push(nameMatch[1] ?? nameMatch[2] ?? nameMatch[3]!);
+  if (typeMatch) parts.push(typeMatch[1] ?? typeMatch[2] ?? typeMatch[3]!);
+  if (presetMatch) parts.push(presetMatch[1] ?? presetMatch[2] ?? presetMatch[3]!);
+  if (titleMatch) parts.push(titleMatch[1] ?? titleMatch[2]!);
+  if (parts.length === 0) {
+    if (idMatch) parts.push(idMatch[1]!);
+    if (classMatches.length > 0) parts.push(classMatches.slice(0, 3).join(" "));
+  }
+  if (parts.length === 0) {
+    return inner.length > 48 ? `${inner.slice(0, 47)}…` : inner;
+  }
+  const summary = parts.join(" · ");
+  return summary.length > 56 ? `${summary.slice(0, 55)}…` : summary;
+}
+
+/**
+ * Finds all `:::` / `::::` fenced containers (supporting nesting, e.g. `:::: slot` wrapping `::: chart`),
+ * skipping any lines overlapping `excluded` (front matter, fenced code blocks).
+ */
+export function findColonContainers(doc: Text, excluded: readonly SourceRange[]): ColonContainerLine[] {
+  const results: ColonContainerLine[] = [];
+  const stack: { kind: string; colons: number; rawAttrs: string; label: string }[] = [];
+
+  for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
+    const line = doc.line(lineNo);
+    if (overlapsAny(line.from, line.to, excluded)) {
+      if (stack.length > 0) {
+        const top = stack[stack.length - 1]!;
+        results.push({
+          role: "body",
+          lineNo,
+          from: line.from,
+          to: line.to,
+          depth: stack.length,
+          kind: top.kind,
+          colons: top.colons,
+          rawAttrs: top.rawAttrs,
+          label: top.label,
+        });
+      }
+      continue;
+    }
+
+    const text = line.text;
+    const closeMatch = /^[ ]{0,3}(:{3,})\s*$/.exec(text);
+    if (closeMatch && stack.length > 0) {
+      const colons = closeMatch[1]!.length;
+      const top = stack.pop()!;
+      results.push({
+        role: "close",
+        lineNo,
+        from: line.from,
+        to: line.to,
+        depth: stack.length + 1,
+        kind: top.kind,
+        colons,
+        rawAttrs: top.rawAttrs,
+        label: top.label,
+      });
+      continue;
+    }
+
+    const openMatch = /^[ ]{0,3}(:{3,})\s*([A-Za-z][A-Za-z0-9_-]*)(?:\s+(.*?))?\s*$/.exec(text);
+    if (openMatch) {
+      const colons = openMatch[1]!.length;
+      const kind = openMatch[2]!.toLowerCase();
+      const rawAttrs = (openMatch[3] ?? "").trim();
+      const label = formatContainerLabel(kind, rawAttrs);
+      stack.push({ kind, colons, rawAttrs, label });
+      results.push({
+        role: "open",
+        lineNo,
+        from: line.from,
+        to: line.to,
+        depth: stack.length,
+        kind,
+        colons,
+        rawAttrs,
+        label,
+      });
+      continue;
+    }
+
+    if (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      results.push({
+        role: "body",
+        lineNo,
+        from: line.from,
+        to: line.to,
+        depth: stack.length,
+        kind: top.kind,
+        colons: top.colons,
+        rawAttrs: top.rawAttrs,
+        label: top.label,
+      });
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Lezer's GFM Table parser keeps consuming non-blank lines immediately after a pipe table, which swallows
+ * closing `:::` / `::::` container fences as bogus table rows. Trims any trailing colon-fence lines cleanly.
+ */
+export function trimTrailingColonFenceFromTable(
+  doc: Text,
+  from: number,
+  to: number,
+): Readonly<{ from: number; to: number; raw: string }> {
+  const firstLineNo = doc.lineAt(from).number;
+  let lastLineNo = doc.lineAt(Math.max(from, to)).number;
+  while (lastLineNo > firstLineNo) {
+    const line = doc.line(lastLineNo);
+    if (/^[ ]{0,3}:{3,}\s*$/.test(line.text)) {
+      lastLineNo--;
+    } else {
+      break;
+    }
+  }
+  const trimmedTo = Math.min(to, doc.line(lastLineNo).to);
+  return {
+    from,
+    to: Math.max(from, trimmedTo),
+    raw: doc.sliceString(from, Math.max(from, trimmedTo)),
+  };
+}
+
+function parseSlideAttrs(attrStr: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const regex = /([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(attrStr)) !== null) {
+    attrs[m[1]!.toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? "";
+  }
+  return attrs;
+}
+
+/** Parses both `<!-- include src="slides/intro.md" -->` (compiler syntax) and `<!-- include: slides/intro.md -->`. */
+function parseSlideIncludePath(trimmedLine: string): string | null {
+  const srcMatch = /^<!--\s*include\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))[^>]*-->$/i.exec(trimmedLine);
+  if (srcMatch) return (srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? "").trim() || null;
+  const colonMatch = /^<!--\s*include\s*:\s*([^\s>]+)\s*-->$/i.exec(trimmedLine);
+  return colonMatch ? colonMatch[1]!.trim() : null;
+}
+
+/**
+ * Scans the entire CodeMirror document in O(N) to return byte ranges of all fenced code blocks (`` ``` `` / `~~~`),
+ * so whole-document scanners (`findColonContainers`, `findSlideDirectiveLines`) never get confused by offscreen code examples.
+ */
+export function findCodeFenceRanges(doc: Text): SourceRange[] {
+  const ranges: SourceRange[] = [];
+  let open: { char: string; len: number; from: number } | null = null;
+  for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
+    const line = doc.line(lineNo);
+    const fence = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line.text);
+    if (!open) {
+      if (fence) {
+        const ch = fence[1]![0]!;
+        // Backtick info strings cannot contain backticks per CommonMark.
+        if (ch === "`" && line.text.slice(fence[0].length).includes("`")) continue;
+        open = { char: ch, len: fence[1]!.length, from: line.from };
+      }
+    } else if (fence && fence[1]![0] === open.char && fence[1]!.length >= open.len && /^[ ]{0,3}[`~]{3,}[ \t]*$/.test(line.text)) {
+      ranges.push({ from: open.from, to: line.to });
+      open = null;
+    }
+  }
+  if (open) {
+    ranges.push({ from: open.from, to: doc.length });
+  }
+  return ranges;
+}
+
+/**
+ * Scans the document for `<!-- slide ... -->` and `<!-- include src="..." -->` directive comment lines.
+ */
+export function findSlideDirectiveLines(doc: Text, excluded: readonly SourceRange[]): SlideDirectiveLine[] {
+  const results: SlideDirectiveLine[] = [];
+  let slideCount = 0;
+
+  for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
+    const line = doc.line(lineNo);
+    if (overlapsAny(line.from, line.to, excluded)) continue;
+    const trimmed = line.text.trim();
+    if (!trimmed.startsWith("<!--") || !trimmed.endsWith("-->")) continue;
+
+    const slideMatch = /^<!--\s*slide(?:\s+([\s\S]*?))?\s*-->$/i.exec(trimmed);
+    if (slideMatch) {
+      slideCount++;
+      const attrs = parseSlideAttrs(slideMatch[1] ?? "");
+      results.push({
+        kind: "slide",
+        lineNo,
+        from: line.from,
+        to: line.to,
+        slideNumber: slideCount,
+        slideId: attrs.id || undefined,
+        layout: attrs.layout || undefined,
+        section: attrs.section || undefined,
+        mode: attrs.mode || undefined,
+        tone: attrs.tone || undefined,
+        skip: attrs.skip === "true" || attrs.skip === "1" ? true : undefined,
+      });
+      continue;
+    }
+
+    const incPath = parseSlideIncludePath(trimmed);
+    if (incPath) {
+      slideCount++;
+      results.push({
+        kind: "include",
+        lineNo,
+        from: line.from,
+        to: line.to,
+        slideNumber: slideCount,
+        includePath: incPath,
+      });
+    }
+  }
+
+  return results;
+}
+
+function stripInlineHeadingMarkup(raw: string): string {
+  return raw
+    .replace(/\s*\{[^{}]*\}\s*$/u, "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`~]/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Extracts a structured Table of Contents from raw Markdown text:
+ * - For Slides decks (`slides:` front matter or `<!-- slide ... -->` markers), extracts every slide with its
+ *   number, ID, section, layout, skipped status, notes badge, and heading/summary title.
+ * - For regular Markdown documents, extracts all ATX headings (`#`–`######`) outside code fences and front matter.
+ */
+export function extractMarkdownToc(text: string): MarkdownTocModel {
+  const normalized = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
+  const lines = normalized.split("\n");
+  let startLineIdx = 0;
+  let hasSlidesFrontMatter = false;
+
+  // Skip leading YAML front matter
+  if (lines.length >= 3 && lines[0]!.trim() === "---") {
+    for (let i = 1; i < Math.min(lines.length, 200); i++) {
+      const t = lines[i]!.trim();
+      if (/^slides\s*:/i.test(t)) hasSlidesFrontMatter = true;
+      if (t === "---" || t === "...") {
+        startLineIdx = i + 1;
+        break;
+      }
+    }
+  }
+
+  // Detect whether this document contains slide directives
+  let hasSlideComments = false;
+  let inCodeFence: { char: string; len: number } | null = null;
+  for (let i = startLineIdx; i < lines.length; i++) {
+    const line = lines[i]!;
+    const fence = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      const ch = fence[1]![0]!;
+      const len = fence[1]!.length;
+      if (!inCodeFence) inCodeFence = { char: ch, len };
+      else if (ch === inCodeFence.char && len >= inCodeFence.len && /^[ ]{0,3}[`~]{3,}\s*$/.test(line)) inCodeFence = null;
+      continue;
+    }
+    if (inCodeFence) continue;
+    const trimmed = line.trim();
+    if ((/^<!--\s*slide(?:\s|$)/i.test(trimmed) && trimmed.endsWith("-->")) || parseSlideIncludePath(trimmed) !== null) {
+      hasSlideComments = true;
+      break;
+    }
+  }
+
+  const isSlidesDeck = hasSlidesFrontMatter || hasSlideComments;
+  if (!isSlidesDeck) {
+    const items: MarkdownTocItem[] = [];
+    let fenceState: { char: string; len: number } | null = null;
+    for (let i = startLineIdx; i < lines.length; i++) {
+      const line = lines[i]!;
+      const fence = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
+      if (fence) {
+        const ch = fence[1]![0]!;
+        const len = fence[1]!.length;
+        if (!fenceState) fenceState = { char: ch, len };
+        else if (ch === fenceState.char && len >= fenceState.len && /^[ ]{0,3}[`~]{3,}\s*$/.test(line)) fenceState = null;
+        continue;
+      }
+      if (fenceState) continue;
+      const heading = /^[ ]{0,3}(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+      if (heading) {
+        const title = stripInlineHeadingMarkup(heading[2]!);
+        if (title) {
+          items.push({ kind: "heading", line: i + 1, level: heading[1]!.length, title });
+        }
+      }
+    }
+    return { isSlidesDeck: false, items };
+  }
+
+  // Slides deck TOC extraction
+  type MutableSlide = {
+    line: number;
+    slideNumber: number;
+    slideId: string;
+    title: string;
+    fallbackTitle: string;
+    layout?: string;
+    section?: string;
+    skipped?: boolean;
+    hasNotes: boolean;
+  };
+
+  const slides: MutableSlide[] = [];
+  let current: MutableSlide | null = null;
+  let fenceState: { char: string; len: number } | null = null;
+  let colonDepth = 0;
+  let inNonContentContainer = false;
+
+  const startSlide = (lineNo: number, attrs?: Record<string, string>, includePath?: string) => {
+    const num = slides.length + 1;
+    const id = attrs?.id || (includePath ? includePath.replace(/^.*\//, "").replace(/\.md$/i, "") : `slide-${num}`);
+    current = {
+      line: lineNo,
+      slideNumber: num,
+      slideId: id,
+      title: includePath ? includePath : "",
+      fallbackTitle: "",
+      layout: attrs?.layout || undefined,
+      section: attrs?.section || undefined,
+      skipped: attrs?.skip === "true" || attrs?.skip === "1" ? true : undefined,
+      hasNotes: false,
+    };
+    slides.push(current);
+    colonDepth = 0;
+    inNonContentContainer = false;
+  };
+
+  for (let i = startLineIdx; i < lines.length; i++) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+    const fence = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      const ch = fence[1]![0]!;
+      const len = fence[1]!.length;
+      if (!fenceState) fenceState = { char: ch, len };
+      else if (ch === fenceState.char && len >= fenceState.len && /^[ ]{0,3}[`~]{3,}\s*$/.test(line)) fenceState = null;
+      continue;
+    }
+    if (fenceState) continue;
+
+    // Explicit `---` slide separator
+    if (colonDepth === 0 && /^---+\s*$/.test(trimmed)) {
+      current = null;
+      continue;
+    }
+
+    const slideComment = /^<!--\s*slide(?:\s+([\s\S]*?))?\s*-->$/i.exec(trimmed);
+    if (slideComment) {
+      startSlide(i + 1, parseSlideAttrs(slideComment[1] ?? ""));
+      continue;
+    }
+
+    const incPath = parseSlideIncludePath(trimmed);
+    if (incPath) {
+      startSlide(i + 1, undefined, incPath);
+      current = null;
+      continue;
+    }
+
+    if (!trimmed) continue;
+    if (!current) startSlide(i + 1);
+    const active = current!;
+
+    // Track `:::` containers so shader/notes lines aren't mistaken for the slide title
+    if (/^[ ]{0,3}:{3,}\s*$/.test(line) && colonDepth > 0) {
+      colonDepth--;
+      if (colonDepth === 0) inNonContentContainer = false;
+      continue;
+    }
+    const openColon = /^[ ]{0,3}:{3,}\s*([A-Za-z][A-Za-z0-9_-]*)/.exec(line);
+    if (openColon) {
+      colonDepth++;
+      const kind = openColon[1]!.toLowerCase();
+      if (kind === "notes") active.hasNotes = true;
+      if (kind === "notes" || kind === "shader") inNonContentContainer = true;
+      continue;
+    }
+    if (inNonContentContainer) continue;
+
+    if (!active.title) {
+      const h = /^[ ]{0,3}#{1,3}\s+(.+?)\s*#*$/.exec(line);
+      if (h) {
+        const clean = stripInlineHeadingMarkup(h[1]!);
+        if (clean) {
+          active.title = clean;
+          continue;
+        }
+      }
+      if (!active.fallbackTitle) {
+        const q = /^[ ]{0,3}>\s*(.+)$/.exec(line);
+        const candidate = stripInlineHeadingMarkup(q ? q[1]! : trimmed);
+        if (candidate && !candidate.startsWith("<!--")) {
+          active.fallbackTitle = candidate.length > 64 ? `${candidate.slice(0, 63)}…` : candidate;
+        }
+      }
+    }
+  }
+
+  return {
+    isSlidesDeck: true,
+    items: slides.map(s => ({
+      kind: "slide" as const,
+      line: s.line,
+      slideNumber: s.slideNumber,
+      slideId: s.slideId,
+      title: s.title || s.fallbackTitle || s.slideId,
+      layout: s.layout,
+      section: s.section,
+      skipped: s.skipped,
+      hasNotes: s.hasNotes || undefined,
+    })),
+  };
+}
