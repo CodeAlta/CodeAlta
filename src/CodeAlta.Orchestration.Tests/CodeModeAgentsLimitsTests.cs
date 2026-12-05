@@ -259,16 +259,6 @@ public sealed class CodeModeAgentsLimitsTests
             return CodeModeCallResult.Success(Encoding.UTF8.GetString(stream.ToArray()));
         }
     }
-
-    // A sandbox available on every computer, which starts nothing: no tool of these tests runs in it.
-    private sealed class AvailableSandbox : ISandboxBackend
-    {
-        public SandboxAvailability GetAvailability()
-            => new(true, "test", null, null, new HashSet<SandboxNetwork> { SandboxNetwork.Off, SandboxNetwork.Hosts, SandboxNetwork.On });
-
-        public Task<ISandboxProcess> StartAsync(SandboxPolicy policy, string commandLine, string? proxyEndpoint, CancellationToken cancellationToken)
-            => throw new SandboxUnavailableException("The sandbox of the test starts nothing.");
-    }
 }
 
 [System.Text.Json.Serialization.JsonSerializable(typeof(string[]))]

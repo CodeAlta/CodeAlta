@@ -477,6 +477,17 @@ public sealed class SystemPromptInfrastructureTests
             PartOptionsOverride = new PartialSystemPromptPartOptions(Skills: false, ProjectContext: false, RuntimeContext: true, ToolGuidance: false),
         });
         StringAssert.Contains(isolated.SessionInstructions!, $"- Scratchpad file: `{Path.Combine(developerRoot, "scratchpad", $"<yyyy-mm-dd>-<short-name>-{hash}.md")}`");
+        // A session with a scratchpad folder of its own (a sandboxed one) has its file there, whatever the instance keeps.
+        var own = Path.Combine(developerRoot, "scratchpad", "sandbox", "session-1");
+        var sandboxed = builder.Build(new SystemPromptBuildRequest
+        {
+            ProviderKey = "codex", ProviderType = "codex", ProtocolFamily = "codex", UserCodeAltaRoot = projectRoot,
+            InstanceStateRoot = developerRoot, ScratchpadRoot = Path.Combine(projectRoot, "elsewhere"), SessionScratchpad = own,
+            Session = new SessionViewDescriptor { SessionId = "session-1", ProviderId = "codex", ProviderKey = "codex", WorkingDirectory = workingDirectory, Kind = SessionViewKind.ProjectSession },
+            PartOptionsOverride = new PartialSystemPromptPartOptions(Skills: false, ProjectContext: false, RuntimeContext: true, ToolGuidance: false),
+        });
+        StringAssert.Contains(sandboxed.SessionInstructions!, $"- Scratchpad file: `{Path.Combine(own, $"<yyyy-mm-dd>-<short-name>-{hash}.md")}`");
+        Assert.AreEqual(isolated.DeveloperInstructions, sandboxed.DeveloperInstructions, "Only the Session Context differs.");
         // A session of no project has no project root: its links start from where it works.
         StringAssert.Contains(rooted.DeveloperInstructions!, "the path of the file relative to the current working directory, with forward slashes");
         // Another session has another hash, whatever its id is made of: two agents never write the same file.

@@ -204,18 +204,44 @@ public sealed class AgentInstructionTemplateProvider
     /// <exception cref="ArgumentNullException"><paramref name="session"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">A supplied scoped working or project path is invalid or outside the instruction boundary.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    public Task<AgentInstructionBundle> BuildCoordinatorInstructionsAsync(
+        SessionViewDescriptor session,
+        ProjectDescriptor? project,
+        string? model,
+        string? selectedPromptName,
+        CancellationToken cancellationToken)
+        => BuildCoordinatorInstructionsAsync(session, project, model, selectedPromptName, sessionScratchpad: null, cancellationToken);
+
+    /// <summary>
+    /// Builds the instruction bundle for a coordinator session whose scratchpad file is in a folder of its own, as
+    /// <see cref="BuildCoordinatorInstructionsAsync(SessionViewDescriptor, ProjectDescriptor?, string?, string?, CancellationToken)"/> does.
+    /// </summary>
+    /// <param name="session">The active session view.</param>
+    /// <param name="project">The owning project, if any.</param>
+    /// <param name="model">The selected model id, if known.</param>
+    /// <param name="selectedPromptName">The selected agent prompt name, if any.</param>
+    /// <param name="sessionScratchpad">
+    /// The scratchpad folder of the session alone, which the Session Context names its scratchpad file in: the one a
+    /// sandboxed session writes. Null for the scratchpad of every session.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the listing of the skills.</param>
+    /// <returns>The file-backed instruction bundle selected for the session.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="session"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">A supplied scoped working or project path is invalid or outside the instruction boundary.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public async Task<AgentInstructionBundle> BuildCoordinatorInstructionsAsync(
         SessionViewDescriptor session,
         ProjectDescriptor? project,
         string? model,
         string? selectedPromptName,
+        string? sessionScratchpad,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
         ValidateDiscoveryPaths(session, project);
         var context = ResolvePromptContext(session, project);
         var skills = await ListSessionSkillsAsync(project, selectedPromptName ?? session.AgentPromptId, session.SessionKind, context, cancellationToken).ConfigureAwait(false);
-        var bundle = BuildPromptBundle(session, project, model, selectedPromptName, context, skills);
+        var bundle = BuildPromptBundle(session, project, model, selectedPromptName, context, skills, sessionScratchpad);
         session.AgentPromptId = bundle.Manifest.Composition.AgentPromptName;
         return new AgentInstructionBundle
         {
@@ -293,7 +319,8 @@ public sealed class AgentInstructionTemplateProvider
         string? model,
         string? selectedPromptName,
         PromptContext context,
-        SessionSkills skills)
+        SessionSkills skills,
+        string? sessionScratchpad = null)
     {
         var projectRoots = string.IsNullOrWhiteSpace(project?.ProjectPath)
             ? Array.Empty<string>()
@@ -321,6 +348,7 @@ public sealed class AgentInstructionTemplateProvider
             UserCodeAltaRoot = _catalogOptions?.GlobalRoot,
             InstanceStateRoot = _catalogOptions?.StateRoot,
             ScratchpadRoot = ScratchpadRoot,
+            SessionScratchpad = sessionScratchpad,
             DiscoveryScope = DiscoveryScope,
             AvailableSkillsMarkdown = BuildSkillsDeveloperInstructions(session, project, spaceResources, skills.Available),
             ActiveSkillsMarkdown = skills.Active.Count == 0 ? null : string.Join("\n\n", skills.Active.Select(static activation => activation.Payload)),

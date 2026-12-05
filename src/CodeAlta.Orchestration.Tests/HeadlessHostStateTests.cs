@@ -1,4 +1,5 @@
 using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
@@ -212,6 +213,44 @@ public sealed class HeadlessHostStateTests
         Assert.AreEqual(Path.Combine(scratchpad, "sandbox", session.SessionId), host.RuntimeService.SandboxScratchpadOf(session.SessionId));
         Assert.AreEqual(Path.Combine(scratchpad, "codemode", session.SessionId), await host.RuntimeService.GetScriptSourcesAsync(session.SessionId));
         Assert.AreEqual(Path.Combine(scratchpad, "codemode"), host.RuntimeService.ScriptSourcesRoot);
+    }
+
+    // A sandboxed session writes a scratchpad folder of its own and reaches no other folder of the scratchpad: its
+    // instructions name its scratchpad file there, and not in the folder of every session, which its tools refuse (#497).
+    // A session whose sandbox is turned on after it was attached keeps its instructions: the note of its next run says
+    // where its scratchpad file is.
+    [TestMethod]
+    public async Task ScratchpadFile_OfASandboxedSession_IsInTheFolderItsSandboxWrites()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new ScriptedTurnProvider();
+        var host = await root.CreateHostAsync(provider, separateStateRoot: true, sandboxBackend: new AvailableSandbox());
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        var shared = Path.Combine(root.StateRoot, "scratchpad", "<yyyy-mm-dd>-<short-name>-");
+        static string Text(AgentTurnRequest request)
+            => string.Join("\n", request.Conversation.SelectMany(static message => message.Parts.OfType<AgentMessagePart.Text>()).Select(static part => part.Value));
+
+        // Attached before any sandbox: its file is in the scratchpad of every session.
+        var later = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Sandboxed later");
+        await host.RuntimeService.SendAsync(later, options, new AgentSendOptions { Input = AgentInput.Text("hello") });
+        var before = provider.Requests.Last();
+        StringAssert.Contains(before.SessionInstructions, $"- Scratchpad file: `{shared}");
+        Assert.DoesNotContain("the scratchpad folder", Text(before));
+
+        // The settings now sandbox every session.
+        File.WriteAllText(Path.Combine(root.GlobalRoot, "config.toml"), "[sandbox]\nall_sessions = \"strict\"\n");
+        await host.RuntimeService.SendAsync(later, options, new AgentSendOptions { Input = AgentInput.Text("again") });
+        var after = provider.Requests.Last();
+        Assert.AreEqual(before.SessionInstructions, after.SessionInstructions, "The instructions of an attached session stay as they are.");
+        StringAssert.Contains(Text(after), $"the scratchpad folder `{host.RuntimeService.SandboxScratchpadOf(later.SessionId)}` (the scratchpad file of this session is in this folder");
+
+        var sandboxed = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Sandboxed");
+        await host.RuntimeService.SendAsync(sandboxed, options, new AgentSendOptions { Input = AgentInput.Text("hello") });
+        var first = provider.Requests.Last();
+        var own = host.RuntimeService.SandboxScratchpadOf(sandboxed.SessionId);
+        StringAssert.Contains(first.SessionInstructions, $"- Scratchpad file: `{Path.Combine(own, "<yyyy-mm-dd>-<short-name>-")}");
+        Assert.DoesNotContain(shared, first.SessionInstructions!);
+        StringAssert.Contains(Text(first), $"the scratchpad folder `{own}` (the scratchpad file of this session is in this folder");
     }
 
     // Every host keeps its sandboxes away from the MCP servers of the CodeAlta Desktop instances of the user, as they

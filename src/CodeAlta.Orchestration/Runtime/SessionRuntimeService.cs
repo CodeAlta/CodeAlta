@@ -2153,9 +2153,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var project = await ResolveProjectAsync(session, actorCancellationToken).ConfigureAwait(false);
         ValidateDiscoveryPaths(session, options, project);
         session.AgentPromptId = prompt;
-        var built = await _instructionTemplateProvider.BuildCoordinatorInstructionsAsync(session, project, options.Model, prompt, actorCancellationToken).ConfigureAwait(false);
+        var scratchpad = await InstructionScratchpadAsync(session, options, actorCancellationToken).ConfigureAwait(false);
+        var built = await _instructionTemplateProvider.BuildCoordinatorInstructionsAsync(session, project, options.Model, prompt, scratchpad, actorCancellationToken).ConfigureAwait(false);
         // A session with no attachment is attached with these very instructions, unless what they read changes meanwhile.
-        var prepared = existing is null ? PreparedInstructions.Of(built, session, project, options.Model, prompt) : null;
+        var prepared = existing is null ? PreparedInstructions.Of(built, session, project, options.Model, prompt, scratchpad) : null;
         // The tools the session does without follow the settings of the user, of its space and of its agent prompt:
         // an idle attachment that runs with others is attached again.
         if (existing is not null && !existing.Attachment.IsRetiring && Reusable(existing)
@@ -2224,17 +2225,18 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
     // Coordinator instructions, with what they were built from: the session, its project, the model and the prompt.
     private sealed record PreparedInstructions(AgentInstructionBundle Instructions, string? ComposedAgentPromptId, string? WorktreeDirectory,
-        string WorkingDirectory, string? SpaceId, string? ProviderKey, string? ProjectId, string? ProjectPath, string? Model, string? Prompt)
+        string WorkingDirectory, string? SpaceId, string? ProviderKey, string? ProjectId, string? ProjectPath, string? Model, string? Prompt, string? Scratchpad)
     {
         // Read after the build, which sets the agent prompt it composed on the session.
-        public static PreparedInstructions Of(AgentInstructionBundle instructions, SessionViewDescriptor session, ProjectDescriptor? project, string? model, string? prompt)
+        public static PreparedInstructions Of(AgentInstructionBundle instructions, SessionViewDescriptor session, ProjectDescriptor? project, string? model, string? prompt,
+            string? scratchpad)
             => new(instructions, session.AgentPromptId, session.WorktreeDirectory, session.WorkingDirectory, session.SpaceId, session.ResolvedProviderKey,
-                project?.Id, project?.ProjectPath, model, prompt);
+                project?.Id, project?.ProjectPath, model, prompt, scratchpad);
 
-        public bool Matches(SessionViewDescriptor session, ProjectDescriptor? project, string? model, string? prompt)
+        public bool Matches(SessionViewDescriptor session, ProjectDescriptor? project, string? model, string? prompt, string? scratchpad)
             => WorktreeDirectory == session.WorktreeDirectory && WorkingDirectory == session.WorkingDirectory && SpaceId == session.SpaceId
                 && ProviderKey == session.ResolvedProviderKey && ProjectId == project?.Id && ProjectPath == project?.ProjectPath
-                && Model == model && Prompt == prompt;
+                && Model == model && Prompt == prompt && Scratchpad == scratchpad;
     }
 
     // The remote control an attachment was asked for, with the name the session is shown under remotely.
@@ -2288,12 +2290,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         // The preparation built them a moment ago, for a session that had no attachment: they are built again only
         // when what they were built from changed since (a worktree that is gone, another project or model).
         AgentInstructionBundle instructions;
-        if (prepared is not null && prepared.Matches(session, project, options.Model, effectiveAgentPromptId))
+        var scratchpad = await InstructionScratchpadAsync(session, options, cancellationToken).ConfigureAwait(false);
+        if (prepared is not null && prepared.Matches(session, project, options.Model, effectiveAgentPromptId, scratchpad))
         {
             instructions = prepared.Instructions;
             session.AgentPromptId = prepared.ComposedAgentPromptId;
         }
-        else instructions = await _instructionTemplateProvider.BuildCoordinatorInstructionsAsync(session, project, options.Model, session.AgentPromptId, cancellationToken).ConfigureAwait(false);
+        else instructions = await _instructionTemplateProvider.BuildCoordinatorInstructionsAsync(session, project, options.Model, session.AgentPromptId, scratchpad, cancellationToken).ConfigureAwait(false);
         var composedAgentPromptId = session.AgentPromptId;
         foreach (var diagnostic in instructions.PromptBundle?.Diagnostics ?? [])
         {

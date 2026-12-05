@@ -270,3 +270,13 @@ internal sealed class HeadlessTestRoot : IAsyncDisposable
         catch (UnauthorizedAccessException) { }
     }
 }
+
+// A sandbox available on every computer, which starts nothing: for the tests whose tools never run in it.
+internal sealed class AvailableSandbox : ISandboxBackend
+{
+    public SandboxAvailability GetAvailability()
+        => new(true, "test", null, null, new HashSet<SandboxNetwork> { SandboxNetwork.Off, SandboxNetwork.Hosts, SandboxNetwork.On });
+
+    public Task<ISandboxProcess> StartAsync(SandboxPolicy policy, string commandLine, string? proxyEndpoint, CancellationToken cancellationToken)
+        => throw new SandboxUnavailableException("The sandbox of the test starts nothing.");
+}

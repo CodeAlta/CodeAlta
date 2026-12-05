@@ -879,7 +879,9 @@ public sealed class SystemPromptBuilder
 
         // Six characters of a hash of the id: the same for every prompt of the session, and a name of a file whatever the id is.
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(session)), 0, 3);
-        var folder = NormalizeOptionalRoot(request.ScratchpadRoot) ?? (root is null ? null : Path.Combine(root, "scratchpad"));
+        // A sandboxed session reaches its own folder of the scratchpad, and not the folder of every session.
+        var folder = NormalizeOptionalRoot(request.SessionScratchpad)
+            ?? NormalizeOptionalRoot(request.ScratchpadRoot) ?? (root is null ? null : Path.Combine(root, "scratchpad"));
         return folder is null ? null : Path.Combine(folder, $"<yyyy-mm-dd>-<short-name>-{hash}.md");
     }
 
@@ -1612,6 +1614,12 @@ public sealed class SystemPromptBuildRequest
     /// <see cref="InstanceStateRoot"/>; null for that folder.
     /// </summary>
     public string? ScratchpadRoot { get; init; }
+
+    /// <summary>
+    /// Gets the scratchpad folder of the session alone, when it has one: a sandboxed session writes that folder and no
+    /// other folder of the scratchpad, so its scratchpad file is named there. Null for the folder of every session.
+    /// </summary>
+    public string? SessionScratchpad { get; init; }
 
     /// <summary>Gets optional prompt part overrides.</summary>
     public PartialSystemPromptPartOptions? PartOptionsOverride { get; init; }

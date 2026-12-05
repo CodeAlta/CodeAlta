@@ -218,6 +218,20 @@ public sealed partial class SessionRuntimeService
         return Path.Combine(ScratchpadRoot, "sandbox", sessionId);
     }
 
+    // The scratchpad folder the instructions of a session name its scratchpad file in, as the session is attached: its
+    // own while it is sandboxed, since its sandbox reaches no other folder of the scratchpad; null for the scratchpad of
+    // every session. A session keeps the sandbox it runs with when its new model would not sandbox it (KeptSandboxAsync).
+    // The instructions stay as they are until the session is attached again: a sandbox that changes meanwhile is told by
+    // the note of its runs (SandboxNoteForAsync), which names the folder.
+    private async Task<string?> InstructionScratchpadAsync(SessionViewDescriptor session, SessionExecutionOptions options, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(session.SessionId)) return null;
+        var sandboxed = (await ResolveSandboxAsync(session.Sandbox, options.ProviderKey ?? options.ProviderId.Value, options.Model, session.ProjectRef, session.SpaceId, cancellationToken)
+                .ConfigureAwait(false)).IsSandboxed
+            || (NormalizeOptionalText(session.Sandbox) is null && (await GetSessionSandboxAsync(session.SessionId, cancellationToken).ConfigureAwait(false)).IsSandboxed);
+        return sandboxed ? SandboxScratchpadOf(session.SessionId) : null;
+    }
+
     /// <summary>
     /// Gets the folder where CodeAlta keeps the source of the runs of the scripts of a session (Code Mode), for the agent to
     /// read, change and run again: <c>&lt;scratchpad&gt;/codemode/&lt;session&gt;</c>. Null for a sandboxed session, whose
