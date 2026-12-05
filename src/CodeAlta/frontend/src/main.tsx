@@ -4425,7 +4425,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "expandPrompt": case "insertEquation": case "focusPrompt": return view === "workspace" && !fileTabs.active;
       // The composer in front attaches, when it can (an editable session or a new-session draft).
       case "attachFiles": case "attachFolder": case "attachIssues":
-        return view === "workspace" && !fileTabs.active && !!activeComposerControl("section.prompt-surface")?.querySelector("input[data-attach-input]:not(:disabled)");
+        return view === "workspace" && !fileTabs.active && !!composerInFront()?.querySelector("input[data-attach-input]:not(:disabled)");
       case "dictate": return view === "workspace" && !fileTabs.active && speechEnabled(speech.getState());
       case "focusAskFile": return session && !!visibleAsk(".ask-file-review");
       case "closeTab": case "previousTab": case "nextTab": return tabs.open.length + fileTabs.open.length > 0;
@@ -4498,7 +4498,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   const activeComposerControl = (selector: string) => Array.from(workspaceShell.current?.querySelectorAll<HTMLButtonElement>(selector) ?? [])
     .find(button => button.offsetParent !== null && !inHiddenPane(button));
-  // The changes of the Workspace chip above the prompt in front: of the session shown, or of the new-session prompt.
+  // The prompt in front, of the session shown or of a new session: with several panes side by side, the one of the tab shown.
+  const composerInFront = () => activeComposerControl('.session-workspace[data-active="true"] section.prompt-surface');
+  // The changes of the Workspace chip above the prompt in front.
   const changesControl = () => activeComposerControl('.session-workspace[data-active="true"] button.workspace-chip-changes');
 
   function runCommand(command: CommandId) {
@@ -4581,7 +4583,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "modelSelector": invokeComposerControl(activeComposerControl(".composer-selection")); break;
       case "attachFiles": case "attachFolder": case "attachIssues": {
         // To the menu of the composer in front, through its file input: a keyboard gesture may open the file dialog.
-        const input = activeComposerControl("section.prompt-surface")?.querySelector<HTMLInputElement>("input[data-attach-input]");
+        const input = composerInFront()?.querySelector<HTMLInputElement>("input[data-attach-input]");
         if (input && !input.disabled && !dialog && !modalDialogOpen())
           input.dispatchEvent(new CustomEvent(attachEvent, { detail: command === "attachFiles" ? "files" : command === "attachFolder" ? "folder" : "issues" }));
         break;
