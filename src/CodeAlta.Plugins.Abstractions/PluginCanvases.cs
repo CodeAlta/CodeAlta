@@ -49,7 +49,8 @@ public enum PluginCanvasLayout
     /// The content fills the tab: it has the whole width and height of the tab, without margins, whatever the size of the pane the tab is in,
     /// and the tab does not scroll. It is for a script that draws a view of its own (a scene, a map, a graph): the element the script mounts
     /// on, or that holds its component, has the size of the tab, so a root with <c>height: 100%</c>, or with <c>position: absolute</c> and
-    /// <c>inset: 0</c>, fills it, and what is larger scrolls inside the content. The title and the status stay on the tab, and the
+    /// <c>inset: 0</c>, fills it. What is larger than the tab is cut off: the content scrolls it itself, in an element with
+    /// <c>overflow: auto</c>. The title and the status stay on the tab, and the
     /// actions of the fragment work as in a document. The settings page of a plugin (<see cref="PluginCanvasPlacement.Settings"/>) keeps the
     /// layout of Settings.
     /// </summary>

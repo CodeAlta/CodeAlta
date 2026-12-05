@@ -83,7 +83,11 @@ const Board = () => {
     createElement("p", { className: "failed" }, failed.error ? `${(failed.error as { code?: string }).code}: ${failed.error.message}` : failed.loading ? "loading" : "no error"),
     createElement("p", { className: "stream" }, `latest ${live.latest ?? "none"} of ${live.items.length}`));
 };
-const loadScript: ScriptLoader = async () => ({ default: Board });
+// A module whose path says it is broken does not load: the tab then shows the error of the window.
+const loadScript: ScriptLoader = async path => {
+  if (path.includes("broken")) throw new Error("The module of the board could not be loaded.");
+  return { default: Board };
+};
 
 const hub = createCanvasHub(api);
 void hub.connect("epoch");

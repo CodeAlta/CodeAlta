@@ -97,8 +97,20 @@ test("a canvas is a document unless its view asks for the tab, which its content
     // A canvas that fills its tab from the start: the answer to its opening says so.
     await open("fill");
     assert.deepEqual(await evaluate(`[${panel}.dataset.layout, ${box(content)}]`), ["fill", [0, 0, 1500, 420]]);
+    // A fragment that starts with a heading: the margin of the heading stays inside the content, which keeps the edges of its tab.
+    await evaluate("rpcFixture.push({ kind: 'update', revision: 2, html: '<h2>Heading</h2><p>text</p>', script: '', scriptProblem: '', layout: 'fill', title: 'Board', statusText: '', actions: false, state: 'ready' })");
+    await wait(`${content}?.querySelector('h2')?.textContent === 'Heading'`, "the fragment is drawn");
+    assert.deepEqual(await evaluate(`[${box(panel)}, ${box(content)}, ${content}.querySelector('h2').getBoundingClientRect().top > 0]`), [[0, 0, 1500, 420], [0, 0, 1500, 420], true]);
+    // A script that fails shows the error of the window, which no script lays out: in a pane too small for it, it scrolls, and its button is reached.
+    await evaluate("document.getElementById('pane').style.height = '120px'");
+    await evaluate("rpcFixture.push({ kind: 'update', revision: 3, html: '<p>x</p>', script: '/plugin/k/three/broken.js', scriptProblem: '', layout: 'fill', title: 'Board', statusText: '', actions: false, state: 'ready' })");
+    await wait(`${content}?.querySelector(':scope > .plugin-script-failure button')`, "the failure of the script is shown");
+    assert.deepEqual(await evaluate(`(() => { const surface = ${content}, button = surface.querySelector('.plugin-script-failure button');
+      const before = surface.scrollHeight > surface.clientHeight; button.scrollIntoView({ block: 'nearest' });
+      const r = button.getBoundingClientRect(); return [${panel}.dataset.layout, before, r.top >= 0 && r.bottom <= 121, ${panel}.scrollTop]; })()`), ["fill", true, true, 0]);
+    await evaluate("document.getElementById('pane').style.height = '420px'");
     // Its plugin is reloaded with a view that is a document again.
-    await evaluate("rpcFixture.push({ kind: 'update', revision: 2, html: '<p>x</p>', script: '', scriptProblem: '', layout: '', title: 'Board', statusText: '', actions: false, state: 'ready' })");
+    await evaluate("rpcFixture.push({ kind: 'update', revision: 4, html: '<p>x</p>', script: '', scriptProblem: '', layout: '', title: 'Board', statusText: '', actions: false, state: 'ready' })");
     await wait(`${panel}.dataset.layout === undefined && ${content}?.textContent === 'x'`, "the tab is a document again");
     assert.deepEqual(await evaluate(`[getComputedStyle(${panel}).overflowY, getComputedStyle(${content}).maxWidth]`), ["auto", "1180px"]);
   } finally {
