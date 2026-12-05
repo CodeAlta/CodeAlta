@@ -846,7 +846,7 @@ public sealed record FleetDeleteSessionParams(string SessionId, string Confirmed
 
 /// <summary>The result of <c>sessions.delete</c>.</summary>
 /// <param name="Status"><c>ok</c>, or why nothing was deleted: <c>session_missing</c> (it is gone, renamed or of another place),
-/// <c>scope_missing</c> (its project is archived or gone), <c>has_children</c>, <c>busy</c>, <c>closed</c>, or what the runtime
+/// <c>scope_missing</c> (its project is archived or gone), <c>has_children</c>, <c>queue_pending</c>, <c>busy</c>, <c>closed</c>, or what the runtime
 /// holds the session for (<c>run_active</c>, <c>queue_draining</c>, <c>held_elsewhere</c>...); <c>delete_unconfirmed</c> when
 /// the node cannot tell whether its journal was removed.</param>
 public sealed record FleetDeleteSessionResult(string Status);

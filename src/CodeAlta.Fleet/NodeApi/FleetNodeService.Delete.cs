@@ -37,7 +37,10 @@ public sealed partial class FleetNodeService
         var title = SessionRuntimeService.ListedTitle(session, kind, project);
         if (!string.Equals(title, parameters.ConfirmedTitle, StringComparison.Ordinal)) return new("session_missing");
 
-        var status = await _host.Commands.DeleteCatalogSessionAsync(id, project?.Id, project?.ProjectPath ?? _host.CatalogOptions.GlobalRoot, title).ConfigureAwait(false);
+        // Seat and budget queues live outside the owned runtime. Check them under its deletion claim, as their writer
+        // takes a work claim before promising to send a prompt later.
+        var status = await _host.Commands.DeleteCatalogSessionAsync(id, project?.Id, project?.ProjectPath ?? _host.CatalogOptions.GlobalRoot, title,
+            requireRemoteAccess: true, hasQueuedSend: sessionId => HeldSends.HasSendFor(sessionId)).ConfigureAwait(false);
         return new(status);
     }
 }

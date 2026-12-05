@@ -93,15 +93,5 @@ public sealed partial class SessionRuntimeService
     /// <param name="sessionId">The session.</param>
     /// <returns>The hold, or null when the session is retired or being retired.</returns>
     public IDisposable? TryHoldForScript(string sessionId)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        try
-        {
-            return ClaimRetentionWork(sessionId);
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
-    }
+        => TryHoldForSessionWork(sessionId);
 }

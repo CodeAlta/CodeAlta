@@ -144,6 +144,16 @@ internal sealed class FleetHeldSends
         }
     }
 
+    // A send the machine cannot open still belongs to the session. Called with new work for it excluded by the runtime.
+    internal bool HasSendFor(string sessionId)
+    {
+        lock (_gate)
+        {
+            var opened = Load();
+            return _written.Values.Concat(opened.Values).Any(send => string.Equals(send.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
     /// <summary>Forgets a send by the run its hold is bound to (<see cref="FleetHeldSend.HoldId"/>): sent, stopped, or of a session that is gone.</summary>
     public void Remove(string holdId)
     {

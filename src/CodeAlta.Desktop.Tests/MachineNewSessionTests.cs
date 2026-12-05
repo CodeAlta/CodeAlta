@@ -147,14 +147,23 @@ public sealed class MachineNewSessionTests
         Assert.AreEqual("stale_epoch", (await service.DeleteSessionAsync(Ask("d-0", id, title) with { ExpectedEpoch = "other" }, token)).Status);
         Assert.AreEqual("not_found", (await service.DeleteSessionAsync(Ask("d-0", id, title) with { MachineId = "unknown" }, token)).Status);
         Assert.AreEqual("invalid_request", (await service.DeleteSessionAsync(Ask("d-0", id, ""), token)).Status);
-        Assert.AreEqual("session_missing", (await service.DeleteSessionAsync(Ask("d-1", id, "Another title"), token)).Status, "What is deleted is what the user saw.");
+        Assert.IsTrue(await fixture.Host.Commands.RenameSessionAsync(id, project.Id, project.ProjectPath, "A new title"));
+        Assert.AreEqual("session_missing", (await service.DeleteSessionAsync(Ask("d-1", id, title), token)).Status, "What is deleted is what the user saw.");
+        title = "A new title";
         Assert.AreEqual("session_missing", (await service.DeleteSessionAsync(Ask("d-2", "no-such-session", title), token)).Status);
         Assert.IsTrue(host.Lists(id), "Nothing was deleted by those.");
 
+        Assert.AreEqual("ok", (await fixture.Host.Commands.SetSessionOptionsAsync(id, new AgentSessionOptions { Private = true }, token)).Status);
+        Assert.AreEqual(FleetNodeErrorCodes.SessionNotFound, (await service.DeleteSessionAsync(Ask("d-private", id, title), token)).Status);
+        Assert.AreEqual("ok", (await fixture.Host.Commands.SetSessionOptionsAsync(id, null, token)).Status);
+        var child = await fixture.Host.Commands.CreateDraftSessionAsync(project, fixture.Provider.Descriptor, "Child", null, null, null, null, null, id, null);
+        Assert.AreEqual("has_children", (await service.DeleteSessionAsync(Ask("d-parent", id, title), token)).Status);
+        Assert.AreEqual("ok", (await service.DeleteSessionAsync(Ask("d-child", child.SessionId, "Child"), token)).Status);
+
         // A device that may drive sessions but not start them does not delete them.
         fixture.Service.TrustedDevices.SetPermissions(fleet.DeviceId, CodeAlta.Fleet.Identity.DevicePermissions.View | CodeAlta.Fleet.Identity.DevicePermissions.Drive);
-        Assert.AreNotEqual("ok", (await service.DeleteSessionAsync(Ask("d-3", id, title), token)).Status);
-        Assert.IsTrue(host.Lists(id));
+        Assert.AreEqual("forbidden", (await service.DeleteSessionAsync(Ask("d-3", id, title), token)).Status);
+        Assert.IsNotNull(await fixture.Host.RuntimeService.TryGetRecoverableSessionAsync(id, token));
         fixture.Service.TrustedDevices.SetPermissions(fleet.DeviceId, CodeAlta.Fleet.Identity.DevicePermissions.View | CodeAlta.Fleet.Identity.DevicePermissions.Start);
 
         var deleted = await service.DeleteSessionAsync(Ask("d-4", id, title), token);
