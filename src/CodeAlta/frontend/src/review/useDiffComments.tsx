@@ -178,14 +178,21 @@ export function useDiffComments({ editors, single = null, inline, path, unfold, 
 const noThreads: readonly ReviewThread[] = [];
 const noDrafts: readonly ReviewDraft[] = [];
 
-/** The **Viewed** check of a file under review: the revision it was viewed at clears it when the file changes. */
-export function ViewedCheck({ path, revision }: { path: string; revision: string }) {
+/**
+ * The **Viewed** check of a file under review: the revision it was viewed at clears it when the file changes. On the
+ * `row` of the file in a list it is the box alone, which stays out of the Tab order (`v` marks the selected file) and
+ * whose click is not one on the row; a review that cannot be changed still shows there which files were viewed.
+ */
+export function ViewedCheck({ path, revision, row = false }: { path: string; revision: string; row?: boolean }) {
   const { t } = useShellLanguage();
   const review = useContext(ChangesReviewContext);
-  if (!review?.setViewed) return null;
-  const viewed = review.viewed.has(path);
-  return <Checkbox className="review-viewed" checked={viewed} label={t("Viewed")} title={`${t("Viewed")} (v)`}
-    onChange={() => review.setViewed?.(path, revision, !viewed)} />;
+  const viewed = !!review?.viewed.has(path);
+  if (!review || !review.setViewed && !(row && viewed)) return null;
+  const change = () => review.setViewed?.(path, revision, !viewed);
+  if (!row) return <Checkbox className="review-viewed" checked={viewed} label={t("Viewed")} title={`${t("Viewed")} (v)`} onChange={change} />;
+  return <span className="changes-row-viewed" data-viewed={viewed || undefined} title={`${t("Viewed")} (v)`} onClick={event => event.stopPropagation()}>
+    <Checkbox className="review-viewed" checked={viewed} disabled={!review.setViewed} aria-label={t("Viewed")} tabIndex={-1} onChange={change} />
+  </span>;
 }
 
 /** **Comment on the file**, in the header of a file under review. */

@@ -83,9 +83,10 @@ export function reviewKeyAction(event: Readonly<{ key: string; ctrlKey: boolean;
 /**
  * Whether a key pressed on an element goes to a field: an input, a text area, a select or editable content, but not
  * the read-only Monaco editor of a diff (its own text area takes the keys of the review), unless it is in a comment.
+ * A check box takes no text: the keys of the review still work after a click on **Viewed**.
  */
 export function typingTarget(element: Readonly<{ closest: (selector: string) => unknown }> | null): boolean {
-  if (!element) return false;
+  if (!element || element.closest("input[type='checkbox'], input[type='radio']")) return false;
   if (element.closest(".review-zone, .review-block-host, .review-thread, .review-editor, .review-notes")) return !!element.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']");
   if (element.closest(".monaco-editor")) return false;
   return !!element.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']");

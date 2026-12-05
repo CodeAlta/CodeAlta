@@ -57,6 +57,7 @@ test("the keys of the review need no modifier and are never taken from a field",
 test("a field takes the keys, the read-only text of a diff does not, a comment's text area does", () => {
   const element = (...matches: string[]) => ({ closest: (selector: string) => selector.split(",").map(part => part.trim()).some(part => matches.includes(part)) ? {} : null });
   assert.equal(typingTarget(element("input")), true);
+  assert.equal(typingTarget(element("input", "input[type='checkbox']")), false, "a check box takes no text");
   assert.equal(typingTarget(element("textarea", ".monaco-editor")), false, "the text area of a read-only Monaco editor");
   assert.equal(typingTarget(element("textarea", ".monaco-editor", ".review-zone")), true, "a comment drawn in a zone of the editor");
   assert.equal(typingTarget(element(".review-thread")), false, "a card itself");

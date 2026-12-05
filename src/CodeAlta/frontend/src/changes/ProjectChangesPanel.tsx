@@ -61,12 +61,13 @@ const failureText = (status: string) => (failures as Record<string, typeof failu
 
 const FileRow = memo(function FileRow({ row, selected, flat, onSelect, threads = null, writing = false, viewed = false }: {
   row: Extract<ChangeRow, { kind: "file" }>; selected: boolean; flat: boolean; onSelect: (path: string) => void;
-  /** In review mode: the comments of the file that are not resolved, whether one is being written, and whether it was viewed at its revision. */
+  /** In review mode: the comments of the file that are not resolved, whether one is being written, and whether it was viewed at its revision (its row is dimmed). */
   threads?: FileThreadCounts | null; writing?: boolean; viewed?: boolean;
 }) {
   const { t } = useShellLanguage();
   const look = fileAppearance(row.file.path, false);
-  return <button type="button" role="option" className="changes-row changes-file" data-status={row.file.status} data-path={row.file.path}
+  // Not a button: in review mode the row holds the check that marks the file viewed.
+  return <div role="option" className="changes-row changes-file" data-status={row.file.status} data-path={row.file.path} data-viewed={viewed || undefined}
     aria-selected={selected} tabIndex={-1} style={{ paddingLeft: 8 + row.depth * 14 }}
     title={`${row.file.path}\n${t(changeLabel(row.file.status))}${row.file.originalPath ? `\n${t("Renamed from {path}", { path: row.file.originalPath })}` : ""}`}
     onClick={() => onSelect(row.file.path)}>
@@ -75,10 +76,10 @@ const FileRow = memo(function FileRow({ row, selected, flat, onSelect, threads =
     {threads && threads.active > 0 && <span className="changes-row-threads" data-drafts={threads.drafts > 0 || undefined}
       title={t(threads.active === 1 ? "{count} comment" : "{count} comments", { count: threads.active })}><AppIcon name="chat" size={11} />{threads.active}</span>}
     {writing && <span className="changes-row-writing" title={t("A comment is being written")} aria-label={t("A comment is being written")}><AppIcon name="edit" size={12} /></span>}
-    {viewed && <span className="changes-row-viewed" title={t("Viewed")} aria-label={t("Viewed")}><AppIcon name="check" size={12} /></span>}
+    <ViewedCheck path={row.file.path} revision={row.file.revision} row />
     <Counts insertions={row.file.insertions} deletions={row.file.deletions} />
     <span className="changes-status" aria-label={t(changeLabel(row.file.status))}>{changeLetter(row.file.status)}</span>
-  </button>;
+  </div>;
 });
 
 const FolderRow = memo(function FolderRow({ row, onToggle }: { row: Extract<ChangeRow, { kind: "folder" }>; onToggle: (path: string) => void }) {
