@@ -2576,9 +2576,14 @@ public sealed class AgentToolsTests
         var lf = await WriteAsync("lf.sh", "one\ntwo\n", "one\r\ntwo\r\nthree\r\n");
         Assert.AreEqual("one\ntwo\nthree\n", lf.Text);
         StringAssert.Contains(lf.Said, "keeping its LF line endings");
-        // The start of a file tells what it ends its lines with: a long file is not read whole to be written again.
-        var longFile = await WriteAsync("long.log", string.Concat(Enumerable.Repeat("0123456789abcdef\r\n", 8000)), "kept\nshort\n");
-        Assert.AreEqual("kept\r\nshort\r\n", longFile.Text);
+        // A file is read through to its end, piece by piece: its first lines alone do not tell.
+        var longLine = await WriteAsync("long-line.log", new string('x', 100_000) + "\r\nlast\r\n", "kept\nshort\n");
+        Assert.AreEqual("kept\r\nshort\r\n", longLine.Text, "The first line ending is far in the file.");
+        var cut = await WriteAsync("cut.log", new string('x', 64 * 1024 - 1) + "\r\nlast\r\n", "kept\nshort\n");
+        Assert.AreEqual("kept\r\nshort\r\n", cut.Text, "A line ending cut in two by the pieces the file is read in is one line ending.");
+        var lateMix = await WriteAsync("late-mix.log", string.Concat(Enumerable.Repeat("0123456789abcdef\r\n", 8000)) + "bare\n", "as\ngiven\n");
+        Assert.AreEqual("as\ngiven\n", lateMix.Text, "A file that ends a late line the other way uses both: the content is written as given.");
+        Assert.IsFalse(lateMix.Said.Contains("keeping", StringComparison.Ordinal));
 
         // The same line endings, a new file, a content or a file that uses both, a file without a line: the content is written as given.
         foreach (var (file, existing, content) in new (string, string?, string)[]

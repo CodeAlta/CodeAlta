@@ -1683,8 +1683,9 @@ public static partial class AgentBuiltInToolFactory
         return updated.Append(text, from, text.Length - from).ToString();
     }
 
-    // How much of an existing file is read to tell what it ends its lines with: a file is written again whatever its size.
-    private const int LineEndingSampleCharacters = 64 * 1024;
+    // How much of an existing file is read through to tell what it ends its lines with. A longer file is written as
+    // given: its start alone would not tell, and a file is written again whatever its size.
+    private const long MaximumLineEndingCharacters = 16 * 1024 * 1024;
 
     // What the existing file at a path writes its lines with, when the content given writes them all the other way: a
     // model writes `\n`, and a file it writes again whole keeps the line endings it had. Null to write the content as given.
@@ -1702,15 +1703,36 @@ public static partial class AgentBuiltInToolFactory
                 return null;
             }
 
-            // Its start tells: a line ending cut by the end of what is read is not counted.
-            var sample = new char[LineEndingSampleCharacters];
-            int read;
-            using (var reader = new StreamReader(path))
+            // Read through piece by piece, never whole in memory, and no further than the first line that ends the other way.
+            string? kept = null;
+            var buffer = new char[64 * 1024];
+            var afterCarriageReturn = false;
+            long total = 0;
+            using var reader = new StreamReader(path);
+            for (int read; (read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0;)
             {
-                read = await reader.ReadBlockAsync(sample.AsMemory(), cancellationToken).ConfigureAwait(false);
+                if ((total += read) > MaximumLineEndingCharacters)
+                {
+                    return null;
+                }
+
+                foreach (var character in buffer.AsSpan(0, read))
+                {
+                    if (character == '\n')
+                    {
+                        var ending = afterCarriageReturn ? AgentLineEndings.CrLf : AgentLineEndings.Lf;
+                        if (kept is not null && !string.Equals(kept, ending, StringComparison.Ordinal))
+                        {
+                            return null;
+                        }
+
+                        kept = ending;
+                    }
+
+                    afterCarriageReturn = character == '\r';
+                }
             }
 
-            var kept = AgentLineEndings.OnlyOneOf(new string(sample, 0, read));
             return kept is null || string.Equals(kept, given, StringComparison.Ordinal) ? null : kept;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
