@@ -55,19 +55,15 @@ internal static partial class AgentJournalHistoryReader
                 if (await FillAsync(stream, bytes.AsMemory(offset, count), token).ConfigureAwait(false) != count)
                     throw Failure("history_changed");
             }
-            var size = bytes.Length;
-            if (size > 0 && bytes[size - 1] == (byte)'\n')
-            {
-                size--;
-                if (size > 0 && bytes[size - 1] == (byte)'\r') size--;
-            }
-            if (bytes.AsSpan(0, size).IndexOfAny((byte)'\r', (byte)0) >= 0) throw Failure("unsupported_format");
-            string text;
-            try { text = StrictUtf8.GetString(bytes, 0, size); }
-            catch (DecoderFallbackException) { throw Failure("unsupported_format"); }
+            var terminated = bytes.Length > 0 && bytes[^1] == (byte)'\n';
             AgentEvent? value = null;
             var omitted = false;
-            if (!string.IsNullOrWhiteSpace(text))
+            if (!TryDecode(bytes.AsSpan(0, bytes.Length - (terminated ? 1 : 0)), out var text))
+            {
+                if (terminated) throw Failure("unsupported_format");
+                omitted = true;
+            }
+            else if (!string.IsNullOrWhiteSpace(text))
             {
                 try { value = JsonSerializer.Deserialize(text, AgentJsonSerializerContext.Default.AgentEvent) ?? throw new JsonException(); }
                 catch (Exception parseError) when (parseError is JsonException or NotSupportedException)
@@ -160,13 +156,7 @@ internal static partial class AgentJournalHistoryReader
             if (record.Length > TimelineRecordBytes) throw Failure("record_too_large");
             if (newline >= 0 || offset + record.Length >= length) break;
         }
-        var size = (int)record.Length;
-        var bytes = record.GetBuffer();
-        if (size > 0 && bytes[size - 1] == (byte)'\r') size--;
-        if (bytes.AsSpan(0, size).IndexOfAny((byte)'\r', (byte)0) >= 0) throw Failure("unsupported_format");
-        string text;
-        try { text = StrictUtf8.GetString(bytes, 0, size); }
-        catch (DecoderFallbackException) { throw Failure("unsupported_format"); }
+        if (!TryDecode(record.GetBuffer().AsSpan(0, (int)record.Length), out var text)) throw Failure("unsupported_format");
         if (string.IsNullOrWhiteSpace(text)) return null;
         try { return JsonSerializer.Deserialize(text, AgentJsonSerializerContext.Default.AgentEvent); }
         catch (Exception error) when (error is JsonException or NotSupportedException) { throw Failure("corrupt_record"); }

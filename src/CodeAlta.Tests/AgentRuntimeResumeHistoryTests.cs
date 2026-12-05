@@ -193,6 +193,55 @@ public sealed class AgentRuntimeResumeHistoryTests
         Assert.AreEqual(expected.DeveloperInstructions, actual.DeveloperInstructions);
     }
 
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task SessionWhoseLastRecordAPowerLossCut_IsReadAgainWithoutIt_AndGoesOn(bool compacted, bool cutInCharacter)
+    {
+        using var temp = TestTempDirectory.Create();
+        string sessionId;
+        await using (var runtime = CreateRuntime(temp.Path, new KeptConversationExecutor(), new ApiExecutor()))
+        {
+            await using var session = await runtime.CreateSessionAsync(CreateOptions(ApiProviderKey));
+            sessionId = session.SessionId;
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("one " + new string('x', 400)) });
+            if (compacted)
+            {
+                await session.CompactAsync();
+            }
+
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("two") });
+        }
+
+        // The power went off while an answer was written: the record stops inside a character, or zeros stand for its end.
+        var layout = new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents"));
+        var journal = Directory.EnumerateFiles(layout.SessionsRootPath, "*.jsonl", SearchOption.AllDirectories).Single();
+        var whole = await File.ReadAllBytesAsync(journal);
+        var wholeEvents = (await new FileSystemAgentSessionStore(layout).ReadEventsAsync(sessionId)).Count;
+        byte[] cut = [.. "{\"$type\":\"contentCompleted\",\"kind\":\"Assistant\",\"contentId\":\"cut\",\"content\":\"caf"u8, .. cutInCharacter ? [(byte)0xc3] : new byte[600]];
+        await File.WriteAllBytesAsync(journal, [.. whole, .. cut]);
+
+        var api = new ApiExecutor();
+        await using var resumedRuntime = CreateRuntime(temp.Path, new KeptConversationExecutor(), api);
+        await using var resumed = await resumedRuntime.ResumeSessionAsync(sessionId, ResumeOptions());
+        if (compacted)
+        {
+            Assert.IsLessThan(wholeEvents, resumedRuntime.SessionStore.HistoryEventsRead, "The journal is still read from its last compaction checkpoint.");
+        }
+
+        await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("three") });
+
+        CollectionAssert.AreEqual(new[] { "two", "api #2", "three" }, Texts(api.Requests.Single().Conversation)[^3..]);
+        var bytes = await File.ReadAllBytesAsync(journal);
+        CollectionAssert.AreEqual(whole, bytes[..whole.Length], "The whole records are kept, and the cut one is gone.");
+        Assert.AreEqual((byte)'{', bytes[whole.Length]);
+        // Every record of the journal is whole again: the strict read of a transfer takes it.
+        var history = (await new FileSystemAgentSessionStore(layout).ReadTransferSnapshotAsync(sessionId, CancellationToken.None)).History;
+        CollectionAssert.AreEqual(new[] { "one " + new string('x', 400), "two", "three" }, Prompts(history));
+    }
+
     private static AgentSessionCreateOptions CreateOptions(string providerKey)
         => new()
         {

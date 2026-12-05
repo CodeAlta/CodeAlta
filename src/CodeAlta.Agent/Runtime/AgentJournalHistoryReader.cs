@@ -79,12 +79,13 @@ internal static partial class AgentJournalHistoryReader
             // A partial record at the page limit remains entirely unconsumed for the next page.
             if (!terminated && start + count < stamp.Length) break;
             var end = position + length + (terminated ? 1 : 0);
-            var record = buffer.AsMemory(position, length);
-            if (terminated && length > 0 && record.Span[^1] == (byte)'\r') record = record[..^1];
-            if (record.Span.IndexOf((byte)'\r') >= 0 || record.Span.IndexOf((byte)0) >= 0) throw Failure("unsupported_format");
-            string text;
-            try { text = StrictUtf8.GetString(record.Span); }
-            catch (DecoderFallbackException) { throw Failure("unsupported_format"); }
+            if (!TryDecode(buffer.AsSpan(position, length), out var text))
+            {
+                if (terminated) throw Failure("unsupported_format");
+                tailOmitted = true;
+                position = end;
+                break;
+            }
             if (!string.IsNullOrWhiteSpace(text))
             {
                 AgentEvent value;
@@ -173,12 +174,12 @@ internal static partial class AgentJournalHistoryReader
             var terminated = buffer[recordEnd - 1] == (byte)'\n';
             var length = recordEnd - position - (terminated ? 1 : 0);
             if (length > RecordBytes) throw Failure("record_too_large");
-            var record = buffer.AsMemory(position, length);
-            if (terminated && length > 0 && record.Span[^1] == (byte)'\r') record = record[..^1];
-            if (record.Span.IndexOf((byte)'\r') >= 0 || record.Span.IndexOf((byte)0) >= 0) throw Failure("unsupported_format");
-            string text;
-            try { text = StrictUtf8.GetString(record.Span); }
-            catch (DecoderFallbackException) { throw Failure("unsupported_format"); }
+            if (!TryDecode(buffer.AsSpan(position, length), out var text))
+            {
+                if (terminated) throw Failure("unsupported_format");
+                tailOmitted = true;
+                continue;
+            }
             if (string.IsNullOrWhiteSpace(text)) continue;
             AgentEvent value;
             try { value = JsonSerializer.Deserialize(text, AgentJsonSerializerContext.Default.AgentEvent) ?? throw new JsonException("Null journal event."); }
@@ -196,6 +197,22 @@ internal static partial class AgentJournalHistoryReader
         var nextOffset = boundaries.Count == 0 ? start + first : start + boundaries[firstRetained];
         var next = nextOffset > bom ? new AgentSessionHistoryCursor(sessionId, stamp.Length, stamp.LastWriteUtcTicks, nextOffset) : null;
         return new(entries.ToArray(), next, tailOmitted);
+    }
+
+    // Decodes the bytes of a record, without its line feed. False for what the serializer never writes: a NUL byte, a
+    // carriage return that does not end the record, or bytes that are not UTF-8. In a record that has its line feed
+    // this is another format. The record without one is the last of the journal and was being written when the writer
+    // stopped (a crash, a power loss, which can also leave zeros there): the caller omits it, as it omits one whose
+    // JSON is cut, and the next append removes it (AgentSessionJournalFile).
+    private static bool TryDecode(ReadOnlySpan<byte> record, out string text)
+    {
+        text = string.Empty;
+        // A journal written on Windows ends its lines with CR LF, and a cut can fall between the two.
+        if (record.Length > 0 && record[^1] == (byte)'\r') record = record[..^1];
+        if (record.IndexOfAny((byte)'\r', (byte)0) >= 0) return false;
+        try { text = StrictUtf8.GetString(record); }
+        catch (DecoderFallbackException) { return false; }
+        return true;
     }
 
     private static async Task<int> FillAsync(Stream stream, Memory<byte> buffer, CancellationToken cancellationToken)

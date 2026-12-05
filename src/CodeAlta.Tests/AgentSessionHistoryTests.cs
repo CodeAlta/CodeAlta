@@ -88,7 +88,7 @@ public sealed class AgentSessionHistoryTests
     [TestMethod]
     public async Task ReadPage_ReportsUnsupportedEncodingAndOversizedRecords()
     {
-        foreach (var bytes in new byte[][] { [0xff, 0xfe, 0, 0], [0xfe, 0xff, 0, 0], [0, 0, 0xfe, 0xff], Encoding.UTF8.GetBytes("{}\r{}") })
+        foreach (var bytes in new byte[][] { [0xff, 0xfe, 0, 0], [0xfe, 0xff, 0, 0], [0, 0, 0xfe, 0xff], Encoding.UTF8.GetBytes("{}\r{}\n") })
         {
             using var stream = new ProbeStream(bytes);
             await Error("unsupported_format", () => Read(stream));
@@ -239,7 +239,7 @@ public sealed class AgentSessionHistoryTests
         Assert.IsFalse(page.TailOmitted);
         using var encoding = new ProbeStream([0xff, 0xfe, 0, 0]);
         await Error("unsupported_format", () => ReadTail(encoding));
-        using var invalidUtf8 = new ProbeStream([0xff]);
+        using var invalidUtf8 = new ProbeStream([0xff, (byte)'\n']);
         await Error("unsupported_format", () => ReadTail(invalidUtf8));
         using var interior = new ProbeStream(Encoding.UTF8.GetBytes("{broken\n" + string.Concat(Enumerable.Repeat(Line(), 101))));
         var recent = await ReadTail(interior);
@@ -250,6 +250,52 @@ public sealed class AgentSessionHistoryTests
         Assert.AreEqual(1, latest.Entries.Count);
         await Error("record_too_large", () => ReadTail(large, latest.Next));
     }
+
+    [TestMethod]
+    public async Task Pages_OmitALastRecordThatAStoppedWriterLeftUnfinished()
+    {
+        // What a power loss leaves at the end of a journal: zeros in place of the last bytes, after a whole record or
+        // in one, and a record cut inside a character.
+        var line = Encoding.UTF8.GetBytes(Line());
+        var started = Encoding.UTF8.GetBytes(Line()[..40]);
+        foreach (var cut in new byte[][] { new byte[512], [.. started, .. new byte[512]], [.. started, 0xe6] })
+        {
+            byte[] journal = [.. line, .. cut];
+            foreach (var read in new Func<Stream, Task<AgentSessionHistoryPage>>[] { stream => Read(stream), stream => ReadTail(stream), ReadTimeline })
+            {
+                using var stream = new ProbeStream(journal);
+                var page = await read(stream);
+                Assert.AreEqual(1, page.Entries.Count);
+                Assert.AreEqual(0L, page.Entries[0].Offset);
+                Assert.IsTrue(page.TailOmitted);
+                Assert.IsNull(page.Next);
+                // The same bytes before another record are not a cut: the journal has another format there.
+                using var interior = new ProbeStream([.. journal, (byte)'\n', .. line]);
+                await Error("unsupported_format", () => read(interior));
+            }
+        }
+
+        // A cut between the carriage return and the line feed leaves the record whole.
+        foreach (var read in new Func<Stream, Task<AgentSessionHistoryPage>>[] { stream => Read(stream), stream => ReadTail(stream), ReadTimeline })
+        {
+            using var whole = new ProbeStream([.. line, .. line.AsSpan(0, line.Length - 1), (byte)'\r']);
+            var page = await read(whole);
+            Assert.AreEqual(2, page.Entries.Count);
+            Assert.IsFalse(page.TailOmitted);
+        }
+
+        // Zeros too long for a page are read as the one record they are, and omitted.
+        using var large = new ProbeStream([.. line, .. new byte[AgentJournalHistoryReader.PageBytes + 1024]]);
+        var newest = await ReadTimeline(large);
+        Assert.AreEqual(0, newest.Entries.Count);
+        Assert.IsTrue(newest.TailOmitted);
+        var older = await AgentJournalHistoryReader.ReadTimelineAsync(large, "selected", newest.Next, () => new(large.Length, 7), CancellationToken.None);
+        Assert.AreEqual(1, older.Entries.Count);
+        Assert.IsNull(older.Next);
+    }
+
+    private static Task<AgentSessionHistoryPage> ReadTimeline(Stream stream) =>
+        AgentJournalHistoryReader.ReadTimelineAsync(stream, "selected", null, () => new(stream.Length, 7), CancellationToken.None);
 
     private static string Line(AgentEvent? value = null) => JsonSerializer.Serialize(value ??
         new AgentContentCompletedEvent(new("p"), "runtime-other", DateTimeOffset.UnixEpoch, null,

@@ -19,7 +19,10 @@ public sealed record AgentSessionHistoryEntry(long Offset, AgentEvent Event)
 /// <summary>One bounded history page. Blank records and four metadata snapshot types consume work but are not returned.</summary>
 /// <param name="Entries">Events from at most 100 physical records, 256 KiB input and 128 KiB per record.</param>
 /// <param name="Next">Next unconsumed position (forward) or exclusive older-page boundary (reverse); null at the respective observed end.</param>
-/// <param name="TailOmitted">A malformed final JSON record was omitted under the complete-reader tail policy.</param>
+/// <param name="TailOmitted">
+/// The last record of the journal was left out: its JSON is malformed, or it has no line end and cannot be read (a writer
+/// that stopped left it cut, or zeros in its place).
+/// </param>
 public sealed record AgentSessionHistoryPage(IReadOnlyList<AgentSessionHistoryEntry> Entries, AgentSessionHistoryCursor? Next, bool TailOmitted)
 {
     /// <summary>Gets the selected journal revision for extended timeline source reads.</summary>

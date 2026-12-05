@@ -127,9 +127,9 @@ public sealed class LargeJournalHistoryTests
                 AgentJournalHistoryReader.ReadSourceAsync(stream, older.Revision!, source.Offset, source.SourceEnd!.Value, source.Offset,
                     stamp, CancellationToken.None))).Code);
         });
-        using var invalid = new MemoryStream([0xff]);
+        using var invalid = new MemoryStream([0xff, (byte)'\n']);
         Assert.AreEqual("unsupported_format", (await Assert.ThrowsExactlyAsync<AgentSessionHistoryException>(() =>
-            AgentJournalHistoryReader.ReadTimelineAsync(invalid, "selected", null, () => new(1, 7), CancellationToken.None))).Code);
+            AgentJournalHistoryReader.ReadTimelineAsync(invalid, "selected", null, () => new(2, 7), CancellationToken.None))).Code);
     }
 
     [TestMethod]

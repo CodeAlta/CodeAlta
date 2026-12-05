@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
 using CodeAlta.Core.IO;
 
 namespace CodeAlta.Agent.Runtime;
@@ -12,6 +13,9 @@ internal sealed class AgentSessionJournalFile
     // One lock per journal, forgotten once no writer holds or waits for it.
     private readonly FilePathLocks _pathLocks = new();
     private readonly ConcurrentDictionary<string, NotesScanState> _notesScans = new(StringComparer.Ordinal);
+    // The length each journal had when this instance last wrote it or looked at its end: a journal of that length
+    // still ends with a line end, and its end is not looked at again.
+    private readonly ConcurrentDictionary<string, long> _wholeEnds = new(StringComparer.Ordinal);
 
     public async Task AppendLinesAsync(
         string path,
@@ -52,7 +56,7 @@ internal sealed class AgentSessionJournalFile
                 path,
                 async () =>
                 {
-                    var before = JournalStamp.Read(path);
+                    var before = await EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
                     var bytes = await AppendLinesCoreAsync(path, lines, encoding, cancellationToken).ConfigureAwait(false);
                     // A line is written with the line end of the platform, as StreamWriter.WriteLine does.
                     var written = 0L;
@@ -93,6 +97,7 @@ internal sealed class AgentSessionJournalFile
                         return;
                     }
 
+                    await EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
                     await AppendLinesCoreAsync(path, lines, encoding, cancellationToken).ConfigureAwait(false);
                 },
                 cancellationToken)
@@ -117,7 +122,11 @@ internal sealed class AgentSessionJournalFile
 
         await WithPathLockAsync(
                 path,
-                () => EnsureFirstLineCoreAsync(path, firstLine, encoding, isExpectedFirstLine, cancellationToken),
+                async () =>
+                {
+                    await EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
+                    await EnsureFirstLineCoreAsync(path, firstLine, encoding, isExpectedFirstLine, cancellationToken).ConfigureAwait(false);
+                },
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -144,6 +153,7 @@ internal sealed class AgentSessionJournalFile
                 path,
                 async () =>
                 {
+                    await EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
                     await EnsureFirstLineCoreAsync(path, firstLine, encoding, isExpectedFirstLine, cancellationToken).ConfigureAwait(false);
                     if (lines.Count == 0)
                     {
@@ -185,7 +195,7 @@ internal sealed class AgentSessionJournalFile
                 path,
                 async () =>
                 {
-                    var before = JournalStamp.Read(path);
+                    var before = await EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
                     string? first = null;
                     byte[] prefix = [];
                     if (!isFirstLineKnown(before))
@@ -244,6 +254,7 @@ internal sealed class AgentSessionJournalFile
         {
             await WithPathLockAsync(path, async () =>
             {
+                await EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
                 // Retry only opening, never a partially written record.
                 await using (var stream = await RetryFileOperationAsync(
                     () => Task.FromResult(openAppend(path)), cancellationToken).ConfigureAwait(false))
@@ -266,24 +277,12 @@ internal sealed class AgentSessionJournalFile
                         state.Prefix = validated.Prefix;
                     }
 
-                    var needsSeparator = false;
-                    if (stream.Length != 0)
-                    {
-                        stream.Seek(-1, SeekOrigin.End);
-                        var lastByte = new byte[1];
-                        await stream.ReadExactlyAsync(lastByte, cancellationToken).ConfigureAwait(false);
-                        needsSeparator = lastByte[0] is not ((byte)'\n' or (byte)'\r');
-                    }
-
                     stream.Seek(0, SeekOrigin.End);
                     cancellationToken.ThrowIfCancellationRequested();
                     await using var writer = new StreamWriter(stream, encoding);
-                    if (needsSeparator)
-                    {
-                        await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, CancellationToken.None).ConfigureAwait(false);
-                    }
                     await writer.WriteLineAsync(line.AsMemory(), CancellationToken.None).ConfigureAwait(false);
                     await writer.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                    _wholeEnds[fullPath] = stream.Length;
                 }
                 await committed().ConfigureAwait(false);
             }, cancellationToken).ConfigureAwait(false);
@@ -310,11 +309,11 @@ internal sealed class AgentSessionJournalFile
         await WithPathLockAsync(path, async () =>
         {
             JournalAppend append;
+            var before = await EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
             // Retry only opening, never a partially written record.
             await using (var stream = await RetryFileOperationAsync(
                 () => Task.FromResult(openAppend(path)), cancellationToken).ConfigureAwait(false))
             {
-                var before = JournalStamp.Read(path);
                 var validated = await AgentJournalNotesReader.ScanAsync(
                     stream, prefix, stream.Length, new FileInfo(fullPath).LastWriteTimeUtc.Ticks,
                     tolerateIncompleteTail: false, cancellationToken).ConfigureAwait(false);
@@ -323,20 +322,12 @@ internal sealed class AgentSessionJournalFile
                     throw new InvalidDataException("Notes cannot append to a non-UTF-8 journal. No journal bytes were changed.");
                 }
 
-                var needsSeparator = false;
-                if (stream.Length != 0)
-                {
-                    stream.Seek(-1, SeekOrigin.End);
-                    var lastByte = new byte[1];
-                    await stream.ReadExactlyAsync(lastByte, cancellationToken).ConfigureAwait(false);
-                    needsSeparator = lastByte[0] is not ((byte)'\n' or (byte)'\r');
-                }
-
-                var bytes = encoding.GetBytes((needsSeparator ? Environment.NewLine : string.Empty) + line + Environment.NewLine);
+                var bytes = encoding.GetBytes(line + Environment.NewLine);
                 stream.Seek(0, SeekOrigin.End);
                 cancellationToken.ThrowIfCancellationRequested();
                 await stream.WriteAsync(bytes, CancellationToken.None).ConfigureAwait(false);
                 await stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                _wholeEnds[fullPath] = stream.Length;
                 append = new JournalAppend(before, null, bytes.Length) { Bytes = bytes };
             }
 
@@ -439,8 +430,125 @@ internal sealed class AgentSessionJournalFile
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }, token);
 
+    // Before a write, under the journal gate: makes the journal end with a whole record, and returns its stamp. A
+    // writer that stopped while it wrote (a crash, a power loss, which can also leave zeros in place of the last bytes)
+    // leaves a last record without its line end. An append after it would join the two into one record that no reader
+    // takes, in the middle of the journal. A last record that is whole only lacks its line end and is given it; any
+    // other is cut off, which loses nothing a reader listed (see AgentJournalHistoryReader.TryDecode).
+    internal async Task<JournalStamp?> EndWithWholeRecordAsync(string path, CancellationToken cancellationToken)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            return null;
+        }
+
+        var key = info.FullName;
+        if (info.Length == 0 || (_wholeEnds.TryGetValue(key, out var known) && known == info.Length))
+        {
+            return new JournalStamp(info.LastWriteTimeUtc, info.Length);
+        }
+
+        _wholeEnds[key] = await RetryFileOperationAsync(
+                async () =>
+                {
+                    // Opened as an append is: no other writer meanwhile, and readers go on.
+                    await using var stream = new FileStream(key, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, bufferSize: 4096, useAsync: true);
+                    await EndWithWholeRecordAsync(stream, cancellationToken).ConfigureAwait(false);
+                    return stream.Length;
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+        return JournalStamp.Read(path);
+    }
+
+    private static async Task EndWithWholeRecordAsync(FileStream stream, CancellationToken cancellationToken)
+    {
+        var length = stream.Length;
+        if (length == 0)
+        {
+            return;
+        }
+
+        var block = new byte[64 * 1024];
+        stream.Position = length - 1;
+        await stream.ReadExactlyAsync(block.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
+        if (block[0] == (byte)'\n')
+        {
+            return;
+        }
+
+        stream.Position = 0;
+        var read = await stream.ReadAtLeastAsync(block.AsMemory(0, 4), 4, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
+        // A journal of another encoding has other line ends: only the tolerant text reader decodes it, and it is left as it is.
+        if ((read >= 2 && ((block[0] == 0xff && block[1] == 0xfe) || (block[0] == 0xfe && block[1] == 0xff)))
+            || (read == 4 && block[0] == 0 && block[1] == 0 && block[2] == 0xfe && block[3] == 0xff))
+        {
+            return;
+        }
+
+        var start = read >= 3 && block[0] == 0xef && block[1] == 0xbb && block[2] == 0xbf ? 3L : 0L;
+        // The last record starts after the last line feed.
+        for (var scanned = length; scanned > start;)
+        {
+            var from = Math.Max(start, scanned - block.Length);
+            var count = (int)(scanned - from);
+            stream.Position = from;
+            await stream.ReadExactlyAsync(block.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+            var newline = block.AsSpan(0, count).LastIndexOf((byte)'\n');
+            if (newline >= 0)
+            {
+                start = from + newline + 1;
+                break;
+            }
+
+            scanned = from;
+        }
+
+        var lineEnd = Array.Empty<byte>();
+        if (length - start <= AgentJournalHistoryReader.TimelineRecordBytes)
+        {
+            var record = new byte[length - start];
+            stream.Position = start;
+            await stream.ReadExactlyAsync(record, cancellationToken).ConfigureAwait(false);
+            // A cut can fall between the carriage return and the line feed of a journal written on Windows.
+            var cut = record[^1] == (byte)'\r';
+            if (IsWholeRecord(record.AsSpan(0, record.Length - (cut ? 1 : 0))))
+            {
+                lineEnd = cut ? "\n"u8.ToArray() : Encoding.ASCII.GetBytes(Environment.NewLine);
+            }
+        }
+
+        // Begun, the change is not cancelled halfway.
+        if (lineEnd.Length > 0)
+        {
+            stream.Position = length;
+            await stream.WriteAsync(lineEnd, CancellationToken.None).ConfigureAwait(false);
+        }
+        else
+        {
+            stream.SetLength(start);
+        }
+
+        await stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+    }
+
+    // Whether the bytes are one JSON object and nothing else, as the serializer writes a record.
+    private static bool IsWholeRecord(ReadOnlySpan<byte> record)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(record);
+            return reader.Read() && reader.TokenType == JsonTokenType.StartObject && reader.TrySkip() && !reader.Read();
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     // Returns the bytes it wrote.
-    private static async Task<byte[]> AppendLinesCoreAsync(
+    private async Task<byte[]> AppendLinesCoreAsync(
         string path,
         IReadOnlyList<string> lines,
         Encoding encoding,
@@ -467,13 +575,15 @@ internal sealed class AgentSessionJournalFile
                         bufferSize: 0,
                         useAsync: true);
                     // As a writer would: the preamble of the encoding only at the start of the file.
-                    var preamble = stream.Length == 0 ? encoding.GetPreamble() : [];
+                    var length = stream.Length;
+                    var preamble = length == 0 ? encoding.GetPreamble() : [];
                     var bytes = new byte[preamble.Length + encoding.GetByteCount(text)];
                     preamble.CopyTo(bytes, 0);
                     encoding.GetBytes(text, 0, text.Length, bytes, preamble.Length);
                     // Begun, the write is not cancelled halfway.
                     cancellationToken.ThrowIfCancellationRequested();
                     await stream.WriteAsync(bytes, CancellationToken.None).ConfigureAwait(false);
+                    _wholeEnds[stream.Name] = length + bytes.Length;
                     return bytes;
                 },
                 cancellationToken)

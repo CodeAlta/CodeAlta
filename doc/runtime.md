@@ -130,8 +130,10 @@ holds the normalized `AgentEvent` history plus snapshot records: `local.sessionS
 rewind count), `local.sessionState` (provider state, compaction, loaded skills, usage), `local.compactionCheckpoint`,
 and the session-view records `codealta.sessionHeader` (first line: scope, working directory, space) and
 `codealta.sessionState` (local state: selection, queue, tier, archive, permission mode, options). An append is one write: a
-crash leaves all records of an append or none. A reader tolerates an incomplete final record; a writer refuses to
-append after a malformed one.
+crash leaves all records of an append or none. A power loss can still leave a last record without its line end, cut
+anywhere or replaced by zeros: every reader leaves that record out, and the next write removes it before it writes
+(a record that is whole only gets its line end), so that it never ends up inside the journal. A malformed record that
+has its line end is an error for the readers of pages, and a writer of notes refuses to append after one.
 
 **Normal operation never reads a journal.** Journals grow to hundreds of megabytes, and listing, sending, notes,
 `alta` queries and bookmarks run constantly. So the journal is projected into the application database (see

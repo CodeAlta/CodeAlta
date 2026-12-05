@@ -745,7 +745,8 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
     /// <param name="cancellationToken">Cancels lookup or admission; after write admission the record and feedback finish without caller cancellation.</param>
     /// <returns>A task completing after acknowledged persistence and feedback.</returns>
     /// <remarks>
-    /// Every existing record is validated before the append, without tolerating a malformed final record. Records
+    /// A last record without its line end, which a writer that stopped left, is first removed, or given its line end when
+    /// it is whole. Every existing record is then validated before the append, without tolerating a malformed final record. Records
     /// already scanned by a notes read or append through the same journal owner are not read again, and the others
     /// are read before write admission without the journal lock, as <see cref="ReadLatestNotesAsync"/> does. The lock
     /// is held to validate what was written in the meantime and to append, not while scanning a whole journal.
@@ -754,7 +755,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="InvalidOperationException">The session does not exist.</exception>
     /// <exception cref="IOException">The write failed; no rollback of partial filesystem I/O is promised.</exception>
-    /// <exception cref="JsonException">Existing canonical content, including the final record, is malformed. No bytes are changed.</exception>
+    /// <exception cref="JsonException">Existing canonical content, including a final record that has its line end, is malformed. No record is added.</exception>
     /// <exception cref="InvalidDataException">Existing notes lack Markdown or the journal has a non-UTF-8 BOM. No bytes are changed.</exception>
     /// <exception cref="OperationCanceledException">Canceled before write admission.</exception>
     /// <exception cref="AgentNotesCommittedException">The record was committed but subsequent cache or observer feedback failed.</exception>
@@ -1077,6 +1078,8 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             ?? throw new KeyNotFoundException("The original transfer session does not exist.");
         return await _journalFile.WithPathLockAsync(path, async () =>
         {
+            // The transfer writes the journal: as an append, it first removes a record a stopped writer left unfinished.
+            await _journalFile.EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
             var before = GetFileStamp(path) ?? throw new KeyNotFoundException("The original transfer journal does not exist.");
             // Unlike display/history reads, transfer must reject a malformed final record.
             var projection = await ProjectSessionFileWithHistoryAsync(path, cancellationToken, strict: true).ConfigureAwait(false);
