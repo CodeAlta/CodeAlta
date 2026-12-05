@@ -11,7 +11,7 @@ import { adaptiveLevelLabels, tierLabels, type TierState } from "../modelTiers";
 import { ModelIcon, ProviderIcon } from "../ProviderIcon";
 import { useShellLanguage } from "../shellLanguage";
 import { ModelDetails, type ModelNextSend } from "./ModelDetails";
-import { changedModelListPreferences, filterModels, modelCapabilities, modelFacetCounts, modelListKey, modelRows, modelSortValue, nextModelSort, offeredFacetValues, optionalModelColumns, orderModels,
+import { changedFacetValues, changedModelColumns, changedModelListPreferences, filterModels, modelCapabilities, modelFacetCounts, modelListKey, modelRows, modelSortValue, nextModelSort, offeredFacetValues, optionalModelColumns, orderModels,
   persistModelListPreferences, restoreModelListPreferences, type ModelCapability, type ModelFacetId, type ModelListPreferences, type ModelRow, type ModelUse, type OptionalModelColumn } from "./modelRows";
 import type { ModelsTab } from "./modelsTabs";
 
@@ -60,8 +60,9 @@ export function ModelList({ epoch, providers, providersError, models, errors, tr
   const [preferences, setPreferences] = useState(() => restoreModelListPreferences(() => storage?.getItem(modelListKey) ?? null));
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
-  const change = (next: Partial<ModelListPreferences>) => {
-    const value = changedModelListPreferences(preferences, () => storage?.getItem(modelListKey) ?? null, next);
+  // A change is made over what is stored, which another window may have changed since this one read it.
+  const change = (update: (stored: ModelListPreferences) => ModelListPreferences) => {
+    const value = changedModelListPreferences(preferences, () => storage?.getItem(modelListKey) ?? null, update);
     setPreferences(value);
     persistModelListPreferences(text => storage?.setItem(modelListKey, text), value);
   };
@@ -134,13 +135,13 @@ export function ModelList({ epoch, providers, providersError, models, errors, tr
     {providersError && <p role="alert" className="error-text">{inventoryNotice(locale, providersError)}</p>}
     {providers?.length === 0 && <p role="status">{t("No providers are registered with this host.")}</p>}
     {providers && providers.length > 0 && <>
-      <FilterBar label={t("Provider models")} query={query} onQuery={setQuery} placeholder="Search models" facets={facets} values={values} onValues={next => change({ values: next })}
+      <FilterBar label={t("Provider models")} query={query} onQuery={setQuery} placeholder="Search models" facets={facets} values={values} onValues={next => change(stored => ({ ...stored, values: changedFacetValues(stored.values, values, next) }))}
         shown={visible.length} total={rows.length} actions={<>
           <Button size="small" variant="minimal" active={preferences.grouped} aria-pressed={preferences.grouped} icon={<AppIcon name="tree" size={13} />}
-            className="model-list-group-toggle" onClick={() => change({ grouped: !preferences.grouped })}>{t("Group by provider")}</Button>
+            className="model-list-group-toggle" onClick={() => change(stored => ({ ...stored, grouped: !preferences.grouped }))}>{t("Group by provider")}</Button>
           <PopoverNext placement="bottom-end" content={<Menu className="fleet-filters-menu" role="listbox" aria-multiselectable aria-label={t("Columns")}>
             {optionalModelColumns.map(id => <MenuItem key={id} roleStructure="listoption" shouldDismissPopover={false} selected={preferences.columns.includes(id)} text={t(columnLabels[id])}
-              data-model-column={id} onClick={() => change({ columns: optionalModelColumns.filter(other => other === id ? !preferences.columns.includes(id) : preferences.columns.includes(other)) })} />)}
+              data-model-column={id} onClick={() => change(stored => ({ ...stored, columns: changedModelColumns(stored.columns, id, !preferences.columns.includes(id)) }))} />)}
           </Menu>}>
             <Button size="small" variant="minimal" icon={<AppIcon name="columns" size={13} />} endIcon={<AppIcon name="chevronDown" size={12} />} className="model-list-columns">{t("Columns")}</Button>
           </PopoverNext>
@@ -162,7 +163,7 @@ export function ModelList({ epoch, providers, providersError, models, errors, tr
       </div>}
       <div className="model-list-split" data-details={selectedRow ? "" : undefined}>
         <DataTable label={t("Models")} rows={visible} columns={columns} rowKey={row => row.key} ordered sort={preferences.sort}
-          onSort={next => change({ sort: nextModelSort(preferences.sort, next.column) })} selected={selected} onSelect={setSelected} pageSize={pageSize}
+          onSort={next => change(stored => ({ ...stored, sort: nextModelSort(preferences.sort, next.column) }))} selected={selected} onSelect={setSelected} pageSize={pageSize}
           rowProps={row => ({ data: { provider: row.provider.id, model: row.model.id } })}
           group={preferences.grouped ? row => ({ key: row.provider.id, label: <span className="model-list-group">
             <ProviderIcon providerKey={row.provider.id} known={{ type: row.provider.type, name: row.provider.name }} size={14} /><span>{row.provider.name}</span>

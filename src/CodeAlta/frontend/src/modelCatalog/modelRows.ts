@@ -163,14 +163,28 @@ export function restoreModelListPreferences(read: () => string | null): ModelLis
 }
 
 /**
- * The preferences after a change made in a window: what is stored with the change over it, so that what another window
- * changed meanwhile (its columns, while this one changes its grouping) is kept; over what this window has when nothing
- * is stored or the storage cannot be read.
+ * The preferences after a change made in a window: the change is made over what is stored, so that what another window
+ * changed meanwhile is kept, down to one filter or one column (`changedFacetValues`, `changedModelColumns`); over what
+ * this window has when nothing is stored or the storage cannot be read.
  */
-export function changedModelListPreferences(current: ModelListPreferences, read: () => string | null, change: Partial<ModelListPreferences>): ModelListPreferences {
+export function changedModelListPreferences(current: ModelListPreferences, read: () => string | null, change: (stored: ModelListPreferences) => ModelListPreferences): ModelListPreferences {
   let stored: string | null = null;
   try { stored = read(); } catch { /* Without storage, the window keeps its own preferences. */ }
-  return { ...(stored === null ? current : restoreModelListPreferences(() => stored)), ...change };
+  return change(stored === null ? current : restoreModelListPreferences(() => stored));
+}
+
+/**
+ * The filters after a window that showed `shown` changed them to `next`: the facets it changed take their new values,
+ * the others keep what is stored, which another window may have chosen.
+ */
+export function changedFacetValues(stored: FacetValues, shown: FacetValues, next: FacetValues): FacetValues {
+  const same = (left: readonly string[] = [], right: readonly string[] = []) => left.length === right.length && left.every(value => right.includes(value));
+  return Object.fromEntries(modelFacetIds.map(id => [id, same(shown[id], next[id]) ? stored[id] ?? [] : next[id] ?? []] as const).filter(([, chosen]) => chosen.length > 0));
+}
+
+/** The columns after a window showed or hid one: the others keep what is stored. */
+export function changedModelColumns(stored: readonly OptionalModelColumn[], column: OptionalModelColumn, shown: boolean): OptionalModelColumn[] {
+  return optionalModelColumns.filter(other => other === column ? shown : stored.includes(other));
 }
 
 export function persistModelListPreferences(write: (value: string) => void, preferences: ModelListPreferences): boolean {

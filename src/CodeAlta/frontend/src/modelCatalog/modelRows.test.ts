@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelCatalogModel, ModelCatalogProvider } from "#neoastra";
 import { emptyTiers, type TierState } from "../modelTiers";
-import { changedModelListPreferences, defaultModelColumns, defaultModelListPreferences, filterModels, modelFacetCounts, modelRows, modelUses, nextModelSort, offeredFacetValues, orderModels,
+import { changedFacetValues, changedModelColumns, changedModelListPreferences, defaultModelColumns, defaultModelListPreferences, filterModels, modelFacetCounts, modelRows, modelUses, nextModelSort, offeredFacetValues, orderModels,
   persistModelListPreferences, restoreModelListPreferences, type ModelListPreferences } from "./modelRows";
 
 const provider = (id: string, name = id): ModelCatalogProvider => ({ id, name, type: "openai-chat", enabled: true, availability: "Ready", isDefault: false, defaultModel: null, observedAt: null });
@@ -135,10 +135,23 @@ test("a change made in a window keeps what another window stored meanwhile", () 
   const theirs: ModelListPreferences = { values: { provider: ["alpha"] }, sort: { column: "context", direction: "desc" }, grouped: true, columns: ["id"] };
   let stored: string | null = null;
   persistModelListPreferences(value => { stored = value; }, theirs);
-  assert.deepEqual(changedModelListPreferences(mine, () => stored, { grouped: false }), { ...theirs, grouped: false });
-  // The change itself wins over what is stored.
-  assert.deepEqual(changedModelListPreferences(mine, () => stored, { columns: ["release"] }).columns, ["release"]);
+  const ungroup = (value: ModelListPreferences) => ({ ...value, grouped: false });
+  assert.deepEqual(changedModelListPreferences(mine, () => stored, ungroup), { ...theirs, grouped: false });
   // With nothing stored, or a storage that cannot be read, the window keeps its own.
-  assert.deepEqual(changedModelListPreferences(mine, () => null, { grouped: false }), { ...mine, grouped: false });
-  assert.deepEqual(changedModelListPreferences(mine, () => { throw new Error("no storage"); }, { sort: { column: "model", direction: "asc" } }), { ...mine, sort: { column: "model", direction: "asc" } });
+  assert.deepEqual(changedModelListPreferences(mine, () => null, ungroup), { ...mine, grouped: false });
+  assert.deepEqual(changedModelListPreferences(mine, () => { throw new Error("no storage"); }, ungroup), { ...mine, grouped: false });
+
+  // Down to one filter: this window, which shows the provider it chose, chooses a capability; the status the other
+  // window chose meanwhile is kept, and so is a provider this window does not list any more.
+  const shown = { provider: ["alpha"] };
+  assert.deepEqual(changedFacetValues({ provider: ["alpha", "gone"], status: ["current"] }, shown, { provider: ["alpha"], capability: ["tools"] }),
+    { provider: ["alpha", "gone"], capability: ["tools"], status: ["current"] });
+  // A filter this window changes takes its values, emptied too; Clear empties the filters it shows.
+  assert.deepEqual(changedFacetValues({ provider: ["alpha", "zeta"], status: ["current"] }, shown, { provider: ["zeta"] }), { provider: ["zeta"], status: ["current"] });
+  assert.deepEqual(changedFacetValues({ provider: ["alpha"], status: ["current"] }, shown, {}), { status: ["current"] });
+  assert.deepEqual(changedFacetValues({}, {}, {}), {});
+  // Down to one column: the other window hid the id, this one shows the release date.
+  assert.deepEqual(changedModelColumns(["context", "output"], "release", true), ["context", "output", "release"]);
+  assert.deepEqual(changedModelColumns(["context", "output", "release"], "output", false), ["context", "release"]);
+  assert.deepEqual(changedModelColumns(["context"], "context", true), ["context"]);
 });
