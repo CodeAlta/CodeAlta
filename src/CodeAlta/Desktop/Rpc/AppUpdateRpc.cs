@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using CodeAlta.Hosting;
 using NeoAstra.Rpc;
 using NuGet.Versioning;
@@ -85,6 +86,12 @@ internal sealed class AppUpdateService : IAsyncDisposable
 
     /// <summary>The version of the .NET runtime the application runs on; its tests choose it.</summary>
     internal Version Runtime { get; init; } = Environment.Version;
+
+    /// <summary>
+    /// How that runtime names itself (<c>.NET 11.0.0-rc.1.25451.107</c>), which says a preview where
+    /// <see cref="Runtime"/> does not; its tests choose it.
+    /// </summary>
+    internal string RuntimeDescription { get; init; } = RuntimeInformation.FrameworkDescription;
 
     /// <summary>The folder of the .NET runtime the application runs on, null when it is not known; its tests choose it.</summary>
     internal string? RuntimeDirectory { get; init; } = Path.GetDirectoryName(typeof(object).Assembly.Location) is { Length: > 0 } folder ? folder : null;
@@ -184,8 +191,15 @@ internal sealed class AppUpdateService : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request);
         return new(MacOS && Runtime < MacMinimumRuntime ? "outdated" : "current", Runtime.ToString(3), MacMinimumRuntime.ToString(3))
         {
-            Directory = RuntimeDirectory, DotnetRoot = DotnetRoot, Executable = Executable,
+            FullVersion = FullVersionOf(RuntimeDescription), Directory = RuntimeDirectory, DotnetRoot = DotnetRoot, Executable = Executable,
         };
+    }
+
+    // ".NET 11.0.0-rc.1.25451.107" names the version "11.0.0-rc.1.25451.107"; a name written otherwise is given whole.
+    private static string? FullVersionOf(string description)
+    {
+        var version = (description.StartsWith(".NET ", StringComparison.Ordinal) ? description[5..] : description).Trim();
+        return version.Length > 0 ? version : null;
     }
 
     /// <summary>Opens the download page of the .NET runtime in the user's browser.</summary>
@@ -317,6 +331,9 @@ internal sealed record AppUpdateOpenResponse(string Status);
 /// <param name="MinimumVersion">The oldest version that is safe.</param>
 internal sealed record AppRuntimeResponse(string Status, string Version, string MinimumVersion)
 {
+    /// <summary>The version as the runtime names it, with what says a preview (<c>11.0.0-rc.1.25451.107</c>); null when it names none.</summary>
+    public string? FullVersion { get; init; }
+
     /// <summary>The folder of the .NET runtime the application runs on; null when it is not known.</summary>
     public string? Directory { get; init; }
 

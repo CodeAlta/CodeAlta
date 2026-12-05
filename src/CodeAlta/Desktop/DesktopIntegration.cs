@@ -309,11 +309,20 @@ internal static class DesktopIntegration
 
     // The .NET installation this process runs on: three folders above the runtime's own directory
     // (<root>/shared/Microsoft.NETCore.App/<version>).
-    internal static string? DotnetRoot()
+    internal static string? DotnetRoot() => DotnetRootOf(Path.GetDirectoryName(typeof(object).Assembly.Location));
+
+    /// <summary>
+    /// The .NET installation the folder of a runtime belongs to, null for a folder that is not the shared runtime of one:
+    /// a program that carries its own runtime runs on no installation, whatever lies three folders above it.
+    /// </summary>
+    internal static string? DotnetRootOf(string? runtimeDirectory)
     {
-        var runtime = Path.GetDirectoryName(typeof(object).Assembly.Location);
-        var root = runtime is null ? null : Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(runtime)));
-        return root is not null && Directory.Exists(Path.Combine(root, "shared")) ? root : null;
+        if (string.IsNullOrEmpty(runtimeDirectory)) return null;
+        var framework = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(runtimeDirectory));
+        var shared = Path.GetDirectoryName(framework);
+        var root = Path.GetDirectoryName(shared);
+        return root is not null && string.Equals(Path.GetFileName(framework), "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Path.GetFileName(shared), "shared", StringComparison.OrdinalIgnoreCase) ? root : null;
     }
 
     private static string? CopyIcon(string folder, string name)

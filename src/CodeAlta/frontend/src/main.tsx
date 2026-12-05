@@ -2574,17 +2574,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // A .NET runtime that can crash the application is said once a window, with the way to the download page. The About
   // page shows what the host said of that runtime.
   const [appRuntime, setAppRuntime] = useState<AppRuntimeResponse | null>(null);
-  const runtimeChecked = useRef(false);
-  useEffect(() => {
-    if (!status?.hostEpoch || runtimeChecked.current) return;
-    runtimeChecked.current = true;
+  const runtimeAsked = useRef(false);
+  function readRuntime() {
+    if (runtimeAsked.current) return;
+    runtimeAsked.current = true;
     void appUpdate.runtimeStatus({}, { timeoutMilliseconds: 15_000 }).then(runtime => {
       setAppRuntime(runtime);
       const toast = runtimeNotification(runtime, shownLocale.current,
         () => void appUpdate.openRuntimeDownload({}, { timeoutMilliseconds: 15_000 }).catch(() => { /* The page names the version to install. */ }));
       if (toast) showToast(toast, "runtime-update");
-    }, () => { /* A host that does not answer says nothing of its runtime. */ });
-  }, [status?.hostEpoch]);
+      // A host that does not answer says nothing of its runtime: it is asked again when the About page opens.
+    }, () => { runtimeAsked.current = false; });
+  }
+  useEffect(() => { if (status?.hostEpoch) readRuntime(); }, [status?.hostEpoch]);
   useEffect(() => {
     if (!status?.hostEpoch) return;
     const abort = new AbortController();
@@ -2605,6 +2607,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     checkForUpdate(true, abort.signal);
     return () => abort.abort();
   }, [aboutOpen, status?.hostEpoch]);
+  // So is the runtime, when the host did not say it at the start.
+  useEffect(() => { if (aboutOpen && status?.hostEpoch) readRuntime(); }, [aboutOpen, status?.hostEpoch]);
   const shownLocale = useRef(language.locale); shownLocale.current = language.locale;
   // Said once, the first time the installed tool is added to the desktop's applications.
   // The notice may come before the platform is known: it then waits for it, as each platform is told differently.

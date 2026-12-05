@@ -10,7 +10,7 @@ import { ShellLanguageContext } from "./shellLanguage";
 const status: BootStatus = { state: "owned", hostAvailable: true, hostEpoch: "epoch", productName: "CodeAlta", version: "5.0.0+build.9",
   commandReviewEnabled: false, ownedAsksEnabled: false, ownedUserInputEnabled: false, developerMode: false, configRecovery: false, providerSetup: false, closing: null };
 // A tool installed for the user, run by a .NET of the account while the system has another one.
-const runtime: AboutRuntime = { version: "11.0.2", directory: "/Users/me/.dotnet/shared/Microsoft.NETCore.App/11.0.2", dotnetRoot: "/Users/me/.dotnet",
+const runtime: AboutRuntime = { version: "11.0.2", fullVersion: "11.0.2", directory: "/Users/me/.dotnet/shared/Microsoft.NETCore.App/11.0.2", dotnetRoot: "/Users/me/.dotnet",
   executable: "/Users/me/.dotnet/tools/alta" };
 const about = (locale: Locale, value: AboutRuntime | null | undefined) => renderToStaticMarkup(createElement(ShellLanguageContext.Provider,
   { value: { locale, choice: locale, setLanguage: () => assert.fail("rendering changes no language") } },
@@ -22,8 +22,13 @@ test("About lists which .NET the application runs with: the runtime, its folder,
   // Only what the host said: nothing before it answered, nothing where it could not tell, nothing that is no plain text.
   assert.deepEqual(runtimeFacts(null), []);
   assert.deepEqual(runtimeFacts(undefined), []);
-  assert.deepEqual(runtimeFacts({ version: "11.0.2", directory: null, dotnetRoot: " ", executable: "bad\npath" }), [[".NET runtime", "11.0.2"]]);
-  assert.deepEqual(runtimeFacts({ ...runtime, dotnetRoot: "x".repeat(1025) }).map(row => row[0]), [".NET runtime", "Runtime folder", "Executable"]);
+  assert.deepEqual(runtimeFacts({ version: "11.0.2", fullVersion: null, directory: null, dotnetRoot: " ", executable: "bad\npath" }), [[".NET runtime", "11.0.2"]]);
+  // A preview says so: the three numbers it shares with the release are not what is shown.
+  assert.equal(runtimeFacts({ ...runtime, version: "11.0.0", fullVersion: "11.0.0-rc.1.25451.107" })[0][1], "11.0.0-rc.1.25451.107");
+  // A path is never left out for its length: the long paths of Windows are paths too.
+  const long = `C:\\${"a-long-folder\\".repeat(600)}alta.exe`;
+  assert.ok(long.length > 8000);
+  assert.equal(runtimeFacts({ ...runtime, executable: long })[3][1], long);
   // A Windows path is shown as it is.
   assert.equal(runtimeFacts({ ...runtime, dotnetRoot: "C:\\Program Files\\dotnet" })[2][1], "C:\\Program Files\\dotnet");
 });

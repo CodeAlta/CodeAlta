@@ -25,17 +25,21 @@ export function aboutFacts(status: BootStatus | undefined, bootError: boolean, d
 }
 
 /** The .NET the host runs on, as it said it: the runtime, where that runtime is, the .NET installation it belongs to, and the program. */
-export type AboutRuntime = Pick<AppRuntimeResponse, "version" | "directory" | "dotnetRoot" | "executable">;
+export type AboutRuntime = Pick<AppRuntimeResponse, "version" | "fullVersion" | "directory" | "dotnetRoot" | "executable">;
+
+// The longest path a system gives (the long paths of Windows): a path is never left out for its length.
+const longestPath = 32_768;
 
 /**
  * The rows of the About page that say which .NET the application runs with: the answer to "which of my .NET
- * installations did it pick". Only what the host said is listed, as it said it.
+ * installations did it pick". Only what the host said is listed, as it said it; the version is the one the runtime
+ * names itself with, which says a preview.
  */
 export function runtimeFacts(runtime: AboutRuntime | null | undefined): readonly (readonly [MessageKey, string])[] {
   if (!runtime) return [];
-  const rows: readonly (readonly [MessageKey, string | null])[] = [[".NET runtime", recordedText(runtime.version, 64)],
-    ["Runtime folder", recordedText(runtime.directory, 1024)], [".NET installation", recordedText(runtime.dotnetRoot, 1024)],
-    ["Executable", recordedText(runtime.executable, 1024)]];
+  const rows: readonly (readonly [MessageKey, string | null])[] = [[".NET runtime", recordedText(runtime.fullVersion, 128) ?? recordedText(runtime.version, 64)],
+    ["Runtime folder", recordedText(runtime.directory, longestPath)], [".NET installation", recordedText(runtime.dotnetRoot, longestPath)],
+    ["Executable", recordedText(runtime.executable, longestPath)]];
   return rows.filter((row): row is readonly [MessageKey, string] => row[1] !== null);
 }
 
