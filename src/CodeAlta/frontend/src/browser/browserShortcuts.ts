@@ -18,8 +18,11 @@ const eventKeys: Readonly<Record<string, string>> = {
   Up: "ArrowUp", Down: "ArrowDown",
 };
 
-/** The finds of a page stay the page's: its own find bar, or its next and previous match. */
-const keptByThePage: ReadonlySet<string> = new Set(["Ctrl+F", "Meta+F", "F3", "Shift+F3"]);
+/**
+ * The finds of a page stay the page's: its own find bar, or its next and previous match. Ctrl+Shift+G is the previous
+ * match of a page too; the changes it opens elsewhere are those of a session, which is not what a page of the browser shows.
+ */
+const keptByThePage: ReadonlySet<string> = new Set(["Ctrl+F", "Meta+F", "F3", "Shift+F3", "Ctrl+Shift+G"]);
 
 /**
  * The chord of NeoAstra for a gesture of CodeAlta, written as `normalize` writes it (`ctrl+shift+f`, `cmd+,`, `f1`):

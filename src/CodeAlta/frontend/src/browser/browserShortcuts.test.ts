@@ -23,6 +23,10 @@ test("a gesture of CodeAlta is the chord NeoAstra writes, when it is a chord", (
 
 test("the browser takes the chords of the window once, but the finds of its page", () => {
   assert.deepEqual(shortcutChords(["ctrl+p", "ctrl+p", "ctrl+f", "cmd+f", "f3", "shift+f3", "ctrl+g", "?"]), ["Ctrl+G", "Ctrl+P"]);
+  // The key that opens the changes of a session is the previous match of a page: no gesture of the window takes it from one.
+  assert.equal(shortcutChords(commandGestures(false)).includes("Ctrl+Shift+G"), false);
+  assert.equal(shortcutChords(commandGestures(true)).includes("Ctrl+Shift+G"), false);
+  assert.ok(shortcutChords(commandGestures(false)).includes("Ctrl+Shift+B"), "the other keys of a session are taken");
 });
 
 test("a chord taken is pressed again as the key of the gesture", () => {
