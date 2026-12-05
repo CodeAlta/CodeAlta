@@ -69,6 +69,23 @@ test("a form beside the row of a project goes with what offers it, and does not 
       // One form at a time: the next one takes its place.
     }
     assert.equal(await evaluate(`document.querySelectorAll('.row-form').length`), 0, "the form of the sandbox took the place of the others");
+
+    // An archived project is offered neither its sandbox nor its pseudonymization: their form goes when it is archived,
+    // and does not come back with the project.
+    for (const [label, shown] of [["Sandbox…", `document.querySelector('.sandbox-project-form')`],
+      ["Pseudonymize the project…", `document.querySelector('.row-form[data-form="security"]')`]] as const) {
+      if (!await evaluate(`!!${shown}`)) {
+        await evaluate(`document.querySelector('.project-actions-trigger').click()`);
+        await until(`!!${entry(label)}`, `the menu of the project with ${label}`);
+        await evaluate(`${entry(label)}.click()`);
+      }
+      await until(`!!${shown}`, `the form of ${label}`);
+      await evaluate(`rowForms.archive(true)`);
+      await until(`!${shown}`, `the form of ${label} gone with the archived project`);
+      await evaluate(`rowForms.archive(false)`);
+      await evaluate(frames);
+      assert.equal(await evaluate(`!!${shown}`), false, `the form of ${label} does not come back with the project`);
+    }
     assert.deepEqual(exceptions, []);
   } finally {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));
