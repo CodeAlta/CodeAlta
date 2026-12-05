@@ -43,7 +43,7 @@ import { createSessionFind } from "./sessionFind";
 import { createTimelineView } from "./timelineView";
 import { dressTaskReferences, findTaskReference, taskReferenceAt, taskReferenceAttribute, taskReferenceIndex } from "../workItems/taskReferences";
 import type { WorkItem, WorkItemPage } from "./contract";
-import { parseWorkHash, workHash, workItemLink, workKey, workKindLabel, workKindTone, workListHash, workStatusLabel, type WorkRoute } from "./workItems";
+import { linksProjectItem, parseWorkHash, workHash, workItemLink, workKey, workKindLabel, workKindTone, workListHash, workStatusLabel, type WorkRoute } from "./workItems";
 import { createWorkItemsPage } from "./workItemsPage";
 
 /** Starts the phone page in a window whose document is `mobile.html`. */
@@ -566,8 +566,9 @@ export function startMobile(window: Window & typeof globalThis) {
   timeline.addEventListener("keydown", event => { if (event.key === "Enter") openNamedTask(event); });
   markdown.handle(timeline, text => showToast(text), (href, seq) => {
     const named = workItemLink(href), id = detail.id, project = workProject(id);
-    if (!named || !project) { openLinkedFile(href, seq); return; }
-    // A file the project has no task or plan for (one of a worktree, or of another project) opens as the file it is.
+    // Only a file in the folder of the project is the item of the project; any other, and one the project has no item for, opens as the file it is.
+    const own = !!named && !!id && !!project && linksProjectItem(named, sessions.view(id) ?? {}, projectLists.get(localMachineId)?.projects.find(p => p.id === project)?.path);
+    if (!named || !project || !own) { openLinkedFile(href, seq); return; }
     api.workItem(project, named.kind, named.id).then(page => { if (detail.id === id) { workKnown = page; window.location.hash = workHash(page.item); } },
       error => { if (detail.id === id && !(error instanceof SignedOutError)) openLinkedFile(href, seq); });
   });

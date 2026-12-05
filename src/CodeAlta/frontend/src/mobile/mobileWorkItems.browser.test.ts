@@ -23,13 +23,14 @@ test("the phone lists the work items of the computer, opens one from the list, f
   const events: TimelineEvent[] = [
     { seq: 1, at: now, kind: "user.message", text: "What is left?", activityId: null },
     { seq: 2, at: now, kind: "assistant.message", activityId: null,
-      text: `I proposed \`q9rh\`, and the plan is [ready](.alta/plans/${plan}.md). Not a task: \`zzzz\`. The notes are in [notes](docs/notes.md).` },
+      text: `I proposed \`q9rh\`, and the plan is [ready](.alta/plans/${plan}.md). Not a task: \`zzzz\`. The notes are in [notes](docs/notes.md). Another project has [its own](../other/.alta/plans/${plan}.md).` },
   ];
   const phone = await openPhone(server => {
     server.state.options = options;
     server.state.sessions = [session("s1", "Review the parser", "p1", 1), session("s2", "Site header", "p2", 3)];
     server.state.events.set("s1", events);
     server.state.linkedFiles.set("s1/2/docs/notes.md", "Notes of the parser.");
+    server.state.linkedFiles.set(`s1/2/../other/.alta/plans/${plan}.md`, "The plan of the other project.");
     server.state.work = [
       workItem(parser, "Fix the parser", "p1", { tags: ["parser", "bug"], created: "2026-11-08" }),
       workItem(provider, "Report the provider error", "p1", { category: "gap", created: "2026-11-09" }),
@@ -99,6 +100,15 @@ test("the phone lists the work items of the computer, opens one from the list, f
     assert.deepEqual(await evaluate(`[...document.querySelectorAll("#timeline code")].map(code => [code.textContent, code.getAttribute("data-task-ref"), code.getAttribute("role")])`),
       [["q9rh", provider, "link"], ["zzzz", null, null]], "only the code that names a task of the project");
     assert.equal(await evaluate(`document.querySelector("#timeline code[data-task-ref]").getAttribute("aria-label")`), "Gap Report the provider error: Inbox");
+    // Both colours as the browser computes them, whatever the way each is written.
+    assert.equal(await evaluate(`(() => {
+      const probe = document.createElement("span");
+      document.body.append(probe);
+      const computed = color => { probe.style.color = color; return getComputedStyle(probe).color; };
+      const same = computed(getComputedStyle(document.querySelector("#timeline code[data-task-ref]")).getPropertyValue("--tone")) === computed("var(--yellow)") && computed("var(--yellow)") !== computed("var(--accent)");
+      probe.remove();
+      return same;
+    })()`), true, "in the colour of a gap");
     await shot("work-chip.png");
     await click("#timeline code[data-task-ref]");
     await waitFor(itemTitle("Report the provider error"), "the task the answer names");
@@ -112,7 +122,14 @@ test("the phone lists the work items of the computer, opens one from the list, f
     await waitFor(`document.querySelector(".output-viewer")?.textContent.includes("Notes of the parser.")`, "the file of the other link");
     await evaluate("history.back()");
     await waitFor(`!document.querySelector(".output-viewer") || document.querySelector(".output-viewer").hidden`, "the file closed");
-    await click(`#timeline a[href$="${plan}.md"]`);
+    // A plan of the same name in another folder is not the plan of this project: its file opens, and nothing can be done to it.
+    await click(`#timeline a[href^="../other/"]`);
+    await waitFor(`document.querySelector(".output-viewer")?.textContent.includes("The plan of the other project.")`, "the file of the other project");
+    assert.equal(await evaluate("location.hash"), "#/session/s1");
+    assert.ok(!server.requests.some(request => request.path.startsWith("/api/work/") && request.method === "GET" && request.path.endsWith(plan)), "the plan of this project was not asked for");
+    await evaluate("history.back()");
+    await waitFor(`!document.querySelector(".output-viewer") || document.querySelector(".output-viewer").hidden`, "the file closed");
+    await click(`#timeline a[href="${`.alta/plans/${plan}.md`}"]`);
     await waitFor(itemTitle("Speed up the list"), "the plan the answer links");
     assert.equal(await evaluate("location.hash"), `#/work/p1/plan/${plan}`);
     assert.deepEqual(await texts("#work-item .work-item > .work-facts > *"), ["Plan", "Ready"]);
@@ -155,6 +172,11 @@ test("the phone lists the work items of the computer, opens one from the list, f
     assert.equal(await shownOf("#work-item .work-item"), false);
     await click("#back");
     await waitFor(`location.hash === "#/work" && document.querySelectorAll("#work .work-row").length === 4`, "the list of work items");
+
+    // ---- A list that holds only a part of the work items says so ----
+    server.state.workTruncated = true;
+    await click("#refresh");
+    await waitFor(`document.querySelector("#work .work-note").textContent.startsWith("Only the first 4 work items are listed")`, "that the list is cut");
     assert.deepEqual(phone.failures, []);
   } finally { await phone.close(); }
 });

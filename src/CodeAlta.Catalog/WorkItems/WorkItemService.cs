@@ -468,15 +468,16 @@ public sealed partial class WorkItemService
     /// <param name="project">The project.</param>
     /// <param name="kind">One of <see cref="WorkItemKinds"/>.</param>
     /// <param name="id">The id of the item.</param>
+    /// <param name="workingDirectory">The folder of a session that already exists and is given a plan, as for <see cref="GetPlan"/>; null for a session still to create.</param>
     /// <returns>The name of a session created for the item and its prompt, or null when there is no such item.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
-    public WorkItemHandover? GetHandover(ProjectDescriptor project, string kind, string id)
+    public WorkItemHandover? GetHandover(ProjectDescriptor project, string kind, string id, string? workingDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         return kind switch
         {
             WorkItemKinds.Task => GetTask(project, id) is { } task ? new(WorkItemPrompts.SessionTitle(task.Title), _ => WorkItemPrompts.ForTask(task)) : null,
-            WorkItemKinds.Plan => GetPlan(project, id) is { } plan
+            WorkItemKinds.Plan => GetPlan(project, id, workingDirectory) is { } plan
                 ? new(WorkItemPrompts.SessionTitle(plan.Title), folder => WorkItemPrompts.ForPlan(plan, project.ProjectPath, folder))
                 : null,
             _ => null,

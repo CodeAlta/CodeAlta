@@ -541,6 +541,16 @@ public sealed class WorkItemHostTests
             var unknown = await commands.InvokeAsync(["task", "give", other.Id, "--session", "no-such-session", "--project", project.Id], caller: AltaCallerIdentity.Cli);
             Assert.AreNotEqual(AltaExitCodes.Success, unknown.ExitCode, unknown.Transcript);
             Assert.IsNull(items.GetLink(project.Id, WorkItemKinds.Task, other.Id)?.Runner);
+
+            // A session that may not be sent the item keeps its name: an agent of one space gives nothing to a session of another.
+            await host.SpaceCatalog.CreateAsync("Other");
+            var elsewhere = await host.Commands.CreateDraftSessionAsync(project, provider.Descriptor, null, spaceId: "other");
+            var before = await host.RuntimeService.GetSessionTitleAsync(elsewhere.SessionId);
+            var agent = new AltaCallerIdentity { Kind = "agent", SourceSessionId = unnamed.SessionId, SourceProjectId = project.Id };
+            var denied = await commands.InvokeAsync(["task", "give", other.Id, "--session", elsewhere.SessionId, "--project", project.Id], caller: agent);
+            Assert.AreNotEqual(AltaExitCodes.Success, denied.ExitCode, denied.Transcript);
+            Assert.AreEqual(before, await host.RuntimeService.GetSessionTitleAsync(elsewhere.SessionId), "a refused send names nothing");
+            Assert.IsNull(items.GetLink(project.Id, WorkItemKinds.Task, other.Id)?.Runner);
             Assert.AreEqual(2, asked.Count, "nothing more was sent");
         }
         finally
@@ -583,6 +593,12 @@ public sealed class WorkItemHostTests
         // The user and their agents reach both, as before.
         var (_, everything, _) = await fixture.Run(["task", "list", "--all", "--status", "all"], caller: AltaCallerIdentity.Cli);
         CollectionAssert.AreEquivalent(new[] { mine, theirs }, Of(everything, "alta.task").Select(static record => Text(record, "id")).ToArray());
+
+        // Every project is in the default space: a plugin assigned to it reaches them all, as `alta project list --space default` lists them.
+        File.WriteAllText(Path.Combine(fixture.Options.GlobalRoot!, "config.toml"), "[plugins.mobile]\nspaces = [\"default\"]\n");
+        Assert.AreEqual(AltaExitCodes.Success, (await fixture.Run(["task", "show", theirs, "--project", fixture.Other.Id], caller: phone)).Code);
+        var (_, inDefault, _) = await fixture.Run(["task", "list", "--all", "--status", "all"], caller: phone);
+        CollectionAssert.AreEquivalent(new[] { mine, theirs }, Of(inDefault, "alta.task").Select(static record => Text(record, "id")).ToArray());
     }
 
     private static string? Text(JsonElement record, string name) => record.TryGetProperty(name, out var value) ? value.ToString() : null;

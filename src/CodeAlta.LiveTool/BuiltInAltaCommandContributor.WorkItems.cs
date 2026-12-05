@@ -699,11 +699,6 @@ internal sealed partial class BuiltInAltaCommandContributor
             itemId = task.Id;
         }
 
-        if (items.GetHandover(project, kind, itemId) is not { } handover)
-        {
-            return WorkItemNotFound(context, kind, itemId);
-        }
-
         if (!context.TryGetRequired<SessionRuntimeService>(nameof(SessionRuntimeService), out var runtime))
         {
             return AltaExitCodes.ServiceUnavailable;
@@ -722,11 +717,10 @@ internal sealed partial class BuiltInAltaCommandContributor
             return UsageError(context, "usage.otherProject", $"Session '{session.SessionId}' is not a session of the project '{project.Slug}': a {kind} is carried out by a session of its project.", command);
         }
 
-        // A session nobody named is named for what it does, as the one the Work items tab creates.
-        if ((await runtime.GetSessionTitleAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false))?.Source == AgentSessionTitleSource.Auto
-            && SessionRuntimeService.SessionTitleError(handover.SessionTitle) is null)
+        // A plan is the one of the checkout the session works in when that checkout has it, as `alta plan show` reads it there.
+        if (items.GetHandover(project, kind, itemId, session.WorktreeDirectory) is not { } handover)
         {
-            await runtime.SetSessionTitleAsync(session.SessionId, handover.SessionTitle, changeMode: false, mode: null, context.CancellationToken).ConfigureAwait(false);
+            return WorkItemNotFound(context, kind, itemId);
         }
 
         // The prompt goes as a send does, under the same rules; a session that works takes it after its turn.
@@ -738,6 +732,20 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         items.SetRunner(project.Id, kind, itemId, session.SessionId);
+        // A session nobody named is named for what it does, as the one the Work items tab creates: once it took the item, never
+        // when the send was refused. The item is given whether or not the provider of the session lets it be named now.
+        try
+        {
+            if ((await runtime.GetSessionTitleAsync(session.SessionId, context.CancellationToken).ConfigureAwait(false))?.Source == AgentSessionTitleSource.Auto
+                && SessionRuntimeService.SessionTitleError(handover.SessionTitle) is null)
+            {
+                await runtime.SetSessionTitleAsync(session.SessionId, handover.SessionTitle, changeMode: false, mode: null, context.CancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException)
+        {
+        }
+
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
             type = $"alta.{kind}.given",

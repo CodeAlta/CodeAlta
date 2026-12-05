@@ -61,4 +61,25 @@ public sealed partial class MobileServerTests
         Assert.AreEqual("new-1", (string?)JsonNode.Parse(await started.Content.ReadAsStringAsync())!["id"]);
         CollectionAssert.AreEqual(new[] { "task", "give", Task, "--project", "p1", "--session", "new-1" }, fixture.Alta.CallsOf("task give").Single());
     }
+
+    [TestMethod]
+    public async Task AStartMadeAgain_CreatesOneSession_AndGivesTheItemOnce()
+    {
+        const string Task = "2026-11-08-fix-the-parser-p53b";
+        await using var fixture = await Fixture.StartAsync(new Machines(), scope: new FakeSpaces("personal"));
+        fixture.Alta.Answer("project list --detailed --space personal", FakeAlta.Project("p1", "Parser", "C:\\code\\parser", "personal"))
+            .Answer($"task show {Task} --project p1", new JsonObject { ["type"] = "alta.task", ["id"] = Task, ["projectId"] = "p1", ["title"] = "Fix the parser", ["status"] = "pending" })
+            .Answer("session create", new JsonObject { ["type"] = "alta.session.created", ["sessionId"] = "new-1" });
+        await fixture.SignInAsync();
+
+        // The answer of the first request was lost: the phone makes the same one again, under the id it chose once.
+        fixture.Client.DefaultRequestHeaders.Add("X-Alta-Request-Id", "3c113744-8e75-491c-a87c-e22b228cc987");
+        using var first = await fixture.PostAsync($"/api/work/p1/task/{Task}/start", new JsonObject { ["tier"] = "standard" });
+        using var again = await fixture.PostAsync($"/api/work/p1/task/{Task}/start", new JsonObject { ["tier"] = "standard" });
+
+        foreach (var answer in (HttpResponseMessage[])[first, again])
+            Assert.AreEqual("new-1", (string?)JsonNode.Parse(await answer.Content.ReadAsStringAsync())!["id"]);
+        Assert.AreEqual(1, fixture.Alta.CallsOf("session create").Length);
+        Assert.AreEqual(1, fixture.Alta.CallsOf("task give").Length, "the item is given once, as a prompt is sent once");
+    }
 }

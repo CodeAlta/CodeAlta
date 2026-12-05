@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkItem } from "./contract";
-import { parseWorkHash, workCommands, workDay, workDoneText, workHash, workItemLink, workKindLabel, workSections, workStartHash, workStartable, workStatusLabel, workStatusTone } from "./workItems";
+import { linksProjectItem, parseWorkHash, workCommands, workDay, workDoneText, workHash, workItemLink, workKindLabel, workSections, workStartHash, workStartable, workStatusLabel, workStatusTone } from "./workItems";
 
 const item = (id: string, extra: Partial<WorkItem> = {}): WorkItem => ({
   projectId: "p1", project: "parser", kind: "task", id, shortId: id.slice(-4), title: `Title of ${id}`, summary: null, category: "problem", status: "pending", statusText: null,
@@ -58,11 +58,30 @@ test("an item offers what the desktop offers where it is, and asks again before 
   assert.equal(workDoneText("reopen", item("p", { kind: "plan", title: "x".repeat(60) })), `Reopened: “${"x".repeat(39)}…”`);
 });
 
-test("a link to the file of a task or a plan names it, wherever the folder of the project is", () => {
-  assert.deepEqual(workItemLink(".alta/tasks/2026-11-08-fix-the-parser-p53b.md"), { kind: "task", id: "2026-11-08-fix-the-parser-p53b" });
-  assert.deepEqual(workItemLink("C:\\code\\parser\\.alta\\plans\\2026-10-07-task-cards.md#L12"), { kind: "plan", id: "2026-10-07-task-cards" });
-  assert.deepEqual(workItemLink("/home/me/parser/.alta/plans/a%20plan.md:40"), { kind: "plan", id: "a plan" });
+test("a link to the file of a task or a plan names it and the folder it is in", () => {
+  assert.deepEqual(workItemLink(".alta/tasks/2026-11-08-fix-the-parser-p53b.md"), { kind: "task", id: "2026-11-08-fix-the-parser-p53b", folder: "" });
+  assert.deepEqual(workItemLink("./.alta/plans/x.md"), { kind: "plan", id: "x", folder: "" });
+  assert.deepEqual(workItemLink("C:\\code\\parser\\.alta\\plans\\2026-10-07-task-cards.md#L12"), { kind: "plan", id: "2026-10-07-task-cards", folder: "C:\\code\\parser" });
+  assert.deepEqual(workItemLink("/home/me/parser/.alta/plans/a%20plan.md:40"), { kind: "plan", id: "a plan", folder: "/home/me/parser" });
+  assert.deepEqual(workItemLink("../other/.alta/tasks/x.md"), { kind: "task", id: "x", folder: "../other" });
   for (const href of [null, "", "readme.md", ".alta/tasks/", ".alta/tasks/x.txt", ".alta/tasks/sub/x.md", "alta/tasks/x.md", "https://example.org/.alta/issues/x.md"]) assert.equal(workItemLink(href), null, String(href));
+});
+
+test("only a file in the folder of the project is the item of the project: one of a worktree or of another project is the file it is", () => {
+  const link = (href: string) => workItemLink(href)!;
+  // A path relative to the session: the folder of the project, unless the session works in a worktree.
+  assert.equal(linksProjectItem(link(".alta/plans/x.md"), { worktree: null }, "C:\\code\\parser"), true);
+  assert.equal(linksProjectItem(link(".alta/plans/x.md"), {}, null), true);
+  assert.equal(linksProjectItem(link(".alta/plans/x.md"), { worktree: "rosy-kingfisher" }, "C:\\code\\parser"), false);
+  // A whole path: the folder of the project itself, however its separators and its case are written on Windows.
+  assert.equal(linksProjectItem(link("c:/code/Parser/.alta/tasks/x.md"), { worktree: "rosy-kingfisher" }, "C:\\code\\parser\\"), true);
+  assert.equal(linksProjectItem(link("/home/me/parser/.alta/tasks/x.md"), {}, "/home/me/parser"), true);
+  assert.equal(linksProjectItem(link("/home/me/Parser/.alta/tasks/x.md"), {}, "/home/me/parser"), false);
+  // The same id in another project, in a worktree, or when the folder of the project is not known.
+  assert.equal(linksProjectItem(link("C:\\code\\other\\.alta\\plans\\x.md"), {}, "C:\\code\\parser"), false);
+  assert.equal(linksProjectItem(link("../other/.alta/plans/x.md"), {}, "C:\\code\\parser"), false);
+  assert.equal(linksProjectItem(link("C:\\worktrees\\parser\\a\\.alta\\plans\\x.md"), { worktree: "a" }, "C:\\code\\parser"), false);
+  assert.equal(linksProjectItem(link("C:\\code\\parser\\.alta\\plans\\x.md"), {}, null), false);
 });
 
 test("a card says the day an item was created, with the year when it is another one", () => {

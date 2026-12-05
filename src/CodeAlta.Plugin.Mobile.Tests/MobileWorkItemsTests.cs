@@ -62,6 +62,15 @@ public sealed class MobileWorkItemsTests
         var plan = await api.WorkItemAsync("p1", "plan", "big", default);
         Assert.AreEqual(("draft", "todo", true), ((string?)plan!["item"]!["status"], (string?)plan["item"]!["stage"], (bool)plan["truncated"]!));
 
+        // `show` reads a name without its `.md`, which is another plan: the phone is given the item it asked for, or none.
+        alta.Answer("plan show release.md --project p1", Plan("release", "p1", "approved"));
+        Assert.IsNull(await api.WorkItemAsync("p1", "plan", "release.md", default), "never another item than the one named");
+        Assert.IsNull(await api.ActOnWorkItemAsync("p1", "plan", "release.md", new JsonObject { ["action"] = "complete" }, default));
+        Assert.IsEmpty(alta.CallsOf("plan status"));
+        // A task is also named by its short id.
+        alta.Answer("task show p53b --project p1", Task(Parser, "p1"));
+        Assert.AreEqual(Parser, (string?)(await api.WorkItemAsync("p1", "task", "p53b", default))!["item"]!["id"]);
+
         Assert.IsNull(await api.WorkItemAsync("hidden", "task", Parser, default), "a project of another space");
         Assert.IsNull(await api.WorkItemAsync("p1", "task", "missing", default), "no such task");
         Assert.IsNull(await api.WorkItemAsync("p1", "issue", Parser, default));
@@ -141,6 +150,31 @@ public sealed class MobileWorkItemsTests
         Assert.IsNull(await api.StartWorkItemAsync("hidden", "task", Parser, new JsonObject(), default));
         Assert.IsNull(await api.StartWorkItemAsync("p1", "task", "missing", new JsonObject(), default));
         Assert.AreEqual(created, alta.CallsOf("session create").Length);
+    }
+
+    [TestMethod]
+    public async Task TwoStartsOfAnItem_StartItOnce()
+    {
+        var given = false;
+        var creating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var created = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var alta = Alta()
+            .Answer($"task show {Parser} --project p1", (_, _) => FakeAlta.Transcript(0, Task(Parser, "p1", status: given ? "in-progress" : "pending", session: given ? "new-1" : null)))
+            .Answer("session status new-1", FakeAlta.Status("new-1", "p1", "personal"))
+            // The session takes its time to be created: the second start arrives meanwhile.
+            .Answer("session create", (_, _) => { creating.TrySetResult(); return created.Task; })
+            .Answer("task give", (_, _) => { given = true; return FakeAlta.Transcript(0); });
+        var api = Api(alta);
+
+        var first = api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default);
+        await creating.Task.WithinAsync(TestTime.Seconds(20));
+        var second = api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default);
+        created.SetResult(FakeAlta.Transcript(0, new JsonObject { ["type"] = "alta.session.created", ["sessionId"] = "new-1" }));
+
+        Assert.AreEqual("new-1", (string?)(await first.WithinAsync(TestTime.Seconds(20)))!["id"]);
+        Assert.AreEqual("A session already carries it out.", (string?)(await second.WithinAsync(TestTime.Seconds(20)))!["error"]);
+        Assert.AreEqual(1, alta.CallsOf("session create").Length);
+        Assert.AreEqual(1, alta.CallsOf("task give").Length);
     }
 
     // The projects of the space of the plugin: p1 and p2. A project `hidden` is of another space, which the plugin does not list.

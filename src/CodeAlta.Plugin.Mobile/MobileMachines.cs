@@ -363,7 +363,8 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
     {
         public ValueTask<PluginAltaCommandResult> InvokeAsync(IReadOnlyList<string> args, string? stdin = null,
             PluginAltaInvocationOptions? options = null, CancellationToken cancellationToken = default)
-            => options?.RequestId is { } key && args is ["session", "send" or "queue" or "steer" or "create" or "abort", ..]
+            // Giving a work item to a session sends it a prompt, as a send does.
+            => options?.RequestId is { } key && args is ["session", "send" or "queue" or "steer" or "create" or "abort", ..] or ["task" or "plan", "give", ..]
                 // The first run is not tied to the request that started it: its retry waits for the same answer.
                 ? new(ledger.RunAsync(key, () => inner.InvokeAsync(args, stdin, options, CancellationToken.None).AsTask()))
                 : inner.InvokeAsync(args, stdin, options, cancellationToken);

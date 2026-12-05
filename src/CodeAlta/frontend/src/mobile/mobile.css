@@ -926,10 +926,10 @@ body.session-finding :is(#composer, #ask) { display: none !important; }
 .work-facts { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; min-width: 0; margin-top: .25rem; color: var(--muted); font-size: .75rem; line-height: 1.4; }
 .work-kind, .work-status { --tone: var(--muted); display: inline-flex; align-items: center; padding: 0 .4375rem; border-radius: 999px; font-weight: 600; white-space: nowrap;
   color: var(--tone); background: color-mix(in srgb, var(--tone) 14%, transparent); }
-:is(.work-kind, .work-status, .markdown-content code[data-task-ref])[data-tone="primary"] { --tone: var(--accent); }
+:is(.work-kind, .work-status)[data-tone="primary"] { --tone: var(--accent); }
 :is(.work-kind, .work-status)[data-tone="success"] { --tone: var(--green); }
-:is(.work-kind, .work-status, .markdown-content code[data-task-ref])[data-tone="warning"] { --tone: var(--yellow); }
-:is(.work-kind, .work-status, .markdown-content code[data-task-ref])[data-tone="danger"] { --tone: var(--red); }
+:is(.work-kind, .work-status)[data-tone="warning"] { --tone: var(--yellow); }
+:is(.work-kind, .work-status)[data-tone="danger"] { --tone: var(--red); }
 .work-id { font: .75rem var(--code-font); color: var(--text); }
 .work-project { color: var(--text); overflow-wrap: anywhere; }
 .work-tag { white-space: nowrap; }
@@ -957,5 +957,7 @@ body.session-finding :is(#composer, #ask) { display: none !important; }
 /* A task a message names in code: a chip that opens it, in the colour of why the task exists. */
 .markdown-content code[data-task-ref] { --tone: var(--accent); padding: .0625rem .4375rem; border: 1px solid color-mix(in srgb, var(--tone) 45%, var(--line)); border-radius: 999px; color: var(--text);
   background: color-mix(in srgb, var(--tone) 12%, var(--panel-2)); cursor: pointer; }
+.markdown-content code[data-task-ref][data-task-tone="warning"] { --tone: var(--yellow); }
+.markdown-content code[data-task-ref][data-task-tone="danger"] { --tone: var(--red); }
 .markdown-content code[data-task-ref]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .markdown-content code[data-task-closed] { text-decoration: line-through; color: var(--muted); }

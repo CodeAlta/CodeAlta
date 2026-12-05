@@ -357,6 +357,35 @@ public sealed class WorkItemTests
     }
 
     [TestMethod]
+    public async Task AnItemIsHandedOver_WithTheTitleAndThePromptOfAStart_AndAPlanOfAWorktreeToASessionThatWorksThere()
+    {
+        using var root = new TempRoot();
+        var (items, project) = await root.CreateAsync();
+        var task = items.CreateTask(project, new WorkTaskDraft("Fix the parser", "problem", null, "## Why\n\nIt fails."), proposedBy: null).Task!;
+        var worktree = Directory.CreateDirectory(Path.Combine(root.Path, "worktree")).FullName;
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(project.ProjectPath, ".alta", "plans")).FullName, "shared.md"), "---\ntitle: Shared plan\nstatus: approved\n---\n# Shared\n");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(worktree, ".alta", "plans")).FullName, "local.md"), "---\ntitle: Local plan\nstatus: approved\n---\n# Local\n");
+
+        var forTask = items.GetHandover(project, WorkItemKinds.Task, task.Id)!;
+        Assert.AreEqual(("Fix the parser", WorkItemPrompts.ForTask(task)), (forTask.SessionTitle, forTask.Prompt(worktree)));
+
+        // A plan of the project: its prompt says where its file is, for the folder the session works in.
+        var shared = items.GetHandover(project, WorkItemKinds.Plan, "shared")!;
+        Assert.AreEqual("Shared plan", shared.SessionTitle);
+        Assert.AreEqual(WorkItemPrompts.ForPlan(items.GetPlan(project, "shared")!, project.ProjectPath, project.ProjectPath), shared.Prompt(project.ProjectPath));
+        StringAssert.Contains(shared.Prompt(worktree), "which is not this worktree");
+
+        // A plan only a worktree has is handed over to a session that works there, and to no other.
+        Assert.IsNull(items.GetHandover(project, WorkItemKinds.Plan, "local"));
+        var local = items.GetHandover(project, WorkItemKinds.Plan, "local", worktree)!;
+        Assert.AreEqual("Local plan", local.SessionTitle);
+        StringAssert.StartsWith(local.Prompt(worktree), "Execute the approved plan at `.alta/plans/local.md`.");
+
+        Assert.IsNull(items.GetHandover(project, WorkItemKinds.Task, "missing"));
+        Assert.IsNull(items.GetHandover(project, "issue", task.Id));
+    }
+
+    [TestMethod]
     public async Task Plan_OfASessionInAWorktree_IsTheCopyOfThatWorktree()
     {
         using var root = new TempRoot();

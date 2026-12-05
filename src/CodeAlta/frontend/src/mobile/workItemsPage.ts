@@ -85,7 +85,7 @@ export function createWorkItemsPage(options: Readonly<{
       if (read !== listRead) return;
       items = page.items ?? [];
       renderList();
-      listNote.textContent = page.error || (items.length ? "" : projects.length > 1 ? "No work items in these projects." : projects.length ? "No work items in this project." : "No work items.");
+      listNote.textContent = page.error || (page.truncated ? `Only the first ${items.length} work items are listed: keep the list to fewer projects to see the others.` : items.length ? "" : projects.length > 1 ? "No work items in these projects." : projects.length ? "No work items in this project." : "No work items.");
     } catch (error) {
       const text = options.failure(error);
       if (read === listRead && text !== null) listNote.textContent = `Work items not read: ${text}`;

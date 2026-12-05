@@ -19,7 +19,8 @@ namespace CodeAlta.Plugin.Mobile;
 /// permission modes of the providers from <c>provider list --detailed</c>, and what the composer of a session offers from
 /// <c>session choices</c>. A session the phone does not see (<see cref="MobileSessions.FindAsync"/>) is refused as unknown.
 /// </summary>
-internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions sessions, string? attachmentsDirectory = null, TimeProvider? clock = null, TimeSpan? promptPatience = null)
+internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions sessions, string? attachmentsDirectory = null, TimeProvider? clock = null, TimeSpan? promptPatience = null,
+    SemaphoreSlim? workStarts = null)
 {
     /// <summary>The longest prompt the phone sends.</summary>
     internal const int MaximumPrompt = 100_000;
@@ -55,8 +56,11 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly TimeSpan _promptPatience = promptPatience ?? DefaultPromptPatience;
 
+    // The starts of work items, one at a time, also across the requests that each bind this to their own alta.
+    private readonly SemaphoreSlim _workStarts = workStarts ?? new(1, 1);
+
     internal IPluginAltaService Alta => alta;
-    internal MobileApi Rebind(IPluginAltaService service, MobileSessions page) => new(service, page, _attachmentsDirectory, _clock, _promptPatience);
+    internal MobileApi Rebind(IPluginAltaService service, MobileSessions page) => new(service, page, _attachmentsDirectory, _clock, _promptPatience, _workStarts);
 
     /// <summary>Whether a text is the id of a session or the value of an option, which alta receives as one argument.</summary>
     internal static bool IsId(string? value) => value is { Length: > 0 and <= 200 } && !value.StartsWith('-') && !value.Any(char.IsControl);

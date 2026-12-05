@@ -123,11 +123,13 @@ internal sealed partial class BuiltInAltaCommandContributor
         return config.LoadGlobalSpaceAssignments().Of(SpaceResourceKind.Plugin, "mobile");
     }
 
-    // Whether a project is one `alta project list --space` lists for a space of the Mobile plugin, read at the operation.
+    // Whether a project is one `alta project list --space` lists for a space of the Mobile plugin, read at the operation:
+    // every project is in the default space, and in the other spaces it names.
     private static bool MobileReachesProject(AltaCommandContext context, ProjectDescriptor project)
     {
         var assigned = MobileSpaces(context);
-        return assigned.Count == 0 || project.Spaces.Any(space => assigned.Contains(space, StringComparer.OrdinalIgnoreCase));
+        return assigned.Count == 0 || assigned.Any(space => string.Equals(space, SpaceDescriptor.DefaultId, StringComparison.OrdinalIgnoreCase)
+            || project.Spaces.Contains(space, StringComparer.OrdinalIgnoreCase));
     }
 
     // Read the assignment at the operation, not from the earlier status response or from a phone-supplied argument.

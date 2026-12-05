@@ -95,6 +95,8 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
     searchOff: false,
     /** The tasks and the plans of this computer, each with its text; one that is done or dismissed is deleted, unless it is a plan. */
     work: [] as FixtureWorkItem[],
+    /** The computer has more work items than a list holds. */
+    workTruncated: false,
     /** The next start of a work item is refused with this text, once. */
     workStartError: null as string | null,
   };
@@ -186,7 +188,7 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       const projects = url.searchParams.getAll("project");
       const items = state.work.filter(entry => entry.item.stage !== "closed" && state.projects.some(p => p.id === entry.item.projectId)
         && (projects.length === 0 || projects.includes(entry.item.projectId))).map(entry => entry.item);
-      return send(response, 200, { items, projects, truncated: false, error: null });
+      return send(response, 200, { items, projects, truncated: state.workTruncated, error: null });
     }
     const worked = /^\/api\/work\/([^/]+)\/(task|plan)\/([^/]+)(?:\/(act|start))?$/u.exec(url.pathname);
     if (worked) {

@@ -12,9 +12,6 @@ internal sealed partial class MobileApi
 
     private const int MaximumWorkItemBytes = 2 * 1024 * 1024;
 
-    // The most sessions a list asks about: the ones that carry items out.
-    private const int MaximumRunners = 32;
-
     // The projects read at a time: each is two commands.
     private const int ProjectsAtATime = 4;
 
@@ -107,17 +104,26 @@ internal sealed partial class MobileApi
     internal async Task<JsonObject?> StartWorkItemAsync(string projectId, string kind, string id, JsonObject body, CancellationToken cancellationToken)
     {
         if (UnknownTier(body)) return Error("Unknown tier.");
-        // Everything is checked before the session is created: a refusal leaves no empty session behind.
-        if (await ReadWorkItemAsync(projectId, kind, id, cancellationToken).ConfigureAwait(false) is not { } shown) return null;
-        var item = await DescribeWorkItemAsync(shown.Project, kind, shown.Record, cancellationToken).ConfigureAwait(false);
-        if ((string?)item["stage"] is "running") return Error("A session already carries it out.");
-        if ((string?)item["stage"] is "closed") return Error("It is closed: reopen it first.");
+        // One start at a time: the next one finds the item given to its session, and starts nothing.
+        await _workStarts.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // Everything is checked before the session is created: a refusal leaves no empty session behind.
+            if (await ReadWorkItemAsync(projectId, kind, id, cancellationToken).ConfigureAwait(false) is not { } shown) return null;
+            var item = await DescribeWorkItemAsync(shown.Project, kind, shown.Record, cancellationToken).ConfigureAwait(false);
+            if ((string?)item["stage"] is "running") return Error("A session already carries it out.");
+            if ((string?)item["stage"] is "closed") return Error("It is closed: reopen it first.");
 
-        var (sessionId, createError) = await CreateSessionAsync(shown.Project, body).ConfigureAwait(false);
-        if (sessionId is null) return Error(createError!);
-        var given = await RunPromptAsync([kind, "give", (string)item["id"]!, "--project", shown.Project.Id, "--session", sessionId], null, null).ConfigureAwait(false);
-        if (given is null) return new JsonObject { ["id"] = sessionId, ["pending"] = true, ["error"] = null };
-        return new JsonObject { ["id"] = sessionId, ["sendError"] = given.Error, ["error"] = null };
+            var (sessionId, createError) = await CreateSessionAsync(shown.Project, body).ConfigureAwait(false);
+            if (sessionId is null) return Error(createError!);
+            var given = await RunPromptAsync([kind, "give", (string)item["id"]!, "--project", shown.Project.Id, "--session", sessionId], null, null).ConfigureAwait(false);
+            if (given is null) return new JsonObject { ["id"] = sessionId, ["pending"] = true, ["error"] = null };
+            return new JsonObject { ["id"] = sessionId, ["sendError"] = given.Error, ["error"] = null };
+        }
+        finally
+        {
+            _workStarts.Release();
+        }
     }
 
     // An item of a project the phone sees, as `show` gives it; null for a project of another space, or one that has no such item.
@@ -128,9 +134,15 @@ internal sealed partial class MobileApi
         if (projects.FirstOrDefault(known => string.Equals(known.Id, projectId, StringComparison.OrdinalIgnoreCase)) is not { } project) return null;
         var result = await MobileAlta.RunLongAsync(alta, [kind, "show", id, "--project", project.Id], MaximumWorkItemBytes, cancellationToken).ConfigureAwait(false);
         var record = result.OfType("alta." + kind).FirstOrDefault();
-        return record is not null && IsWorkItemId(MobileAlta.Text(record, "id"))
+        // The item asked for, never another one: `show` also reads a name without its `.md`, which is the id of another item.
+        var shown = MobileAlta.Text(record, "id");
+        var named = string.Equals(shown, id, FileNames) || kind == "task" && string.Equals(MobileAlta.Text(record, "shortId"), id, StringComparison.OrdinalIgnoreCase);
+        return record is not null && named && IsWorkItemId(shown)
             && string.Equals(MobileAlta.Text(record, "projectId"), project.Id, StringComparison.OrdinalIgnoreCase) ? (project, record) : null;
     }
+
+    // The ids of items are the names of their files.
+    private static StringComparison FileNames => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>Whether a text is the id of a task or a plan: the name of a file, never a path.</summary>
     internal static bool IsWorkItemId(string? value) => IsId(value) && value!.AsSpan().IndexOfAny('/', '\\') < 0 && value is not ("." or "..");
@@ -139,11 +151,11 @@ internal sealed partial class MobileApi
         => DescribeWorkItem(project, kind, record, await RunnersAsync([MobileAlta.Text(record, "sessionId")], cancellationToken).ConfigureAwait(false));
 
     // The sessions that carry items out: whether each is still there (the link to a session that was deleted says nothing),
-    // and its title when the phone sees it. A session the list did not ask about is taken to be there.
+    // and its title when the phone sees it. Every one is asked about, so that an item is in the list where it is when opened.
     private async Task<Dictionary<string, (bool Exists, string? Title, bool Visible)>> RunnersAsync(IEnumerable<string?> ids, CancellationToken cancellationToken)
     {
         var found = new Dictionary<string, (bool Exists, string? Title, bool Visible)>(StringComparer.Ordinal);
-        foreach (var batch in ids.OfType<string>().Where(IsId).Distinct(StringComparer.Ordinal).Take(MaximumRunners).Chunk(ProjectsAtATime))
+        foreach (var batch in ids.OfType<string>().Where(IsId).Distinct(StringComparer.Ordinal).Chunk(ProjectsAtATime))
         {
             foreach (var (id, runner) in await Task.WhenAll(batch.Select(ReadAsync)).ConfigureAwait(false)) found[id] = runner;
         }
@@ -164,7 +176,8 @@ internal sealed partial class MobileApi
     private static JsonObject DescribeWorkItem(MobileProject project, string kind, JsonObject record, IReadOnlyDictionary<string, (bool Exists, string? Title, bool Visible)> runners)
     {
         var runner = MobileAlta.Text(record, "sessionId");
-        (bool Exists, string? Title, bool Visible) known = runner is null ? default : runners.TryGetValue(runner, out var asked) ? asked : (true, null, false);
+        // A runner that is no session id was not asked about: it carries nothing out.
+        var known = runner is not null && runners.TryGetValue(runner, out var asked) ? asked : default;
         var listed = MobileAlta.Text(record, "status") ?? (kind == "task" ? "pending" : "draft");
         // alta says of a task that a session does that it is in progress: its file says pending.
         var status = kind == "task" && listed == "in-progress" ? "pending" : listed;

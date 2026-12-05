@@ -101,15 +101,32 @@ export function workDoneText(action: WorkItemAction, item: Pick<WorkItem, "kind"
 }
 
 /**
- * The task or the plan a link of a message names by its file (`.alta/tasks/<id>.md`, `.alta/plans/<id>.md`, wherever the
- * folder of the project is, with or without a place in the file); null for a link to anything else.
+ * The file of a task or of a plan that a link of a message names (`<folder>/.alta/tasks/<id>.md`, `<folder>/.alta/plans/<id>.md`,
+ * with or without a place in the file), with the folder it is in: empty for a path relative to the folder the session works
+ * in. Null for a link to anything else.
  */
-export function workItemLink(href: string | null | undefined): Readonly<{ kind: "task" | "plan"; id: string }> | null {
+export function workItemLink(href: string | null | undefined): Readonly<{ kind: "task" | "plan"; id: string; folder: string }> | null {
   if (!href) return null;
   let path = href.split("#", 1)[0].replace(/:\d+(?::\d+)?$/u, "");
   try { path = decodeURIComponent(path); } catch { /* Not escapes: the path is as it is written. */ }
-  const found = /(?:^|[\\/])\.alta[\\/](tasks|plans)[\\/]([^\\/]+)\.md$/iu.exec(path);
-  return found ? { kind: found[1].toLowerCase() === "tasks" ? "task" : "plan", id: found[2] } : null;
+  const found = /^(?:(.*)[\\/])?\.alta[\\/](tasks|plans)[\\/]([^\\/]+)\.md$/iu.exec(path);
+  if (!found) return null;
+  const folder = (found[1] ?? "").replace(/^\.(?:[\\/]|$)/u, "");
+  return { kind: found[2].toLowerCase() === "tasks" ? "task" : "plan", id: found[3], folder };
+}
+
+/**
+ * Whether such a file is the one of an item of the project of the session that links it: a path relative to a session that
+ * works in the folder of the project, or a path in that folder. A file of a worktree of the session, or of another project,
+ * is not: it may be another text under the same name, and what the phone does to an item is done to the one of the project.
+ */
+export function linksProjectItem(link: Readonly<{ folder: string }>, session: Readonly<{ worktree?: string | null }>, projectPath: string | null | undefined): boolean {
+  if (link.folder === "") return !session.worktree;
+  if (!projectPath) return false;
+  const plain = (path: string) => path.replace(/\\/gu, "/").replace(/\/+$/u, "");
+  const [linked, project] = [plain(link.folder), plain(projectPath)];
+  // A path of Windows names a folder whatever its case.
+  return /^[a-z]:\//iu.test(project) ? linked.toLowerCase() === project.toLowerCase() : linked === project;
 }
 
 /** The day an item was created, as a card says it: the day and the month, with the year when it is not this one. */
