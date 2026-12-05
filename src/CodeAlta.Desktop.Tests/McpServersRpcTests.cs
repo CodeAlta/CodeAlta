@@ -209,6 +209,172 @@ public sealed class McpServersRpcTests
     }
 
     [TestMethod]
+    public async Task List_ReturnsTheToolsLastListed_WithWhatThePolicyTurnsOff_AndTheNamesNoLongerListed()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        File.WriteAllText(fixture.GlobalJson, """{"mcpServers":{"docs":{"command":"npx"},"limited":{"command":"uvx"},"never":{"command":"node"},"shared":{"command":"global-tool"}}}""");
+        File.WriteAllText(fixture.ProjectJson, """{"mcpServers":{"shared":{"command":"project-tool"}}}""");
+        File.WriteAllText(fixture.GlobalPolicy, """
+            [plugins.mcp.servers.docs]
+            disabled_tools = ["search", "gone", " padded"]
+
+            [plugins.mcp.servers.limited]
+            allowed_tools = ["read"]
+            """);
+        fixture.ListTools("docs", "search", "lookup", new string('x', 129));
+        fixture.ListTools("limited", "read", "write");
+        fixture.ListTools("shared", "run");
+        var policy = File.ReadAllText(fixture.GlobalPolicy);
+
+        var listing = await fixture.Service.ListAsync(new(Epoch, fixture.Project.Id), default);
+
+        Assert.AreEqual("ok", listing.Status);
+        var docs = listing.Servers.Single(static server => server.Key == "docs");
+        Assert.IsNotNull(docs.ToolsListedAt);
+        CollectionAssert.AreEqual(
+            new[] { new McpServerTool("lookup", "mcp__docs__lookup", "The lookup tool", true, true, false), new McpServerTool("search", "mcp__docs__search", "The search tool", false, true, false),
+                new McpServerTool("gone", null, null, false, false, false) },
+            docs.Tools.ToArray(), "The listed tools by name, then the name the server does not list: a name its switch could not send back is left out.");
+        Assert.AreEqual(1, docs.ToolsOmitted, "A listed tool that is left out is counted.");
+        CollectionAssert.AreEqual(new[] { ("read", true, false), ("write", true, true) },
+            listing.Servers.Single(static server => server.Key == "limited").Tools.Select(static tool => (tool.Name, tool.Enabled, tool.Excluded)).ToArray(),
+            "A tool that allowed_tools leaves out says so: its switch does not change that.");
+        var never = listing.Servers.Single(static server => server.Key == "never");
+        Assert.IsNull(never.ToolsListedAt);
+        Assert.IsEmpty(never.Tools);
+        // The tools of a key are those of the definition in effect.
+        CollectionAssert.AreEqual(new[] { "run" }, listing.Servers.Single(static server => server is { Key: "shared", Scope: "Project" }).Tools.Select(static tool => tool.Name).ToArray());
+        var overridden = listing.Servers.Single(static server => server is { Key: "shared", Scope: "Global" });
+        Assert.IsTrue(overridden.Shadowed);
+        Assert.IsEmpty(overridden.Tools);
+        Assert.IsNull(overridden.ToolsListedAt);
+        Assert.AreEqual(policy, File.ReadAllText(fixture.GlobalPolicy), "Listing writes nothing.");
+    }
+
+    [TestMethod]
+    public async Task SetToolEnabled_WritesOrRemovesTheToolInDisabledToolsOfTheScope()
+    {
+        Assert.AreEqual("unavailable", (await new McpServersService().SetToolEnabledAsync(new(Epoch, null, "Global", "docs", "search", false), default)).Status);
+        using var fixture = await Fixture.CreateAsync();
+        var project = fixture.Project.Id;
+        File.WriteAllText(fixture.GlobalJson, """{"mcpServers":{"docs":{"command":"npx"},"other":{"command":"node"}}}""");
+        Assert.AreEqual("stale_epoch", (await fixture.Service.SetToolEnabledAsync(new("another", null, "Global", "docs", "search", false), default)).Status);
+        Assert.AreEqual("not_found", (await fixture.Service.SetToolEnabledAsync(new(Epoch, null, "Global", "ghost", "search", false), default)).Status);
+        foreach (var tool in new[] { null, "", " search", "search ", "sea\nrch", new string('x', 129) })
+            Assert.AreEqual("invalid", (await fixture.Service.SetToolEnabledAsync(new(Epoch, null, "Global", "docs", tool, false), default)).Status, tool);
+        Assert.AreEqual("invalid", (await fixture.Service.SetToolEnabledAsync(new(Epoch, null, "Project", "docs", "search", false), default)).Status, "The project scope needs a project.");
+        Assert.IsFalse(File.Exists(fixture.GlobalPolicy), "Refused requests must not write.");
+
+        async Task<string[]> Off(string? projectId, string key, string scope)
+            => [.. (await fixture.Service.ListAsync(new(Epoch, projectId), default)).Servers.Single(server => server.Key == key && server.Scope == scope).Tools
+                .Where(static tool => !tool.Enabled).Select(static tool => tool.Name)];
+
+        // A tool that was never listed can be turned off by its name: it is then listed as a name of the policy.
+        Assert.AreEqual("ok", (await fixture.Service.SetToolEnabledAsync(new(Epoch, null, "Global", "docs", "search", false), default)).Status);
+        Assert.AreEqual("ok", (await fixture.Service.SetToolEnabledAsync(new(Epoch, null, "Global", "docs", "fetch page", false), default)).Status);
+        StringAssert.Contains(File.ReadAllText(fixture.GlobalPolicy), """disabled_tools = ["search", "fetch page"]""");
+        CollectionAssert.AreEqual(new[] { "search", "fetch page" }, await Off(null, "docs", "Global"));
+        Assert.IsEmpty(await Off(null, "other", "Global"));
+        Assert.AreEqual("ok", (await fixture.Service.SetToolEnabledAsync(new(Epoch, null, "Global", "docs", "search", true), default)).Status);
+        CollectionAssert.AreEqual(new[] { "fetch page" }, await Off(null, "docs", "Global"));
+        Assert.AreEqual("ok", (await fixture.Service.SetToolEnabledAsync(new(Epoch, null, "Global", "docs", "fetch page", true), default)).Status);
+        Assert.IsFalse(File.ReadAllText(fixture.GlobalPolicy).Contains("disabled_tools", StringComparison.Ordinal), "The last tool turned on again leaves no list.");
+
+        // A server of the project whose key the policy of the user already filters: the list of the project replaces that
+        // one as a whole, so it starts from it, and stays, empty, when the last tool is turned on again.
+        File.WriteAllText(fixture.ProjectJson, """{"mcpServers":{"docs":{"command":"project-docs"}}}""");
+        File.WriteAllText(fixture.GlobalPolicy, "[plugins.mcp.servers.docs]\ndisabled_tools = [\"search\"]\n");
+        Assert.AreEqual("ok", (await fixture.Service.SetToolEnabledAsync(new(Epoch, project, "Project", "docs", "fetch", false), default)).Status);
+        CollectionAssert.AreEqual(new[] { "search", "fetch" }, await Off(project, "docs", "Project"), "Turning one tool off leaves the others off.");
+        Assert.AreEqual("ok", (await fixture.Service.SetToolEnabledAsync(new(Epoch, project, "Project", "docs", "search", true), default)).Status);
+        Assert.AreEqual("ok", (await fixture.Service.SetToolEnabledAsync(new(Epoch, project, "Project", "docs", "fetch", true), default)).Status);
+        Assert.IsEmpty(await Off(project, "docs", "Project"), "Every tool is on in the project.");
+        StringAssert.Contains(File.ReadAllText(fixture.ProjectPolicy), "disabled_tools = []");
+        Assert.AreEqual("[plugins.mcp.servers.docs]\ndisabled_tools = [\"search\"]\n", File.ReadAllText(fixture.GlobalPolicy), "The policy of the user is as it was.");
+
+        // The list of the project decides for a server of the user too: the page is told that its switch changed nothing.
+        File.WriteAllText(fixture.ProjectPolicy, "[plugins.mcp.servers.other]\ndisabled_tools = [\"kept\"]\n");
+        Assert.AreEqual("overridden", (await fixture.Service.SetToolEnabledAsync(new(Epoch, project, "Global", "other", "run", false), default)).Status);
+        CollectionAssert.AreEqual(new[] { "kept" }, await Off(project, "other", "Global"));
+
+        File.WriteAllText(fixture.GlobalPolicy, "[plugins.mcp\nSECRET_POLICY");
+        Assert.AreEqual("config_invalid", (await fixture.Service.SetToolEnabledAsync(new(Epoch, null, "Global", "docs", "search", false), default)).Status);
+        Assert.AreEqual("[plugins.mcp\nSECRET_POLICY", File.ReadAllText(fixture.GlobalPolicy));
+    }
+
+    [TestMethod]
+    public async Task Test_ListsTheToolsOfTheServer_WhichTheListingThenReturns()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        File.WriteAllText(fixture.GlobalJson, JsonSerializer.Serialize(new
+        {
+            mcpServers = new Dictionary<string, object>
+            {
+                ["tiny"] = new { command = "dotnet", args = new[] { Path.Combine(AppContext.BaseDirectory, "CodeAlta.Tests.TinyMcpServer.dll") } },
+            },
+        }));
+        Assert.IsNull((await fixture.Service.ListAsync(new(Epoch, null), default)).Servers.Single().ToolsListedAt);
+
+        var tested = await fixture.Service.TestAsync(new(Epoch, null, "Global", "tiny"), default).WithinAsync(TestTime.Seconds(60));
+
+        Assert.AreEqual("ok", tested.Status, tested.Detail);
+        Assert.IsNull(tested.Detail);
+        var server = (await fixture.Service.ListAsync(new(Epoch, null), default)).Servers.Single();
+        Assert.IsNotNull(server.ToolsListedAt);
+        Assert.AreEqual(tested.Tools, server.Tools.Count);
+        Assert.IsTrue(server.Tools.Any(static tool => tool is { Name: "echo", Alias: "mcp__tiny__echo", Enabled: true, Listed: true, Excluded: false }));
+    }
+
+    [TestMethod]
+    public async Task Test_RunsOneAtATimeOnTheDefinitionInEffect_AndReportsFailuresByCode()
+    {
+        Assert.AreEqual(new McpServerTestResponse("unavailable", 0, null), await new McpServersService().TestAsync(new(Epoch, null, "Global", "local"), default));
+        using var fixture = await Fixture.CreateAsync();
+        File.WriteAllText(fixture.GlobalJson, RemoteAndLocal);
+        File.WriteAllText(fixture.ProjectJson, """{"mcpServers":{"local":{"command":"node"}}}""");
+        var requests = new List<(string Key, string? Project)>();
+        McpManagementServerTestResult Result(McpManagementTestStatus status, params string[] diagnostics)
+            => new() { Server = "local", Status = status, Diagnostics = diagnostics, Tools = status == McpManagementTestStatus.Succeeded ? [Tool("search"), Tool("fetch")] : [] };
+        var service = fixture.WithTest((key, paths, _) =>
+        {
+            requests.Add((key, paths.ProjectDirectory));
+            return Task.FromResult(Result(McpManagementTestStatus.Succeeded));
+        });
+
+        Assert.AreEqual("stale_epoch", (await service.TestAsync(new("another", null, "Global", "local"), default)).Status);
+        Assert.AreEqual("invalid", (await service.TestAsync(new(Epoch, null, "Elsewhere", "local"), default)).Status);
+        Assert.AreEqual("not_found", (await service.TestAsync(new(Epoch, null, "Global", "absent"), default)).Status);
+        Assert.AreEqual("shadowed", (await service.TestAsync(new(Epoch, fixture.Project.Id, "Global", "local"), default)).Status, "The test is the one of the definition in effect.");
+        Assert.IsEmpty(requests);
+        // A server of either transport is tested, with the files of the project it is listed for.
+        Assert.AreEqual(new McpServerTestResponse("ok", 2, null), await service.TestAsync(new(Epoch, fixture.Project.Id, "Project", "local"), default));
+        Assert.AreEqual(new McpServerTestResponse("ok", 2, null), await service.TestAsync(new(Epoch, null, "Global", "remote"), default));
+        CollectionAssert.AreEqual(new[] { ("local", (string?)fixture.ProjectPath), ("remote", null) }, requests);
+
+        async Task<McpServerTestResponse> Outcome(McpServerTest test) => await fixture.WithTest(test).TestAsync(new(Epoch, null, "Global", "local"), default);
+        Assert.AreEqual(new McpServerTestResponse("test_failed", 0, "could not start"), await Outcome((_, _, _) => Task.FromResult(Result(McpManagementTestStatus.Failed, "could not start", "second"))));
+        Assert.AreEqual(new McpServerTestResponse("timeout", 0, "did not start within 30000 ms"), await Outcome((_, _, _) => Task.FromResult(Result(McpManagementTestStatus.TimedOut, "did not start within 30000 ms"))));
+        Assert.AreEqual(new McpServerTestResponse("canceled", 0, null), await Outcome(static (_, _, _) => throw new OperationCanceledException()));
+        var thrown = await Outcome(static (_, _, _) => throw new InvalidOperationException("token=secret-value"));
+        Assert.AreEqual(new McpServerTestResponse("test_failed", 0, nameof(InvalidOperationException)), thrown, "Only the type of an exception: its message can quote a server.");
+
+        // One test at a time; closing the service ends the one that runs and refuses the next.
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = fixture.WithTest(async (_, _, token) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+            return Result(McpManagementTestStatus.Succeeded);
+        });
+        var first = slow.TestAsync(new(Epoch, null, "Global", "local"), default);
+        await started.Task.WithinAsync(TestTime.Seconds(30));
+        Assert.AreEqual("busy", (await slow.TestAsync(new(Epoch, null, "Global", "remote"), default)).Status);
+        await slow.CloseAsync().WithinAsync(TestTime.Seconds(30));
+        Assert.AreEqual("canceled", (await first).Status);
+        Assert.AreEqual("unavailable", (await slow.TestAsync(new(Epoch, null, "Global", "local"), default)).Status);
+    }
+
+    [TestMethod]
     public void BuiltInServer_DoesNotHaveASettingsFile()
     {
         var entry = McpServersService.Entry(new McpManagementServerSnapshot
@@ -609,6 +775,18 @@ public sealed class McpServersRpcTests
         public ProjectDescriptor Project { get; }
         public McpServersService Service { get; }
         public McpServersService WithLogin(McpServerLogin login) => new(Projects, Epoch, Home, login);
+        public McpServersService WithTest(McpServerTest test) => new(Projects, Epoch, Home, test);
+
+        // Keeps the tools of a server as CodeAlta does when it lists them, for the definition in effect in the project.
+        public void ListTools(string server, params string[] tools)
+        {
+            var definition = new McpConfigCache().Discover(ProjectPath, new McpHome(Home, null)).EffectiveServers.Single(candidate => candidate.Definition.Key == server).Definition;
+            new McpToolListCache(McpToolListCache.FolderOf(Home)).Write(definition, [.. tools.Select(tool => new McpRuntimeTool
+            {
+                Server = server, Name = tool, Alias = $"mcp__{server}__{tool}", Title = $"The {tool} tool",
+                InputSchema = JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone(),
+            })]);
+        }
         public string Home => Path.Combine(_root, "home");
         public string ProjectPath => Project.ProjectPath;
         public string GlobalJson => Path.Combine(Home, ".alta", "mcp.json");

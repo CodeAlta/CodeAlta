@@ -28,7 +28,7 @@ export const mcpServers = { ...fixtureServers, list: async (..._args: Parameters
   status: "ok", projectId: null, globalConfigState: null, projectConfigState: null, mcpEnabled: true, policyReadError: false, omitted: 0, unsupported: [],
   servers: [{ key: "docs", scope: "Global", origin: "global", source: "mcp.json", transport: "Stdio", command: "npx", arguments: ["docs-mcp"], argumentsRedacted: false,
     workingDirectory: null, url: null, urlRedacted: false, environment: [], headers: [], enabled: true, disabledTools: [], overridesGlobal: false, shadowed: false,
-    authorized: false, authorizationExpiresAt: null }] }) };
+    authorized: false, authorizationExpiresAt: null, tools: [], toolsListedAt: null, toolsOmitted: 0 }] }) };
 const done = async () => ({ status: "ok", message: null, space: null });
 // The user has no skill yet: the page of a space points to the page that adds one.
 export const skills = { ...fixtureSkills, list: async () => ({ status: "ok", projectId: null, skills: [], omitted: 0 }) };

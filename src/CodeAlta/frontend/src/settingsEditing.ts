@@ -29,6 +29,27 @@ export function settingsFailure(status: string, message?: string | null): Settin
   }
 }
 
+/** Why a test of an MCP server is not offered right now, or null: the test is the one of the saved server, which must be on. */
+export function mcpServerTestBlocked(server: { enabled: boolean }, dirty: boolean): MessageKey | null {
+  return dirty ? "Save before testing." : !server.enabled ? "Enable the server before testing." : null;
+}
+
+/** The notice for a test of an MCP server that did not list its tools, by its status, with the host's explanation when it gave one; null when it did, or was canceled. */
+export function mcpServerTestFailure(status: string, detail: string | null): SettingsNotice | null {
+  switch (status) {
+    case "ok": case "canceled": return null;
+    case "test_failed": case "unsupported": return { key: "The server could not be tested.", intent: "danger", detail };
+    case "timeout": return { key: "The server did not answer in time.", intent: "warning", detail };
+    case "busy": return { key: "Another test is already running.", intent: "warning" };
+    default: return settingsFailure(status, detail);
+  }
+}
+
+/** What the status of a tool switch of its own means: the file was written and the tool is as it was. */
+export function mcpServerToolFailure(status: string): SettingsNotice | null {
+  return status === "overridden" ? { key: "The project's config.toml sets the tools of this server.", intent: "warning" } : null;
+}
+
 /** One editable environment variable or HTTP header. `stored` marks a value the host keeps and never returns. */
 export type NameValueRow = Readonly<{ name: string; value: string; stored: boolean }>;
 export type McpServerForm = Readonly<{

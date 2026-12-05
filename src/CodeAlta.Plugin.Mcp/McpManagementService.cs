@@ -998,10 +998,14 @@ public sealed class McpManagementService
         var previousTools = GetCachedTools(serverKey.Trim());
         var previousStatus = GetCachedTestStatus(serverKey.Trim());
         var previousTestedAt = GetCachedTestedAt(serverKey.Trim());
+        // The list of the project replaces the one of the user: a project file without a list starts from that one.
+        IReadOnlyList<string> inherited = targetScope == McpManagementScope.Project
+            && LoadPolicy(McpPolicyWriter.GetGlobalPolicyPath(request.Home), null).Policy.Servers.TryGetValue(serverKey.Trim(), out var userPolicy)
+            ? userPolicy.DisabledTools : [];
         McpPolicyToolMutationResult result;
         try
         {
-            result = await _policyWriter.SetToolEnabledAsync(path, MapScope(targetScope), serverKey.Trim(), toolName.Trim(), enabled, cancellationToken).ConfigureAwait(false);
+            result = await _policyWriter.SetToolEnabledAsync(path, MapScope(targetScope), serverKey.Trim(), toolName.Trim(), enabled, inherited, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

@@ -9,10 +9,11 @@ using XenoAtom.Logging;
 namespace CodeAlta.Desktop.Rpc;
 
 /// <summary>
-/// Lists and edits MCP server definitions (<c>mcp.json</c>) and their enablement policy for the desktop
-/// Settings page, and authorizes an HTTP server in the browser (OAuth) as the terminal's MCP dialog does.
-/// Editing never connects to a server: sessions reach the servers through the MCP plugin (<c>alta mcp</c>
-/// and activated tools). Only an authorization connects, to the one server it is asked for.
+/// Lists and edits MCP server definitions (<c>mcp.json</c>) and their enablement policy, the one of each of their
+/// tools included, for the desktop Settings page, and authorizes an HTTP server in the browser (OAuth) as the
+/// terminal's MCP dialog does. Listing and editing never connect to a server: the tools of a server are the ones
+/// CodeAlta last listed, and sessions reach the servers through the MCP plugin (<c>alta mcp</c> and activated
+/// tools). Only an authorization and a test connect, to the one server they are asked for.
 /// </summary>
 /// <remarks>
 /// Environment and header values never leave the host. Arguments and URLs are returned with the same
@@ -34,6 +35,9 @@ internal sealed class McpServersService
     private const int MaximumValueLength = 8192;
     private const int MaximumDisabledTools = 128;
 
+    /// <summary>Most tools of one server returned by a listing.</summary>
+    internal const int MaximumTools = 256;
+
     /// <summary>Largest authorization address sent to the page, in UTF-16 units; a longer one is opened but not sent.</summary>
     internal const int MaximumUrlLength = 8 * 1024;
 
@@ -45,14 +49,18 @@ internal sealed class McpServersService
     private readonly string? _epoch;
     private readonly McpHome _home;
     // A test tells a server what the sessions of the window tell it: a server that publishes skills lists them then.
-    private readonly McpManagementService _management = new(new McpPluginOptions { ShowsApps = DesktopMcpAppViews.IsSupported, LoadsSkills = true });
+    private readonly McpManagementService _management = new(HostOptions);
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly McpServerTest _test = static (key, paths, cancellationToken)
+        // Its own service: a test waits for a server to start, beside the listing and the edits of the other one.
+        => new McpManagementService(HostOptions).TestServerAsync(key, paths, cancellationToken);
     private readonly McpServerLogin _login = static (key, paths, report, prompt, cancellationToken)
         // Its own service: an authorization runs for minutes, beside the listing and the edits of the other one.
         => new McpManagementService().LoginOAuthAsync(key, report, prompt, paths, cancellationToken);
     private readonly Lock _loginGate = new();
     private readonly CancellationTokenSource _closing = new();
     private Task? _activeLogin; // The running authorization, if any; guarded by the login gate.
+    private Task? _activeTest; // The running test, if any; guarded by the login gate.
     private bool _closed;
 
     /// <summary>Creates an unavailable service for launches without an owned host.</summary>
@@ -89,7 +97,27 @@ internal sealed class McpServersService
         _login = login;
     }
 
-    /// <summary>Lists the global definitions and, when a project is named, that project's definitions.</summary>
+    /// <summary>Creates the service for an owned host over a literal test of a server.</summary>
+    /// <param name="projects">The host's project catalog, used to resolve a project id to its root.</param>
+    /// <param name="epoch">The host epoch that requests must name.</param>
+    /// <param name="home">The home that holds the global <c>.alta</c> folder, or the CodeAlta folder of a separate profile; default for the user's.</param>
+    /// <param name="test">The test of one server.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="projects"/> or <paramref name="test"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="epoch"/> is blank.</exception>
+    internal McpServersService(ProjectCatalog projects, string epoch, McpHome home, McpServerTest test)
+        : this(projects, epoch, home)
+    {
+        ArgumentNullException.ThrowIfNull(test);
+        _test = test;
+    }
+
+    // What a test tells a server, as the sessions of the window do: a server that publishes skills lists them then.
+    private static McpPluginOptions HostOptions => new() { ShowsApps = DesktopMcpAppViews.IsSupported, LoadsSkills = true };
+
+    /// <summary>
+    /// Lists the global definitions and, when a project is named, that project's definitions. A definition in effect
+    /// comes with the tools CodeAlta last listed for it, read from the lists it keeps: no server is started.
+    /// </summary>
     [NeoRpcMethod("list")]
     public async Task<McpServersListResponse> ListAsync(McpServersListRequest request, CancellationToken cancellationToken)
     {
@@ -103,6 +131,8 @@ internal sealed class McpServersService
         try
         {
             var snapshot = _management.RefreshSnapshot(Paths(project.Root));
+            var listed = new Dictionary<string, McpSessionServerView>(StringComparer.Ordinal);
+            foreach (var view in McpPlugin.DescribeServers(snapshot, _home)) listed.TryAdd(view.Server.Key, view);
             var servers = new List<McpServerEntry>();
             var omitted = 0;
             // Under one key: the definition in effect first, then the ones it overrides.
@@ -111,7 +141,9 @@ internal sealed class McpServersService
                          .ThenBy(static row => row.State == McpManagementServerState.Shadowed).ThenBy(static row => row.SourceOrigin))
             {
                 // A definition the editor cannot represent exactly is counted, never shortened into another one.
-                if (servers.Count < MaximumServers && Entry(row) is { } entry) servers.Add(entry);
+                // The tools of a key are those of the definition in effect: an overridden one has none.
+                var tools = row.State == McpManagementServerState.Shadowed ? null : listed.GetValueOrDefault(row.Key);
+                if (servers.Count < MaximumServers && Entry(row, tools) is { } entry) servers.Add(entry);
                 else omitted++;
             }
 
@@ -230,7 +262,7 @@ internal sealed class McpServersService
         ArgumentNullException.ThrowIfNull(request);
         return MutateExistingAsync(request.ExpectedEpoch, request.ProjectId, request.Scope, request.Key, request.Origin, policy: false,
             async (key, scope, paths) =>
-                (await _management.RemoveServerAsync(key, scope, paths, CancellationToken.None).ConfigureAwait(false)).Changed,
+                (await _management.RemoveServerAsync(key, scope, paths, CancellationToken.None).ConfigureAwait(false)).Changed ? "ok" : "not_found",
             cancellationToken);
     }
 
@@ -243,8 +275,55 @@ internal sealed class McpServersService
             async (key, scope, paths) =>
             {
                 await _management.SetServerEnabledAsync(key, request.Enabled, scope, paths, CancellationToken.None).ConfigureAwait(false);
-                return true;
+                return "ok";
             }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Turns one tool of a configured server off, or on again, by writing or removing its name in <c>disabled_tools</c>
+    /// of the policy file of the named scope. <c>overridden</c> says that the file is written and the tool is as it
+    /// was: the policy file of the project sets the tools of the server.
+    /// </summary>
+    [NeoRpcMethod("setToolEnabled")]
+    public Task<McpServersMutationResponse> SetToolEnabledAsync(McpServersSetToolEnabledRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return MutateExistingAsync(request.ExpectedEpoch, request.ProjectId, request.Scope, request.Key, request.Origin, policy: true,
+            async (key, scope, paths) =>
+            {
+                var result = await _management.SetToolEnabledAsync(key, request.Tool!, request.Enabled, scope, paths, CancellationToken.None).ConfigureAwait(false);
+                return result.DisabledTools.Contains(request.Tool!, StringComparer.Ordinal) == request.Enabled ? "overridden" : "ok";
+            }, cancellationToken, ValidTool(request.Tool) ? null : ToolRule);
+    }
+
+    /// <summary>
+    /// Connects to one server, the definition in effect, and lists its tools, which the next listing returns. One test
+    /// runs at a time; the call ends with the test, and canceling the call ends the test.
+    /// </summary>
+    [NeoRpcMethod("test")]
+    public async Task<McpServerTestResponse> TestAsync(McpServerLoginRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var (code, key, paths) = await ResolveServerAsync(request, http: false, null, cancellationToken).ConfigureAwait(false);
+        if (key is null || paths is null) return new(code, 0, null);
+        CancellationTokenSource cancellation;
+        Task<McpServerTestResponse> test;
+        lock (_loginGate)
+        {
+            if (_closed) return new("unavailable", 0, null);
+            if (_activeTest is { IsCompleted: false }) return new("busy", 0, null);
+            cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _closing.Token);
+            _activeTest = test = RunTestAsync(_test, key, paths, cancellation.Token);
+        }
+
+        try
+        {
+            return await test.ConfigureAwait(false);
+        }
+        finally
+        {
+            cancellation.Dispose();
+        }
     }
 
     /// <summary>
@@ -261,7 +340,7 @@ internal sealed class McpServersService
     {
         ArgumentNullException.ThrowIfNull(request);
         var removed = false;
-        var (code, _, _) = await ResolveHttpServerAsync(request, (key, paths) =>
+        var (code, _, _) = await ResolveServerAsync(request, http: true, (key, paths) =>
         {
             lock (_loginGate)
             {
@@ -282,26 +361,56 @@ internal sealed class McpServersService
         return new(code, removed);
     }
 
-    /// <summary>Cancels a running authorization, refuses new ones and waits for the canceled one to end.</summary>
+    /// <summary>Cancels a running authorization and a running test, refuses new ones and waits for the canceled ones to end.</summary>
     internal async Task CloseAsync()
     {
-        Task? active;
+        Task? active, test;
         lock (_loginGate)
         {
             if (_closed) return;
             _closed = true;
             active = _activeLogin;
+            test = _activeTest;
         }
 
         _closing.Cancel();
         if (active is not null) await active.ConfigureAwait(false); // An authorization settles as an event; it never throws.
+        if (test is not null) await test.ConfigureAwait(false); // Nor does a test: it settles as its answer.
+    }
+
+    // Never throws: every outcome is the answer. Runs off the caller's thread.
+    private static async Task<McpServerTestResponse> RunTestAsync(McpServerTest test, string key, McpManagementRequest paths, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await Task.Run(() => test(key, paths, cancellationToken), cancellationToken).ConfigureAwait(false);
+            // The plugin's texts are written for display and redacted by it.
+            var detail = Detail(result.Diagnostics.FirstOrDefault());
+            return result.Status switch
+            {
+                McpManagementTestStatus.Succeeded => new("ok", result.Tools.Count, null),
+                McpManagementTestStatus.Canceled => new("canceled", 0, null),
+                McpManagementTestStatus.TimedOut => new("timeout", 0, detail),
+                McpManagementTestStatus.Unsupported => new("unsupported", 0, detail),
+                _ => new("test_failed", 0, detail),
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            return new("canceled", 0, null);
+        }
+        catch (Exception exception)
+        {
+            // Only the exception type: its message can quote a server response.
+            return new("test_failed", 0, exception.GetType().Name);
+        }
     }
 
     internal async IAsyncEnumerable<McpServerLoginEvent> LoginAsync(McpServerLoginRequest? request,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var (code, key, paths) = request is null ? ("invalid", null, null)
-            : await ResolveHttpServerAsync(request, null, cancellationToken).ConfigureAwait(false);
+            : await ResolveServerAsync(request, http: true, null, cancellationToken).ConfigureAwait(false);
         if (key is null || paths is null)
         {
             yield return LoginFailed(code, null);
@@ -387,9 +496,9 @@ internal sealed class McpServersService
         }
     }
 
-    // Resolves a request to a saved HTTP definition that is the one in effect, then runs an optional step while
-    // the configuration is held; the step's code replaces "ok".
-    private async Task<(string Code, string? Key, McpManagementRequest? Paths)> ResolveHttpServerAsync(McpServerLoginRequest request,
+    // Resolves a request to a saved definition that is the one in effect, an HTTP one when asked, then runs an
+    // optional step while the configuration is held; the step's code replaces "ok".
+    private async Task<(string Code, string? Key, McpManagementRequest? Paths)> ResolveServerAsync(McpServerLoginRequest request, bool http,
         Func<string, McpManagementRequest, string>? then, CancellationToken cancellationToken)
     {
         if (_projects is null) return ("unavailable", null, null);
@@ -407,8 +516,8 @@ internal sealed class McpServersService
                 var snapshot = _management.RefreshSnapshot(paths);
                 if (SourceState(snapshot, scope) == "invalid") return ("config_invalid", null, null);
                 if (Find(snapshot, request.Key!, scope, origin) is not { } row) return ("not_found", null, null);
-                if (row.Transport != McpManagementTransport.Http) return ("unsupported", null, null);
-                // The plugin authorizes the definition in effect: one that another definition overrides is not it.
+                if (http && row.Transport != McpManagementTransport.Http) return ("unsupported", null, null);
+                // The plugin authorizes and tests the definition in effect: one that another definition overrides is not it.
                 if (row.State == McpManagementServerState.Shadowed) return ("shadowed", null, null);
                 var code = then?.Invoke(row.Key, paths) ?? "ok";
                 return code == "ok" ? ("ok", row.Key, paths) : (code, null, null);
@@ -454,16 +563,18 @@ internal sealed class McpServersService
 
     private static McpServerLoginEvent LoginFailed(string code, string? detail) => new("failed", null, 0, detail, code);
 
-    // Runs one edit of a definition that the listing for the same scope still contains.
+    // Runs one edit of a definition that the listing for the same scope still contains; the edit gives the status.
+    // A refusal is what the caller found wrong in the rest of its request.
     private async Task<McpServersMutationResponse> MutateExistingAsync(string? expectedEpoch, string? projectId, string? requestedScope,
-        string? requestedKey, string? requestedOrigin, bool policy, Func<string, McpManagementScope, McpManagementRequest, Task<bool>> edit,
-        CancellationToken cancellationToken)
+        string? requestedKey, string? requestedOrigin, bool policy, Func<string, McpManagementScope, McpManagementRequest, Task<string>> edit,
+        CancellationToken cancellationToken, string? refusal = null)
     {
         if (_projects is null) return new("unavailable", null);
         if (!string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", null);
         if (!TryScope(requestedScope, out var scope)) return Invalid("The scope must be Global or Project.");
         if (!ValidKey(requestedKey)) return Invalid(KeyRule);
         if (!TryOrigin(requestedOrigin, out var origin)) return Invalid(OriginRule);
+        if (refusal is not null) return Invalid(refusal);
         // Enablement is policy of CodeAlta, for a server of any file; a definition is changed only in a file of CodeAlta.
         if (!policy && origin != McpManagementConfigOrigin.CodeAlta) return Invalid("A server defined in a file of another tool is not removed here.");
         var project = await SettingsProjectScope.ResolveAsync(_projects, projectId, cancellationToken).ConfigureAwait(false);
@@ -477,7 +588,7 @@ internal sealed class McpServersService
             // A policy file that cannot be read cannot be rewritten without losing what it contains.
             if (policy ? snapshot.Policy.Diagnostic is not null : SourceState(snapshot, scope) == "invalid") return new("config_invalid", null);
             if (Find(snapshot, requestedKey!, scope, origin) is null) return new("not_found", null);
-            return new(await edit(requestedKey!, scope, paths).ConfigureAwait(false) ? "ok" : "not_found", null);
+            return new(await edit(requestedKey!, scope, paths).ConfigureAwait(false), null);
         }
         catch (Exception exception) when (exception is JsonException or InvalidDataException)
         {
@@ -535,7 +646,11 @@ internal sealed class McpServersService
             _ => "ok",
         };
 
-    internal static McpServerEntry? Entry(McpManagementServerSnapshot row)
+    /// <summary>The entry of a definition, with the tools CodeAlta last listed for it when it is the one in effect.</summary>
+    /// <param name="row">The definition.</param>
+    /// <param name="listed">Its server as the lists of tools describe it, or null for none.</param>
+    /// <returns>The entry, or null for a definition the editor cannot represent exactly.</returns>
+    internal static McpServerEntry? Entry(McpManagementServerSnapshot row, McpSessionServerView? listed = null)
     {
         var environment = row.EditableEnv ?? row.Env;
         var headers = row.EditableHeaders ?? row.Headers;
@@ -552,7 +667,44 @@ internal sealed class McpServersService
             Names(environment), Names(headers),
             row.DisabledTools.Where(static tool => tool.Length <= MaximumNameLength).Take(MaximumDisabledTools).ToArray(),
             row.OAuthTokenCached, row.OAuthTokenCached ? row.OAuthTokenExpiresAt : null,
-            row.SourceOrigin.ToString(), HasConfigFile(row.SourcePath) ? row.SourceName : null);
+            row.SourceOrigin.ToString(), HasConfigFile(row.SourcePath) ? row.SourceName : null,
+            Tools(row, listed, out var omitted), listed?.ListedAt, omitted);
+    }
+
+    // The tools of a server for its switches: the ones CodeAlta last listed, then the names the policy turns off that
+    // the server does not list (any more), so that they can be turned back on.
+    private static McpServerTool[] Tools(McpManagementServerSnapshot row, McpSessionServerView? listed, out int omitted)
+    {
+        omitted = 0;
+        var tools = new List<McpServerTool>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var tool in listed?.Tools ?? [])
+        {
+            // A name its switch could not send back is counted, never shortened into another one.
+            if (tools.Count >= MaximumTools || !ValidTool(tool.Name) || !names.Add(tool.Name))
+            {
+                omitted++;
+                continue;
+            }
+
+            tools.Add(new(tool.Name, Label(tool.Alias), Label(tool.Title), !row.DisabledTools.Contains(tool.Name, StringComparer.Ordinal), true,
+                row.AllowedTools.Count > 0 && !row.AllowedTools.Contains(tool.Name, StringComparer.Ordinal)));
+        }
+
+        foreach (var name in row.DisabledTools.Where(ValidTool).Take(MaximumDisabledTools))
+        {
+            if (names.Add(name)) tools.Add(new(name, null, null, false, false, false));
+        }
+
+        return [.. tools];
+    }
+
+    // A name or a title a server gave, on one line and bounded.
+    private static string? Label(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var text = new string(value.Select(static character => char.IsControl(character) ? ' ' : character).ToArray()).Trim();
+        return text.Length <= MaximumFieldLength ? text : text[..MaximumFieldLength];
     }
 
     private static McpServerValueName[] Names(IReadOnlyDictionary<string, string> values)
@@ -633,6 +785,12 @@ internal sealed class McpServersService
     // Only opaque configuration identifiers: a URL, path or command used as a key is never listed or written.
     private static bool ValidKey(string? key)
         => key is { Length: > 0 and <= MaximumKeyLength } && key.All(static character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.');
+
+    private const string ToolRule = "A tool name has no control character and no space around it (at most 128).";
+
+    // A tool is named as its server names it: the name is written to the policy as it is.
+    private static bool ValidTool(string? name)
+        => name is { Length: > 0 and <= MaximumNameLength } && !char.IsWhiteSpace(name[0]) && !char.IsWhiteSpace(name[^1]) && !name.Any(char.IsControl);
 
     private static bool ValidName(string? name)
         => name is { Length: > 0 and <= MaximumNameLength } && !name.Any(static character => char.IsControl(character) || char.IsWhiteSpace(character) || character == '=');
@@ -739,12 +897,22 @@ internal sealed record McpServersListResponse(string Status, string? ProjectId, 
 /// <c>Authorized</c> says that tokens of a browser authorization are stored for an HTTP server.
 /// <c>Origin</c> says whose file it is in (<c>CodeAlta</c>, <c>Common</c>, <c>Copilot</c> or <c>Vscode</c>) and
 /// <c>Source</c> is the short name of that file, or null for a built-in definition. Only a definition from
-/// CodeAlta's file can be changed or removed here.
+/// CodeAlta's file can be changed or removed here. <c>Tools</c> are the tools of a definition in effect, as CodeAlta
+/// listed them at <c>ToolsListedAt</c> (null when it never did for the definition as it is now), with the names
+/// only <c>disabled_tools</c> holds; <c>ToolsOmitted</c> counts the listed tools that are left out.
 /// </summary>
 internal sealed record McpServerEntry(string Key, string Scope, string Transport, string? Command, IReadOnlyList<string> Arguments,
     bool ArgumentsRedacted, string? WorkingDirectory, string? Url, bool UrlRedacted, bool Enabled, bool OverridesGlobal, bool Shadowed,
     IReadOnlyList<McpServerValueName> Environment, IReadOnlyList<McpServerValueName> Headers, IReadOnlyList<string> DisabledTools,
-    bool Authorized, DateTimeOffset? AuthorizationExpiresAt, string Origin, string? Source);
+    bool Authorized, DateTimeOffset? AuthorizationExpiresAt, string Origin, string? Source,
+    IReadOnlyList<McpServerTool> Tools, DateTimeOffset? ToolsListedAt, int ToolsOmitted);
+
+/// <summary>
+/// One tool of a server. <c>Listed</c>: CodeAlta last listed it, and <c>Alias</c> is the name a session calls it by; a
+/// name that only <c>disabled_tools</c> holds is not listed and has no alias. <c>Enabled</c>: <c>disabled_tools</c>
+/// does not name it. <c>Excluded</c>: <c>allowed_tools</c> leaves it out, which the page does not change.
+/// </summary>
+internal sealed record McpServerTool(string Name, string? Alias, string? Title, bool Enabled, bool Listed, bool Excluded);
 
 /// <summary>
 /// A server of a file of another tool that is left out. <c>Reason</c> is <c>input_variable</c>,
@@ -766,8 +934,18 @@ internal sealed record McpServersSaveRequest(string? ExpectedEpoch, string? Proj
     string? OriginalScope, McpServerEdit? Server, string? OriginalOrigin = null);
 internal sealed record McpServersRemoveRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Key, string? Origin = null);
 internal sealed record McpServersSetEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Key, bool Enabled, string? Origin = null);
+internal sealed record McpServersSetToolEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Key, string? Tool, bool Enabled, string? Origin = null);
 internal sealed record McpServersMutationResponse(string Status, string? Message);
+
+/// <summary>Names one server for an authorization, a sign-out or a test.</summary>
 internal sealed record McpServerLoginRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Key, string? Origin = null);
+
+/// <summary>
+/// The outcome of a test: <c>ok</c> with the number of tools the server listed, or a code (<c>test_failed</c>,
+/// <c>timeout</c>, <c>unsupported</c>, <c>canceled</c>, <c>busy</c>, <c>shadowed</c> and the ones of a refused
+/// request) with, as detail, the MCP plugin's redacted explanation or an exception type name.
+/// </summary>
+internal sealed record McpServerTestResponse(string Status, int Tools, string? Detail);
 
 /// <summary>
 /// One authorization event. <c>prompt</c> carries the address to open in a browser and when the host stops
@@ -785,3 +963,9 @@ internal sealed record McpServerLogoutResponse(string Status, bool Removed);
 /// <param name="cancellationToken">Cancels the authorization.</param>
 internal delegate Task<McpManagementServerTestResult> McpServerLogin(string key, McpManagementRequest paths, Action<string> report,
     Action<McpOAuthBrowserPrompt> prompt, CancellationToken cancellationToken);
+
+/// <summary>The test of one server, which connects to it and lists its tools: tests supply a literal one.</summary>
+/// <param name="key">The server key.</param>
+/// <param name="paths">The configuration and token paths.</param>
+/// <param name="cancellationToken">Cancels the test.</param>
+internal delegate Task<McpManagementServerTestResult> McpServerTest(string key, McpManagementRequest paths, CancellationToken cancellationToken);

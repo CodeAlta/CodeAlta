@@ -454,6 +454,80 @@ test("a settings page says where its files are, and opens, copies and shows them
       assert.ok(await evaluate(`${note}.textContent.includes('cannot be removed') && !${note}.querySelector('code, button')`));
     });
 
+    await t.test("the tools of an MCP server are listed with a switch each, and its test lists them", async () => {
+      await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+      await command("Page.navigate", { url: pathToFileURL(page).href + "?mcp" });
+      const list = "document.querySelectorAll('.mcp-settings .settings-editor-list > .bp6-card')";
+      const detail = "document.querySelector('.mcp-settings .settings-split-detail')";
+      const tools = `[...${detail}.querySelectorAll('.mcp-tools-list > li')]`;
+      const tool = (name: string) => `${tools}.find(row => row.querySelector('.mcp-tool-name code').textContent === ${JSON.stringify(name)})`;
+      const testButton = `[...${detail}.querySelectorAll('.mcp-tools-bar button')].find(value => value.textContent === 'Test')`;
+      const type = (selector: string, text: string) => `(() => { const input = ${detail}.querySelector(${JSON.stringify(selector)});
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(text)}); input.dispatchEvent(new Event('input', { bubbles: true })); })()`;
+      await until(`${list}.length === 5 && ${tools}.length === 4`, "the tools CodeAlta last listed for the selected server are shown");
+      // Each tool by its name, with its title, the name agents call it by, what is said of it, and its switch: on, and usable.
+      assert.deepEqual(await evaluate(`${tools}.map(row => [row.querySelector('.mcp-tool-name').textContent, row.querySelector('.mcp-tool-alias')?.textContent ?? null,
+        [...row.querySelectorAll('.bp6-tag')].map(tag => tag.textContent), row.querySelector('input').checked, row.querySelector('input').disabled])`), [
+        ["lookupThe lookup tool", "mcp__local__lookup", [], true, false],
+        ["searchThe search tool", "mcp__local__search", ["Turned off"], false, false],
+        // What allowed_tools leaves out is off, and its switch does not change that.
+        ["writeThe write tool", "mcp__local__write", ["Turned off"], false, true],
+        // A name of the policy that the server does not list: shown, off, so that it can be turned back on.
+        ["gone", null, ["Not listed", "Turned off"], false, false]]);
+      assert.equal(await evaluate(`${detail}.querySelector('.mcp-tools-bar [role=status]').textContent.startsWith('Tools listed ')`), true);
+      assert.ok(await evaluate(`${detail}.querySelector('.mcp-tools').textContent.includes('2 more tools are not shown.')`));
+      assert.equal(await evaluate(`${tool("lookup")}.querySelector('input').getAttribute('aria-label')`), "lookup", "a switch is named by its tool");
+
+      // A switch writes at once, in the scope of the server, and the tool stays in the list, turned off. What is typed in the form stays.
+      await act(type("#mcp-command", "edited-command"));
+      assert.equal(await evaluate(`${testButton}.disabled && ${testButton}.title`), "Save before testing.", "the test is the one of the saved server");
+      await act(`${tool("lookup")}.querySelector('input').click()`);
+      await until(`${tool("lookup")}?.dataset.state === 'disabled' && !${tool("lookup")}.querySelector('input').checked`, "the tool is turned off and stays visible");
+      assert.deepEqual(await evaluate(calls("mcp.setToolEnabled")),
+        [{ expectedEpoch: "epoch", projectId: "p", scope: "Project", key: "local", origin: "CodeAlta", tool: "lookup", enabled: false }]);
+      assert.deepEqual(await evaluate(`[[...${tool("lookup")}.querySelectorAll('.bp6-tag')].map(tag => tag.textContent), ${detail}.querySelector('#mcp-command').value]`),
+        [["Turned off"], "edited-command"]);
+      await act(`${tool("search")}.querySelector('input').click()`);
+      await until(`${tool("search")}?.dataset.state === 'enabled' && ${tool("search")}.querySelector('.bp6-tag') === null`, "a tool is turned on again");
+      // The name the server does not list goes once it is turned back on: nothing names it any more.
+      await act(`${tool("gone")}.querySelector('input').click()`);
+      await until(`${tools}.length === 3 && !${tool("gone")}`, "the name only the policy held is gone");
+      assert.deepEqual(await evaluate(`${calls("mcp.setToolEnabled")}.slice(1).map(request => [request.tool, request.enabled])`), [["search", true], ["gone", true]]);
+      // The project sets the tools of the server: the switch says that it changed nothing.
+      await act(`${fixture}.mcp.toolStatus = "overridden"; ${tool("search")}.querySelector('input').click()`);
+      await until(`document.querySelector('.mcp-settings > [role=alert]')?.textContent === "The project's config.toml sets the tools of this server."`);
+      assert.equal(await evaluate(`${tool("search")}.querySelector('input').checked`), true);
+
+      // A server whose tools were never listed says so, and its test lists them.
+      await act(`${fixture}.mcp.toolStatus = "ok"; ${list}[1].click()`);
+      await until(`${detail}.querySelector('#mcp-key')?.value === 'docs' && ${detail}.querySelector('.mcp-tools-bar [role=status]')?.textContent === 'Its tools have not been listed yet.'`);
+      assert.equal(await evaluate(`${detail}.querySelector('.mcp-tools-list')`), null);
+      // A test that fails says why, with what the host explains.
+      await act(`${fixture}.mcp.testStatus = "test_failed"; ${fixture}.mcp.testDetail = "MCP server 'docs' did not start."; ${testButton}.click()`);
+      await until(`${detail}.querySelector('.mcp-tools [role=alert]')?.textContent === "The server could not be tested.MCP server 'docs' did not start."`, "the failure is said in place");
+      assert.equal(await evaluate(`${detail}.querySelector('.mcp-tools-list')`), null);
+      // While a test runs its button waits; once it answers, the tools are listed, each with its switch.
+      await act(`${fixture}.mcp.testStatus = "ok"; ${fixture}.mcp.holdTest = true; ${testButton}.click()`);
+      await until(`${testButton}.classList.contains('bp6-loading') && ${detail}.querySelector('.mcp-tools [role=alert]') === null`, "the test runs");
+      await act(`${fixture}.mcp.holdTest = false; ${fixture}.mcp.pendingTests.splice(0).forEach(resolve => resolve())`);
+      await until(`${tools}.length === 2 && ${detail}.querySelector('.mcp-tools-bar [role=status]').textContent.startsWith('Tools listed ')`, "the tools the test listed are shown");
+      assert.deepEqual(await evaluate(`${tools}.map(row => [row.querySelector('.mcp-tool-name code').textContent, row.querySelector('.mcp-tool-alias').textContent, row.querySelector('input').checked])`),
+        [["fetch", "mcp__docs__fetch", true], ["index", "mcp__docs__index", true]]);
+      assert.deepEqual(await evaluate(calls("mcp.test")), [1, 2].map(() => ({ expectedEpoch: "epoch", projectId: "p", scope: "Project", key: "docs", origin: "Common" })));
+
+      // An overridden definition has no tools of its own: they are those of the definition in use.
+      await act(`${list}[2].click()`);
+      await until(`${detail}.querySelector('.settings-editor-note') !== null`);
+      assert.equal(await evaluate(`${detail}.querySelector('.mcp-tools')`), null);
+
+      // In a narrow Settings dialog the rows of the tools stay within the form.
+      await act(`${fixture}.setWidth(625); ${list}[0].click()`);
+      await until(`${tools}.length === 3`);
+      assert.deepEqual(await evaluate(`(() => { const pane = ${detail}, edge = pane.getBoundingClientRect().right;
+        return [...pane.querySelectorAll('.mcp-tools *')].filter(value => value.getBoundingClientRect().right > edge + 1 && value.getBoundingClientRect().width > 0)
+          .map(value => value.tagName.toLowerCase() + '.' + value.className).slice(0, 6); })()`), [], "the tools do not make the form scroll sideways");
+    });
+
     await t.test("a repository-disabled user skill is eligible only for Global bulk changes", async () => {
       await command("Page.navigate", { url: pathToFileURL(page).href + "?skills=inherited" });
       await until(`${skillRows}.length === 1`);

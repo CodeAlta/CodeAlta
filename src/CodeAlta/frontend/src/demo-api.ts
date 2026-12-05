@@ -424,6 +424,8 @@ export const mcpServers = Object.freeze({
   save: async () => ({ status: "unavailable", message: null }),
   remove: async () => ({ status: "unavailable", message: null }),
   setEnabled: async () => ({ status: "unavailable", message: null }),
+  setToolEnabled: async () => ({ status: "unavailable", message: null }),
+  test: async () => ({ status: "unavailable", tools: 0, detail: null }),
   login: unavailable,
   logout: async () => ({ status: "unavailable", removed: false }),
 });

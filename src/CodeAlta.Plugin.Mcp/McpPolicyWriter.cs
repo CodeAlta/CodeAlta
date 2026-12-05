@@ -52,16 +52,18 @@ internal sealed class McpPolicyWriter
         string serverKey,
         string toolName,
         bool enabled,
+        IReadOnlyList<string> inherited,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
+        ArgumentNullException.ThrowIfNull(inherited);
         cancellationToken.ThrowIfCancellationRequested();
 
         var normalizedServer = serverKey.Trim();
         var normalizedTool = toolName.Trim();
-        var (changed, created, disabledTools) = SetListEntry(path, normalizedServer, DisabledToolsKey, normalizedTool, enabled);
+        var (changed, created, disabledTools) = SetListEntry(path, normalizedServer, DisabledToolsKey, normalizedTool, enabled, inherited);
         return Task.FromResult(new McpPolicyToolMutationResult
         {
             Path = path,
@@ -90,7 +92,7 @@ internal sealed class McpPolicyWriter
         cancellationToken.ThrowIfCancellationRequested();
 
         var normalizedServer = serverKey.Trim();
-        var (changed, created, _) = SetListEntry(path, normalizedServer, DisabledSkillsKey, skillUri.Trim(), enabled);
+        var (changed, created, _) = SetListEntry(path, normalizedServer, DisabledSkillsKey, skillUri.Trim(), enabled, inherited: []);
         return Task.FromResult(new McpPolicyMutationResult
         {
             Path = path,
@@ -103,7 +105,11 @@ internal sealed class McpPolicyWriter
     }
 
     // Adds an entry to a list of the policy of a server, to turn something off, or removes it, to turn it on again.
-    private static (bool Changed, bool Created, IReadOnlyList<string> List) SetListEntry(string path, string serverKey, string key, string entry, bool enabled)
+    // The list of a file replaces as a whole the one of the file it overlays (McpPolicyLoader), which is `inherited`:
+    // a file without a list of its own starts from the inherited one, so that one more entry does not drop the others,
+    // and a list that turns the last inherited entry back on is kept empty, which no list would not do.
+    private static (bool Changed, bool Created, IReadOnlyList<string> List) SetListEntry(string path, string serverKey, string key, string entry, bool enabled,
+        IReadOnlyList<string> inherited)
     {
         var created = false;
         IReadOnlyList<string> list = [];
@@ -111,10 +117,10 @@ internal sealed class McpPolicyWriter
         {
             created = !File.Exists(path);
             var root = ParseTable(content);
-            var current = TryGetServerPolicyTable(root, serverKey, out var existing) &&
+            string[] current = TryGetServerPolicyTable(root, serverKey, out var existing) &&
                 existing!.TryGetValue(key, out var value) && value is TomlArray array
                 ? array.OfType<string>().ToArray()
-                : [];
+                : [.. inherited];
             list = enabled
                 ? current.Where(item => !string.Equals(item, entry, StringComparison.Ordinal)).ToArray()
                 : current.Contains(entry, StringComparer.Ordinal) ? current : [.. current, entry];
@@ -123,13 +129,14 @@ internal sealed class McpPolicyWriter
                 return content;
             }
 
+            var kept = list.Count > 0 || inherited.Count > 0;
             return EditServerPolicy(
                 content,
                 serverKey,
-                (text, table) => ConfigTableSyntax.SetValue(text, table, key, list),
+                (text, table) => ConfigTableSyntax.SetList(text, table, key, kept ? list : null),
                 server =>
                 {
-                    if (list.Count == 0)
+                    if (!kept)
                     {
                         server.Remove(key);
                     }

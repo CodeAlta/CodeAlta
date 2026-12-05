@@ -606,6 +606,34 @@ public sealed class McpManagementServiceTests
     }
 
     [TestMethod]
+    public async Task SetToolEnabledAsync_InAProject_StartsFromTheListOfTheUserThatItsOwnReplaces()
+    {
+        using var project = TempDirectory.Create();
+        WriteTinyServerConfig(project.Path, "tiny", extraEnv: null);
+        var userPolicy = Path.Combine(Directory.CreateDirectory(Path.Combine(_home.Path, ".alta")).FullName, "config.toml");
+        File.WriteAllText(userPolicy, "[plugins.mcp.servers.tiny]\ndisabled_tools = [\"echo\"]\n");
+        var service = new McpManagementService(_home.Path);
+        var request = new McpManagementRequest { ProjectDirectory = project.Path };
+        string[] Disabled() => [.. service.RefreshSnapshot(request).Servers.Single(static server => server.Key == "tiny").DisabledTools];
+
+        // The project has no list: one more tool turned off there must not turn the tool of the user's list back on.
+        var added = await service.SetToolEnabledAsync("tiny", "add", enabled: false, McpManagementScope.Project, request, CancellationToken.None);
+        CollectionAssert.AreEqual(new[] { "echo", "add" }, added.DisabledTools.ToArray());
+        CollectionAssert.AreEqual(new[] { "echo", "add" }, Disabled());
+
+        // Turned on again one after the other: the empty list stays, or the list of the user would apply again.
+        await service.SetToolEnabledAsync("tiny", "add", enabled: true, McpManagementScope.Project, request, CancellationToken.None);
+        var last = await service.SetToolEnabledAsync("tiny", "echo", enabled: true, McpManagementScope.Project, request, CancellationToken.None);
+        Assert.IsTrue(last.Changed);
+        Assert.IsEmpty(Disabled());
+        StringAssert.Contains(File.ReadAllText(McpPolicyWriter.GetProjectPolicyPath(project.Path)), "disabled_tools = []");
+
+        // A tool that is already on writes nothing, and the list of the user is never written from the project.
+        Assert.IsFalse((await service.SetToolEnabledAsync("tiny", "echo", enabled: true, McpManagementScope.Project, request, CancellationToken.None)).Changed);
+        Assert.AreEqual("[plugins.mcp.servers.tiny]\ndisabled_tools = [\"echo\"]\n", File.ReadAllText(userPolicy));
+    }
+
+    [TestMethod]
     public async Task TestServerAsync_ReportsInvalidHttpWithoutNetworkAccess()
     {
         using var project = TempDirectory.Create();

@@ -609,7 +609,7 @@ public sealed class McpConfigTests
         var writer = new McpPolicyWriter();
 
         await writer.SetServerEnabledAsync(path, McpConfigScope.Project, "docs", enabled: false, CancellationToken.None);
-        await writer.SetToolEnabledAsync(path, McpConfigScope.Project, "docs", "b", enabled: false, CancellationToken.None);
+        await writer.SetToolEnabledAsync(path, McpConfigScope.Project, "docs", "b", enabled: false, inherited: [], CancellationToken.None);
         var added = await writer.SetServerEnabledAsync(path, McpConfigScope.Project, "memory", enabled: false, CancellationToken.None);
 
         Assert.IsFalse(added.CreatedFile);
@@ -632,8 +632,8 @@ public sealed class McpConfigTests
             "enabled = false",
             ""), File.ReadAllText(path));
 
-        await writer.SetToolEnabledAsync(path, McpConfigScope.Project, "docs", "a", enabled: true, CancellationToken.None);
-        var last = await writer.SetToolEnabledAsync(path, McpConfigScope.Project, "docs", "b", enabled: true, CancellationToken.None);
+        await writer.SetToolEnabledAsync(path, McpConfigScope.Project, "docs", "a", enabled: true, inherited: [], CancellationToken.None);
+        var last = await writer.SetToolEnabledAsync(path, McpConfigScope.Project, "docs", "b", enabled: true, inherited: [], CancellationToken.None);
 
         Assert.IsTrue(last.Changed);
         Assert.AreEqual(0, last.DisabledTools.Count);

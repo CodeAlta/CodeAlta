@@ -85,7 +85,7 @@ These files can contain comments and trailing commas. A project server starts in
 
 A server that uses `${input:...}`, an `envFile` or an unknown variable is listed as **Not supported**, with the reason. To use it, add a server of the same name to CodeAlta with the value it needs.
 
-The `tools` list of a GitHub Copilot file is not applied. Limit tools with the [TOML policy](#toml-policy-fields) or the tool switches of the CodeAlta TUI dialog.
+The `tools` list of a GitHub Copilot file is not applied. Limit tools with the tool switches of the [MCP Servers page](#mcp-servers-page) or the [TOML policy](#toml-policy-fields).
 
 ## Server definitions
 
@@ -228,7 +228,7 @@ tool_timeout_ms = 30000
 |---|---|
 | `enabled` | `false`: not connected (`server_disabled`). |
 | `allowed_tools` | When not empty, only these tools. |
-| `disabled_tools` | Tools to turn off. |
+| `disabled_tools` | Tools to turn off. The list of a project replaces the global one. The tool switches of the [MCP Servers page](#mcp-servers-page) write it. |
 | `disabled_skills` | [Server skills](#skills-of-mcp-servers) not offered, by address or name. |
 | `startup_timeout_ms`, `tool_timeout_ms` | Per-server timeouts. |
 | `direct_exposure`, `direct_tools` | Per-server tool loading for models that load tools on demand. |
@@ -363,6 +363,8 @@ Nothing connects to a server: the tools are the ones CodeAlta listed last, when 
 Open it with `/mcp`, the command **MCP Servers**, or the **MCP settings** button of the [servers and tools of a session](#servers-and-tools-of-a-session); in CodeAlta TUI also with the MCP status of the prompt. In CodeAlta Desktop it is **Settings > MCP Servers** (`Ctrl+G Ctrl+Y`):
 
 - Add, edit, enable and remove global or project servers; authorize or sign out of remote servers.
+- **Tools** of the selected server: the tools CodeAlta last listed, each with its name, the name agents call it by, and a switch. A tool turned off stays in the list, marked **Turned off**, and is written to `disabled_tools` in the `config.toml` of the server's scope (global or project). A name in `disabled_tools` that the server no longer lists stays too, marked **Not listed**, until you turn it back on.
+- **Test** connects to the selected server and lists its tools.
 - The files the servers come from, each with a button to open it in the code editor.
 - With more than the Default space, a chip shows and changes a server's spaces; a project server follows its project.
 

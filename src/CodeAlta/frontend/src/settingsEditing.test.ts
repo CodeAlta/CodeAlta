@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { McpServerEntry } from "#neoastra";
-import { mcpServerEdit, mcpServerForm, mcpServerFormDirty, mcpServerId, mcpServerReadOnly, scopedKey, settingsFailure, validateMcpServerForm, mcpServerSwitchOfAnother } from "./settingsEditing";
+import { mcpServerEdit, mcpServerForm, mcpServerFormDirty, mcpServerId, mcpServerReadOnly, mcpServerTestBlocked, mcpServerTestFailure, mcpServerToolFailure, scopedKey, settingsFailure, validateMcpServerForm, mcpServerSwitchOfAnother } from "./settingsEditing";
 
 const entry: McpServerEntry = { key: "files", scope: "Project", transport: "Stdio", enabled: true, command: "npx", arguments: ["-y", "server", "[redacted]"],
   argumentsRedacted: true, workingDirectory: null, url: null, urlRedacted: false, disabledTools: [], overridesGlobal: false, shadowed: false,
   environment: [{ name: "TOKEN", hasValue: true }, { name: "EMPTY", hasValue: false }], headers: [], authorized: false, authorizationExpiresAt: null,
-  origin: "CodeAlta", source: ".alta/mcp.json" };
+  origin: "CodeAlta", source: ".alta/mcp.json", tools: [], toolsListedAt: null, toolsOmitted: 0 };
 
 test("a failed settings call explains itself, success is silent", () => {
   assert.equal(settingsFailure("ok"), null);
@@ -74,4 +74,21 @@ test("an overridden MCP server leaves the switch to the definition in use of its
   assert.equal(mcpServerSwitchOfAnother(used, [used, overridden, global]), false);
   assert.equal(mcpServerSwitchOfAnother(global, [used, overridden, global]), false, "the enablement of another scope is its own");
   assert.equal(mcpServerSwitchOfAnother(overridden, [overridden, row("other", "Project")]), false);
+});
+
+test("a test of an MCP server is the one of the saved server, turned on, and its failure says what the host explains", () => {
+  assert.equal(mcpServerTestBlocked({ enabled: true }, false), null);
+  assert.equal(mcpServerTestBlocked({ enabled: true }, true), "Save before testing.");
+  assert.equal(mcpServerTestBlocked({ enabled: false }, false), "Enable the server before testing.");
+  assert.equal(mcpServerTestFailure("ok", null), null);
+  assert.equal(mcpServerTestFailure("canceled", null), null, "a test the page ended says nothing");
+  assert.deepEqual(mcpServerTestFailure("test_failed", "did not start"), { key: "The server could not be tested.", intent: "danger", detail: "did not start" });
+  assert.deepEqual(mcpServerTestFailure("timeout", null), { key: "The server did not answer in time.", intent: "warning", detail: null });
+  assert.equal(mcpServerTestFailure("busy", null)!.key, "Another test is already running.");
+  assert.deepEqual(mcpServerTestFailure("stale_epoch", null), settingsFailure("stale_epoch"), "a refused request reads as on the other pages");
+});
+
+test("a tool switch that the policy of the project overrides says so; the other statuses read as on the other pages", () => {
+  assert.deepEqual(mcpServerToolFailure("overridden"), { key: "The project's config.toml sets the tools of this server.", intent: "warning" });
+  assert.equal(mcpServerToolFailure("write_failed"), null);
 });

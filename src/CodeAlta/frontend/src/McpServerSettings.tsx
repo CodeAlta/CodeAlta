@@ -1,15 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Callout, Card, CardList, FormGroup, InputGroup, Section, SectionCard, SegmentedControl, Switch, Tag, TextArea } from "@blueprintjs/core";
 import { mcpServers, type McpServerEntry, type SettingsFileLocation as SettingsFileLocationEntry } from "#neoastra";
 import { AppIcon } from "./AppIcon";
 import { BrandIcon } from "./BrandIcon";
 import { namedBrand } from "./brands";
 import { McpServerAuthorization } from "./McpServerAuthorization";
+import { McpServerTools } from "./McpServerTools";
 import { authorizationBlocked } from "./mcpAuthorization";
 import { SettingsFileLocation, SettingsFileLocations, type SettingsFiles } from "./SettingsFileLocation";
 import { useSettingsFiles, type SettingsFilesApi } from "./settingsFiles";
 import { RemoveButton, ScopeChoice, SettingsPage, SettingsUnavailable, useSettingsEditor, type SettingsProject } from "./SettingsPage";
-import { mcpServerEdit, mcpServerForm, mcpServerFormDirty, mcpServerId, mcpServerReadOnly, mcpServerSwitchOfAnother, validateMcpServerForm, type McpServerForm, type NameValueRow } from "./settingsEditing";
+import { mcpServerEdit, mcpServerForm, mcpServerFormDirty, mcpServerId, mcpServerReadOnly, mcpServerSwitchOfAnother, mcpServerTestBlocked, mcpServerToolFailure, validateMcpServerForm, type McpServerForm, type NameValueRow } from "./settingsEditing";
 import { CopilotTag } from "./CopilotTag";
 import { useShellLanguage } from "./shellLanguage";
 import type { MessageKey } from "./localization";
@@ -91,13 +92,18 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
   const readOnly = !!original && mcpServerReadOnly(original);
   const sourceFile = readOnly && original.source !== null
     ? files.locations.find(location => location.kind === "mcp" && location.scope === original.scope && location.id === original.origin) : undefined;
+  // The next listing follows a change of the tools of the selected server, which is not in the form: what is typed there stays.
+  const keepForm = useRef(false);
   // Keep the selection across reloads; fall back to the first server.
   useEffect(() => {
+    const keep = keepForm.current;
+    keepForm.current = false;
     if (!listing) { setForm(null); return; }
     if (selected === added) return;
-    const current = listing.servers.find(server => mcpServerId(server) === selected) ?? listing.servers[0] ?? null;
+    const kept = listing.servers.find(server => mcpServerId(server) === selected);
+    const current = kept ?? listing.servers[0] ?? null;
     setSelected(current ? mcpServerId(current) : null);
-    setForm(current ? mcpServerForm(current) : null);
+    if (!keep || !kept) setForm(current ? mcpServerForm(current) : null);
   }, [listing]);
   const baseline = selected === added ? mcpServerForm(null, form?.scope ?? "Global") : original ? mcpServerForm(original) : null;
   const dirty = !!form && !!baseline && mcpServerFormDirty(form, baseline);
@@ -121,6 +127,11 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
     if (await mutate(() => api.remove({ expectedEpoch: epoch, projectId, scope: original.scope, key: original.key, origin: original.origin }, { timeoutMilliseconds: 30000 }), "Removed.")) setSelected(null);
   }
   const toggle = (server: McpServerEntry, enabled: boolean) => void mutate(() => api.setEnabled({ expectedEpoch: epoch, projectId, scope: server.scope, key: server.key, origin: server.origin, enabled }, { timeoutMilliseconds: 30000 }));
+  // A tool is turned off in the policy of the scope of its server, as the server is.
+  async function toggleTool(server: McpServerEntry, tool: string, enabled: boolean) {
+    if (await mutate(() => api.setToolEnabled({ expectedEpoch: epoch, projectId, scope: server.scope, key: server.key, origin: server.origin, tool, enabled }, { timeoutMilliseconds: 30000 }),
+      undefined, mcpServerToolFailure)) keepForm.current = true;
+  }
 
   return <SettingsPage className="mcp-settings" label={t("MCP Servers")} group="Extensions" title="MCP Servers" description="Model Context Protocol servers that give agents extra tools."
     notice={notice} loading={loading} busy={busy} onReload={() => { reload(); spaceScope?.refresh?.(); }}
@@ -180,6 +191,10 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
                 <McpServerAuthorization key={mcpServerId(original)} epoch={epoch} projectId={projectId} server={original} api={api}
                   blocked={authorizationBlocked(original, dirty)} onChanged={reload} /></FormGroup>}
             </>}
+            {original && !original.shadowed && <FormGroup label={t("Tools")} className="settings-editor-wide mcp-tools-group">
+              <McpServerTools key={mcpServerId(original)} epoch={epoch} projectId={projectId} server={original} api={api} busy={busy}
+                blocked={mcpServerTestBlocked(original, dirty)} onToggle={(tool, enabled) => void toggleTool(original, tool, enabled)}
+                onListed={() => { keepForm.current = true; reload(); }} /></FormGroup>}
           </SectionCard>
           <SectionCard className="settings-editor-footer settings-split-footer">
             {problem && dirty && <span className="settings-editor-problem" role="alert">{t(problem)}</span>}
