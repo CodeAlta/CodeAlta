@@ -196,6 +196,8 @@ public sealed partial class AltaLiveToolTests
 
         public string? FindParentOf(string childSessionId) => childSessionId == "child-1" ? Created.FirstOrDefault()?.ParentSessionId : null;
 
+        public bool HasChildOf(IReadOnlySet<string> localParentIds) => Created.Any(request => localParentIds.Contains(request.ParentSessionId));
+
         public Task<RemoteChildResult> CreateAsync(RemoteChildRequest request, CancellationToken cancellationToken)
         {
             if (Refusal is { } refusal) return Task.FromResult(new RemoteChildResult("refused", refusal.Code, refusal.Message) { MachineName = "mac-mini" });

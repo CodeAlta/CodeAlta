@@ -189,7 +189,7 @@ Archive a session you are done with for now but may come back to. In CodeAlta De
 
 Agents use `alta session archive <id>` and `alta session restore <id>` (with `--with-children` for the sessions below), for sessions of their own space only. `alta session list` shows archived sessions only with `--archived`. CodeAlta TUI does not list archived sessions.
 
-`alta session delete <id>` deletes a session for good, on your request: with `--with-children` it deletes the sessions below it too, and without it a session that has some is refused. It follows the rules of **Delete** in the window: only idle sessions, and an agent never deletes the session it runs in. It is not available in CodeAlta TUI.
+`alta session delete <id>` deletes a session for good, on your request. A session with children requires `--with-children`, and every session must be idle. If a child is on another machine, review the tree in CodeAlta Desktop instead. An agent never deletes the session it runs in. This command is not available in CodeAlta TUI.
 
 ### Archive policies
 

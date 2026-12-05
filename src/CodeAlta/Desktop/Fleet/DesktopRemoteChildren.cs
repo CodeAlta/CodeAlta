@@ -126,6 +126,17 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
         => Children.FirstOrDefault(child => string.Equals(child.ChildSessionId, childSessionId, StringComparison.OrdinalIgnoreCase))?.ParentSessionId;
 
     /// <inheritdoc />
+    public bool HasChildOf(IReadOnlySet<string> localParentIds)
+    {
+        lock (_gate)
+            if (_children.Any(child => localParentIds.Contains(child.ParentSessionId))) return true;
+        // A moved child or one first seen in a machine's listing may not have a local creation record.
+        return _fleet.Hosts.Any(host => host.Listing.Sessions.Any(child =>
+            child.ParentSessionId is { } parent && localParentIds.Contains(parent)
+            && (child.ParentMachineId is null || child.ParentMachineId == _fleet.DeviceId)));
+    }
+
+    /// <inheritdoc />
     public async Task<RemoteChildResult> CreateAsync(RemoteChildRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);

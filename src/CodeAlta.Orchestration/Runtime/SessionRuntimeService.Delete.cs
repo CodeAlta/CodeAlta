@@ -81,16 +81,7 @@ public sealed partial class SessionRuntimeService
             if (all.Any(metadata => !ids.Contains(metadata.SessionId) && HasProjectParent(metadata, ids))) return "has_children";
             // Children go first so even a partial failure keeps their surviving parents.
             // Cyclic lineage cannot be safely ordered: refuse before deleting anything.
-            var remaining = sessions.ToDictionary(session => session.SessionId, StringComparer.OrdinalIgnoreCase);
-            var ordered = new List<AgentSessionMetadata>();
-            while (remaining.Count > 0)
-            {
-                var leaves = remaining.Values.Where(session => !remaining.Values.Any(candidate => candidate.SessionId != session.SessionId
-                    && HasProjectParent(candidate, session.SessionId))).ToArray();
-                if (leaves.Length == 0 || leaves.Any(session => HasProjectParent(session, session.SessionId)))
-                    return "has_children";
-                foreach (var leaf in leaves) { ordered.Add(leaf); remaining.Remove(leaf.SessionId); }
-            }
+            if (OrderForDeletion(sessions) is not { } ordered) return "has_children";
             foreach (var session in sessions)
                 if (!await ClaimIdleForDeletionAsync(session.SessionId, isBusy, claims).ConfigureAwait(false)) return "session_in_use";
             var removed = false;
@@ -167,11 +158,6 @@ public sealed partial class SessionRuntimeService
         => metadata.ParentSessionId is { } parent && ids.Contains(parent)
             || SessionLineage.CreatorLink(metadata) is { } creator && ids.Contains(creator)
             || metadata.ViewState?.ParentSessionId is { } viewParent && ids.Contains(viewParent);
-
-    private static bool HasProjectParent(AgentSessionMetadata metadata, string id)
-        => string.Equals(metadata.ParentSessionId, id, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(SessionLineage.CreatorLink(metadata), id, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(metadata.ViewState?.ParentSessionId, id, StringComparison.OrdinalIgnoreCase);
 
     // oneOfSeveral: the session is deleted with others (a tree) though it is validated as one, without projectSessions.
     private async Task<string> DeleteOwnedCatalogSessionBodyAsync(string sessionId, string? projectId, string workspacePath, string confirmedTitle,

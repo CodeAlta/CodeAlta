@@ -1,3 +1,5 @@
+using CodeAlta.Catalog;
+
 namespace CodeAlta.Orchestration.Runtime;
 
 public sealed partial class OwnedSessionCommandService
@@ -76,6 +78,10 @@ public sealed partial class OwnedSessionCommandService
     /// <exception cref="ArgumentNullException"><paramref name="expectedDescendants"/> is null.</exception>
     public Task<OwnedSessionTreeDeletion> DeleteCatalogSessionTreeAsync(string sessionId, string? projectId, string workspacePath, string confirmedTitle,
         IReadOnlyCollection<string> expectedDescendants)
+        => DeleteCatalogSessionTreeAsync(sessionId, projectId, workspacePath, confirmedTitle, expectedDescendants, authorize: null, localOnly: false);
+
+    private Task<OwnedSessionTreeDeletion> DeleteCatalogSessionTreeAsync(string sessionId, string? projectId, string workspacePath, string confirmedTitle,
+        IReadOnlyCollection<string> expectedDescendants, Func<SessionViewDescriptor, ValueTask<bool>>? authorize, bool localOnly)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(workspacePath);
@@ -88,7 +94,7 @@ public sealed partial class OwnedSessionCommandService
             if (_deleteWork is not null) return Task.FromResult(OwnedSessionTreeDeletion.Refused("busy"));
             // Some journals may already have been removed on failure; the caller must inspect, never retry automatically.
             return ReserveCatalogWork(
-                () => _runtime.DeleteOwnedCatalogSessionTreeAsync(sessionId, projectId, workspacePath, confirmedTitle, descendants, OwnerBusyOrAsking),
+                () => _runtime.DeleteOwnedCatalogSessionTreeAsync(sessionId, projectId, workspacePath, confirmedTitle, descendants, OwnerBusyOrAsking, authorize, localOnly),
                 static _ => OwnedSessionTreeDeletion.Refused("delete_unconfirmed"),
                 static deletion => deletion.Status);
         }

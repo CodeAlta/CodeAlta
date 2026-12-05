@@ -4503,9 +4503,17 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
         var resolvedSessionId = infoResult.Info!.Session.SessionId;
         var changed = title is not null || changeMode;
+        var refused = false;
+        async ValueTask<bool> AuthorizeAsync(SessionViewDescriptor session)
+        {
+            refused = !await MobileCanChangeSessionAsync(context, session).ConfigureAwait(false);
+            return !refused;
+        }
         var state = changed
-            ? await runtime.SetSessionTitleAsync(resolvedSessionId, title, changeMode, ownMode, context.CancellationToken).ConfigureAwait(false)
+            ? await runtime.SetSessionTitleAsync(resolvedSessionId, title, changeMode, ownMode, IsMobileCaller(context) ? AuthorizeAsync : null,
+                context.CancellationToken).ConfigureAwait(false)
             : await runtime.GetSessionTitleAsync(resolvedSessionId, context.CancellationToken).ConfigureAwait(false);
+        if (refused) return MobileSpaceRefused(context);
         if (state is null)
         {
             return NotFound(context, "session.notFound", $"Session '{sessionId}' was not found.");

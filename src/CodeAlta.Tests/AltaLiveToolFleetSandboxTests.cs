@@ -205,6 +205,8 @@ public sealed partial class AltaLiveToolTests
 
         public string? FindParentOf(string childSessionId) => childSessionId == "child-1" ? parentSessionId : null;
 
+        public bool HasChildOf(IReadOnlySet<string> localParentIds) => localParentIds.Contains(parentSessionId);
+
         public Task<RemoteChildResult> CreateAsync(RemoteChildRequest request, CancellationToken cancellationToken)
         {
             Created.Add(request);
