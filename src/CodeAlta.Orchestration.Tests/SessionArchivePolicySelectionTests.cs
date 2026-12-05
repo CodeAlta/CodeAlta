@@ -76,13 +76,23 @@ public sealed class SessionArchivePolicySelectionTests
             Session("with-chat", daysAgo: 13, labels: ["audit"], project: "a"),
             Session("chat", daysAgo: 13, project: null, parent: "with-chat"),
             Session("recent", daysAgo: 1, labels: ["audit"], project: "a"),
+            Session("recent-mixed", daysAgo: 0, labels: ["audit"], project: "a"),
+            Session("recent-elsewhere", daysAgo: 0, project: "b", parent: "recent-mixed"),
         };
         CollectionAssert.AreEqual(new[] { "own-family", "alone" }, Select(sessions, Policy(labels: ["audit"], olderThanDays: 7), project: "a").ToArray(),
             "A session below, at any depth, that is of another project or of none keeps its whole family out of a policy of the project.");
         CollectionAssert.AreEqual(new[] { "with-chat", "mixed", "own-family", "alone" }, Select(sessions, Policy(labels: ["audit"], olderThanDays: 7)).ToArray(),
             "A policy of the user archives whole families, whatever their projects.");
         CollectionAssert.AreEqual(new[] { "own-family" }, Select(sessions, Policy(labels: ["audit"], keepLast: 2), project: "a").ToArray(),
-            "A family the policy leaves alone takes no place among the most recent ones: recent and alone are the two kept.");
+            "A family the policy leaves alone takes no place among the most recent ones, though it is the most recent: recent and alone are the two kept.");
+
+        // A session only a policy of its project archives is archived within that project; a policy of the user lifts that.
+        var both = SessionArchivePolicyService.SelectExpiredSessions(sessions,
+            [new(Policy(labels: ["audit"], olderThanDays: 7), "a"), new(Policy(labels: ["audit"], olderThanDays: 10), null)], static id => [id], static _ => null, Now);
+        CollectionAssert.AreEqual(new[] { new ExpiredSession("with-chat", null), new ExpiredSession("mixed", null), new ExpiredSession("own-family", null), new ExpiredSession("alone", "a") }, both.ToArray());
+        var userFirst = SessionArchivePolicyService.SelectExpiredSessions(sessions,
+            [new(Policy(labels: ["audit"], olderThanDays: 10), null), new(Policy(labels: ["audit"], olderThanDays: 7), "a")], static id => [id], static _ => null, Now);
+        CollectionAssert.AreEqual(both.ToArray(), userFirst.ToArray(), "Whatever the order of the policies.");
     }
 
     [TestMethod]

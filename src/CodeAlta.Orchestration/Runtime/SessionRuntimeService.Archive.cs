@@ -6,7 +6,8 @@ namespace CodeAlta.Orchestration.Runtime;
 /// <summary>What archiving sessions, or taking them out of the archive, did.</summary>
 /// <param name="Status"><c>ok</c>, or why nothing (or not everything) was done: <c>busy</c>, <c>closed</c>,
 /// <c>session_missing</c>, <c>session_in_use</c>, <c>queue_pending</c>, <c>interaction_pending</c>, <c>io_failed</c>,
-/// <c>archive_partial</c> or <c>archive_unconfirmed</c>.</param>
+/// <c>archive_partial</c>, <c>archive_unconfirmed</c>, or <c>outside_project</c> for a family that was to stay within a
+/// project and has a session that is not of it.</param>
 /// <param name="Changed">The sessions whose archive state changed: the session first, then the sessions below it.</param>
 /// <param name="BlockingSessionId">The session that is at work, or the one that could not be changed.</param>
 public sealed record SessionArchiveResult(string Status, IReadOnlyList<string> Changed, string? BlockingSessionId)
@@ -69,16 +70,41 @@ public sealed partial class SessionRuntimeService
     public Task<SessionArchiveResult> SetSessionArchivedAsync(string sessionId, bool archived, bool withChildren, CancellationToken cancellationToken = default)
         => SetOwnedSessionArchivedAsync(sessionId, archived, withChildren, static _ => false, cancellationToken);
 
+    /// <summary>
+    /// Archives a session with the sessions below it, only when every one of them is a session of one project: what
+    /// archives for a project, such as an archive policy of its configuration, archives nothing outside it. The family is
+    /// the one the archive takes, read when it is taken.
+    /// </summary>
+    /// <param name="sessionId">Exact catalog session identity.</param>
+    /// <param name="projectId">The project every session of the family must be of.</param>
+    /// <param name="cancellationToken">Cancels waiting for admission only.</param>
+    /// <returns>
+    /// What changed, and the status (see <see cref="SessionArchiveResult.Status"/>): <c>outside_project</c>, with the first
+    /// session that is not of the project, when nothing was archived for that reason.
+    /// </returns>
+    /// <exception cref="ArgumentException">The session or the project is blank.</exception>
+    public Task<SessionArchiveResult> ArchiveSessionFamilyWithinProjectAsync(string sessionId, string projectId, CancellationToken cancellationToken = default)
+        => ArchiveOwnedSessionFamilyWithinProjectAsync(sessionId, projectId, static _ => false, cancellationToken);
+
     // The command owner adds the sends and the questions it has under way for a session (`ownerBusy`).
     internal Task<SessionArchiveResult> SetOwnedSessionArchivedAsync(string sessionId, bool archived, bool withChildren, Func<string, bool> ownerBusy,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentNullException.ThrowIfNull(ownerBusy);
-        return AdmitAsync(() => SetSessionArchivedBodyAsync(sessionId.Trim(), archived, withChildren, ownerBusy), cancellationToken).WaitAsync(cancellationToken);
+        return AdmitAsync(() => SetSessionArchivedBodyAsync(sessionId.Trim(), archived, withChildren, ownerBusy, withinProject: null), cancellationToken).WaitAsync(cancellationToken);
     }
 
-    private async Task<SessionArchiveResult> SetSessionArchivedBodyAsync(string sessionId, bool archived, bool withChildren, Func<string, bool> ownerBusy)
+    internal Task<SessionArchiveResult> ArchiveOwnedSessionFamilyWithinProjectAsync(string sessionId, string projectId, Func<string, bool> ownerBusy,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentNullException.ThrowIfNull(ownerBusy);
+        return AdmitAsync(() => SetSessionArchivedBodyAsync(sessionId.Trim(), archived: true, withChildren: true, ownerBusy, projectId.Trim()), cancellationToken).WaitAsync(cancellationToken);
+    }
+
+    private async Task<SessionArchiveResult> SetSessionArchivedBodyAsync(string sessionId, bool archived, bool withChildren, Func<string, bool> ownerBusy, string? withinProject)
     {
         var projects = await _projectCatalog.LoadAsync(CancellationToken.None).ConfigureAwait(false);
         var archivedProjects = projects.Where(static project => project.Archived).Select(static project => project.Id).ToHashSet(StringComparer.Ordinal);
@@ -86,6 +112,10 @@ public sealed partial class SessionRuntimeService
         var byId = stored.ToDictionary(static session => session.SessionId, StringComparer.OrdinalIgnoreCase);
         var family = SessionFamily(sessionId, stored);
         if (family.Count == 0) return SessionArchiveResult.Refused("session_missing");
+        // Decided on the family that is archived below, not on one listed before: a session started or moved since is seen.
+        if (withinProject is not null && family.FirstOrDefault(id => !(byId.TryGetValue(id, out var member) && member.Kind == SessionViewKind.ProjectSession
+                && string.Equals(member.ProjectRef, withinProject, StringComparison.OrdinalIgnoreCase))) is { } outside)
+            return SessionArchiveResult.Refused("outside_project", outside);
         bool InArchivedProject(string id) => byId.TryGetValue(id, out var descriptor)
             && descriptor.Kind == SessionViewKind.ProjectSession
             && !string.IsNullOrWhiteSpace(descriptor.ProjectRef)

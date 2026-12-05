@@ -152,6 +152,26 @@ public sealed class DesktopSettingsTests
     }
 
     [TestMethod]
+    public async Task AChangeMadeWhileNoPageOfTheMainWindowListens_IsToldToTheNextOneThatDoes_Once()
+    {
+        using var fixture = Fixture.Create();
+        // The window starts or reloads: no page watches yet.
+        fixture.Settings.Announce("sessions.archive_policies", Value("""[{"labels":["audit"]}]"""), Value("[]"), Agent);
+        Assert.AreEqual(AltaSettingStatus.Ok, (await fixture.Settings.SetAsync("commits.co_author", Value("false"), null, Agent, CancellationToken.None)).Status);
+
+        // Another window is not the one that tells the user.
+        var secondary = new List<SettingsEvent>();
+        using (fixture.Settings.Watch("window-2", secondary.Add)) Assert.HasCount(0, secondary);
+
+        var events = new List<SettingsEvent>();
+        using var watch = fixture.Settings.Watch(null, events.Add);
+        CollectionAssert.AreEqual(new[] { ("changed", "sessions.archive_policies"), ("changed", "commits.co_author") }, events.Select(static told => (told.Kind, told.Id!)).ToArray());
+        var later = new List<SettingsEvent>();
+        using var again = fixture.Settings.Watch(null, later.Add);
+        Assert.HasCount(0, later, "Each change is told once.");
+    }
+
+    [TestMethod]
     public async Task Agents_ChangePreferences_ButNeverWhatProtectsTheUser_AndEachChangeIsTold()
     {
         using var fixture = Fixture.Create();

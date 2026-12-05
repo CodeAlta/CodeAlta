@@ -5,7 +5,8 @@ import { archivePoliciesSetting, archivePolicyChanges, archivePolicyText, undoAr
 /**
  * Tells of a change someone but the user made to the archive policies of the user's file (an agent, with
  * `alta session archive-policy`): a toast names the policy added or removed, **Show** opens it in Settings, and **Undo**
- * removes it or adds it again. Says nothing when the two lists hold the same policies.
+ * removes it or adds it again, except for a removed policy that was not applied. Says nothing when the two lists hold
+ * the same policies.
  */
 export function announceArchivePolicyChange({ previous, value, who, labelNames, t, api, epoch, onShow, onUndone }: {
   /** The policies before and now, as the event of the settings carries them. */
@@ -27,10 +28,11 @@ export function announceArchivePolicyChange({ previous, value, who, labelNames, 
     : t(added ? "The archive policy {policy} was added" : "The archive policy {policy} was removed", { policy });
   showToast({ intent: "primary", icon: "cog", timeout: 12_000,
     message: <span className="settings-change-toast">{message} <button type="button" className="settings-change-show" onClick={onShow}>{t("Show")}</button></span>,
-    action: { text: t("Undo"), onClick: () => {
+    // A policy that was not applied cannot be added again as it was: its removal has no Undo.
+    action: changes.removed.every(removed => removed.applied) ? { text: t("Undo"), onClick: () => {
       void (epoch ? undoArchivePolicyChange(api, epoch, changes) : Promise.resolve(false)).then(undone => {
         if (undone) onUndone();
         else showToast({ intent: "warning", icon: "warning-sign", timeout: 6000, message: t("The change could not be undone.") });
       });
-    } } }, `setting-change-${archivePoliciesSetting}`);
+    } } : undefined }, `setting-change-${archivePoliciesSetting}`);
 }

@@ -161,6 +161,45 @@ public sealed class SessionArchivePolicyTests
         });
     }
 
+    [TestMethod]
+    public void TheFileOfAProjectWhoseFolderHoldsTheProfile_IsTheFileOfTheUser()
+    {
+        WithStore((store, root) =>
+        {
+            // The profile is the `.alta` folder of this project, as it is for a project that is the home folder.
+            var home = Path.GetDirectoryName(Path.GetDirectoryName(store.ConfigPath)!)!;
+            var global = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = Directory.CreateDirectory(Path.Combine(home, ".alta")).FullName });
+            Assert.IsTrue(global.IsGlobalConfigOfProject(home));
+            Assert.IsTrue(global.IsGlobalConfigOfProject(home + Path.DirectorySeparatorChar));
+            Assert.IsFalse(global.IsGlobalConfigOfProject(Path.Combine(root, "project")));
+
+            global.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["audit"], [], TimeSpan.FromDays(7), null));
+            Assert.HasCount(1, global.LoadProjectSessionArchivePolicyEntries(home), "What the file writes is listed whichever way it is named.");
+            Assert.HasCount(0, global.LoadProjectSessionArchivePolicies(home), "Its policies are applied once, as those of the user.");
+            Assert.HasCount(1, global.LoadGlobalSessionArchivePolicies());
+        });
+    }
+
+    [TestMethod]
+    public void AStoreThatIgnoresTheFileOfTheUser_NeitherListsNorChangesItsPolicies()
+    {
+        WithStore((store, root) =>
+        {
+            store.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["audit"], [], TimeSpan.FromDays(7), null));
+            var text = File.ReadAllText(store.ConfigPath);
+            var ignoring = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = Path.GetDirectoryName(store.ConfigPath)!, Config = new CodeAltaConfigOptions { IgnoreUserConfig = true } });
+            Assert.HasCount(0, ignoring.LoadGlobalSessionArchivePolicyEntries());
+            Assert.ThrowsExactly<InvalidOperationException>(() => ignoring.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["bug"], [], null, 3)));
+            Assert.ThrowsExactly<InvalidOperationException>(() => ignoring.RemoveGlobalSessionArchivePolicy(0));
+            Assert.AreEqual(text, File.ReadAllText(store.ConfigPath));
+
+            // The file of a project is not the file of the user: it is read and written.
+            var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            Assert.AreEqual(SessionArchivePolicyEdit.Ok, ignoring.AddProjectSessionArchivePolicy(project, new SessionArchivePolicy(["bug"], [], null, 3)).Status);
+            Assert.HasCount(1, ignoring.LoadProjectSessionArchivePolicyEntries(project));
+        });
+    }
+
     private static void WithStore(Action<CodeAltaConfigStore, string> action)
     {
         var root = Path.Combine(Path.GetTempPath(), "codealta-archive-policies-" + Guid.NewGuid().ToString("N"));

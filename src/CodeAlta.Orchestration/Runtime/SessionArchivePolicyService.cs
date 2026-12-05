@@ -18,6 +18,14 @@ public sealed record SessionArchiveCandidate(string SessionId, string? ProjectId
 /// <param name="ProjectId">The project whose configuration has it; null for the configuration of the user.</param>
 public sealed record ScopedSessionArchivePolicy(SessionArchivePolicy Policy, string? ProjectId);
 
+/// <summary>A session the archive policies archive, and how far its archive may reach.</summary>
+/// <param name="SessionId">The session.</param>
+/// <param name="WithinProject">
+/// The project every session below it must be of, for a session that only policies of that project archive; null for a
+/// session a policy of the user archives, with the sessions below it whatever their project.
+/// </param>
+public sealed record ExpiredSession(string SessionId, string? WithinProject);
+
 /// <summary>What one pass of the archive policies did.</summary>
 /// <param name="Status"><c>completed</c>; <c>skipped</c> with no policy or while a window or the bookmarks are not ready; <c>failed</c>.</param>
 /// <param name="Archived">The sessions archived, each with the sessions below it.</param>
@@ -122,7 +130,7 @@ public sealed class SessionArchivePolicyService
                     archived));
             }
 
-            var expired = SelectExpired(candidates, policies, id => LabelCatalog.Subtree(id, labels),
+            var expired = SelectExpiredSessions(candidates, policies, id => LabelCatalog.Subtree(id, labels),
                 // An automation that is gone is still named by its id, which its runs keep.
                 reference => automations.ContainsKey(reference) ? reference
                     : automations.FirstOrDefault(pair => string.Equals(pair.Value, reference, StringComparison.OrdinalIgnoreCase)).Key ?? reference,
@@ -130,7 +138,7 @@ public sealed class SessionArchivePolicyService
             var below = Below(candidates);
             var archivedNow = new List<string>();
             var kept = 0;
-            foreach (var sessionId in expired)
+            foreach (var (sessionId, withinProject) in expired)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_protection.IsSessionKept(sessionId) || Descendants(sessionId, below).Any(member => _protection.IsSessionKept(member.SessionId)))
@@ -142,11 +150,17 @@ public sealed class SessionArchivePolicyService
                 // A session that cannot be archived now is kept, and the pass goes on with the others.
                 try
                 {
-                    var result = _archive is not null
-                        ? await _archive.SetSessionArchivedAsync(sessionId, archived: true, withChildren: true).ConfigureAwait(false)
-                        : await _runtime.SetSessionArchivedAsync(sessionId, archived: true, withChildren: true, cancellationToken).ConfigureAwait(false);
+                    // The archive itself keeps a policy of a project within its project: the sessions below are those it finds then.
+                    var result = (withinProject, _archive) switch
+                    {
+                        (null, null) => await _runtime.SetSessionArchivedAsync(sessionId, archived: true, withChildren: true, cancellationToken).ConfigureAwait(false),
+                        (null, { } archive) => await archive.SetSessionArchivedAsync(sessionId, archived: true, withChildren: true).ConfigureAwait(false),
+                        ({ } project, null) => await _runtime.ArchiveSessionFamilyWithinProjectAsync(sessionId, project, cancellationToken).ConfigureAwait(false),
+                        ({ } project, { } archive) => await archive.ArchiveSessionFamilyWithinProjectAsync(sessionId, project).ConfigureAwait(false),
+                    };
                     if (result.Status == "ok") archivedNow.Add(sessionId);
-                    else kept++;
+                    // A family that reaches outside the project is not one the policy applies to: it is neither archived nor kept.
+                    else if (result.Status != "outside_project") kept++;
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {
@@ -183,6 +197,21 @@ public sealed class SessionArchivePolicyService
     /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
     public static IReadOnlyList<string> SelectExpired(IReadOnlyList<SessionArchiveCandidate> sessions, IReadOnlyList<ScopedSessionArchivePolicy> policies,
         Func<string, IReadOnlyList<string>> labelSubtree, Func<string, string?> automationId, DateTimeOffset now)
+        => [.. SelectExpiredSessions(sessions, policies, labelSubtree, automationId, now).Select(static session => session.SessionId)];
+
+    /// <summary>
+    /// Tells which sessions the policies archive, as <see cref="SelectExpired"/> does, each with how far its archive may
+    /// reach: within its project for a session only policies of that project archive.
+    /// </summary>
+    /// <param name="sessions">The sessions.</param>
+    /// <param name="policies">The policies, each with the sessions it applies to.</param>
+    /// <param name="labelSubtree">The identifiers of a label and of the labels under it.</param>
+    /// <param name="automationId">The identifier of the automation a policy names by its id or its name; null for none.</param>
+    /// <param name="now">The instant the ages are measured from.</param>
+    /// <returns>The sessions to archive, the least recently active first, each once.</returns>
+    /// <exception cref="ArgumentNullException">An argument is <see langword="null"/>.</exception>
+    public static IReadOnlyList<ExpiredSession> SelectExpiredSessions(IReadOnlyList<SessionArchiveCandidate> sessions, IReadOnlyList<ScopedSessionArchivePolicy> policies,
+        Func<string, IReadOnlyList<string>> labelSubtree, Func<string, string?> automationId, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(policies);
@@ -192,7 +221,7 @@ public sealed class SessionArchivePolicyService
         // A session below another one follows it: only the sessions at the top are archived, with those below them.
         var top = sessions.Where(session => !session.Archived && (session.ParentSessionId is null || !known.Contains(session.ParentSessionId))).ToArray();
         var below = Below(sessions);
-        var expired = new Dictionary<string, SessionArchiveCandidate>(StringComparer.OrdinalIgnoreCase);
+        var expired = new Dictionary<string, (SessionArchiveCandidate Session, string? WithinProject)>(StringComparer.OrdinalIgnoreCase);
         foreach (var scoped in policies)
         {
             var policy = scoped.Policy;
@@ -209,12 +238,13 @@ public sealed class SessionArchivePolicyService
                     var beyond = policy.KeepLast is not { } keep || place >= keep;
                     var old = policy.OlderThan is not { } age || now - session.LastActiveAt > age;
                     place++;
-                    if (beyond && old) expired.TryAdd(session.SessionId, session);
+                    // A policy of the user archives the whole family, also of a session a policy of its project names too.
+                    if (beyond && old && (scoped.ProjectId is null || !expired.ContainsKey(session.SessionId))) expired[session.SessionId] = (session, scoped.ProjectId);
                 }
             }
         }
 
-        return [.. expired.Values.OrderBy(static session => session.LastActiveAt).Select(static session => session.SessionId)];
+        return [.. expired.Values.OrderBy(static entry => entry.Session.LastActiveAt).Select(static entry => new ExpiredSession(entry.Session.SessionId, entry.WithinProject))];
     }
 
     // The policies of the user, then those of each project that is not archived.

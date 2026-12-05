@@ -111,6 +111,16 @@ public sealed class StorageRpcTests
             Assert.AreEqual("ok", (await service.RemoveArchivePolicyAsync(new("host", null, "Global", listed.Policies[0]), default)).Status);
             Assert.HasCount(0, store.LoadGlobalSessionArchivePolicyEntries());
 
+            // A policy that names many sessions is removed as it is written, never one that starts the same way.
+            var many = Enumerable.Range(0, 300).Select(static index => $"label-{index}").ToArray();
+            var shorter = new StorageArchivePolicy("Global", -1, many[..256], [], 7, null, true);
+            var longer = new StorageArchivePolicy("Global", -1, many, [], 7, null, true);
+            Assert.AreEqual("ok", (await service.AddArchivePolicyAsync(new("host", null, "Global", shorter), default)).Status);
+            Assert.AreEqual("ok", (await service.AddArchivePolicyAsync(new("host", null, "Global", longer), default)).Status);
+            var left = await service.RemoveArchivePolicyAsync(new("host", null, "Global", longer with { Index = 0 }), default);
+            Assert.AreEqual(256, left.Policies.Single().Labels.Count);
+            Assert.AreEqual("ok", (await service.RemoveArchivePolicyAsync(new("host", null, "Global", left.Policies[0]), default)).Status);
+
             await File.WriteAllTextAsync(options.ConfigPath, "[[sessions.archive_policies]\nlabels = 'do-not-echo-secret'\n");
             Assert.AreEqual("config_invalid", (await service.ArchivePoliciesAsync(new("host", null), default)).Status);
             Assert.AreEqual("config_invalid", (await service.AddArchivePolicyAsync(new("host", null, "Global", Audit("Global")), default)).Status);

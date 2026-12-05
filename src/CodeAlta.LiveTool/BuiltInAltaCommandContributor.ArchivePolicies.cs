@@ -93,7 +93,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async Task<int> HandleArchivePolicyListAsync(AltaCommandContext context, string? projectRef)
     {
         if (!TryGetArchivePolicyStore(context, out var store)) return AltaExitCodes.ServiceUnavailable;
-        var (project, projectExit) = await ArchivePolicyProjectAsync(context, projectRef).ConfigureAwait(false);
+        var (project, projectExit) = await ArchivePolicyProjectAsync(context, store, projectRef).ConfigureAwait(false);
         if (projectExit != AltaExitCodes.Success) return projectExit;
         IReadOnlyList<SessionArchivePolicyEntry> entries;
         try
@@ -130,7 +130,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (!TryReadArchivePolicyNumber(keepLastText, out var keepLast))
             return UsageError(context, "usage.invalidNumber", $"--keep-last is a number of sessions from 1 to {SessionArchivePolicy.MaximumKeepLast}.", CommandPath);
         if (!TryGetArchivePolicyStore(context, out var store)) return AltaExitCodes.ServiceUnavailable;
-        var (project, projectExit) = await ArchivePolicyProjectAsync(context, projectRef).ConfigureAwait(false);
+        var (project, projectExit) = await ArchivePolicyProjectAsync(context, store, projectRef).ConfigureAwait(false);
         if (projectExit != AltaExitCodes.Success) return projectExit;
         IAltaSettings? settings = null;
         if (project is null && !TryGetArchivePolicySettings(context, out settings, out var refused)) return refused;
@@ -177,7 +177,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number < 1)
             return UsageError(context, "usage.invalidNumber", "The number of a policy is 1 or more, as `alta session archive-policy list` prints it.", CommandPath);
         if (!TryGetArchivePolicyStore(context, out var store)) return AltaExitCodes.ServiceUnavailable;
-        var (project, projectExit) = await ArchivePolicyProjectAsync(context, projectRef).ConfigureAwait(false);
+        var (project, projectExit) = await ArchivePolicyProjectAsync(context, store, projectRef).ConfigureAwait(false);
         if (projectExit != AltaExitCodes.Success) return projectExit;
         IAltaSettings? settings = null;
         if (project is null && !TryGetArchivePolicySettings(context, out settings, out var refused)) return refused;
@@ -317,13 +317,15 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private static string ArchivePolicyProjectOption(ProjectDescriptor? project) => project is null ? "" : $" --project {project.Id}";
 
-    // The project whose file --project names, one of the space of the caller with a folder; null without --project.
-    private static async Task<(ProjectDescriptor? Project, int ExitCode)> ArchivePolicyProjectAsync(AltaCommandContext context, string? projectRef)
+    // The project whose file --project names, one of the space of the caller with a folder; null without --project, and
+    // for a project whose file is the user's own (its folder holds the profile of CodeAlta, as the home folder does): what
+    // is written there is a setting of the user, guarded and told as one.
+    private static async Task<(ProjectDescriptor? Project, int ExitCode)> ArchivePolicyProjectAsync(AltaCommandContext context, CodeAltaConfigStore store, string? projectRef)
     {
         var (project, exitCode) = await ProjectOfCallerSpaceAsync(context, projectRef).ConfigureAwait(false);
-        return project is not null && string.IsNullOrWhiteSpace(project.ProjectPath)
-            ? (null, NotFound(context, "project.noFolder", $"Project '{project.Id}' has no folder: it has no configuration file."))
-            : (project, exitCode);
+        if (project is null) return (null, exitCode);
+        if (string.IsNullOrWhiteSpace(project.ProjectPath)) return (null, NotFound(context, "project.noFolder", $"Project '{project.Id}' has no folder: it has no configuration file."));
+        return (store.IsGlobalConfigOfProject(project.ProjectPath) ? null : project, AltaExitCodes.Success);
     }
 
     // A number an option gives: absent, or a whole number. Its bounds are those of the policy, checked with it.

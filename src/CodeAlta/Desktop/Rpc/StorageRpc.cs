@@ -160,7 +160,8 @@ internal sealed class StorageService
         try
         {
             var policies = _config!.LoadGlobalSessionArchivePolicyEntries().Select(static (entry, index) => Policy("Global", index, entry)).ToList();
-            if (projectRoot is not null) policies.AddRange(_config.LoadProjectSessionArchivePolicyEntries(projectRoot).Select(static (entry, index) => Policy("Project", index, entry)));
+            // A project whose file is the user's own has no policies of its own: they are listed once, as the user's.
+            if (projectRoot is not null && !_config.IsGlobalConfigOfProject(projectRoot)) policies.AddRange(_config.LoadProjectSessionArchivePolicyEntries(projectRoot).Select(static (entry, index) => Policy("Project", index, entry)));
             return new("ok", policies);
         }
         // Parser exceptions can quote configuration contents. Do not send them to the renderer.
@@ -178,8 +179,8 @@ internal sealed class StorageService
 
     private static CodeAltaSessionArchivePolicyDocument Document(StorageArchivePolicy policy) => new()
     {
-        Labels = policy.Labels is { Count: > 0 } labels ? [.. labels.Take(256)] : null,
-        Automations = policy.Automations is { Count: > 0 } automations ? [.. automations.Take(256)] : null,
+        Labels = policy.Labels is { Count: > 0 } labels ? [.. labels] : null,
+        Automations = policy.Automations is { Count: > 0 } automations ? [.. automations] : null,
         OlderThanDays = policy.OlderThanDays,
         KeepLast = policy.KeepLast,
     };

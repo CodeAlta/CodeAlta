@@ -82,6 +82,61 @@ public sealed class SessionLabelsRuntimeTests
         foreach (var kept in new[] { ids[0], ids[2], unlabeled }) Assert.IsFalse((await FindAsync(host, kept)).CachedViewState?.Archived ?? false, kept);
     }
 
+    [TestMethod]
+    public async Task AnArchivePolicyOfAProject_ArchivesNothingOfAnotherProject_AlsoAForkItsSessionMadeThere()
+    {
+        using var temp = TempDirectory.Create();
+        Directory.CreateDirectory(Path.Combine(temp.ProjectRoot, ".alta"));
+        const string Policy = "[[sessions.archive_policies]]\nlabels = [\"audit\"]\nolder_than_days = 1\n";
+        File.WriteAllText(Path.Combine(temp.ProjectRoot, ".alta", "config.toml"), Policy);
+        var provider = new IdleProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var otherRoot = Directory.CreateDirectory(Path.Combine(temp.Root, "other")).FullName;
+        var other = await host.ProjectCatalog.UpsertFromPathAsync(otherRoot, null);
+
+        // An agent of the project forks a session of another project: the fork is listed on its own, and follows the agent into the archive.
+        var agent = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, null)).SessionId;
+        await host.RuntimeService.SetSessionLabelsAsync(agent, ["audit"], null);
+        var options = new SessionExecutionOptions
+        {
+            ProviderId = provider.Descriptor.ProviderId, ProviderKey = provider.Descriptor.ProviderId.Value, WorkingDirectory = otherRoot, ProjectRoots = [otherRoot],
+            Model = "fake-model", OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny)),
+        };
+        var source = await host.RuntimeService.CreateProjectSessionAsync(other, options, "Review", CancellationToken.None);
+        await host.RuntimeService.SendAsync(source, options, new AgentSendOptions { Input = AgentInput.Text("one") }, CancellationToken.None);
+        var idle = DateTimeOffset.UtcNow + TestTime.Seconds(30);
+        while (await host.RuntimeService.HasActiveRunAsync(source, CancellationToken.None))
+        {
+            Assert.IsTrue(DateTimeOffset.UtcNow < idle, "The run did not end.");
+            await Task.Delay(10); // not a limit
+        }
+
+        var fork = (await host.RuntimeService.ForkSessionAsync(new SessionForkRequest
+        {
+            SessionId = source.SessionId, CreatedBy = new AltaActorProvenance { Kind = "agent", SourceSessionId = agent },
+        })).Session!.SessionId;
+        Assert.IsNull((await FindAsync(host, fork)).ParentSessionId);
+        Assert.AreEqual(other.Id, (await FindAsync(host, fork)).ProjectRef);
+
+        var protection = new SessionRetentionProtection();
+        protection.SealParticipants(["test"]);
+        protection.Publish("test", [], ready: true);
+        var service = new SessionArchivePolicyService(host.RuntimeService, new CodeAltaConfigStore(host.CatalogOptions), host.SpaceCatalog, protection, archive: host.Commands);
+        var later = DateTimeOffset.UtcNow.AddDays(3);
+        var pass = await service.RunOnceAsync(later);
+        Assert.AreEqual(("completed", 0, 0), (pass.Status, pass.Archived.Count, pass.Kept), "The policy of the project does not apply to a family that reaches another project.");
+        foreach (var id in new[] { agent, fork }) Assert.IsFalse((await FindAsync(host, id)).CachedViewState?.Archived ?? false, id);
+        var refused = await host.RuntimeService.ArchiveSessionFamilyWithinProjectAsync(agent, host.CurrentProject.Id);
+        Assert.AreEqual(("outside_project", fork), (refused.Status, refused.BlockingSessionId));
+        Assert.HasCount(0, refused.Changed);
+
+        // The same policy in the file of the user archives the whole family.
+        File.WriteAllText(host.CatalogOptions.ConfigPath, Policy);
+        var whole = await service.RunOnceAsync(later);
+        CollectionAssert.AreEqual(new[] { agent }, whole.Archived.ToArray());
+        foreach (var id in new[] { agent, fork }) Assert.IsTrue((await FindAsync(host, id)).CachedViewState?.Archived ?? false, id);
+    }
+
     private static async Task<SessionViewDescriptor> FindAsync(CodeAltaHost host, string sessionId)
     {
         await foreach (var session in host.RuntimeService.ListRecoverableSessionsAsync())

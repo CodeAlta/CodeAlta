@@ -193,6 +193,12 @@ test("Storage edits valid durations only and measures independently without clea
     assert.deepEqual(await evaluate(`[${state}.policyCalls.at(-1).kind, ${state}.policyCalls.at(-1).scope, ${state}.policyCalls.at(-1).policy.labels, ${state}.policies.Global.length]`), ["remove", "Global", ["pr-review"], 1]);
     await act(`${f}.announce(${JSON.stringify([nightly, bugs])}, ${JSON.stringify([nightly])}, null)`);
     await until("document.querySelector('.settings-change-toast')?.textContent === 'The archive policy PR review · after 2 days was removed Show'");
+    assert.ok(await evaluate("[...document.querySelectorAll('.bp6-toast .bp6-button')].some(button => button.textContent === 'Undo')"), "what was removed can be added again");
+    // A policy that was not applied cannot be added again as it was: the toast of its removal offers no Undo.
+    const unapplied = { labels: ["audit"], automations: [], olderThanDays: null, keepLast: null, applied: false };
+    await act(`${f}.announce(${JSON.stringify([nightly, unapplied])}, ${JSON.stringify([nightly])}, null)`);
+    await until("document.querySelector('.settings-change-toast')?.textContent === 'The archive policy Audit was removed Show'");
+    assert.equal(await evaluate("[...document.querySelectorAll('.bp6-toast .bp6-button')].some(button => button.textContent === 'Undo')"), false);
     await act("document.querySelectorAll('.bp6-toast').forEach(toast => toast.querySelector('button[aria-label=\"Close\"]')?.click())");
 
     // Write failure is explicit, leaves host preferences unchanged and does not retry an invalid draft.

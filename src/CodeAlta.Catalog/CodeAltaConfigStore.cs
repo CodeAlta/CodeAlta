@@ -1547,6 +1547,8 @@ public sealed partial class CodeAltaConfigStore
     public IReadOnlyList<SessionArchivePolicy> LoadProjectSessionArchivePolicies(string projectRoot)
     {
         if (string.IsNullOrWhiteSpace(projectRoot)) return [];
+        // The file of a project whose folder holds the user's own configuration is the user's file: its policies are those of the user.
+        if (IsGlobalConfigOfProject(projectRoot)) return [];
         try
         {
             return SessionArchivePolicy.ReadAll(LoadProject(projectRoot).Sessions?.ArchivePolicies);
@@ -1561,12 +1563,25 @@ public sealed partial class CodeAltaConfigStore
     /// Reads every archive policy the user's configuration file writes, in its order, each with the policy that is applied
     /// or why it is not: what a list of them shows, and what a change of them starts from.
     /// </summary>
-    /// <returns>One entry per policy of the file; none when the file does not exist.</returns>
+    /// <returns>One entry per policy of the file; none when the file does not exist, or is ignored (<see cref="CodeAltaConfigOptions.IgnoreUserConfig"/>).</returns>
     /// <exception cref="InvalidDataException">The configuration file cannot be parsed.</exception>
     /// <exception cref="IOException">The configuration file cannot be read.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
     public IReadOnlyList<SessionArchivePolicyEntry> LoadGlobalSessionArchivePolicyEntries()
-        => SessionArchivePolicy.ReadEntries(LoadDocument(_options.ConfigPath).Sessions?.ArchivePolicies);
+        => ReadGlobalFileText() is { } content ? SessionArchivePolicy.ReadEntries(ParseLoadedContent(_options.ConfigPath, content).Sessions?.ArchivePolicies) : [];
+
+    /// <summary>
+    /// Tells whether the configuration file of a project is the user's own file: a project whose folder holds the
+    /// profile of CodeAlta, such as the home folder, shares its <c>.alta/config.toml</c> with the user. What is written
+    /// there is a change of the settings of the user, not of a project.
+    /// </summary>
+    /// <param name="projectRoot">The folder of the project.</param>
+    /// <returns><see langword="true"/> when both are one file.</returns>
+    /// <exception cref="ArgumentException"><paramref name="projectRoot"/> is empty.</exception>
+    public bool IsGlobalConfigOfProject(string projectRoot) => IsGlobalConfigPath(GetProjectConfigPath(projectRoot));
+
+    private bool IsGlobalConfigPath(string path)
+        => Skills.AddedSkillFolders.PathComparer.Equals(Path.GetFullPath(path), Path.GetFullPath(_options.ConfigPath));
 
     /// <summary>
     /// Reads every archive policy the configuration file of a project writes (<c>.alta/config.toml</c>), as
@@ -1579,7 +1594,9 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="IOException">The configuration file cannot be read.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
     public IReadOnlyList<SessionArchivePolicyEntry> LoadProjectSessionArchivePolicyEntries(string projectRoot)
-        => SessionArchivePolicy.ReadEntries(LoadDocument(GetProjectConfigPath(projectRoot)).Sessions?.ArchivePolicies);
+        => IsGlobalConfigOfProject(projectRoot)
+            ? LoadGlobalSessionArchivePolicyEntries()
+            : SessionArchivePolicy.ReadEntries(LoadDocument(GetProjectConfigPath(projectRoot)).Sessions?.ArchivePolicies);
 
     /// <summary>
     /// Adds an archive policy at the end of those of the user's configuration file. A policy the file already has, whatever
@@ -1591,7 +1608,7 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="InvalidDataException">The configuration file cannot be parsed.</exception>
     /// <exception cref="IOException">The configuration file cannot be read, locked or saved.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
-    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>).</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>), or ignores the user's file (<see cref="CodeAltaConfigOptions.IgnoreUserConfig"/>).</exception>
     public SessionArchivePolicyEdit AddGlobalSessionArchivePolicy(SessionArchivePolicy policy) => AddSessionArchivePolicy(_options.ConfigPath, policy);
 
     /// <summary>
@@ -1623,7 +1640,7 @@ public sealed partial class CodeAltaConfigStore
     /// <exception cref="InvalidDataException">The configuration file cannot be parsed.</exception>
     /// <exception cref="IOException">The configuration file cannot be read, locked or saved.</exception>
     /// <exception cref="UnauthorizedAccessException">Access to the configuration file is denied.</exception>
-    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>).</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>), or ignores the user's file (<see cref="CodeAltaConfigOptions.IgnoreUserConfig"/>).</exception>
     public SessionArchivePolicyEdit RemoveGlobalSessionArchivePolicy(int index, CodeAltaSessionArchivePolicyDocument? written = null)
         => RemoveSessionArchivePolicy(_options.ConfigPath, index, written);
 
@@ -1674,6 +1691,9 @@ public sealed partial class CodeAltaConfigStore
         Func<List<CodeAltaSessionArchivePolicyDocument>, IReadOnlyList<SessionArchivePolicyEntry>, (string Status, CodeAltaSessionArchivePolicyDocument? Changed)> edit)
     {
         ThrowIfReadOnly();
+        // A process told to leave the user's file alone neither reads it nor writes it.
+        if (_config.IgnoreUserConfig && IsGlobalConfigPath(path))
+            throw new InvalidOperationException($"The user's configuration file is ignored in this process: '{_options.ConfigPath}' is not written.");
         using var writing = ConfigFileLock.Acquire(path);
         var document = LoadDocument(path);
         NormalizeDocument(document);

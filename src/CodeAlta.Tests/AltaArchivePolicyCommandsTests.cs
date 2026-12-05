@@ -69,6 +69,28 @@ public sealed class AltaArchivePolicyCommandsTests
     }
 
     [TestMethod]
+    public async Task AProjectWhoseFileIsTheFileOfTheUser_IsGuardedAndToldAsTheUserFile()
+    {
+        // The profile is the `.alta` folder of the project, as it is for a project that is the home folder.
+        using (var headless = Fixture.Create(service: false, profileInProject: true))
+        {
+            await headless.FailsAsync(AltaExitCodes.ServiceUnavailable, "settings.unavailable", "session", "archive-policy", "add", "--label", "audit", "--keep-last", "3", "--project", headless.ProjectId);
+            await headless.FailsAsync(AltaExitCodes.ServiceUnavailable, "settings.unavailable", "session", "archive-policy", "remove", "1", "--project", headless.ProjectId);
+            Assert.IsFalse(File.Exists(headless.Options.ConfigPath));
+        }
+
+        using var fixture = Fixture.Create(profileInProject: true);
+        fixture.Settings.Agents = AltaSettingAccess.Read;
+        await fixture.FailsAsync(AltaExitCodes.PolicyDenied, "settings.readOnly", "session", "archive-policy", "add", "--label", "audit", "--keep-last", "3", "--project", fixture.ProjectId);
+        Assert.IsFalse(File.Exists(fixture.Options.ConfigPath));
+        fixture.Settings.Agents = AltaSettingAccess.ReadWrite;
+        var added = Changed(await fixture.OkAsync("session", "archive-policy", "add", "--label", "audit", "--keep-last", "3", "--project", fixture.ProjectId));
+        Assert.AreEqual("user", added.GetProperty("scope").GetString());
+        Assert.AreEqual("sessions.archive_policies", fixture.Settings.Announced.Single().Id);
+        Assert.HasCount(1, new CodeAltaConfigStore(fixture.Options).LoadGlobalSessionArchivePolicies());
+    }
+
+    [TestMethod]
     public async Task APolicyOfAProject_IsWrittenInItsFile_AndTheWindowIsNotTold()
     {
         using var fixture = Fixture.Create();
@@ -195,11 +217,12 @@ public sealed class AltaArchivePolicyCommandsTests
 
         public AltaCommandDispatcher Dispatcher { get; private set; } = null!;
 
-        public static Fixture Create(bool service = true)
+        public static Fixture Create(bool service = true, bool profileInProject = false)
         {
             var root = Path.Combine(Path.GetTempPath(), "CodeAlta.AltaArchivePolicyCommandsTests", Guid.NewGuid().ToString("N"));
-            var options = new CatalogOptions { GlobalRoot = Directory.CreateDirectory(Path.Combine(root, "global")).FullName };
-            var fixture = new Fixture(root, options) { ProjectRoot = Directory.CreateDirectory(Path.Combine(root, "project")).FullName };
+            var projectRoot = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            var options = new CatalogOptions { GlobalRoot = Directory.CreateDirectory(profileInProject ? Path.Combine(projectRoot, ".alta") : Path.Combine(root, "global")).FullName };
+            var fixture = new Fixture(root, options) { ProjectRoot = projectRoot };
             var projects = new ProjectCatalog(options);
             fixture.ProjectId = projects.UpsertFromPathAsync(fixture.ProjectRoot, null).GetAwaiter().GetResult().Id;
             var services = new AltaServiceCollection().Add(options).Add(projects);

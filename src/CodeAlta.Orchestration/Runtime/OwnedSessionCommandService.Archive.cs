@@ -13,6 +13,16 @@ public interface ISessionArchive
     /// <returns>What changed, and the status (see <see cref="SessionArchiveResult.Status"/>).</returns>
     /// <exception cref="ArgumentException">The session is blank.</exception>
     Task<SessionArchiveResult> SetSessionArchivedAsync(string sessionId, bool archived, bool withChildren);
+
+    /// <summary>
+    /// Archives a session with the sessions below it, only when every one of them is a session of one project
+    /// (<see cref="SessionRuntimeService.ArchiveSessionFamilyWithinProjectAsync"/>).
+    /// </summary>
+    /// <param name="sessionId">Exact catalog session identity.</param>
+    /// <param name="projectId">The project every session of the family must be of.</param>
+    /// <returns>What changed, and the status: <c>outside_project</c> when a session of the family is not of the project.</returns>
+    /// <exception cref="ArgumentException">The session or the project is blank.</exception>
+    Task<SessionArchiveResult> ArchiveSessionFamilyWithinProjectAsync(string sessionId, string projectId);
 }
 
 public sealed partial class OwnedSessionCommandService : ISessionArchive
@@ -22,6 +32,16 @@ public sealed partial class OwnedSessionCommandService : ISessionArchive
     /// shutdown honor and drain it. Refuses a session that runs, waits for an answer or has a send of this owner
     /// under way, rather than stopping it. No automatic retry is performed.</remarks>
     public Task<SessionArchiveResult> SetSessionArchivedAsync(string sessionId, bool archived, bool withChildren)
+        => SetSessionArchivedAsync(sessionId, archived, withChildren, withinProject: null);
+
+    /// <inheritdoc/>
+    public Task<SessionArchiveResult> ArchiveSessionFamilyWithinProjectAsync(string sessionId, string projectId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        return SetSessionArchivedAsync(sessionId, archived: true, withChildren: true, projectId);
+    }
+
+    private Task<SessionArchiveResult> SetSessionArchivedAsync(string sessionId, bool archived, bool withChildren, string? withinProject)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         lock (_gate)
@@ -31,7 +51,9 @@ public sealed partial class OwnedSessionCommandService : ISessionArchive
             if (archived && Asks.List(sessionId).Head is not null) return Task.FromResult(SessionArchiveResult.Refused("interaction_pending", sessionId));
             // Some journals may already have been written on failure; the caller must inspect, never retry automatically.
             return ReserveCatalogWork(
-                () => _runtime.SetOwnedSessionArchivedAsync(sessionId, archived, withChildren, OwnerBusyOrAsking),
+                () => withinProject is null
+                    ? _runtime.SetOwnedSessionArchivedAsync(sessionId, archived, withChildren, OwnerBusyOrAsking)
+                    : _runtime.ArchiveOwnedSessionFamilyWithinProjectAsync(sessionId, withinProject, OwnerBusyOrAsking),
                 static _ => SessionArchiveResult.Refused("archive_unconfirmed"),
                 static result => result.Status);
         }

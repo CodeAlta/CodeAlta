@@ -37,6 +37,8 @@ internal sealed class DesktopSettings : IAltaSettings
     // The page applies a change it is asked for only before this, well before the host stops waiting for its answer:
     // a change the host reports as not made is never made later.
     private static readonly TimeSpan WindowApply = TimeSpan.FromSeconds(2.5);
+    // The changes kept for a main window that was not listening: the newest ones.
+    private const int MaximumUntold = 16;
 
     private readonly DesktopSettingsCatalog _catalog;
     private readonly FrozenDictionary<string, DesktopSettingBinding> _bindings;
@@ -45,6 +47,8 @@ internal sealed class DesktopSettings : IAltaSettings
     private readonly Dictionary<string, JsonElement> _window = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<AltaSettingChoice>> _windowChoices = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<string?>> _pending = new(StringComparer.Ordinal);
+    // The changes no page of the main window was there to be told of: the next one that watches is told.
+    private readonly List<SettingsEvent> _untold = [];
     // One change of a setting of the host at a time: each reads the value before and after its own write.
     private readonly SemaphoreSlim _hostWrites = new(1, 1);
     private IDesktopSettingsExtension? _plugins;
@@ -195,7 +199,21 @@ internal sealed class DesktopSettings : IAltaSettings
     /// <summary>Registers a page for the events of the settings; disposing the result ends it.</summary>
     /// <param name="label">The label of the view of the window of the page; null for the main one.</param>
     /// <param name="watcher">What receives the events.</param>
-    internal IDisposable Watch(string? label, Action<SettingsEvent> watcher) => _watchers.Watch(label, watcher);
+    internal IDisposable Watch(string? label, Action<SettingsEvent> watcher)
+    {
+        var registration = _watchers.Watch(label, watcher);
+        if (!string.IsNullOrWhiteSpace(label) && label != DesktopWindows.MainLabel) return registration;
+        // A change made while the main window had no page (it was starting or reloading) is told now, with its Undo.
+        SettingsEvent[] untold;
+        lock (_gate)
+        {
+            untold = [.. _untold];
+            _untold.Clear();
+        }
+
+        foreach (var change in untold) watcher(change);
+        return registration;
+    }
 
     /// <summary>
     /// Takes the values of the settings the page of the main window keeps: all of them when it starts, then each one
@@ -307,11 +325,17 @@ internal sealed class DesktopSettings : IAltaSettings
     {
         Log?.Invoke($"{setting.Id} changed from {SettingValues.Text(result.Previous)} to {SettingValues.Text(result.Value)} by {origin.Kind}{(origin.SessionId is { } session ? " " + session : "")}{(origin.Name is { } name ? " " + name : "")}.");
         if (origin.IsWindow) return;
-        _watchers.Publish(new SettingsEvent("changed")
+        var change = new SettingsEvent("changed")
         {
             Id = setting.Id, Value = SettingValues.Text(result.Value), Previous = SettingValues.Text(result.Previous),
             Origin = origin.Kind, SessionId = origin.SessionId, Who = origin.Name, ProjectId = projectId,
-        }, DesktopWindows.MainLabel);
+        };
+        if (_watchers.Publish(change, DesktopWindows.MainLabel)) return;
+        lock (_gate)
+        {
+            if (_untold.Count == MaximumUntold) _untold.RemoveAt(0);
+            _untold.Add(change);
+        }
     }
 
     private void OnPluginsChanged()
