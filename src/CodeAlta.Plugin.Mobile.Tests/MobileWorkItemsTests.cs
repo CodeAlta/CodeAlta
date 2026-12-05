@@ -150,28 +150,70 @@ public sealed class MobileWorkItemsTests
     }
 
     [TestMethod]
-    public async Task TwoStartsOfAnItem_StartItOnce()
+    public async Task AnItem_IsStartedOnceAtATime_UntilItsStartSucceededOrFailed_HoweverLongThatTakes()
     {
+        var clock = new ManualClock();
         var given = false;
         var creating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var created = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var giving = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var alta = Alta()
             .Answer($"task show {Parser} --project p1", (_, _) => FakeAlta.Transcript(0, Task(Parser, "p1", status: given ? "in-progress" : "pending", session: given ? "new-1" : null)))
+            .Answer("task show p53b --project p1", (_, _) => FakeAlta.Transcript(0, Task(Parser, "p1", status: given ? "in-progress" : "pending", session: given ? "new-1" : null)))
             .Answer("session status new-1", FakeAlta.Status("new-1", "p1", "personal"))
-            // The session takes its time to be created: the second start arrives meanwhile.
+            // The session takes its time to be created, then the item to be given to it.
             .Answer("session create", (_, _) => { creating.TrySetResult(); return created.Task; })
-            .Answer("task give", (_, _) => { given = true; return FakeAlta.Transcript(0); });
-        var api = Api(alta);
+            .Answer("task give", (_, _) => giving.Task);
+        var api = new MobileApi(alta, new MobileSessions(alta, new FakeSpaces("personal"), new MobileLive()), clock: clock, promptPatience: TimeSpan.FromSeconds(50));
+        async Task<string?> RefusalAsync(string id) => (string?)(await api.StartWorkItemAsync("p1", "task", id, new JsonObject(), default).WithinAsync(TestTime.Seconds(20)))!["error"];
 
         var first = api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default);
         await creating.Task.WithinAsync(TestTime.Seconds(20));
-        var second = api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default);
+        // While its session is created: another start is told so at once, by whatever names the item.
+        Assert.AreEqual("It is being started.", await RefusalAsync(Parser));
+        Assert.AreEqual("It is being started.", await RefusalAsync("p53b"));
         created.SetResult(FakeAlta.Transcript(0, new JsonObject { ["type"] = "alta.session.created", ["sessionId"] = "new-1" }));
 
-        Assert.AreEqual("new-1", (string?)(await first.WithinAsync(TestTime.Seconds(20)))!["id"]);
-        Assert.AreEqual("A session already carries it out.", (string?)(await second.WithinAsync(TestTime.Seconds(20)))!["error"]);
+        // The phone stops waiting for the item to be given, and the start goes on: the item stays being started.
+        await clock.TimerCreated.Task.WithinAsync(TestTime.Seconds(20));
+        clock.Advance(TimeSpan.FromSeconds(50));
+        var pending = await first.WithinAsync(TestTime.Seconds(20));
+        Assert.AreEqual(("new-1", true), ((string?)pending!["id"], (bool?)pending["pending"]));
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.AreEqual("It is being started.", await RefusalAsync(Parser), "no timer ends the start of an item");
+        Assert.AreEqual(1, alta.CallsOf("session create").Length);
+
+        // Given: the next start finds the item with its session.
+        given = true;
+        giving.SetResult(FakeAlta.Transcript(0, new JsonObject { ["type"] = "alta.task.given", ["id"] = Parser, ["sessionId"] = "new-1" }));
+        Assert.AreEqual("A session already carries it out.", await AfterTheStartAsync(() => RefusalAsync(Parser)));
         Assert.AreEqual(1, alta.CallsOf("session create").Length);
         Assert.AreEqual(1, alta.CallsOf("task give").Length);
+
+        // A start that failed lets the item be started again: nothing was given.
+        given = false;
+        alta.Answer("session create", new JsonObject { ["type"] = "alta.session.created", ["sessionId"] = "new-2" })
+            .Answer("task give", (_, _) => FakeAlta.Transcript(1, new JsonObject { ["type"] = "alta.error", ["message"] = "The session takes no prompt." }));
+        var failed = await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default).WithinAsync(TestTime.Seconds(20));
+        Assert.AreEqual(("new-2", "The session takes no prompt."), ((string?)failed!["id"], (string?)failed["sendError"]));
+        var again = await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default).WithinAsync(TestTime.Seconds(20));
+        Assert.AreEqual("The session takes no prompt.", (string?)again!["sendError"], "started again, not told that it is being started");
+        // A refusal before anything is created ends the start as well.
+        Assert.AreEqual("Unknown tier.", (string?)(await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject { ["tier"] = "huge" }, default))!["error"]);
+        alta.Answer("session create", (_, _) => FakeAlta.Transcript(1, new JsonObject { ["type"] = "alta.error", ["message"] = "No model provider is enabled." }));
+        Assert.AreEqual("No model provider is enabled.", await RefusalAsync(Parser));
+        Assert.AreEqual("No model provider is enabled.", await RefusalAsync(Parser));
+
+        // The end of the command releases the item just after the command answered: asked until the answer is another one.
+        static async Task<string?> AfterTheStartAsync(Func<Task<string?>> ask)
+        {
+            using var limit = new CancellationTokenSource(TestTime.Seconds(20));
+            while (true)
+            {
+                if (await ask() is not "It is being started." and var answer) return answer;
+                await System.Threading.Tasks.Task.Delay(10, limit.Token);
+            }
+        }
     }
 
     // The projects of the space of the plugin: p1 and p2. A project `hidden` is of another space, which the plugin does not list.

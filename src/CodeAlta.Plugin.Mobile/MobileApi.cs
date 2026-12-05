@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Buffers.Text;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -20,7 +21,7 @@ namespace CodeAlta.Plugin.Mobile;
 /// <c>session choices</c>. A session the phone does not see (<see cref="MobileSessions.FindAsync"/>) is refused as unknown.
 /// </summary>
 internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions sessions, string? attachmentsDirectory = null, TimeProvider? clock = null, TimeSpan? promptPatience = null,
-    SemaphoreSlim? workStarts = null)
+    ConcurrentDictionary<string, byte>? workStarts = null)
 {
     /// <summary>The longest prompt the phone sends.</summary>
     internal const int MaximumPrompt = 100_000;
@@ -56,8 +57,9 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly TimeSpan _promptPatience = promptPatience ?? DefaultPromptPatience;
 
-    // The starts of work items, one at a time, also across the requests that each bind this to their own alta.
-    private readonly SemaphoreSlim _workStarts = workStarts ?? new(1, 1);
+    // The work items whose start is under way, each until that start succeeded or failed: one set for the requests that each
+    // bind this to their own alta.
+    private readonly ConcurrentDictionary<string, byte> _workStarts = workStarts ?? new(StringComparer.OrdinalIgnoreCase);
 
     internal IPluginAltaService Alta => alta;
     internal MobileApi Rebind(IPluginAltaService service, MobileSessions page) => new(service, page, _attachmentsDirectory, _clock, _promptPatience, _workStarts);
@@ -670,11 +672,17 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
 
     // Runs a prompt that returns once alta handed it over (--no-wait), and drops its file of attachments when the command ends,
     // also after this request stopped waiting. Null when the command outlived the patience of the phone.
-    private async Task<MobileAltaResult?> RunPromptAsync(IReadOnlyList<string> args, string? text, string? attachmentFile)
+    private Task<MobileAltaResult?> RunPromptAsync(IReadOnlyList<string> args, string text, string? attachmentFile)
     {
         var run = MobileAlta.RunAsync(alta, args, text, CancellationToken.None);
         if (attachmentFile is not null)
             _ = run.ContinueWith(static (_, path) => Delete((string)path!), attachmentFile, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        return WithinPatienceAsync(run);
+    }
+
+    // What a command that hands something over gave, or null when it outlived the patience of the phone: it goes on all the same.
+    private async Task<MobileAltaResult?> WithinPatienceAsync(Task<MobileAltaResult> run)
+    {
         using var patience = new CancellationTokenSource();
         var waited = Task.Delay(_promptPatience, _clock, patience.Token);
         if (await Task.WhenAny(run, waited).ConfigureAwait(false) != run) return null;

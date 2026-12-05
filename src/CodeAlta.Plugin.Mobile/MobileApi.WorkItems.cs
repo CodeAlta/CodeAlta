@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 
 namespace CodeAlta.Plugin.Mobile;
@@ -104,25 +105,43 @@ internal sealed partial class MobileApi
     internal async Task<JsonObject?> StartWorkItemAsync(string projectId, string kind, string id, JsonObject body, CancellationToken cancellationToken)
     {
         if (UnknownTier(body)) return Error("Unknown tier.");
-        // One start at a time: the next one finds the item given to its session, and starts nothing.
-        await _workStarts.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // The item as alta names it: one start of an item is one, whatever the phone named it by.
+        if (await ReadWorkItemAsync(projectId, kind, id, cancellationToken).ConfigureAwait(false) is not { } named) return null;
+        var itemId = MobileAlta.Text(named.Record, "id")!;
+        var start = $"{named.Project.Id}\n{kind}\n{itemId}";
+        // One start of an item at a time, from here until it succeeded or failed: another one meanwhile starts nothing.
+        if (!_workStarts.TryAdd(start, 0)) return Error("It is being started.");
+        var giving = false;
         try
         {
-            // Everything is checked before the session is created: a refusal leaves no empty session behind.
-            if (await ReadWorkItemAsync(projectId, kind, id, cancellationToken).ConfigureAwait(false) is not { } shown) return null;
+            // Read again, now that no other start runs: one that just ended gave the item to its session. Everything is checked
+            // before the session is created, so that a refusal leaves no empty session behind.
+            if (await ReadWorkItemAsync(named.Project.Id, kind, itemId, cancellationToken).ConfigureAwait(false) is not { } shown) return null;
             var item = await DescribeWorkItemAsync(shown.Project, kind, shown.Record, cancellationToken).ConfigureAwait(false);
             if ((string?)item["stage"] is "running") return Error("A session already carries it out.");
             if ((string?)item["stage"] is "closed") return Error("It is closed: reopen it first.");
 
             var (sessionId, createError) = await CreateSessionAsync(shown.Project, body).ConfigureAwait(false);
             if (sessionId is null) return Error(createError!);
-            var given = await RunPromptAsync([kind, "give", (string)item["id"]!, "--project", shown.Project.Id, "--session", sessionId], null, null).ConfigureAwait(false);
+            // Not tied to the request, as a prompt: the phone stops waiting for a command that takes long, and the start goes on.
+            // Its end, whatever it is, is what lets the item be started again: by then alta recorded the session, or gave nothing.
+            var give = MobileAlta.RunAsync(alta, [kind, "give", itemId, "--project", shown.Project.Id, "--session", sessionId], null, CancellationToken.None);
+            giving = true;
+            _ = give.ContinueWith(static (ended, state) =>
+            {
+                var (starts, started) = ((ConcurrentDictionary<string, byte>, string))state!;
+                starts.TryRemove(started, out byte _);
+                // What it failed with was told to the phone that waited, or to nobody.
+                _ = ended.Exception;
+            }, (_workStarts, start), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            var given = await WithinPatienceAsync(give).ConfigureAwait(false);
             if (given is null) return new JsonObject { ["id"] = sessionId, ["pending"] = true, ["error"] = null };
             return new JsonObject { ["id"] = sessionId, ["sendError"] = given.Error, ["error"] = null };
         }
         finally
         {
-            _workStarts.Release();
+            // A start that ended before anything was given: refused, or its session not created.
+            if (!giving) _workStarts.TryRemove(start, out _);
         }
     }
 
