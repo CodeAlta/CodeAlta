@@ -184,6 +184,10 @@ internal sealed class AcpFakeConnection
         var completion = new TaskCompletionSource<JsonNode?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = completion;
         var task = SendAndAwaitAsync(id, method, parameters, completion);
+        // A test that ends before its client answers never awaits this task: its time limit must not come back
+        // later as an unobserved exception, in the test that then listens for those.
+        _ = task.ContinueWith(static failed => _ = failed.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         return (id, task);
 
         async Task<JsonNode?> SendAndAwaitAsync(long requestId, string requestMethod, JsonObject requestParams, TaskCompletionSource<JsonNode?> tcs)
