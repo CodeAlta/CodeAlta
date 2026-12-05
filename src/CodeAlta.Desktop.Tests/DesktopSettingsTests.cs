@@ -218,6 +218,28 @@ public sealed class DesktopSettingsTests
     }
 
     [TestMethod]
+    public void ChangesOfTwoCallersToldAsOne_NameNoOne()
+    {
+        using var fixture = Fixture.Create();
+        var other = new AltaSettingOrigin(AltaSettingOrigins.Agent, "session-2", null);
+        var events = new List<SettingsEvent>();
+        using var watch = fixture.Settings.Watch(null, events.Add);
+
+        // One session adds a policy, then another adds one and removes it: what is left is the work of the first alone.
+        fixture.Settings.Announce("sessions.archive_policies", Value("""[{"labels":["x"]}]"""), Value("[]"), Agent);
+        fixture.Settings.Announce("sessions.archive_policies", Value("""[{"labels":["x"]},{"labels":["y"]}]"""), Value("""[{"labels":["x"]}]"""), other);
+        fixture.Settings.Announce("sessions.archive_policies", Value("""[{"labels":["x"]}]"""), Value("""[{"labels":["x"]},{"labels":["y"]}]"""), other);
+        Assert.AreEqual("session-1", events[0].SessionId);
+        Assert.AreEqual(("[]", """[{"labels":["x"]}]""", (string?)null), (events[2].Previous, events[2].Value, events[2].SessionId), "The second session did not add x.");
+
+        // The changes of one session told as one are told of that session.
+        fixture.Settings.Told(events[2].Change!);
+        fixture.Settings.Announce("sessions.archive_policies", Value("[]"), Value("""[{"labels":["x"]}]"""), other);
+        fixture.Settings.Announce("sessions.archive_policies", Value("""[{"labels":["z"]}]"""), Value("[]"), other);
+        Assert.AreEqual(("""[{"labels":["x"]}]""", """[{"labels":["z"]}]""", "session-2"), (events[4].Previous, events[4].Value, events[4].SessionId));
+    }
+
+    [TestMethod]
     public async Task APageThatStartsWatching_IsGivenEveryChangeTheHostKeeps()
     {
         using var fixture = Fixture.Create();

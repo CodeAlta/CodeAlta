@@ -54,6 +54,8 @@ internal sealed class DesktopSettings : IAltaSettings
     private readonly List<SettingsEvent> _untold = [];
     // One change of a setting of the host at a time: each reads the value before and after its own write.
     private readonly SemaphoreSlim _hostWrites = new(1, 1);
+    // One change by anyone but the window at a time, from its write to its announcement.
+    private readonly SemaphoreSlim _toldInOrder = new(1, 1);
     private IDesktopSettingsExtension? _plugins;
 
     /// <summary>Creates the registry over the catalog and the bindings of the host.</summary>
@@ -155,6 +157,22 @@ internal sealed class DesktopSettings : IAltaSettings
             if (SettingValues.Check(setting, checkedValue, choices, out normalized) is { } error) return new(AltaSettingStatus.Invalid, null, null, error);
         }
 
+        // A change someone but the window makes is written and told as one step, one such change at a time: the window
+        // is told of them in the order they are written, also when two of them are made at once.
+        if (!origin.IsWindow) await _toldInOrder.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await WriteAndAnnounceAsync(setting, value, normalized, choices, projectId, origin, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!origin.IsWindow) _toldInOrder.Release();
+        }
+    }
+
+    private async ValueTask<AltaSettingWrite> WriteAndAnnounceAsync(AltaSettingDescriptor setting, JsonElement? value, JsonElement normalized,
+        IReadOnlyList<AltaSettingChoice>? choices, string? projectId, AltaSettingOrigin origin, CancellationToken cancellationToken)
+    {
         AltaSettingWrite result;
         if (setting.Plugin is not null)
         {
@@ -204,13 +222,15 @@ internal sealed class DesktopSettings : IAltaSettings
     /// <param name="watcher">What receives the events.</param>
     internal IDisposable Watch(string? label, Action<SettingsEvent> watcher)
     {
-        var registration = _watchers.Watch(label, watcher);
-        if (!string.IsNullOrWhiteSpace(label) && label != DesktopWindows.MainLabel) return registration;
-        // What no page has said it showed is given again, with its Undo: a page shows a change once, by its id.
-        SettingsEvent[] untold;
-        lock (_gate) untold = [.. _untold];
-        foreach (var change in untold) watcher(change);
-        return registration;
+        if (!string.IsNullOrWhiteSpace(label) && label != DesktopWindows.MainLabel) return _watchers.Watch(label, watcher);
+        // What no page has said it showed is given again, with its Undo: a page shows a change once, by its id. The page
+        // starts watching and is given what is kept in one step, so that a change made meanwhile comes after, never before.
+        lock (_gate)
+        {
+            var registration = _watchers.Watch(label, watcher);
+            foreach (var change in _untold) watcher(change);
+            return registration;
+        }
     }
 
     /// <summary>Takes note that a page of the main window showed a change to the user: it is not given to a page again.</summary>
@@ -348,16 +368,24 @@ internal sealed class DesktopSettings : IAltaSettings
             var before = _untold.FindIndex(kept => string.Equals(kept.Id, change.Id, StringComparison.Ordinal) && string.Equals(kept.ProjectId, change.ProjectId, StringComparison.Ordinal));
             if (before >= 0)
             {
-                if (string.Equals(_untold[before].Value, change.Previous, StringComparison.Ordinal)) change = change with { Previous = _untold[before].Previous };
+                var kept = _untold[before];
+                if (string.Equals(kept.Value, change.Previous, StringComparison.Ordinal))
+                {
+                    // Changes of two callers told as one are told of no one: neither made all of what the change says.
+                    var sameCaller = string.Equals(kept.Origin, change.Origin, StringComparison.Ordinal) && string.Equals(kept.SessionId, change.SessionId, StringComparison.Ordinal)
+                        && string.Equals(kept.Who, change.Who, StringComparison.Ordinal);
+                    change = sameCaller ? change with { Previous = kept.Previous } : change with { Previous = kept.Previous, SessionId = null, Who = null };
+                }
+
                 _untold.RemoveAt(before);
             }
 
             // A window that never answers does not make the host keep changes without end.
             if (_untold.Count == MaximumUntold) _untold.RemoveAt(0);
             _untold.Add(change);
+            // Given under the same lock as a page that starts watching is given what is kept: in the order of the changes.
+            _watchers.Publish(change, DesktopWindows.MainLabel);
         }
-
-        _watchers.Publish(change, DesktopWindows.MainLabel);
     }
 
     private void OnPluginsChanged()
