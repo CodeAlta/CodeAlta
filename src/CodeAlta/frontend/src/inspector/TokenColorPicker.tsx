@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { Button, InputGroup, PopoverNext, Tab, Tabs, Tag } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
+import { formatLocale } from "../localization";
+import { useShellLanguage } from "../shellLanguage";
 import { computeApcaLc, computeWcagRatio, parseCssColor, rgbaToHex, type InspectorTokenOption } from "./types";
 
 /**
@@ -40,6 +42,7 @@ export function TokenColorPicker({
   onCommit: (nextValue: string) => void;
   onCancel?: () => void;
 }>) {
+  const { locale } = useShellLanguage();
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"tokens" | "custom">(isAlias || tokens.length > 0 ? "tokens" : "custom");
   const [query, setQuery] = useState("");
@@ -61,6 +64,10 @@ export function TokenColorPicker({
   const hasLiveRatio = typeof liveRatio === "number" && Number.isFinite(liveRatio);
   const hasLiveApca = typeof liveApca === "number" && Number.isFinite(liveApca);
   const wcagPass = hasLiveRatio && liveRatio >= requiredRatio;
+  const regional = useMemo(() => formatLocale(locale), [locale]);
+  const ratioText = hasLiveRatio ? liveRatio.toLocaleString(regional, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "";
+  const requiredText = hasLiveRatio ? requiredRatio.toLocaleString(regional, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : "";
+  const apcaText = hasLiveApca ? liveApca.toLocaleString(regional, { maximumFractionDigits: 0, signDisplay: liveApca > 0 ? "always" : "auto" }) : "";
 
   const filteredTokens = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -195,11 +202,11 @@ export function TokenColorPicker({
                 {hasLiveRatio ? (
                   <>
                     <Tag minimal intent={wcagPass ? "success" : "danger"} className="ca-contrast-tag">
-                      WCAG {liveRatio.toFixed(2)}:1 {wcagPass ? "AA" : `(< ${requiredRatio.toFixed(1)})`}
+                      WCAG {ratioText}:1 {wcagPass ? "AA" : `(< ${requiredText})`}
                     </Tag>
                     {hasLiveApca && (
                       <span className="ca-apca-advisory" title="Advisory APCA W3 0.0.98G-4g perceptual lightness contrast">
-                        APCA Lc {liveApca > 0 ? `+${liveApca.toFixed(0)}` : liveApca.toFixed(0)} (advisory)
+                        APCA Lc {apcaText} (advisory)
                       </span>
                     )}
                   </>
@@ -229,7 +236,7 @@ export function TokenColorPicker({
         {hasLiveRatio && (
           <span
             className={`ca-contrast-pill ${wcagPass ? "is-pass" : "is-fail"}`}
-            title={`WCAG 2.2 AA contrast ${liveRatio.toFixed(2)}:1 (requires ${requiredRatio.toFixed(1)}:1)${hasLiveApca ? ` · APCA Lc ${liveApca > 0 ? `+${liveApca.toFixed(0)}` : liveApca.toFixed(0)} (advisory)` : ""}`}
+            title={`WCAG 2.2 AA contrast ${ratioText}:1 (requires ${requiredText}:1)${hasLiveApca ? ` · APCA Lc ${apcaText} (advisory)` : ""}`}
           >
             {wcagPass ? (liveRatio >= 7.0 ? "AAA" : "AA") : "FAIL"}
           </span>

@@ -25,14 +25,14 @@ export function isFiniteNumber(value: unknown): value is number {
 }
 
 /** Formats a normative WCAG 2.2 AA ratio safely even when omitted (`undefined`) or `null` in serialized JSON. */
-export function formatWcagRatio(ratio: number | null | undefined): string {
-  return isFiniteNumber(ratio) ? `${ratio.toFixed(2)}:1` : "n/a";
+export function formatWcagRatio(ratio: number | null | undefined, locale?: string): string {
+  return isFiniteNumber(ratio) ? `${ratio.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}:1` : "n/a";
 }
 
 /** Formats an advisory APCA Lc score safely, returning null when unavailable. */
-export function formatApcaLc(apcaLc: number | null | undefined): string | null {
+export function formatApcaLc(apcaLc: number | null | undefined, locale?: string): string | null {
   if (!isFiniteNumber(apcaLc)) return null;
-  return apcaLc > 0 ? `Lc +${apcaLc.toFixed(0)}` : `Lc ${apcaLc.toFixed(0)}`;
+  return `Lc ${apcaLc.toLocaleString(locale, { maximumFractionDigits: 0, signDisplay: apcaLc > 0 ? "always" : "auto" })}`;
 }
 
 /** Returns true when a contrast audit row requires attention (failure, manual review, or narrow < +0.5 margin). */
