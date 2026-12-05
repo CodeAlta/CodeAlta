@@ -140,6 +140,8 @@ public sealed class MachineNewSessionTests
             "scripted", ScriptedFleetProvider.Model), token);
         Assert.AreEqual("ok", created.Status, created.Message);
         var id = created.SessionId!;
+        // The listing can say idle before the first prompt's owned command has released its admission.
+        await fixture.Host.RuntimeService.WhenSettledAsync(id, token).WithinAsync(Patience);
         await WaitForAsync(() => host.Listing.Sessions.SingleOrDefault(session => session.Id == id) is { State: "idle", ProjectId: not null }, "the session to be idle", token);
         var title = host.Listing.Sessions.Single(session => session.Id == id).Title;
         MachineDeleteSessionRequest Ask(string key, string sessionId, string shown) => new(epoch, machine.DeviceId, key, sessionId, shown);
