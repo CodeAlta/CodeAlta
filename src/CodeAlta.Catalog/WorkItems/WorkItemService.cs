@@ -555,6 +555,32 @@ public sealed partial class WorkItemService
                 string.IsNullOrWhiteSpace(selection.ModelId) ? null : selection.ModelId.Trim(),
                 string.IsNullOrWhiteSpace(selection.ReasoningEffort) ? null : selection.ReasoningEffort.Trim().ToLowerInvariant());
 
+    /// <summary>
+    /// Records that a session starts the work of an item, whoever started it: the window, a command or another device. A
+    /// task that was set aside or closed waits again, since it is being done, and the session is the one that carries the
+    /// item out: from then on the item is in progress, and nothing offers to start it a second time.
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <param name="kind">One of <see cref="WorkItemKinds"/>.</param>
+    /// <param name="id">The id of the item.</param>
+    /// <param name="sessionId">The session that carries the item out.</param>
+    /// <param name="acknowledge">Whether the user has seen it start, as for <see cref="SetRunner(string, string, string, string?, bool)"/>.</param>
+    /// <returns>False when the status of the task could not be written: no session is recorded.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="sessionId"/> is blank, or the item is not a task or a plan of a project.</exception>
+    public bool StartWork(ProjectDescriptor project, string kind, string id, string sessionId, bool acknowledge = true)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        if (kind == WorkItemKinds.Task && GetTask(project, id) is { Status: not WorkTaskStatus.Pending } && !SetTaskStatus(project, id, WorkTaskStatus.Pending))
+        {
+            return false;
+        }
+
+        SetRunner(project.Id, kind, id, sessionId, acknowledge);
+        return true;
+    }
+
     /// <summary>Records the session that carries an item out.</summary>
     /// <param name="projectId">The project.</param>
     /// <param name="kind">One of <see cref="WorkItemKinds"/>.</param>

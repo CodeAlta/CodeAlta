@@ -382,16 +382,60 @@ public sealed class WorkItemHostTests
         Assert.AreEqual(("orchestrator", new SessionStartTier(ModelTier.Quick, false, null)), (starter.Model!.AgentPromptId, starter.Model.Tier));
     }
 
+    [TestMethod]
+    public async Task ATaskSetAside_IsInProgressOnceItsWorkStarts_FromTheTabAndInItsSession()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var starter = new RecordingStarter();
+        // The page's service over the runner of the application, with a starter that creates no real session.
+        var rpc = new WorkItemsService(fixture.Items, fixture.Projects, new WorkItemRunner(starter, fixture.Items), Epoch);
+        string Later(string title)
+        {
+            var id = fixture.Items.CreateTask(fixture.Project, new WorkTaskDraft(title, null, null, "Body."), proposedBy: null).Task!.Id;
+            Assert.IsTrue(fixture.Items.SetTaskStatus(fixture.Project, id, WorkTaskStatus.Later));
+            return id;
+        }
+
+        async Task<WorkItemRow> RowAsync(string id) => (await rpc.ListAsync(new(Epoch), default)).Projects.Single().Tasks.Single(row => row.Id == id);
+        var (inTab, here, refused) = (Later("Started from the tab"), Later("Done in its session"), Later("Not started"));
+
+        // Start in a new session, from the tab: the task leaves the backlog at once, with its session, and is not offered again
+        // while the agent has not yet said that it does it.
+        var started = await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", inTab, "start_session"), default);
+        Assert.AreEqual(("ok", "new-session"), (started.Status, started.SessionId));
+        Assert.AreEqual(("pending", "new-session"), ((await RowAsync(inTab)).Status, (await RowAsync(inTab)).Runner));
+
+        // Do it in this session: the same, for the session that shows it.
+        var given = await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", here, "start_here", SessionId: "session-of-the-user"), default);
+        Assert.AreEqual("ok", given.Status);
+        Assert.AreEqual(("pending", "session-of-the-user"), ((await RowAsync(here)).Status, (await RowAsync(here)).Runner));
+
+        // A start that was refused starts nothing: the task stays where it was.
+        starter.Problem = "No model provider is enabled.";
+        Assert.AreEqual("refused", (await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", refused, "start_session"), default)).Status);
+        Assert.AreEqual(("later", (string?)null), ((await RowAsync(refused)).Status, (await RowAsync(refused)).Runner));
+
+        // A plan keeps the status its file says: its session alone says that it is carried out.
+        starter.Problem = null;
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(WorkItemFiles.PlansDirectory(fixture.Project.ProjectPath)).FullName, "a-plan.md"), "---\ntitle: A plan\nstatus: approved\n---\n# A plan\n");
+        Assert.AreEqual("ok", (await rpc.ActAsync(new(Epoch, fixture.Project.Id, "plan", "a-plan", "start_session"), default)).Status);
+        var plan = (await rpc.ListAsync(new(Epoch), default)).Projects.Single().Plans.Single();
+        Assert.AreEqual(("approved", "new-session"), (plan.Status, plan.Runner));
+    }
+
     private sealed class RecordingStarter : ISessionStarter
     {
         internal string? Like { get; private set; }
 
         internal SessionStartModel? Model { get; private set; }
 
+        /// <summary>Why the next starts are refused; null when they create their session.</summary>
+        internal string? Problem { get; set; }
+
         public Task<SessionStartResult> StartAsync(ProjectDescriptor project, string title, Func<string, string> prompt, bool worktree, string? likeSessionId, string origin, SessionStartModel? model)
         {
             (Like, Model) = (likeSessionId, model);
-            return Task.FromResult(new SessionStartResult("new-session", null));
+            return Task.FromResult(Problem is null ? new SessionStartResult("new-session", null) : new SessionStartResult(null, Problem));
         }
     }
 

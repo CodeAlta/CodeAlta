@@ -178,7 +178,7 @@ internal sealed class WorkItemsService
                 if (request.SessionId is null) return new("invalid_request");
                 if (_items.GetHandover(project, request.Kind, request.Id) is not { } handover) return new("not_found");
                 var prompt = handover.Prompt(request.WorkingDirectory is { Length: > 0 } folder && Path.IsPathFullyQualified(folder) ? folder : project.ProjectPath);
-                _items.SetRunner(project.Id, request.Kind, request.Id, request.SessionId);
+                if (!_items.StartWork(project, request.Kind, request.Id, request.SessionId)) return new("write_failed");
                 // A plan is carried out by the default agent, whatever the session was planning with.
                 return new("ok") { SessionId = request.SessionId, Prompt = prompt, AgentPromptId = task ? null : "default" };
             }

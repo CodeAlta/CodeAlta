@@ -529,16 +529,10 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         bool Start()
         {
-            if (task.Status != WorkTaskStatus.Pending && !items.SetTaskStatus(project, taskId, WorkTaskStatus.Pending))
-            {
-                return false;
-            }
-
             // A task the session proposed itself keeps its card, which now says that the session works on it: the
             // user did not start it, and sees that it started.
             var proposed = string.Equals(items.GetLink(project.Id, WorkItemKinds.Task, taskId)?.ProposedBy, session, StringComparison.Ordinal);
-            items.SetRunner(project.Id, WorkItemKinds.Task, taskId, session, acknowledge: !proposed);
-            return true;
+            return items.StartWork(project, WorkItemKinds.Task, taskId, session!, acknowledge: !proposed);
         }
     }
 
@@ -736,14 +730,12 @@ internal sealed partial class BuiltInAltaCommandContributor
             return sent;
         }
 
-        // As `alta task start` by that session: a task that was set aside or closed waits again, and the session does it. Until
-        // then it would still be offered to start, and a second session would be given it.
-        if (kind == WorkItemKinds.Task && items.GetTask(project, itemId) is { Status: not WorkTaskStatus.Pending })
+        // The prompt is with the session: whether or not the file of a task that was set aside could be written, it does the item.
+        if (!items.StartWork(project, kind, itemId, session.SessionId))
         {
-            items.SetTaskStatus(project, itemId, WorkTaskStatus.Pending);
+            items.SetRunner(project.Id, kind, itemId, session.SessionId);
         }
 
-        items.SetRunner(project.Id, kind, itemId, session.SessionId);
         // A session nobody named is named for what it does, as the one the Work items tab creates: once it took the item, never
         // when the send was refused. The item is given whether or not the provider of the session lets it be named now.
         try

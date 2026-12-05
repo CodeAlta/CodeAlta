@@ -55,7 +55,7 @@ internal sealed class WorkItemRunner : IWorkItemRunner
 
         var started = await _starter.StartAsync(project, handover.SessionTitle, handover.Prompt,
             worktree, likeSessionId, "workitem", Model(new(asked, _items.GetLink(project.Id, kind, id)?.RunsWith))).ConfigureAwait(false);
-        if (started is { Problem: null, SessionId: { } sessionId }) _items.SetRunner(project.Id, kind, id, sessionId);
+        if (started is { Problem: null, SessionId: { } sessionId }) _items.StartWork(project, kind, id, sessionId);
         return new(started.SessionId, started.Problem, started.Reason);
 
         SessionStartModel Model(SessionStartModel model) => settings?.Apply(model) ?? model;
