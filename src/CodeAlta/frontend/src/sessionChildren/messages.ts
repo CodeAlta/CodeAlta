@@ -56,6 +56,18 @@ export const sessionChildrenMessages = {
   "A session of this tree is at work. Wait for it to finish.": ["Una sesión de este árbol está en curso. Espera a que termine.",
     "Une session de cet arbre est au travail. Attendez qu'elle ait fini.", "Eine Sitzung dieses Baums arbeitet. Warte, bis sie fertig ist.",
     "このツリーのセッションが作業中です。終わるまで待ってください。", "此树中的一个会话正在工作。请等待它完成。"],
+  "A session in this tree has queued prompts. Wait for them to send or remove them before deleting.": [
+    "Una sesión de este árbol tiene mensajes en cola. Espera a que se envíen o quítalos antes de eliminar.",
+    "Une session de cet arbre a des messages en attente. Attendez leur envoi ou retirez-les avant de supprimer.",
+    "Eine Sitzung in diesem Baum hat Prompts in der Warteschlange. Warte auf den Versand oder entferne sie vor dem Löschen.",
+    "このツリー内のセッションに送信待ちのプロンプトがあります。送信を待つか、キューから取り除いてから削除してください。",
+    "此树中的一个会话有排队的提示。请等待发送或移除它们，然后再删除。"],
+  "This session tree has conflicting parent links. Nothing was deleted.": [
+    "Las relaciones entre sesiones de este árbol son contradictorias. No se eliminó nada.",
+    "Les liens de parenté de cet arbre de sessions sont contradictoires. Rien n'a été supprimé.",
+    "Dieser Sitzungsbaum enthält widersprüchliche Elternbeziehungen. Es wurde nichts gelöscht.",
+    "このセッションツリーの親へのリンクが矛盾しています。何も削除されていません。",
+    "此会话树中的父会话关系有冲突。未删除任何内容。"],
   "The session, its title or its project changed. Check it again before deleting.": ["La sesión, su título o su proyecto cambiaron. Revísala antes de eliminar.",
     "La session, son titre ou son projet a changé. Vérifiez-la avant de supprimer.", "Die Sitzung, ihr Titel oder ihr Projekt hat sich geändert. Prüfe sie vor dem Löschen erneut.",
     "セッション、そのタイトル、またはプロジェクトが変わりました。削除する前にもう一度確認してください。", "会话、其标题或其项目已更改。删除前请再次检查。"],

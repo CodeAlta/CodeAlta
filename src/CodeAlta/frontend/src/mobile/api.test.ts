@@ -132,6 +132,22 @@ test("an empty body is an empty answer, an error status carries the server's err
   await assert.rejects(api.archive("e"), (error: Error) => error.message === "Refused.", "a command whose answer says it failed is a failure");
 });
 
+test("rename sends the title and delete names the session, both encoded; a refusal is a failure", async () => {
+  const { fetch, calls } = server({
+    "/api/sessions/a%2Fb/rename": [[200, JSON.stringify({ ok: true, error: null })]],
+    "/api/sessions/a%2Fb/delete": [[200, JSON.stringify({ ok: true, error: null })]],
+    "/api/sessions/c/delete": [[200, JSON.stringify({ ok: false, error: "Session 'c' is at work." })]],
+  });
+  const api = createApi({ fetch, store: memoryStore(), onSignedOut: () => { } });
+  await api.rename("a/b", "A new title");
+  await api.remove("a/b");
+  assert.deepEqual(calls.map(call => [call.method, call.url, call.body]), [
+    ["POST", "/api/sessions/a%2Fb/rename", { title: "A new title" }],
+    ["POST", "/api/sessions/a%2Fb/delete", {}],
+  ]);
+  await assert.rejects(api.remove("c"), /is at work/);
+});
+
 test("a new session needs an id, and its send error is an answer, not a failure", async () => {
   const { fetch, calls } = server({ "/api/sessions": [[200, JSON.stringify({ id: "s1", sendError: "busy" })], [200, JSON.stringify({ error: "No such project." })]] });
   const api = createApi({ fetch, store: memoryStore(), onSignedOut: () => { } });

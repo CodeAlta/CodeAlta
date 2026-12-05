@@ -147,11 +147,13 @@ test("the sessions of other machines are deleted by their machines first, and a 
 });
 
 test("every refusal is told in the words of the window, in every language", () => {
-  for (const code of ["descendants_changed", "session_in_use", "session_missing", "delete_partial", "busy", "stale_epoch", "closed", "read_failed", "delete_unconfirmed"]) {
+  for (const code of ["descendants_changed", "session_in_use", "queue_pending", "invalid_lineage", "session_missing", "delete_partial", "busy", "stale_epoch", "closed", "read_failed", "delete_unconfirmed"]) {
     const key = sessionTreeMessage(code);
     assert.notEqual(translate("fr", key), key, code);
   }
   assert.match(sessionTreeMessage("descendants_changed"), /changed/);
+  assert.match(sessionTreeMessage("queue_pending"), /queued prompts/);
+  assert.match(sessionTreeMessage("invalid_lineage"), /parent links/);
 });
 
 test("the sessions a tree deletion deletes include the descendants the window does not show, as far as it knows them", () => {

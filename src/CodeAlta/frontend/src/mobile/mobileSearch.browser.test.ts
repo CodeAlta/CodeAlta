@@ -140,6 +140,8 @@ test("the phone searches the sessions of the computer from the list, and a messa
     await waitFor(`${readOnly} && document.querySelector(".readonly-text").textContent === "This session is archived." && !document.querySelector(".readonly-restore").hidden`, "Restore in place of the prompt");
     assert.equal(await hidden("#prompt"), true, "no prompt to an archived session");
     assert.equal(await evaluate(`document.getElementById("menu-archive").hidden`), true, "the menu does not offer to archive it again");
+    assert.equal(await evaluate(`document.getElementById("menu-rename").hidden && document.getElementById("menu-delete").hidden`), true,
+      "rename and delete also require a restored session");
     assert.ok(!server.requests.some(request => request.path === "/api/sessions/old/restore"), "opened, not restored");
     await shot("search-archived-session.png");
     await click(".readonly-restore");
@@ -147,6 +149,8 @@ test("the phone searches the sessions of the computer from the list, and a messa
     assert.ok(server.requests.some(request => request.path === "/api/sessions/old/restore"));
     assert.ok(server.state.sessions.some(s => s.id === "old"));
     assert.equal(await evaluate(`document.getElementById("menu-archive").hidden`), false, "a restored session can be archived again");
+    assert.equal(await evaluate(`document.getElementById("menu-rename").hidden || document.getElementById("menu-delete").hidden`), false,
+      "the restored local session can be renamed or deleted");
     await click("#back");
     await waitFor(`!document.querySelector("${bar}").hidden`, "the search again");
     await click(`${bar} .find-bar-close`);

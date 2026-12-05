@@ -267,6 +267,10 @@ export function createApi(options: Readonly<{ fetch: FetchLike; store: KeyValueS
     archiveChildren: (id: string) => call<{ hasChildren?: boolean; error?: string | null }>("GET", `${session(id)}/archive-children`),
     archive: (id: string, withChildren = false) => command<ActionResult & { changed?: readonly string[] | null }>(`${session(id)}/archive${withChildren ? "?withChildren=true" : ""}`),
     restore: (id: string) => command<ActionResult>(`${session(id)}/restore`),
+    /** Names a session: the title stays until somebody changes it. */
+    rename: (id: string, title: string) => command<ActionResult>(`${session(id)}/rename`, { title }),
+    /** Deletes a session and the sessions below it for good. */
+    remove: (id: string) => command<ActionResult>(`${session(id)}/delete`),
     /** The ask the session waits on; an answer that did not reach it says why in its result, not as an error. */
     ask: (id: string) => call<AskPage>("GET", `${session(id)}/ask`),
     answerAsk: (id: string, request: AskAnswerRequest) => call<AskResult>("POST", `${session(id)}/ask/answer`, request),

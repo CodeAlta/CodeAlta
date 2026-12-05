@@ -127,9 +127,9 @@ test("the top bar holds the commands of each page, its menu the others, and a se
     await evaluate("history.back()");
     await waitFor(`document.querySelector(".session-find").hidden`, "the find bar closed");
 
-    // ---- The menu of a session: New session, Refresh and Archive the session, then the text size and the theme ----
+    // ---- The menu of a session: New session, Refresh, Archive, Rename and Delete the session, then the text size and the theme ----
     await click("#bar-more");
-    assert.deepEqual(await menuItems(), ["New session", "Refresh", "Archive the session", "Install the app"]);
+    assert.deepEqual(await menuItems(), ["New session", "Refresh", "Archive the session", "Rename the session", "Delete the session", "Install the app"]);
     assert.ok(await fits());
     await shot("bar-menu-session.png");
     const before = sessionReads();

@@ -278,6 +278,11 @@ public interface IRemoteChildSessions
     /// <returns>The session of this host that started it, as this host recorded it; null when no session of this host did.</returns>
     string? FindParentOf(string childSessionId);
 
+    /// <summary>Whether a known remote child belongs to one of these local parents.</summary>
+    /// <param name="localParentIds">The local parent session ids.</param>
+    /// <returns>True when the host knows of such a child, even if its machine is not currently reachable.</returns>
+    bool HasChildOf(IReadOnlySet<string> localParentIds);
+
     /// <summary>Starts a session on another machine, as the child of a session of this host.</summary>
     /// <param name="request">The request, with the limits of the parent.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>

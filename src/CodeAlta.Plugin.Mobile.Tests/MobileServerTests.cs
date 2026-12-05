@@ -35,12 +35,25 @@ public sealed partial class MobileServerTests
         using var prompt = await fixture.PostAsync("/api/sessions/old/prompt", new JsonObject { ["text"] = "Continue" });
         Assert.AreEqual(HttpStatusCode.Conflict, prompt.StatusCode);
         Assert.IsEmpty(fixture.Alta.CallsOf("session send"));
+        using var rename = await fixture.PostAsync("/api/sessions/old/rename", new JsonObject { ["title"] = "New title" });
+        using var delete = await fixture.PostAsync("/api/sessions/old/delete", new JsonObject());
+        Assert.AreEqual(HttpStatusCode.Conflict, rename.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Conflict, delete.StatusCode);
+        Assert.IsEmpty(fixture.Alta.CallsOf("session title"));
+        Assert.IsEmpty(fixture.Alta.CallsOf("session delete"));
+
         using var restore = await fixture.PostAsync("/api/sessions/old/restore", new JsonObject());
         Assert.AreEqual(HttpStatusCode.OK, restore.StatusCode);
         Assert.HasCount(1, fixture.Alta.CallsOf("session restore old"));
         using var continued = await fixture.PostAsync("/api/sessions/old/prompt", new JsonObject { ["text"] = "Continue" });
         Assert.AreEqual(HttpStatusCode.OK, continued.StatusCode);
         Assert.HasCount(1, fixture.Alta.CallsOf("session send"));
+        using var renamed = await fixture.PostAsync("/api/sessions/old/rename", new JsonObject { ["title"] = "New title" });
+        using var deleted = await fixture.PostAsync("/api/sessions/old/delete", new JsonObject());
+        Assert.AreEqual(HttpStatusCode.OK, renamed.StatusCode);
+        Assert.AreEqual(HttpStatusCode.OK, deleted.StatusCode);
+        Assert.HasCount(1, fixture.Alta.CallsOf("session title"));
+        Assert.HasCount(1, fixture.Alta.CallsOf("session delete"));
     }
 
     [TestMethod]

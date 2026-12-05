@@ -789,11 +789,16 @@ export function startMobile(window: Window & typeof globalThis) {
     const meta = view ? metaLine(view, { space: true, live: false, dot: false, when: null, now: Date.now(), selection: !!ability.readOnly }) : null;
     const chip = ability.local ? [] : [machineChip(ability.name ?? machineOf(detail.id), ability.state)];
     $("detail-meta").replaceChildren(...chip, ...(meta ? Array.from(meta.querySelector(".meta-facts")!.childNodes) : []));
-    if (barPage === "session") $("menu-archive").hidden = !archivable(detail.id);
+    if (barPage === "session") showSessionActions(detail.id);
     showComposer();
   }
   // Whether the menu of a session offers to archive it: its machine archives from the phone, and it is not archived.
   const archivable = (id: string) => abilityFor(id).offers("archive") && !sessions.view(id)?.archived;
+  const canRenameOrDelete = (id: string) => abilityFor(id).local && !sessions.view(id)?.archived;
+  function showSessionActions(id: string) {
+    $("menu-archive").hidden = !archivable(id);
+    $("menu-rename").hidden = $("menu-delete").hidden = !canRenameOrDelete(id);
+  }
   // The machine of a session of another machine, as the header and the cards say it.
   function machineChip(name: string, state: Machine["state"]): HTMLElement {
     const chip = make("span", `meta-item meta-machine machine-${state}`);
@@ -1890,19 +1895,25 @@ export function startMobile(window: Window & typeof globalThis) {
       if (!(error instanceof SignedOutError)) showToast(`Not archived: ${failureText(error, host)}`);
     } finally { checkingArchive = false; }
   }
-  function doArchive(id: string, withChildren: boolean) {
-    if (detail.id === id) window.location.hash = "#/";
-    const title = sessions.view(id)?.title || "Session";
+  // A session leaves the list while its request (archive, delete) is under way, and comes back when the request fails.
+  function leave<T>(id: string, request: () => Promise<T>, failure: string) {
     sessions.hide(id);
     const item = rowOf(id);
     if (item) window.setTimeout(() => { if (sessions.hidden(id) && item.isConnected) collapse(item); }, 180); else renderList();
-    const archiving = api.archive(id, withChildren).then(result => { sessions.settled(id); scheduleListRead(0); return result; });
-    archiving.catch(error => {
+    const leaving = request().then(result => { sessions.settled(id); scheduleListRead(0); return result; });
+    leaving.catch(error => {
       if (toast?.id === id) hideToast();
       bringBack(id);
       scheduleListRead(0);
-      if (!(error instanceof SignedOutError)) showToast(`Not archived: ${failureText(error, host)}`);
+      if (!(error instanceof SignedOutError)) showToast(`${failure}: ${failureText(error, host)}`);
     });
+    return leaving;
+  }
+  const shortTitle = (title: string) => title.length > 40 ? `${title.slice(0, 39)}…` : title;
+  function doArchive(id: string, withChildren: boolean) {
+    if (detail.id === id) window.location.hash = "#/";
+    const title = sessions.view(id)?.title || "Session";
+    const archiving = leave(id, () => api.archive(id, withChildren), "Not archived");
     const restore = async () => {
       if (toast?.id !== id) return;
       hideToast();
@@ -1917,9 +1928,65 @@ export function startMobile(window: Window & typeof globalThis) {
       await readList();
       bringBack(id);
     };
-    showToast(`Archived “${title.length > 40 ? `${title.slice(0, 39)}…` : title}”`, { label: "Restore", run: () => void restore() });
+    showToast(`Archived “${shortTitle(title)}”`, { label: "Restore", run: () => void restore() });
     toast!.id = id;
   }
+
+  // ---- Rename and delete, from "⋯" beside the prompt ----
+  let renameTarget: string | null = null, deleteTarget: string | null = null;
+  const renameSheet = createSheet(document, $("rename-sheet"), () => { renameTarget = null; });
+  const deleteSheet = createSheet(document, $("delete-sheet"), () => { deleteTarget = null; });
+  const renameInput = $<HTMLInputElement>("rename-title"), renameNote = $("rename-note"), renameSave = $<HTMLButtonElement>("rename-save");
+  let renaming = false;
+  $("menu-rename").addEventListener("click", () => barMenu.close(() => {
+    const id = detail.id;
+    if (!id || !canRenameOrDelete(id)) return;
+    renameTarget = id;
+    renameInput.value = sessions.view(id)?.title ?? "";
+    renameNote.textContent = "";
+    renameSheet.open(renameInput);
+    renameInput.select();
+  }));
+  $("rename-cancel").addEventListener("click", () => renameSheet.close());
+  $("rename-form").addEventListener("submit", event => { event.preventDefault(); void rename(); });
+  async function rename() {
+    const id = renameTarget, title = renameInput.value.trim();
+    if (!id || id !== detail.id || !canRenameOrDelete(id) || renaming) return;
+    if (!title) { renameNote.textContent = "A title is not empty."; return; }
+    if (title === sessions.view(id)?.title) { renameSheet.close(); return; }
+    renaming = true;
+    renameSave.disabled = true;
+    try {
+      await api.rename(id, title);
+    } catch (error) {
+      if (renameTarget === id && !(error instanceof SignedOutError)) renameNote.textContent = `Not renamed: ${failureText(error, host)}`;
+      return;
+    } finally {
+      renaming = false;
+      renameSave.disabled = false;
+    }
+    if (renameTarget === id) renameSheet.close();
+    // The title the server keeps (trimmed, as the desktop keeps it); when this read fails, the next read of the list shows it.
+    try { sessions.applySession(await api.session(id)); } catch { scheduleListRead(0); }
+    if (detail.id === id) showDetailHead();
+    renderList();
+  }
+  $("menu-delete").addEventListener("click", () => barMenu.close(() => {
+    const id = detail.id;
+    if (!id || !canRenameOrDelete(id)) return;
+    deleteTarget = id;
+    $("delete-name").textContent = sessions.view(id)?.title || "Untitled session";
+    deleteSheet.open($("delete-keep"));
+  }));
+  $("delete-keep").addEventListener("click", () => deleteSheet.close());
+  $("delete-confirm").addEventListener("click", () => {
+    const id = deleteTarget;
+    deleteSheet.close();
+    if (!id || id !== detail.id || !canRenameOrDelete(id)) return;
+    const title = sessions.view(id)?.title || "Session";
+    window.location.hash = "#/";
+    void leave(id, () => api.remove(id), "Not deleted").then(() => showToast(`Deleted “${shortTitle(title)}”`), () => { /* said by leave */ });
+  });
 
   // ---- Routes: #/ is the list, #/session/<id> a session, #/new the new-session form ----
   const back = $<HTMLButtonElement>("back");
@@ -1932,6 +1999,10 @@ export function startMobile(window: Window & typeof globalThis) {
     let id: string | null = opened === null ? null : localKey(opened, machines.find(m => m.this)?.deviceId);
     const creating = hash === "#/new" && !signedOut;
     if (signedOut) id = null;
+    if (id !== detail.id) {
+      renameSheet.close();
+      deleteSheet.close();
+    }
     const returning = !id && !creating && $("home").hidden;
     // What shows changed under the menu: it closes, and the bar takes the commands of this page.
     barMenu.dismiss();
@@ -1971,8 +2042,7 @@ export function startMobile(window: Window & typeof globalThis) {
     $("search").hidden = signedOut || page !== "home";
     showFilterButton();
     for (const item of Array.from(document.querySelectorAll<HTMLElement>("#bar-menu [data-in-session]"))) item.hidden = !session;
-    // A machine that does not archive from the phone leaves the command out, as an archived session does.
-    if (session && id && !archivable(id)) $("menu-archive").hidden = true;
+    if (session && id) showSessionActions(id);
     if (!session) showWholeTitle(false);
   }
   const plus = $("new");

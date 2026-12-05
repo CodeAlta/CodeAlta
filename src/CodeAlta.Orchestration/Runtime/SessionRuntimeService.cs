@@ -1064,8 +1064,21 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="sessionId" /> is blank, or <paramref name="title" /> cannot be given (<see cref="SessionTitleError" />).</exception>
     /// <exception cref="ObjectDisposedException">The runtime is closing.</exception>
-    public async Task<SessionTitleState?> SetSessionTitleAsync(string sessionId, string? title, bool changeMode, AgentSessionTitleMode? mode,
+    public Task<SessionTitleState?> SetSessionTitleAsync(string sessionId, string? title, bool changeMode, AgentSessionTitleMode? mode,
         CancellationToken cancellationToken = default)
+        => SetSessionTitleAsync(sessionId, title, changeMode, mode, authorize: null, cancellationToken);
+
+    /// <summary>Changes the title or its mode only if the caller is allowed to change the session as it now stands.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="title">The chosen title; null to leave it.</param>
+    /// <param name="changeMode">Whether to set the mode.</param>
+    /// <param name="mode">The mode; null to follow the setting.</param>
+    /// <param name="authorize">Checks the session's current scope in its actor with its write lease held.</param>
+    /// <param name="cancellationToken">Stops waiting; what was started is completed.</param>
+    /// <returns>The new title state, or null if the session is missing or not authorized.</returns>
+    /// <exception cref="ArgumentException">The session id is blank or the title is invalid.</exception>
+    public async Task<SessionTitleState?> SetSessionTitleAsync(string sessionId, string? title, bool changeMode, AgentSessionTitleMode? mode,
+        Func<SessionViewDescriptor, ValueTask<bool>>? authorize, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         if (title is not null && SessionTitleError(title) is { } error) throw new ArgumentException(error, nameof(title));
@@ -1078,9 +1091,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 {
                     // An attachment that is being made reads what is saved: it is waited for, then told.
                     if (_transitions.TryGetValue(sessionId, out var pending)) return ((Task?)pending, (SessionTitleState?)null);
+                    using var authorizationLease = authorize is null ? null : HoldForWrite(sessionId);
                     var session = await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false);
-                    if (session is null) return (null, null);
-                    using var lease = HoldForWrite(sessionId);
+                    if (session is null || authorize is not null && !await authorize(session).ConfigureAwait(false)) return (null, null);
+                    using var lease = authorize is null ? HoldForWrite(sessionId) : null;
                     var store = _sessionViewCatalog.JournalStore.CreateSessionStore();
                     if (_entries.TryGetValue(sessionId, out var entry) && (entry.IsTerminated || entry.Attachment.IsRetiring)) entry = null;
                     if (changeMode)

@@ -498,6 +498,11 @@ textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset:
 .sheet-panel .confirm-actions .ghost { border: 1px solid var(--line); background: var(--panel-2); }
 .sheet-panel .confirm-actions .primary { background: var(--accent); color: #fff; }
 .sheet-panel .confirm-actions .danger { background: var(--red); color: #fff; }
+.sheet-panel .confirm-actions .primary { background: var(--accent); color: #fff; }
+.bar-menu-item.danger-text, .bar-menu-item.danger-text svg { color: var(--red); }
+#rename-title { min-height: 44px; padding: 0 .75rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: max(16px, 1rem); }
+#rename-note:empty { display: none; }
+#delete-name { font-weight: 600; overflow-wrap: anywhere; }
 
 /* The selection of a prompt, on the line of its buttons: a chip with the model and its effort (it opens the model sheet), and "⋯"
    with the agent prompt when it is not the default one and a mark of what else is set (it opens the options). The chip shrinks

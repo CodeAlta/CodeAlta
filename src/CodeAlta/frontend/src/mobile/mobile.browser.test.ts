@@ -574,6 +574,39 @@ test("the phone page signs in from its link, lists and follows sessions, opens, 
     await evaluate(tapMenuItem("[data-theme-choice=dark]"));
     await evaluate("location.hash = '#/'");
 
+    // Rename and delete from the "⋯" beside the prompt: the new title shows at once, a delete asks first, then the session leaves for good.
+    await evaluate("location.hash = '#/session/new1'");
+    await waitFor(`document.querySelector('#detail-title').textContent === "New: Make it faster"`, "the session to rename");
+    await click("#bar-more");
+    await waitFor(shown("#menu-rename"), "the menu of the session");
+    await evaluate(tapMenuItem("#menu-rename"));
+    await waitFor(shown("#rename-title"), "the rename field");
+    assert.equal(await evaluate("document.getElementById('rename-title').value"), "New: Make it faster");
+    await evaluate(`(() => { const input = document.getElementById("rename-title"); input.value = "  Faster parser  "; input.form.requestSubmit(); })()`);
+    await waitFor(`document.querySelector('#detail-title').textContent === "Faster parser" && document.getElementById("rename-sheet").hidden`, "the new title");
+    assert.deepEqual(server.requests.find(r => r.path === "/api/sessions/new1/rename")?.body, { title: "Faster parser" }, "the title is sent trimmed");
+    await click("#bar-more");
+    await evaluate(tapMenuItem("#menu-delete"));
+    await waitFor(shown("#delete-confirm"), "the confirmation");
+    assert.equal(await evaluate("document.getElementById('delete-name').textContent"), "Faster parser");
+    await click("#delete-keep");
+    assert.equal(count("POST", "/api/sessions/new1/delete"), 0, "Keep it deletes nothing");
+    // A browser history change is not blocked by a modal sheet. It must not retarget the confirmation.
+    await click("#bar-more");
+    await evaluate(tapMenuItem("#menu-delete"));
+    await waitFor(shown("#delete-confirm"), "the confirmation before navigation");
+    await evaluate("location.hash = '#/session/s1'");
+    await waitFor(`location.hash === "#/session/s1" && document.getElementById("delete-sheet").hidden`, "navigation dismissed the old confirmation");
+    assert.equal(count("POST", "/api/sessions/s1/delete"), 0, "the newly opened session was not confirmed");
+    await evaluate("location.hash = '#/session/new1'");
+    await waitFor(`document.querySelector('#detail-title').textContent === "Faster parser"`, "the original session again");
+    await click("#bar-more");
+    await evaluate(tapMenuItem("#menu-delete"));
+    await click("#delete-confirm");
+    await waitUntil(() => count("POST", "/api/sessions/new1/delete") === 1, "the delete asked for");
+    await waitFor(`location.hash === "#/" && !document.querySelector('.row[data-id="new1"]')`, "the list without the session");
+    await waitFor(`document.querySelector('#toast .toast-text')?.textContent === "Deleted “Faster parser”"`, "the toast of the delete");
+
     // An expired cookie signs in again with the kept token; a reset token says the phone is no longer connected.
     server.state.cookies.clear();
     const logins = count("POST", "/api/login");

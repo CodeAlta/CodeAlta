@@ -561,6 +561,179 @@ public sealed partial class AltaLiveToolTests
         Assert.AreNotEqual(SessionViewStatus.Archived, (await fixture.Runtime.ResolveOwnedSessionAsync(Id(other), CancellationToken.None).ConfigureAwait(false))!.Status);
     }
 
+    [TestMethod]
+    public async Task SessionDelete_RemovesTheSessionForGood_NeedsItsChildrenToGoWithIt_AndAnAgentDeletesOnlyInItsOwnSpace()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var business = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "business").ConfigureAwait(false);
+        var personal = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+        var personalAgent = Agent(personal);
+        var parent = await fixture.CreateAsync(personalAgent, "--global").ConfigureAwait(false);
+        var child = await fixture.CreateAsync(Agent(parent), "--global").ConfigureAwait(false);
+        var alone = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+
+        // An agent deletes neither the session it runs in, nor one of another space.
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(personal)], caller: personalAgent).ConfigureAwait(false), "session.running");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(business)], caller: personalAgent).ConfigureAwait(false), "space.notOwnSpace");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(personal), "--with-children"], caller: Agent(child)).ConfigureAwait(false), "session.running");
+
+        // A session with sessions below it is not deleted alone: they would be left with no parent.
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(parent)], caller: personalAgent).ConfigureAwait(false), "session.hasChildren");
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(child), CancellationToken.None).ConfigureAwait(false));
+
+        var tree = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(parent), "--with-children"], caller: personalAgent).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, tree.ExitCode, tree.Stdout + tree.Stderr);
+        using (var record = JsonDocument.Parse(tree.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last()))
+        {
+            Assert.AreEqual("alta.session.deleted", record.RootElement.GetProperty("type").GetString());
+            CollectionAssert.AreEqual(new[] { Id(child), Id(parent) }, record.RootElement.GetProperty("deleted").EnumerateArray().Select(static item => item.GetString()).ToArray());
+        }
+
+        var gone = await fixture.Dispatcher.InvokeAsync(["session", "info", Id(child)], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreNotEqual(AltaExitCodes.Success, gone.ExitCode, "Its history is deleted.");
+        var single = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(alone)], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, single.ExitCode, single.Stdout + single.Stderr);
+        var again = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(alone)], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.NotFound, again.ExitCode, again.Stdout + again.Stderr);
+        StringAssert.Contains(again.Stdout + again.Stderr, "session.notFound");
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(business), CancellationToken.None).ConfigureAwait(false), "A session beside them stays.");
+    }
+
+    [TestMethod]
+    public async Task SessionDelete_FromMobile_KeepsTheWholeTreeWhenAChildIsOutsideItsSpaces()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        fixture.WriteConfig("""
+            [plugins.mobile]
+            spaces = ["personal"]
+            """);
+        var caller = new AltaCallerIdentity { Kind = "plugin", PluginRuntimeKey = PluginPermissionServiceBridge.MobileRuntimeKey, OnBehalfOfUser = true };
+        var parent = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false));
+        var visible = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal", "--parent", parent).ConfigureAwait(false));
+        var hidden = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "business", "--parent", parent).ConfigureAwait(false));
+        var archive = await fixture.Dispatcher.InvokeAsync(["session", "archive", hidden], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, archive.ExitCode, archive.Transcript);
+
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", parent, "--with-children"], caller: caller).ConfigureAwait(false),
+            "space.notAssignedToMobile");
+        foreach (var id in new[] { parent, visible, hidden })
+            Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(id, CancellationToken.None).ConfigureAwait(false));
+
+        var deleteVisible = await fixture.Dispatcher.InvokeAsync(["session", "delete", visible, "--with-children"], caller: caller).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, deleteVisible.ExitCode, deleteVisible.Transcript);
+    }
+
+    [TestMethod]
+    public async Task SessionRename_FromMobile_RefusesASessionOutsideItsSpaces()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        fixture.WriteConfig("""
+            [plugins.mobile]
+            spaces = ["personal"]
+            """);
+        var caller = new AltaCallerIdentity { Kind = "plugin", PluginRuntimeKey = PluginPermissionServiceBridge.MobileRuntimeKey, OnBehalfOfUser = true };
+        var hidden = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "business", "--title", "Hidden").ConfigureAwait(false));
+        var visible = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal", "--title", "Visible").ConfigureAwait(false));
+
+        // This fixture's provider has no live title API. The persisted title of a detached session is still editable.
+        await fixture.Runtime.DetachRuntimeSessionAsync(hidden).ConfigureAwait(false);
+        await fixture.Runtime.DetachRuntimeSessionAsync(visible).ConfigureAwait(false);
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "title", hidden, "--set=Changed"], caller: caller).ConfigureAwait(false),
+            "space.notAssignedToMobile");
+        Assert.AreEqual("Hidden", (await fixture.Runtime.GetSessionTitleAsync(hidden).ConfigureAwait(false))?.Title);
+        var renamed = await fixture.Dispatcher.InvokeAsync(["session", "title", visible, "--set=--renamed"], caller: caller).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, renamed.ExitCode, renamed.Transcript);
+        Assert.AreEqual("--renamed", (await fixture.Runtime.GetSessionTitleAsync(visible).ConfigureAwait(false))?.Title);
+
+        var archive = await fixture.Dispatcher.InvokeAsync(["session", "archive", visible], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, archive.ExitCode, archive.Transcript);
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "title", visible, "--set=Changed"], caller: caller).ConfigureAwait(false),
+            "session.archived");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", visible, "--with-children"], caller: caller).ConfigureAwait(false),
+            "session.archived");
+        Assert.AreEqual("--renamed", (await fixture.Runtime.GetSessionTitleAsync(visible).ConfigureAwait(false))?.Title);
+    }
+
+    [TestMethod]
+    public async Task SessionDelete_LeavesLocalTreeIntactWhenADescendantHasARemoteChild()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var parent = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global").ConfigureAwait(false));
+        var child = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--parent", parent).ConfigureAwait(false));
+        var remote = new RecordingRemoteChildren();
+        await remote.CreateAsync(new RemoteChildRequest(child, "m1") { SpaceId = "personal" }, CancellationToken.None).ConfigureAwait(false);
+        fixture.Runtime.RemoteChildren = remote;
+
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", parent, "--with-children"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false),
+            "session.remoteChildren");
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(child, CancellationToken.None).ConfigureAwait(false));
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(parent, CancellationToken.None).ConfigureAwait(false));
+        Assert.IsEmpty(remote.Read, "Deletion neither acts on nor reads the other machine.");
+
+        fixture.Runtime.RemoteChildren = null;
+        fixture.Runtime.Relinquishments.Relinquish(child, "move-1", "m1", 1);
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", parent, "--with-children"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false),
+            "session.remoteChildren");
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(parent, CancellationToken.None).ConfigureAwait(false));
+    }
+
+    [TestMethod]
+    public async Task SessionDelete_RefusesAStoredQueueBeforeRemovingAnyChild()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var parent = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global").ConfigureAwait(false));
+        var child = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--parent", parent).ConfigureAwait(false));
+        var descriptor = await fixture.Runtime.ResolveOwnedSessionAsync(child, CancellationToken.None).ConfigureAwait(false);
+        Assert.IsNotNull(descriptor);
+        const string queueItemId = "pending-prompt";
+        // A persisted queue survives a restart. No drain or run is in progress when the owner examines this row.
+        await new SessionViewCatalog(fixture.Options).JournalStore.AppendStateAsync(descriptor, new SessionViewLocalState
+        {
+            ParentSessionId = parent,
+            QueuedPrompts = [new SessionViewQueuedPrompt { QueueItemId = queueItemId, Prompt = "Do not lose this", Kind = "send", CreatedAt = DateTimeOffset.UtcNow }],
+        }).ConfigureAwait(false);
+
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", parent, "--with-children"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false),
+            "session.queuePending");
+        Assert.AreEqual(queueItemId, (await fixture.Runtime.GetQueuedPromptsAsync(descriptor).ConfigureAwait(false)).Single().QueueItemId);
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(parent, CancellationToken.None).ConfigureAwait(false));
+    }
+
+    [TestMethod]
+    public async Task SessionDelete_WhenAJournalRemovalThrows_ReportsTheAlreadyDeletedChild()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("Windows enforces the read-only attribute on deletion.");
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var parent = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global").ConfigureAwait(false));
+        var child = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--parent", parent).ConfigureAwait(false));
+        // The grandchild appears directly under the root in the display, but its saved view also names child.
+        // Even when it cannot be deleted, both of its parents must stay.
+        var linked = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--parent", parent).ConfigureAwait(false);
+        var grandchild = Id(linked);
+        var sibling = Id(await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--parent", parent).ConfigureAwait(false));
+        var descriptor = await fixture.Runtime.ResolveOwnedSessionAsync(grandchild, CancellationToken.None).ConfigureAwait(false);
+        Assert.IsNotNull(descriptor);
+        var view = new SessionViewLocalState { ParentSessionId = child };
+        var store = new SessionViewCatalog(fixture.Options).JournalStore;
+        await store.AppendStateAsync(descriptor, view).ConfigureAwait(false);
+        var journal = await store.CreateSessionStore().GetJournalPathAsync(grandchild, CancellationToken.None).ConfigureAwait(false);
+        Assert.IsNotNull(journal);
+        var attributes = File.GetAttributes(journal);
+        File.SetAttributes(journal, attributes | FileAttributes.ReadOnly);
+        try
+        {
+            var result = await fixture.Dispatcher.InvokeAsync(["session", "delete", parent, "--with-children"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+            Assert.AreEqual(AltaExitCodes.Failure, result.ExitCode, result.Transcript);
+            StringAssert.Contains(result.Transcript, "session.deletePartial");
+            StringAssert.Contains(result.Transcript, grandchild);
+            Assert.IsNull(await fixture.Runtime.ResolveOwnedSessionAsync(sibling, CancellationToken.None).ConfigureAwait(false));
+            Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(grandchild, CancellationToken.None).ConfigureAwait(false));
+            Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(child, CancellationToken.None).ConfigureAwait(false));
+            Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(parent, CancellationToken.None).ConfigureAwait(false));
+        }
+        finally { if (File.Exists(journal)) File.SetAttributes(journal, attributes); }
+    }
+
     private static string Id(JsonElement created) => created.GetProperty("sessionId").GetString()!;
 
     private static AltaCallerIdentity Agent(JsonElement created) => new() { Kind = "agent", SourceSessionId = Id(created) };
@@ -639,10 +812,16 @@ public sealed partial class AltaLiveToolTests
             var runtime = CreateRuntime(options, registry);
             var view = new ShownSpaceView { ShownSpaceId = "personal" };
             var services = new AltaServiceCollection();
-            if (withOwner) services.Add(new OwnedSessionCommandService(runtime, projectCatalog, options, 8, () => true));
+            if (withOwner)
+            {
+                var owner = new OwnedSessionCommandService(runtime, projectCatalog, options, 8, () => true);
+                services.Add(owner).Add<ISessionDeletion>(owner);
+            }
             var runs = withLibrary ? new CodeAlta.Orchestration.Runtime.Scripts.CodeModeRunRegistry(null) : null;
             if (withLibrary) services.Add(new CodeAlta.Orchestration.Runtime.Scripts.CodeModeScriptLibrary(options)).Add(runs!);
             if (settings is not null) services.Add<IAltaSettings>(settings);
+            // The host lists the sessions for the commands that need them (`--with-children`); without it, no command may.
+            if (!withOwner) services.Add<IAltaSessionQueryService>(new ThrowingSessionQueryService());
             var dispatcher = CreateDispatcher(services
                 .Add(options)
                 .Add(projectCatalog)
@@ -651,8 +830,7 @@ public sealed partial class AltaLiveToolTests
                 .Add(new SessionViewCatalog(options))
                 .Add(runtime)
                 .Add(new Catalog.Skills.SkillCatalog())
-                .Add<IReadOnlyList<ModelProviderDescriptor>>(descriptors)
-                .Add<IAltaSessionQueryService>(new ThrowingSessionQueryService()));
+                .Add<IReadOnlyList<ModelProviderDescriptor>>(descriptors));
             return new SpaceResourceFixture(root, options, spaces, runtime, dispatcher, view, runs);
         }
 

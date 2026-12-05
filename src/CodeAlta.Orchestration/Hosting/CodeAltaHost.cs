@@ -131,6 +131,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 return models;
             },
             SelectionProvider = provider => modelProviderRegistry.TryGetProvider(provider, out var descriptor) ? descriptor : null,
+            HasExternalQueuedSend = sessionId => HasExternalQueuedSend?.Invoke(sessionId) == true,
             ProjectFileSearch = projectFileSearchService,
             Plugins = new PluginOrchestrationBridge(pluginRuntime.Adapter, () => pluginRuntime.ActivePlugins) {
                 LoadedToolsOf = runtimeService.GetLoadedToolsAsync,
@@ -373,6 +374,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// budget holds until its owner continues it (<see cref="ListSessionsWaitingForPersonAsync"/>); null for none.
     /// </summary>
     public Func<IReadOnlyCollection<string>>? HeldSends { get; set; }
+
+    /// <summary>Gets or sets the external queue check for deletion, including sends that wait for a seat.</summary>
+    public Func<string, bool>? HasExternalQueuedSend { get; set; }
 
     /// <summary>Gets host-owned admission and drainage for up to eight actual cached workspace reads.</summary>
     public OwnedSessionWorkspace WorkspaceReads { get; }

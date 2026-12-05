@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using CodeAlta.Core.IO;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -844,6 +845,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
                         return Task.CompletedTask;
                     }
 
+                    if (!IsOwnJournalPath(sessionFile)) return Task.CompletedTask;
                     File.Delete(sessionFile);
                     _sessionFiles.TryRemove(sessionId, out _);
                     InvalidateMetadataProjectionCache(sessionFile);
@@ -888,6 +890,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
                         return Task.CompletedTask;
                     }
 
+                    if (!IsOwnJournalPath(sessionFile)) return Task.CompletedTask;
                     File.Delete(sessionFile);
                     _sessionFiles.TryRemove(sessionId, out _);
                     InvalidateMetadataProjectionCache(sessionFile);
@@ -1756,19 +1759,34 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             SpaceId = spaceId,
         };
 
+    private bool IsOwnJournalPath(string path)
+    {
+        var root = Path.GetFullPath(_layout.SessionsRootPath);
+        var full = Path.GetFullPath(path);
+        var relative = Path.GetRelativePath(root, full);
+        if (relative is "." or ".." || Path.IsPathRooted(relative) || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            return false;
+
+        // A state root can be reached through a different spelling (including macOS's /var). But no link at or
+        // below the sessions root is a journal we own, even if its target happens to have the same file name.
+        var expectedRoot = Path.Combine(PhysicalPath.Resolve(Path.GetDirectoryName(root)!), Path.GetFileName(root));
+        var expected = Path.Combine(expectedRoot, relative);
+        return string.Equals(PhysicalPath.Resolve(full), expected, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
     private void DeleteEmptySessionDirectories(string? directory)
     {
-        var sessionsRoot = Path.GetFullPath(_layout.SessionsRootPath);
-        while (!string.IsNullOrWhiteSpace(directory) &&
-               Directory.Exists(directory) &&
-               Path.GetFullPath(directory).StartsWith(sessionsRoot, StringComparison.OrdinalIgnoreCase) &&
-               !Directory.EnumerateFileSystemEntries(directory).Any())
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var sessionsRoot = Path.GetFullPath(_layout.SessionsRootPath) + Path.DirectorySeparatorChar;
+        while (directory is not null && Path.GetFullPath(directory).StartsWith(sessionsRoot, comparison))
         {
-            Directory.Delete(directory);
-            if (string.Equals(Path.GetFullPath(directory), sessionsRoot, StringComparison.OrdinalIgnoreCase))
+            try
             {
-                break;
+                if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0
+                    || Directory.EnumerateFileSystemEntries(directory).Any()) return;
+                Directory.Delete(directory);
             }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return; }
 
             directory = Path.GetDirectoryName(directory);
         }

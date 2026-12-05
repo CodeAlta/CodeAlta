@@ -84,18 +84,12 @@ public sealed partial class SessionRuntimeService
             if (all.Any(metadata => !ids.Contains(metadata.SessionId) && HasProjectParent(metadata, ids))) return "has_children";
             // Children go first so even a partial failure keeps their surviving parents.
             // Cyclic lineage cannot be safely ordered: refuse before deleting anything.
-            var remaining = sessions.ToDictionary(session => session.SessionId, StringComparer.OrdinalIgnoreCase);
-            var ordered = new List<AgentSessionMetadata>();
-            while (remaining.Count > 0)
-            {
-                var leaves = remaining.Values.Where(session => !remaining.Values.Any(candidate => candidate.SessionId != session.SessionId
-                    && HasProjectParent(candidate, session.SessionId))).ToArray();
-                if (leaves.Length == 0 || leaves.Any(session => HasProjectParent(session, session.SessionId)))
-                    return "has_children";
-                foreach (var leaf in leaves) { ordered.Add(leaf); remaining.Remove(leaf.SessionId); }
-            }
+            if (OrderForDeletion(sessions) is not { } ordered) return "has_children";
             foreach (var session in sessions)
-                if (!await ClaimIdleForDeletionAsync(session.SessionId, isBusy, claims).ConfigureAwait(false)) return "session_in_use";
+            {
+                if (!TryClaimForDeletion(session.SessionId, isBusy, claims) || await IsAtWorkAsync(session.SessionId).ConfigureAwait(false)
+                    || HasQueuedPromptForDeletion(session)) return "session_in_use";
+            }
             var removed = false;
             foreach (var session in ordered)
             {
@@ -123,9 +117,9 @@ public sealed partial class SessionRuntimeService
         }
     }
 
-    // Holds the session for a deletion of several sessions: no job, no retention, no run can start in it. False when
-    // something goes on in it, its claims taken so far being in claims all the same.
-    private async Task<bool> ClaimIdleForDeletionAsync(string sessionId, Func<string, bool> isBusy, List<IDisposable> claims)
+    // Holds the session for a deletion of several sessions: no job, no retention, no run can start in it. Take all
+    // claims before checking the mutable state; the caller owns even the claims taken before a refusal.
+    private bool TryClaimForDeletion(string sessionId, Func<string, bool> isBusy, List<IDisposable> claims)
     {
         if (isBusy(sessionId)) return false;
         if (!TryHoldForWrite(sessionId, out var lease)) return false;
@@ -136,7 +130,7 @@ public sealed partial class SessionRuntimeService
         var runtimeClaim = TryClaimRuntimeRetirement(sessionId);
         if (runtimeClaim is null) return false;
         claims.Add(runtimeClaim);
-        return !await IsAtWorkAsync(sessionId).ConfigureAwait(false);
+        return true;
     }
 
     // What a deletion of several sessions waits for in one of them: a question, a run, a queue, background work.
@@ -145,14 +139,28 @@ public sealed partial class SessionRuntimeService
         if (await HasPendingPermissionsAsync(sessionId).ConfigureAwait(false))
             return true;
         return await GetActorForWork(sessionId).QueryAsync(_ => ValueTask.FromResult(
-            _transitions.ContainsKey(sessionId) || _remoteControlWanted.ContainsKey(sessionId) || _cloudWork.ContainsKey(sessionId)
-            || _entries.TryGetValue(sessionId, out var entry)
-            && (entry.HasActiveRun || entry.QueueDrainInProgress || entry.BackgroundTasks.Any(task => task.Outcome is null))), CancellationToken.None).ConfigureAwait(false);
+            DeleteWorkRefusal(sessionId, unseen: true) is not null), CancellationToken.None).ConfigureAwait(false);
     }
 
     private async Task<bool> HasPendingPermissionsAsync(string sessionId)
         => (await Permissions.ListWaitingSessionsAsync().ConfigureAwait(false)).Contains(sessionId, StringComparer.OrdinalIgnoreCase)
             || (await Permissions.ListAsync().ConfigureAwait(false)).Any(item => string.Equals(item.Handle.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasQueuedPromptForDeletion(AgentSessionMetadata? session) => session?.ViewState?.QueuedPromptCount is > 0;
+
+    // On the session actor. The window can delete one session along with the background work it can see. A tree
+    // deletion or one from another machine refuses that work, and never stops an active turn.
+    private (string Code, string Detail)? DeleteWorkRefusal(string sessionId, bool unseen)
+    {
+        if (_transitions.ContainsKey(sessionId)) return ("transition_pending", "its attachment is being attached, replaced or retired.");
+        if (_cloudWork.ContainsKey(sessionId)) return ("cloud_work", "it is being brought back from the cloud, or sent a message there.");
+        if (unseen && _remoteControlWanted.ContainsKey(sessionId)) return ("remote_control", "Remote Control is on.");
+        if (!_entries.TryGetValue(sessionId, out var entry)) return null;
+        if (entry.HasActiveRun) return ("run_active", $"run {entry.ActiveRunId?.Value} is in flight.");
+        if (entry.QueueDrainInProgress) return ("queue_draining", "a prompt of its queue is being sent.");
+        if (unseen && entry.BackgroundTasks.Any(task => task.Outcome is null)) return ("background_running", "its provider works in the background.");
+        return null;
+    }
 
     // Every session with its parent, its creator and its folder, as the list of sessions in the application database has
     // them: a deletion finds what it deletes there and reads no journal, whatever their number. A journal changed since its
@@ -173,11 +181,6 @@ public sealed partial class SessionRuntimeService
         => metadata.ParentSessionId is { } parent && ids.Contains(parent)
             || SessionLineage.CreatorLink(metadata) is { } creator && ids.Contains(creator)
             || metadata.ViewState?.ParentSessionId is { } viewParent && ids.Contains(viewParent);
-
-    private static bool HasProjectParent(AgentSessionMetadata metadata, string id)
-        => string.Equals(metadata.ParentSessionId, id, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(SessionLineage.CreatorLink(metadata), id, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(metadata.ViewState?.ParentSessionId, id, StringComparison.OrdinalIgnoreCase);
 
     // oneOfSeveral: the session is deleted with others (a tree) though it is validated as one, without projectSessions.
     private async Task<string> DeleteOwnedCatalogSessionBodyAsync(string sessionId, string? projectId, string workspacePath, string confirmedTitle,
@@ -244,23 +247,12 @@ public sealed partial class SessionRuntimeService
         var preparation = await actor.QueryAsync(async token =>
         {
             static (string? Refusal, Task? Work) Answer(string? refusal, Task? work = null) => (refusal, work);
-            if (_transitions.ContainsKey(sessionId))
-                return Answer(Refuse("transition_pending", "its attachment is being attached, replaced or retired."));
-            // A cloud session being brought here, or a message being sent to it, holds the session as a run does.
-            if (_cloudWork.ContainsKey(sessionId)) return Answer(Refuse("cloud_work", "it is being brought back from the cloud, or sent a message there."));
-            // Remote Control, background work and a queued prompt stop a deletion of several sessions, and one asked from
-            // another machine, where nobody sees them. The user of this window deletes one session with what it holds.
-            var unseen = projectSessions is not null || requireRemoteAccess;
-            if (unseen && _remoteControlWanted.ContainsKey(sessionId)) return Answer(Refuse("remote_control", "Remote Control is on."));
-            _entries.TryGetValue(sessionId, out var entry);
-            if (entry?.HasActiveRun == true) return Answer(Refuse("run_active", $"run {entry.ActiveRunId?.Value} is in flight."));
-            if (entry?.QueueDrainInProgress == true) return Answer(Refuse("queue_draining", "a prompt of its queue is being sent."));
-            if (unseen && entry?.BackgroundTasks.Any(task => task.Outcome is null) == true)
-                return Answer(Refuse("background_running", "its provider works in the background."));
+            if (DeleteWorkRefusal(sessionId, unseen: !single || requireRemoteAccess) is { } refusal)
+                return Answer(Refuse(refusal.Code, refusal.Detail));
             if (single && runtime is null) return Answer(Refuse("session_in_use", "it has runtime or lineage work in flight."));
-            if (single && requireRemoteAccess && (await store.GetSessionAsync(sessionId, token).ConfigureAwait(false))?.ViewState?.QueuedPromptCount > 0)
+            if ((!single || requireRemoteAccess) && HasQueuedPromptForDeletion(await store.GetSessionAsync(sessionId, token).ConfigureAwait(false)))
                 return Answer("queue_pending");
-            if (entry is null) return Answer(null);
+            if (!_entries.TryGetValue(sessionId, out var entry)) return Answer(null);
             var retirement = _forwarding.RetireAsync(entry.Attachment);
             var launch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Task? ticket = null;

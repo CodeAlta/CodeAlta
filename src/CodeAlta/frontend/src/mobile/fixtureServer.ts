@@ -284,7 +284,7 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       }
       return send(response, 200, { job, text: state.jobOutput.get(jobId) ?? "", truncated: false, error: null });
     }
-    const found = /^\/api\/sessions\/([^/]+)(?:\/(events\/latest|events|prompt|abort|archive-children|archive|restore|choices|provider|ask|ask\/answer|ask\/cancel|permissions|permissions\/resolve|takeover))?$/.exec(path);
+    const found = /^\/api\/sessions\/([^/]+)(?:\/(events\/latest|events|prompt|abort|archive-children|archive|restore|rename|delete|choices|provider|ask|ask\/answer|ask\/cancel|permissions|permissions\/resolve|takeover))?$/.exec(path);
     if (found) {
       const id = sid(decodeURIComponent(found[1])), action = found[2];
       // An archived session is out of the list, and can still be restored.
@@ -297,6 +297,7 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
       }
       // As the plugin: an archived session is read as the others, and says it.
       const target = sessionOf(id) ?? archived.get(id);
+      if (request.method === "POST" && archived.has(id)) return send(response, 409, { error: "Restore the archived session before changing it." });
       if (action === "archive-children" && target) {
         return send(response, 200, { hasChildren: state.sessions.some(s => s.parentId && keyOf(s.parentMachineId ?? s.machineId, s.parentId) === id) });
       }
@@ -394,6 +395,8 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
         }
         return send(response, 200, { ok: true, mode });
       }
+      if (action === "rename") { Object.assign(target, { title: (body as { title: string }).title }); return send(response, 200, { ok: true }); }
+      if (action === "delete") { state.sessions = state.sessions.filter(s => keyOfSession(s) !== id); return send(response, 200, { ok: true }); }
       if (action === "archive") {
         const changed = [id];
         if (url.searchParams.get("withChildren") === "true") {

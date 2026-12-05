@@ -229,12 +229,15 @@ public sealed partial class FleetNodeService : IAsyncDisposable
         // taken again once the host wired its budgets and policies (ResumeHeldSends), not here. One that waits for a seat waits for nobody.
         _heldSessions = () => HeldSends.SessionIds;
         options.Host.HeldSends = _heldSessions;
+        _hasQueuedSend = sessionId => HeldSends.HasSendFor(sessionId);
+        options.Host.HasExternalQueuedSend = _hasQueuedSend;
 
         RestoreAgentRestrictions();
     }
 
     // What tells the host the sessions whose send a budget holds, taken back when the service stops.
     private readonly Func<IReadOnlyCollection<string>>? _heldSessions;
+    private readonly Func<string, bool> _hasQueuedSend;
 
     /// <summary>Gets the pairing of the node.</summary>
     public FleetPairingCoordinator Pairing { get; }
@@ -410,6 +413,7 @@ public sealed partial class FleetNodeService : IAsyncDisposable
         if (ReferenceEquals(_host.RuntimeService.RemoteParents, _agents)) _host.RuntimeService.RemoteParents = null;
         if (_queuedRunGate is not null && ReferenceEquals(_host.RuntimeService.QueuedRunGate, _queuedRunGate)) _host.RuntimeService.QueuedRunGate = null;
         if (_heldSessions is not null && ReferenceEquals(_host.HeldSends, _heldSessions)) _host.HeldSends = null;
+        if (ReferenceEquals(_host.HasExternalQueuedSend, _hasQueuedSend)) _host.HasExternalQueuedSend = null;
         _host.RuntimeService.SessionDeleted -= ForgetPrincipalOfDeleted;
         await _worktreeCleanup.DisposeAsync().ConfigureAwait(false);
         await Seats.DisposeAsync().ConfigureAwait(false);

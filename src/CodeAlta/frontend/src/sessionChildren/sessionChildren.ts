@@ -124,6 +124,8 @@ export function sessionTreeMessage(code: string): MessageKey {
   switch (code) {
     case "descendants_changed": return "The child sessions changed. Check them again before deleting.";
     case "session_in_use": return "A session of this tree is at work. Wait for it to finish.";
+    case "queue_pending": return "A session in this tree has queued prompts. Wait for them to send or remove them before deleting.";
+    case "invalid_lineage": return "This session tree has conflicting parent links. Nothing was deleted.";
     case "session_missing": case "scope_missing": return "The session, its title or its project changed. Check it again before deleting.";
     case "delete_partial": return "Some sessions were deleted, then one could not be. The list shows what is left.";
     case "busy": return "A session operation is in progress. Nothing was deleted.";
