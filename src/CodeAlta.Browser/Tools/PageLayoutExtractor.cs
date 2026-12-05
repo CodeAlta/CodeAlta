@@ -1924,9 +1924,10 @@ public static class PageLayoutExtractor
             // Case 1: CSS mask icon (e.g. .ico::before with mask: url("data:image/svg+xml,..."))
             const maskImg = ps.maskImage && ps.maskImage !== 'none' ? ps.maskImage : (ps.webkitMaskImage && ps.webkitMaskImage !== 'none' ? ps.webkitMaskImage : null);
             if (maskImg) {
-              const m = maskImg.match(/url\(["']?(data:image\/svg\+xml[^"')]+)["']?\)/i);
-              if (m) {
-                let svgStr = decodeSvgDataUri(m[1]);
+              const m = maskImg.match(/url\("([^"]+)"\)|url\('([^']+)'\)|url\(([^)]+)\)/i);
+              const maskUrl = m ? (m[1] || m[2] || m[3] || '').trim() : '';
+              if (/^data:image\/svg\+xml/i.test(maskUrl)) {
+                let svgStr = decodeSvgDataUri(maskUrl);
                 if (svgStr) {
                   const tint = parseColor(ps.backgroundColor) || { hex: '#FFFFFF', alpha: 1 };
                   svgStr = svgStr.replace(/stroke=(['"])(?:black|currentColor|#000(?:000)?)\1/gi, 'stroke="' + tint.hex + '"')

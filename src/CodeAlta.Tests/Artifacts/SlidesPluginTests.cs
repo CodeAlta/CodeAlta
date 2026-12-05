@@ -155,12 +155,14 @@ public sealed class SlidesPluginTests
             var pageExporters = svc.GetExporters(projectPath: null, typeId: PageArtifactType.TypeId);
 
             Assert.IsInstanceOfType<SlidesPdfExporter>(slideExporters.Single(e => e.Contribution.Id == "pdf").Contribution.Handler);
+            Assert.IsInstanceOfType<SlidesDocxExporter>(slideExporters.Single(e => e.Contribution.Id == "docx").Contribution.Handler);
             Assert.IsInstanceOfType<SlidesHtmlExporter>(slideExporters.Single(e => e.Contribution.Id == "html").Contribution.Handler);
             Assert.IsInstanceOfType<SlidesWebZipExporter>(slideExporters.Single(e => e.Contribution.Id == "slides-web-zip").Contribution.Handler);
             Assert.IsInstanceOfType<SlidesPptxExporter>(slideExporters.Single(e => e.Contribution.Id == "pptx").Contribution.Handler);
             Assert.IsInstanceOfType<SlidesNotesExporter>(slideExporters.Single(e => e.Contribution.Id == "notes").Contribution.Handler);
 
             Assert.IsInstanceOfType<PrintedArtifactExporter>(pageExporters.Single(e => e.Contribution.Id == "pdf").Contribution.Handler);
+            Assert.IsInstanceOfType<OfficeImoDocumentExporter>(pageExporters.Single(e => e.Contribution.Id == "docx").Contribution.Handler);
             Assert.IsInstanceOfType<SingleHtmlArtifactExporter>(pageExporters.Single(e => e.Contribution.Id == "html").Contribution.Handler);
             Assert.IsFalse(pageExporters.Any(e => e.Contribution.Id == "pptx"));
 

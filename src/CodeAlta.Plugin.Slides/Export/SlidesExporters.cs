@@ -17,6 +17,7 @@ public static class SlidesExporters
     public static IReadOnlyList<ArtifactExporterContribution> All { get; } =
     [
         SlidesPptxExporter.Contribution,
+        SlidesDocxExporter.Contribution,
         SlidesPdfExporter.Contribution,
         SlidesHtmlExporter.Contribution,
         SlidesWebZipExporter.Contribution,
@@ -50,15 +51,39 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         ArgumentNullException.ThrowIfNull(output);
 
         var options = ParseOptions(context.Options);
+        var (deckInput, preflightLosses, visibleCount) = await PrepareMeasuredDeckAsync(
+            context,
+            options,
+            formatLabel: "PPTX",
+            lossPrefix: "slides.pptx",
+            cancellationToken).ConfigureAwait(false);
+
+        context.ReportProgress?.Invoke(new ArtifactExportProgress("Building PowerPoint deck…", visibleCount, Math.Max(1, visibleCount)));
+        var writer = new SlidesPptxPackageWriter();
+        var writerLosses = await writer.WriteAsync(deckInput, options, output, cancellationToken).ConfigureAwait(false);
+        if (preflightLosses.Count == 0) return writerLosses;
+        var allLosses = new List<ArtifactProblem>(preflightLosses.Count + writerLosses.Count);
+        allLosses.AddRange(preflightLosses);
+        allLosses.AddRange(writerLosses);
+        return allLosses;
+    }
+
+    internal static async ValueTask<(SlidesPptxDeckInput Deck, List<ArtifactProblem> PreflightLosses, int VisibleCount)> PrepareMeasuredDeckAsync(
+        ArtifactExportContext context,
+        SlidesPptxOptions options,
+        string formatLabel,
+        string lossPrefix,
+        CancellationToken cancellationToken)
+    {
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
             throw new InvalidDataException($"Cannot export slides with fatal source errors: {compiled.Diagnostics[0].Message}");
 
         if (options.Profile == SlidesExportProfile.VisualCopy && !PageLayoutExtractor.IsAvailable)
-            throw new InvalidDataException("Visual Copy PPTX profile requires a local Chromium browser.");
+            throw new InvalidDataException($"Visual Copy {formatLabel} profile requires a local Chromium browser.");
 
         if (options.Profile == SlidesExportProfile.StrictEditable && !PageLayoutExtractor.IsAvailable)
-            throw new InvalidDataException("Strict Editable PPTX profile requires a local Chromium browser for verified layout measurement.");
+            throw new InvalidDataException($"Strict Editable {formatLabel} profile requires a local Chromium browser for verified layout measurement.");
 
         var measured = new MeasuredDocumentLayout?[compiled.Ast.Segments.Count];
         var preflightLosses = new List<ArtifactProblem>();
@@ -77,11 +102,11 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             if (exceededBudget)
             {
                 preflightLosses.Add(new ArtifactProblem(
-                    "slides.pptx.assetBudgetExceeded",
-                    $"Slide `{seg.SlideId}` exceeded the inline media asset budget during PPTX bundling.",
+                    $"{lossPrefix}.assetBudgetExceeded",
+                    $"Slide `{seg.SlideId}` exceeded the inline media asset budget during {formatLabel} bundling.",
                     seg.SourceFile));
             }
-            CollectNodeLosses(seg, seg.Nodes, preflightLosses);
+            CollectNodeLosses(seg, seg.Nodes, preflightLosses, formatLabel, lossPrefix);
             // Only retain bundled HTML bytes when a browser is available to measure them.
             if (canMeasure)
                 visibleEntries.Add((i, bundled));
@@ -108,27 +133,20 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             {
                 measured[visibleEntries[k].SegmentIndex] = batchResults[k];
             }
-            // Release bundled slide HTML buffers before PPTX zip packaging.
+            // Release bundled slide HTML buffers before OpenXML zip packaging.
             visibleEntries.Clear();
         }
 
         if (options.Profile == SlidesExportProfile.StrictEditable && preflightLosses.Count > 0)
         {
-            throw new InvalidDataException($"Strict Editable PPTX export refused due to {preflightLosses.Count} fidelity issue(s): {preflightLosses[0].Message}");
+            throw new InvalidDataException($"Strict Editable {formatLabel} export refused due to {preflightLosses.Count} fidelity issue(s): {preflightLosses[0].Message}");
         }
 
-        context.ReportProgress?.Invoke(new ArtifactExportProgress("Building PowerPoint deck…", visibleCount, Math.Max(1, visibleCount)));
         var standaloneTheme = SlideThemes.Resolve(compiled.Ast.Frontmatter.Theme);
         var themeMode = compiled.Ast.Frontmatter.Defaults.Mode ?? standaloneTheme.DefaultMode;
-        var pptxPalette = SlidesThemeBinding.ResolvePptxThemePalette(context.Folder, standaloneTheme, themeMode, compiled.Ast.Frontmatter.Fonts);
-        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, measured, options, themePalette: pptxPalette);
-        var writer = new SlidesPptxPackageWriter();
-        var writerLosses = await writer.WriteAsync(deckInput, options, output, cancellationToken).ConfigureAwait(false);
-        if (preflightLosses.Count == 0) return writerLosses;
-        var allLosses = new List<ArtifactProblem>(preflightLosses.Count + writerLosses.Count);
-        allLosses.AddRange(preflightLosses);
-        allLosses.AddRange(writerLosses);
-        return allLosses;
+        var palette = SlidesThemeBinding.ResolvePptxThemePalette(context.Folder, standaloneTheme, themeMode, compiled.Ast.Frontmatter.Fonts);
+        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, measured, options, themePalette: palette);
+        return (deckInput, preflightLosses, visibleCount);
     }
 
     /// <summary>Computes preflight export fidelity loss diagnostics for included slides without writing output bytes.</summary>
@@ -136,18 +154,22 @@ public sealed class SlidesPptxExporter : IArtifactExporter
     {
         var compiled = SlidesCompiler.Compile(folder, writeOutputs: false);
         var losses = new List<ArtifactProblem>();
-        if (string.Equals(format, FormatId, StringComparison.OrdinalIgnoreCase))
+        var isPptx = string.Equals(format, FormatId, StringComparison.OrdinalIgnoreCase);
+        var isDocx = string.Equals(format, SlidesDocxExporter.FormatId, StringComparison.OrdinalIgnoreCase);
+        if (isPptx || isDocx)
         {
+            var formatLabel = isDocx ? "Word" : "PPTX";
+            var lossPrefix = isDocx ? "slides.docx" : "slides.pptx";
             var opts = ParseOptions(rawOptions);
             if (!PageLayoutExtractor.IsAvailable)
             {
                 losses.Add(new ArtifactProblem(
-                    "slides.pptx.chromiumAbsent",
+                    $"{lossPrefix}.chromiumAbsent",
                     opts.Profile == SlidesExportProfile.VisualCopy
-                        ? "Local Chromium browser was not found; Visual Copy PPTX requires Chromium."
+                        ? $"Local Chromium browser was not found; Visual Copy {formatLabel} requires Chromium."
                         : opts.Profile == SlidesExportProfile.StrictEditable
-                            ? "Local Chromium browser was not found; Strict Editable PPTX requires Chromium."
-                            : "Local Chromium browser was not found; Editable PPTX will use structural pure-C# layout fallback.",
+                            ? $"Local Chromium browser was not found; Strict Editable {formatLabel} requires Chromium."
+                            : $"Local Chromium browser was not found; Editable {formatLabel} will use structural pure-C# layout fallback.",
                     "deck.md"));
             }
 
@@ -162,15 +184,15 @@ public sealed class SlidesPptxExporter : IArtifactExporter
                     if (exceededBudget)
                     {
                         losses.Add(new ArtifactProblem(
-                            "slides.pptx.assetBudgetExceeded",
-                            $"Slide `{seg.SlideId}` exceeded the inline media asset budget during PPTX bundling.",
+                            $"{lossPrefix}.assetBudgetExceeded",
+                            $"Slide `{seg.SlideId}` exceeded the inline media asset budget during {formatLabel} bundling.",
                             seg.SourceFile));
                     }
                 }
 
                 if (opts.Profile != SlidesExportProfile.VisualCopy)
                 {
-                    CollectNodeLosses(seg, seg.Nodes, losses);
+                    CollectNodeLosses(seg, seg.Nodes, losses, formatLabel, lossPrefix);
                 }
             }
         }
@@ -178,47 +200,47 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         return losses;
     }
 
-    private static void CollectNodeLosses(SlideSegmentAst seg, IReadOnlyList<SlideNodeAst> nodes, List<ArtifactProblem> losses)
+    private static void CollectNodeLosses(SlideSegmentAst seg, IReadOnlyList<SlideNodeAst> nodes, List<ArtifactProblem> losses, string formatLabel, string lossPrefix)
     {
         foreach (var node in nodes)
         {
             if (node.Kind == SlideNodeKind.Shader)
             {
                 losses.Add(new ArtifactProblem(
-                    "slides.pptx.shaderStillFallback",
-                    $"Slide `{seg.SlideId}` animated shader `{node.NodeId}` exports as a deterministic static still frame in PPTX.",
+                    $"{lossPrefix}.shaderStillFallback",
+                    $"Slide `{seg.SlideId}` animated shader `{node.NodeId}` exports as a deterministic static still frame in {formatLabel}.",
                     seg.SourceFile));
             }
             else if (node.Kind == SlideNodeKind.SvgIsland)
             {
                 losses.Add(new ArtifactProblem(
-                    "slides.pptx.svgIslandFallback",
-                    $"Slide `{seg.SlideId}` SVG `{node.NodeId}` exports as vector SVG + PNG fallback image in PPTX.",
+                    $"{lossPrefix}.svgIslandFallback",
+                    $"Slide `{seg.SlideId}` SVG `{node.NodeId}` exports as vector SVG + PNG fallback image in {formatLabel}.",
                     seg.SourceFile));
             }
             else if (node.MarkdownText.Contains("$$", StringComparison.Ordinal))
             {
                 losses.Add(new ArtifactProblem(
-                    "slides.pptx.mathFallback",
-                    $"Slide `{seg.SlideId}` math expression in `{node.NodeId}` exports as text/fallback rather than native OMML in PPTX.",
+                    $"{lossPrefix}.mathFallback",
+                    $"Slide `{seg.SlideId}` math expression in `{node.NodeId}` exports as text/fallback rather than native OMML in {formatLabel}.",
                     seg.SourceFile));
             }
             else if (node.MarkdownText.Contains("<video", StringComparison.OrdinalIgnoreCase))
             {
                 losses.Add(new ArtifactProblem(
-                    "slides.pptx.videoFallback",
-                    $"Slide `{seg.SlideId}` video `{node.NodeId}` exports as a static poster/placeholder in PPTX.",
+                    $"{lossPrefix}.videoFallback",
+                    $"Slide `{seg.SlideId}` video `{node.NodeId}` exports as a static poster/placeholder in {formatLabel}.",
                     seg.SourceFile));
             }
 
             if (node.Children is { Count: > 0 } children)
             {
-                CollectNodeLosses(seg, children, losses);
+                CollectNodeLosses(seg, children, losses, formatLabel, lossPrefix);
             }
         }
     }
 
-    private static SlidesPptxOptions ParseOptions(JsonElement? options)
+    internal static SlidesPptxOptions ParseOptions(JsonElement? options)
     {
         if (options is not { ValueKind: JsonValueKind.Object } obj) return new SlidesPptxOptions();
         var profile = obj.TryGetProperty("profile", out var p) && p.ValueKind == JsonValueKind.String
@@ -234,6 +256,52 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         var includeBuildSteps = !obj.TryGetProperty("includeBuildSteps", out var b) || b.ValueKind != JsonValueKind.False;
         var oneSlidePerBuildStep = obj.TryGetProperty("oneSlidePerBuildStep", out var os) && os.ValueKind == JsonValueKind.True;
         return new SlidesPptxOptions(profile, includeNotes, includeSkipped, includeBuildSteps, oneSlidePerBuildStep);
+    }
+}
+
+/// <summary>Exports a <c>slides</c> artifact to a landscape 1-slide-per-page Word (<c>.docx</c>) document.</summary>
+public sealed class SlidesDocxExporter : IArtifactExporter
+{
+    /// <summary>Format id (<c>docx</c> — overrides generic page Word document for <c>type: "slides"</c>).</summary>
+    public const string FormatId = "docx";
+
+    /// <summary>Gets the exporter contribution.</summary>
+    public static ArtifactExporterContribution Contribution { get; } = new()
+    {
+        Id = FormatId,
+        DisplayName = "Word document",
+        Description = "Browser-measured landscape Word slides (1 slide per page with native editable text, tables, charts, and pictures, or exact visual-copy pages) and optional speaker notes.",
+        FileExtension = ".docx",
+        MediaType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Types = [SlidesArtifactType.TypeId],
+        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","title":"Profile","description":"Editable: native text, tables, charts, and pictures matching the slides. Visual copy: each slide as one exact picture. Strict: refuses the export when anything would become a picture.","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","title":"Speaker notes","description":"Append a speaker notes page after each slide that has private notes.","default":false},"includeSkipped":{"type":"boolean","title":"Skipped slides","description":"Include slides marked as skipped.","default":false}},"additionalProperties":false}""",
+        Handler = new SlidesDocxExporter(),
+    };
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(output);
+
+        var pptxOptions = SlidesPptxExporter.ParseOptions(context.Options) with { IncludeBuildSteps = false, OneSlidePerBuildStep = false };
+        var docxOptions = new SlidesDocxOptions(pptxOptions.Profile, pptxOptions.IncludeNotes, pptxOptions.IncludeSkipped);
+
+        var (deckInput, preflightLosses, visibleCount) = await SlidesPptxExporter.PrepareMeasuredDeckAsync(
+            context,
+            pptxOptions,
+            formatLabel: "Word",
+            lossPrefix: "slides.docx",
+            cancellationToken).ConfigureAwait(false);
+
+        context.ReportProgress?.Invoke(new ArtifactExportProgress("Building Word document…", visibleCount, Math.Max(1, visibleCount)));
+        var writer = new SlidesDocxPackageWriter();
+        var writerLosses = await writer.WriteAsync(deckInput, docxOptions, output, cancellationToken).ConfigureAwait(false);
+        if (preflightLosses.Count == 0) return writerLosses;
+        var allLosses = new List<ArtifactProblem>(preflightLosses.Count + writerLosses.Count);
+        allLosses.AddRange(preflightLosses);
+        allLosses.AddRange(writerLosses);
+        return allLosses;
     }
 }
 
