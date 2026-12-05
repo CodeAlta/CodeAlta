@@ -21,6 +21,10 @@ internal sealed class AgentSessionJournalFile
     private readonly ConcurrentDictionary<string, JournalStamp> _wholeEnds = new(StringComparer.Ordinal);
     // The last record removed from the end of each journal: the stamp the journal had with it, and where it ends without it.
     private readonly ConcurrentDictionary<string, (JournalStamp Before, long Kept)> _removedEnds = new(StringComparer.Ordinal);
+    // For the tests: called with the path of a journal whose end was just looked at and found whole, before the look
+    // is trusted, where another writer can change the journal.
+    internal Action<string>? EndLooked { get; set; }
+
     // The stamp each journal had when it was read whole for records to separate, and held none.
     private readonly ConcurrentDictionary<string, JournalStamp> _nothingJoined = new(StringComparer.Ordinal);
 
@@ -488,6 +492,7 @@ internal sealed class AgentSessionJournalFile
                 .ConfigureAwait(false);
             if (lineFeedAt >= 0)
             {
+                EndLooked?.Invoke(info.FullName);
                 // Only the end that was looked at is remembered: the stamp the journal had before the look and still
                 // has after it, with the length whose last byte was read.
                 if (before.Length == lineFeedAt && JournalStamp.Read(info.FullName) == before)

@@ -258,6 +258,31 @@ public sealed class AgentSessionJournalFileTests
         Assert.AreEqual("{\"a\":1}" + Environment.NewLine + "{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
     }
 
+    // Another writer leaves a cut record just after the end of the journal was looked at and found whole: that look is
+    // not trusted for the journal as it is now, the end is looked at again, and the cut record is removed.
+    [TestMethod]
+    public async Task Append_DoesNotTrustALookAtAnEnd_ThatAnotherWriterChangedSince()
+    {
+        using var temp = TestTempDirectory.Create();
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        var path = Path.Combine(temp.Path, "journal.jsonl");
+        await File.WriteAllTextAsync(path, "{\"a\":1}\n", encoding).ConfigureAwait(false);
+        var looks = 0;
+        var file = new AgentSessionJournalFile();
+        file.EndLooked = looked =>
+        {
+            if (looks++ == 0)
+            {
+                File.AppendAllText(looked, "{\"b\":", encoding);
+            }
+        };
+
+        await file.AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.AreEqual("{\"a\":1}\n{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+        Assert.AreEqual(2, looks, "the end is looked at again once it is whole");
+    }
+
     [TestMethod]
     public async Task SeparateJoinedRecords_GivesTheWholeRecordALineOfItsOwn_AndLeavesEveryOtherLine()
     {
