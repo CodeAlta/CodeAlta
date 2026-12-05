@@ -19,6 +19,7 @@ import type { AutomationsHub } from "./automationsHub";
 import { IntegrationTriggerFields, type IntegrationContext } from "./IntegrationTriggerFields";
 import { AutonomyFields } from "./AutonomyFields";
 import { RunsOnField } from "./RunsOnField";
+import { formatLocale } from "../localization";
 
 const hours = [1, 2, 3, 4, 6, 8, 12];
 
@@ -36,7 +37,7 @@ function TriggerPreview({ hub, trigger }: { hub: AutomationsHub; trigger: Automa
   if (preview.problem) return <p className="automation-trigger-preview" data-problem role="alert">{preview.problem}</p>;
   if (preview.times.length === 0) return null;
   const format = (value: string) => {
-    try { return new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value)); }
+    try { return new Intl.DateTimeFormat(formatLocale(locale), { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value)); }
     catch { return value; }
   };
   return <p className="automation-trigger-preview"><span>{t("Next")}</span>{preview.times.slice(0, 3).map(time => <time key={time} dateTime={time}>{format(time)}</time>)}</p>;

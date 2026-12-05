@@ -35,6 +35,7 @@ import { reviewSessions } from "../review/reviewSessions";
 import { reviewDeleter, reviewSubmitter, SubmitReviewButton } from "../review/SubmitReviewForm";
 import { ChangesReviewContext, FileCommentButton, useDiffComments, ViewedCheck, type ChangesReviewValue, type DiffCommentsEntry } from "../review/useDiffComments";
 import { useReviewActions, useReviewList, useReviewsHub } from "../review/useReviews";
+import { formatLocale } from "../localization";
 
 const autoRefreshMilliseconds = 5000;
 const ignore = () => { };
@@ -654,7 +655,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
           : <><code>{shownCommit?.shortId ?? scope.id.slice(0, 7)}</code>{shownCommit && <span>{shownCommit.subject}</span>}</>}</span>}
       <span className="changes-spacer" />
       {list && <span className="changes-totals" role="status">
-        <span>{t(list.truncated ? "{count}+ files" : list.files.length === 1 ? "{count} file" : "{count} files", { count: list.files.length.toLocaleString(locale) })}</span>
+        <span>{t(list.truncated ? "{count}+ files" : list.files.length === 1 ? "{count} file" : "{count} files", { count: list.files.length.toLocaleString(formatLocale(locale)) })}</span>
         <Counts insertions={list.insertions} deletions={list.deletions} />
       </span>}
       {reviewToggle}
@@ -714,7 +715,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
             <span className="changes-spacer" />
             <span className="changes-navigation">
               <span className="changes-position">{position > 0 ? t("{current} of {count}", { current: position, count: shown.length })
-                : t(shown.length === 1 ? "{count} file" : "{count} files", { count: shown.length.toLocaleString(locale) })}</span>
+                : t(shown.length === 1 ? "{count} file" : "{count} files", { count: shown.length.toLocaleString(formatLocale(locale)) })}</span>
               <Button variant="minimal" size="small" icon={<AppIcon name="arrowUp" size={14} />} disabled={position <= 1}
                 aria-label={t("Previous file")} title={`${t("Previous file")} (Alt+↑)`} onClick={() => move(-1)} />
               <Button variant="minimal" size="small" icon={<AppIcon name="arrowDown" size={14} />} disabled={!shown.length || position === shown.length}

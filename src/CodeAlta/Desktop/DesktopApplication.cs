@@ -666,6 +666,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 // Source plugins are the same build as in the terminal application; the start-up screen
                 // names the ones being built.
                 StartPlugins = pluginAlta is not null, OwnsLogging = false, IsHeadless = false, HasInteractiveUi = true,
+                IsDeveloper = options.Developer,
                 PluginFrontend = PluginFrontends.Desktop, PluginAuthoringProfile = PluginAuthoringProfile.Terminal,
                 PluginStartupFeedback = new DesktopPluginStartupFeedback(startupStatus),
                 PluginBuiltIns = DesktopPlugins.ForWindow(ui, uiSessions, options.ReviewOwnedCommandPermissions,

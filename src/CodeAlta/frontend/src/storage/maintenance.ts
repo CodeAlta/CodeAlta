@@ -1,5 +1,5 @@
 import type { storage, StorageMaintenance, StorageRetentionMaintenance } from "#neoastra";
-import { translate, type MessageKey } from "../localization";
+import { formatLocale, translate, type MessageKey } from "../localization";
 import { storageBytes, storageSize } from "./storage";
 
 export type MaintenanceApi = Pick<typeof storage, "watchMaintenance" | "watchRetention">;
@@ -49,7 +49,7 @@ function isFinal(state: string | undefined): boolean {
  */
 export function retentionProgress(locale: string, value: { examined: number; total?: number; deleted: number; freedBytes?: string }): string | undefined {
   if (!value.total || !Number.isFinite(value.total) || value.total <= 0) return undefined;
-  const count = (amount: number) => new Intl.NumberFormat(locale).format(Number.isFinite(amount) ? Math.max(0, Math.floor(amount)) : 0);
+  const count = (amount: number) => new Intl.NumberFormat(formatLocale(locale)).format(Number.isFinite(amount) ? Math.max(0, Math.floor(amount)) : 0);
   return translate(locale, "{examined} of {total} sessions checked, {deleted} removed, {size} freed.", {
     examined: count(value.examined), total: count(value.total), deleted: count(value.deleted),
     size: storageSize(storageBytes(value.freedBytes ?? "0"), locale),

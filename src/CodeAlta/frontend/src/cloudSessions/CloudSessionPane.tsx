@@ -7,6 +7,7 @@ import { plainTitle } from "../sessionTitle";
 import { useShellLanguage } from "../shellLanguage";
 import { resumeCommandLine } from "../claudeCodeOpen/claudeCodeOpen";
 import { bringBackCommand, cloudMessages, cloudOf, continueFailure, sendFailure, type CloudSessionsApi } from "./cloudSessions";
+import { formatLocale } from "../localization";
 
 /** A request of a menu or a command to open Continue here, until the pane opened it. */
 export type CloudContinueRequest = Readonly<{ done: () => void }>;
@@ -57,7 +58,7 @@ export function CloudSessionPane({ epoch, session, provider, projectPath, canMut
   const title = plainTitle(session.title) || cloud.title || t("Cloud session");
   const time = (at: string | null) => {
     const date = at ? new Date(at) : null;
-    return date && !Number.isNaN(date.getTime()) ? date.toLocaleString(locale, { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" }) : "";
+    return date && !Number.isNaN(date.getTime()) ? date.toLocaleString(formatLocale(locale), { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" }) : "";
   };
   const started = details?.status === "ok" ? time(details.startedAt) : "";
   const branch = details?.status === "ok" ? details.branch : null;

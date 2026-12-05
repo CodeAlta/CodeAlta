@@ -72,7 +72,7 @@ const minimumFoldSearch = 2;
  * each group only when one of its rows did, and each row only when its own item changed.
  */
 const TimelineRows = memo(function TimelineRows({ sessionId, rows, entries, outgoing, onAcknowledgeOutgoing, pluginEvents, echoes: showEchoes, empty, emptyText,
-  revision, sources, readImages, readTool, readPrompt, toolOutputs, canInspect, onOpenSource, promptKeys, onBranch, running, shown, find }: {
+  revision, sources, readImages, readTool, readPrompt, toolOutputs, canInspect, onOpenSource, promptKeys, onBranch, running, shown, find, findInWork }: {
   sessionId: string; rows: readonly ReconciledRow[]; entries: HistoryTimeline["entries"];
   outgoing: readonly OutgoingMessage[]; onAcknowledgeOutgoing?: (keys: readonly string[]) => void;
   pluginEvents?: readonly SessionPluginEvent[];
@@ -94,15 +94,17 @@ const TimelineRows = memo(function TimelineRows({ sessionId, rows, entries, outg
   running?: boolean;
   /** The journal offset of a message the timeline is asked to show: the activity that holds it opens. */
   shown?: string | null;
-  /** What the timeline is searched for: an activity that holds it opens while it is. */
+  /** What the timeline is searched for. */
   find?: RegExp | null;
+  /** Whether the search looks in the work between the messages: an activity that holds `find` opens while it is. */
+  findInWork?: boolean;
 }) {
   const { t } = useShellLanguage();
   const [emphasis] = useTimelineEmphasis();
   const focused = emphasis.focused;
   // Typing stays quick: the folds open behind it, and one letter, found everywhere, opens none.
   const deferredFind = useDeferredValue(find);
-  const opening = deferredFind && deferredFind.source.length >= minimumFoldSearch ? deferredFind : null;
+  const opening = findInWork && deferredFind && deferredFind.source.length >= minimumFoldSearch ? deferredFind : null;
   // The activities the reader opened or closed, by the keys of their rows: a line keeps the reader's choice while
   // it grows, and changing the mode of the timeline gives every line the default of the new mode.
   const [choices, setChoices] = useState<{ sessionId: string; focused: boolean; map: ReadonlyMap<string, boolean> }>(() => ({ sessionId, focused, map: noChoices }));
@@ -235,7 +237,7 @@ function revisionOf(cursor: HistoryRequest["cursor"]): string | null {
 
 export function History({ sessionId, observing = true, onNotesChange, onUsageChange, onUnsentPrompt, onSettled, onBeforeOlder, onAfterOlder, onNewerOmitted, onNavigationReset,
   newestRequest, olderRequest, onNewestResult, live, read, readPluginEvents, readImages, readTool, readPrompt, toolOutputs, canInspect, outgoing = [], onAcknowledgeOutgoing, onBranch,
-  reveal = null, onReveal, running, find = null, onOlderState, loadAllRequest, emptyText }: {
+  reveal = null, onReveal, running, find = null, findInWork = false, onOlderState, loadAllRequest, emptyText }: {
   sessionId: string; onNotesChange: (markdown: string) => void; onSettled: () => void;
   /** Reports the newest persisted usage record text of the loaded window. */
   onUsageChange?: (text: string | null) => void;
@@ -273,8 +275,10 @@ export function History({ sessionId, observing = true, onNotesChange, onUsageCha
   onReveal?: (request: RevealRequest, outcome: RevealOutcome) => void;
   /** Whether a run of the session goes on, when it is known. */
   running?: boolean;
-  /** What the timeline is searched for: the folded work that holds it opens. */
+  /** What the timeline is searched for. */
   find?: RegExp | null;
+  /** Whether the search looks in the work between the messages: the folded work that holds `find` opens. */
+  findInWork?: boolean;
   /** Says whether turns before the window are not read yet. */
   onOlderState?: (state: OlderHistoryState) => void;
   /** Filled with what reads every turn before the window. */
@@ -563,7 +567,7 @@ export function History({ sessionId, observing = true, onNotesChange, onUsageCha
       pluginEvents={pluginCards?.sessionId === sessionId && timeline && !timeline.newerOmitted ? pluginCards.events : undefined}
       echoes={!timeline?.newerOmitted} empty={reconciled.length === 0 && current?.kind === "ready"} emptyText={emptyText} revision={timeline?.revision ?? null} sources={sources}
       readImages={readImages} readTool={readTool} readPrompt={readPrompt} toolOutputs={toolOutputs} canInspect={inspectable} onOpenSource={openSource}
-      promptKeys={promptKeys} onBranch={onBranch} running={running} shown={reveal?.offset ?? null} find={find} />
+      promptKeys={promptKeys} onBranch={onBranch} running={running} shown={reveal?.offset ?? null} find={find} findInWork={findInWork} />
     {sourceTarget && sourceTarget.revision.sessionId === sessionId && <HistorySource key={JSON.stringify(sourceTarget)} target={sourceTarget}
       canInspect={() => sourceTarget.current() && (canInspect?.() ?? true)
         && JSON.stringify(sourceTarget.revision) === JSON.stringify(timeline?.revision)} onClose={() => setSourceTarget(null)} />}

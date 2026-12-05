@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { FleetBudgetsOverview, FleetBudgetView, FleetNotificationView } from "#neoastra";
 import { approvalRun, budgetIntent, budgetScopeLabel, budgetScopeOptions, formatAmount, newNotifications, notificationPhrase, parseLimit, usedShare, waitingHolds } from "./budgets";
+import { pinRegionalFormat } from "../testRegion";
+
+pinRegionalFormat();
 
 const budget = (change: Partial<FleetBudgetView>): FleetBudgetView => ({ id: "b1", name: "Home", scopeKind: "person", scopeId: null, scopeLabel: "", measure: "tokens",
   limit: 1_000_000, used: 0, granted: 0, period: "month", mode: "enforced", reached: "hold", state: "ok", periodEnd: "2026-12-01T00:00:00Z", version: 1, ...change });

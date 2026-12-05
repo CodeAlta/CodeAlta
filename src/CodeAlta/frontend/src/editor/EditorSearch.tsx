@@ -6,6 +6,7 @@ import { fileAppearance, splitProjectPath } from "../fileAppearance";
 import { useShellLanguage } from "../shellLanguage";
 import { matchParts, searchable, searchFailure, searchMinimumLength, searchRows, type SearchMatch, type SearchOptions, type SearchResults, type SearchRow } from "./fileSearch";
 import { useWindowedRows } from "./windowedRows";
+import { formatLocale } from "../localization";
 
 export type SearchHandle = Readonly<{ focus: () => void }>;
 const rowHeight = 22;
@@ -93,7 +94,7 @@ export function EditorSearch({ options, results, handle, onOptions, onSubmit, on
 
   const ready = searchable(options);
   const files = results?.files.length ?? 0, matches = results?.matches ?? 0;
-  const count = (value: number) => value.toLocaleString(locale);
+  const count = (value: number) => value.toLocaleString(formatLocale(locale));
   const summary = !ready ? (options.query ? t("Type at least {count} characters.", { count: searchMinimumLength }) : null)
     : !results ? null
     : results.state === "failed" ? t(searchFailure(results.status))

@@ -11,6 +11,7 @@ import { isSignedOut } from "./providerForm";
 import { maximumProviderModels } from "./providerModels";
 import { ModelPickerSettings } from "./ModelPickerSettings";
 import { ModelTierSettings, type TierProviderSpaces } from "./ModelTierSettings";
+import { formatLocale } from "./localization";
 
 // As many agent prompts as the host sends (OwnedSessionCommandService.MaximumPromptChoices).
 const maximumAgentPrompts = 1024;
@@ -183,10 +184,10 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
   }
   const present = (value: number | string | null) => value == null ? t("Unknown") : String(value);
   const flag = (value: boolean | null) => t(value == null ? "Unknown" : value ? "Yes" : "No");
-  const count = (value: number | string | null) => value == null ? "" : typeof value === "number" ? value.toLocaleString(locale) : String(value);
+  const count = (value: number | string | null) => value == null ? "" : typeof value === "number" ? value.toLocaleString(formatLocale(locale)) : String(value);
   const mark = (value: boolean | null) => value == null ? "" : value ? "✓" : "–";
   // A price per million tokens, in US dollars as models.dev gives it.
-  const dollars = (value: number | null | undefined) => value == null ? "" : value.toLocaleString(locale, { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 4 });
+  const dollars = (value: number | null | undefined) => value == null ? "" : value.toLocaleString(formatLocale(locale), { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 4 });
   const price = (model: ModelCatalogModel) => {
     const value = model.price;
     if (!value) return t("Unknown");
@@ -248,7 +249,7 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
             {selected && <article className="model-catalog-detail" aria-label={t("Details for {name}", { name: selected.name })}><h3 className="with-logo"><ModelIcon modelId={selected.id} providerKey={providerId} size={18} />{selected.name}</h3><p><code>{providerId} / {selected.id}</code></p>
               <p>{selected.description ?? t("No description reported.")}</p>
               {selected.deprecated && <p role="status">{selected.retiresAt
-                ? t("Deprecated, retires on {date}", { date: new Date(selected.retiresAt).toLocaleDateString(locale) })
+                ? t("Deprecated, retires on {date}", { date: new Date(selected.retiresAt).toLocaleDateString(formatLocale(locale)) })
                 : t("Deprecated")}</p>}<dl>
                 <dt>{t("Context tokens")}</dt><dd>{present(selected.contextTokens)}</dd>
                 <dt>{t("Input tokens")}</dt><dd>{present(selected.inputTokens)}</dd>

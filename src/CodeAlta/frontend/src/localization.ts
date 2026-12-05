@@ -3248,6 +3248,23 @@ export function resolveLocale(choice: string, browserLanguages: readonly string[
   }
   return "en";
 }
+/**
+ * The locale for dates, times and numbers. Prefer Intl's default regional locale (for example `en-150` over `en`)
+ * when it matches the application's language and written form. An omitted locale leaves the choice to Intl.
+ */
+export function formatLocale(locale: string): string;
+export function formatLocale(locale: string | undefined): string | undefined;
+export function formatLocale(locale: string | undefined): string | undefined {
+  if (locale === undefined) return undefined;
+  try {
+    const regional = new Intl.DateTimeFormat().resolvedOptions().locale;
+    const language = locale.split("-")[0].toLowerCase();
+    if (regional.split("-")[0].toLowerCase() !== language) return locale;
+    // The application offers Simplified Chinese, not Traditional Chinese.
+    if (language === "zh" && new Intl.Locale(regional).maximize().script !== new Intl.Locale(locale).maximize().script) return locale;
+    return regional;
+  } catch { return locale; }
+}
 export function translate(locale: string, key: MessageKey, parameters: Readonly<Record<string, string | number>> = {}): string {
   const index = locales.findIndex(value => value === locale);
   const template = index <= 0 ? key : messages[key][index - 1];

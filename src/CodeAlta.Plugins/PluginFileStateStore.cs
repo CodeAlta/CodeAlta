@@ -7,8 +7,8 @@ namespace CodeAlta.Plugins;
 
 /// <summary>
 /// The data a plugin keeps between the runs of the application: one JSON file per item, in a folder of the
-/// plugin. The data of the user is in <c>plugin-data/&lt;plugin&gt;</c> of the CodeAlta home, the data of a project
-/// in <c>.alta/plugin-data/&lt;plugin&gt;</c> of that project, and the data of a session in
+/// plugin. User and instance data are in <c>plugin-data/&lt;plugin&gt;</c> under the home and state root, respectively.
+/// Project data is in <c>.alta/plugin-data/&lt;plugin&gt;</c> of that project, and session data in
 /// <c>sessions/&lt;session&gt;</c> under the data of the user.
 /// </summary>
 /// <remarks>
@@ -19,6 +19,7 @@ namespace CodeAlta.Plugins;
 internal sealed class PluginFileStateStore : IPluginStateStore
 {
     private readonly string _userDirectory;
+    private readonly string _instanceDirectory;
     private readonly string _pluginFolder;
     private readonly string? _scopeProjectPath;
     private readonly IPluginServices _host;
@@ -31,13 +32,15 @@ internal sealed class PluginFileStateStore : IPluginStateStore
     /// <param name="pluginRuntimeKey">The key of the plugin, which names its folder.</param>
     /// <param name="scopeProjectPath">The project of a project plugin; null for a plugin of the user.</param>
     /// <param name="host">The services of the host, which name the selected project and session.</param>
-    internal PluginFileStateStore(string dataRoot, string pluginRuntimeKey, string? scopeProjectPath, IPluginServices host)
+    /// <param name="instanceDataRoot">The folder of plugins of the instance, or null to use <paramref name="dataRoot"/>.</param>
+    internal PluginFileStateStore(string dataRoot, string pluginRuntimeKey, string? scopeProjectPath, IPluginServices host, string? instanceDataRoot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginRuntimeKey);
         ArgumentNullException.ThrowIfNull(host);
         _pluginFolder = FolderName(pluginRuntimeKey);
         _userDirectory = Path.Combine(dataRoot, _pluginFolder);
+        _instanceDirectory = instanceDataRoot is null ? _userDirectory : Path.Combine(instanceDataRoot, _pluginFolder);
         _scopeProjectPath = string.IsNullOrWhiteSpace(scopeProjectPath) ? null : scopeProjectPath;
         _host = host;
     }
@@ -47,6 +50,7 @@ internal sealed class PluginFileStateStore : IPluginStateStore
         => scope switch
         {
             PluginStateScope.User => _userDirectory,
+            PluginStateScope.Instance => _instanceDirectory,
             PluginStateScope.Project => (_scopeProjectPath ?? _host.Workspace.SelectedProjectPath) is { Length: > 0 } project
                 ? Path.Combine(project, ".alta", "plugin-data", _pluginFolder)
                 : throw new InvalidOperationException("No project is selected: the plugin has no project data here."),

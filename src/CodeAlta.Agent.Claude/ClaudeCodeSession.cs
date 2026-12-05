@@ -98,9 +98,15 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
     private string? _pendingPreamble;
 
     // The last entry of the transcript of the CLI: an assistant message or the result of a tool. The last assistant
-    // message, which the CLI always writes (it may not write the result of a tool under the identifier it streamed).
+    // message, which the CLI writes unless it leaves out the last answer of a turn (it may not write the result of a
+    // tool under the identifier it streamed either).
     private string? _leaf;
     private string? _anchor;
+    private string? _beforeAnswer;
+    private string? _unwrittenAnswer;
+    // The prompt or last assistant entry of the current CLI turn, and the checkpoint before its latest answer.
+    private string? _turnAnchor;
+    private string? _beforeTurnAnswer;
 
     // The entrypoint the CLI started by CodeAlta writes on its lines of the transcript.
     private const string OwnEntrypoint = "sdk-cli";
@@ -443,6 +449,8 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
                 _instructionsNeverGiven = persisted.Imported && persisted.Instructions is null;
                 _leaf = persisted.Leaf;
                 _anchor = branch is null ? persisted.Anchor : null;
+                _beforeAnswer = branch is null ? persisted.BeforeAnswer : null;
+                _unwrittenAnswer = branch is null ? persisted.UnwrittenAnswer : null;
                 _transcriptPosition = branch is null ? persisted.Position : null;
                 _branchPending = branch is not null;
                 _branchFork = branch?.Kind == AgentProviderBranchKind.Fork;
@@ -459,6 +467,8 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
                 _claudeSessionId = null;
                 _leaf = null;
                 _anchor = null;
+                _beforeAnswer = null;
+                _unwrittenAnswer = null;
                 _transcriptPosition = null;
                 _branchPending = false;
                 startsNew = true;
@@ -631,6 +641,8 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             _claudeSessionId = null;
             _leaf = null;
             _anchor = null;
+            _beforeAnswer = null;
+            _unwrittenAnswer = null;
             _transcriptPosition = null;
             _branchPending = false;
             var conversation = await AgentEarlierConversation.GetWholeConversationAsync(request, cancellationToken).ConfigureAwait(false);
@@ -652,6 +664,8 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
         _claudeSessionId = newSessionId;
         _leaf = null;
         _anchor = null;
+        _beforeAnswer = null;
+        _unwrittenAnswer = null;
         _transcriptPosition = null;
         _instructions = appendSystemPrompt;
         _instructionsHash = ClaudeCodePrompts.HashInstructions(appendSystemPrompt);
@@ -1107,6 +1121,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             _unansweredUserMessages.Add(uuid);
             _turnActive = true;
             _cliRunning = true;
+            _turnAnchor = _outstandingUserMessages.Count == 1 ? uuid : null;
         }
 
         // From here the CLI may write the message in the transcript.
@@ -1151,7 +1166,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
     {
         _transcriptPosition = _positions.Choose(cliSessionId, _transcriptPosition, _leaf);
         return new ClaudeCodeProviderState(cliSessionId, _syncedUsers, _syncedAssistants, _instructionsHash, _costTotal, _leaf, _transcriptPosition, _anchor,
-            _instructionsNeverGiven);
+            _instructionsNeverGiven, _beforeAnswer, _unwrittenAnswer);
     }
 
     // After a turn that ended without an answer, or a compaction: what the CLI of the session wrote after the recorded
@@ -1206,6 +1221,8 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
 
         _leaf = followed.Leaf;
         _anchor = followed.Anchor;
+        _beforeAnswer = followed.BeforeAnswer;
+        _unwrittenAnswer = followed.UnwrittenAnswer;
         _transcriptPosition = followed.Position;
         _costTotal = followed.Cost;
         _stateUnrecorded = true;
@@ -1457,13 +1474,20 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
 /// reads only what was written after it; null before the first one, and for another transcript.
 /// </param>
 /// <param name="Anchor">
-/// The identifier of the last assistant entry when the state was recorded: an entry the CLI writes, from which turns
-/// made outside CodeAlta are followed when <paramref name="Leaf"/> is one it did not write.
+/// The identifier of the last assistant entry when the state was recorded: an entry the CLI usually writes, from which
+/// turns made outside CodeAlta are followed when <paramref name="Leaf"/> is one it did not write.
 /// </param>
 /// <param name="Imported">
 /// Whether the conversation was started outside CodeAlta (in VS Code or a terminal) and imported, and was never given
 /// the instructions of CodeAlta: its system prompt has no part of CodeAlta, so the first prompt gives them all as new.
 /// Kept only while <paramref name="Instructions"/> is null.
+/// </param>
+/// <param name="BeforeAnswer">
+/// The entry seen immediately before the final assistant entry of a turn, or the prompt that started it, never a
+/// point in an older turn. Used when that assistant entry is missing from the transcript.
+/// </param>
+/// <param name="UnwrittenAnswer">
+/// The identifier of an answer the catch-up did not find but the journal holds, kept in case it is written later.
 /// </param>
 internal sealed record ClaudeCodeProviderState(
     string SessionId,
@@ -1474,7 +1498,9 @@ internal sealed record ClaudeCodeProviderState(
     string? Leaf = null,
     ClaudeCodeTranscriptPosition? Position = null,
     string? Anchor = null,
-    bool Imported = false)
+    bool Imported = false,
+    string? BeforeAnswer = null,
+    string? UnwrittenAnswer = null)
 {
     private const string Kind = "claude-code";
 
@@ -1498,7 +1524,9 @@ internal sealed record ClaudeCodeProviderState(
             ClaudeCodeJson.GetString(element, "leaf"),
             ClaudeCodeJson.TryGetObject(element, "transcript", out var transcript) ? ReadPosition(transcript) : null,
             ClaudeCodeJson.GetString(element, "anchor"),
-            element.TryGetProperty("imported", out var imported) && imported.ValueKind == JsonValueKind.True);
+            element.TryGetProperty("imported", out var imported) && imported.ValueKind == JsonValueKind.True,
+            ClaudeCodeJson.GetString(element, "beforeAnswer"),
+            ClaudeCodeJson.GetString(element, "unwrittenAnswer"));
     }
 
     // A position that does not have every field it needs is no position: the next read reads the whole file.
@@ -1578,6 +1606,9 @@ internal sealed record ClaudeCodeProviderState(
                 writer.WriteString("anchor", Anchor);
             }
 
+            WriteOptional(writer, "beforeAnswer", BeforeAnswer);
+            WriteOptional(writer, "unwrittenAnswer", UnwrittenAnswer);
+
             if (Position is { } position)
             {
                 WritePosition(writer, position);
@@ -1621,13 +1652,13 @@ internal sealed record ClaudeCodeProviderState(
         }
 
         writer.WriteEndObject();
+    }
 
-        static void WriteOptional(Utf8JsonWriter writer, string name, string? value)
+    private static void WriteOptional(Utf8JsonWriter writer, string name, string? value)
+    {
+        if (value is not null)
         {
-            if (value is not null)
-            {
-                writer.WriteString(name, value);
-            }
+            writer.WriteString(name, value);
         }
     }
 }
