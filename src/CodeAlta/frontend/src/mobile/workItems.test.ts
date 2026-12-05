@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { WorkItem } from "./contract";
+import { parseWorkHash, workCommands, workDay, workDoneText, workHash, workItemLink, workKindLabel, workSections, workStartHash, workStartable, workStatusLabel, workStatusTone } from "./workItems";
+
+const item = (id: string, extra: Partial<WorkItem> = {}): WorkItem => ({
+  projectId: "p1", project: "parser", kind: "task", id, shortId: id.slice(-4), title: `Title of ${id}`, summary: null, category: "problem", status: "pending", statusText: null,
+  stage: "todo", tags: [], created: "2026-11-08", file: `.alta/tasks/${id}.md`, session: null, ...extra,
+});
+
+test("an address of the work items names their list, an item or the form that starts it, with ids of any characters", () => {
+  assert.deepEqual(parseWorkHash("#/work"), { page: "list" });
+  const plan = { projectId: "p 1/x", kind: "plan" as const, id: "2026-11-08 plan#1" };
+  assert.deepEqual(parseWorkHash(workHash(plan)), { page: "item", ...plan });
+  assert.deepEqual(parseWorkHash(workStartHash(plan)), { page: "start", ...plan });
+  for (const hash of ["#/", "#/session/s1", "#/work/", "#/work/p1/issue/x", "#/work/p1/task", "#/work/p1/task/x/y", "#/work/p1/task/%E0%A4%A"]) assert.equal(parseWorkHash(hash), null, hash);
+});
+
+test("an item says what it is and where it is as the desktop says it", () => {
+  assert.equal(workKindLabel(item("a")), "Problem");
+  assert.equal(workKindLabel(item("a", { category: "gap" })), "Gap");
+  assert.equal(workKindLabel(item("a", { category: null })), "Improvement");
+  assert.equal(workKindLabel(item("a", { kind: "plan", category: null })), "Plan");
+  assert.deepEqual([workStatusLabel(item("a")), workStatusTone(item("a"))], ["Inbox", "warning"]);
+  assert.deepEqual([workStatusLabel(item("a", { stage: "running" })), workStatusTone(item("a", { stage: "running" }))], ["In progress", "primary"]);
+  assert.equal(workStatusLabel(item("a", { status: "later", stage: "later" })), "Backlog");
+  assert.equal(workStatusLabel(item("a", { status: "dismissed", stage: "closed" })), "Dismissed");
+  const plan = (status: string, stage: WorkItem["stage"] = "todo") => item("p", { kind: "plan", status, stage });
+  assert.deepEqual(["draft", "approved", "blocked"].map(status => workStatusLabel(plan(status))), ["Draft", "Ready", "Blocked"]);
+  assert.deepEqual([workStatusLabel(plan("done", "closed")), workStatusTone(plan("done", "closed"))], ["Done", "success"]);
+  assert.equal(workStatusTone(plan("blocked")), "danger");
+  // A plan whose file says it is in progress is, whoever carries it out.
+  assert.equal(workStatusLabel(plan("in-progress", "running")), "In progress");
+});
+
+test("the list is in sections, what waits first, the newest first in each", () => {
+  const sections = workSections([
+    item("old", { created: "2026-10-01" }), item("b", { created: "2026-11-08", title: "B" }), item("a", { created: "2026-11-08", title: "A" }), item("undated", { created: null }),
+    item("set-aside", { status: "later", stage: "later" }), item("doing", { stage: "running" }), item("plan", { kind: "plan", status: "approved", created: "2026-11-09" }),
+  ]);
+  assert.deepEqual(sections.map(section => [section.label, section.items.map(entry => entry.id)]), [
+    ["Inbox", ["plan", "a", "b", "old", "undated"]], ["In progress", ["doing"]], ["Backlog", ["set-aside"]],
+  ]);
+  assert.deepEqual(workSections([]), []);
+});
+
+test("an item offers what the desktop offers where it is, and asks again before what may delete its file", () => {
+  const commands = (entry: WorkItem) => workCommands(entry).map(command => `${command.action}${command.confirm ? "?" : ""}`);
+  assert.deepEqual(commands(item("a")), ["later", "complete?", "dismiss?"]);
+  assert.deepEqual(commands(item("a", { status: "later", stage: "later" })), ["reopen", "complete?", "dismiss?"]);
+  assert.deepEqual(commands(item("a", { stage: "running" })), ["complete?"]);
+  assert.deepEqual(commands(item("a", { status: "done", stage: "closed" })), ["reopen"]);
+  assert.deepEqual(commands(item("p", { kind: "plan", status: "draft" })), ["ready", "complete?"]);
+  assert.deepEqual(commands(item("p", { kind: "plan", status: "approved" })), ["complete?"]);
+  assert.deepEqual(commands(item("p", { kind: "plan", status: "done", stage: "closed" })), ["reopen"]);
+  assert.deepEqual([item("a"), item("a", { stage: "later" }), item("a", { stage: "running" }), item("a", { stage: "closed" })].map(workStartable), [true, true, false, false]);
+  assert.equal(workDoneText("dismiss", item("a", { title: "Fix the parser" })), "Dismissed: “Fix the parser”");
+  assert.equal(workDoneText("reopen", item("p", { kind: "plan", title: "x".repeat(60) })), `Reopened: “${"x".repeat(39)}…”`);
+});
+
+test("a link to the file of a task or a plan names it, wherever the folder of the project is", () => {
+  assert.deepEqual(workItemLink(".alta/tasks/2026-11-08-fix-the-parser-p53b.md"), { kind: "task", id: "2026-11-08-fix-the-parser-p53b" });
+  assert.deepEqual(workItemLink("C:\\code\\parser\\.alta\\plans\\2026-10-07-task-cards.md#L12"), { kind: "plan", id: "2026-10-07-task-cards" });
+  assert.deepEqual(workItemLink("/home/me/parser/.alta/plans/a%20plan.md:40"), { kind: "plan", id: "a plan" });
+  for (const href of [null, "", "readme.md", ".alta/tasks/", ".alta/tasks/x.txt", ".alta/tasks/sub/x.md", "alta/tasks/x.md", "https://example.org/.alta/issues/x.md"]) assert.equal(workItemLink(href), null, String(href));
+});
+
+test("a card says the day an item was created, with the year when it is another one", () => {
+  const now = new Date(2026, 11, 5);
+  assert.equal(workDay("2026-11-08", now, "en-US"), "Nov 8");
+  assert.equal(workDay("2025-11-08", now, "en-US"), "Nov 8, 2025");
+  assert.equal(workDay(null, now, "en-US"), null);
+  assert.equal(workDay("soon", now, "en-US"), null);
+});

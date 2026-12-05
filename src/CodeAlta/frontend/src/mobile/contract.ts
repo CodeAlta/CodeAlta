@@ -449,5 +449,34 @@ export type AskAnswerRequest = Readonly<{
 /** What an answer or a cancel became: `admitted` and `cancelled` reached the session; `pending` while the session takes it. */
 export type AskResult = Readonly<{ ok: boolean; status: string; pending?: boolean; error: string | null }>;
 
+/** Where a work item is for the person: waiting for a decision, being done, set aside, or closed. */
+export type WorkStage = "todo" | "running" | "later" | "closed";
+
+/**
+ * A task or a plan of a project of this computer (`.alta/tasks`, `.alta/plans`). `status` is what its file says (a task:
+ * `pending`, `later`, `done`, `dismissed`; a plan: `draft`, `approved`, `in-progress`, `blocked`, `done`); `category` is why a
+ * task exists (`gap`, `problem`, `improvement`); `session` is the session that carries it out, when the phone sees it.
+ */
+export type WorkItem = Readonly<{
+  projectId: string; project: string | null; kind: "task" | "plan"; id: string; shortId: string | null; title: string; summary: string | null;
+  category: string | null; status: string; statusText: string | null; stage: WorkStage; tags: readonly string[]; created: string | null; file: string | null;
+  session: Readonly<{ id: string; title: string | null }> | null;
+}>;
+
+/** `GET /api/work`: the work items that are not closed, of the projects the phone keeps to. */
+export type WorkItemList = Readonly<{ items: readonly WorkItem[]; projects?: readonly string[]; truncated?: boolean; error: string | null }>;
+
+/** `GET /api/work/<project>/<kind>/<id>`: an item with its Markdown. */
+export type WorkItemPage = Readonly<{ item: WorkItem; markdown: string; truncated: boolean; error: string | null }>;
+
+/** What the phone does to a work item, as the Work items tab of the desktop does. */
+export type WorkItemAction = "later" | "reopen" | "complete" | "dismiss" | "ready";
+
+/** `POST /api/work/<project>/<kind>/<id>/act`: the item as it is now; none when its file is gone. */
+export type WorkItemActResult = Readonly<{ ok?: boolean; error?: string | null; item?: WorkItem | null }>;
+
+/** `POST /api/work/<project>/<kind>/<id>/start`: what the new session runs with, as a new session of the phone. */
+export type WorkItemStartRequest = Readonly<{ tier?: string; provider?: string; model?: string; reasoning?: string; prompt?: string; permissionMode?: string; worktree?: boolean }>;
+
 /** Whether a session works now. */
 export const isBusy = (state: LiveState | null | undefined): boolean => state === "running" || state === "tools" || state === "thinking";

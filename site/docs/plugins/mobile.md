@@ -4,7 +4,7 @@ title: Mobile plugin
 
 # Mobile plugin
 
-The built-in Mobile plugin shows the sessions of a computer on a phone. CodeAlta Desktop serves it, and so does [CodeAlta Node](../fleet/machines.md) (`altanode`) on a machine without a window; the command-line application (`altacli`) never does. You follow a session as it runs, read its timeline, answer it, steer a turn that runs, stop it, and start a new session, from the phone. The phone reaches the computer through [Tailscale](https://tailscale.com), on your own tailnet, or through a [Dev Tunnel](#without-tailscale-dev-tunnels) of Microsoft, with nothing to install on the phone.
+The built-in Mobile plugin shows the sessions of a computer on a phone. CodeAlta Desktop serves it, and so does [CodeAlta Node](../fleet/machines.md) (`altanode`) on a machine without a window; the command-line application (`altacli`) never does. You follow a session as it runs, read its timeline, answer it, steer a turn that runs, stop it, start a new session, and read and start the [work items](#work-items) of the computer, from the phone. The phone reaches the computer through [Tailscale](https://tailscale.com), on your own tailnet, or through a [Dev Tunnel](#without-tailscale-dev-tunnels) of Microsoft, with nothing to install on the phone.
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-mobile.webp" alt="Three phones showing the sessions of CodeAlta live, the timeline of a session with its prompt, and the choice of a model and its reasoning effort" loading="lazy">
@@ -79,6 +79,18 @@ The computer must stay on with CodeAlta Desktop and the Mobile plugin running, a
   <figcaption class="small text-secondary mt-2">The background jobs of a session: their count above the prompt, the list, and the output of one.</figcaption>
 </figure>
 
+## Work items
+
+**Work items**, above the sessions of this computer, opens the [tasks and plans](../work-items.md) of its projects that are not closed.
+
+- **The list** has three sections, each with its newest items first: **Inbox** (what waits for your decision), **In progress** and **Backlog**. A card shows the title, the day the item was created, what it is (**Plan**, or **Gap**, **Problem** or **Improvement** for a task), the short id of a task, its project, its tags and its summary. A plan in the inbox also says **Draft**, **Ready** or **Blocked**. The filter button keeps the list to the projects checked for the sessions.
+- **An item** opens on a tap: its status, its text, and the session that does it, which a tap opens.
+- **A task a message names** by its short id or its id, in code, such as `p53b`, is a chip in the colour of what the task is; tap it to open the task. A link to the file of a task or a plan (`.alta/tasks/…md`, `.alta/plans/…md`) opens the item too. Back returns to the session.
+- **Start** opens the new-session form with the item in place of the prompt, in the project of the item: choose a tier or a model and its effort, and in **⋯** the agent prompt, the provider, the permissions and a worktree of its own, then **Start**. The session gets the prompt a start from the Work items tab sends, takes the title of the item, and opens. The item is then **In progress**.
+- **The other buttons** are those of the Work items tab. For a task: **Backlog**, **Back to Inbox**, **Mark done** and **Dismiss**. For a plan: **Mark ready**, **Mark done**, and **Reopen** once it is done. **Mark done** and **Dismiss** ask again in the button before they act, since the [settings](../work-items.md#files) may delete the file of the item.
+
+Creating a task, its tags, the review of a plan, removing an item and **Do it in this session** are on the computer.
+
 ## On a node
 
 A machine that runs [CodeAlta Node](../fleet/machines.md) serves its own sessions to a phone, with no window and no screen: an always-on Mac mini, a Linux server. The node needs the .NET 10 ASP.NET Core runtime beside .NET (the .NET SDK has both), and the page stays off until you turn it on.
@@ -122,7 +134,7 @@ The line that names the computer at the top of the phone page becomes a chip tha
 A session of another machine has the same page, with its machine in the header. The phone does what your computer may do there: **view** reads, **drive** prompts, steers, stops, answers and changes the provider, archives and stops jobs, **start** begins a session. A machine that gives this computer **view** only is read-only on the phone.
 
 - **Offered**: the list, the timeline, the output of tool calls, images of a session, background jobs, notifications, permission requests and questions, and the prompt with its model and effort.
-- **Not offered, and not shown**: review requests (the session says **Review it on a computer**), files and photos with a prompt, files and pictures of the disk that a message links, and the choice of a worktree for a new session. A machine whose CodeAlta is too old says **Update CodeAlta on this machine**.
+- **Not offered, and not shown**: review requests (the session says **Review it on a computer**), files and photos with a prompt, files and pictures of the disk that a message links, the choice of a worktree for a new session, and the [work items](#work-items) of the machine: the phone lists and starts those of this computer only, and a task named in a session of another machine stays plain code. A machine whose CodeAlta is too old says **Update CodeAlta on this machine**.
 - **An offline machine** keeps its last list of sessions, read-only. A machine that no longer lets this computer in shows **Not allowed**, with no sessions.
 - **A session this computer moved** to another machine says where it went and opens it there.
 - **A machine of a team**, where you are one person among others, lists and drives your sessions; a new session is started there from a computer, since the phone cannot read its projects and models.
@@ -147,7 +159,7 @@ CodeAlta makes the tunnel once, in your account, and keeps it, open to your acco
 
 ## Spaces
 
-With more than the Default space, the **Mobile** card of **Settings > Plugins** has a chip with its [spaces](../spaces.md#what-a-space-has). The phone then lists, opens and acts on the sessions of those spaces only, and a new session goes to one of them. A plugin in every space shows every session. The limit holds for the other machines too: their sessions, questions, images and notifications are kept to those spaces, and a session whose space cannot be matched is not shown. The choices of a new session (agent prompts, providers, models) are those of the machine, not of one space.
+With more than the Default space, the **Mobile** card of **Settings > Plugins** has a chip with its [spaces](../spaces.md#what-a-space-has). The phone then lists, opens and acts on the sessions of those spaces only, and a new session goes to one of them. The [work items](#work-items) are those of the projects of those spaces. A plugin in every space shows every session. The limit holds for the other machines too: their sessions, questions, images and notifications are kept to those spaces, and a session whose space cannot be matched is not shown. The choices of a new session (agent prompts, providers, models) are those of the machine, not of one space.
 
 ## Security
 

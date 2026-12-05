@@ -170,31 +170,20 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
         var (files, attachmentError) = CheckAttachments(body.Attachments);
         if (attachmentError is not null) return Error(attachmentError);
         if ((!chat && project is null) || (text is null && files is null)) return Error("A project and a prompt are needed.");
-        var tier = Option(fields, "tier");
-        if (tier is not null && !Tiers.Contains(tier, StringComparer.Ordinal)) return Error("Unknown tier.");
+        if (UnknownTier(fields)) return Error("Unknown tier.");
 
         // The session goes to a space of the plugin (one that has the project): without one alta would put it in the space the
         // window shows, which the phone may not see. A chat goes to the first space of the plugin, or the default one.
-        List<string> args;
-        if (chat) args = ["session", "create", "--global", "--space", sessions.Spaces.FirstOrDefault() ?? "default"];
-        else
+        MobileProject? chosen = null;
+        if (!chat)
         {
             var (projects, _) = await ReadProjectsAsync(cancellationToken).ConfigureAwait(false);
-            if (projects.FirstOrDefault(known => string.Equals(known.Id, project, StringComparison.OrdinalIgnoreCase)) is not { } chosen) return Error("Unknown project.");
-            args = ["session", "create", "--project", chosen.Id, "--space", chosen.Space];
+            chosen = projects.FirstOrDefault(known => string.Equals(known.Id, project, StringComparison.OrdinalIgnoreCase));
+            if (chosen is null) return Error("Unknown project.");
         }
 
-        if (tier is not null) args.AddRange(["--tier", tier]);
-        else if (Option(fields, "provider") is { } provider && Option(fields, "model") is { } model) args.AddRange(["--provider", provider, "--model", model]);
-        if (Option(fields, "reasoning") is { } reasoning) args.AddRange(["--reasoning", reasoning]);
-        if (Option(fields, "prompt") is { } prompt) args.AddRange(["--prompt-id", prompt]);
-        if (Option(fields, "permissionMode") is { } permissionMode) args.AddRange(["--permission-mode", permissionMode]);
-        // A chat has no folder of a project to make a worktree of.
-        if (!chat && MobileAlta.Flag(fields, "worktree")) args.Add("--worktree");
-        // Not tied to the request: a phone that gives up must not leave a session half made.
-        var created = await MobileAlta.RunAsync(alta, args, null, CancellationToken.None).ConfigureAwait(false);
-        var id = created.OfType("alta.session.created").Select(static record => MobileAlta.Text(record, "sessionId")).FirstOrDefault(static value => value is not null);
-        if (created.Error is not null || id is null) return Error(created.Error ?? "The session was not created.");
+        var (id, createError) = await CreateSessionAsync(chosen, fields).ConfigureAwait(false);
+        if (id is null) return Error(createError!);
 
         // Files go with that first prompt, the same way a send of the window carries them.
         List<string> sendArgs = ["session", "send", id, "--stdin", "--no-wait"];
@@ -210,6 +199,28 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
         var sent = await RunPromptAsync(sendArgs, text ?? "", attachmentFile).ConfigureAwait(false);
         if (sent is null) return new JsonObject { ["id"] = id, ["pending"] = true, ["error"] = null };
         return new JsonObject { ["id"] = id, ["sendError"] = sent.Error, ["error"] = null };
+    }
+
+    private static bool UnknownTier(JsonObject fields) => Option(fields, "tier") is { } tier && !Tiers.Contains(tier, StringComparer.Ordinal);
+
+    // Creates a session of a project (null: a chat, in no project) with the model, the effort, the agent prompt, the permission
+    // mode and the worktree chosen on the phone. Its id, or why it was not created.
+    private async Task<(string? Id, string? Error)> CreateSessionAsync(MobileProject? project, JsonObject fields)
+    {
+        List<string> args = project is null
+            ? ["session", "create", "--global", "--space", sessions.Spaces.FirstOrDefault() ?? "default"]
+            : ["session", "create", "--project", project.Id, "--space", project.Space];
+        if (Option(fields, "tier") is { } tier) args.AddRange(["--tier", tier]);
+        else if (Option(fields, "provider") is { } provider && Option(fields, "model") is { } model) args.AddRange(["--provider", provider, "--model", model]);
+        if (Option(fields, "reasoning") is { } reasoning) args.AddRange(["--reasoning", reasoning]);
+        if (Option(fields, "prompt") is { } prompt) args.AddRange(["--prompt-id", prompt]);
+        if (Option(fields, "permissionMode") is { } permissionMode) args.AddRange(["--permission-mode", permissionMode]);
+        // A chat has no folder of a project to make a worktree of.
+        if (project is not null && MobileAlta.Flag(fields, "worktree")) args.Add("--worktree");
+        // Not tied to the request: a phone that gives up must not leave a session half made.
+        var created = await MobileAlta.RunAsync(alta, args, null, CancellationToken.None).ConfigureAwait(false);
+        var id = created.OfType("alta.session.created").Select(static record => MobileAlta.Text(record, "sessionId")).FirstOrDefault(static value => value is not null);
+        return created.Error is not null || id is null ? (null, created.Error ?? "The session was not created.") : (id, null);
     }
 
     /// <summary>
@@ -655,7 +666,7 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
 
     // Runs a prompt that returns once alta handed it over (--no-wait), and drops its file of attachments when the command ends,
     // also after this request stopped waiting. Null when the command outlived the patience of the phone.
-    private async Task<MobileAltaResult?> RunPromptAsync(IReadOnlyList<string> args, string text, string? attachmentFile)
+    private async Task<MobileAltaResult?> RunPromptAsync(IReadOnlyList<string> args, string? text, string? attachmentFile)
     {
         var run = MobileAlta.RunAsync(alta, args, text, CancellationToken.None);
         if (attachmentFile is not null)

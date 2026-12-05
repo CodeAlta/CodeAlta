@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Machine, WaitingRun } from "./contract";
-import type { ApprovalAutomation, ApprovalRequest, ApprovalResult, Ask, AskResult, BackgroundJob, Live, Options, PromptSelection, QueuedPrompt, SearchMessage, Session, SessionChoices, Space, TimelineEvent, ToolCallDetail, UnqueueResult } from "./contract";
+import type { ApprovalAutomation, ApprovalRequest, ApprovalResult, Ask, AskResult, BackgroundJob, Live, Options, PromptSelection, QueuedPrompt, SearchMessage, Session, SessionChoices, Space, TimelineEvent, ToolCallDetail, UnqueueResult, WorkItem } from "./contract";
 
 /** The policy the plugin's server sets on the page (the contract of the phone page). */
 export const mobilePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -93,6 +93,10 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
     searchMessages: [] as SearchMessage[],
     /** The index of search is off: a search finds titles only. */
     searchOff: false,
+    /** The tasks and the plans of this computer, each with its text; one that is done or dismissed is deleted, unless it is a plan. */
+    work: [] as FixtureWorkItem[],
+    /** The next start of a work item is refused with this text, once. */
+    workStartError: null as string | null,
   };
   const requests: FixtureRequest[] = [];
   const streams = new Set<ServerResponse>();
@@ -176,6 +180,39 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
         archived: [...archived.values()].filter(kept).sort(latest).map(s => ({ ...s, archived: true })), messages,
         searchOff: state.searchOff, machine: "FIXTURE-PC", error: null,
       });
+    }
+    // As the plugin: the work items of this computer, of the projects the phone sees; a start makes a session that carries the item out.
+    if (url.pathname === "/api/work") {
+      const projects = url.searchParams.getAll("project");
+      const items = state.work.filter(entry => entry.item.stage !== "closed" && state.projects.some(p => p.id === entry.item.projectId)
+        && (projects.length === 0 || projects.includes(entry.item.projectId))).map(entry => entry.item);
+      return send(response, 200, { items, projects, truncated: false, error: null });
+    }
+    const worked = /^\/api\/work\/([^/]+)\/(task|plan)\/([^/]+)(?:\/(act|start))?$/u.exec(url.pathname);
+    if (worked) {
+      const [projectId, kind, id] = [decodeURIComponent(worked[1]), worked[2], decodeURIComponent(worked[3])];
+      const entry = state.projects.some(p => p.id === projectId) ? state.work.find(known => known.item.projectId === projectId && known.item.kind === kind && known.item.id === id) : undefined;
+      if (!entry) return send(response, 404, { error: "Unknown work item." });
+      if (!worked[4]) return send(response, 200, { item: entry.item, markdown: entry.markdown, truncated: false, error: null });
+      if (worked[4] === "start") {
+        if (state.workStartError) {
+          const error = state.workStartError;
+          state.workStartError = null;
+          return send(response, 200, { error });
+        }
+        const sessionId = `new${++state.created}`;
+        state.sessions.push(session(sessionId, entry.item.title, projectId, 0));
+        entry.item = { ...entry.item, stage: "running", session: { id: sessionId, title: entry.item.title } };
+        return send(response, 200, { id: sessionId, ...state.createAnswer });
+      }
+      const { action } = body as { action: string };
+      const plan = kind === "plan";
+      const next = action === "later" ? { status: "later", stage: "later" as const } : action === "reopen" || action === "ready" ? { status: plan ? "approved" : "pending", stage: "todo" as const }
+        : action === "complete" && plan ? { status: "done", stage: "closed" as const } : null;
+      if (!next && action !== "complete" && action !== "dismiss") return send(response, 200, { ok: false, error: "Unknown action." });
+      if (next) entry.item = { ...entry.item, ...next, session: null };
+      else state.work = state.work.filter(known => known !== entry);
+      return send(response, 200, { ok: true, error: null, item: next ? entry.item : null });
     }
     const addressed = /^\/api\/sessions\/([^/]+)/u.exec(path);
     if (addressed && state.moved.has(sid(decodeURIComponent(addressed[1])))) {
@@ -447,6 +484,22 @@ export function session(id: string, title: string, projectId: string, minutesAgo
     worktree: null, parentId: null, summary: `Summary of ${title}`, lastActivity: at,
     live: { id, projectId, live: "idle", kind: "assistant", line: `Last answer of ${title}`, at, activity: null, canSteer: false, ...(extra.machineId ? { machineId: extra.machineId } : {}), ...live },
     ...extra,
+  };
+}
+
+/** A work item of the fixture, with its text. */
+export type FixtureWorkItem = { item: WorkItem; markdown: string };
+
+/** A task of the fixture, which waits in the inbox of its project; `extra` makes it a plan, or puts it elsewhere. */
+export function workItem(id: string, title: string, projectId: string, extra: Partial<WorkItem> = {}, markdown = `## Why\n\nBecause of ${title}.\n\n## What to do\n\n- Do it.`): FixtureWorkItem {
+  const kind = extra.kind ?? "task";
+  return {
+    markdown,
+    item: {
+      projectId, project: projectId === "p1" ? "parser" : "site", kind, id, shortId: kind === "task" ? id.slice(-4) : null, title, summary: `Summary of ${title}`,
+      category: kind === "task" ? "problem" : null, status: kind === "task" ? "pending" : "approved", statusText: null, stage: "todo", tags: [], created: "2026-11-08",
+      file: `.alta/${kind}s/${id}.md`, session: null, ...extra,
+    },
   };
 }
 

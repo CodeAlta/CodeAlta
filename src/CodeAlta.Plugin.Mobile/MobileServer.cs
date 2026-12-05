@@ -194,6 +194,20 @@ internal sealed partial class MobileServer : IAsyncDisposable
         // The search of this computer's sessions, of the projects the phone keeps to: ?q=words&project=a&project=b.
         api.MapGet("/search", async (string? q, string[]? project, CancellationToken ct) =>
             Json(await _options.Search.SearchAsync(q, project, ct).ConfigureAwait(false)));
+        // The tasks and the plans of this computer, of the projects the phone keeps to: ?project=a&project=b. Each route finds the
+        // project among those the phone sees before it reads or changes anything.
+        api.MapGet("/work", async (string[]? project, CancellationToken ct) => Json(await _options.Api.WorkItemsAsync(project, ct).ConfigureAwait(false)));
+        api.MapGet("/work/{projectId}/{kind}/{id}", async (string projectId, string kind, string id, CancellationToken ct) =>
+            Json(await _options.Api.WorkItemAsync(projectId, kind, id, ct).ConfigureAwait(false), UnknownWorkItem));
+        api.MapPost("/work/{projectId}/{kind}/{id}/act", async (string projectId, string kind, string id, HttpRequest request, CancellationToken ct) =>
+            await BodyAsync(request, ct).ConfigureAwait(false) is { } body
+                ? Json(await _options.Api.ActOnWorkItemAsync(projectId, kind, id, body, ct).ConfigureAwait(false), UnknownWorkItem) : Invalid());
+        api.MapPost("/work/{projectId}/{kind}/{id}/start", async (string projectId, string kind, string id, HttpRequest request, CancellationToken ct) =>
+        {
+            var actions = await LocalActionsAsync(request, ct).ConfigureAwait(false);
+            return await BodyAsync(request, ct).ConfigureAwait(false) is { } body
+                ? Json(await actions.StartWorkItemAsync(projectId, kind, id, body, ct).ConfigureAwait(false), UnknownWorkItem) : Invalid();
+        });
         api.MapGet("/sessions/{id}", async (string id, CancellationToken ct) => Json(await _options.Sessions.GetAsync(id, ct).ConfigureAwait(false)));
         api.MapGet("/sessions/{id}/events", async (string id, long? since, CancellationToken ct) =>
             Json(await _options.Sessions.EventsAsync(id, Math.Max(0, since ?? 0), ct).ConfigureAwait(false)));
@@ -460,10 +474,12 @@ internal sealed partial class MobileServer : IAsyncDisposable
         }
     }
 
-    // What alta gave: null is a session the phone does not see, an answer that holds nothing but its error is refused, and the
-    // rest is the answer, with the error of a part of it (a list that one space could not give) beside what was read.
-    private static IResult Json(JsonObject? value)
-        => value is null ? Error(StatusCodes.Status404NotFound, "Unknown session.")
+    private const string UnknownWorkItem = "Unknown work item.";
+
+    // What alta gave: null is a session (or a work item) the phone does not see, an answer that holds nothing but its error is
+    // refused, and the rest is the answer, with the error of a part of it (a list that one space could not give) beside what was read.
+    private static IResult Json(JsonObject? value, string unknown = "Unknown session.")
+        => value is null ? Error(StatusCodes.Status404NotFound, unknown)
             : Results.Text(value.ToJsonString(), "application/json", statusCode: value.Count == 1 && value["error"] is JsonValue ? StatusCodes.Status400BadRequest : StatusCodes.Status200OK);
 
     private static IResult Invalid() => Error(StatusCodes.Status400BadRequest, "The request is not valid.");

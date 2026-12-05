@@ -1,5 +1,5 @@
 import { isLocalMachine, localKey, machineOf, newRequestId, qualifyPage, qualifySession, sessionBase } from "./machines";
-import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, SearchPage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun } from "./contract";
+import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, SearchPage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun, WorkItem, WorkItemAction, WorkItemActResult, WorkItemList, WorkItemPage, WorkItemStartRequest } from "./contract";
 
 /** What the page says when the server no longer knows this phone. */
 export const signedOutMessage = "This phone is no longer connected: scan the QR code of the Mobile tab again.";
@@ -173,6 +173,8 @@ export function createApi(options: Readonly<{ fetch: FetchLike; store: KeyValueS
   const session = (key: string) => sessionBase(localKey(key, localDevice));
   // The routes of a machine: this computer's own for `local` and for none (what an older CodeAlta, which has no machines, answers).
   const machineRoute = (machine: string | null | undefined, local: string, remote: string) => isLocalMachine(machine) ? local : `/api/machines/${encodeURIComponent(machine!)}${remote}`;
+  // The routes of a work item: this computer's only.
+  const workRoute = (projectId: string, kind: string, id: string) => `/api/work/${encodeURIComponent(projectId)}/${kind}/${encodeURIComponent(id)}`;
   return {
     login,
     pushKey: () => call<{ publicKey: string }>("GET", "/api/push"),
@@ -225,6 +227,23 @@ export function createApi(options: Readonly<{ fetch: FetchLike; store: KeyValueS
     /** Starts a session on this computer, or on the machine named. */
     create: async (request: NewSessionRequest, machine?: string | null) => {
       const result = await call<NewSessionResult>("POST", machineRoute(machine, "/api/sessions", "/sessions"), request);
+      if (!result.id) throw new ApiError(200, result.error || "The session was not created.");
+      return result;
+    },
+    /** The tasks and the plans of this computer that are not closed, of the projects named (none: every project the phone sees). */
+    workItems: (projects: readonly string[]) => {
+      const query = new URLSearchParams();
+      for (const project of projects) query.append("project", project);
+      const search = query.toString();
+      return call<WorkItemList>("GET", `/api/work${search ? `?${search}` : ""}`);
+    },
+    /** One task or plan, with its text. */
+    workItem: (projectId: string, kind: WorkItem["kind"], id: string) => call<WorkItemPage>("GET", workRoute(projectId, kind, id)),
+    /** Does to a work item what the Work items tab of the desktop does: the item as it is after, or none when its file is gone. */
+    actOnWorkItem: (projectId: string, kind: WorkItem["kind"], id: string, action: WorkItemAction) => command<WorkItemActResult>(`${workRoute(projectId, kind, id)}/act`, { action }),
+    /** Starts a work item in a new session of its project, which runs with what was chosen as for a new session. */
+    startWorkItem: async (projectId: string, kind: WorkItem["kind"], id: string, request: WorkItemStartRequest) => {
+      const result = await call<NewSessionResult>("POST", `${workRoute(projectId, kind, id)}/start`, request);
       if (!result.id) throw new ApiError(200, result.error || "The session was not created.");
       return result;
     },

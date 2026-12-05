@@ -1,0 +1,64 @@
+using System.Net;
+using System.Text.Json.Nodes;
+
+namespace CodeAlta.Plugin.Mobile.Tests;
+
+public sealed partial class MobileServerTests
+{
+    [TestMethod]
+    public async Task WorkItems_RequirePairing_AndEveryRouteKeepsToTheProjectsOfThePlugin()
+    {
+        const string Task = "2026-11-08-fix-the-parser-p53b";
+        await using var fixture = await Fixture.StartAsync(scope: new FakeSpaces("personal"));
+        JsonObject Record(string projectId) => new()
+        {
+            ["type"] = "alta.task", ["id"] = Task, ["shortId"] = "p53b", ["projectId"] = projectId, ["title"] = "Fix the parser", ["kind"] = "problem", ["status"] = "pending",
+            ["file"] = $".alta/tasks/{Task}.md", ["markdown"] = "## Why",
+        };
+        fixture.Alta.Answer("project list --detailed --space personal", FakeAlta.Project("p1", "Parser", "C:\\code\\parser", "personal"))
+            .Answer("task list --project p1", Record("p1"))
+            .Answer($"task show {Task} --project p1", Record("p1"))
+            // What alta would give for a project of another space, were it asked.
+            .Answer($"task show {Task} --project p2", Record("p2"))
+            .Answer("session create", new JsonObject { ["type"] = "alta.session.created", ["sessionId"] = "new-1" });
+
+        using var unpaired = await fixture.Client.GetAsync("/api/work");
+        Assert.AreEqual(HttpStatusCode.Unauthorized, unpaired.StatusCode);
+        using var unpairedAct = await fixture.PostAsync($"/api/work/p1/task/{Task}/act", new JsonObject { ["action"] = "dismiss" });
+        Assert.AreEqual(HttpStatusCode.Unauthorized, unpairedAct.StatusCode);
+        Assert.IsEmpty(fixture.Alta.Calls);
+
+        await fixture.SignInAsync();
+        var list = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/work?project=p1&project=p2"))!;
+        CollectionAssert.AreEqual(new[] { Task }, list["items"]!.AsArray().Select(static item => (string?)item!["id"]).ToArray());
+        var item = JsonNode.Parse(await fixture.Client.GetStringAsync($"/api/work/p1/task/{Task}"))!;
+        Assert.AreEqual(("Fix the parser", "## Why"), ((string?)item["item"]!["title"], (string?)item["markdown"]));
+
+        // A project of another space: not read, not changed, not started, whatever the phone names.
+        using var hidden = await fixture.Client.GetAsync($"/api/work/p2/task/{Task}");
+        using var hiddenAct = await fixture.PostAsync($"/api/work/p2/task/{Task}/act", new JsonObject { ["action"] = "dismiss" });
+        using var hiddenStart = await fixture.PostAsync($"/api/work/p2/task/{Task}/start", new JsonObject { ["tier"] = "standard" });
+        using var noKind = await fixture.Client.GetAsync($"/api/work/p1/issue/{Task}");
+        foreach (var refused in (HttpResponseMessage[])[hidden, hiddenAct, hiddenStart, noKind])
+        {
+            Assert.AreEqual(HttpStatusCode.NotFound, refused.StatusCode);
+            Assert.AreEqual("Unknown work item.", (string?)JsonNode.Parse(await refused.Content.ReadAsStringAsync())!["error"]);
+        }
+
+        Assert.IsFalse(fixture.Alta.Calls.Any(static call => call.Args.Contains("p2")), "nothing is asked of alta for that project");
+        Assert.IsEmpty(fixture.Alta.CallsOf("task dismiss"));
+        Assert.IsEmpty(fixture.Alta.CallsOf("session create"));
+
+        // A form of another site, or a body that is no JSON object, changes nothing.
+        using var form = await fixture.Client.PostAsync($"/api/work/p1/task/{Task}/act", new FormUrlEncodedContent(new Dictionary<string, string> { ["action"] = "dismiss" }));
+        Assert.AreEqual(HttpStatusCode.BadRequest, form.StatusCode);
+        Assert.IsEmpty(fixture.Alta.CallsOf("task dismiss"));
+
+        using var acted = await fixture.PostAsync($"/api/work/p1/task/{Task}/act", new JsonObject { ["action"] = "later" });
+        Assert.AreEqual(HttpStatusCode.OK, acted.StatusCode);
+        CollectionAssert.AreEqual(new[] { "task", "later", Task, "--project", "p1" }, fixture.Alta.CallsOf("task later").Single());
+        using var started = await fixture.PostAsync($"/api/work/p1/task/{Task}/start", new JsonObject { ["tier"] = "standard" });
+        Assert.AreEqual("new-1", (string?)JsonNode.Parse(await started.Content.ReadAsStringAsync())!["id"]);
+        CollectionAssert.AreEqual(new[] { "task", "give", Task, "--project", "p1", "--session", "new-1" }, fixture.Alta.CallsOf("task give").Single());
+    }
+}

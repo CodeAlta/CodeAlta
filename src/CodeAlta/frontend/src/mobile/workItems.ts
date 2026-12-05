@@ -1,0 +1,122 @@
+// What the phone shows of the work items of this computer (the tasks and the plans of its projects), without the DOM: their
+// addresses, their words, their order and what can be done to each, as the Work items tab of the desktop has them.
+import type { WorkItem, WorkItemAction, WorkStage } from "./contract";
+
+/** The address of the list of work items. */
+export const workListHash = "#/work";
+
+/** The address of a work item; its ids are escaped, as a session's is. */
+export const workHash = (item: Pick<WorkItem, "projectId" | "kind" | "id">) => `#/work/${encodeURIComponent(item.projectId)}/${item.kind}/${encodeURIComponent(item.id)}`;
+
+/** The address of the form that starts a work item in a new session. */
+export const workStartHash = (item: Pick<WorkItem, "projectId" | "kind" | "id">) => `${workHash(item)}/start`;
+
+/** What an address of the work items shows: their list, one item, or the form that starts one. */
+export type WorkRoute = Readonly<{ page: "list" }> | Readonly<{ page: "item" | "start"; projectId: string; kind: "task" | "plan"; id: string }>;
+
+/** The route an address names; null when it is no address of the work items. */
+export function parseWorkHash(hash: string): WorkRoute | null {
+  if (hash === workListHash) return { page: "list" };
+  const found = /^#\/work\/([^/]+)\/(task|plan)\/([^/]+)(\/start)?$/u.exec(hash);
+  if (!found) return null;
+  try {
+    const projectId = decodeURIComponent(found[1]), id = decodeURIComponent(found[3]);
+    return projectId && id ? { page: found[4] ? "start" : "item", projectId, kind: found[2] as "task" | "plan", id } : null;
+  } catch { return null; }
+}
+
+/** The key of an item among the items of the page. */
+export const workKey = (item: Pick<WorkItem, "projectId" | "kind" | "id">) => `${item.projectId}\n${item.kind}\n${item.id}`;
+
+/** The colour of a mark: none, the accent, green, yellow or red. */
+export type WorkTone = "none" | "primary" | "success" | "warning" | "danger";
+
+/** The status of an item, as the person reads it. */
+export function workStatusLabel(item: Pick<WorkItem, "kind" | "status" | "stage">): string {
+  if (item.stage === "running") return "In progress";
+  if (item.kind === "task") return item.status === "later" ? "Backlog" : item.status === "done" ? "Done" : item.status === "dismissed" ? "Dismissed" : "Inbox";
+  return item.status === "approved" ? "Ready" : item.status === "blocked" ? "Blocked" : item.status === "done" ? "Done" : "Draft";
+}
+
+export function workStatusTone(item: Pick<WorkItem, "status" | "stage">): WorkTone {
+  if (item.stage === "running") return "primary";
+  if (item.status === "done") return "success";
+  if (item.status === "blocked") return "danger";
+  return item.status === "approved" || item.status === "pending" ? "warning" : "none";
+}
+
+/** What an item is: a plan, or why a task exists. */
+export function workKindLabel(item: Pick<WorkItem, "kind" | "category">): string {
+  return item.kind === "plan" ? "Plan" : item.category === "gap" ? "Gap" : item.category === "problem" ? "Problem" : "Improvement";
+}
+
+export function workKindTone(item: Pick<WorkItem, "kind" | "category">): WorkTone {
+  return item.kind === "plan" ? "primary" : item.category === "problem" ? "danger" : item.category === "gap" ? "warning" : "primary";
+}
+
+const stageLabels: Readonly<Record<WorkStage, string>> = { todo: "Inbox", running: "In progress", later: "Backlog", closed: "Closed" };
+
+/** The items of one stage, under its name. */
+export type WorkSection = Readonly<{ stage: WorkStage; label: string; items: readonly WorkItem[] }>;
+
+/**
+ * The list in sections: what waits for a decision, what is being done, what is set aside, each with its newest items first
+ * (an item that does not say when it was created comes last; the same day is ordered by title, so that the list does not move).
+ */
+export function workSections(items: readonly WorkItem[]): readonly WorkSection[] {
+  const newest = (a: WorkItem, b: WorkItem) => (a.created && b.created ? b.created.localeCompare(a.created) : a.created ? -1 : b.created ? 1 : 0) || a.title.localeCompare(b.title);
+  return (["todo", "running", "later", "closed"] as const).map(stage => ({ stage, label: stageLabels[stage], items: items.filter(item => item.stage === stage).sort(newest) }))
+    .filter(section => section.items.length > 0);
+}
+
+/** Whether an item can be started in a new session: it waits, or it is set aside. */
+export const workStartable = (item: Pick<WorkItem, "stage">) => item.stage === "todo" || item.stage === "later";
+
+/** Something the phone does to an item; `confirm` when it may delete its file, so that one tap does not. */
+export type WorkCommand = Readonly<{ action: WorkItemAction; label: string; confirm?: boolean }>;
+
+/** What can be done to an item where it is, in the order the desktop offers it. */
+export function workCommands(item: Pick<WorkItem, "kind" | "status" | "stage">): readonly WorkCommand[] {
+  const closed = item.stage === "closed";
+  if (item.kind === "plan") {
+    return [
+      ...(item.status === "draft" ? [{ action: "ready", label: "Mark ready" } as const] : []),
+      ...(closed ? [{ action: "reopen", label: "Reopen" } as const] : [{ action: "complete", label: "Mark done", confirm: true } as const]),
+    ];
+  }
+  return [
+    ...(item.stage === "todo" ? [{ action: "later", label: "Backlog" } as const] : []),
+    ...(item.stage === "later" || closed ? [{ action: "reopen", label: "Back to Inbox" } as const] : []),
+    ...(closed ? [] : [{ action: "complete", label: "Mark done", confirm: true } as const]),
+    ...(item.stage === "todo" || item.stage === "later" ? [{ action: "dismiss", label: "Dismiss", confirm: true } as const] : []),
+  ];
+}
+
+/** What the page says once a command is done. */
+export function workDoneText(action: WorkItemAction, item: Pick<WorkItem, "kind" | "title">): string {
+  const title = item.title.length > 40 ? `${item.title.slice(0, 39)}…` : item.title;
+  const done = action === "later" ? "Moved to the backlog" : action === "dismiss" ? "Dismissed" : action === "complete" ? "Marked done" : action === "ready" ? "Marked ready"
+    : item.kind === "plan" ? "Reopened" : "Back in the inbox";
+  return `${done}: “${title}”`;
+}
+
+/**
+ * The task or the plan a link of a message names by its file (`.alta/tasks/<id>.md`, `.alta/plans/<id>.md`, wherever the
+ * folder of the project is, with or without a place in the file); null for a link to anything else.
+ */
+export function workItemLink(href: string | null | undefined): Readonly<{ kind: "task" | "plan"; id: string }> | null {
+  if (!href) return null;
+  let path = href.split("#", 1)[0].replace(/:\d+(?::\d+)?$/u, "");
+  try { path = decodeURIComponent(path); } catch { /* Not escapes: the path is as it is written. */ }
+  const found = /(?:^|[\\/])\.alta[\\/](tasks|plans)[\\/]([^\\/]+)\.md$/iu.exec(path);
+  return found ? { kind: found[1].toLowerCase() === "tasks" ? "task" : "plan", id: found[2] } : null;
+}
+
+/** The day an item was created, as a card says it: the day and the month, with the year when it is not this one. */
+export function workDay(created: string | null | undefined, now: Date, locale?: string): string | null {
+  const day = /^(\d{4})-(\d{2})-(\d{2})/u.exec(created?.trim() ?? "");
+  if (!day) return null;
+  const date = new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]));
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) }).format(date);
+}

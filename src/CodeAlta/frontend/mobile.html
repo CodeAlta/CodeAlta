@@ -87,15 +87,26 @@
   <main id="home">
     <p id="note" class="muted" role="status" aria-live="polite"></p>
     <section id="waiting" class="waiting" aria-label="Runs that wait for you" hidden></section>
-    <div class="scope"><p id="scope-where" class="scope-where"></p></div>
+    <div class="scope"><p id="scope-where" class="scope-where"></p>
+      <a id="work-link" class="scope-work" href="#/work" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10"/></svg><span>Work items</span><svg class="scope-work-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></a></div>
     <ul id="sessions" class="list" aria-label="Sessions"></ul>
     <button id="more" class="more" type="button" hidden>More</button>
+  </main>
+  <main id="work" hidden>
+    <h1 class="work-page-title">Work items</h1>
+    <p class="muted work-note" role="status" aria-live="polite"></p>
+    <div class="work-sections"></div>
+  </main>
+  <main id="work-item" hidden>
+    <p class="muted work-note" role="status" aria-live="polite"></p>
+    <article class="work-item" hidden></article>
   </main>
   <main id="create" hidden>
     <form id="new-form" class="composer-form">
       <div class="field"><div class="field-row"><span class="field-lead"><label for="new-project">Project</label><span id="new-space" class="space-tag"></span></span>
         <button id="new-prompt" type="button" class="pick-chip prompt-chip" aria-haspopup="dialog"><svg class="prompt-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 4v4M9 13v1M15 13v1"/></svg><span id="new-prompt-name" class="pick-text"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button></div>
         <select id="new-project" required></select></div>
+      <div id="new-work" class="new-work" hidden></div>
       <p id="new-attach-note" class="attach-note muted" role="status" hidden></p>
       <div id="new-attach-strip" class="attach-strip" hidden></div>
       <textarea id="new-text" rows="5" placeholder="What should the agent do?" aria-label="Prompt"></textarea>

@@ -76,6 +76,8 @@ Open it with **Work items** in the title bar (in its **…** menu when the windo
 
 In the Explorer, a project shows how many work items wait for you, and a dot while a session works on one. A session that works on a task or a plan shows a mark: the task's short id when the Explorer is wide enough, or how many items it works on. Point at the mark to read them, and click it to open them in the Work items tab.
 
+On a phone, the [Mobile plugin](plugins/mobile.md#work-items) lists the tasks and the plans, shows one with its text, and starts it.
+
 ## Files
 
 Each work item is a Markdown file of its project, which you can read, edit and commit:

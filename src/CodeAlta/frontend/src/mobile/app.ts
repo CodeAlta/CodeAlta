@@ -41,6 +41,10 @@ import { createImageViewer } from "./imageViewer";
 import { createOutputViewer } from "./outputViewer";
 import { createSessionFind } from "./sessionFind";
 import { createTimelineView } from "./timelineView";
+import { dressTaskReferences, findTaskReference, taskReferenceAt, taskReferenceAttribute, taskReferenceIndex } from "../workItems/taskReferences";
+import type { WorkItem, WorkItemPage } from "./contract";
+import { parseWorkHash, workHash, workItemLink, workKey, workKindLabel, workKindTone, workListHash, workStatusLabel, type WorkRoute } from "./workItems";
+import { createWorkItemsPage } from "./workItemsPage";
 
 /** Starts the phone page in a window whose document is `mobile.html`. */
 export function startMobile(window: Window & typeof globalThis) {
@@ -130,6 +134,8 @@ export function startMobile(window: Window & typeof globalThis) {
     signedOut = true;
     listSearch.dismiss();
     $("search").hidden = true;
+    $("work-link").hidden = true;
+    workPage.clear();
     stream.stop();
     link.state = "signed-out";
     showLink();
@@ -150,6 +156,20 @@ export function startMobile(window: Window & typeof globalThis) {
       return { title: view?.title ?? "", scope: view?.project ?? null, state: isBusy(view?.live?.live) ? "running" : "idle", updatedAt: view?.lastActivity ?? null };
     },
     openSession: id => { window.location.hash = sessionHash(keyIn(detail.id, id)); } });
+
+  // ---- The work items of this computer (workItemsPage.ts): their list and one item; the new-session form starts one ----
+  const workPage = createWorkItemsPage({
+    window, api, list: $("work"), item: $("work-item"), markdown,
+    // The projects the list of sessions of this computer keeps to.
+    projects: () => keptProjects(null),
+    toast: text => showToast(text), failure: error => error instanceof SignedOutError ? null : failureText(error, host),
+    changed: projectId => taskNames.delete(projectId),
+  });
+  type WorkItemRoute = Extract<WorkRoute, { page: "item" | "start" }>;
+  // What the address shows of the work items, where Back goes from an item, and the item a link of a message just read.
+  let workRoute: WorkRoute | null = null, workOrigin = workListHash, workKnown: WorkItemPage | null = null;
+  // The item the new-session form starts, in place of a prompt; null when the form starts a session of its own.
+  let startingWork: WorkItemRoute | null = null;
 
   // The facts of a session, compact: the dot (with a word while it works), then its space, project, worktree, model and effort, agent and
   // whether it is a sub-agent; at most two lines, the time on the right.
@@ -356,8 +376,11 @@ export function startMobile(window: Window & typeof globalThis) {
     if (chosen && (chosen.length !== sessions.filter.length || chosen.some(id => !sessions.filter.includes(id)))) chooseProjects(chosen);
   });
   // The filter is of one machine's projects: the list that shows every machine has none.
-  let barPage: "home" | "session" | "new" = "home";
-  const showFilterButton = () => { filterButton.hidden = barPage === "session" || sessions.scope === allMachines; };
+  type BarPage = "home" | "session" | "new" | "work" | "work-item";
+  let barPage: BarPage = "home";
+  // The work items are this computer's: their list keeps to the projects of its list of sessions, chosen while that list is shown.
+  const localList = () => sessions.scope === null || isLocalMachine(sessions.scope);
+  const showFilterButton = () => { filterButton.hidden = barPage === "session" || barPage === "work-item" || sessions.scope === allMachines || barPage === "work" && !localList(); };
   function showFilter() {
     const chosen = sessions.filter;
     const names = chosen.map(id => listProjects()?.projects.find(p => p.id === id)?.name ?? id);
@@ -379,6 +402,7 @@ export function startMobile(window: Window & typeof globalThis) {
   };
   function showScope() {
     const where = $("scope-where");
+    $("work-link").hidden = signedOut || !localList();
     where.replaceChildren();
     if (!sessions.machine && sessions.scope === null) return;
     const scope = sessions.scope;
@@ -406,6 +430,7 @@ export function startMobile(window: Window & typeof globalThis) {
     showFilter();
     if (window.location.hash === "#/new" && listProjects()) updateNewProjects(newProject.value);
     void readList();
+    if (workRoute?.page === "list") void workPage.readList();
   }
   filterButton.addEventListener("click", async () => {
     const machine = listMachine();
@@ -510,12 +535,51 @@ export function startMobile(window: Window & typeof globalThis) {
     }, false, { label: `File ${linkedFileName(href)}`, file: true, drawn: linksMarkdown(href) ? drawnMarkdown() : undefined, asText: linksLine(href) });
   }
 
-  markdown.handle(timeline, text => showToast(text), openLinkedFile);
+  // The work items a session of this computer names are those of its project: the tasks its messages name in code (`p53b`) are
+  // chips that open them, and a link to the file of a task or a plan opens the item. The open tasks of the project are read when
+  // a session of it opens, at most once a minute.
+  const taskNames = new Map<string, { at: number; index: ReadonlyMap<string, ReadonlyMap<string, WorkItem>> }>();
+  const workProject = (id: string | null) => id && isLocalMachine(machineOf(id)) ? sessions.view(id)?.projectId ?? null : null;
+  function dressTasks(root: HTMLElement) {
+    const project = workProject(detail.id), index = project ? taskNames.get(project)?.index : undefined;
+    dressTaskReferences<WorkItem>(root, index ? text => findTaskReference(index, project, text) : null, item => `${workKindLabel(item)} ${item.title}: ${workStatusLabel(item)}`);
+  }
+  async function readTaskNames(id: string) {
+    const project = workProject(id), known = project ? taskNames.get(project) : undefined;
+    if (!project || known && Date.now() - known.at < 60_000) return;
+    // Said read at once: the head of a session is drawn often, and asks neither while this read runs nor just after it failed.
+    taskNames.set(project, { at: Date.now(), index: known?.index ?? new Map() });
+    try {
+      const page = await api.workItems([project]);
+      taskNames.set(project, { at: Date.now(), index: taskReferenceIndex(page.items ?? []) });
+      if (detail.id === id) dressTasks(timeline);
+    } catch { /* Not read: the names stay code. */ }
+  }
+  function openNamedTask(event: Event): boolean {
+    const code = taskReferenceAt(event.target, timeline), project = workProject(detail.id);
+    if (!code || !project) return false;
+    event.preventDefault();
+    window.location.hash = workHash({ projectId: project, kind: "task", id: code.getAttribute(taskReferenceAttribute)! });
+    return true;
+  }
+  timeline.addEventListener("click", openNamedTask);
+  timeline.addEventListener("keydown", event => { if (event.key === "Enter") openNamedTask(event); });
+  markdown.handle(timeline, text => showToast(text), (href, seq) => {
+    const named = workItemLink(href), id = detail.id, project = workProject(id);
+    if (!named || !project) { openLinkedFile(href, seq); return; }
+    // A file the project has no task or plan for (one of a worktree, or of another project) opens as the file it is.
+    api.workItem(project, named.kind, named.id).then(page => { if (detail.id === id) { workKnown = page; window.location.hash = workHash(page.item); } },
+      error => { if (detail.id === id && !(error instanceof SignedOutError)) openLinkedFile(href, seq); });
+  });
   // The charts of a message read the data files it names, below the folder of the session: the server finds them in the message.
   const chartData = (id: string, seq: number): ChartData => ({ key: `${id}\n${seq}`, read: path => api.chartData(id, seq, path) });
   const readsFiles = (id: string | null) => !!id && abilityFor(id).offers("linked-files");
   const blocksView = createTimelineView({
-    document, fill: (element, text, redraw, seq) => markdown.fill(element, text, redraw, seq === undefined || !detail.id || !readsFiles(detail.id) ? undefined : { chartData: chartData(detail.id, seq) }), session: () => detail.id,
+    document, fill: (element, text, redraw, seq) => {
+      const drawn = markdown.fill(element, text, redraw, seq === undefined || !detail.id || !readsFiles(detail.id) ? undefined : { chartData: chartData(detail.id, seq) });
+      dressTasks(element);
+      return drawn;
+    }, session: () => detail.id,
     offers: feature => !detail.id || abilityFor(detail.id).offers(feature),
     sessionTitle: id => sessions.view(keyIn(detail.id, id))?.title ?? null,
     openSession: id => { window.location.hash = sessionHash(keyIn(detail.id, id)); },
@@ -791,6 +855,8 @@ export function startMobile(window: Window & typeof globalThis) {
     $("detail-meta").replaceChildren(...chip, ...(meta ? Array.from(meta.querySelector(".meta-facts")!.childNodes) : []));
     if (barPage === "session") showSessionActions(detail.id);
     showComposer();
+    // Its project is known from here on, also for a session opened by its address: the tasks its messages name can be read.
+    void readTaskNames(detail.id);
   }
   // Whether the menu of a session offers to archive it: its machine archives from the phone, and it is not archived.
   const archivable = (id: string) => abilityFor(id).offers("archive") && !sessions.view(id)?.archived;
@@ -1471,7 +1537,10 @@ export function startMobile(window: Window & typeof globalThis) {
   const chatChoice = "\u0000chat";
   const isChat = () => newProject.value === chatChoice;
   const offeredModes = () => options?.permissionModes?.[choice.provider] ?? [];
-  const rememberNew = () => remember(rememberChoice(newAgent.value || undefined, choice, newPermission || undefined));
+  // The agent a project is remembered with is the one of its new sessions: the form that starts a work item, which runs the
+  // default one, leaves it as it was.
+  const agentToRemember = () => (startingWork ? projectPreferences().agentPromptId : newAgent.value) || undefined;
+  const rememberNew = () => remember(rememberChoice(agentToRemember(), choice, newPermission || undefined));
 
   function setChoice(next: Choice) {
     // A mode belongs to its provider.
@@ -1638,10 +1707,10 @@ export function startMobile(window: Window & typeof globalThis) {
     choice = { tier: null, provider: newProvider.value, model: model?.id ?? "", effort: pickEffort(options, model) };
     newPermission = "";
     // A provider choice forgets the model.
-    remember({ ...(newAgent.value ? { agentPromptId: newAgent.value } : {}), providerKey: newProvider.value });
+    remember({ ...(agentToRemember() ? { agentPromptId: agentToRemember() } : {}), providerKey: newProvider.value });
     renderChoice();
   });
-  newAgent.addEventListener("change", () => { remember({ ...projectPreferences(), agentPromptId: newAgent.value }); renderChoice(); });
+  newAgent.addEventListener("change", () => { if (!startingWork) remember({ ...projectPreferences(), agentPromptId: newAgent.value }); renderChoice(); });
   newMode.addEventListener("change", () => { newPermission = newMode.value; rememberNew(); renderChoice(); });
   newWorktree.addEventListener("change", renderChoice);
 
@@ -1655,7 +1724,8 @@ export function startMobile(window: Window & typeof globalThis) {
     // The space the session goes to, beside its project.
     const space = formProjects()?.projects.find(p => p.id === newProject.value)?.space;
     $("new-space").replaceChildren(...(space ? [spaceMark(space)] : []));
-    const agent = remembered.agentPromptId && options.prompts.some(p => p.id === remembered.agentPromptId) ? remembered.agentPromptId : options.defaults?.prompt || options.prompts[0]?.id || "";
+    // A work item is carried out by the agent new sessions start with, whatever the project was last planned or reviewed with.
+    const agent = !startingWork && remembered.agentPromptId && options.prompts.some(p => p.id === remembered.agentPromptId) ? remembered.agentPromptId : options.defaults?.prompt || options.prompts[0]?.id || "";
     newAgent.value = agent;
     const kept = newPermission ? remembered : forgetMode(remembered);
     if (JSON.stringify(kept) !== JSON.stringify(stored)) remember(kept);
@@ -1673,6 +1743,15 @@ export function startMobile(window: Window & typeof globalThis) {
   function updateNewProjects(preferred: string | null) {
     const projects = formProjects();
     if (!projects) return;
+    newProject.disabled = !!startingWork;
+    if (startingWork) {
+      // A work item starts in its own project, whatever the list keeps to.
+      const own = projects.projects.filter(p => p.id === startingWork!.projectId);
+      newProject.replaceChildren(...own.map(p => option(p.id, p.name, true)));
+      initForm();
+      if (!own.length) newNote.textContent = "The project of this work item is not available on the phone.";
+      return;
+    }
     const filter = formMachine === listMachine() ? sessions.filter : [];
     const eligible = projects.projects.filter(p => !filter.length || filter.includes(p.id));
     const available = (id: string | null) => id && (id === chatChoice || eligible.some(p => p.id === id)) ? id : null;
@@ -1680,6 +1759,42 @@ export function startMobile(window: Window & typeof globalThis) {
       ?? (filter.length ? eligible[0]?.id : available(projects.default) ?? eligible[0]?.id);
     newProject.replaceChildren(option(chatChoice, "None (Chat)", selected === chatChoice), ...eligible.map(p => option(p.id, p.name, p.id === selected)));
     initForm();
+  }
+
+  // The form that starts a work item: the item in place of the prompt and of its files, on this computer, in the project of the item.
+  function showWorkStart() {
+    const route = startingWork, box = $("new-work");
+    $("create").toggleAttribute("data-work", !!route);
+    box.hidden = !route;
+    if (!route) return;
+    const fill = (item: WorkItem) => {
+      const kind = make("span", "work-kind", workKindLabel(item));
+      kind.dataset.tone = workKindTone(item);
+      box.replaceChildren(kind, make("strong", "new-work-title", item.title));
+    };
+    const known = workPage.shownItem(route);
+    if (known) { fill(known); return; }
+    box.replaceChildren();
+    api.workItem(route.projectId, route.kind, route.id).then(page => { if (startingWork && workKey(startingWork) === workKey(route)) fill(page.item); },
+      error => { if (startingWork && workKey(startingWork) === workKey(route) && !(error instanceof SignedOutError)) newNote.textContent = `Not read: ${failureText(error, host)}`; });
+  }
+  async function startWork(route: WorkItemRoute) {
+    if (!newProject.value || !options) return;
+    const start = $<HTMLButtonElement>("new-start");
+    start.disabled = true;
+    newNote.textContent = "Starting…";
+    try {
+      const created = await api.startWorkItem(route.projectId, route.kind, route.id,
+        { worktree: newWorktree.checked, prompt: newAgent.value || undefined, ...choiceRequest(choice), ...(newPermission ? { permissionMode: newPermission } : {}) });
+      const key = sessionKey(localMachineId, created.id);
+      newNote.textContent = "";
+      taskNames.delete(route.projectId);
+      if (created.sendError) pendingNotes.set(key, `Created, but the ${route.kind} was not given to it: ${created.sendError}`);
+      scheduleListRead(0);
+      window.location.hash = sessionHash(key);
+    } catch (error) {
+      if (!(error instanceof SignedOutError)) newNote.textContent = `Not started: ${failureText(error, host)}`;
+    } finally { start.disabled = false; padComposer(); }
   }
 
   // "Run on": the machine the new session starts on, when the computer reaches several. A machine that is out of reach, or that does not
@@ -1753,6 +1868,7 @@ export function startMobile(window: Window & typeof globalThis) {
   newText.addEventListener("input", () => drafts.set(newSessionDraft, newText.value));
   $("new-form").addEventListener("submit", async event => {
     event.preventDefault();
+    if (startingWork) { await startWork(startingWork); return; }
     const text = newText.value.trim();
     const held = files.get(newSessionFiles);
     if ((!text && !held.length) || !newProject.value) return;
@@ -1997,48 +2113,70 @@ export function startMobile(window: Window & typeof globalThis) {
     // A session of this computer opens by its id, one of another machine by its machine and its id; the id of this computer in the fleet is this computer.
     const opened = parseSessionHash(hash);
     let id: string | null = opened === null ? null : localKey(opened, machines.find(m => m.this)?.deviceId);
-    const creating = hash === "#/new" && !signedOut;
+    // The work items: their list, one item, or the new-session form that starts one.
+    const work = signedOut ? null : parseWorkHash(hash);
+    const creating = (hash === "#/new" || work?.page === "start") && !signedOut;
     if (signedOut) id = null;
     if (id !== detail.id) {
       renameSheet.close();
       deleteSheet.close();
     }
-    const returning = !id && !creating && $("home").hidden;
+    const returning = !id && !creating && !work && $("home").hidden;
+    // Back from an item goes where the person came from: the session that named it, else the list of work items.
+    if (work?.page === "item" && (!workRoute || workRoute.page === "list" || workKey(workRoute) !== workKey(work))) workOrigin = detail.id ? sessionHash(detail.id) : workListHash;
+    workRoute = work;
+    startingWork = work?.page === "start" ? work : null;
     // What shows changed under the menu: it closes, and the bar takes the commands of this page.
     barMenu.dismiss();
-    showBar(id ? "session" : creating ? "new" : "home", id);
-    $("home").hidden = !!id || creating;
+    showBar(id ? "session" : work?.page === "list" ? "work" : work ? "work-item" : creating ? "new" : "home", id);
+    $("home").hidden = !!id || creating || !!work;
     $("detail").hidden = !id;
     $("create").hidden = !creating;
-    listSearch.pageShown(!id && !creating);
-    back.hidden = !id && !creating;
+    $("work").hidden = work?.page !== "list";
+    $("work-item").hidden = work?.page !== "item";
+    listSearch.pageShown(!id && !creating && !work);
+    back.hidden = !id && !creating && !work;
     const plus = $("new");
-    plus.classList.toggle("on", creating);
-    if (creating) plus.setAttribute("aria-current", "page"); else plus.removeAttribute("aria-current");
+    plus.classList.toggle("on", creating && !work);
+    if (creating && !work) plus.setAttribute("aria-current", "page"); else plus.removeAttribute("aria-current");
     document.body.classList.toggle("with-composer", !!id);
     // One footer: under the composer on the page of a session, under Start on the new-session screen, at the bottom of the list.
     if (id) bottomBar().append(foot);
     else if (creating) $("create-bar").append(foot);
     else if (foot.parentElement !== document.body) document.body.insertBefore(foot, toastElement);
     // The viewed session gives its project to the form, or the chats when it is one.
-    if (creating) { const viewed = detail.id ? sessions.view(detail.id) : undefined; void openCreate(viewed ? viewed.projectId ?? chatChoice : null, detail.id ? machineOf(detail.id) : null); }
+    showWorkStart();
+    if (startingWork) void openCreate(startingWork.projectId, localMachineId);
+    else if (creating) { const viewed = detail.id ? sessions.view(detail.id) : undefined; void openCreate(viewed ? viewed.projectId ?? chatChoice : null, detail.id ? machineOf(detail.id) : null); }
     if (id && id !== detail.id) openDetail(id);
     if (!id && detail.id) closeDetail();
+    if (work?.page === "list") void workPage.readList();
+    if (work?.page === "item") {
+      const known = workKnown;
+      workKnown = null;
+      void workPage.showItem(work, known);
+    }
     // Back on the list, the cards are in their latest order at once.
     if (returning) sessionList.settle();
-    if (!id) renderList();
+    if (!id && !work) renderList();
     padComposer();
   }
-  back.addEventListener("click", () => { window.location.hash = "#/"; });
+  // Back: from the form that starts an item to the item, from an item to where it was opened from, else to the sessions.
+  back.addEventListener("click", () => {
+    window.location.hash = workRoute?.page === "start" ? workHash(workRoute) : workRoute?.page === "item" ? workOrigin : "#/";
+  });
   // The top bar of each page: on the list, the logo and its commands; on a session, Back, the state of the link, its title,
-  // Find and "⋯", whose menu holds the other commands.
-  function showBar(page: "home" | "session" | "new", id: string | null = null) {
-    const session = page === "session";
+  // Find and "⋯", whose menu holds the other commands; on the work items, Back, the project filter of their list and Refresh.
+  function showBar(page: BarPage, id: string | null = null) {
+    const session = page === "session", work = page === "work" || page === "work-item";
     barPage = page;
     $("bar").dataset.page = page;
+    back.setAttribute("aria-label", page === "work-item" ? "Back" : "Back to the sessions");
+    back.title = page === "work-item" ? "Back" : "Sessions";
     heading.hidden = !session;
     $("detail-find").hidden = !session;
-    plus.hidden = $("refresh").hidden = session;
+    $("refresh").hidden = session;
+    plus.hidden = session || work;
     $("search").hidden = signedOut || page !== "home";
     showFilterButton();
     for (const item of Array.from(document.querySelectorAll<HTMLElement>("#bar-menu [data-in-session]"))) item.hidden = !session;
@@ -2062,7 +2200,11 @@ export function startMobile(window: Window & typeof globalThis) {
     approvalPanel.onLive(update);
     if (detail.id === update.id) { showDetailHead(); drawTimeline(); scheduleDetailRead(400); }
   }
-  function readAgain() { void readList(); if (detail.id) { void readDetail(); readAsks(detail.id); void background.refresh(); } }
+  function readAgain() {
+    void readList();
+    if (detail.id) { void readDetail(); readAsks(detail.id); void background.refresh(); }
+    void workPage.refresh(workRoute?.page ?? null);
+  }
   // The one stream of the page: when a session of another machine is open it asks for that machine's display of it too, in the same stream.
   let streamUrl = eventsUrl(null);
   function syncStream() {
@@ -2102,7 +2244,7 @@ export function startMobile(window: Window & typeof globalThis) {
     try {
       if (signedOut) return;
       if (!$("home").hidden) sessionList.settle();
-      await Promise.all([readList(), refreshDetail(), detail.id ? readAsks(detail.id) : null, background.refresh()]);
+      await Promise.all([readList(), refreshDetail(), detail.id ? readAsks(detail.id) : null, background.refresh(), workPage.refresh(workRoute?.page ?? null)]);
     } finally { for (const button of turning) button.classList.remove("spin"); }
   }
   $<HTMLButtonElement>("refresh").addEventListener("click", () => void refreshAll());

@@ -21,12 +21,16 @@ export const taskReferenceAttribute = "data-task-ref";
 // No id is longer: a longer code span is not read.
 const maximumReference = 160;
 
+/** What these functions read of a task: the window gives them its work items, the phone page the ones of its own contract. */
+type NamedTask = Readonly<{ kind: string; projectId: string; id: string; shortId?: string | null }>;
+type ShownTask = Readonly<{ id: string; category?: string | null; status: string }>;
+
 /**
  * The tasks of each project by their id and by their short id. A short id that two tasks of a project share (two
  * checkouts each wrote one) names neither: the chip would open one of them by chance.
  */
-export function taskReferenceIndex(items: readonly WorkItem[]): ReadonlyMap<string, ReadonlyMap<string, WorkItem>> {
-  const projects = new Map<string, Map<string, WorkItem | null>>();
+export function taskReferenceIndex<Item extends NamedTask = WorkItem>(items: readonly Item[]): ReadonlyMap<string, ReadonlyMap<string, Item>> {
+  const projects = new Map<string, Map<string, Item | null>>();
   for (const item of items) {
     if (item.kind !== "task") continue;
     let names = projects.get(item.projectId);
@@ -34,25 +38,25 @@ export function taskReferenceIndex(items: readonly WorkItem[]): ReadonlyMap<stri
     names.set(item.id, item);
     if (item.shortId) names.set(item.shortId, names.has(item.shortId) ? null : item);
   }
-  const index = new Map<string, ReadonlyMap<string, WorkItem>>();
-  for (const [projectId, names] of projects) index.set(projectId, new Map([...names].filter((entry): entry is [string, WorkItem] => entry[1] !== null)));
+  const index = new Map<string, ReadonlyMap<string, Item>>();
+  for (const [projectId, names] of projects) index.set(projectId, new Map([...names].filter((entry): entry is [string, Item] => entry[1] !== null)));
   return index;
 }
 
 /** The task of a project that the text of a code span names, as an agent writes it: its short id or its id, alone. */
-export function findTaskReference(index: ReadonlyMap<string, ReadonlyMap<string, WorkItem>>, projectId: string | null | undefined, text: string): WorkItem | null {
+export function findTaskReference<Item = WorkItem>(index: ReadonlyMap<string, ReadonlyMap<string, Item>>, projectId: string | null | undefined, text: string): Item | null {
   if (!projectId || text.length > maximumReference) return null;
   return index.get(projectId)?.get(text.trim()) ?? null;
 }
 
 /** Whether a task is closed: done or dismissed, it shows struck through. */
-export const closedTask = (item: Pick<WorkItem, "status">) => item.status === "done" || item.status === "dismissed";
+export const closedTask = (item: Readonly<{ status: string }>) => item.status === "done" || item.status === "dismissed";
 
 /**
  * Marks the code spans of a rendered text that name a task, and unmarks the ones that no longer do (a task that was
  * removed). A code block, and a code span inside a link or a button, keep what they are.
  */
-export function dressTaskReferences(root: HTMLElement, find: ((text: string) => WorkItem | null) | null, label: (item: WorkItem) => string) {
+export function dressTaskReferences<Item extends ShownTask = WorkItem>(root: HTMLElement, find: ((text: string) => Item | null) | null, label: (item: Item) => string) {
   for (const code of Array.from(root.querySelectorAll<HTMLElement>("code"))) {
     const marked = code.hasAttribute(taskReferenceAttribute);
     if (!find && !marked) continue;
