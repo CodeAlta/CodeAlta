@@ -19,6 +19,9 @@ export type SettingWrite = Readonly<{ status: string; value: unknown; previous: 
 /** What the hub knows: the settings the host lists (null until it answered, or without a host). */
 export type SettingsHubSnapshot = Readonly<{ descriptors: readonly SettingsDescriptor[] | null }>;
 
+/** What listens to the events of the registry; true says a `changed` was shown to the user. */
+export type SettingsEventListener = (event: SettingsEvent) => boolean | void;
+
 type Timers = Readonly<{ set(callback: () => void, milliseconds: number): unknown; clear(handle: unknown): void }>;
 
 const parse = (text: string | null | undefined): unknown => {
@@ -29,24 +32,57 @@ const parse = (text: string | null | undefined): unknown => {
 /**
  * The link of the window with the settings of the host: the catalog (read again when the plugins change it), a value,
  * a change, and the events of the registry, which the window handles (`show` opens a setting, `changed` tells of a
- * change an agent made, `write` changes a setting the page keeps). A `changed` is given to its listeners once, and the
- * host is told it was shown: until then the host gives it again, to a page that watches after one that went away
- * before it read it. One hub for the window, connected to one host.
+ * change an agent made, `write` changes a setting the page keeps). The host keeps a `changed` until a page showed it:
+ * the hub tells the host once a listener says it did, and never shows one twice. A change that cannot be shown yet
+ * (the catalog is not read, nobody listens) waits, and the host gives it again to a page that watches after one that
+ * went away before it read it. One hub for the window, connected to one host.
  */
 export function createSettingsHub(api: SettingsApi, options: { reconnectMilliseconds?: number; timers?: Timers } = {}) {
   const reconnectMilliseconds = options.reconnectMilliseconds ?? 2000;
   const timers: Timers = options.timers ?? { set: (callback, milliseconds) => setTimeout(callback, milliseconds), clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>) };
   const listeners = new Set<() => void>();
-  const eventListeners = new Set<(event: SettingsEvent) => void>();
+  const eventListeners = new Set<SettingsEventListener>();
   let snapshot: SettingsHubSnapshot = Object.freeze({ descriptors: null });
   let epoch: string | null = null;
   let catalogRequest = 0;
+  // Whether the host said which settings exist, or failed to: before that, a change of a setting of a plugin cannot be shown.
+  let catalogAnswered = false;
   // The changes this page showed, by their id: the host gives a change again until it is told, and a page shows it once.
   const shown = new Set<string>();
+  // The changes no listener could show yet: given again once the catalog is read, or a listener is there.
+  let waiting: SettingsEvent[] = [];
 
   function publish(next: SettingsHubSnapshot) {
     snapshot = next;
     for (const listener of [...listeners]) listener();
+  }
+
+  function tell(change: string) {
+    if (!epoch) return;
+    void api.told({ expectedEpoch: epoch, change }, { timeoutMilliseconds: 15_000 }).catch(() => { /* The host gives it again; it is not shown again. */ });
+  }
+
+  // A change the host keeps until a page showed it: given to the listeners, and the host is told only when one of them
+  // showed it. Until then it waits here, and the host still keeps it for the page that will be.
+  function give(event: SettingsEvent) {
+    const change = event.change!;
+    // The host gave it twice: its first answer may not have arrived.
+    if (shown.has(change)) { tell(change); return; }
+    let showed = false;
+    if (catalogAnswered) for (const listener of [...eventListeners]) showed = listener(event) === true || showed;
+    if (!showed) {
+      if (!waiting.some(other => other.change === change)) waiting = [...waiting, event].slice(-64);
+      return;
+    }
+    shown.add(change);
+    if (shown.size > 64) shown.delete(shown.values().next().value!);
+    tell(change);
+  }
+
+  // Later, once what was just published or registered is in place: the window has then rendered with the catalog it was given.
+  function giveWaitingSoon() {
+    if (waiting.length === 0) return;
+    timers.set(() => { const events = waiting; waiting = []; for (const event of events) give(event); }, 0);
   }
 
   async function readCatalog() {
@@ -55,41 +91,41 @@ export function createSettingsHub(api: SettingsApi, options: { reconnectMillisec
     const request = ++catalogRequest;
     try {
       const reply = await api.catalog({ expectedEpoch: expected }, { timeoutMilliseconds: 15_000 });
-      if (request !== catalogRequest || epoch !== expected || reply.status !== "ok") return;
-      publish(Object.freeze({ descriptors: reply.settings }));
+      if (request !== catalogRequest || epoch !== expected) return;
+      if (reply.status === "ok") publish(Object.freeze({ descriptors: reply.settings }));
     } catch { /* The built-in settings stay what the window shows. */ }
+    if (request !== catalogRequest || epoch !== expected) return;
+    catalogAnswered = true;
+    giveWaitingSoon();
   }
 
   return Object.freeze({
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getSnapshot: () => snapshot,
-    /** Listens to the events of the registry: `show`, `changed`, `write`, `catalog`. */
-    onEvent(listener: (event: SettingsEvent) => void) { eventListeners.add(listener); return () => { eventListeners.delete(listener); }; },
+    /**
+     * Listens to the events of the registry: `show`, `changed`, `write`, `catalog`. A listener answers true to a `changed`
+     * it showed to the user, or had nothing to show of: the host is then told, and gives that change to no page again.
+     */
+    onEvent(listener: SettingsEventListener) {
+      eventListeners.add(listener);
+      giveWaitingSoon();
+      return () => { eventListeners.delete(listener); };
+    },
     /** Listens to one host until the returned function is called. */
     connect(hostEpoch: string) {
       const abort = new AbortController();
       let timer: unknown = null;
       epoch = hostEpoch;
+      catalogAnswered = false;
+      waiting = [];
       publish(Object.freeze({ descriptors: null }));
       async function watch() {
         try {
           for await (const event of await api.watch({ expectedEpoch: hostEpoch }, { signal: abort.signal })) {
             if (abort.signal.aborted) return;
             if (event.kind === "catalog") void readCatalog();
-            if (event.kind === "changed" && event.change) {
-              // Nobody is there to show it: the host keeps it for the page that will be.
-              if (eventListeners.size === 0) continue;
-              const again = shown.has(event.change);
-              if (!again) {
-                shown.add(event.change);
-                if (shown.size > 64) shown.delete(shown.values().next().value!);
-                for (const listener of [...eventListeners]) listener(event);
-              }
-              // Told once it was shown, and again for one the host gave twice: its first answer may not have arrived.
-              void api.told({ expectedEpoch: hostEpoch, change: event.change }, { timeoutMilliseconds: 15_000 }).catch(() => { /* The host gives it again; it is not shown again. */ });
-              continue;
-            }
-            for (const listener of [...eventListeners]) listener(event);
+            if (event.kind === "changed" && event.change) give(event);
+            else for (const listener of [...eventListeners]) listener(event);
           }
         } catch { /* Watched again below. */ }
         if (!abort.signal.aborted) timer = timers.set(() => void watch(), reconnectMilliseconds);
@@ -99,7 +135,8 @@ export function createSettingsHub(api: SettingsApi, options: { reconnectMillisec
       return () => {
         abort.abort();
         if (timer !== null) timers.clear(timer);
-        if (epoch === hostEpoch) { epoch = null; publish(Object.freeze({ descriptors: null })); }
+        // What waited is the host's to give again, to the page that watches next.
+        if (epoch === hostEpoch) { epoch = null; catalogAnswered = false; waiting = []; publish(Object.freeze({ descriptors: null })); }
       };
     },
     /** Reads a value of the host; `unavailable` without a host. */

@@ -173,17 +173,41 @@ public sealed class DesktopSettingsTests
         Assert.IsTrue(events.All(static told => told.Change is { Length: > 0 }) && events[0].Change != events[1].Change);
 
         // A change a page was given while it watched is kept as well, until a page says it showed it.
-        Assert.AreEqual(AltaSettingStatus.Ok, (await fixture.Settings.SetAsync("commits.co_author", Value("true"), null, Agent, CancellationToken.None)).Status);
-        Assert.HasCount(3, events);
         Assert.IsTrue(fixture.Settings.Told(events[0].Change!));
         Assert.IsFalse(fixture.Settings.Told(events[0].Change!), "Told once.");
         var later = new List<SettingsEvent>();
         using (fixture.Settings.Watch(null, later.Add))
-            CollectionAssert.AreEqual(new[] { events[1].Change, events[2].Change }, later.Select(static told => told.Change).ToArray(), "What was shown is not given again.");
-        foreach (var change in events.Skip(1)) fixture.Settings.Told(change.Change!);
+            CollectionAssert.AreEqual(new[] { events[1].Change }, later.Select(static told => told.Change).ToArray(), "What was shown is not given again.");
+        fixture.Settings.Told(events[1].Change!);
         var last = new List<SettingsEvent>();
         using var again = fixture.Settings.Watch(null, last.Add);
         Assert.HasCount(0, last);
+    }
+
+    [TestMethod]
+    public void ChangesOfOneSettingNotShownYet_AreOneChange_FromWhatTheUserKnewToWhatItIsNow()
+    {
+        using var fixture = Fixture.Create();
+        // Twenty changes follow each other while the window reloads: none is lost to a limit.
+        var lists = Enumerable.Range(0, 21).Select(static count => Value("[" + string.Join(",", Enumerable.Range(0, count).Select(static index => $$"""{"labels":["l{{index}}"]}""")) + "]")).ToArray();
+        for (var index = 1; index < lists.Length; index++) fixture.Settings.Announce("sessions.archive_policies", lists[index], lists[index - 1], Agent);
+
+        var events = new List<SettingsEvent>();
+        using var watch = fixture.Settings.Watch(null, events.Add);
+        var kept = events.Single();
+        Assert.AreEqual(("sessions.archive_policies", "[]", lists[^1].GetRawText()), (kept.Id, kept.Previous, kept.Value), "Undo gives back what the user knew.");
+
+        // A change that follows one a page was given takes its place, with an id of its own: the page shows it in its place.
+        fixture.Settings.Announce("sessions.archive_policies", lists[3], lists[^1], Agent);
+        Assert.HasCount(2, events);
+        Assert.AreEqual(("[]", lists[3].GetRawText()), (events[1].Previous, events[1].Value));
+        Assert.AreNotEqual(kept.Change, events[1].Change);
+        Assert.IsFalse(fixture.Settings.Told(kept.Change!), "The change it replaced is no longer kept.");
+
+        // Once shown, the next change starts from the value the user was shown.
+        Assert.IsTrue(fixture.Settings.Told(events[1].Change!));
+        fixture.Settings.Announce("sessions.archive_policies", lists[4], lists[3], Agent);
+        Assert.AreEqual((lists[3].GetRawText(), lists[4].GetRawText()), (events[2].Previous, events[2].Value));
     }
 
     [TestMethod]

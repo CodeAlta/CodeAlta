@@ -212,7 +212,8 @@ internal sealed record SettingsReportResponse(string Status);
 /// </param>
 /// <param name="Change">
 /// The id of a <c>changed</c>: the host gives the change to the pages of the main window until one answers <c>told</c> with
-/// it, once it showed the change to the user. A page shows a change once.
+/// it, once it showed the change to the user. A page shows a change once. A change of a setting that follows one not
+/// shown yet takes its place, with the value before the first of them as <paramref name="Previous"/> and an id of its own.
 /// </param>
 internal sealed record SettingsEvent(string Kind, string? Page = null, string? Id = null, string? Value = null, string? Previous = null, string? Origin = null,
     string? SessionId = null, string? Who = null, string? ProjectId = null, string? RequestId = null, string? Expires = null, string? Change = null);

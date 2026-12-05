@@ -37,8 +37,9 @@ internal sealed class DesktopSettings : IAltaSettings
     // The page applies a change it is asked for only before this, well before the host stops waiting for its answer:
     // a change the host reports as not made is never made later.
     private static readonly TimeSpan WindowApply = TimeSpan.FromSeconds(2.5);
-    // The changes kept until a page of the main window says it showed them: the newest ones.
-    private const int MaximumUntold = 16;
+    // The settings whose change is kept until a page of the main window says it showed it: one change per setting, of
+    // the settings changed last when there are more.
+    private const int MaximumUntold = 256;
 
     private readonly DesktopSettingsCatalog _catalog;
     private readonly FrozenDictionary<string, DesktopSettingBinding> _bindings;
@@ -47,8 +48,9 @@ internal sealed class DesktopSettings : IAltaSettings
     private readonly Dictionary<string, JsonElement> _window = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<AltaSettingChoice>> _windowChoices = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<string?>> _pending = new(StringComparer.Ordinal);
-    // The changes no page of the main window has said it showed (`Told`): a page that starts watching is given them, since
-    // a page that was given one may be gone before it read it (a window that reloads, an effect React runs twice).
+    // The changes no page of the main window has said it showed (`Told`), one per setting: a page that starts watching is
+    // given them, since a page that was given one may be gone before it read it (a window that reloads, an effect React
+    // runs twice).
     private readonly List<SettingsEvent> _untold = [];
     // One change of a setting of the host at a time: each reads the value before and after its own write.
     private readonly SemaphoreSlim _hostWrites = new(1, 1);
@@ -339,6 +341,16 @@ internal sealed class DesktopSettings : IAltaSettings
         // Kept before it is given: a page that is given it may be gone before it reads it.
         lock (_gate)
         {
+            // What the user was not shown of a setting is one change, from the value they knew to the one it has now:
+            // however many changes follow each other, they are told of each setting, and Undo gives back what they knew.
+            var before = _untold.FindIndex(kept => string.Equals(kept.Id, change.Id, StringComparison.Ordinal) && string.Equals(kept.ProjectId, change.ProjectId, StringComparison.Ordinal));
+            if (before >= 0)
+            {
+                change = change with { Previous = _untold[before].Previous };
+                _untold.RemoveAt(before);
+            }
+
+            // A window that never answers does not make the host keep changes without end.
             if (_untold.Count == MaximumUntold) _untold.RemoveAt(0);
             _untold.Add(change);
         }

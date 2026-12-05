@@ -4,9 +4,9 @@ import { archivePoliciesSetting, archivePolicyChanges, archivePolicyText, undoAr
 
 /**
  * Tells of a change someone but the user made to the archive policies of the user's file (an agent, with
- * `alta session archive-policy`): a toast names the policy added or removed, **Show** opens it in Settings, and **Undo**
- * removes it or adds it again, except for a removed policy that was not applied. Says nothing when the two lists hold
- * the same policies.
+ * `alta session archive-policy`): a toast names the policy added or removed, or says that the policies changed when
+ * several did, **Show** opens them in Settings, and **Undo** removes what was added and adds again what was removed,
+ * except for a removed policy that was not applied. Says nothing when the two lists hold the same policies.
  */
 export function announceArchivePolicyChange({ previous, value, who, labelNames, t, api, epoch, onShow, onUndone }: {
   /** The policies before and now, as the event of the settings carries them. */
@@ -21,10 +21,13 @@ export function announceArchivePolicyChange({ previous, value, who, labelNames, 
   onUndone: () => void;
 }): void {
   const changes = archivePolicyChanges(previous, value);
-  const added = changes.added.length > 0, changed = changes.added[0] ?? changes.removed[0];
-  if (!changed) return;
-  const policy = archivePolicyText(changed, labelNames, t);
-  const message = who ? t(added ? "{who} added the archive policy {policy}" : "{who} removed the archive policy {policy}", { who, policy })
+  const count = changes.added.length + changes.removed.length;
+  if (count === 0) return;
+  // One policy is named; several changes that followed each other before the window showed them are told as one.
+  const added = changes.added.length > 0;
+  const policy = count === 1 ? archivePolicyText(changes.added[0] ?? changes.removed[0], labelNames, t) : null;
+  const message = policy === null ? (who ? t("{who} changed the archive policies", { who }) : t("The archive policies were changed"))
+    : who ? t(added ? "{who} added the archive policy {policy}" : "{who} removed the archive policy {policy}", { who, policy })
     : t(added ? "The archive policy {policy} was added" : "The archive policy {policy} was removed", { policy });
   showToast({ intent: "primary", icon: "cog", timeout: 12_000,
     message: <span className="settings-change-toast">{message} <button type="button" className="settings-change-show" onClick={onShow}>{t("Show")}</button></span>,

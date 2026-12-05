@@ -199,6 +199,14 @@ test("Storage edits valid durations only and measures independently without clea
     await act(`${f}.announce(${JSON.stringify([nightly, unapplied])}, ${JSON.stringify([nightly])}, null)`);
     await until("document.querySelector('.settings-change-toast')?.textContent === 'The archive policy Audit was removed Show'");
     assert.equal(await evaluate("[...document.querySelectorAll('.bp6-toast .bp6-button')].some(button => button.textContent === 'Undo')"), false);
+    // Several changes the window was not shown one by one are told as one, and Undo takes them all back.
+    const audits = { labels: ["audit"], automations: [], olderThanDays: 30, keepLast: null, applied: true };
+    await act(`${state}.policies.Global.push(${JSON.stringify(bugs)}, ${JSON.stringify(audits)}); ${f}.announce(${JSON.stringify([nightly])}, ${JSON.stringify([nightly, bugs, audits])}, "Weekly cleanup")`);
+    await until("document.querySelector('.settings-change-toast')?.textContent === 'Weekly cleanup changed the archive policies Show'");
+    await until(`${rows}.length === 3`);
+    await act("[...document.querySelectorAll('.bp6-toast .bp6-button')].find(button => button.textContent === 'Undo').click()");
+    await until(`${rows}.length === 1`);
+    assert.deepEqual(await evaluate(`${state}.policyCalls.slice(-2).map(call => [call.kind, call.policy.labels[0]])`), [["remove", "pr-review"], ["remove", "audit"]]);
     await act("document.querySelectorAll('.bp6-toast').forEach(toast => toast.querySelector('button[aria-label=\"Close\"]')?.click())");
 
     // Write failure is explicit, leaves host preferences unchanged and does not retry an invalid draft.

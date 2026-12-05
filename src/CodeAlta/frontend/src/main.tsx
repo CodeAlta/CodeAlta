@@ -4255,20 +4255,23 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const pluginSettingEntries = (page: PluginSettingsPage) => settingEntries.filter(entry => entry.plugin && entry.page === pluginPageId(page));
   useEffect(() => settingsHub.onEvent(event => {
     if (event.kind === "show" && event.page) openSettingsAt.current({ page: event.page, setting: event.id ?? null });
-    else if (event.kind === "changed" && event.id) { setSettingsChanges(count => count + 1); announceSettingChange.current(event); }
+    // The answer says whether the change was shown: the host keeps one that was not, for when it can be.
+    else if (event.kind === "changed" && event.id) { setSettingsChanges(count => count + 1); return announceSettingChange.current(event); }
+    return undefined;
   }), [settingsHub]);
   // A setting someone but the user changed (an agent, a plugin, another application): a toast says it, with Show and Undo.
-  const announceSettingChange = useRef<(event: SettingsEvent) => void>(() => {});
+  const announceSettingChange = useRef<(event: SettingsEvent) => boolean>(() => false);
   announceSettingChange.current = event => {
     const entry = settingEntries.find(candidate => candidate.id === event.id);
-    if (!entry) return;
+    // A setting the window does not know yet, such as one of a plugin whose settings are still being read.
+    if (!entry) return false;
     const who = event.sessionId ? currentSnapshot.current?.sessions.find(session => session.id === event.sessionId)?.title ?? null : null;
     if (entry.id === archivePoliciesSetting) {
       // The policies of the user's file are a list: the toast names the policy added or removed.
       announceArchivePolicyChange({ previous: parseSettingValue(event.previous), value: parseSettingValue(event.value), who, t, api: storage, epoch: pluginEpoch,
         labelNames: new Map(spaceSessionLabels.map(label => [label.id, label.name])),
         onShow: () => settingsNavigation.open({ page: entry.page, setting: entry.id }), onUndone: () => setSettingsChanges(count => count + 1) });
-      return;
+      return true;
     }
     const value = settingValueText(language.locale, entry, parseSettingValue(event.value));
     const label = settingText(language.locale, entry.label, entry.builtIn);
@@ -4282,6 +4285,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           if (reply.status !== "ok") showToast({ intent: "warning", icon: "warning-sign", timeout: 6000, message: t("The change could not be undone.") });
         });
       } } }, `setting-change-${entry.id}`);
+    return true;
   };
   const pluginProjectId = projectId ?? null;
   // What the buttons of plugins in the title bar and the rail are asked about: the selected project and session.

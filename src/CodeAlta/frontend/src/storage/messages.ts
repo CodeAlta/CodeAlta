@@ -28,6 +28,8 @@ export const storageMessages = {
   "{who} removed the archive policy {policy}": ["{who} quitó la política de archivado {policy}", "{who} a supprimé la règle d’archivage {policy}", "{who} hat die Archivierungsregel {policy} entfernt", "{who} がアーカイブポリシー {policy} を削除しました", "{who} 移除了归档策略 {policy}"],
   "The archive policy {policy} was added": ["Se añadió la política de archivado {policy}", "La règle d’archivage {policy} a été ajoutée", "Die Archivierungsregel {policy} wurde hinzugefügt", "アーカイブポリシー {policy} が追加されました", "已添加归档策略 {policy}"],
   "The archive policy {policy} was removed": ["Se quitó la política de archivado {policy}", "La règle d’archivage {policy} a été supprimée", "Die Archivierungsregel {policy} wurde entfernt", "アーカイブポリシー {policy} が削除されました", "已移除归档策略 {policy}"],
+  "{who} changed the archive policies": ["{who} cambió las políticas de archivado", "{who} a modifié les règles d’archivage", "{who} hat die Archivierungsregeln geändert", "{who} がアーカイブポリシーを変更しました", "{who} 更改了归档策略"],
+  "The archive policies were changed": ["Se cambiaron las políticas de archivado", "Les règles d’archivage ont été modifiées", "Die Archivierungsregeln wurden geändert", "アーカイブポリシーが変更されました", "归档策略已更改"],
   "Automatic cleanup": ["Limpieza automática", "Nettoyage automatique", "Automatische Bereinigung", "自動クリーンアップ", "自动清理"],
   "Remove old scratchpad files on startup": ["Eliminar al iniciar los archivos antiguos del bloc temporal", "Supprimer au démarrage les anciens fichiers du brouillon temporaire", "Alte Scratchpad-Dateien beim Start entfernen", "起動時に古いスクラッチパッドのファイルを削除", "启动时删除旧的暂存区文件"],
   "Never": ["Nunca", "Jamais", "Nie", "無期限", "永不"],
