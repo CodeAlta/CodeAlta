@@ -1,8 +1,8 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { HTMLSelect } from "@blueprintjs/core";
 import { globalConfig } from "#neoastra";
 import { composerTierEntries, readTierState, tierLists, tierStore, useTierReading, type TierStore } from "../modelTiers";
-import { ModelTierSettings, TiersNotRead, type TierProviderSpaces } from "../ModelTierSettings";
+import { ModelTierSettings, TiersNotRead, TiersProblem, type TierProviderSpaces } from "../ModelTierSettings";
 import { useProviderModels } from "../providerModels";
 import { SettingsField as Field } from "../SettingsField";
 import { useShellLanguage } from "../shellLanguage";
@@ -31,9 +31,17 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const own = tiers?.source === "space";
+  // While the settings file writes the tiers wrong, the host answers none for the space too, whatever it holds: nothing
+  // is chosen over that, which would replace the tiers of the space by none.
+  const invalid = !!tiers && tiers.problem !== null;
+  // An answer that comes once another space is shown is kept for its space, and said nowhere.
+  const shownSpace = useRef(space.id);
+  shownSpace.current = space.id;
+  useEffect(() => { setNotice(null); }, [space.id]);
 
   async function choose(value: string) {
-    if (!epoch || !tiers || (value === "space") === own) return;
+    if (!epoch || !tiers || invalid || (value === "space") === own) return;
+    const here = () => shownSpace.current === space.id;
     setSaving(true); setNotice(null);
     try {
       // Customizing copies what the global tiers hold; going back removes the tiers of the space.
@@ -41,17 +49,17 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
         spaceId: space.id, useGlobal: value !== "space" }, { timeoutMilliseconds: 30_000 });
       const saved = reply.status === "ok" ? readTierState(reply) : null;
       if (saved) store.set(epoch, saved, scope);
-      else setNotice(reply.message ?? t("The model tiers were not saved ({status}).", { status: reply.status }));
+      else if (here()) setNotice(reply.message ?? t("The model tiers were not saved ({status}).", { status: reply.status }));
     } catch {
-      setNotice(t("The model tiers were not saved ({status}).", { status: "no_answer" }));
+      if (here()) setNotice(t("The model tiers were not saved ({status}).", { status: "no_answer" }));
     } finally { setSaving(false); }
   }
 
   const gives = composerTierEntries(tiers, t);
   return <div className="space-model-tiers">
     <Field label={t("Model tiers")} htmlFor={`space-tiers-${space.id}`}
-      notice={!own && gives ? <p className="settings-field-help">{gives.map(entry => `${entry.label}: ${entry.detail ?? t("No model ready")}`).join(" · ")}</p> : undefined}>
-      <HTMLSelect id={`space-tiers-${space.id}`} value={own ? "space" : "global"} disabled={!canEdit || busy || saving || !tiers || !epoch}
+      notice={!own && !invalid && gives ? <p className="settings-field-help">{gives.map(entry => `${entry.label}: ${entry.detail ?? t("No model ready")}`).join(" · ")}</p> : undefined}>
+      <HTMLSelect id={`space-tiers-${space.id}`} value={own ? "space" : "global"} disabled={!canEdit || busy || saving || !tiers || invalid || !epoch}
         onChange={event => void choose(event.target.value)}>
         <option value="global">{t("Use global")}</option>
         <option value="space">{t("Customize")}</option>
@@ -60,6 +68,7 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
     {notice && <p role="alert" className="error-text">{notice}</p>}
     {/* Until the tiers of the space are read, the choice above says nothing of them: this says that they load, or why not. */}
     {epoch && !tiers && <TiersNotRead reading={reading} />}
+    {tiers && invalid && <TiersProblem tiers={tiers} here={false} />}
     {own && epoch && <ModelTierSettings epoch={epoch} spaceId={space.id} spaces={spaces} providers={providers} models={models} api={api} store={store} />}
   </div>;
 }

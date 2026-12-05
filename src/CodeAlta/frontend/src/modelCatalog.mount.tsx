@@ -51,8 +51,14 @@ const tiers: GlobalConfigModelTiersResponse = { status: "ok", message: null, sou
   tiers: [{ tier: "complex", targets: [target("first", "first-mini")], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }],
   adaptive: { level: "medium", levels: [{ level: "medium", model: target("second", "second-mini"), critics: [target("first", "first-mini")], choice: null, criticNames: null }] },
   adaptiveReady: true, adaptiveProposal: null };
-const store = createTierStore(async () => tiers);
+// What the host answers: these tiers, or none with what is wrong once the test says the settings file writes them wrong.
+let answered = tiers;
+const store = createTierStore(async () => answered);
 store.set("epoch", readTierState(tiers)!);
+const answerTiers = (problem: string | null) => {
+  answered = problem === null ? tiers : { ...tiers, status: "invalid", message: problem, tiers: tiers.tiers.map(list => ({ ...list, targets: [] })), adaptive: null, adaptiveReady: false };
+  store.set("epoch", readTierState(answered)!);
+};
 const tierApi = {
   saveModelTiers: async () => { state.saved.push("tiers"); return tiers; },
   saveAdaptive: async () => { state.saved.push("adaptive"); return tiers; },
@@ -71,7 +77,7 @@ function Fixture() {
   const [tierStore, setTierStore] = useState(store);
   Object.assign(state, { unmount: () => setMounted(false), remount: () => setGeneration(value => value + 1),
     open: (tab: ModelsTab) => setFocus(current => ({ tab, ticket: (current?.ticket ?? 0) + 1 })),
-    selectSession: () => setSession(true),
+    selectSession: () => setSession(true), answerTiers,
     // The page opens again over tiers the host has not answered yet; `tierReads` answers them, or fails them with `false`.
     holdTiers: () => {
       setTierStore(createTierStore(() => new Promise((resolve, reject) => state.tierReads.push((answered = true) => answered ? resolve(tiers) : reject(new Error("no answer"))))));

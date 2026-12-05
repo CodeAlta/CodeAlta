@@ -161,6 +161,66 @@ test("the store reads the tiers of a host once at a time and tells its listeners
   assert.equal(told, 3);
 });
 
+test("a reading that started before a save does not undo it, and a scope a save may change is read after it", async () => {
+  const answers: ((reply: GlobalConfigModelTiersResponse | null) => void)[] = [];
+  const asked: string[] = [];
+  const store = createTierStore(request => { asked.push(request.spaceId ?? "global");
+    return new Promise((resolve, reject) => answers.push(value => value ? resolve(value) : reject(new Error("no answer")))); });
+  const settle = () => new Promise<void>(resolve => queueMicrotask(resolve));
+  const saved = readTierState(reply({ fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 9 } }))!;
+
+  // The reading answers what the host held before the save: the save stays.
+  let reading = store.refresh("e1");
+  store.set("e1", saved);
+  answers.shift()!(reply());
+  await reading;
+  assert.equal(store.of("e1")!.fallback.maxResumes, 9, "the save, not the older reading");
+  // Nor does a reading that fails after the save hide what the host just confirmed.
+  reading = store.refresh("e1");
+  store.set("e1", saved);
+  answers.shift()!(null);
+  await reading;
+  assert.equal(store.failed("e1"), false);
+  // A reading made after the save is the host's word again.
+  reading = store.refresh("e1");
+  answers.shift()!(reply());
+  await reading;
+  assert.equal(store.of("e1")!.fallback.maxResumes, 5);
+
+  // A space that follows the global tiers is read again after a global save, also when a reading of it was running:
+  // that one may have been answered before the save.
+  asked.length = 0;
+  reading = store.refresh("e1", { spaceId: "work" });
+  store.set("e1", saved);
+  assert.deepEqual(asked, ["work"], "one reading of the space at a time");
+  answers.shift()!(reply());
+  await settle(); await settle(); await settle();
+  assert.deepEqual(asked, ["work", "work"], "read again once the running one ended");
+  answers.shift()!(reply({ fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 9 } }));
+  await reading;
+  assert.equal(store.of("e1", { spaceId: "work" })!.fallback.maxResumes, 9);
+});
+
+test("a failure that was said stays said while a reading is only planned", async () => {
+  const planned: (() => void)[] = [];
+  let answer: "pending" | "read_failed" | "throw" | "ok" = "pending";
+  const store = createTierStore(async () => { if (answer === "throw") throw new Error("timeout");
+    return answer === "read_failed" ? { ...reply(), status: "read_failed" } : reply({ pending: answer === "pending" }); },
+    { delay: 10, reads: 5, schedule: run => { planned.push(run); } });
+  await store.refresh("e1");
+  assert.equal(planned.length, 1, "a reading is planned while a provider is prepared");
+  answer = "read_failed";
+  await store.refresh("e1");
+  assert.equal(store.failed("e1"), true);
+  // Another reading throws before the planned one runs: nothing confirmed the tiers, the failure stays.
+  answer = "throw";
+  await store.refresh("e1");
+  assert.equal(store.failed("e1"), true);
+  answer = "ok";
+  await store.refresh("e1");
+  assert.equal(store.failed("e1"), false);
+});
+
 test("tiers the settings file writes wrong are read as none, with what is wrong", () => {
   const empty = [{ tier: "complex", targets: [], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }];
   const invalid = readTierState(reply({ status: "invalid", message: "models.tiers.quick[0]: unknown key 'modle'", tiers: empty }))!;

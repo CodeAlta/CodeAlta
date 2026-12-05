@@ -60,6 +60,32 @@ test("a row of the tiers changes its model in its place, keeping the efforts the
   }, { entry: "../modelTierSettings.mount.tsx", fixture: "tiersFixture", rpcFixture: "../demo-api.ts", width: 1400, height: 900 });
 });
 
+test("a save that answers once another space is shown is kept for its space, and does not show in the other", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until(`document.querySelector('#shown .model-tier-target')`, "the tiers of the space shown");
+    assert.deepEqual(await page.evaluate(rows("shown", "Quick")), ["claude-code:haiku Low", "codex:gpt-6.1 Medium,High"]);
+    // The fallback of Business is turned on, and Personal is opened before the host answers.
+    await page.evaluate(`tiersFixture.holdSaves = true`);
+    await page.click('#shown .model-tier-fallback label.bp6-switch');
+    await page.until(`tiersFixture.pendingSaves.length === 1`, "the save of Business, which waits");
+    await page.evaluate(`tiersFixture.showSpace('personal')`);
+    await page.until(`${rows("shown", "Quick")}.join() === 'claude-code:sonnet Low'`, "the tiers of Personal");
+    await page.evaluate(`tiersFixture.holdSaves = false; tiersFixture.pendingSaves.shift()()`);
+    // The answer is kept for Business, whose own editor shows it...
+    await page.until(`document.querySelector('#space .model-tier-fallback input').checked`, "the fallback of Business, saved");
+    // ...and Personal still shows its own tiers and its own fallback.
+    assert.deepEqual(await page.evaluate(rows("shown", "Quick")), ["claude-code:sonnet Low"]);
+    assert.equal(await page.evaluate(`document.querySelector('#shown .model-tier-fallback input').checked`), false);
+    // A change of Personal saves the tiers of Personal, not those of Business.
+    await page.click('#shown .model-tier-fallback label.bp6-switch');
+    await page.until(`tiersFixture.saved.length === 2`, "the save of Personal");
+    assert.deepEqual(await page.evaluate(`[tiersFixture.saved[1].spaceId, tiersFixture.saved[1].tiers.flatMap(list => list.targets.map(target => target.modelId)).join()]`), ["personal", "sonnet"]);
+    await page.evaluate(`tiersFixture.showSpace('business')`);
+    await page.until(`${rows("shown", "Quick")}.length === 2 && document.querySelector('#shown .model-tier-fallback input').checked`, "Business again, as it was saved");
+    assert.deepEqual(page.problems, []);
+  }, { entry: "../modelTierSettings.mount.tsx", fixture: "tiersFixture", rpcFixture: "../demo-api.ts", width: 1400, height: 1100 });
+});
+
 test("the tiers of a space offer its providers and have their own fallback; the global ones name the spaces of a provider", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await page.until(`document.querySelector('#space .model-tier-target')`, "the tiers of the space");

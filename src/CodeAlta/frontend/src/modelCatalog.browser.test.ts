@@ -374,6 +374,31 @@ test("many providers that list no model leave the table its place, and a long li
   }, options);
 });
 
+test("tiers the settings file writes wrong are repaired on the Tiers tab, and Adaptive says so instead of offering a change", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await listed(page);
+    await page.evaluate(`catalogFixture.answerTiers('models.tiers.quick[0]: no model')`);
+    const problem = `document.querySelector('.models-panel .model-tiers-problem')?.textContent`;
+    // The host answers no tier and saves no Adaptive until the tiers are repaired: Adaptive offers nothing to change.
+    await page.evaluate(`catalogFixture.open('adaptive')`);
+    await page.until(`${tab} === 'adaptive' && ${problem}`, "Adaptive over tiers written wrong");
+    assert.equal(await page.evaluate(problem), "The settings file writes the model tiers wrong. Repair them on the Tiers tab of Settings > Models.models.tiers.quick[0]: no model");
+    assert.equal(await page.evaluate(`document.querySelector('.models-panel .adaptive-settings, .models-panel input, .models-panel button')`), null);
+    // The Tiers tab says that they are shown as none, with what is wrong, and writes them again.
+    await page.evaluate(`catalogFixture.open('tiers')`);
+    await page.until(`${tab} === 'tiers' && document.querySelector('.models-panel .model-tier-settings') && ${problem}`, "the tiers written wrong");
+    assert.equal(await page.evaluate(problem), "The settings file writes the model tiers wrong: they are shown as none, and a change here writes them again.models.tiers.quick[0]: no model");
+    assert.equal(await page.evaluate(`document.querySelectorAll('.models-panel .model-tier-target').length`), 0);
+    assert.equal(await page.evaluate(`!!document.querySelector('.models-panel [aria-label="Add a model to Quick"]')`), true);
+    // Once they read again, both tabs are as before.
+    await page.evaluate(`catalogFixture.answerTiers(null)`);
+    await page.until(`!${problem} && document.querySelector('.models-panel section.model-tier[aria-label="Complex"] .model-tier-model strong')?.textContent === 'first-mini'`, "the tiers, repaired");
+    await page.evaluate(`catalogFixture.open('adaptive')`);
+    await page.until(`document.querySelector('.models-panel .adaptive-settings [data-level="medium"][data-set="true"]') && !${problem}`, "Adaptive again");
+    assert.deepEqual(await page.evaluate(`catalogFixture.saved`), []);
+  }, options);
+});
+
 test("the tiers and Adaptive are shown once their settings are read, never as if they were empty; a read that fails is tried again", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await listed(page);

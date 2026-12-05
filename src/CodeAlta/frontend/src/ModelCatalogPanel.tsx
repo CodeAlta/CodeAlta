@@ -10,7 +10,7 @@ import type { ModelNextSend } from "./modelCatalog/ModelDetails";
 import { ModelList, type ModelRefreshNotice } from "./modelCatalog/ModelList";
 import { modelsTabs, modelsTabStatus, modelsTabTitles, type ModelsTab } from "./modelCatalog/modelsTabs";
 import { ModelPickerSettings } from "./ModelPickerSettings";
-import { ModelTierSettings, TiersNotRead, type TierProviderSpaces } from "./ModelTierSettings";
+import { ModelTierSettings, TiersNotRead, TiersProblem, type TierProviderSpaces } from "./ModelTierSettings";
 import { tierStore, useTierReading, type TierStore } from "./modelTiers";
 
 type ProvidersRead = (request: ModelCatalogProvidersRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogProvidersResponse>;
@@ -175,9 +175,10 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
           loading={loadingModels} tiers={tiers} refreshing={refreshing} refreshNotices={refreshNotices} onRefresh={ids => void refresh(ids)} onOpenTab={setTab}
           nextSend={{ target, readChoices, selections, pendingSend, pendingSelection, onApply }} />}
         {tab === "tiers" && <ModelTierSettings epoch={epoch} providers={activeProviders?.providers ?? []} spaces={providerSpaces} models={models} api={tierApi} store={store} />}
-        {/* Adaptive is changed once the tiers that hold it are read, as the tiers are: a switch over settings not read yet would save over them. */}
-        {tab === "adaptive" && (tiers ? <AdaptiveSettings epoch={epoch} state={tiers} api={tierApi} store={store} providers={activeProviders?.providers ?? []} models={models} />
-          : <TiersNotRead reading={tierReading} />)}
+        {/* Adaptive is changed once the tiers that hold it are read, as the tiers are: a switch over settings not read yet
+            would save over them. While the file writes the tiers wrong, the host saves no Adaptive: the tab says where to repair them. */}
+        {tab === "adaptive" && (!tiers ? <TiersNotRead reading={tierReading} /> : tiers.problem !== null ? <TiersProblem tiers={tiers} here={false} />
+          : <AdaptiveSettings epoch={epoch} state={tiers} api={tierApi} store={store} providers={activeProviders?.providers ?? []} models={models} />)}
       </div>
     </>}
   </main>;

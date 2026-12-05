@@ -46,6 +46,17 @@ test("a space on the global tiers says what they give, and one with tiers of its
   assert.doesNotMatch(own, /id="model-tiers-title"/);
 });
 
+test("while the settings file writes the tiers wrong, a space is not offered to customize the empty tiers the host answers", () => {
+  // The host answers no tier for the space too, whatever it holds: Customize would replace its tiers by none.
+  const store = createTierStore(() => Promise.reject(new Error("not read")));
+  store.set("epoch", readTierState({ ...reply("global"), status: "invalid", message: "tiers.quick[0]: no model",
+    tiers: [{ tier: "complex", targets: [], choice: null }, { tier: "standard", targets: [], choice: null }, { tier: "quick", targets: [], choice: null }] })!, { spaceId: "business" });
+  const invalid = render(null, store);
+  assert.match(invalid, /<select[^>]*disabled=""/);
+  assert.match(invalid, /role="alert"[^>]*>.*The settings file writes the model tiers wrong\. Repair them on the Tiers tab of Settings &gt; Models\.<div class="muted-text">tiers\.quick\[0\]: no model<\/div>/);
+  assert.doesNotMatch(invalid, /model-tier-settings|No model ready|a change here writes them again/);
+});
+
 test("until the tiers of a space are read, nothing of them can be changed; a read that failed says so and offers to try again", async () => {
   // Not read yet: the choice is not offered, and no tier or fallback that a change would save empty.
   const store = createTierStore(() => Promise.reject(new Error("no answer")));

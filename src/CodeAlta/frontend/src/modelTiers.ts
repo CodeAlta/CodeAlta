@@ -330,6 +330,10 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
   // The pending readings made in a row for each scope, and the scopes whose next reading is planned.
   const pending = new Map<string, number>();
   const planned = new Set<string>();
+  // How many saves each scope took: a reading that started before a save answers what the host held before it.
+  const saves = new Map<string, number>();
+  // The scopes a save asked to read again while a reading of them was running: they are read once it ends.
+  const again = new Set<string>();
   const listeners = new Set<() => void>();
   const tell = () => { for (const listener of [...listeners]) listener(); };
   // A reading that says what the window already has changes nothing: the composers read their scope each time a session is
@@ -352,20 +356,29 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
     scopes.set(key, { epoch, scope });
     if (loading.has(key)) return;
     loading.add(key);
+    const saved = saves.get(key) ?? 0;
+    // A save that answered meanwhile is newer than this reading: what it answered stays, whatever the reading says.
+    const current = () => (saves.get(key) ?? 0) === saved;
     try {
       const reply = await read({ expectedEpoch: epoch, spaceId: scope?.spaceId ?? null, sessionId: scope?.sessionId ?? null },
         { timeoutMilliseconds: 15_000 });
-      const state = reply.status === "ok" || reply.status === "invalid" ? readTierState(reply) : null;
-      if (state) put(key, state);
-      if (reply.status !== "ok" || reply.pending !== true) pending.delete(key);
-      else planAgain(key, epoch, scope);
-      fail(key, !state);
+      if (current()) {
+        const state = reply.status === "ok" || reply.status === "invalid" ? readTierState(reply) : null;
+        if (state) put(key, state);
+        if (reply.status !== "ok" || reply.pending !== true) pending.delete(key);
+        else planAgain(key, epoch, scope);
+        fail(key, !state);
+      }
     } catch {
-      // The reading the window has stays; one made while the providers are prepared is tried again.
-      if (pending.has(key)) planAgain(key, epoch, scope);
-      fail(key, !planned.has(key));
+      // The reading the window has stays; one made while the providers are prepared is tried again. A failure that was
+      // said stays said until a reading answers: a reading that is only planned confirms nothing.
+      if (current()) {
+        if (pending.has(key)) planAgain(key, epoch, scope);
+        if (!planned.has(key)) fail(key, true);
+      }
     }
     finally { loading.delete(key); }
+    if (again.delete(key)) await refresh(epoch, scope);
   }
   // Plans the next reading of a scope whose providers are prepared, `reads` in a row at most. Past the last one, the count
   // starts again with the next reading asked from outside (a change of the providers).
@@ -384,7 +397,7 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
     of: (epoch: string, scope?: TierScope | null) => readings.get(scopeKey(epoch, scope)),
     /** The scopes whose last reading failed, by their key; a new set each time one changes. */
     failures: () => failures,
-    /** Whether the last reading of a scope failed, with no other one planned. */
+    /** Whether the last reading of a scope failed, with no other one planned and none that answered since. */
     failed: (epoch: string, scope?: TierScope | null) => failures.has(scopeKey(epoch, scope)),
     /** Reads the tiers of a scope again from the host. */
     refresh,
@@ -395,9 +408,14 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
     /** What a save answered, for its scope; the other scopes of the host are read again, as the save may change them. */
     set(epoch: string, state: TierState, scope: TierScope | null = null) {
       const key = scopeKey(epoch, scope);
+      saves.set(key, (saves.get(key) ?? 0) + 1);
       put(key, state);
       fail(key, false);
-      for (const [other, known] of scopes) if (other !== key && known.epoch === epoch) void refresh(known.epoch, known.scope);
+      for (const [other, known] of scopes) {
+        if (other === key || known.epoch !== epoch) continue;
+        // A reading of the scope that runs may have been answered before the save: it is made again once it ends.
+        if (loading.has(other)) again.add(other); else void refresh(known.epoch, known.scope);
+      }
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
   });

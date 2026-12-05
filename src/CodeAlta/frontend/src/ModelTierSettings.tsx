@@ -29,13 +29,16 @@ export function TiersNotRead({ reading }: { reading: TierReading }) {
 }
 
 /**
- * Above the tiers, or Adaptive, when the settings file writes the tiers wrong: the host then shows them as none, and
- * what is saved here replaces what the file holds. It says what is wrong, as the host found it.
+ * What is said when the settings file writes the tiers wrong, with what is wrong as the host found it. The host then
+ * answers no tier for every scope. `here`: above the global tiers, where a change writes them again, which repairs
+ * them. Elsewhere it stands in the place of what would save over them without repairing anything: Adaptive, which the
+ * host refuses to save until then, and the tiers of a space, which would be replaced by none.
  */
-export function TiersProblem({ tiers }: { tiers: TierState }) {
+export function TiersProblem({ tiers, here }: { tiers: TierState; here: boolean }) {
   const { t } = useShellLanguage();
   return tiers.problem === null ? null : <Callout compact intent="warning" role="alert" className="model-tiers-problem">
-    {t("The settings file writes the model tiers wrong: they are shown as none, and a change here writes them again.")}
+    {t(here ? "The settings file writes the model tiers wrong: they are shown as none, and a change here writes them again."
+      : "The settings file writes the model tiers wrong. Repair them on the Tiers tab of Settings > Models.")}
     {tiers.problem && <div className="muted-text">{tiers.problem}</div>}</Callout>;
 }
 
@@ -68,7 +71,12 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
   const scope = spaceId ? { spaceId } : null;
   const reading = useTierReading(epoch, scope, store);
   const read = reading.tiers;
-  const [shown, setShown] = useState<TierState | null>(null);
+  // What a change shows until the host answers it, for the tiers it was made on: the component may show other tiers (of
+  // another space) by the time the answer comes.
+  const place = `${epoch}|${spaceId ?? ""}`;
+  const shownPlace = useRef(place);
+  shownPlace.current = place;
+  const [shown, setShown] = useState<Readonly<{ place: string; state: TierState }> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const saving = useRef(0);
@@ -76,8 +84,9 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
   const section = useRef<HTMLElement>(null);
   // The row whose model was changed: it is drawn anew under its new model, and its button gets the focus back.
   const refocus = useRef<string | null>(null);
-  useEffect(() => { setShown(read); }, [read]);
-  const state = shown ?? read ?? emptyTiers;
+  useEffect(() => { setShown(null); }, [read]);
+  useEffect(() => { setNotice(null); }, [place]);
+  const state = (shown?.place === place ? shown.state : null) ?? read ?? emptyTiers;
   useEffect(() => {
     const place = refocus.current;
     refocus.current = null;
@@ -88,18 +97,22 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
     if (!next) return;
     const turn = ++saving.current;
     const before = state;
-    setShown(next); setNotice(null);
+    setShown({ place, state: next }); setNotice(null);
+    // The answer may come once other tiers are shown: it is then kept for the tiers it is of, and shown nowhere.
+    const here = () => shownPlace.current === place;
     try {
       const reply = await api.saveModelTiers({ expectedEpoch: epoch, tiers: tierLists(next), fallback: next.fallback, spaceId, useGlobal: false },
         { timeoutMilliseconds: 30_000 });
-      if (turn !== saving.current) return;
+      // A later change of the same tiers answers for both.
+      if (here() && turn !== saving.current) return;
       const saved = reply.status === "ok" ? readTierState(reply) : null;
-      if (saved) { store.set(epoch, saved, scope); setShown(saved); return; }
-      setShown(before);
-      setNotice(reply.message ?? t("The model tiers were not saved ({status}).", { status: reply.status }));
+      if (saved) store.set(epoch, saved, scope);
+      if (!here()) return;
+      setShown({ place, state: saved ?? before });
+      if (!saved) setNotice(reply.message ?? t("The model tiers were not saved ({status}).", { status: reply.status }));
     } catch {
-      if (turn !== saving.current) return;
-      setShown(before);
+      if (!here() || turn !== saving.current) return;
+      setShown({ place, state: before });
       setNotice(t("The model tiers were not saved ({status}).", { status: "no_answer" }));
     }
   }
@@ -144,6 +157,8 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
   }
 
   if (!read) return <TiersNotRead reading={reading} />;
+  // Tiers the file writes wrong are repaired on the global tiers: those of a space would only be replaced by none.
+  if (spaceId && read.problem !== null) return <TiersProblem tiers={read} here={false} />;
   return <section ref={section} className="model-tier-settings" data-space={spaceId ? "true" : undefined}
     {...(spaceId ? { "aria-label": t("Model tiers") } : { "aria-labelledby": "model-tiers-title" })}>
     {/* The tiers of a space are shown under its own heading, with its own fallback. */}
@@ -170,7 +185,7 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
         </span>}
       </div>
     </header>
-    <TiersProblem tiers={state} />
+    <TiersProblem tiers={state} here />
     {notice && <p role="alert" className="error-text">{notice}</p>}
     <div className="model-tier-columns">
       {tierNames.map(tier => {

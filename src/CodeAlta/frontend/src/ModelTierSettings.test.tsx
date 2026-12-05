@@ -91,6 +91,12 @@ test("tiers the settings file writes wrong say so above the empty tiers a change
   assert.ok(invalid.indexOf("writes the model tiers wrong") < invalid.indexOf("model-tier-columns"), "above the tiers");
   // The host permits the repair: the tiers are there to be written again.
   assert.match(invalid, /aria-label="Add a model to Quick"/);
+  // The tiers of a space are not the place of the repair: they would only be replaced by none.
+  store.set("epoch", readTierState({ ...reply, status: "invalid", message: "tiers.quick[0]: no model" })!, { spaceId: "business" });
+  const space = renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
+    createElement(ModelTierSettings, { epoch: "epoch", spaceId: "business", store, api: { saveModelTiers: never }, providers: [], models: new Map() })));
+  assert.match(space, /Repair them on the Tiers tab of Settings &gt; Models\./);
+  assert.doesNotMatch(space, /<input|model-tier-columns|Add a model/);
   store.set("epoch", readTierState({ ...reply, status: "ok", message: null })!);
   assert.doesNotMatch(render(), /writes the model tiers wrong/);
 });
