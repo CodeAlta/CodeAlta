@@ -84,15 +84,17 @@ internal sealed class McpPolicyWriter
         string serverKey,
         string skillUri,
         bool enabled,
+        IReadOnlyList<string> inherited,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(skillUri);
+        ArgumentNullException.ThrowIfNull(inherited);
         cancellationToken.ThrowIfCancellationRequested();
 
         var normalizedServer = serverKey.Trim();
-        var (changed, created, _) = SetListEntry(path, normalizedServer, DisabledSkillsKey, skillUri.Trim(), enabled, inherited: []);
+        var (changed, created, _) = SetListEntry(path, normalizedServer, DisabledSkillsKey, skillUri.Trim(), enabled, inherited);
         return Task.FromResult(new McpPolicyMutationResult
         {
             Path = path,

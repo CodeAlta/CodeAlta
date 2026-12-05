@@ -237,6 +237,30 @@ public sealed partial class McpRuntimeServiceTests
     }
 
     [TestMethod]
+    public async Task SkillPolicy_InAProject_StartsFromTheListOfTheUserThatItsOwnReplaces()
+    {
+        using var project = TempDirectory.Create();
+        var userPolicy = Path.Combine(Directory.CreateDirectory(Path.Combine(_home.Path, ".alta")).FullName, "config.toml");
+        File.WriteAllText(userPolicy, "[plugins.mcp.servers.tiny]\ndisabled_skills = [\"skill://pdf-processing/SKILL.md\"]\n");
+        var projectPolicy = McpPolicyWriter.GetProjectPolicyPath(project.Path);
+        var service = new McpManagementService(_home.Path);
+        var request = new McpManagementRequest { ProjectDirectory = project.Path, UserHomeDirectory = _home.Path };
+        McpPolicyOptions Policy() => new McpPolicyLoader().Load(userPolicy, projectPolicy);
+
+        // The project has no list: one more skill turned off there must not offer again the skill the user turned off.
+        Assert.IsTrue((await service.SetSkillEnabledAsync("tiny", "skill://acme/billing/refunds/SKILL.md", enabled: false, McpManagementScope.Project, request)).Changed);
+        Assert.IsTrue(Policy().IsSkillDisabled("tiny", "skill://pdf-processing/SKILL.md", "pdf-processing"));
+        Assert.IsTrue(Policy().IsSkillDisabled("tiny", "skill://acme/billing/refunds/SKILL.md", "refunds"));
+
+        // Turned on again one after the other: the empty list stays, or the list of the user would apply again.
+        await service.SetSkillEnabledAsync("tiny", "skill://acme/billing/refunds/SKILL.md", enabled: true, McpManagementScope.Project, request);
+        Assert.IsTrue((await service.SetSkillEnabledAsync("tiny", "skill://pdf-processing/SKILL.md", enabled: true, McpManagementScope.Project, request)).Changed);
+        Assert.IsFalse(Policy().IsSkillDisabled("tiny", "skill://pdf-processing/SKILL.md", "pdf-processing"));
+        StringAssert.Contains(File.ReadAllText(projectPolicy), "disabled_skills = []");
+        Assert.AreEqual("[plugins.mcp.servers.tiny]\ndisabled_skills = [\"skill://pdf-processing/SKILL.md\"]\n", File.ReadAllText(userPolicy), "The list of the user is never written from the project.");
+    }
+
+    [TestMethod]
     public async Task SkillPrompt_ListsTheCachedSkillsInOrderAndTheSameFromOneTurnToTheNext()
     {
         using var project = TempDirectory.Create();

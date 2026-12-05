@@ -956,7 +956,8 @@ public sealed class McpManagementService
         McpPolicyMutationResult result;
         try
         {
-            result = await _policyWriter.SetSkillEnabledAsync(path, MapScope(targetScope), serverKey.Trim(), skillUri.Trim(), enabled, cancellationToken).ConfigureAwait(false);
+            var inherited = InheritedList(targetScope, request, serverKey.Trim(), static policy => policy.DisabledSkills);
+            result = await _policyWriter.SetSkillEnabledAsync(path, MapScope(targetScope), serverKey.Trim(), skillUri.Trim(), enabled, inherited, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -1015,10 +1016,7 @@ public sealed class McpManagementService
         var previousTools = GetCachedTools(serverKey.Trim());
         var previousStatus = GetCachedTestStatus(serverKey.Trim());
         var previousTestedAt = GetCachedTestedAt(serverKey.Trim());
-        // The list of the project replaces the one of the user: a project file without a list starts from that one.
-        IReadOnlyList<string> inherited = targetScope == McpManagementScope.Project
-            && LoadPolicy(McpPolicyWriter.GetGlobalPolicyPath(request.Home), null).Policy.Servers.TryGetValue(serverKey.Trim(), out var userPolicy)
-            ? userPolicy.DisabledTools : [];
+        var inherited = InheritedList(targetScope, request, serverKey.Trim(), static policy => policy.DisabledTools);
         McpPolicyToolMutationResult result;
         try
         {
@@ -1295,6 +1293,13 @@ public sealed class McpManagementService
         RefreshSnapshot(request);
         return existed;
     }
+
+    // What a list of the policy of a server holds in the user's file, for a write in the file of a project: the list of the
+    // project replaces the one of the user as a whole, so a project file without a list of its own starts from that one.
+    private IReadOnlyList<string> InheritedList(McpManagementScope scope, McpManagementRequest request, string serverKey, Func<McpServerPolicyOptions, IReadOnlyList<string>> list)
+        => scope == McpManagementScope.Project
+            && LoadPolicy(McpPolicyWriter.GetGlobalPolicyPath(request.Home), null).Policy.Servers.TryGetValue(serverKey, out var userPolicy)
+            ? list(userPolicy) : [];
 
     private McpManagementRequest WithDefaultHome(McpManagementRequest request)
         => request.Home.IsDefault && !_home.IsDefault
