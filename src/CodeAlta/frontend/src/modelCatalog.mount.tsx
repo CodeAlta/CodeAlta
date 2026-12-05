@@ -57,11 +57,12 @@ const tierApi = {
   saveModelTiers: async () => { state.saved.push("tiers"); return tiers; },
   saveAdaptive: async () => { state.saved.push("adaptive"); return tiers; },
 };
-// The selected session runs on the first provider, which offers its two current models for the next Send.
+// The selected session runs on the first provider, which offers its two current models for the next Send: each with
+// the effort it starts with.
 const readChoices = async (request: SessionChoicesRequest) => ({ status: "ok", epoch: request.expectedEpoch, sessionId: request.sessionId,
   current: { providerKey: "first", agentPromptId: "default", modelId: `first-${state.listed}`, reasoningEffort: null },
   prompts: [{ id: "default", name: "Default" }],
-  models: [{ id: `first-${state.listed}`, name: "First", efforts: [], imageInput: true, startEffort: null }, { id: "first-mini", name: "Mini", efforts: ["Low", "High"], imageInput: false, startEffort: "Low" }] });
+  models: [{ id: `first-${state.listed}`, name: "First", efforts: ["Medium", "High"], imageInput: true, startEffort: "High" }, { id: "first-mini", name: "Mini", efforts: ["Low", "High"], imageInput: false, startEffort: "Low" }] });
 function Fixture() {
   const [mounted, setMounted] = useState(true);
   const [generation, setGeneration] = useState(0);

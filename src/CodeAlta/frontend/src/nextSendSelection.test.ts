@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { SessionChoicesResponse, SessionSelection } from "#neoastra";
-import { applyCatalogNextSend, createNextSendSelectionStore } from "./nextSendSelection";
+import { applyCatalogNextSend, catalogNextSendEffort, createNextSendSelectionStore } from "./nextSendSelection";
 import { captureSubmission, createMutationCapability, createOwnedSubmissions } from "./sessionOperations";
 
 const current: SessionSelection = { providerKey: "alpha", agentPromptId: "plan", modelId: "old", reasoningEffort: "High" };
@@ -10,6 +10,30 @@ const choices: SessionChoicesResponse = { status: "ok", epoch: "epoch", sessionI
   models: [{ id: "old", name: "Old", efforts: ["High"], imageInput: null, startEffort: "High" },
     { id: "new", name: "New", efforts: ["Low", "Medium"], imageInput: null, startEffort: "Low" }] };
 const target = { epoch: "epoch", sessionId: "one", providerKey: "alpha", modelId: "new", reasoningEffort: null };
+
+test("the effort the details of a model show is the one a next Send takes, also when it is not chosen", async () => {
+  const model = (id: string) => choices.models.find(value => value.id === id)!;
+  // Not chosen: the effort the model starts with; chosen: that one, while the model offers it.
+  assert.equal(catalogNextSendEffort(model("new"), ""), "Low");
+  assert.equal(catalogNextSendEffort(model("new"), null), "Low");
+  assert.equal(catalogNextSendEffort(model("new"), "Medium"), "Medium");
+  assert.equal(catalogNextSendEffort(model("new"), "XHigh"), "Low", "an effort of another model is not kept");
+  assert.equal(catalogNextSendEffort({ efforts: ["Low", "High"], startEffort: "High" }, ""), "High", "the starting effort is not always the first");
+  // The host names a starting effort among the efforts; without one, a select shows the first.
+  assert.equal(catalogNextSendEffort({ efforts: ["Low", "High"], startEffort: null }, ""), "Low");
+  assert.equal(catalogNextSendEffort({ efforts: ["Low"], startEffort: "Auto" }, ""), "Low");
+  // Only a model that lists no effort has none to show.
+  assert.equal(catalogNextSendEffort({ efforts: [], startEffort: null }, "High"), null);
+
+  // What is shown is what the selection of the next Send holds, whether the effort was chosen or not.
+  const admission = () => ({ epoch: "epoch", sessionId: "one", active: true, canMutate: true, pending: false });
+  for (const chosen of ["", "Medium"]) {
+    const store = createNextSendSelectionStore(() => null, () => {});
+    const shown = catalogNextSendEffort(model("new"), chosen);
+    assert.equal(await applyCatalogNextSend({ ...target, reasoningEffort: shown }, admission, async () => choices, store), "applied");
+    assert.equal(store.get("epoch", "one", choices)?.reasoningEffort, shown, chosen);
+  }
+});
 
 test("catalog model handoff preserves session prompt, starts the model with its effort and freezes the next Send", async () => {
   const storage = new Map<string, string>();

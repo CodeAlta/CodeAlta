@@ -5,7 +5,7 @@ import { AppIcon } from "../AppIcon";
 import { inventoryNotice, type InventoryNotice } from "../inventoryNotice";
 import { formatLocale } from "../localization";
 import { adaptiveLevelLabels, tierLabels } from "../modelTiers";
-import type { CatalogNextSendTarget, NextSendResult, createNextSendSelectionStore } from "../nextSendSelection";
+import { catalogNextSendEffort, type CatalogNextSendTarget, type NextSendResult, type createNextSendSelectionStore } from "../nextSendSelection";
 import { ModelIcon } from "../ProviderIcon";
 import { maximumProviderModels } from "../providerModels";
 import { useShellLanguage } from "../shellLanguage";
@@ -71,6 +71,8 @@ export function ModelDetails({ epoch, row, nextSend: { target, readChoices, sele
   const nextSend = activeChoices && target ? selections.get(target.epoch, target.sessionId, activeChoices) ?? activeChoices.current : null;
   const modelChoice = activeChoices?.models.find(value => value.id === selected.id);
   const sameProvider = !!(activeChoices?.current && providerId === activeChoices.current.providerKey);
+  // The effort the select shows is the one that is applied, also when it was not touched.
+  const shownEffort = modelChoice ? catalogNextSendEffort(modelChoice, effort) : null;
   async function applySelection() {
     if (!target || !sameProvider || !modelChoice || applyingRef.current || pendingSend) return;
     applyingRef.current = true; setApplying(true); setApplyError("");
@@ -78,7 +80,7 @@ export function ModelDetails({ epoch, row, nextSend: { target, readChoices, sele
     const controller = new AbortController();
     applyController.current = controller;
     try {
-      const outcome = await onApply({ epoch: target.epoch, sessionId: target.sessionId, providerKey: providerId, modelId: selected.id, reasoningEffort: effort || null }, controller.signal);
+      const outcome = await onApply({ epoch: target.epoch, sessionId: target.sessionId, providerKey: providerId, modelId: selected.id, reasoningEffort: shownEffort }, controller.signal);
       if (action !== actionRef.current) return;
       if (outcome !== "applied") setApplyError(outcome === "pending" ? "An exact Send request is retained; its selection cannot be replaced."
         : outcome === "selection_changed" ? "Selected session changed. Choose a model for the current session instead."
@@ -147,7 +149,7 @@ export function ModelDetails({ epoch, row, nextSend: { target, readChoices, sele
             : t("{model} · effort {effort} · prompt {prompt}", { model: nextSend?.modelId ?? t("Unknown"), effort: nextSend?.reasoningEffort ?? t("None"), prompt: nextSend?.agentPromptId ?? t("Unknown") })}.</p>
           {!sameProvider && <p role="status">{t("This provider is not the selected session's provider. Changing provider is not supported here.")}</p>}
           {sameProvider && !modelChoice && <p role="status">{t("This model is unavailable for this session's next Send.")}</p>}
-          {modelChoice && modelChoice.efforts.length > 0 && <label>{t("Reasoning effort for next Send")}<HTMLSelect value={effort || modelChoice.startEffort || ""} onChange={event => setEffort(event.target.value)}>
+          {modelChoice && modelChoice.efforts.length > 0 && <label>{t("Reasoning effort for next Send")}<HTMLSelect value={shownEffort ?? ""} onChange={event => setEffort(event.target.value)}>
             {modelChoice.efforts.map(value => <option key={value} value={value}>{value}</option>)}
           </HTMLSelect></label>}
           {pendingSend && <p role="status">{t("Finish or reconcile the exact pending Send before changing its next selection.")}</p>}

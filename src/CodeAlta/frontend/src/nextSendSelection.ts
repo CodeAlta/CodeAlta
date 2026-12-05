@@ -107,6 +107,16 @@ export function createNextSendSelectionStore(load: (key: string) => string | nul
   };
 }
 
+/**
+ * The effort the details of a model show for its next Send, which is the one they apply: the effort chosen there, else
+ * the one the model starts with, each only while the model offers it. The host names a starting effort among the efforts
+ * of every model that has some; were it not to, the first effort is the one a select shows. A model that lists no effort
+ * has none to show.
+ */
+export function catalogNextSendEffort(model: Pick<SessionChoicesResponse["models"][number], "efforts" | "startEffort">, chosen: string | null): string | null {
+  return [chosen, model.startEffort].find((effort): effort is string => !!effort && model.efforts.includes(effort)) ?? model.efforts[0] ?? null;
+}
+
 export async function applyCatalogNextSend(target: CatalogNextSendTarget,
   admission: () => NextSendAdmission, readChoices: (epoch: string, sessionId: string) => Promise<SessionChoicesResponse>,
   selections: ReturnType<typeof createNextSendSelectionStore>): Promise<NextSendResult> {

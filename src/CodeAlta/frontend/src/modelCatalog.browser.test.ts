@@ -199,18 +199,31 @@ test("the details of the selected model are beside the list, and say what uses i
     const use = `[...document.querySelectorAll('.model-details-next .bp6-button')].find(button => button.textContent === 'Use model for next Send')`;
     await page.until(`${use} && !${use}.disabled`, "the model offered for the next Send of the session");
     assert.equal(await page.evaluate(`document.querySelector('.model-details-next code').textContent`), "session-1");
+    // The effort the select shows is the one applied, also when it was not touched: the one the model starts with.
+    const shownEffort = `(() => { const select = document.querySelector('.model-details-next select'); return [select.value, select.selectedOptions[0].textContent]; })()`;
+    assert.deepEqual(await page.evaluate(shownEffort), ["Low", "Low"]);
+    await page.clickText(".model-details-next .bp6-button", "Use model for next Send");
+    await page.until(`catalogFixture.applied.length === 1`, "the model chosen with its starting effort");
+    assert.deepEqual(await page.evaluate(`catalogFixture.applied[0]`), { epoch: "epoch", sessionId: "session-1", providerKey: "first", modelId: "first-mini", reasoningEffort: "Low" });
     await page.evaluate(`(() => { const select = document.querySelector('.model-details-next select');
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'High');
       select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     await page.until(`document.querySelector('.model-details-next select').value === 'High'`, "the effort chosen");
     await page.clickText(".model-details-next .bp6-button", "Use model for next Send");
-    await page.until(`catalogFixture.applied.length === 1`, "the model chosen for the next Send");
-    assert.deepEqual(await page.evaluate(`catalogFixture.applied[0]`), { epoch: "epoch", sessionId: "session-1", providerKey: "first", modelId: "first-mini", reasoningEffort: "High" });
+    await page.until(`catalogFixture.applied.length === 2`, "the model chosen for the next Send");
+    assert.deepEqual(await page.evaluate(`catalogFixture.applied[1]`), { epoch: "epoch", sessionId: "session-1", providerKey: "first", modelId: "first-mini", reasoningEffort: "High" });
+    // Another model starts with its own effort, which is not the first of its list.
+    await page.click('.model-list tr[data-model="first-retired"] td[data-column="context"]');
+    await page.until(`document.querySelector('.model-details')?.getAttribute('aria-label') === 'Details for first-retired' && document.querySelector('.model-details-next select')`, "the model the session runs on");
+    assert.deepEqual(await page.evaluate(shownEffort), ["High", "High"]);
+    await page.clickText(".model-details-next .bp6-button", "Use model for next Send");
+    await page.until(`catalogFixture.applied.length === 3`, "the model chosen with the effort shown");
+    assert.deepEqual(await page.evaluate(`[catalogFixture.applied[2].modelId, catalogFixture.applied[2].reasoningEffort]`), ["first-retired", "High"]);
     // A model of another provider than the session's is not offered.
     await page.click('.model-list tr[data-model="second-mini"] td[data-column="context"]');
     await page.until(`document.querySelector('.model-details')?.getAttribute('aria-label') === 'Details for second-mini' && ${use}?.disabled === true`, "a model of another provider, not offered");
     assert.equal(await page.evaluate(`document.querySelector('.model-details-next').textContent.includes("This provider is not the selected session's provider.")`), true);
-    assert.equal(await page.evaluate(`catalogFixture.applied.length`), 1);
+    assert.equal(await page.evaluate(`catalogFixture.applied.length`), 3);
 
     // In a narrow window the details go under the list.
     await page.resize(700, 900);
