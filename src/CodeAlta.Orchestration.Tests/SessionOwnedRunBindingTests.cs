@@ -130,13 +130,14 @@ public sealed class SessionOwnedRunBindingTests
         var callback = f.Permissions.CreateOwnedCommandHandler(execution);
         var command = f.Keep(callback(f.Request("command", null), CancellationToken.None));
         var change = f.Keep(callback(f.FileChange("change", "inert-directory"), CancellationToken.None));
+        var managed = f.Keep(callback(f.FileChange("managed", "inert-directory") with { RequiresUserDecision = true }, CancellationToken.None));
         var refused = f.Keep(callback(f.Request("refused", null), CancellationToken.None));
         var foreign = f.Keep(f.Permissions.CreateOwnedCommandHandler(other)(f.Request("foreign", null) with { SessionId = "other" }, CancellationToken.None));
         var question = f.Permissions.CreateOwnedUserInputHandler(execution)(
             new AgentUserInputRequest(new("inert"), "session", DateTimeOffset.UtcNow, null, "question",
                 new AgentUserInputForm([new("Q", "Question", Options: [new("yes"), new("no")], AllowFreeform: false)])), CancellationToken.None);
         var waiting = (await f.Wait(f.Permissions.ListOwnedCommandsAsync("session", CancellationToken.None).AsTask())).Entries;
-        Assert.HasCount(3, waiting);
+        Assert.HasCount(4, waiting);
         var form = (await f.Wait(f.Permissions.ListOwnedUserInputsAsync("session", CancellationToken.None).AsTask())).Entries.Single();
 
         // The user refuses one request before the mode changes: the change does not answer it a second time.
@@ -145,7 +146,9 @@ public sealed class SessionOwnedRunBindingTests
 
         // Accept edits allows the file change that waits and no command; a mode that asks allows nothing.
         Assert.AreEqual(1, await f.Wait(f.Permissions.GrantWaitingOwnedAsync("session", SessionPermissionPolicy.AcceptEdits).AsTask()));
-        Assert.AreEqual(AgentPermissionDecisionKind.AllowOnce, (await f.Wait(change)).Kind);
+        var allowedChange = await f.Wait(change);
+        Assert.AreEqual(AgentPermissionDecisionKind.AllowOnce, allowedChange.Kind);
+        Assert.AreEqual(AgentPermissionDecisionSource.Policy, allowedChange.Source);
         Assert.AreEqual(0, await f.Wait(f.Permissions.GrantWaitingOwnedAsync("session", SessionPermissionPolicy.Review).AsTask()));
         Assert.IsFalse(command.IsCompleted);
 
@@ -156,6 +159,10 @@ public sealed class SessionOwnedRunBindingTests
         Assert.AreEqual(AgentPermissionDecisionKind.Deny, (await f.Wait(refused)).Kind);
         Assert.HasCount(1, (await f.Wait(f.Permissions.ListOwnedCommandsAsync("other", CancellationToken.None).AsTask())).Entries);
         Assert.IsFalse(foreign.IsCompleted);
+        Assert.IsFalse(managed.IsCompleted, "Changing the session policy cannot answer a provider-required human review.");
+        Assert.IsTrue(await f.Wait(f.Permissions.ResolveOwnedCommandAsync(
+            waiting.Single(static entry => entry.Handle.Attempt.InteractionId == "managed").Handle, AgentPermissionDecisionKind.Deny, CancellationToken.None).AsTask()));
+        Assert.AreEqual(AgentPermissionDecisionSource.User, (await f.Wait(managed)).Source);
         Assert.AreEqual(form, (await f.Wait(f.Permissions.ListOwnedUserInputsAsync("session", CancellationToken.None).AsTask())).Entries.Single());
         Assert.IsFalse(question.IsCompleted);
 

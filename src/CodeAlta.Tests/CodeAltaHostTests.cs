@@ -86,6 +86,46 @@ public sealed class CodeAltaHostTests
     }
 
     [TestMethod]
+    public async Task CreateAsync_GivesTheArtifactsTheTypesOfItsPlugins_AndIndexesWhatTheMapsDeclare()
+    {
+        using var temp = TempDirectory.Create();
+        var projectRoot = Path.Combine(temp.Path, "project");
+        Directory.CreateDirectory(projectRoot);
+        var options = new CodeAltaHostOptions
+        {
+            GlobalRoot = Path.Combine(temp.Path, "home"),
+            CurrentProjectPath = projectRoot,
+            IsHeadless = true,
+            HasInteractiveUi = false,
+            RawArguments = ["--headless"],
+            PluginBuiltIns =
+            [
+                new CodeAlta.Plugins.BuiltInPluginDefinition
+                {
+                    Id = CodeAlta.Plugin.Artifacts.ArtifactsPlugin.Id, DisplayName = "Artifacts",
+                    PluginType = typeof(CodeAlta.Plugin.Artifacts.ArtifactsPlugin), Factory = static () => new CodeAlta.Plugin.Artifacts.ArtifactsPlugin(),
+                },
+            ],
+        };
+
+        await using var host = await CodeAltaHost.CreateAsync(options, CancellationToken.None);
+
+        // The page type comes from the built-in plugin, through the plugin runtime: the service has no type of its own.
+        var page = host.Artifacts.GetTypes(projectPath: null).Single();
+        Assert.AreEqual(("page", CodeAlta.Plugin.Artifacts.ArtifactsPlugin.Id), (page.Contribution.Id, page.PluginId));
+        var project = await host.ProjectCatalog.UpsertFromPathAsync(projectRoot);
+        var folder = Path.Combine(projectRoot, "artifacts", "roadmap");
+        var created = await host.Artifacts.CreateAsync(new CodeAlta.Artifacts.ArtifactCreateRequest { Folder = folder, Type = "page", Title = "Roadmap" }, CancellationToken.None);
+        Assert.IsNotNull(created.Manifest.Manifest!.Provenance!.AppVersion, "An artifact says which CodeAlta created it.");
+        Assert.IsTrue(ProjectManifestEditor.AddArtifact(projectRoot, "roadmap", new ProjectManifestEdit(Path: "artifacts/roadmap")).Succeeded);
+
+        // And the index, in the database of the host, finds it among the projects of the catalog.
+        var found = (await host.ArtifactCatalog.QueryAsync(new CodeAlta.Artifacts.ArtifactCatalogQuery { Text = "road" }))!.Items.Single();
+        Assert.AreEqual((created.Manifest.Manifest.Id, project.Id, "roadmap"), (found.ArtifactId, found.ProjectId, found.Key));
+        Assert.IsTrue((await host.ApplicationDatabase.ListTablesAsync(CodeAlta.Artifacts.ArtifactCatalogStore.TablePrefix)).Contains("artifact_catalog_items"));
+    }
+
+    [TestMethod]
     public async Task CreateAsync_UsesTheDatabaseOfThePrestartedRuntimeAndDoesNotDisposeIt()
     {
         using var temp = TempDirectory.Create();

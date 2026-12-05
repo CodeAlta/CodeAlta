@@ -32,6 +32,11 @@ public sealed partial class AltaLiveToolTests
         fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "set_agent", Id(personal), "--prompt-id", "plan"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false), "prompt.notInSpace");
         fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "send", Id(personal), "--message", "hello", "--prompt-id", "plan"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false), "prompt.notInSpace");
         fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["prompt", "show", "plan"], caller: personalAgent).ConfigureAwait(false), "prompt.notInSpace");
+        foreach (var id in new[] { "core", "artifact-page" })
+        {
+            fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "set_agent", Id(personal), "--prompt-id", id], caller: AltaCallerIdentity.Cli), "prompt.notSelectable");
+            fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "create", "--global", "--prompt-id", id], caller: personalAgent), "prompt.notSelectable");
+        }
         var setInBusiness = await fixture.Dispatcher.InvokeAsync(["session", "set_agent", Id(business), "--prompt-id", "plan"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
         Assert.AreEqual(AltaExitCodes.Success, setInBusiness.ExitCode, setInBusiness.Stdout + setInBusiness.Stderr);
 

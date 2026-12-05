@@ -76,6 +76,16 @@ test("A toast is above a window of the app and can be clicked there, and goes ba
   }, options);
 });
 
+test("Toasts stay in the part of the window a native view leaves free", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await page.evaluate(`${f}.show({ message: "beside the view", timeout: 0 }, "beside")`);
+    await page.until(`${f}.messages().includes("beside the view")`, "the toast");
+    // Set on the toaster, as the native views do: on the root element it would style the whole document again.
+    await page.evaluate(`(() => { const toaster = document.querySelector(".app-toaster.bp6-toast-container"); toaster.style.setProperty("--native-view-toast-left", "0px"); toaster.style.setProperty("--native-view-toast-right", Math.round(innerWidth / 2) + "px"); })()`);
+    await page.until(`document.querySelector(".app-toaster .bp6-toast").getBoundingClientRect().right <= innerWidth / 2 + 1`, "the toast to end where the native view starts");
+  }, options);
+});
+
 test("Toasts that pass give way to the next ones; toasts kept until closed are never taken away and wait for room", { skip: !edge, timeout: testLimit(120_000) }, async () => {
   await withCanvas(async page => {
     // Notices that came while the user was away stay; a burst of passing toasts keeps the four newest of them.

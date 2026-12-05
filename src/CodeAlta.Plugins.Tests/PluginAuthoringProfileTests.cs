@@ -248,7 +248,7 @@ public sealed class PluginAuthoringProfileTests
     {
         AuthoringProfile = profile,
         CodeAltaExeFolder = "not used by the normalized rendering core",
-        GlobalJsonContent = "{\"sdk\":{\"version\":\"10.0.100\"}}",
+        GlobalJsonContent = "{\"sdk\":{\"version\":\"11.0.100\"}}",
         PackageVersions = [new PluginPackageVersion { Include = "XenoAtom.Terminal.UI", Version = "3.9.0" }],
     };
 

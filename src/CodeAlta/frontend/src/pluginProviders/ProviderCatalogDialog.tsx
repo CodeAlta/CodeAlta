@@ -34,7 +34,7 @@ export function ProviderCatalogDialog({ epoch, type, title, api = globalConfig, 
   const [query, setQuery] = useState("");
   const [install, setInstall] = useState<Install | null>(null);
   const [notice, setNotice] = useState<Readonly<{ text: string; intent: "success" | "danger" }> | null>(null);
-  const [added, setAdded] = useState<ReadonlyMap<string, string>>(new Map());
+  const [added, setAdded] = useState<ReadonlyMap<string, Readonly<{ key: string; count: number }>>>(new Map());
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
@@ -42,7 +42,7 @@ export function ProviderCatalogDialog({ epoch, type, title, api = globalConfig, 
     const abort = new AbortController();
     setLoading(true);
     void api.pluginCatalog({ expectedEpoch: epoch, type, refresh: refresh > 0 }, { signal: abort.signal, timeoutMilliseconds: 60000 })
-      .then(reply => { if (!abort.signal.aborted) setCatalog(reply); }, () => { if (!abort.signal.aborted) setCatalog(null); })
+      .then(reply => { if (!abort.signal.aborted) { setCatalog(reply); setAdded(new Map()); } }, () => { if (!abort.signal.aborted) setCatalog(null); })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
   }, [api, epoch, type, refresh]);
@@ -54,7 +54,7 @@ export function ProviderCatalogDialog({ epoch, type, title, api = globalConfig, 
   }, [catalog, query]);
 
   async function add(entry: GlobalConfigPluginCatalogEntry) {
-    if (install) return;
+    if (install || loading) return;
     setNotice(null);
     setInstall({ entryId: entry.id, message: null, received: null, total: null });
     try {
@@ -63,7 +63,11 @@ export function ProviderCatalogDialog({ epoch, type, title, api = globalConfig, 
         if (!alive.current) return;
         if (event.state === "progress") setInstall({ entryId: entry.id, message: event.message, received: event.received, total: event.total });
         else if (event.state === "done" && event.key) {
-          setAdded(current => new Map(current).set(entry.id, event.key!));
+          setAdded(current => {
+            const previous = current.get(entry.id);
+            const baseCount = previous ? previous.count : (entry.installedCount || (entry.installedKey ? 1 : 0));
+            return new Map(current).set(entry.id, { key: event.key!, count: baseCount + 1 });
+          });
           setNotice({ text: t("{name} was added.", { name: entry.name }), intent: "success" });
           onAdded(event.key);
         } else setNotice({ text: t("{name} could not be added: {reason}", { name: entry.name, reason: event.message ?? event.status ?? "failed" }), intent: "danger" });
@@ -96,7 +100,9 @@ export function ProviderCatalogDialog({ epoch, type, title, api = globalConfig, 
           ? <NonIdealState icon={<AppIcon name="search" size={28} />} title={t("No agent matches.")} />
           : <ul className="provider-catalog-grid" aria-label={catalog.title ?? title}>
             {entries.map(entry => {
-              const key = added.get(entry.id) ?? entry.installedKey;
+              const local = added.get(entry.id);
+              const key = local?.key ?? entry.installedKey;
+              const count = local?.count ?? (entry.installedCount || (entry.installedKey ? 1 : 0));
               const installing = install?.entryId === entry.id;
               return <li key={entry.id} className="provider-catalog-card" data-entry={entry.id}>
                 <div className="provider-catalog-card-head">
@@ -119,9 +125,11 @@ export function ProviderCatalogDialog({ epoch, type, title, api = globalConfig, 
                         onClick={event => { if (!openLink) return; event.preventDefault(); openLink(entry.website!, null); }}><AppIcon name="openExternal" size={13} /></a>}
                       <span className="provider-settings-spacer" />
                       {key
-                        ? <><Tag minimal round intent="success" icon={<AppIcon name="check" size={12} />}>{t("Added")}</Tag>
-                          <Button size="small" variant="minimal" onClick={() => onOpen(key)}>{t("Open")}</Button></>
-                        : <Button size="small" intent="primary" icon={<AppIcon name="plus" size={13} />} disabled={!!install || !!entry.unavailable}
+                        ? <><Tag minimal round intent="success" icon={<AppIcon name="check" size={12} />}>{count > 1 ? t("{count} added", { count: String(count) }) : t("Added")}</Tag>
+                          <Button size="small" variant="minimal" onClick={() => onOpen(key)}>{t("Open")}</Button>
+                          <Button size="small" icon={<AppIcon name="plus" size={13} />} disabled={loading || !!install || !!entry.unavailable}
+                            onClick={() => void add(entry)}>{t("Add another")}</Button></>
+                        : <Button size="small" intent="primary" icon={<AppIcon name="plus" size={13} />} disabled={loading || !!install || !!entry.unavailable}
                           onClick={() => void add(entry)}>{t("Add")}</Button>}
                     </div>}
               </li>;

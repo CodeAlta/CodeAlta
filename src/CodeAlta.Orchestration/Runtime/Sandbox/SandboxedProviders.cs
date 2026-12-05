@@ -41,5 +41,7 @@ internal static class SandboxedProviders
     /// <summary>Gets whether a sandboxed session can run on a provider type: its tools run in the sandbox either way.</summary>
     /// <param name="providerType">The type of the provider, or null when it is not known.</param>
     /// <returns>True when the sandbox holds what the provider runs.</returns>
-    public static bool RunsInSandbox(string? providerType) => RunsCodeAltaTools(providerType) || StartsInSandbox(providerType);
+    public static bool RunsInSandbox(string? providerType) => RunsCodeAltaTools(providerType) || StartsInSandbox(providerType) || HasNativeSandbox(providerType);
+
+    internal static bool HasNativeSandbox(string? providerType) => string.Equals(providerType, "copilot-sdk", StringComparison.OrdinalIgnoreCase);
 }

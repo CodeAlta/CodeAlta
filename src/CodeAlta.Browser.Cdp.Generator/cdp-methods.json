@@ -27,6 +27,7 @@
     "Page.getNavigationHistory",
     "Page.navigateToHistoryEntry",
     "Page.captureScreenshot",
+    "Page.printToPDF",
     "Page.getLayoutMetrics",
     "Page.handleJavaScriptDialog",
     "Page.createIsolatedWorld",

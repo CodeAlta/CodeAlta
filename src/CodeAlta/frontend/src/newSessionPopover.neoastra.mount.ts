@@ -26,7 +26,7 @@ const fixture = { creates: [] as WorkspaceCreateSessionRequest[], hold: false, r
   prepares: [] as WorkspacePrepareWorktreeRequest[], discards: [] as string[] };
 Object.assign(window, { newSessionFixture: fixture });
 const prepared = (status: string, hostEpoch: string, baseBranch: string | null): WorkspacePreparedWorktreeResponse => ({ status, hostEpoch, baseBranch,
-  projectId: null, branch: status === "ready" ? "alta/quiet-heron-k2m4" : null, reason: null, message: null, warning: null,
+  projectId: null, branch: status === "ready" ? "alta/quiet-heron-k2m4" : null, root: null, reason: null, message: null, warning: null,
   steps: status === "ready" ? [] : [{ kind: "checkout", state: "running", detail: "Updating files:  45% (450/1000)", elapsedMilliseconds: 1200, message: null }] });
 // A model with several efforts, so that the reasoning has a slider, and one without any.
 const models = () => [{ id: "new", name: "New model", efforts: ["Low", "Medium", "High"], defaultEffort: "Medium" },

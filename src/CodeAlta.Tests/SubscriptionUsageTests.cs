@@ -92,7 +92,10 @@ public sealed class SubscriptionUsageTests
 
         Directory.CreateDirectory(Path.Combine(root.Path, "auth", "copilot"));
         File.WriteAllText(Path.Combine(root.Path, "auth", "copilot", "copilot.json"), """{ "github_token": "gho_test", "enterprise_domain": "example.ghe.com" }""");
-        var reading = await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default);
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default)).Status);
+        Assert.IsEmpty(handler.Requests, "The enterprise token is not a github.com sign-in.");
+        const string origin = "https://EXAMPLE.ghe.com:443/";
+        var reading = await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", origin, null, default);
         Assert.AreEqual(AgentSubscriptionUsageReading.Ok, reading.Status);
         Assert.AreEqual(50, reading.Usage!.Limits.Single().UsedPercent);
         var request = handler.Requests.Single();
@@ -100,11 +103,11 @@ public sealed class SubscriptionUsageTests
         Assert.AreEqual("Bearer gho_test", request.Authorization);
 
         handler.Status = HttpStatusCode.Unauthorized;
-        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default)).Status);
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", origin, null, default)).Status);
         handler.Status = HttpStatusCode.NotFound;
-        Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default)).Status);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable, (await CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", origin, null, default)).Status);
         handler.Status = HttpStatusCode.InternalServerError;
-        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", null, null, default));
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => CopilotAccountUsage.ReadAsync(http, root.Path, "copilot", origin, null, default));
     }
 
     [TestMethod]
@@ -328,6 +331,134 @@ public sealed class SubscriptionUsageTests
             Requests.Add((request.RequestUri!.ToString(), request.Headers.Authorization?.ToString()));
             return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(Body, Encoding.UTF8, "application/json") });
         }
+    }
+
+    [TestMethod]
+    public void Antigravity_ReadsTheWindowsOfEachGroupOfModels()
+    {
+        // What `agy --print /usage --output-format json` writes (1.5.14).
+        var reading = AntigravityAccountUsage.Parse("""
+            {"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t97%\t2026-11-28T18:21:12Z\n","duration_seconds":0,"num_turns":0,
+             "command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[
+               {"name":"Gemini Models","description":"Models within this group: Gemini 4 Carbon","buckets":[
+                 {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9726318717002869,"reset_time":"2026-11-28T18:21:12Z"},
+                 {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9205273389816284,"reset_time":"2026-11-21T23:21:12Z"}]},
+               {"name":"Claude and GPT models","buckets":[
+                 {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+                 {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+                 {"id":"3p-new","name":"Something new","window":"monthly","remaining_fraction":0.5},
+                 {"id":"3p-broken","window":"5h"}]}]}}}
+            """, string.Empty, Now)!;
+
+        Assert.AreEqual(AgentSubscriptionUsageReading.Ok, reading.Status);
+        var usage = reading.Usage!;
+        Assert.IsNull(usage.Plan, "The CLI does not name the plan with its usage.");
+        Assert.AreEqual(Now, usage.ObservedAt);
+        // The shorter window first in each group, as the other providers give theirs.
+        CollectionAssert.AreEqual(new[] { "gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly", "3p-new" }, usage.Limits.Select(static limit => limit.Id).ToArray());
+        var fiveHours = usage.Limits[0];
+        Assert.AreEqual("Gemini Models", fiveHours.Name);
+        Assert.AreEqual(7.947, fiveHours.UsedPercent!.Value, 0.001);
+        Assert.AreEqual(300, fiveHours.WindowMinutes);
+        Assert.AreEqual(new DateTimeOffset(2026, 11, 21, 23, 21, 12, TimeSpan.Zero), fiveHours.ResetsAt);
+        Assert.AreEqual(7 * 24 * 60, usage.Limits[1].WindowMinutes);
+        Assert.AreEqual(2.737, usage.Limits[1].UsedPercent!.Value, 0.001);
+        // A window nothing was used of has not started: it has no end yet.
+        Assert.AreEqual(0, usage.Limits[2].UsedPercent);
+        Assert.IsNull(usage.Limits[2].ResetsAt);
+        Assert.AreEqual("Claude and GPT models", usage.Limits[3].Name);
+        Assert.IsNull(usage.Limits[4].WindowMinutes, "A window CodeAlta does not know is a limit without a length.");
+    }
+
+    [TestMethod]
+    public void Antigravity_SaysWhenItIsSignedOut_HasNoLimits_OrDidNotAnswerItsUsage()
+    {
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut,
+            AntigravityAccountUsage.Parse(string.Empty, "Error: Please sign in to view your usage. Launch the CLI without arguments to sign in.", Now)!.Status);
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut,
+            AntigravityAccountUsage.Parse("""{"status":"ERROR","response":"Please sign in to continue."}""", string.Empty, Now)!.Status);
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut,
+            AntigravityAccountUsage.Parse(string.Empty, "Authentication required. Please visit the URL to log in:", Now)!.Status);
+        // An API key has no plan: the answer has no group.
+        Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable,
+            AntigravityAccountUsage.Parse("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}""", string.Empty, Now)!.Status);
+        // A CLI too old to know /usage answers the prompt as a model would, or not in JSON.
+        Assert.IsNull(AntigravityAccountUsage.Parse("""{"status":"SUCCESS","response":"I do not know /usage."}""", string.Empty, Now));
+        Assert.IsNull(AntigravityAccountUsage.Parse("unknown flag: --output-format", string.Empty, Now));
+    }
+
+    [TestMethod]
+    public async Task AntigravityUsage_PassesIsolatedProfileAndEnv_AndRejectsUnaddressableFlags()
+    {
+        using var temp = new TempDirectory();
+        var dataDir = Path.Combine(temp.Path, "work-profile");
+        var explicitParent = Path.Combine(temp.Path, "explicit-parent");
+        var explicitGemini = Path.Combine(explicitParent, ".gemini");
+
+        // Explicit --gemini-dir ending in .gemini resolves to its parent (even when it matches userHome, pinning HOME
+        // against provider env overrides); non-.gemini or custom --app-data-dir returns unsupported.
+        Assert.IsTrue(AntigravityCli.TryResolveUsageProfile(dataDir, ["acp", "--gemini-dir", explicitGemini], temp.Path, out var fromFlag, out var isolatedFlag));
+        Assert.AreEqual(explicitParent, fromFlag);
+        Assert.IsTrue(isolatedFlag);
+        Assert.IsTrue(AntigravityCli.TryResolveUsageProfile(null, ["acp", "--gemini-dir", Path.Combine(temp.Path, ".gemini")], temp.Path, out var defaultHomeFlag, out var defaultHomeIsolated));
+        Assert.AreEqual(temp.Path, defaultHomeFlag);
+        Assert.IsFalse(defaultHomeIsolated);
+        Assert.IsFalse(AntigravityCli.TryResolveUsageProfile(dataDir, ["acp", "--gemini-dir", Path.Combine(temp.Path, "custom-name")], temp.Path, out _, out _));
+        Assert.IsFalse(AntigravityCli.TryResolveUsageProfile(dataDir, ["acp", "--app-data-dir", "custom-app"], temp.Path, out _, out _));
+
+        // Real subprocess test: verifies HOME, USERPROFILE, AGY_CLI_FORCE_FILE_TOKEN_STORAGE and custom env reach the CLI.
+        var capturePath = Path.Combine(temp.Path, "captured-env.txt");
+        var scriptPath = Path.Combine(temp.Path, OperatingSystem.IsWindows() ? "fake-agy.cmd" : "fake-agy.sh");
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(scriptPath, $$$$"""
+                @echo off
+                if not "%AGY_CLI_FORCE_FILE_TOKEN_STORAGE%"=="1" exit /b 9
+                if not "%CUSTOM_WORK%"=="yes" exit /b 8
+                > "{{{{capturePath}}}}" echo %HOME%^|%USERPROFILE%
+                echo {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"id":"b1","window":"5h","remaining_fraction":0.75}]}]}}}
+                """);
+        }
+        else
+        {
+            File.WriteAllText(scriptPath, $$$$"""
+                #!/bin/sh
+                [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = "1" ] || exit 9
+                [ "$CUSTOM_WORK" = "yes" ] || exit 8
+                printf '%s|%s' "$HOME" "$USERPROFILE" > "{{{{capturePath}}}}"
+                printf '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini","buckets":[{"id":"b1","window":"5h","remaining_fraction":0.75}]}]}}}'
+                """);
+            File.SetUnixFileMode(scriptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var reading = await AntigravityAccountUsage.ReadAsync(
+            scriptPath,
+            dataDir,
+            ["acp"],
+            new Dictionary<string, string>
+            {
+                ["CUSTOM_WORK"] = "yes",
+                ["HOME"] = Path.Combine(temp.Path, "wrong-home"),
+                ["USERPROFILE"] = Path.Combine(temp.Path, "wrong-profile"),
+            },
+            CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Ok, reading.Status);
+        Assert.AreEqual($"{dataDir}|{dataDir}", File.ReadAllText(capturePath).Trim());
+
+        // Unaddressable explicit flag returns NotAvailable without spawning.
+        var unsupported = await AntigravityAccountUsage.ReadAsync(scriptPath, dataDir, ["acp", "--app-data-dir", "other"], null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Unavailable, unsupported.Status);
+    }
+
+    [TestMethod]
+    public void TheAntigravityCli_IsKnownByItsExecutableStartedAsAnAcpServer()
+    {
+        Assert.IsTrue(AntigravityCli.IsAcpServer("C:\\Users\\me\\.alta\\cache\\acp\\agents\\antigravity-acp\\1.5.14\\windows-x86_64\\agy.exe", ["acp"]));
+        Assert.IsTrue(AntigravityCli.IsAcpServer("/home/me/.alta/cache/acp/agents/antigravity-acp/1.5.14/linux-x86_64/antigravity", ["acp"]));
+        Assert.IsTrue(AntigravityCli.IsAcpServer("agy", ["acp", "--sandbox"]));
+        Assert.IsFalse(AntigravityCli.IsAcpServer("agy", ["--print", "hello"]));
+        Assert.IsFalse(AntigravityCli.IsAcpServer("C:\\agents\\agy_acp_server.exe", []));
+        Assert.IsFalse(AntigravityCli.IsAcpServer("npx", ["--yes", "@github/copilot", "--acp"]));
     }
 
     private sealed class TempDirectory : IDisposable

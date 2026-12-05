@@ -56,7 +56,7 @@ public sealed class UpdateStagingTests
         using var temp = new TempFolder();
         var feed = Directory.CreateDirectory(temp.Combine("feed")).FullName;
         Packages.Write(feed, "4.0.0-alpha.901");
-        Packages.Write(feed, "4.0.0-alpha.902", extra: [("tools/net10.0/linux-x64/altanode.dll", "other runtime"), ("readme.md", "outside")]);
+        Packages.Write(feed, "4.0.0-alpha.902", extra: [("tools/net11.0/linux-x64/altanode.dll", "other runtime"), ("readme.md", "outside")]);
         var updater = Updater(temp, "4.0.0-alpha.901");
         var request = new UpdateRequest { Source = feed };
         var check = await updater.CheckAsync(request, CancellationToken.None);
@@ -84,7 +84,7 @@ public sealed class UpdateStagingTests
     }
 
     private static string RuntimeConfig(params string[] frameworks)
-        => "{ \"runtimeOptions\": { \"tfm\": \"net10.0\", \"frameworks\": [ " + string.Join(", ", frameworks.Select(static name => $"{{ \"name\": \"{name}\", \"version\": \"10.0.0\" }}")) + " ] } }";
+        => "{ \"runtimeOptions\": { \"tfm\": \"net11.0\", \"frameworks\": [ " + string.Join(", ", frameworks.Select(static name => $"{{ \"name\": \"{name}\", \"version\": \"11.0.0\" }}")) + " ] } }";
 
     // A fake installation: shared/<framework>/<version>/ for each, as the folder of .NET has them.
     private static string Installation(TempFolder temp, string name, params string[] frameworks)
@@ -102,19 +102,19 @@ public sealed class UpdateStagingTests
     {
         using var temp = new TempFolder();
         var feed = Directory.CreateDirectory(temp.Combine("feed")).FullName;
-        Packages.Write(feed, "4.5.0", extra: [("tools/net10.0/win-x64/altanode.runtimeconfig.json", RuntimeConfig("Microsoft.NETCore.App", "Microsoft.AspNetCore.App"))]);
+        Packages.Write(feed, "4.5.0", extra: [("tools/net11.0/win-x64/altanode.runtimeconfig.json", RuntimeConfig("Microsoft.NETCore.App", "Microsoft.AspNetCore.App"))]);
         var request = new UpdateRequest { Source = feed };
 
         var runtimeOnly = new SelfUpdater(new SelfUpdaterOptions
         {
             Product = Packages.Product, Store = new UpdateVersionStore(temp.Combine("versions")), Running = UpdateVersion.Parse("4.4.0"),
             Policy = UpdateSourcePolicy.From(new UpdateSourceSettings()), Http = new HttpClient(), Runtime = Packages.Runtime,
-            DotnetRoot = Installation(temp, "runtime-only", "Microsoft.NETCore.App 10.0.14"),
+            DotnetRoot = Installation(temp, "runtime-only", "Microsoft.NETCore.App 11.0.0"),
         });
         var failure = await Assert.ThrowsExactlyAsync<UpdateException>(async () => await runtimeOnly.StageAsync(await runtimeOnly.CheckAsync(request, CancellationToken.None), request, CancellationToken.None));
         Assert.AreEqual(UpdateErrorCodes.RuntimeMissing, failure.Code);
-        StringAssert.Contains(failure.Message, "Microsoft.AspNetCore.App 10.0.0");
-        StringAssert.Contains(failure.Message, "aspnetcore-runtime-10.0");
+        StringAssert.Contains(failure.Message, "Microsoft.AspNetCore.App 11.0.0");
+        StringAssert.Contains(failure.Message, "aspnetcore-runtime-11.0");
         StringAssert.Contains(failure.Message, "4.4.0 keeps running");
         Assert.IsFalse(Directory.Exists(temp.Combine("versions", "4.5.0")), "nothing is left to switch to");
 
@@ -123,7 +123,7 @@ public sealed class UpdateStagingTests
         {
             Product = Packages.Product, Store = new UpdateVersionStore(temp.Combine("versions")), Running = UpdateVersion.Parse("4.4.0"),
             Policy = UpdateSourcePolicy.From(new UpdateSourceSettings()), Http = new HttpClient(), Runtime = Packages.Runtime,
-            DotnetRoot = Installation(temp, "complete", "Microsoft.NETCore.App 10.0.14", "Microsoft.AspNetCore.App 10.0.14"),
+            DotnetRoot = Installation(temp, "complete", "Microsoft.NETCore.App 11.0.0", "Microsoft.AspNetCore.App 11.0.0"),
         });
         var staged = await complete.StageAsync(await complete.CheckAsync(request, CancellationToken.None), request, CancellationToken.None);
         Assert.IsFalse(staged.AlreadyStaged);
@@ -142,11 +142,20 @@ public sealed class UpdateStagingTests
         var count = 0;
         string? Missing(params string[] installed) => UpdateFrameworks.FirstMissing(app, Packages.Product, Installation(temp, "dotnet" + count++, installed));
 
-        Assert.IsNull(Missing("Microsoft.NETCore.App 10.0.14", "Microsoft.AspNetCore.App 10.0.14"));
-        Assert.IsNull(Missing("Microsoft.NETCore.App 10.0.0-rc.2.25502.107", "Microsoft.AspNetCore.App 10.1.2"), "a preview and a newer minor count");
-        Assert.AreEqual("Microsoft.AspNetCore.App 10.0.0", Missing("Microsoft.NETCore.App 10.0.14"), "the .NET runtime alone");
-        Assert.AreEqual("Microsoft.AspNetCore.App 10.0.0", Missing("Microsoft.NETCore.App 10.0.14", "Microsoft.AspNetCore.App 9.0.9", "Microsoft.AspNetCore.App 8.0.14"), "another major does not stand in");
-        Assert.AreEqual("Microsoft.NETCore.App 10.0.0", Missing(), "no runtime at all");
+        Assert.IsNull(Missing("Microsoft.NETCore.App 11.0.0", "Microsoft.AspNetCore.App 11.0.0"));
+        Assert.IsNull(Missing("Microsoft.NETCore.App 11.0.2", "Microsoft.AspNetCore.App 11.1.2"), "newer released patch and minor versions count");
+        Assert.AreEqual("Microsoft.NETCore.App 11.0.0", Missing("Microsoft.NETCore.App 11.0.0-rc.2.26504.105", "Microsoft.AspNetCore.App 11.1.2"), "a preview does not satisfy a released framework requirement");
+        Assert.AreEqual("Microsoft.AspNetCore.App 11.0.0", Missing("Microsoft.NETCore.App 11.0.0"), "the .NET runtime alone");
+        Assert.AreEqual("Microsoft.AspNetCore.App 11.0.0", Missing("Microsoft.NETCore.App 11.0.0", "Microsoft.AspNetCore.App 10.0.15", "Microsoft.AspNetCore.App 9.0.9"), "another major does not stand in");
+        Assert.AreEqual("Microsoft.NETCore.App 11.0.0", Missing(), "no runtime at all");
+
+        // When the application itself declares a prerelease framework, only an equal-or-newer prerelease (or released build) of the same major satisfies it.
+        File.WriteAllText(Path.Combine(app, "altanode.runtimeconfig.json"), """{ "runtimeOptions": { "framework": { "name": "Microsoft.AspNetCore.App", "version": "11.0.0-rc.2" } } }""");
+        Assert.AreEqual("Microsoft.AspNetCore.App 11.0.0-rc.2", Missing("Microsoft.AspNetCore.App 11.0.0-rc.1"), "an older prerelease does not satisfy a newer prerelease requirement");
+        Assert.IsNull(Missing("Microsoft.AspNetCore.App 11.0.0-rc.2.26504.105"), "a matching or newer prerelease satisfies a prerelease requirement");
+        Assert.IsNull(Missing("Microsoft.AspNetCore.App 11.0.0-rc.10"), "numeric prerelease identifiers compare numerically");
+        Assert.IsNull(Missing("Microsoft.AspNetCore.App 11.0.0"), "a prerelease requirement also accepts a released runtime");
+        File.WriteAllText(Path.Combine(app, "altanode.runtimeconfig.json"), RuntimeConfig("Microsoft.NETCore.App", "Microsoft.AspNetCore.App"));
 
         // Nothing to check where the process runs on no shared runtime, or the package has no runtimeconfig.json.
         Assert.IsNull(UpdateFrameworks.FirstMissing(app, Packages.Product, null));
@@ -154,8 +163,8 @@ public sealed class UpdateStagingTests
         Assert.IsNull(UpdateFrameworks.FirstMissing(temp.Combine("elsewhere"), Packages.Product, empty));
         File.WriteAllText(Path.Combine(app, "altanode.runtimeconfig.json"), "not json");
         Assert.IsNull(UpdateFrameworks.FirstMissing(app, Packages.Product, empty), "a file nothing can read is not a reason to refuse");
-        File.WriteAllText(Path.Combine(app, "altanode.runtimeconfig.json"), """{ "runtimeOptions": { "framework": { "name": "Microsoft.AspNetCore.App", "version": "10.0.0" } } }""");
-        Assert.AreEqual("Microsoft.AspNetCore.App 10.0.0", UpdateFrameworks.FirstMissing(app, Packages.Product, empty), "the single \"framework\" form");
+        File.WriteAllText(Path.Combine(app, "altanode.runtimeconfig.json"), """{ "runtimeOptions": { "framework": { "name": "Microsoft.AspNetCore.App", "version": "11.0.0" } } }""");
+        Assert.AreEqual("Microsoft.AspNetCore.App 11.0.0", UpdateFrameworks.FirstMissing(app, Packages.Product, empty), "the single \"framework\" form");
     }
 
     [TestMethod]
@@ -271,7 +280,7 @@ public sealed class UpdateStagingTests
         var missing = await Assert.ThrowsExactlyAsync<UpdateException>(async () => await updater.StageAsync(await updater.CheckAsync(request, CancellationToken.None), request, CancellationToken.None));
         Assert.AreEqual(UpdateErrorCodes.InvalidPackage, missing.Code);
 
-        var escaping = Packages.Write(feed, "4.0.2", extra: [("tools/net10.0/win-x64/..%2F..%2Fescaped.txt", "x")]);
+        var escaping = Packages.Write(feed, "4.0.2", extra: [("tools/net11.0/win-x64/..%2F..%2Fescaped.txt", "x")]);
         var destination = temp.Combine("out");
         var failure = Assert.ThrowsExactly<UpdateException>(() => SelfUpdater.Extract(escaping, destination, Packages.Product, Packages.Runtime));
         Assert.AreEqual(UpdateErrorCodes.InvalidPackage, failure.Code);

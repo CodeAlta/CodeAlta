@@ -274,7 +274,7 @@ public sealed class SelfUpdater
         var root = _options.DotnetRoot ?? Environment.GetEnvironmentVariable("DOTNET_ROOT") ?? UpdateLauncher.FindDotnetRoot();
         if (UpdateFrameworks.FirstMissing(folder, _options.Product, string.IsNullOrEmpty(root) ? null : root) is not { } missing) return;
         var install = missing.StartsWith("Microsoft.AspNetCore.App", StringComparison.Ordinal)
-            ? "the ASP.NET Core 10 runtime, which the .NET runtime alone does not carry (Ubuntu: sudo apt install aspnetcore-runtime-10.0; dotnet.microsoft.com/download/dotnet/10.0)"
+            ? "the ASP.NET Core 11 runtime, which the .NET runtime alone does not carry (Ubuntu: sudo apt install aspnetcore-runtime-11.0; dotnet.microsoft.com/download/dotnet/11.0)"
             : "that runtime (dotnet.microsoft.com/download)";
         throw new UpdateException(UpdateErrorCodes.RuntimeMissing,
             $"{_options.Product.PackageId} {version} needs {missing}, which this machine does not have: it was not installed, and {_options.Running} keeps running. Install {install}, then update again.");

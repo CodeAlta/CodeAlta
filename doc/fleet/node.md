@@ -18,7 +18,7 @@ What it is not:
   on the same machine;
 - not a UI: it is driven from CodeAlta Desktop, the phone, or `altanode` commands for the basics.
 
-**Prerequisite.** It needs .NET 10 and its ASP.NET Core runtime, because the built-in Mobile plugin serves the phone page
+**Prerequisite.** It needs .NET 11 and its ASP.NET Core runtime, because the built-in Mobile plugin serves the phone page
 with Kestrel; a self-contained publish carries both ([deployment](deployment.md)). The plugins of `altacli` (`Cli`) and
 those that name `Node` run on a node; `altacli` never starts a plugin that names `Node` alone.
 

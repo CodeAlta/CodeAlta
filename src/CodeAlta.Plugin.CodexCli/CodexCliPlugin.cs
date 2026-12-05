@@ -67,11 +67,13 @@ public sealed class CodexCliPlugin : PluginBase
                     Description = "The CODEX_HOME of this provider: its sign-in and its threads. Empty for a folder of CodeAlta of its own. Several providers are several accounts.",
                     Placeholder = "~/.alta/plugin-data/codex-cli/<provider key>",
                     Advanced = true,
+                    OmitOnDuplicate = true,
                 },
                 new PluginProviderSetting(CodexCliSettings.EnvironmentKey, "Environment", PluginProviderSettingKind.Map)
                 {
                     Description = "Variables set for Codex, also in a sandbox.",
                     Advanced = true,
+                    OmitOnDuplicate = true,
                 },
             ],
             Validate = CodexCliSettings.Validate,

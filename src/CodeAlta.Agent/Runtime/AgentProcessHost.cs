@@ -1,5 +1,32 @@
 namespace CodeAlta.Agent.Runtime;
 
+/// <summary>The resolved confinement a provider can apply through its native sandbox instead of calling <see cref="IAgentProcessHost.StartAsync"/>.</summary>
+/// <param name="ReadWritePaths">Absolute paths that may be read and written.</param>
+/// <param name="ReadOnlyPaths">Absolute paths that may only be read.</param>
+/// <param name="DeniedPaths">Absolute paths never granted.</param>
+/// <param name="AllowOutboundNetwork">Whether outbound connections are allowed.</param>
+/// <param name="AllowedHosts">The allowed destinations, or null for no destination filter.</param>
+/// <param name="AllowLocalNetwork">Whether connections to the local network are allowed.</param>
+/// <param name="AllowBypass">Whether a person may approve an exception to confinement.</param>
+/// <param name="AllowDevToolAccess">Whether the provider may add its own development-tool grants.</param>
+public sealed record AgentSandboxSpecification(IReadOnlyList<string> ReadWritePaths, IReadOnlyList<string> ReadOnlyPaths,
+    IReadOnlyList<string> DeniedPaths, bool AllowOutboundNetwork, IReadOnlyList<string>? AllowedHosts, bool AllowLocalNetwork,
+    bool AllowBypass, bool AllowDevToolAccess)
+{
+    /// <summary>Gets the sandbox working directory when the host substitutes a private folder for a protected one.</summary>
+    public string? WorkingDirectory { get; init; }
+
+    /// <summary>Gets the complete environment of sandboxed commands. Nothing else is inherited.</summary>
+    public IReadOnlyDictionary<string, string> Environment { get; init; } = System.Collections.Frozen.FrozenDictionary<string, string>.Empty;
+}
+
+/// <summary>A process host that can describe the sandbox to a provider that enforces its own.</summary>
+public interface IAgentSandboxProcessHost : IAgentProcessHost
+{
+    /// <summary>Gets the resolved policy, or null when only <see cref="IAgentProcessHost.StartAsync"/> may be used.</summary>
+    AgentSandboxSpecification? SandboxSpecification { get; }
+}
+
 /// <summary>
 /// How a provider that runs its own tools starts its process (the CLI of an agent), and what that process needs from
 /// the computer, for a host that starts it elsewhere than as a child of this process, such as in a sandbox.

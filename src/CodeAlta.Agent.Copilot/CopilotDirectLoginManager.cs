@@ -95,10 +95,11 @@ public sealed class CopilotDirectLoginManager
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.ProviderKey);
         var cache = await new CopilotDirectCredentialStore(options.StateRootPath, options.ProviderKey).ReadAsync(cancellationToken).ConfigureAwait(false);
-        var credential = cache?.ToCredential(TimeSpan.FromMinutes(5));
+        if (cache is null || !cache.IsForHost(CopilotDirectAuthUtilities.NormalizeGitHubHost(options.EnterpriseDomain))) return null;
+        var credential = cache.ToCredential(TimeSpan.FromMinutes(5));
         return credential is null
             ? null
-            : new CopilotDirectLoginResult(credential.BaseUri, credential.ExpiresAt, cache?.EnterpriseDomain);
+            : new CopilotDirectLoginResult(credential.BaseUri, credential.ExpiresAt, cache.EnterpriseDomain);
     }
 
     private async ValueTask<CopilotDeviceCodeResponse> StartDeviceFlowAsync(string domain, string clientId, CancellationToken cancellationToken)

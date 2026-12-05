@@ -353,6 +353,17 @@ test("production MarkdownContent retains useful HTML without resource or app aut
       notes: ["The source. ↩︎", "quick note ↩︎"], back: 2, authored: 1 });
     assert.deepEqual(await evaluate("markdownFixture.followFootnote('button.markdown-footnote-ref')"), { focused: "markdown-footnote-back:1", lit: ["markdown-footnote-note"] });
     assert.deepEqual(await evaluate("markdownFixture.followFootnote('button.markdown-footnote-back')"), { focused: "markdown-footnote-ref:1", lit: ["markdown-footnote", "markdown-footnote-note"] });
+    // Fenced `:::` containers and `<!-- slide -->` dividers dress cleanly; authored data-container attributes are stripped.
+    const containerDoc = '<!-- slide id="intro" layout="hero" -->\n\n::: notes title="Speaker: cue"\nSpeaker note\n:::\n\n<div data-container="notes" data-container-info="spoof">Plain</div>';
+    await evaluate(`markdownFixture.renderDocument(${JSON.stringify(containerDoc)})`);
+    assert.deepEqual(await evaluate(`({
+      dividers: document.querySelectorAll('.markdown-content .markdown-slide-divider').length,
+      dividerMeta: document.querySelector('.markdown-content .markdown-slide-divider-meta')?.textContent,
+      containers: document.querySelectorAll('.markdown-content .markdown-container').length,
+      kind: document.querySelector('.markdown-content .markdown-container-kind')?.textContent,
+      info: document.querySelector('.markdown-content .markdown-container-info')?.textContent,
+      spoofed: document.querySelectorAll('.markdown-content [data-container-info]').length,
+    })`), { dividers: 1, dividerMeta: "intro · hero", containers: 1, kind: "notes", info: 'title="Speaker: cue"', spoofed: 0 });
     assert.deepEqual(attempts, [page, script]);
     assert.ok(baseDiagnostics.length > 0, "explicitly retain base-uri enforcement evidence");
     console.log(`Markdown production boundary: ${cases.length} cases, 2 fulfilled assets, 0 unexpected requests; ${baseDiagnostics.length} allowed base-uri diagnostics, ${inertParseDiagnostics.length} inert-parse handler diagnostics; 600ms deferred windows. HTTPS is not app://codealta.`);

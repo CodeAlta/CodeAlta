@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>Built-in artifacts plugin for CodeAlta: the page type of artifact.</Description>
+    <Authors>Alexandre Mutel</Authors>
+    <PackageTags>codealta;plugin;artifacts;agentic;ai</PackageTags>
+    <PackageProjectUrl>https://github.com/xoofx/CodeAlta</PackageProjectUrl>
+    <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CodeAlta.Plugins.Abstractions\CodeAlta.Plugins.Abstractions.csproj" />
+    <!-- Shared document export engine (docx, pptx, pdf) and browser printing (png). -->
+    <ProjectReference Include="..\CodeAlta.Artifacts.Export\CodeAlta.Artifacts.Export.csproj" />
+    <ProjectReference Include="..\CodeAlta.Browser\CodeAlta.Browser.csproj" />
+    <!-- Reads the page of an artifact to write its files into it (the single HTML file). -->
+    <PackageReference Include="AngleSharp" />
+    <!-- Writes a page as a Word document (the docx export). -->
+    <PackageReference Include="OfficeIMO.Word" ExcludeAssets="contentFiles" />
+    <PackageReference Include="OfficeIMO.Word.Html" />
+    <PackageReference Include="OfficeIMO.Word.Markdown" />
+    <InternalsVisibleTo Include="CodeAlta.Tests" />
+  </ItemGroup>
+</Project>

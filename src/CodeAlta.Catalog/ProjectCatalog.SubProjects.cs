@@ -249,12 +249,61 @@ public sealed partial class ProjectCatalog
         if (status.Project is null && projects.Any(other => string.Equals(other.Id, DeriveSubProjectId(map.Repository.Id, key), StringComparison.OrdinalIgnoreCase)))
             return (SubProjectShowStatus.Conflict, null);
         var project = status.Project ?? DeclaredProject(map.Repository, status.Entry, NormalizePath(status.FullPath), projects);
+        return await SetShownAsync(project, shown, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Shows or hides, for the user, an artifact that came from outside and is installed in a project
+    /// (<see cref="ProjectDescriptor.Installed"/>): no map declares it, so it is named by its identifier. Hiding archives
+    /// it in the user's file of the project, showing brings it back; nothing of the artifact changes.
+    /// </summary>
+    /// <param name="repositoryId">The identifier of the project it is installed in.</param>
+    /// <param name="projectId">The identifier of the installed artifact.</param>
+    /// <param name="shown">Whether it is shown.</param>
+    /// <param name="cancellationToken">Cancels before a file is written.</param>
+    /// <returns>How it ended, with the project of the artifact when there is one.</returns>
+    /// <exception cref="InvalidOperationException">The catalog is read-only (<see cref="IsReadOnly"/>).</exception>
+    /// <exception cref="IOException">A file could not be written.</exception>
+    public async Task<(SubProjectShowStatus Status, ProjectDescriptor? Project)> SetInstalledArtifactShownAsync(string repositoryId, string projectId, bool shown,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfReadOnly();
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        var projects = await LoadAsync(cancellationToken).ConfigureAwait(false);
+        if (projects.FirstOrDefault(project => project.Installed && string.Equals(project.Id, projectId, StringComparison.Ordinal)
+                && string.Equals(project.ParentId, repositoryId, StringComparison.Ordinal)) is not { } installed)
+            return (SubProjectShowStatus.NotFound, null);
+        // As asked already: no file is written for an artifact that is shown as it came.
+        if (installed.Archived != shown) return (SubProjectShowStatus.Updated, installed);
+        // The file of the user for it is made when there is none, then edited where it says whether the project is
+        // archived, from the revision that was read: what another window wrote to it meanwhile is not written over.
+        if (await ReadArchiveAsync(installed.Id, installed.ProjectPath, cancellationToken).ConfigureAwait(false) is { } snapshot)
+        {
+            if (snapshot.Archived == shown
+                && await SetArchivedAsync(installed.Id, installed.ProjectPath, snapshot.SourcePath, snapshot.Revision, snapshot.Archived, !shown, cancellationToken).ConfigureAwait(false)
+                    != ProjectDisplayNameRenameStatus.Updated)
+                return (SubProjectShowStatus.Conflict, installed);
+            installed.Archived = !shown;
+            return (SubProjectShowStatus.Updated, installed);
+        }
+
+        return await SetShownAsync(installed, shown, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Shows or hides a sub-project in the user's file of it, which is written when there is none.
+    internal async Task<(SubProjectShowStatus Status, ProjectDescriptor? Project)> SetShownAsync(ProjectDescriptor project, bool shown, CancellationToken cancellationToken)
+    {
         if (project.SourcePath is null)
         {
             if (!shown && project.Archived) return (SubProjectShowStatus.Updated, project);
+            var before = project.Archived;
             project.Archived = !shown;
-            await SaveAsync(project, ProjectOrigins.Window, cancellationToken).ConfigureAwait(false);
-            return (SubProjectShowStatus.Updated, project);
+            // (Written only when it still has no file: one that another window gave it meanwhile is not written over,
+            // and the window that asked reads the projects again.)
+            if (await TryCreateFileAsync(project, ProjectOrigins.Window, cancellationToken).ConfigureAwait(false)) return (SubProjectShowStatus.Updated, project);
+            project.Archived = before;
+            return (SubProjectShowStatus.Conflict, project);
         }
 
         if (project.Archived != shown) return (SubProjectShowStatus.Updated, project);
@@ -369,7 +418,18 @@ public sealed partial class ProjectCatalog
     {
         var ignored = new Dictionary<string, ProjectManifestProblem>(StringComparer.OrdinalIgnoreCase);
         var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var result = await WithDeclaredSubProjectsAsync(projects, ignored, owners, cancellationToken).ConfigureAwait(false);
+        // A folder where an artifact is installed is that, by where it is, before any map is read and whether its
+        // manifest is there or not: a project file that names it (a session was attached to it) makes it no repository,
+        // whose map would be read, and no project of its own, which would be trusted as one.
+        foreach (var project in projects)
+        {
+            if (!ProjectResourceRoots.IsInstalledArtifactFolder(project.ProjectPath)) continue;
+            project.Installed = true;
+            project.Kind = ProjectKind.Artifact;
+            project.WriteScope = ProjectWriteScope.Folder;
+        }
+
+        var result = WithInstalledArtifacts(await WithDeclaredSubProjectsAsync(projects, ignored, owners, cancellationToken).ConfigureAwait(false));
         Volatile.Write(ref _ignoredMaps, ignored);
         Volatile.Write(ref _folderOwners, owners);
         var inherited = new Dictionary<string, (IReadOnlyList<string> Roots, IReadOnlyList<string> Ids)>(StringComparer.OrdinalIgnoreCase);
@@ -391,6 +451,138 @@ public sealed partial class ProjectCatalog
         Volatile.Write(ref _inheritedRootsOfFolders, ofFolders);
         return result;
     }
+
+    // The manifest of an artifact, in its folder: the catalog reads no artifact, it finds the folders that hold one.
+    private const string ArtifactManifestName = "artifact.json";
+
+    // The installed artifacts of each project, as its `.alta/artifacts` folder held them when it was last listed: the
+    // folder is listed again when its date changed, and from time to time, so that a load lists no folder each time.
+    private readonly Dictionary<string, (DateTime Written, string[] Folders, long CheckedAt)> _installed = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Works out the identifier of an installed artifact of a project from the project and the name it was installed under.</summary>
+    /// <param name="projectId">The identifier of the project.</param>
+    /// <param name="name">The name of its folder under <c>.alta/artifacts</c>.</param>
+    /// <returns>A GUID that is the same on every load; never the one of a sub-project a map declares, whatever its key.</returns>
+    /// <exception cref="ArgumentException">An argument is blank.</exception>
+    public static string DeriveInstalledArtifactId(string projectId, string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        // A key of a map holds no slash: this one is no key.
+        return DeriveSubProjectId(projectId, "installed/" + name);
+    }
+
+    // The projects of a load with the artifacts that came from outside and are installed under `.alta/artifacts` of a
+    // project: sub-projects of it, each an artifact, that no map declares. A session is attached to one as to any project.
+    private List<ProjectDescriptor> WithInstalledArtifacts(List<ProjectDescriptor> projects)
+    {
+        List<ProjectDescriptor>? result = null;
+        HashSet<string>? slugs = null;
+        Dictionary<string, ProjectDescriptor>? byPath = null;
+        // The projects as they were given: the artifacts found are added to another list.
+        foreach (var repository in projects)
+        {
+            // An installed artifact holds no project: what is under its folder is its own.
+            if (repository.Kind != ProjectKind.Project || repository.Installed) continue;
+            foreach (var folder in InstalledArtifactFolders(repository.ProjectPath))
+            {
+                if (byPath is null)
+                {
+                    byPath = new(projects.Count, StringComparer.OrdinalIgnoreCase);
+                    foreach (var known in projects) byPath.TryAdd(known.ProjectPath, known);
+                }
+
+                var name = Path.GetFileName(folder);
+                var entry = new ProjectManifestEntry(name, $".alta/artifacts/{name}", null, null, [], Optional: false, ProjectWriteScope.Folder) { Kind = ProjectKind.Artifact };
+                // A folder that has a project file (a session was attached to it, or someone added it by hand) is the
+                // installed artifact all the same: where a copy came from does not change with a file that names it.
+                if (!byPath.TryGetValue(folder, out var project))
+                {
+                    slugs ??= projects.Select(static known => known.Slug).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    project = DeclaredProject(repository, entry, folder, slugs);
+                    project.Id = DeriveInstalledArtifactId(repository.Id, name);
+                    project.MarkdownBody = $"# {project.DisplayName}\n\nAn artifact that came from outside, installed in the project {repository.DisplayName}.";
+                    slugs.Add(project.Slug);
+                    byPath[folder] = project;
+                    (result ??= [.. projects]).Add(project);
+                }
+                else if (ReferenceEquals(project, repository))
+                {
+                    continue;
+                }
+
+                Link(project, repository, entry, NoClaims);
+                // No map declares it: nothing of a map (its key, showing or hiding it) names it.
+                project.DeclaredKey = null;
+                project.Installed = true;
+            }
+        }
+
+        return result ?? projects;
+    }
+
+    private static readonly IReadOnlyDictionary<string, MapClaim> NoClaims = new Dictionary<string, MapClaim>();
+
+    // The folders of the artifacts installed in a project: those of its `.alta/artifacts` that hold a manifest and are
+    // no link, in the order of their names.
+    private string[] InstalledArtifactFolders(string projectPath)
+    {
+        var root = Path.Combine(projectPath, ".alta", "artifacts");
+        var now = Environment.TickCount64;
+        DateTime written;
+        try
+        {
+            // The date of a folder that is not there is one no folder has: nothing is listed.
+            written = Directory.GetLastWriteTimeUtc(root);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return [];
+        }
+
+        lock (_foldersGate)
+        {
+            // A folder written a moment ago is listed again: a file system that dates to the second would give the same
+            // date to what was installed just after.
+            if (_installed.TryGetValue(root, out var kept) && kept.Written == written && now - kept.CheckedAt <= FolderRecheckMilliseconds
+                && DateTime.UtcNow - written > TimeSpan.FromSeconds(2))
+            {
+                return kept.Folders;
+            }
+        }
+
+        string[] folders = [];
+        try
+        {
+            // No link on the way down from the project: a store that leads elsewhere holds no artifact of this project.
+            if (Directory.Exists(root) && !IsLink(new DirectoryInfo(Path.Combine(projectPath, ".alta"))) && !IsLink(new DirectoryInfo(root)))
+            {
+                // The name of an installation: what is being installed, or left by one that failed, starts with a dot.
+                folders = [.. new DirectoryInfo(root).EnumerateDirectories()
+                    .Where(static folder => InstalledName().IsMatch(folder.Name) && !IsLink(folder)
+                        && new FileInfo(Path.Combine(folder.FullName, ArtifactManifestName)) is { Exists: true, LinkTarget: null })
+                    .Select(static folder => NormalizePath(folder.FullName)).Order(StringComparer.Ordinal)];
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A folder that cannot be listed now holds nothing to attach a session to: the next load looks again.
+            return [];
+        }
+
+        lock (_foldersGate)
+        {
+            if (_installed.Count >= 256 && !_installed.ContainsKey(root)) _installed.Clear();
+            _installed[root] = (written, folders, now);
+        }
+
+        return folders;
+    }
+
+    private static bool IsLink(DirectoryInfo folder) => folder.LinkTarget is not null || folder.Attributes.HasFlag(FileAttributes.ReparsePoint);
+
+    // The name an artifact is installed under (the rule of the names of artifacts: ArtifactName in the format library).
+    [System.Text.RegularExpressions.GeneratedRegex("^[a-z0-9][a-z0-9-]{0,63}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex InstalledName();
 
     // An entry of a map that declares a folder: the repository whose map it is, its place in the map, and how deep that
     // map is (1 for the map of a project of its own). Order is the place of the repository among those read.
@@ -440,7 +632,7 @@ public sealed partial class ProjectCatalog
                 depth = claim.Depth + 1;
             }
             // A project file whose folder moved into a folder a map declares is that sub-project now, and no other.
-            else if (!byPath.TryGetValue(folder, out repository) || repository.IsSubProject)
+            else if (!byPath.TryGetValue(folder, out repository) || repository.IsSubProject || repository.Installed)
             {
                 continue;
             }
@@ -599,7 +791,12 @@ public sealed partial class ProjectCatalog
             : repository.Slug[..Math.Max(1, 58 - entry.Key.Length - 1)].TrimEnd('-', '_', '.');
         var baseSlug = Slugify($"{repositoryPart}-{entry.Key}");
         var slug = baseSlug;
-        for (var suffix = 2; slugs.Contains(slug); suffix++) slug = $"{baseSlug}-{suffix}";
+        // A number after it keeps the whole within what a slug can be: the base gives way.
+        for (var suffix = 2; slugs.Contains(slug); suffix++)
+        {
+            var number = $"-{suffix}";
+            slug = (baseSlug.Length + number.Length <= 64 ? baseSlug : baseSlug[..(64 - number.Length)].TrimEnd('-', '_', '.')) + number;
+        }
         var displayName = ProjectPathNameFormatter.InferDisplayName(folder);
         return new ProjectDescriptor
         {
@@ -632,6 +829,7 @@ public sealed partial class ProjectCatalog
         project.DeclaredLabels = [.. entry.Labels.Select(key => DeclaredLabelId(repository.Slug, key))];
         project.DeclaredOptional = entry.Optional;
         project.WriteScope = entry.Write;
+        project.Kind = entry.Kind;
         project.InheritedSandbox = repository.EffectiveSandbox;
         project.InheritedSkillFolders = [.. repository.EffectiveSkillFolders];
         project.RepositoryName = repository.DisplayName;

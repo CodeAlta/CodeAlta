@@ -74,7 +74,7 @@ The window shows the first folder. `--space` takes the id, the start of the id o
 The desktop app uses the web view of the system. The [install script](#install) checks it, and installs what is missing on Linux and Windows:
 
 - **Windows**: WebView2, part of Windows 11 and of an up-to-date Windows 10.
-- **macOS**: macOS 11 or later.
+- **macOS**: macOS 15 (Sequoia) or later.
 - **Linux**: WebKitGTK 6.0 with GTK 4, in an X11 or Wayland session. On Ubuntu 24.04 or later: `sudo apt-get install libgtk-4-1 libwebkitgtk-6.0-4`, and an [AppArmor profile](troubleshooting.md#the-desktop-app-does-not-start) that lets the window open.
 
 When the window cannot start, CodeAlta says why and what to do: see [The desktop app does not start](troubleshooting.md#the-desktop-app-does-not-start).
@@ -88,12 +88,12 @@ On its first start, the desktop app adds itself to the Start Menu on Windows, to
 
 ### What the script installs
 
-- **The runtime**: CodeAlta runs on .NET 10. A .NET 10 SDK you already have, of the system or of your account, is used as it is. Without one, the script installs it for your account, in `~/.dotnet` (`%LOCALAPPDATA%\Microsoft\dotnet` on Windows), with the install script of Microsoft and without administrator rights. A .NET of the system that is too old is updated where it is, which asks for your password or your permission.
+- **The runtime**: CodeAlta runs on .NET 11. A .NET 11 SDK you already have, of the system or of your account, is used as it is. Without one, the script installs it for your account, in `~/.dotnet` (`%LOCALAPPDATA%\Microsoft\dotnet` on Windows), with the install script of Microsoft and without administrator rights. A .NET of the system that is too old is updated where it is, which asks for your password or your permission.
 - **The window of the desktop app**: on Linux, GTK 4 and WebKitGTK 6.0, and on Ubuntu 24.04 or later the AppArmor profile that lets the window open, with `sudo`; on Windows, the WebView2 runtime when it is missing.
 - **CodeAlta**: the latest release, as a .NET tool.
 - **`PATH`**: `~/.dotnet/tools`, where the commands are, is added to the profile of your shell (to the `PATH` of your account on Windows) when it is not there.
 
-With the [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) already installed (on macOS, 10.0.13 or later), you can also install the tools yourself:
+With the [.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) already installed, you can also install the tools yourself:
 
 ```sh
 dotnet tool install -g CodeAlta

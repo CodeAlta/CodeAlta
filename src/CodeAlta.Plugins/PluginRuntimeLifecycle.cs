@@ -448,6 +448,9 @@ public sealed class PluginRuntimeActivator
         Add(PluginPoint.AutomationTrigger, PluginAutomationTriggerValidation.Filter(descriptor, instance.GetAutomationTriggers(), diagnostics));
         Add(PluginPoint.Script, PluginAutomationTriggerValidation.FilterScripts(descriptor, instance.GetScripts(), diagnostics));
         Add(PluginPoint.CredentialProvider, PluginCredentialProviderValidation.Filter(descriptor, context.Scope, instance.GetCredentialProviders(), diagnostics));
+        Add(PluginPoint.ArtifactType, PluginArtifactValidation.FilterTypes(descriptor, instance.GetArtifactTypes(), diagnostics));
+        Add(PluginPoint.ArtifactStore, PluginArtifactValidation.FilterStores(descriptor, instance.GetArtifactStores(), diagnostics));
+        Add(PluginPoint.ArtifactExporter, PluginArtifactValidation.FilterExporters(descriptor, instance.GetArtifactExporters(), diagnostics));
         var settings = PluginSettingValidation.Filter(descriptor, context.Scope, instance.GetSettings(), diagnostics);
         // The plugin reads its settings from OnActivatedAsync on, before the host lists it among the running plugins.
         if (context.Services.Settings is PluginSettingsStore.PluginScopedSettings own) own.Declare(settings);

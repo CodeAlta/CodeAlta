@@ -23,7 +23,7 @@ const session = (id: string, scopeKind: string | null, projectId: string | null,
   messageCount: 1, automationId: null, worktreePath: null, worktreeRoot: null, worktreeName: null, worktreeMissing: false, forkedFromSessionId: null, forkedFromTitle: null, forkKind: null, forkTurnCount: 0, rewindCount: 0, archived: false, archivedAt: null, spaceId: null });
 const doing = (sessionId: string, projectId: string | null, changes: Partial<SpaceSessionActivity> = {}): SpaceSessionActivity =>
   ({ sessionId, projectId, title: `Title of ${sessionId}`, running: false, backgroundTasks: 0, failed: false, waiting: false, ancestors: [], spaceId: null, fallback: null, restoredForRunAt: null,
-    elsewhere: null, journalLength: null, ...changes });
+    elsewhere: null, journalLength: null, unread: false, ...changes });
 
 test("the spaces are read as the host lists them, the default one first, and what is not a space is left out", () => {
   const spaces = readSpaces([item("work", ["a", "b"], { icon: "briefcase", color: "#2D72D2", description: "Paid work" }), item("default", ["a", "b", "c"]),
@@ -414,6 +414,20 @@ test("the hub tells the host the tabs of the page, again after a lost watch, and
   const held = hub.getSnapshot().sessions.find(session => session.sessionId === "s3");
   assert.deepEqual([held?.elsewhere, held?.journalLength], ["altacli", "120"]);
 
+  // A session got its unread mark: what the sessions do is read again, and the window is not asked to read the sessions.
+  sessions = [doing("s4", null, { unread: true })];
+  calls.length = 0;
+  watches[0].push({ kind: "activity", spaceId: null });
+  await settle();
+  assert.deepEqual(requests, ["sessions"]);
+  assert.ok(calls.includes("activity"));
+  assert.equal(hub.getSnapshot().sessions.find(session => session.sessionId === "s4")?.unread, true);
+  // It loses its mark and nothing else changes: the window sees it all the same.
+  sessions = [doing("s4", null)];
+  watches[0].push({ kind: "activity", spaceId: null });
+  await settle();
+  assert.equal(hub.getSnapshot().sessions.find(session => session.sessionId === "s4")?.unread, false);
+
   // The watch is lost: the host forgot the tabs of the page, which are told again once it watches again.
   calls.length = 0;
   watches[0].push(null);
@@ -429,6 +443,12 @@ test("what the host says of a session another process holds is read as it is, an
   assert.deepEqual([read?.elsewhere, read?.journalLength], ["altacli", "4096"]);
   const odd = readSessionActivity({ ...doing("s1", null), elsewhere: "x".repeat(65), journalLength: "-1" });
   assert.deepEqual([odd?.elsewhere, odd?.journalLength], [null, null]);
+});
+
+test("a session is unread only when the host says it is", () => {
+  assert.equal(readSessionActivity(doing("s1", null, { unread: true }))?.unread, true);
+  assert.equal(readSessionActivity(doing("s1", null))?.unread, false);
+  assert.equal(readSessionActivity({ ...doing("s1", null), unread: "yes" as unknown as boolean })?.unread, false);
 });
 
 test("a host that keeps no spaces leaves the window with the default one, and nobody waits for more", async () => {
@@ -602,7 +622,7 @@ test("a card of the overview sums up its space on one line, and opens its page, 
   assert.match(resources, /Shared items are in every space\. Turn one off here to keep it out of this space\./);
   for (const tab of ["MCP Servers", "Skills", "Agent prompts", "Plugins"]) assert.match(resources, new RegExp(`>${tab}<`));
   const sessions = page("newSessions");
-  assert.match(sessions, /<option value="reviewer" selected="">reviewer<\/option>/, "The agent prompt of the space is shown while the prompts are read.");
+  assert.doesNotMatch(sessions, /<option value="reviewer"/, "A saved prompt is not offered until the host verifies it is selectable.");
   assert.match(sessions, /Model tiers/, "New sessions has the model tiers of the space.");
   assert.match(page("tools"), /<h2[^>]*>Tools</);
   assert.doesNotMatch(page("identity"), /<h2/, "Identity has nothing to show without a host.");

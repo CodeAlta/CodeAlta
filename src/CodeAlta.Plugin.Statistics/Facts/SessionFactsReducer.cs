@@ -1067,13 +1067,26 @@ internal sealed class SessionFactsReducer : IJournalRecordSink
 
     private void OnSystemPrompt(SystemPromptRecord record, DateTimeOffset timestamp)
     {
-        var measures = _batch.ContentFor(new ContentKey(QuarterHour.Of(timestamp), ContentKind.Instructions, PromptSender.None, PromptKind.None));
+        var quarter = QuarterHour.Of(timestamp);
+        var measures = _batch.ContentFor(new ContentKey(quarter, ContentKind.Instructions, PromptSender.None, PromptKind.None));
         measures.Count++;
         measures.Chars += record.SystemChars + record.DeveloperChars;
         measures.ApproxTokens += record.ApproxTokens;
         if (!string.IsNullOrEmpty(record.AgentPromptId))
         {
             _state.AgentPrompt = record.AgentPromptId;
+        }
+
+        if (record.BoundSkills is { Count: > 0 } boundSkills)
+        {
+            foreach (var skill in boundSkills)
+            {
+                if (!string.IsNullOrEmpty(skill) && !_state.BoundSkillsCounted.Contains(skill, StringComparer.Ordinal))
+                {
+                    _state.BoundSkillsCounted.Add(skill);
+                    _batch.CountDetail(new DetailKey(quarter, DetailList.SkillBound, skill));
+                }
+            }
         }
     }
 

@@ -131,10 +131,10 @@ internal static class StatisticsCommands
     private static Command Skills(StatisticsPlugin plugin, PluginAltaCommandContext context)
     {
         var options = new QueryOptions();
-        var command = Leaf("skills", "The skills used in a period: their uses by agents, attached to prompts and read as SKILL.md, their sessions and last use.");
+        var command = Leaf("skills", "The skills used in a period: their uses by agents, attached to prompts, read as SKILL.md and bound by agent prompts, their sessions and last use.");
         options.AddTo(command, frequency: true);
         command.Add(async (_, _) => await Run(plugin, context, async queries => Write(context, "alta.statistics.skills", await queries.SkillsAsync(options.ToRequest(), context.CancellationToken).ConfigureAwait(false))).ConfigureAwait(false));
-        Help(command, "A use is an activation by an agent (`alta skill activate`, the `Skill` tool of Claude Code) that did not fail, a skill attached to a prompt, or a SKILL.md a tool read. Only the project, the space and the session filters apply. Example: `alta statistics skills --period 30d --project .`.");
+        Help(command, "A use is an activation by an agent (`alta skill activate`, the `Skill` tool of Claude Code) that did not fail, a skill attached to a prompt, a SKILL.md a tool read, or a skill bound by an agent prompt. Only the project, the space and the session filters apply. Example: `alta statistics skills --period 30d --project .`.");
         return command;
     }
 

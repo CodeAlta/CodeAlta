@@ -1,0 +1,2780 @@
+<!doctype html>
+<html lang="en" data-ds-mode="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CodeAlta — Product Keynote</title>
+  <style>
+@layer slide-base, ds-tokens, ds-slides, deck-theme, slide-overrides;
+
+@layer slide-base {
+  :root {
+    --slide-w: 1920px;
+    --slide-h: 1080px;
+    --slide-font-display: var(--ds-slide-font-display, 'Segoe UI', -apple-system, 'SF Pro Display', 'Helvetica Neue', system-ui, sans-serif);
+    --slide-font-body: var(--ds-slide-font-body, 'Segoe UI', -apple-system, 'SF Pro Text', 'Helvetica Neue', system-ui, sans-serif);
+    --slide-font-mono: var(--ds-slide-font-mono, 'Cascadia Code', 'Cascadia Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace);
+  }
+  :root, [data-ds-mode="dark"] {
+    --slide-p-surface: var(--ds-slide-surface, #09090B);
+    --slide-p-surface-alt: var(--ds-slide-surface-alt, #18181B);
+    --slide-p-ink: var(--ds-slide-ink, #FAFAFA);
+    --slide-p-ink-muted: var(--ds-slide-ink-muted, #A1A1AA);
+    --slide-p-accent: var(--ds-slide-accent, #A78BFA);
+    --slide-p-on-accent: var(--ds-slide-on-accent, #1E1B4B);
+    --slide-p-border: var(--ds-slide-border, #2E2E33);
+    --slide-surface: var(--slide-p-surface);
+    --slide-surface-alt: var(--slide-p-surface-alt);
+    --slide-ink: var(--slide-p-ink);
+    --slide-ink-muted: var(--slide-p-ink-muted);
+    --slide-accent: var(--slide-p-accent);
+    --slide-on-accent: var(--slide-p-on-accent);
+    --slide-border: var(--slide-p-border);
+  }
+  [data-ds-mode="light"] {
+    --slide-p-surface: var(--ds-slide-surface, #FAFAFA);
+    --slide-p-surface-alt: var(--ds-slide-surface-alt, #EFEFF2);
+    --slide-p-ink: var(--ds-slide-ink, #09090B);
+    --slide-p-ink-muted: var(--ds-slide-ink-muted, #52525B);
+    --slide-p-accent: var(--ds-slide-accent, #6D28D9);
+    --slide-p-on-accent: var(--ds-slide-on-accent, #FFFFFF);
+    --slide-p-border: var(--ds-slide-border, #D4D4D8);
+    --slide-surface: var(--slide-p-surface);
+    --slide-surface-alt: var(--slide-p-surface-alt);
+    --slide-ink: var(--slide-p-ink);
+    --slide-ink-muted: var(--slide-p-ink-muted);
+    --slide-accent: var(--slide-p-accent);
+    --slide-on-accent: var(--slide-p-on-accent);
+    --slide-border: var(--slide-p-border);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: var(--slide-w);
+    height: var(--slide-h);
+    overflow: hidden;
+    background: var(--slide-surface);
+    color: var(--slide-ink);
+    font-family: var(--slide-font-body);
+    font-size: 36px;
+    line-height: 1.42;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  .slide-root {
+    position: relative;
+    width: var(--slide-w);
+    height: var(--slide-h);
+    padding: 100px 96px 104px 96px;
+    background: var(--slide-surface);
+    color: var(--slide-ink);
+    display: grid;
+    gap: 36px 56px;
+  }
+
+  /* Tones repaint the roles from the palette of the mode, so muted text, code and table headers stay readable. */
+  .slide-root[data-tone="surface-alt"] {
+    --slide-surface: var(--slide-p-surface-alt);
+    --slide-surface-alt: var(--slide-p-surface);
+  }
+  .slide-root[data-tone="accent"] {
+    --slide-surface: var(--slide-p-accent);
+    --slide-surface-alt: color-mix(in srgb, var(--slide-p-on-accent) 14%, var(--slide-p-accent));
+    --slide-ink: var(--slide-p-on-accent);
+    --slide-ink-muted: color-mix(in srgb, var(--slide-p-on-accent) 86%, var(--slide-p-accent));
+    --slide-accent: var(--slide-p-on-accent);
+    --slide-on-accent: var(--slide-p-accent);
+    --slide-border: color-mix(in srgb, var(--slide-p-on-accent) 32%, var(--slide-p-accent));
+  }
+  .slide-root[data-tone="inverted"] {
+    --slide-surface: var(--slide-p-ink);
+    --slide-surface-alt: color-mix(in srgb, var(--slide-p-surface) 12%, var(--slide-p-ink));
+    --slide-ink: var(--slide-p-surface);
+    --slide-ink-muted: color-mix(in srgb, var(--slide-p-surface) 70%, var(--slide-p-ink));
+    --slide-accent: color-mix(in srgb, var(--slide-p-accent) 64%, var(--slide-p-surface));
+    --slide-on-accent: var(--slide-p-ink);
+    --slide-border: color-mix(in srgb, var(--slide-p-surface) 26%, var(--slide-p-ink));
+  }
+
+  .slide-root h1, .slide-root h2, .slide-root h3, .slide-root h4 {
+    margin: 0;
+    font-family: var(--slide-font-display);
+    line-height: 1.1;
+    letter-spacing: -0.022em;
+    text-wrap: balance;
+  }
+  .slide-root h1 { font-size: 76px; font-weight: 700; }
+  .slide-root h2 { font-size: 50px; font-weight: 650; }
+  .slide-root h3 { font-size: 42px; font-weight: 650; letter-spacing: -0.012em; }
+  .slide-root h4 { font-size: 36px; font-weight: 650; letter-spacing: 0; }
+  .slide-root p { margin: 0; text-wrap: pretty; }
+  .slide-root strong { font-weight: 700; }
+  .slide-root a {
+    color: var(--slide-accent);
+    text-decoration: underline;
+    text-decoration-thickness: 0.06em;
+    text-underline-offset: 0.18em;
+  }
+  .slide-root ul, .slide-root ol { margin: 0; padding-left: 1.15em; }
+  .slide-root li + li { margin-top: 0.46em; }
+  .slide-root li::marker { color: var(--slide-accent); }
+  .slide-root li > ul, .slide-root li > ol { margin-top: 0.3em; font-size: 0.86em; }
+  .slide-root li > ul li::marker, .slide-root li > ol li::marker { color: var(--slide-ink-muted); }
+  .slide-root hr { margin: 0; border: 0; border-top: 2px solid var(--slide-border); }
+  .slide-root code {
+    font-family: var(--slide-font-mono);
+    font-size: 0.84em;
+    background: color-mix(in srgb, var(--slide-ink) 11%, transparent);
+    padding: 0.08em 0.3em;
+    border-radius: 0.24em;
+  }
+  .slide-root pre {
+    margin: 0;
+    padding: 28px 34px;
+    background: var(--slide-surface-alt);
+    border: 1px solid var(--slide-border);
+    border-radius: 16px;
+    overflow: hidden;
+    font-family: var(--slide-font-mono);
+    font-size: 26px;
+    line-height: 1.5;
+    tab-size: 4;
+  }
+  .slide-root pre code { font-size: inherit; background: transparent; padding: 0; border-radius: 0; }
+  .slide-root blockquote {
+    margin: 0;
+    padding: 0.2em 0 0.2em 0.9em;
+    border-left: 6px solid var(--slide-accent);
+    font-size: 1.12em;
+    line-height: 1.34;
+  }
+  .slide-root table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 30px;
+    font-variant-numeric: tabular-nums;
+  }
+  .slide-root th, .slide-root td {
+    padding: 16px 22px;
+    border-bottom: 1px solid var(--slide-border);
+    text-align: left;
+    vertical-align: top;
+  }
+  .slide-root th {
+    background: var(--slide-surface-alt);
+    border-bottom-color: transparent;
+    font-weight: 650;
+  }
+  .slide-root tr:last-child > td { border-bottom-color: transparent; }
+  .slide-root img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; }
+  .slide-root svg { max-width: 100%; max-height: 100%; display: block; }
+  .slide-root video { max-width: 100%; max-height: 100%; border-radius: 10px; }
+
+  /* A picture or a video whose file is not in the artifact: the slide says so. */
+  .slide-missing-asset {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-width: 440px;
+    min-height: 248px;
+    padding: 28px 40px;
+    border: 3px dashed var(--slide-border);
+    border-radius: 16px;
+    color: var(--slide-ink-muted);
+    font-size: 26px;
+    text-align: center;
+  }
+  .slide-root .slide-missing-asset code { font-size: 22px; }
+
+  /* Blocks of one slot keep an even vertical rhythm whatever they are (paragraph, list, table, code, chart). */
+  .slide-root [data-slot] > * + *,
+  .slide-root [data-slot] > [data-alta-id]:not(.slide-node) > * + * { margin-top: 0.72em; }
+
+  /* A chart fills the width of its slot; its viewBox scales the labels with it. */
+  .slide-root .slide-chart { width: 100%; }
+  .slide-root .slide-chart > svg { width: 100%; height: auto; max-height: 720px; }
+
+  .slide-frame {
+    position: absolute;
+    overflow: visible;
+    z-index: 2;
+  }
+  .slide-frame > * + * { margin-top: 0.5em; }
+
+  .slide-shader-bg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .slide-shader-poster, .slide-shader-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+    object-fit: cover;
+    display: block;
+  }
+  .slide-root > :not(.slide-shader-bg) {
+    position: relative;
+    z-index: 1;
+  }
+  .slide-root > .slide-frame {
+    position: absolute;
+    z-index: 2;
+  }
+  .slide-root > .slide-chrome-header, .slide-root > .slide-chrome-footer {
+    position: absolute;
+    z-index: 3;
+  }
+
+  /* 4-Tier Motion: Arrival presets (base CSS = resting final pose), Click Steps, Pause/Reduced-Motion */
+  @keyframes alta-enter-fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes alta-enter-rise { from { opacity: 0; transform: translateY(28px); } to { opacity: 1; transform: none; } }
+  @keyframes alta-enter-pop { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: none; } }
+  @keyframes alta-enter-slide-in { from { opacity: 0; transform: translateX(-36px); } to { opacity: 1; transform: none; } }
+  @keyframes alta-enter-grow { from { opacity: 0; transform: scale(0.84); } to { opacity: 1; transform: none; } }
+
+  .deck-slide[data-active="true"] [data-enter="fade"] { animation: alta-enter-fade var(--enter-duration, 420ms) ease-out var(--enter-delay, 0ms) both; }
+  .deck-slide[data-active="true"] [data-enter="rise"] { animation: alta-enter-rise var(--enter-duration, 480ms) cubic-bezier(0.22, 1, 0.36, 1) var(--enter-delay, 0ms) both; }
+  .deck-slide[data-active="true"] [data-enter="pop"] { animation: alta-enter-pop var(--enter-duration, 380ms) cubic-bezier(0.16, 1, 0.3, 1) var(--enter-delay, 0ms) both; }
+  .deck-slide[data-active="true"] [data-enter="slide-in"] { animation: alta-enter-slide-in var(--enter-duration, 460ms) cubic-bezier(0.22, 1, 0.36, 1) var(--enter-delay, 0ms) both; }
+  .deck-slide[data-active="true"] [data-enter="grow"] { animation: alta-enter-grow var(--enter-duration, 440ms) ease-out var(--enter-delay, 0ms) both; }
+
+  [data-step-state="hidden"] { opacity: 0 !important; pointer-events: none !important; transition: opacity 220ms ease; }
+  [data-step-state="current"] { opacity: 1; transition: opacity 240ms ease; }
+  [data-step-state="past"] { opacity: 0.72; transition: opacity 240ms ease; }
+
+  html[data-motion-paused="true"] *,
+  html[data-motion-paused="true"] *::before,
+  html[data-motion-paused="true"] *::after {
+    animation-play-state: paused !important;
+    transition: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+  @media print {
+    [data-step-state] { opacity: 1 !important; visibility: visible !important; }
+  }
+
+  .slide-chrome-header, .slide-chrome-footer {
+    position: absolute;
+    left: 96px;
+    right: 96px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 32px;
+    font-size: 20px;
+    line-height: 1.2;
+    letter-spacing: 0.01em;
+    color: var(--slide-ink-muted);
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+  .slide-chrome-header { top: 38px; }
+  .slide-chrome-footer { bottom: 38px; }
+  .slide-root .slide-chrome-logo { height: 32px; width: auto; max-height: none; object-fit: contain; border-radius: 0; }
+
+  /* 8 Built-in Layout Recipes */
+  .slide-root[data-recipe="title"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto auto;
+    align-content: center;
+    gap: 28px;
+    grid-template-areas: "kicker" "title" "subtitle" "meta";
+  }
+  .slide-root[data-recipe="title"] .slot-title h1 { font-size: 104px; line-height: 1.04; letter-spacing: -0.03em; }
+  .slide-root[data-recipe="title"] .slot-title { max-width: 1560px; }
+  .slide-root[data-recipe="title"] .slot-meta { margin-top: 28px; }
+  .slide-root[data-recipe="section"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto;
+    align-content: center;
+    gap: 24px;
+    grid-template-areas: "kicker" "title" "subtitle";
+  }
+  .slide-root[data-recipe="section"] .slot-title h1 { font-size: 96px; line-height: 1.06; letter-spacing: -0.028em; }
+  .slide-root[data-recipe="content"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "title" "body";
+  }
+  .slide-root[data-recipe="two-column"] {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "title title" "left right";
+  }
+  .slide-root[data-recipe="content-chart"] {
+    grid-template-columns: 2fr 3fr;
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "title title" "body media";
+  }
+  .slide-root[data-recipe="table"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr auto;
+    grid-template-areas: "title" "body" "caption";
+  }
+  .slide-root[data-recipe="quote"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+    align-content: center;
+    gap: 44px;
+    grid-template-areas: "quote" "attribution";
+  }
+  .slide-root[data-recipe="quote"] .slot-quote { max-width: 1500px; }
+  .slide-root[data-recipe="quote"] .slot-quote blockquote,
+  .slide-root[data-recipe="quote"] .slot-quote > .slide-node > p {
+    padding: 0 0 0 40px;
+    border-left: 8px solid var(--slide-accent);
+    font-family: var(--slide-font-display);
+    font-size: 64px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.018em;
+    text-wrap: balance;
+  }
+  .slide-root[data-recipe="quote"] .slot-attribution { padding-left: 48px; }
+  .slide-root[data-recipe="blank"] {
+    display: block;
+    padding: 0;
+  }
+
+  .slot-kicker { grid-area: kicker; color: var(--slide-accent); font-size: 26px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.1em; }
+  .slot-title { grid-area: title; }
+  .slot-subtitle { grid-area: subtitle; color: var(--slide-ink-muted); font-size: 44px; line-height: 1.3; max-width: 1400px; }
+  .slot-meta { grid-area: meta; color: var(--slide-ink-muted); font-size: 26px; }
+  .slot-default { grid-area: body; min-width: 0; min-height: 0; }
+  .slot-left { grid-area: left; min-width: 0; min-height: 0; }
+  .slot-right { grid-area: right; min-width: 0; min-height: 0; }
+  .slot-media { grid-area: media; min-width: 0; min-height: 0; }
+  .slot-caption { grid-area: caption; color: var(--slide-ink-muted); font-size: 24px; }
+  .slot-quote { grid-area: quote; }
+  .slot-attribution { grid-area: attribution; color: var(--slide-ink-muted); font-size: 32px; }
+
+  @media print {
+    @page { size: 1920px 1080px; margin: 0; }
+  }
+}
+@layer deck-theme {
+/*
+ * CodeAlta — Flagship Marketing Keynote Theme
+ * Brand palette from site/css/codealta.scss:
+ *   Cyan #00d1ff -> Indigo #4f46e5 -> Violet #a855f7, Teal #2dd4bf
+ *   Dark canvas #09151d / cards #0f202b / ink #eaf2ff
+ *   Light canvas #f3f7fb / cards #ffffff / ink #07131e
+ */
+
+/* ---------------------------------------------------------------- palette */
+:root {
+  --alta-cyan: #00d1ff;
+  --alta-indigo: #4f46e5;
+  --alta-purple: #a855f7;
+  --alta-teal: #2dd4bf;
+  --alta-gradient: linear-gradient(115deg, #00d1ff, #4f46e5 55%, #a855f7);
+  --alta-gradient-soft: linear-gradient(115deg, #5fe3ff, #8b86ff 55%, #cf9bff);
+  --ds-chart-1: #00d1ff;
+  --ds-chart-2: #a855f7;
+  --ds-chart-3: #4f46e5;
+  --ds-chart-4: #2dd4bf;
+  --ds-chart-5: #7ae8ff;
+  --ds-chart-6: #d8b4fe;
+  --slide-font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, 'SF Pro Display', Roboto, 'Helvetica Neue', sans-serif;
+  --slide-font-body: 'Segoe UI', system-ui, -apple-system, 'SF Pro Text', Roboto, 'Helvetica Neue', sans-serif;
+  --slide-font-mono: 'Cascadia Mono', 'Cascadia Code', 'SFMono-Regular', Consolas, Menlo, monospace;
+}
+
+:root, [data-ds-mode="dark"] {
+  --slide-p-surface: #09151d;
+  --slide-p-surface-alt: #0f202b;
+  --slide-p-ink: #eaf2ff;
+  --slide-p-ink-muted: #9fb6c9;
+  --slide-p-accent: #00d1ff;
+  --slide-p-on-accent: #04121c;
+  --slide-p-border: #233746;
+  --alta-card: rgba(15, 32, 43, 0.82);
+  --alta-card-shadow: 0 18px 46px rgba(0, 0, 0, 0.30);
+  --alta-glow-a: rgba(0, 209, 255, 0.11);
+  --alta-glow-b: rgba(168, 85, 247, 0.13);
+  --alta-grad-text: var(--alta-gradient-soft);
+  --alta-strong-accent: #5fe3ff;
+  --alta-shot-border: rgba(255, 255, 255, 0.16);
+  --alta-shot-shadow: 0 32px 76px rgba(0, 0, 0, 0.48), 0 0 76px rgba(0, 209, 255, 0.12), 0 0 96px rgba(168, 85, 247, 0.11);
+}
+
+[data-ds-mode="light"] {
+  --slide-p-surface: #f3f7fb;
+  --slide-p-surface-alt: #e4edf6;
+  --slide-p-ink: #07131e;
+  --slide-p-ink-muted: #39536a;
+  --slide-p-accent: #4f46e5;
+  --slide-p-on-accent: #ffffff;
+  --slide-p-border: #cbd8e6;
+  --alta-card: rgba(255, 255, 255, 0.88);
+  --alta-card-shadow: 0 14px 36px rgba(10, 28, 52, 0.08);
+  --alta-glow-a: rgba(0, 209, 255, 0.12);
+  --alta-glow-b: rgba(168, 85, 247, 0.10);
+  --alta-grad-text: linear-gradient(115deg, #0082b8, #4f46e5 55%, #9333ea);
+  --alta-strong-accent: #4338ca;
+  --alta-shot-border: rgba(7, 19, 30, 0.14);
+  --alta-shot-shadow: 0 24px 58px rgba(12, 34, 64, 0.18), 0 0 60px rgba(79, 70, 229, 0.10);
+}
+
+/* ---------------------------------------------------------------- canvas & chrome */
+.slide-root {
+  background:
+    radial-gradient(1100px 720px at 8% 0%, var(--alta-glow-a), transparent 68%),
+    radial-gradient(1200px 800px at 96% 100%, var(--alta-glow-b), transparent 68%),
+    var(--slide-surface);
+}
+
+/* Subtle top brand accent hairline on content slides */
+.slide-root:not([data-layout="hero"]):not([data-layout="divider"]):not([data-layout="statement"])::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 5px;
+  z-index: 4;
+  background: var(--alta-gradient);
+}
+
+.slide-root h1 { font-weight: 700; letter-spacing: -0.028em; }
+.slide-root h2, .slide-root h3 { font-weight: 700; }
+.slide-root strong { color: var(--slide-ink); }
+.slide-root code {
+  background: color-mix(in srgb, var(--slide-accent) 13%, transparent);
+  color: color-mix(in srgb, var(--slide-accent) 72%, var(--slide-ink));
+}
+.slide-root pre code { background: transparent; color: inherit; }
+
+.slide-chrome-footer {
+  font-family: var(--slide-font-mono);
+  font-size: 18px;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  opacity: 0.72;
+}
+.slide-root .slide-chrome-logo { height: 38px; border-radius: 9px; }
+
+/* ---------------------------------------------------------------- typography helpers */
+.grad {
+  color: transparent;
+  background-image: var(--alta-grad-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.slide-root .kicker {
+  display: block;
+  margin: 0 0 14px;
+  color: var(--slide-accent);
+  font-family: var(--slide-font-mono);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.slide-root .eyebrow {
+  display: block;
+  margin: 20px 0 6px;
+  color: var(--slide-accent);
+  font-family: var(--slide-font-mono);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+.slide-root .lead { color: var(--slide-ink-muted); font-size: 30px; line-height: 1.44; }
+.slide-root .detail { color: var(--slide-ink-muted); font-size: 26px; line-height: 1.44; }
+.slide-root .mt-sm { margin-top: 26px; }
+.slide-root .mt-md { margin-top: 42px; }
+.center { text-align: center; }
+
+/* Allow ::: block containers styled with CSS Grid/Flex to lay out items past .slide-node and inline \3c p> wrappers */
+.slide-root :is(.stats, .gallery, .facts, .chips, .cmds, .tier-strip, .cards) > .slide-node,
+.slide-root :is(.chips, .tier-strip) > .slide-node > p {
+  display: contents;
+}
+
+/* ---------------------------------------------------------------- hero & closing */
+.slide-root[data-layout="hero"] {
+  justify-items: center;
+  text-align: center;
+  gap: 24px;
+}
+.slide-root[data-layout="hero"] .slot-title h1 {
+  font-size: 104px;
+  line-height: 1.05;
+  color: #ffffff;
+}
+.slide-root[data-layout="hero"] .slot-subtitle {
+  max-width: 1280px;
+  font-size: 34px;
+  line-height: 1.42;
+  color: #bfd0e6;
+}
+.slide-root[data-layout="hero"] .slot-kicker {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+}
+.slide-root[data-layout="hero"] .slot-kicker .kicker {
+  margin: 24px 0 0;
+  color: #7ae8ff;
+}
+.slide-root[data-layout="hero"] .slot-meta {
+  margin-top: 12px;
+  font-size: inherit;
+  color: inherit;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+}
+.slide-root .brand img {
+  width: 142px;
+  height: 142px;
+  max-height: none;
+  border-radius: 32px;
+  box-shadow: 0 24px 66px rgba(0, 209, 255, 0.30), 0 0 88px rgba(168, 85, 247, 0.30);
+}
+.brand .wordmark {
+  font-family: var(--slide-font-display);
+  font-size: 100px;
+  font-weight: 700;
+  letter-spacing: -0.032em;
+  line-height: 1;
+  color: #ffffff;
+}
+.brand .wordmark b {
+  font-weight: 700;
+  color: transparent;
+  background-image: linear-gradient(115deg, #00d1ff, #7ae8ff 30%, #6f66ff 62%, #c084fc);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+.cmds { display: flex; justify-content: center; gap: 24px; }
+.cmds.col { flex-direction: column; align-items: center; gap: 18px; }
+.cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 18px;
+  padding: 16px 32px;
+  border: 2px solid transparent;
+  border-radius: 22px;
+  background: linear-gradient(#0f202b, #0f202b) padding-box, var(--alta-gradient) border-box;
+  box-shadow: 0 22px 58px rgba(0, 209, 255, 0.20), 0 0 68px rgba(168, 85, 247, 0.16);
+  color: #eaf2ff;
+  font-family: var(--slide-font-mono);
+  font-size: 29px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.cmd i { font-style: normal; color: var(--alta-teal); font-weight: 700; }
+.cmd small {
+  padding-left: 20px;
+  border-left: 1px solid #31506a;
+  font-family: var(--slide-font-body);
+  font-size: 20px;
+  color: #9fb6c9;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.cmd.plain { box-shadow: none; font-size: 26px; padding: 14px 28px; }
+
+.trust {
+  display: flex;
+  justify-content: center;
+  gap: 42px;
+  margin-top: 28px;
+  color: #bfd0e6;
+  font-size: 24px;
+}
+.trust b { color: #ffffff; font-weight: 700; }
+
+/* ---------------------------------------------------------------- chapter dividers */
+.slide-root[data-layout="divider"] {
+  --slide-surface: #0a0f1f;
+  --slide-surface-alt: #2a1466;
+  --slide-accent: #00d1ff;
+  background: linear-gradient(120deg, #0a0f1f, #171042 60%, #2a1466);
+  padding-left: 152px;
+}
+.slide-root[data-layout="divider"] .slot-kicker {
+  font-family: var(--slide-font-mono);
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: #7ae8ff;
+}
+.slide-root[data-layout="divider"] .slot-title h1 {
+  font-size: 108px;
+  line-height: 1.05;
+  color: #ffffff;
+  max-width: 1560px;
+}
+.slide-root[data-layout="divider"] .slot-subtitle {
+  margin-top: 10px;
+  color: #d2dcf6;
+  font-size: 38px;
+  max-width: 1320px;
+}
+.slide-root[data-layout="divider"]::after {
+  content: "";
+  position: absolute;
+  left: 96px;
+  top: 320px;
+  bottom: 320px;
+  width: 10px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #00d1ff, #4f46e5 55%, #a855f7);
+  z-index: 1;
+}
+
+/* ---------------------------------------------------------------- statements & privacy quote */
+.slide-root[data-layout="statement"] {
+  justify-items: center;
+  text-align: center;
+  gap: 36px;
+}
+.slide-root[data-layout="statement"] .slot-quote blockquote {
+  border: 0;
+  padding: 0;
+  font-size: 130px;
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+}
+.slide-root[data-layout="statement"] .slot-quote blockquote p {
+  color: transparent;
+  background-image: var(--alta-grad-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  padding-bottom: 0.1em;
+}
+.slide-root[data-layout="statement"] .slot-attribution {
+  padding: 0;
+  font-size: 38px;
+  max-width: 1320px;
+}
+
+.slide-root[data-layout="privacy-quote"] {
+  justify-items: center;
+  text-align: center;
+  align-content: center;
+  gap: 44px;
+  padding: 96px 96px 104px;
+}
+.slide-root[data-layout="privacy-quote"] .slot-quote {
+  max-width: 1540px;
+}
+.slide-root[data-layout="privacy-quote"] .slot-quote blockquote {
+  border: 0;
+  padding: 0;
+  font-size: 74px;
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+}
+.slide-root[data-layout="privacy-quote"] .slot-quote blockquote p {
+  color: transparent;
+  background-image: var(--alta-grad-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  padding-bottom: 0.08em;
+}
+.slide-root[data-layout="privacy-quote"] .slot-attribution {
+  padding: 0;
+  width: 100%;
+  text-align: left;
+}
+.slide-root[data-layout="privacy-quote"] .privacy-lead {
+  text-align: center;
+  font-size: 30px;
+  color: var(--slide-ink-muted);
+  margin: 0 auto 38px;
+  max-width: 1240px;
+}
+
+/* ---------------------------------------------------------------- feature & feature-flip */
+.slide-root[data-layout="feature"] {
+  grid-template-columns: 580px 1fr;
+  grid-template-rows: 1fr auto auto 1fr;
+  grid-template-areas: none;
+  gap: 24px 60px;
+  padding: 96px 64px 96px 96px;
+}
+.slide-root[data-layout="feature"] .slot-title { grid-area: 2 / 1 / 3 / 2; }
+.slide-root[data-layout="feature"] .slot-default { grid-area: 3 / 1 / 4 / 2; }
+.slide-root[data-layout="feature"] .slot-media { grid-area: 1 / 2 / 5 / 3; align-self: center; }
+
+.slide-root[data-layout="feature-flip"] {
+  grid-template-columns: 1fr 580px;
+  grid-template-rows: 1fr auto auto 1fr;
+  grid-template-areas: none;
+  gap: 24px 60px;
+  padding: 96px 96px 96px 64px;
+}
+.slide-root[data-layout="feature-flip"] .slot-title { grid-area: 2 / 2 / 3 / 3; }
+.slide-root[data-layout="feature-flip"] .slot-right { grid-area: 3 / 2 / 4 / 3; }
+.slide-root[data-layout="feature-flip"] .slot-left { grid-area: 1 / 1 / 5 / 2; align-self: center; }
+
+.slide-root:is([data-layout="feature"], [data-layout="feature-flip"]) .slot-title h1 {
+  font-size: 66px;
+  line-height: 1.07;
+}
+.slide-root:is([data-layout="feature"], [data-layout="feature-flip"]) :is(.slot-default, .slot-right) > .slide-node > p {
+  color: var(--slide-ink-muted);
+  font-size: 29px;
+  line-height: 1.44;
+}
+.slide-root:is([data-layout="feature"], [data-layout="feature-flip"]) :is(.slot-default, .slot-right) ul {
+  font-size: 26px;
+  line-height: 1.4;
+}
+.slide-root:is([data-layout="feature"], [data-layout="feature-flip"]) :is(.slot-default, .slot-right) li + li {
+  margin-top: 0.48em;
+}
+
+/* ---------------------------------------------------------------- 2-up compare layout */
+.slide-root[data-layout="compare"] {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: auto 1fr;
+  grid-template-areas: "title title" "left right";
+  gap: 28px 52px;
+  padding: 88px 96px 96px;
+}
+.slide-root[data-layout="compare"] .slot-title h1 {
+  font-size: 64px;
+  line-height: 1.08;
+}
+.slide-root[data-layout="compare"] .slot-left,
+.slide-root[data-layout="compare"] .slot-right {
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+}
+.slide-root[data-layout="compare"] .slot-left > * + *,
+.slide-root[data-layout="compare"] .slot-right > * + * {
+  margin-top: 0;
+}
+.slide-root[data-layout="compare"] :is(.slot-left, .slot-right) > .eyebrow {
+  margin-top: 22px;
+  margin-bottom: 8px;
+}
+.slide-root[data-layout="compare"] img.compare-shot {
+  display: block;
+  width: 100%;
+  height: 486px;
+  object-fit: contain;
+  background: #0a1420;
+  border: 1px solid var(--alta-shot-border);
+  border-radius: 18px;
+  box-shadow: var(--alta-shot-shadow);
+}
+.slide-root[data-layout="compare"] .compare-copy {
+  margin-top: 0;
+  color: var(--slide-ink-muted);
+  font-size: 25px;
+  line-height: 1.42;
+}
+.slide-root[data-slide-id="surfaces"] {
+  padding-bottom: 152px;
+}
+.slide-root[data-slide-id="surfaces"] img.compare-shot {
+  height: 432px;
+}
+
+/* ---------------------------------------------------------------- proof & content & showcase */
+.slide-root[data-layout="proof"] {
+  grid-template-columns: 640px 1fr;
+  grid-template-rows: auto 1fr;
+  grid-template-areas: "title title" "body media";
+  gap: 28px 56px;
+}
+.slide-root[data-layout="proof"] .slot-title h1 { font-size: 68px; }
+.slide-root[data-layout="proof"] .slot-default,
+.slide-root[data-layout="proof"] .slot-media { align-self: center; }
+
+.slide-root[data-recipe="content"] .slot-default { align-self: center; }
+.slide-root[data-layout="showcase"] .slot-title { text-align: center; }
+.slide-root[data-layout="showcase"] { gap: 28px; padding-top: 84px; padding-bottom: 88px; }
+.slide-root[data-layout="showcase"] .slot-title h1 { font-size: 68px; }
+.slide-root[data-layout="cards"] .slot-title h1 { font-size: 68px; }
+
+/* ---------------------------------------------------------------- screenshots & diagrams */
+.slide-root img.shot {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: none;
+  border: 1px solid var(--alta-shot-border);
+  border-radius: 20px;
+  background: #07111f;
+  box-shadow: var(--alta-shot-shadow);
+}
+.slide-root img.shot.tall {
+  width: auto;
+  height: 710px;
+  margin: 0 auto;
+}
+.slide-root img.shot.modal {
+  width: auto;
+  max-width: 100%;
+  max-height: 600px;
+  margin: 0 auto;
+  border-radius: 22px;
+}
+.slide-root img.diagram {
+  display: block;
+  width: auto;
+  height: 626px;
+  max-height: none;
+  margin: 0 auto;
+  border-radius: 22px;
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.42), 0 0 90px rgba(79, 70, 229, 0.16);
+}
+.slide-root .slot-media img.diagram {
+  width: 100%;
+  height: auto;
+}
+
+.slide-root[data-slide-id="desktop-stage"] [data-match] {
+  width: fit-content;
+  margin-inline: auto;
+}
+
+/* 3-up screenshot galleries */
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 32px;
+}
+.gallery figure { margin: 0; }
+.slide-root .gallery img.shot {
+  aspect-ratio: 8 / 5;
+  object-fit: cover;
+  object-position: left top;
+  border-radius: 16px;
+}
+.gallery figcaption {
+  margin-top: 22px;
+  color: var(--slide-ink-muted);
+  font-size: 23px;
+  line-height: 1.42;
+  text-align: left;
+}
+.gallery figcaption b {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--slide-ink);
+  font-size: 30px;
+}
+
+/* ---------------------------------------------------------------- cards, KPIs, icons, pills */
+.cards { display: grid; gap: 24px; }
+.cols-2 { grid-template-columns: repeat(2, 1fr); }
+.cols-3 { grid-template-columns: repeat(3, 1fr); }
+.cols-4 { grid-template-columns: repeat(4, 1fr); }
+
+.slide-root .card {
+  padding: 28px 30px 30px;
+  border: 1px solid var(--slide-border);
+  border-radius: 24px;
+  background: var(--alta-card);
+  box-shadow: var(--alta-card-shadow);
+}
+.slide-root .card h3 {
+  margin: 18px 0 8px;
+  font-size: 29px;
+  line-height: 1.18;
+  letter-spacing: -0.01em;
+}
+.slide-root .card p {
+  font-size: 22px;
+  line-height: 1.4;
+  color: var(--slide-ink-muted);
+}
+
+.ico {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 62px;
+  height: 62px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, var(--a, #00d1ff), var(--b, #4f46e5));
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--a, #00d1ff) 26%, transparent);
+}
+.ico::before {
+  content: "";
+  width: 34px;
+  height: 34px;
+  background: #ffffff;
+  -webkit-mask: var(--i) center / contain no-repeat;
+  mask: var(--i) center / contain no-repeat;
+}
+.c-cyan { --a: #00d1ff; --b: #4f46e5; }
+.c-violet { --a: #4f46e5; --b: #a855f7; }
+.c-pink { --a: #f472ff; --b: #38bdf8; }
+.c-teal { --a: #2dd4bf; --b: #4f46e5; }
+.c-green { --a: #34d399; --b: #06b6d4; }
+.c-orange { --a: #fb923c; --b: #a855f7; }
+
+/* KPI bento grid */
+.stats { display: grid; gap: 26px; }
+.slide-root .stat {
+  padding: 28px 30px;
+  border: 1px solid var(--slide-border);
+  border-radius: 24px;
+  background: var(--alta-card);
+  box-shadow: var(--alta-card-shadow);
+}
+.slide-root .stat b {
+  display: block;
+  font-family: var(--slide-font-display);
+  font-size: 88px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  color: transparent;
+  background-image: var(--alta-grad-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  padding-bottom: 0.06em;
+}
+.slide-root .stat b small { font-size: 0.46em; letter-spacing: 0; }
+.slide-root .stat h3 { margin: 12px 0 6px; font-size: 28px; }
+.slide-root .stat p { font-size: 22px; line-height: 1.38; color: var(--slide-ink-muted); }
+
+/* Benchmark stacked facts */
+.facts { margin-top: 28px; }
+.facts > div:not(.slide-node),
+.facts > .slide-node > div {
+  display: grid;
+  grid-template-columns: 176px 1fr;
+  align-items: center;
+  column-gap: 22px;
+  padding: 18px 0;
+  border-top: 1px solid var(--slide-border);
+}
+.facts b {
+  font-family: var(--slide-font-display);
+  font-size: 46px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  color: transparent;
+  background-image: var(--alta-grad-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.facts span { color: var(--slide-ink-muted); font-size: 24px; line-height: 1.36; }
+
+/* Chips & pill cloud */
+.chips { display: flex; flex-wrap: wrap; gap: 12px; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 22px;
+  border: 1px solid var(--slide-border);
+  border-radius: 999px;
+  background: var(--alta-card);
+  color: var(--slide-ink);
+  font-size: 23px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.chip.on {
+  border-color: transparent;
+  background: var(--alta-gradient);
+  color: #ffffff;
+  font-weight: 700;
+}
+.chip.dim { color: var(--slide-ink-muted); }
+.cloud {
+  justify-content: center;
+  gap: 18px 16px;
+  max-width: 1580px;
+  margin: 0 auto;
+}
+.cloud .chip { padding: 12px 30px; font-size: 28px; }
+
+.tier-strip {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 18px;
+  margin-top: 24px;
+}
+.tier-strip .arrow {
+  color: var(--slide-accent);
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.surfaces-bar {
+  margin-top: 16px;
+  padding: 14px 24px;
+  border: 1px solid var(--slide-border);
+  border-radius: 16px;
+  background: var(--alta-card);
+  color: var(--slide-ink-muted);
+  font-size: 22px;
+  line-height: 1.38;
+}
+.surfaces-bar strong { color: var(--slide-ink); }
+
+/* ---------------------------------------------------------------- steps */
+.slide-root [data-steps] ol {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 26px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+.slide-root [data-steps] ol > li {
+  margin: 0;
+  padding: 32px 34px 36px;
+  border: 1px solid var(--slide-border);
+  border-radius: 26px;
+  background: var(--alta-card);
+  box-shadow: var(--alta-card-shadow);
+  color: var(--slide-ink-muted);
+  font-size: 25px;
+  line-height: 1.42;
+  counter-increment: step;
+}
+.slide-root [data-steps] ol > li::before {
+  content: counter(step);
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 62px;
+  margin-bottom: 22px;
+  border-radius: 50%;
+  background: var(--alta-gradient);
+  color: #ffffff;
+  font-family: var(--slide-font-display);
+  font-size: 30px;
+  font-weight: 700;
+}
+.slide-root [data-steps] ol > li strong {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 34px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.slide-root [data-steps] ul { font-size: 29px; line-height: 1.4; }
+.slide-root [data-steps] ul li + li { margin-top: 0.65em; }
+.slide-root [data-steps] ul li strong { display: block; margin-bottom: 2px; }
+.slide-root [data-steps] ul li { color: var(--slide-ink-muted); }
+
+/* ---------------------------------------------------------------- tables & charts */
+.slide-root[data-recipe="table"] .slot-default { align-self: center; }
+.slide-root table { font-size: 30px; }
+.slide-root th {
+  background: transparent;
+  border-bottom: 2px solid var(--slide-border);
+  color: var(--slide-ink-muted);
+  font-family: var(--slide-font-mono);
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.slide-root td { padding: 20px 24px; }
+.slide-root td:first-child { font-weight: 650; }
+.slide-root td strong { color: var(--alta-strong-accent); }
+.slide-root .slot-caption { font-size: 23px; }
+
+.slide-root .slide-chart > svg { max-height: 660px; }
+.slide-root .slide-chart svg text { font-family: var(--slide-font-body); }
+
+/* ---------------------------------------------------------------- inline SVG diagrams */
+.slide-root .slide-svg-island { width: 100%; }
+.slide-root svg.dg { width: 100%; height: auto; overflow: visible; }
+.dg text { font-family: var(--slide-font-body); }
+
+/* ---------------------------------------------------------------- slide-specific accents */
+.slide-root[data-slide-id="workflow-graph"] .chips.cloud {
+  margin-top: 36px;
+}
+.slide-root[data-slide-id="more"] {
+  grid-template-rows: auto auto;
+  align-content: center;
+  gap: 52px;
+}
+.slide-root[data-slide-id="more"] .slot-title { text-align: center; }
+.slide-root[data-slide-id="more"] .slot-title h1 { font-size: 100px; }
+
+/* ---------------------------------------------------------------- vector mask icons */
+.i-shield { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4'/%3E%3C/svg%3E"); }
+.i-search { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4'/%3E%3C/svg%3E"); }
+.i-chart { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-8'/%3E%3C/svg%3E"); }
+.i-eye { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'/%3E%3C/svg%3E"); }
+
+}
+    html, body { width: 100vw; height: 100vh; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .deck-viewport { position: relative; width: 1920px; height: 1080px; flex: 0 0 auto; transform-origin: center center; }
+    .deck-slide { position: absolute; inset: 0; display: none; }
+    .deck-slide[data-active="true"] { display: block; }
+    .deck-blackout { position: fixed; inset: 0; background: #000; z-index: 9999; display: none; }
+    .deck-blackout[data-on="true"] { display: block; }
+    .deck-hud { position: fixed; bottom: 16px; right: 20px; z-index: 100; background: rgba(15,23,42,0.78); color: #f8fafc; padding: 6px 12px; border-radius: 999px; font: 13px/1.2 system-ui, sans-serif; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 240ms ease; user-select: none; pointer-events: none; }
+    .deck-hud[data-show="true"] { opacity: 0.85; }
+    html[data-pointer-idle="true"], html[data-pointer-idle="true"] * { cursor: none !important; }
+    .deck-jump { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 10000; display: none; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; background: rgba(15,23,42,0.92); color: #f8fafc; border: 1px solid rgba(255,255,255,0.18); font: 13px/1.2 system-ui, sans-serif; box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
+    .deck-jump[data-open="true"] { display: flex; }
+    .deck-jump input { width: 64px; padding: 4px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.08); color: #f8fafc; font: inherit; }
+    @media print {
+      html, body { display: block; width: auto; height: auto; background: none; overflow: visible; }
+      .deck-viewport { width: auto; height: auto; transform: none !important; }
+      .deck-slide { position: static; display: block !important; page-break-after: always; break-after: page; }
+      .deck-slide:last-child { page-break-after: auto; break-after: auto; }
+      .deck-hud, .deck-blackout, .deck-jump { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="deck-viewport" id="deck-viewport" data-w="1920" data-h="1080">    <div class="deck-slide" data-idx="0" data-slide-id="intro" data-active="true">
+<section class="slide-root" data-slide-id="intro" data-layout="hero" data-recipe="title" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <div class="slide-shader-bg" data-alta-id="hero-bg" data-layout-capture="island" data-layout-capture-isolated="true" data-shader-preset="custom" data-shader-speed="0.4" data-shader-intensity="0.62" data-still-ms="2500" data-shader-glsl="ZmxvYXQgYmxvYih2ZWMyIHV2LCB2ZWMyIGMsIGZsb2F0IHIpIHsgcmV0dXJuIHNtb290aHN0ZXAociwgMC4wLCBsZW5ndGgodXYgLSBjKSk7IH0Kdm9pZCBtYWluKCkgewogIGZsb2F0IHQgPSB1X3RpbWUgKiB1X3NwZWVkOwogIHZlYzIgdXYgPSB2X3V2OwogIGZsb2F0IGFyID0gdV9yZXNvbHV0aW9uLnggLyBtYXgodV9yZXNvbHV0aW9uLnksIDEuMCk7CiAgdmVjMiBwID0gdmVjMih1di54ICogYXIsIHV2LnkpOwogIHZlYzMgY29sID0gbWl4KHZlYzMoMC4wMzUsIDAuMDgyLCAwLjExNCksIHZlYzMoMC4wODIsIDAuMDQ3LCAwLjIwMCksIHV2LnggKiAwLjYgKyAoMS4wIC0gdXYueSkgKiAwLjQpOwogIGNvbCArPSB2ZWMzKDAuMDAwLCAwLjgyMCwgMS4wMDApICogYmxvYihwLCB2ZWMyKDAuMzQgKiBhciArIDAuMTIgKiBzaW4odCAqIDAuNyksIDAuNzIgKyAwLjA4ICogY29zKHQgKiAwLjUpKSwgMC43NikgKiAwLjMwICogdV9pbnRlbnNpdHk7CiAgY29sICs9IHZlYzMoMC4zMTAsIDAuMjc1LCAwLjg5OCkgKiBibG9iKHAsIHZlYzIoMC42MiAqIGFyICsgMC4xMCAqIGNvcyh0ICogMC42KSwgMC40NSArIDAuMTAgKiBzaW4odCAqIDAuOCkpLCAwLjgyKSAqIDAuNDIgKiB1X2ludGVuc2l0eTsKICBjb2wgKz0gdmVjMygwLjY1OSwgMC4zMzMsIDAuOTY5KSAqIGJsb2IocCwgdmVjMigwLjg2ICogYXIgKyAwLjA4ICogc2luKHQgKiAwLjQgKyAxLjcpLCAwLjMwICsgMC4wOSAqIGNvcyh0ICogMC45KSksIDAuNzIpICogMC4zNiAqIHVfaW50ZW5zaXR5OwogIGdsX0ZyYWdDb2xvciA9IHZlYzQoY29sLCAxLjApOwp9" style="opacity:1;">
+    <canvas class="slide-shader-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
+  </div>
+  <div class="slot-kicker" data-slot="kicker">
+<div class="slide-node" data-alta-id="intro-n2"><div class="brand" data-enter="pop"><img src="assets/codealta-logo.svg" alt="CodeAlta logo"><span class="wordmark">Code<b>Alta</b></span></div>
+</div>
+<div class="slide-node kicker" data-alta-id="intro-n3"><p>Open source · Local &amp; distributed · Your choice of AI</p>
+</div>
+  </div>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="intro-n4"><h1>Your agents.<br><span class="grad">One workspace. One fleet.</span></h1>
+</div>
+  </div>
+  <div class="slot-subtitle" data-slot="subtitle">
+<div class="slide-node" data-alta-id="intro-n5"><p>An agentic development environment. Run AI coding agents on your projects — on this computer, on your other machines, or across a whole company.</p>
+</div>
+  </div>
+  <div class="slot-meta" data-slot="meta">
+<div class="slide-node" data-alta-id="intro-n7"><div class="cmd" data-enter="rise" style="--enter-delay:240ms"><i>$</i> curl -fsSL https://codealta.io/install.sh | sh</div>
+<div class="trust"><span><b>No telemetry</b></span><span>Your files stay yours</span><span>BSD-2-Clause licensed</span></div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="1" data-slide-id="thesis" data-active="false">
+<section class="slide-root" data-slide-id="thesis" data-layout="statement" data-recipe="quote" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <div class="slot-quote" data-slot="quote">
+<div class="slide-node" data-alta-id="thesis-n1"><blockquote>
+<p>Not another chat box.</p>
+</blockquote>
+</div>
+  </div>
+  <div class="slot-attribution" data-slot="attribution">
+<div class="slide-node" data-alta-id="thesis-n3"><p>A workspace you can inspect, extend, and make your own — from first prompt to shipped diff.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="2" data-slide-id="glance" data-active="false">
+<section class="slide-root" data-slide-id="glance" data-layout="cards" data-recipe="content" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>3 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="glance-n1"><h1>CodeAlta at a glance</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="stats cols-4" data-alta-id="glance-n2"><div class="slide-node" data-alta-id="glance-n3"><div class="stat" data-enter="rise"><b>50<small>/51</small></b><h3>Hard tasks resolved</h3><p>SWE-bench Pro, with Claude Opus 5.5</p></div>
+<div class="stat" data-enter="rise" style="--enter-delay:65ms"><b>−12<small>%</small></b><h3>Cost vs Claude Code</h3><p>Same model, same 51 tasks</p></div>
+<div class="stat" data-enter="rise" style="--enter-delay:130ms"><b>¼</b><h3>The cost, with Adaptive</h3><p>As good as the best model alone</p></div>
+<div class="stat" data-enter="rise" style="--enter-delay:195ms"><b>0</b><h3>Telemetry</h3><p>No usage analytics sent to its developers</p></div>
+<div class="stat" data-enter="rise" style="--enter-delay:260ms"><b>5</b><h3>Programs, one harness</h3><p>Desktop, TUI, CLI, Node, and Server</p></div>
+<div class="stat" data-enter="rise" style="--enter-delay:325ms"><b>3</b><h3>Platforms</h3><p>macOS, Linux, and Windows</p></div>
+<div class="stat" data-enter="rise" style="--enter-delay:390ms"><b>5</b><h3>Issue trackers</h3><p>GitHub, GitLab, Azure DevOps, Bitbucket, Jira</p></div>
+<div class="stat" data-enter="rise" style="--enter-delay:455ms"><b>1</b><h3>Command to install</h3><p>Everything included, then type <code>alta</code></p></div>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="3" data-slide-id="ch-workspace" data-active="false">
+<section class="slide-root" data-slide-id="ch-workspace" data-layout="divider" data-recipe="section" data-tone="surface" data-transition="push" data-ds-mode="dark">
+  <div class="slide-shader-bg" data-alta-id="ch-workspace-bg" data-layout-capture="island" data-layout-capture-isolated="true" data-shader-preset="mesh" data-shader-speed="0.35" data-shader-intensity="0.82" data-still-ms="1800" style="opacity:0.9;">
+    <canvas class="slide-shader-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
+  </div>
+  <div class="slot-kicker" data-slot="kicker">
+<div class="slide-node" data-alta-id="ch-workspace-n2"><p>Chapter 01 · The workspace</p>
+</div>
+  </div>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="ch-workspace-n3"><h1>Where did we leave that change?</h1>
+</div>
+  </div>
+  <div class="slot-subtitle" data-slot="subtitle">
+<div class="slide-node" data-alta-id="ch-workspace-n4"><p>A project brings the conversation, files, terminals, and working tree back into one clear view.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="4" data-slide-id="desktop-stage" data-active="false">
+<section class="slide-root" data-slide-id="desktop-stage" data-layout="showcase" data-recipe="content" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>5 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="desktop-stage-n1"><h1>This is CodeAlta Desktop.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div data-alta-id="desktop-stage-n2" data-enter="grow" data-match="hero-shot"><div class="slide-node" data-alta-id="desktop-stage-n3"><p><img src="assets/split-three.webp" class="shot tall" alt="CodeAlta Desktop showing the Explorer on the left, a parent session in the center, and two delegated child sessions on the right"></p>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="5" data-slide-id="sessions" data-active="false">
+<section class="slide-root" data-slide-id="sessions" data-layout="feature" data-recipe="content-chart" data-tone="surface" data-transition="magic" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>6 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node kicker" data-alta-id="sessions-n2"><p>Sessions &amp; delegation</p>
+</div>
+<div class="slide-node" data-alta-id="sessions-n3"><h1>More minds.<br>One clear view.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="slide-node" data-alta-id="sessions-n4"><p>Delegate to child sessions, inspect their live evidence side by side, and keep durable state instead of disposable chat scrollback.</p>
+</div>
+<div class="slide-node" data-alta-id="sessions-n5"><ul>
+<li>Sub-agents investigate in parallel and report back</li>
+<li>Queue, steer, compact, archive, or restore any session</li>
+<li>Every tool call, file diff, and command stays inspectable</li>
+</ul>
+</div>
+  </div>
+  <div class="slot-media" data-slot="media">
+<div data-alta-id="sessions-n7" data-match="hero-shot"><div class="slide-node" data-alta-id="sessions-n8"><p><img src="assets/split-three.webp" class="shot" alt="Parent session and two delegated sessions side by side in CodeAlta Desktop"></p>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="6" data-slide-id="spaces-monorepos" data-active="false">
+<section class="slide-root" data-slide-id="spaces-monorepos" data-layout="compare" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="light">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>7 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="spaces-monorepos-n1"><h1>A place for every kind of work.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="spaces-monorepos-n3"><p><img src="assets/spaces.webp" class="compare-shot" alt="Spaces in CodeAlta Desktop separating Work, Personal, and Open Source setups"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="spaces-monorepos-n4"><p>Spaces</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="spaces-monorepos-n5"><p>Switch between client work, personal projects, and open source. Providers, MCP servers, skills, and Git identity switch with the space while background agents keep running.</p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="spaces-monorepos-n7"><p><img src="assets/subprojects.webp" class="compare-shot" alt="Monorepo sub-projects and labels in CodeAlta Desktop"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="spaces-monorepos-n8"><p>Monorepos &amp; Labels</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="spaces-monorepos-n9"><p>Group repositories with nested labels and declare monorepo sub-projects in a committed <code>.alta/projects.toml</code> map so the whole team shares the exact same structure.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="7" data-slide-id="workspace-craft" data-active="false">
+<section class="slide-root" data-slide-id="workspace-craft" data-layout="showcase" data-recipe="content" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>8 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="workspace-craft-n1"><h1>Every monitor. Instant recall. Local voice.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="gallery" data-alta-id="workspace-craft-n2"><div class="slide-node" data-alta-id="workspace-craft-n3"><figure data-enter="rise"><img class="shot" src="assets/windows.webp" alt="Two CodeAlta Desktop windows side by side across monitors"><figcaption><b>Multi-monitor windows</b>Tear out any tab into a named, color-coded window that restores right where you left it.</figcaption></figure>
+<figure data-enter="rise" style="--enter-delay:110ms"><img class="shot" src="assets/search-window.webp" alt="Local search finding conversations, documentation, and tools"><figcaption><b>Local search (Ctrl+P)</b>Find past answers, plans, tools, or settings by exact words or on-device semantic meaning.</figcaption></figure>
+<figure data-enter="rise" style="--enter-delay:220ms"><img class="shot" src="assets/speech.webp" alt="Local speech-to-prompt dictation settings"><figcaption><b>Speech to prompt</b>Dictate using a local speech model running on your computer — your voice never leaves it.</figcaption></figure>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="8" data-slide-id="ch-agents" data-active="false">
+<section class="slide-root" data-slide-id="ch-agents" data-layout="divider" data-recipe="section" data-tone="surface" data-transition="push" data-ds-mode="dark">
+  <div class="slide-shader-bg" data-alta-id="ch-agents-bg" data-layout-capture="island" data-layout-capture-isolated="true" data-shader-preset="mesh" data-shader-speed="0.35" data-shader-intensity="0.82" data-still-ms="2600" style="opacity:0.9;">
+    <canvas class="slide-shader-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
+  </div>
+  <div class="slot-kicker" data-slot="kicker">
+<div class="slide-node" data-alta-id="ch-agents-n2"><p>Chapter 02 · The agents</p>
+</div>
+  </div>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="ch-agents-n3"><h1>Who should take this on?</h1>
+</div>
+  </div>
+  <div class="slot-subtitle" data-slot="subtitle">
+<div class="slide-node" data-alta-id="ch-agents-n4"><p>Your choice of AI models, cross-family Adaptive reviews, parallel Code Mode workflows, and open benchmarks.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="9" data-slide-id="providers" data-active="false">
+<section class="slide-root" data-slide-id="providers" data-layout="feature" data-recipe="content-chart" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>10 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node kicker" data-alta-id="providers-n2"><p>Your choice of AI</p>
+</div>
+<div class="slide-node" data-alta-id="providers-n3"><h1>Your AI.<br>Your choice.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="slide-node lead" data-alta-id="providers-n4"><p>Use your subscriptions, API keys, local <code>llama.cpp</code> servers, or any agent in the ACP registry — even multiple accounts side by side.</p>
+</div>
+<div class="chips mt-sm" data-alta-id="providers-n5"><div class="slide-node" data-alta-id="providers-n6"><p><span class="chip on">Claude Code</span><span class="chip on">Codex</span><span class="chip on">GitHub Copilot</span><span class="chip">Mistral Vibe</span><span class="chip">OpenCode Zen &amp; Go</span><span class="chip">llama.cpp</span><span class="chip">Cursor</span><span class="chip">Gemini CLI</span><span class="chip">Qwen Code</span></p>
+</div>
+</div>
+  </div>
+  <div class="slot-media" data-slot="media">
+<div class="slide-node" data-alta-id="providers-n8"><p><img src="assets/model-providers.webp" class="shot" alt="Model Providers settings showing Claude Code, Codex, GitHub Copilot, and ACP agents"></p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="10" data-slide-id="tiers-routing" data-active="false">
+<section class="slide-root" data-slide-id="tiers-routing" data-layout="compare" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="light">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>11 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="tiers-routing-n1"><h1>Avoid a single point of failure.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="tiers-routing-n3"><p><img src="assets/model-tiers.webp" class="compare-shot" alt="Model tiers and automatic quota fallback in Settings"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="tiers-routing-n4"><p>Model Tiers &amp; Fallback</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="tiers-routing-n5"><p>Order preferred models for Quick, Standard, and Complex work. Hit a rate limit? CodeAlta moves seamlessly to the next listed model — or auto-resumes when quota resets.</p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="tiers-routing-n7"><p><img src="assets/adaptive.webp" class="compare-shot" alt="Adaptive model routing and cross-family critic configuration"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="tiers-routing-n8"><p>Adaptive Review</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="tiers-routing-n9"><p>Pair an economical workhorse model with independent read-only critics from another model family across Low, Medium, High, and Max levels.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="11" data-slide-id="adaptive-arch" data-active="false">
+<section class="slide-root" data-slide-id="adaptive-arch" data-layout="content" data-recipe="content" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>12 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="adaptive-arch-n1"><h1>Adaptive: flagship quality, a quarter of the cost.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div data-alta-id="adaptive-arch-n2" data-enter="rise"><div class="slide-svg-island" data-alta-id="adaptive-arch-n3" data-layout-capture="island"><svg class="dg" viewBox="0 0 1728 360" role="img" aria-label="Adaptive workflow: your prompt runs on an economical model, the git diff is inspected by read-only critics from another model family, and their verdict returns findings or approval">
+<defs><marker id="ad-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6f8cff"></path></marker><marker id="ad-loop" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#a855f7"></path></marker></defs>
+<path d="M300 84H350" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#ad-arrow)"></path>
+<path d="M657 84H707" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#ad-arrow)"></path>
+<path d="M1014 84H1064" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#ad-arrow)"></path>
+<path d="M1371 84H1421" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#ad-arrow)"></path>
+<path d="M1578 168C1578 312 507 312 507 178" fill="none" stroke="#a855f7" stroke-width="3.2" stroke-dasharray="4 11" stroke-linecap="round" marker-end="url(#ad-loop)"></path>
+<rect x="0" y="0" width="300" height="168" rx="24" fill="#0f202b" stroke="#00d1ff" stroke-width="2.6"></rect><text x="150" y="74" text-anchor="middle" fill="#eaf2ff" font-size="30" font-weight="700">Your prompt</text><text x="150" y="112" text-anchor="middle" fill="#b4cadc" font-size="22">any session</text>
+<rect x="357" y="0" width="300" height="168" rx="24" fill="#0f202b" stroke="#6f66ff" stroke-width="2.6"></rect><text x="507" y="64" text-anchor="middle" fill="#eaf2ff" font-size="30" font-weight="700">The turn</text><text x="507" y="102" text-anchor="middle" fill="#b4cadc" font-size="22">inexpensive,</text><text x="507" y="132" text-anchor="middle" fill="#b4cadc" font-size="22">strong model</text>
+<rect x="714" y="0" width="300" height="168" rx="24" fill="#0f202b" stroke="#6f66ff" stroke-width="2.6"></rect><text x="864" y="74" text-anchor="middle" fill="#eaf2ff" font-size="30" font-weight="700">The change</text><text x="864" y="112" text-anchor="middle" fill="#b4cadc" font-size="22">read from git diff</text>
+<rect x="1071" y="0" width="300" height="168" rx="24" fill="#181236" stroke="#a855f7" stroke-width="2.6"></rect><text x="1221" y="64" text-anchor="middle" fill="#f3e8ff" font-size="30" font-weight="700">Critics</text><text x="1221" y="102" text-anchor="middle" fill="#d8b4fe" font-size="22">other model family,</text><text x="1221" y="132" text-anchor="middle" fill="#d8b4fe" font-size="22">read-only</text>
+<rect x="1428" y="0" width="300" height="168" rx="24" fill="#0b242c" stroke="#2dd4bf" stroke-width="2.8"></rect><text x="1578" y="74" text-anchor="middle" fill="#f0fdfa" font-size="30" font-weight="700">Verdict</text><text x="1578" y="112" text-anchor="middle" fill="#99f6e4" font-size="22">findings or approval</text>
+<rect x="794" y="252" width="496" height="54" rx="27" fill="#171042" stroke="#a855f7" stroke-width="2.2"></rect><text x="1042" y="287" text-anchor="middle" fill="#e9d5ff" font-size="22" font-weight="600">session checks and fixes what critics found</text>
+</svg></div>
+</div>
+<div class="slide-node lead center" data-alta-id="adaptive-arch-n4"><p>Cross-family critics spot different blind spots: GPT-6.1 Sol with Claude Sonnet 5.5 as critic solved as many hard tasks as Claude Opus 5.5 alone, for roughly a quarter of the cost.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="12" data-slide-id="workflows" data-active="false">
+<section class="slide-root" data-slide-id="workflows" data-layout="feature-flip" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>13 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node kicker" data-alta-id="workflows-n2"><p>Workflows &amp; Code Mode</p>
+</div>
+<div class="slide-node" data-alta-id="workflows-n3"><h1>One prompt.<br>A whole workflow.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="workflows-n5"><p><img src="assets/workflow-run.webp" class="shot" alt="CodeAlta running a multi-step Code Mode workflow with parallel sub-agents"></p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="workflows-n7"><p>Agents write short JavaScript programs that compose tools in loops and in parallel while you watch the execution graph fill live.</p>
+</div>
+<div class="slide-node" data-alta-id="workflows-n8"><ul>
+<li>Runs in the background, sleeps, asks you, and resumes</li>
+<li>Presents rich Markdown reports with embedded screenshots</li>
+<li>Save any strong run as a reusable script or automation</li>
+</ul>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="13" data-slide-id="workflow-graph" data-active="false">
+<section class="slide-root" data-slide-id="workflow-graph" data-layout="content" data-recipe="content" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>14 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="workflow-graph-n1"><h1>Plan once. Explore in parallel. Write.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div data-alta-id="workflow-graph-n2" data-enter="grow"><div class="slide-svg-island" data-alta-id="workflow-graph-n3" data-layout-capture="island"><svg class="dg" viewBox="0 -44 1728 468" role="img" aria-label="Workflow architecture: your prompt goes to plan, three explore sub-agents run in parallel, one write step synthesizes, and a report returns">
+<defs><marker id="wf-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6f8cff"></path></marker></defs>
+<text x="870" y="-14" text-anchor="middle" fill="#7ae8ff" font-size="22" font-weight="700" letter-spacing="2.4">IN PARALLEL</text>
+<path d="M250 212H334" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#wf-arrow)"></path>
+<path d="M590 212C650 212 640 64 694 64" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#wf-arrow)"></path>
+<path d="M590 212H694" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#wf-arrow)"></path>
+<path d="M590 212C650 212 640 360 694 360" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#wf-arrow)"></path>
+<path d="M1040 64C1100 64 1090 212 1144 212" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#wf-arrow)"></path>
+<path d="M1040 212H1144" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#wf-arrow)"></path>
+<path d="M1040 360C1100 360 1090 212 1144 212" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#wf-arrow)"></path>
+<path d="M1400 212H1472" fill="none" stroke="#6f8cff" stroke-width="3.2" marker-end="url(#wf-arrow)"></path>
+<rect x="0" y="152" width="250" height="120" rx="22" fill="#0f202b" stroke="#00d1ff" stroke-width="2.6"></rect><text x="125" y="206" text-anchor="middle" fill="#eaf2ff" font-size="30" font-weight="700">Your prompt</text><text x="125" y="240" text-anchor="middle" fill="#b4cadc" font-size="21">one request</text>
+<rect x="340" y="152" width="250" height="120" rx="22" fill="#0f202b" stroke="#6f66ff" stroke-width="2.6"></rect><text x="465" y="206" text-anchor="middle" fill="#eaf2ff" font-size="30" font-weight="700">plan</text><text x="465" y="240" text-anchor="middle" fill="#b4cadc" font-size="21">splits the work</text>
+<rect x="700" y="10" width="340" height="108" rx="22" fill="#0f202b" stroke="#6f66ff" stroke-width="2.6"></rect><text x="870" y="58" text-anchor="middle" fill="#eaf2ff" font-size="29" font-weight="700">explore</text><text x="870" y="92" text-anchor="middle" fill="#b4cadc" font-size="21">sub-agent, own context</text>
+<rect x="700" y="158" width="340" height="108" rx="22" fill="#0f202b" stroke="#6f66ff" stroke-width="2.6"></rect><text x="870" y="206" text-anchor="middle" fill="#eaf2ff" font-size="29" font-weight="700">explore</text><text x="870" y="240" text-anchor="middle" fill="#b4cadc" font-size="21">sub-agent, own context</text>
+<rect x="700" y="306" width="340" height="108" rx="22" fill="#0f202b" stroke="#6f66ff" stroke-width="2.6"></rect><text x="870" y="354" text-anchor="middle" fill="#eaf2ff" font-size="29" font-weight="700">explore</text><text x="870" y="388" text-anchor="middle" fill="#b4cadc" font-size="21">sub-agent, own context</text>
+<rect x="1150" y="152" width="250" height="120" rx="22" fill="#0f202b" stroke="#6f66ff" stroke-width="2.6"></rect><text x="1275" y="206" text-anchor="middle" fill="#eaf2ff" font-size="30" font-weight="700">write</text><text x="1275" y="240" text-anchor="middle" fill="#b4cadc" font-size="21">synthesizes output</text>
+<rect x="1478" y="152" width="250" height="120" rx="22" fill="#181236" stroke="#a855f7" stroke-width="2.6"></rect><text x="1603" y="206" text-anchor="middle" fill="#f3e8ff" font-size="30" font-weight="700">Report</text><text x="1603" y="240" text-anchor="middle" fill="#d8b4fe" font-size="21">Markdown &amp; images</text>
+</svg></div>
+</div>
+<div class="chips cloud" data-alta-id="workflow-graph-n4"><div class="slide-node" data-alta-id="workflow-graph-n5"><p><span class="chip on">Fewer turns</span><span class="chip on">Fewer tokens</span><span class="chip">Keeps going while the model waits</span><span class="chip">Replay from Workflows or Automations</span></p>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="14" data-slide-id="benchmark-chart" data-active="false">
+<section class="slide-root" data-slide-id="benchmark-chart" data-layout="proof" data-recipe="content-chart" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>15 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="benchmark-chart-n1"><h1>On par with the vendors’ own agents.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="slide-node lead" data-alta-id="benchmark-chart-n2"><p>Same models, same 51 tasks, same machine — only the harness changes.</p>
+</div>
+<div class="facts" data-alta-id="benchmark-chart-n3"><div class="slide-node" data-alta-id="benchmark-chart-n4"><div><b>50 / 51</b><span>with Claude Opus 5.5 — matches Claude Code for 12% less cost</span></div>
+<div><b>47 / 51</b><span>with GPT-6 Astra — one task ahead of Codex</span></div>
+<div><b>47 / 51</b><span>with DeepSeek V4.1 Flash — one task ahead of OpenCode</span></div>
+</div>
+</div>
+  </div>
+  <div class="slot-media" data-slot="media">
+<div class="slide-chart" data-alta-id="bench-chart" data-chart="true" data-chart-type="column">
+<svg data-alta-id="bench-chart" data-chart-id="bench-chart" viewBox="0 0 820 440" width="820" height="440" role="img" aria-label="Tasks resolved out of 51 — SWE-bench Pro, HARD-51" xmlns="http://www.w3.org/2000/svg">
+  <text x="410" y="34" text-anchor="middle" fill="currentColor" font-size="24" font-weight="600">Tasks resolved out of 51 — SWE-bench Pro, HARD-51</text>
+  <line x1="78" y1="356" x2="796" y2="356" stroke="currentColor" stroke-opacity="0.14" />
+  <text x="66" y="361.5" text-anchor="end" fill="currentColor" font-size="16" opacity="0.72">0</text>
+  <line x1="78" y1="257.33" x2="796" y2="257.33" stroke="currentColor" stroke-opacity="0.14" />
+  <text x="66" y="262.83" text-anchor="end" fill="currentColor" font-size="16" opacity="0.72">20</text>
+  <line x1="78" y1="158.67" x2="796" y2="158.67" stroke="currentColor" stroke-opacity="0.14" />
+  <text x="66" y="164.17" text-anchor="end" fill="currentColor" font-size="16" opacity="0.72">40</text>
+  <line x1="78" y1="60" x2="796" y2="60" stroke="currentColor" stroke-opacity="0.14" />
+  <text x="66" y="65.5" text-anchor="end" fill="currentColor" font-size="16" opacity="0.72">60</text>
+  <line x1="78" y1="356" x2="796" y2="356" stroke="currentColor" stroke-opacity="0.45" stroke-width="1.5" />
+  <rect x="147.67" y="109.33" width="48" height="246.67" rx="4" fill="var(--ds-chart-1, var(--slide-accent, #38BDF8))" />
+  <rect x="199.67" y="109.33" width="48" height="246.67" rx="4" fill="var(--ds-chart-2, #34D399)" />
+  <text x="197.67" y="384" text-anchor="middle" fill="currentColor" font-size="17">Claude Opus 5.5</text>
+  <rect x="387" y="124.13" width="48" height="231.87" rx="4" fill="var(--ds-chart-1, var(--slide-accent, #38BDF8))" />
+  <rect x="439" y="129.07" width="48" height="226.93" rx="4" fill="var(--ds-chart-2, #34D399)" />
+  <text x="437" y="384" text-anchor="middle" fill="currentColor" font-size="17">GPT-6 Astra</text>
+  <rect x="626.33" y="124.13" width="48" height="231.87" rx="4" fill="var(--ds-chart-1, var(--slide-accent, #38BDF8))" />
+  <rect x="678.33" y="129.07" width="48" height="226.93" rx="4" fill="var(--ds-chart-2, #34D399)" />
+  <text x="676.33" y="384" text-anchor="middle" fill="currentColor" font-size="17">DeepSeek V4.1 Flash</text>
+  <rect x="78" y="415" width="14" height="14" rx="3" fill="var(--ds-chart-1, var(--slide-accent, #38BDF8))" />
+  <text x="100" y="428" fill="currentColor" font-size="17" opacity="0.85">CodeAlta</text>
+  <rect x="208" y="415" width="14" height="14" rx="3" fill="var(--ds-chart-2, #34D399)" />
+  <text x="230" y="428" fill="currentColor" font-size="17" opacity="0.85">Claude Code / Codex / OpenCode</text>
+</svg>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="15" data-slide-id="benchmark-table" data-active="false">
+<section class="slide-root" data-slide-id="benchmark-table" data-layout="table" data-recipe="table" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>16 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="benchmark-table-n1"><h1>Same score. Fewer tokens.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="slide-node" data-alta-id="benchmark-table-n2"><table>
+<thead>
+<tr>
+<th>Claude Opus 5.5</th>
+<th style="text-align: right;">CodeAlta</th>
+<th style="text-align: right;">Claude Code</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tasks resolved</td>
+<td style="text-align: right;"><strong>50 / 51</strong></td>
+<td style="text-align: right;">50 / 51</td>
+</tr>
+<tr>
+<td>Required tests passed</td>
+<td style="text-align: right;">3,848 / 3,852</td>
+<td style="text-align: right;">3,848 / 3,852</td>
+</tr>
+<tr>
+<td>Cost of the 51 tasks</td>
+<td style="text-align: right;"><strong>$76</strong></td>
+<td style="text-align: right;">$87</td>
+</tr>
+<tr>
+<td>Input tokens</td>
+<td style="text-align: right;"><strong>97.0M</strong></td>
+<td style="text-align: right;">117.9M</td>
+</tr>
+<tr>
+<td>Output tokens</td>
+<td style="text-align: right;"><strong>1.76M</strong></td>
+<td style="text-align: right;">1.90M</td>
+</tr>
+<tr>
+<td>Time per task (median)</td>
+<td style="text-align: right;"><strong>8.6 min</strong></td>
+<td style="text-align: right;">9.3 min</td>
+</tr>
+</tbody>
+</table>
+</div>
+  </div>
+  <div class="slot-caption" data-slot="caption">
+<div class="slide-node" data-alta-id="benchmark-table-n4"><p>51 hard tasks of SWE-bench Pro across 11 open-source repositories, each graded by its project’s own test suite (Oct 2026, list prices).</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="16" data-slide-id="ch-change" data-active="false">
+<section class="slide-root" data-slide-id="ch-change" data-layout="divider" data-recipe="section" data-tone="surface" data-transition="push" data-ds-mode="dark">
+  <div class="slide-shader-bg" data-alta-id="ch-change-bg" data-layout-capture="island" data-layout-capture-isolated="true" data-shader-preset="mesh" data-shader-speed="0.35" data-shader-intensity="0.82" data-still-ms="3400" style="opacity:0.9;">
+    <canvas class="slide-shader-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
+  </div>
+  <div class="slot-kicker" data-slot="kicker">
+<div class="slide-node" data-alta-id="ch-change-n2"><p>Chapter 03 · Follow a real change</p>
+</div>
+  </div>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="ch-change-n3"><h1>What would it take to ship this?</h1>
+</div>
+  </div>
+  <div class="slot-subtitle" data-slot="subtitle">
+<div class="slide-node" data-alta-id="ch-change-n4"><p>From a tracked issue to isolated branches, live browser verification, inline review, and automated follow-through.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="17" data-slide-id="intake" data-active="false">
+<section class="slide-root" data-slide-id="intake" data-layout="compare" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="light">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>18 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="intake-n1"><h1>Start with an issue. Keep every follow-up.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="intake-n3"><p><img src="assets/issues.webp" class="compare-shot" alt="Issues tab showing repository issues and one-click session launch buttons"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="intake-n4"><p>Issues &amp; Pull Requests</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="intake-n5"><p>Browse GitHub, GitLab, Azure DevOps, Bitbucket, and Jira right beside your code. Launch a session in a click, then let it open the PR when tests pass.</p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="intake-n7"><p><img src="assets/work-items.webp" class="compare-shot" alt="Work items tab grouping agent-proposed follow-up tasks by day"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="intake-n8"><p>Proposed Work Items</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="intake-n9"><p>Agents log follow-up tasks for what they spot along the way. Nothing starts without you — launch in a worktree, park in the backlog, or dismiss.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="18" data-slide-id="worktrees" data-active="false">
+<section class="slide-root" data-slide-id="worktrees" data-layout="feature" data-recipe="content-chart" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>19 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node kicker" data-alta-id="worktrees-n2"><p>Worktrees &amp; branching</p>
+</div>
+<div class="slide-node" data-alta-id="worktrees-n3"><h1>Work together.<br>Change apart.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="slide-node lead" data-alta-id="worktrees-n4"><p>Give parallel sessions separate Git checkouts and branches so competing edits never collide. Combine with <strong>Fork &amp; Rewind</strong> to branch conversations from any turn without losing history.</p>
+</div>
+<div class="chips mt-sm" data-alta-id="worktrees-n5"><div class="slide-node" data-alta-id="worktrees-n6"><p><span class="chip on">Isolated branches</span><span class="chip on">Active ownership</span><span class="chip">Fork any turn</span><span class="chip">Safe rewind</span></p>
+</div>
+</div>
+  </div>
+  <div class="slot-media" data-slot="media">
+<div class="slide-node" data-alta-id="worktrees-n8"><p><img src="assets/worktree-manager.webp" class="shot" alt="Worktrees manager showing branches, checkout paths, and owning sessions"></p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="19" data-slide-id="code-inspect" data-active="false">
+<section class="slide-root" data-slide-id="code-inspect" data-layout="compare" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="light">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>20 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="code-inspect-n1"><h1>Follow every change down to the line.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="code-inspect-n3"><p><img src="assets/editor-search.webp" class="compare-shot" alt="Code editor with cross-file search and source preview"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="code-inspect-n4"><p>Editor &amp; Terminal</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="code-inspect-n5"><p>Search across files, edit directly, open full shells beside the session, or prefix a prompt with <code>!</code> to hand live command output straight to the agent.</p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="code-inspect-n7"><p><img src="assets/changes.webp" class="compare-shot" alt="Changes tab with side-by-side git diff of uncommitted edits"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="code-inspect-n8"><p>Git Diff &amp; Transparency</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="code-inspect-n9"><p>Judge the actual diff, not the agent’s summary. Set autonomy per session — Ask first, Accept edits, or Run freely — and inspect every tool call.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="20" data-slide-id="browser-tools" data-active="false">
+<section class="slide-root" data-slide-id="browser-tools" data-layout="feature" data-recipe="content-chart" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>21 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node kicker" data-alta-id="browser-tools-n2"><p>Browser &amp; UI tools</p>
+</div>
+<div class="slide-node" data-alta-id="browser-tools-n3"><h1>Point at the bug<br>in the running page.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="slide-node" data-alta-id="browser-tools-n4"><p>Mark an element or annotate your running app directly in CodeAlta’s browser — your visual notes flow straight into the next prompt.</p>
+</div>
+<div class="slide-node" data-alta-id="browser-tools-n5"><ul>
+<li>Drive built-in browser, Chrome, Edge, Firefox, or Safari</li>
+<li>Inspect DOM snapshots, console logs, and screenshots live</li>
+<li>Desktop UI tools let agents verify native CodeAlta workflows</li>
+</ul>
+</div>
+  </div>
+  <div class="slot-media" data-slot="media">
+<div class="slide-node" data-alta-id="browser-tools-n7"><p><img src="assets/browser-session.webp" class="shot" alt="A CodeAlta session driving the browser to inspect and verify a running page"></p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="21" data-slide-id="reviews" data-active="false">
+<section class="slide-root" data-slide-id="reviews" data-layout="feature-flip" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>22 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node kicker" data-alta-id="reviews-n2"><p>Plan &amp; diff reviews</p>
+</div>
+<div class="slide-node" data-alta-id="reviews-n3"><h1>Review it like<br>a pull request.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="reviews-n5"><p><img src="assets/review-changes.webp" class="shot" alt="Inline code review on uncommitted changes with agent replies"></p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="reviews-n7"><p>Comment inline on a plan, a file, or uncommitted changes, then send every note at once with a single verdict.</p>
+</div>
+<div class="slide-node" data-alta-id="reviews-n8"><ul>
+<li>Agents answer each thread and revise in place</li>
+<li><strong>Review before commit</strong>: agents wait for your sign-off</li>
+<li>Catch architectural drift at the plan stage, before code is written</li>
+</ul>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="22" data-slide-id="automations-stats" data-active="false">
+<section class="slide-root" data-slide-id="automations-stats" data-layout="compare" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>23 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="automations-stats-n1"><h1>Automate routines. Measure every token.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="automations-stats-n3"><p><img src="assets/automations.webp" class="compare-shot" alt="Automations tab showing upcoming schedules, templates, and triggers"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="automations-stats-n4"><p>Automations</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="automations-stats-n5"><p>Schedule prompts or saved workflow scripts, or trigger them when an issue or PR opens. Every unattended run produces a normal session you can inspect.</p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="automations-stats-n7"><p><img src="assets/statistics-overview.webp" class="compare-shot" alt="Local Statistics dashboard showing session activity, models, and token costs"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="automations-stats-n8"><p>Local Statistics</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="automations-stats-n9"><p>Trace activity, token usage, tool latency, and spend back to any model, project, or child session — computed entirely on your machine.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="23" data-slide-id="ch-trust" data-active="false">
+<section class="slide-root" data-slide-id="ch-trust" data-layout="divider" data-recipe="section" data-tone="surface" data-transition="push" data-ds-mode="dark">
+  <div class="slide-shader-bg" data-alta-id="ch-trust-bg" data-layout-capture="island" data-layout-capture-isolated="true" data-shader-preset="mesh" data-shader-speed="0.35" data-shader-intensity="0.82" data-still-ms="4200" style="opacity:0.9;">
+    <canvas class="slide-shader-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
+  </div>
+  <div class="slot-kicker" data-slot="kicker">
+<div class="slide-node" data-alta-id="ch-trust-n2"><p>Chapter 04 · Trust &amp; extensibility</p>
+</div>
+  </div>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="ch-trust-n3"><h1>What may the agent see and do?</h1>
+</div>
+  </div>
+  <div class="slot-subtitle" data-slot="subtitle">
+<div class="slide-node" data-alta-id="ch-trust-n4"><p>OS-level sandboxes, zero-exposure secret vaults, strict local privacy, and an open ecosystem of tools and artifacts.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="24" data-slide-id="sandbox-vaults" data-active="false">
+<section class="slide-root" data-slide-id="sandbox-vaults" data-layout="compare" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>25 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="sandbox-vaults-n1"><h1>Let agents run. Keep your secrets.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="sandbox-vaults-n3"><p><img src="assets/sandbox-settings.webp" class="compare-shot" alt="OS Sandbox settings with Workspace and Strict profiles"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="sandbox-vaults-n4"><p>OS Sandbox (MXC)</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="sandbox-vaults-n5"><p>Confine commands and file tools — including Claude Code and ACP agents — to the project and allowed hosts. SSH keys, cloud credentials, and <code>~/.alta</code> stay out of reach.</p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="sandbox-vaults-n7"><p><img src="assets/secrets-vaults.webp" class="compare-shot" alt="Secret Vaults settings connecting 1Password, Bitwarden, and KeePassXC"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="sandbox-vaults-n8"><p>Secrets &amp; Vaults</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="sandbox-vaults-n9"><p>Connect 1Password, Bitwarden, or KeePassXC through the vault’s own unlock and scope secrets per project. Agents see secret names, never plaintext values.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="25" data-slide-id="privacy" data-active="false">
+<section class="slide-root" data-slide-id="privacy" data-layout="privacy-quote" data-recipe="quote" data-tone="surface" data-transition="fade" data-ds-mode="light">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>26 / 38</span></footer>
+  <div class="slot-quote" data-slot="quote">
+<div class="slide-node" data-alta-id="privacy-n2"><blockquote>
+<p>CodeAlta does not send usage analytics to its developers.</p>
+</blockquote>
+</div>
+  </div>
+  <div class="slot-attribution" data-slot="attribution">
+<div class="slide-node privacy-lead" data-alta-id="privacy-n4"><p>Private by default — your code, history, search index, and statistics stay on your computer.</p>
+</div>
+<div class="slide-node" data-alta-id="privacy-n5"><div class="cards cols-4">
+<div class="card" data-enter="rise"><span class="ico i-shield c-cyan"></span><h3>No telemetry</h3><p>Zero usage analytics or tracking beacons sent home.</p></div>
+<div class="card" data-enter="rise" style="--enter-delay:80ms"><span class="ico i-search c-violet"></span><h3>Local search</h3><p>Your conversation and semantic index never leave your machine.</p></div>
+<div class="card" data-enter="rise" style="--enter-delay:160ms"><span class="ico i-chart c-teal"></span><h3>Local statistics</h3><p>Tokens, models, and tool timings are tallied locally.</p></div>
+<div class="card" data-enter="rise" style="--enter-delay:240ms"><span class="ico i-eye c-pink"></span><h3>Pseudonymizer</h3><p>Mask personal identifiers as <code>[PERSON_001]</code> before model calls.</p></div>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="26" data-slide-id="ecosystem" data-active="false">
+<section class="slide-root" data-slide-id="ecosystem" data-layout="showcase" data-recipe="content" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>27 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="ecosystem-n1"><h1>Beyond the conversation.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="gallery" data-alta-id="ecosystem-n2"><div class="slide-node" data-alta-id="ecosystem-n3"><figure data-enter="rise"><img class="shot" src="assets/canvas-board.webp" alt="An agent session beside an interactive Kanban board canvas"><figcaption><b>Interactive canvases</b>Boards, checklists, and live graphs open right beside the session — shared by you and the agent.</figcaption></figure>
+<figure data-enter="rise" style="--enter-delay:110ms"><img class="shot" src="assets/mcp-app.webp" alt="Interactive MCP App rendered directly inside CodeAlta"><figcaption><b>Plugins &amp; MCP Apps</b>Render rich interactive views from MCP servers, or ask your agent to build a native C# plugin.</figcaption></figure>
+<figure data-enter="rise" style="--enter-delay:220ms"><img class="shot" src="assets/design-system-board.webp" alt="Design System artifact board with tokens, foundations, and previews"><figcaption><b>Live artifacts</b>Pages, design systems, and slide decks kept as plain Git files. This deck is one: Markdown in, PPTX &amp; PDF out.</figcaption></figure>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="27" data-slide-id="extensibility" data-active="false">
+<section class="slide-root" data-slide-id="extensibility" data-layout="table" data-recipe="table" data-tone="surface" data-transition="fade" data-ds-mode="light">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>28 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="extensibility-n1"><h1>Choose the smallest extension that fits.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="slide-node" data-alta-id="extensibility-n2"><table>
+<thead>
+<tr>
+<th>Need</th>
+<th>Reach for</th>
+<th>Scope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A repeatable role or workflow</td>
+<td><strong>Agent prompt</strong></td>
+<td>Workspace or project</td>
+</tr>
+<tr>
+<td>Reusable domain knowledge</td>
+<td><strong>Skill</strong> (activated on demand)</td>
+<td>User, project, or MCP</td>
+</tr>
+<tr>
+<td>External services &amp; live views</td>
+<td><strong>MCP server &amp; MCP Apps</strong></td>
+<td>Space or project</td>
+</tr>
+<tr>
+<td>Native canvas, command, or hook</td>
+<td><strong>Trusted C# source plugin</strong></td>
+<td>Workspace or project</td>
+</tr>
+</tbody>
+</table>
+</div>
+  </div>
+  <div class="slot-caption" data-slot="caption">
+<div class="slide-node" data-alta-id="extensibility-n4"><p>Existing GitHub Copilot <code>.github</code> instructions, skills, and agents work as they are — zero migration required.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="28" data-slide-id="ch-fleet" data-active="false">
+<section class="slide-root" data-slide-id="ch-fleet" data-layout="divider" data-recipe="section" data-tone="surface" data-transition="push" data-ds-mode="dark">
+  <div class="slide-shader-bg" data-alta-id="ch-fleet-bg" data-layout-capture="island" data-layout-capture-isolated="true" data-shader-preset="mesh" data-shader-speed="0.35" data-shader-intensity="0.82" data-still-ms="5000" style="opacity:0.9;">
+    <canvas class="slide-shader-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
+  </div>
+  <div class="slot-kicker" data-slot="kicker">
+<div class="slide-node" data-alta-id="ch-fleet-n2"><p>Chapter 05 · CodeAlta Fleet</p>
+</div>
+  </div>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="ch-fleet-n3"><h1>What if the right machine isn’t here?</h1>
+</div>
+  </div>
+  <div class="slot-subtitle" data-slot="subtitle">
+<div class="slide-node" data-alta-id="ch-fleet-n4"><p>Start on one computer. Pair a second in a minute. Scale to a self-hosted team fleet only when you need it.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="29" data-slide-id="fleet-live" data-active="false">
+<section class="slide-root" data-slide-id="fleet-live" data-layout="showcase" data-recipe="content" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>30 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="fleet-live-n1"><h1>One fleet, encrypted end to end.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="slide-node" data-alta-id="fleet-live-n2"><p><img src="assets/fleet-in-action.svg" class="diagram" alt="CodeAlta Fleet topology: desktop and teammate laptop connected via zero-knowledge CodeAlta Server and direct links to Mac mini, team build box, and cloud runner"></p>
+</div>
+<div class="tier-strip" data-alta-id="fleet-live-n3"><div class="slide-node" data-alta-id="fleet-live-n4"><p><span class="chip">1 · One computer — no account</span><span class="arrow">→</span><span class="chip">2 · Direct pair — SSH or link</span><span class="arrow">→</span><span class="chip on">3 · CodeAlta Server — team fleet</span></p>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="30" data-slide-id="fleet-handoff" data-active="false">
+<section class="slide-root" data-slide-id="fleet-handoff" data-layout="feature" data-recipe="content-chart" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>31 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node kicker" data-alta-id="fleet-handoff-n2"><p>Session handoff</p>
+</div>
+<div class="slide-node" data-alta-id="fleet-handoff-n3"><h1>Move the session,<br>not a summary.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="slide-node lead" data-alta-id="fleet-handoff-n4"><p>Send a running task straight to the Mac that builds iOS or the Linux box with the GPU. Its full conversation, commits, and working changes move with it — and come back the same way.</p>
+</div>
+<div class="chips mt-sm" data-alta-id="fleet-handoff-n5"><div class="slide-node" data-alta-id="fleet-handoff-n6"><p><span class="chip on">Full history &amp; diff</span><span class="chip on">Direct pair or relay</span><span class="chip">Tag-based placement</span><span class="chip">Zero open ports</span></p>
+</div>
+</div>
+  </div>
+  <div class="slot-media" data-slot="media">
+<div class="slide-node" data-alta-id="fleet-handoff-n8"><p><img src="assets/fleet-move.webp" class="shot modal" alt="Move session dialog transferring a live session and its working tree to another machine"></p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="31" data-slide-id="fleet-trust" data-active="false">
+<section class="slide-root" data-slide-id="fleet-trust" data-layout="proof" data-recipe="content-chart" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>32 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="fleet-trust-n1"><h1>A server you do not have to trust.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div data-alta-id="fleet-trust-n2" data-steps="true"><div class="slide-node" data-alta-id="fleet-trust-n3"><ul>
+<li data-step="1"><strong>Relays bytes it cannot read.</strong> Runs no agent and never sees conversations in clear.</li>
+<li data-step="2"><strong>Cannot grant access.</strong> Your own devices cryptographically sign who may do what.</li>
+<li data-step="3"><strong>Holds no plaintext secret.</strong> Machine secrets are sealed for the hosts that use them.</li>
+<li data-step="4"><strong>Zero single point of failure.</strong> Paired machines keep running even if the server goes offline.</li>
+</ul>
+</div>
+</div>
+  </div>
+  <div class="slot-media" data-slot="media">
+<div class="slide-node" data-alta-id="fleet-trust-n5"><p><img src="assets/fleet-trust.svg" class="diagram" alt="Cryptographic trust model: owner devices sign policies, CodeAlta Server forwards unmodified signed bundles, and each machine verifies signatures locally"></p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="32" data-slide-id="fleet-governance" data-active="false">
+<section class="slide-root" data-slide-id="fleet-governance" data-layout="compare" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="light">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>33 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="fleet-governance-n1"><h1>Share compute without sharing every permission.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="fleet-governance-n3"><p><img src="assets/fleet-people-and-access.webp" class="compare-shot" alt="Fleet People and Access console with roles, teams, and machine grants"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="fleet-governance-n4"><p>People, Teams &amp; Budgets</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="fleet-governance-n5"><p>Sign in with Microsoft, Google, GitHub, passkeys, or enterprise SSO. Share team machines, assign scoped roles, and enforce spending budgets.</p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="fleet-governance-n7"><p><img src="assets/fleet-audit.webp" class="compare-shot" alt="Fleet Audit log and signed policy verification records"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="fleet-governance-n8"><p>Signed Policy &amp; Kill Switch</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="fleet-governance-n9"><p>Restrict models, sandboxes, network hosts, and session limits in device-signed policies. Every machine logs decisions and obeys an instant kill switch.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="33" data-slide-id="fleet-gpu-mobile" data-active="false">
+<section class="slide-root" data-slide-id="fleet-gpu-mobile" data-layout="compare" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>34 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="fleet-gpu-mobile-n1"><h1>Local GPUs. Pocket approvals.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="fleet-gpu-mobile-n3"><p><img src="assets/fleet-model-servers.webp" class="compare-shot" alt="Fleet Model Servers managing llama.cpp builds, GPUs, and Hugging Face models"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="fleet-gpu-mobile-n4"><p>Fleet Model Servers</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="fleet-gpu-mobile-n5"><p>Auto-install the right <code>llama.cpp</code> build for each GPU, download Hugging Face models, and use any remote fleet GPU as if it ran locally.</p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="fleet-gpu-mobile-n7"><p><img src="assets/mobile.webp" class="compare-shot" alt="Three phones showing live CodeAlta sessions, timelines, and model controls"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="fleet-gpu-mobile-n8"><p>On Your Phone</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="fleet-gpu-mobile-n9"><p>Scan a QR code over your own Tailscale network to follow timelines, steer sessions, switch models, and approve permissions away from your desk.</p>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="34" data-slide-id="surfaces" data-active="false">
+<section class="slide-root" data-slide-id="surfaces" data-layout="compare" data-recipe="two-column" data-tone="surface" data-transition="fade" data-ds-mode="light">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>35 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="surfaces-n1"><h1>Same agents. Every way you work.</h1>
+</div>
+  </div>
+  <div class="slot-left" data-slot="left">
+<div class="slide-node" data-alta-id="surfaces-n3"><p><img src="assets/desktop-home.webp" class="compare-shot" alt="CodeAlta Desktop visual workspace with sessions and tools"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="surfaces-n4"><p>CodeAlta Desktop (<code>alta</code>)</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="surfaces-n5"><p>Visual workspace for sessions, code, terminals, live reviews, artifacts, and fleet administration.</p>
+</div>
+  </div>
+  <div class="slot-right" data-slot="right">
+<div class="slide-node" data-alta-id="surfaces-n7"><p><img src="assets/tui-home.png" class="compare-shot" alt="CodeAlta TUI running keyboard-first in a terminal"></p>
+</div>
+<div class="slide-node eyebrow" data-alta-id="surfaces-n8"><p>CodeAlta TUI (<code>altatui</code>)</p>
+</div>
+<div class="slide-node compare-copy" data-alta-id="surfaces-n9"><p>Keyboard-first terminal interface sharing the exact same <code>~/.alta</code> profile, providers, and sessions.</p>
+</div>
+  </div>
+  <div class="slide-frame" data-alta-id="surfaces-note" style="left:96px;top:892px;width:1728px;height:68px;z-index:0;">
+<div class="slide-node" data-alta-id="surfaces-n10"><div class="surfaces-bar center"><b>One harness, five programs:</b> <code>alta</code> (Desktop) · <code>altatui</code> (TUI) · <code>altacli</code> (Scripts, CI &amp; ACP) · <code>altanode</code> (Headless host) · <code>altaserver</code> (Encrypted relay)</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="35" data-slide-id="more" data-active="false">
+<section class="slide-root" data-slide-id="more" data-layout="cards" data-recipe="content" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>36 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="more-n1"><h1>And so much <span class="grad">more.</span></h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div class="chips cloud" data-alta-id="more-n2"><div class="slide-node" data-alta-id="more-n3"><p><span class="chip on">Plan mode</span><span class="chip">Session notes</span><span class="chip">Delayed reminders</span><span class="chip">Background jobs</span><span class="chip">Message bookmarks</span><span class="chip on">Context usage meter</span><span class="chip">Smart compaction</span><span class="chip">Archived sessions</span><span class="chip">Built-in documentation</span><span class="chip on">Vega-Lite charts &amp; LaTeX</span><span class="chip">Diagram viewer</span><span class="chip">Images in prompts</span><span class="chip">File &amp; issue mentions</span><span class="chip">Disk usage analyzer</span><span class="chip on">Cloud Claude Code handoff</span><span class="chip">OpenTelemetry traces</span><span class="chip">Tool hooks</span><span class="chip">Command palette</span><span class="chip">In-app logs</span><span class="chip on">Config recovery</span></p>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="36" data-slide-id="start" data-active="false">
+<section class="slide-root" data-slide-id="start" data-layout="content" data-recipe="content" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <header class="slide-chrome-header"><span></span><img class="slide-chrome-logo" src="assets/codealta-logo.svg" alt="" /></header>
+  <footer class="slide-chrome-footer"><span>codealta.io</span><span>37 / 38</span></footer>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="start-n1"><h1>Three steps to your first session.</h1>
+</div>
+  </div>
+  <div class="slot-default" data-slot="default">
+<div data-alta-id="start-n2" data-steps="true"><div class="slide-node" data-alta-id="start-n3"><ol>
+<li data-step="1"><strong>Install CodeAlta</strong> One command, everything included — Desktop, CLI, and built-in tools. Then type <code>alta</code>.</li>
+<li data-step="2"><strong>Connect a provider</strong> Sign in with a subscription, paste an API key, or point to a local <code>llama.cpp</code> server.</li>
+<li data-step="3"><strong>Open a project</strong> Pick a repository, send your first prompt, and inspect the work as it happens.</li>
+</ol>
+</div>
+</div>
+<div class="cmds col mt-md" data-alta-id="start-n4"><div class="slide-node" data-alta-id="start-n5"><div class="cmd plain"><i>$</i> curl -fsSL https://codealta.io/install.sh | sh<small>macOS · Linux</small></div>
+<div class="cmd plain"><i>&gt;</i> irm https://codealta.io/install.ps1 | iex<small>Windows</small></div>
+</div>
+</div>
+  </div>
+</section>
+    </div>
+    <div class="deck-slide" data-idx="37" data-slide-id="closing" data-active="false">
+<section class="slide-root" data-slide-id="closing" data-layout="hero" data-recipe="title" data-tone="surface" data-transition="fade" data-ds-mode="dark">
+  <div class="slide-shader-bg" data-alta-id="closing-bg" data-layout-capture="island" data-layout-capture-isolated="true" data-shader-preset="custom" data-shader-speed="0.4" data-shader-intensity="0.66" data-still-ms="4000" data-shader-glsl="ZmxvYXQgYmxvYih2ZWMyIHV2LCB2ZWMyIGMsIGZsb2F0IHIpIHsgcmV0dXJuIHNtb290aHN0ZXAociwgMC4wLCBsZW5ndGgodXYgLSBjKSk7IH0Kdm9pZCBtYWluKCkgewogIGZsb2F0IHQgPSB1X3RpbWUgKiB1X3NwZWVkICsgMy4wOwogIHZlYzIgdXYgPSB2X3V2OwogIGZsb2F0IGFyID0gdV9yZXNvbHV0aW9uLnggLyBtYXgodV9yZXNvbHV0aW9uLnksIDEuMCk7CiAgdmVjMiBwID0gdmVjMih1di54ICogYXIsIHV2LnkpOwogIHZlYzMgY29sID0gbWl4KHZlYzMoMC4wODIsIDAuMDQ3LCAwLjIwMCksIHZlYzMoMC4wMzUsIDAuMDgyLCAwLjExNCksIHV2LnggKiAwLjYgKyB1di55ICogMC40KTsKICBjb2wgKz0gdmVjMygwLjY1OSwgMC4zMzMsIDAuOTY5KSAqIGJsb2IocCwgdmVjMigwLjIyICogYXIgKyAwLjEwICogc2luKHQgKiAwLjYpLCAwLjY4ICsgMC4wOSAqIGNvcyh0ICogMC43KSksIDAuNzYpICogMC4zNCAqIHVfaW50ZW5zaXR5OwogIGNvbCArPSB2ZWMzKDAuMzEwLCAwLjI3NSwgMC44OTgpICogYmxvYihwLCB2ZWMyKDAuNTAgKiBhciArIDAuMTIgKiBjb3ModCAqIDAuNSksIDAuNDAgKyAwLjEwICogc2luKHQgKiAwLjkpKSwgMC44MikgKiAwLjQyICogdV9pbnRlbnNpdHk7CiAgY29sICs9IHZlYzMoMC4wMDAsIDAuODIwLCAxLjAwMCkgKiBibG9iKHAsIHZlYzIoMC44MCAqIGFyICsgMC4wOSAqIHNpbih0ICogMC44ICsgMS4yKSwgMC42MiArIDAuMDggKiBjb3ModCAqIDAuNCkpLCAwLjcyKSAqIDAuMzAgKiB1X2ludGVuc2l0eTsKICBnbF9GcmFnQ29sb3IgPSB2ZWM0KGNvbCwgMS4wKTsKfQ==" style="opacity:1;">
+    <canvas class="slide-shader-canvas" width="1920" height="1080" aria-hidden="true"></canvas>
+  </div>
+  <div class="slot-kicker" data-slot="kicker">
+<div class="slide-node" data-alta-id="closing-n2"><div class="brand" data-enter="pop"><img src="assets/codealta-logo.svg" alt="CodeAlta logo"><span class="wordmark">Code<b>Alta</b></span></div>
+</div>
+  </div>
+  <div class="slot-title" data-slot="title">
+<div class="slide-node" data-alta-id="closing-n3"><h1>Your next idea<br><span class="grad">starts here.</span></h1>
+</div>
+  </div>
+  <div class="slot-subtitle" data-slot="subtitle">
+<div class="slide-node" data-alta-id="closing-n4"><p>Install CodeAlta. Connect a provider. Open a project.</p>
+</div>
+  </div>
+  <div class="slot-meta" data-slot="meta">
+<div class="slide-node" data-alta-id="closing-n6"><div class="cmd" data-enter="rise" style="--enter-delay:240ms"><i>$</i> curl -fsSL https://codealta.io/install.sh | sh</div>
+<div class="trust"><span><b>codealta.io</b></span><span>github.com/CodeAlta/CodeAlta</span><span>Open source · BSD-2-Clause · Built with .NET</span></div>
+</div>
+  </div>
+</section>
+    </div>
+  </main>
+  <div class="deck-blackout" id="deck-blackout" data-on="false"></div>
+  <div class="deck-jump" id="deck-jump" data-open="false" role="dialog" aria-label="Jump to slide">
+    <label for="deck-jump-input">Go to slide</label>
+    <input id="deck-jump-input" type="number" min="1" step="1" />
+  </div>
+  <div class="deck-hud" id="deck-hud"></div>
+  <script>
+  (() => {
+    const vp = document.getElementById('deck-viewport');
+    const slides = Array.from(document.querySelectorAll('.deck-slide'));
+    const hud = document.getElementById('deck-hud');
+    const blackout = document.getElementById('deck-blackout');
+    const jumpBox = document.getElementById('deck-jump');
+    const jumpInput = document.getElementById('deck-jump-input');
+    const w = Number(vp.dataset.w) || 1920, h = Number(vp.dataset.h) || 1080;
+    let idx = 0, step = 0;
+
+    // Auto-assign sequential data-step on list items inside ::: steps containers.
+    for (const slideEl of slides) {
+      let autoStep = 1;
+      for (const stepsBox of slideEl.querySelectorAll('[data-steps="true"]')) {
+        for (const li of stepsBox.querySelectorAll('li')) {
+          if (!li.hasAttribute('data-step')) li.setAttribute('data-step', String(autoStep++));
+        }
+      }
+    }
+
+    const maxStepOf = (slideEl) => {
+      let max = 0;
+      for (const el of slideEl.querySelectorAll('[data-step]')) {
+        const v = Number(el.getAttribute('data-step'));
+        if (Number.isFinite(v) && v > max) max = v;
+      }
+      return max;
+    };
+
+    const applySteps = (slideEl, currentStep) => {
+      for (const el of slideEl.querySelectorAll('[data-step]')) {
+        const s = Number(el.getAttribute('data-step')) || 0;
+        if (s > currentStep) {
+          el.setAttribute('data-step-state', 'hidden');
+          el.setAttribute('aria-hidden', 'true');
+        } else if (s === currentStep) {
+          el.setAttribute('data-step-state', 'current');
+          el.removeAttribute('aria-hidden');
+        } else {
+          el.setAttribute('data-step-state', 'past');
+          el.removeAttribute('aria-hidden');
+        }
+      }
+    };
+
+    const collectUniqueMatchRects = (slideEl) => {
+      const counts = new Map();
+      const rects = new Map();
+      for (const el of slideEl.querySelectorAll('[data-match]')) {
+        const k = el.getAttribute('data-match');
+        if (!k) continue;
+        counts.set(k, (counts.get(k) || 0) + 1);
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) rects.set(k, r);
+      }
+      for (const [k, c] of counts) {
+        if (c !== 1) rects.delete(k);
+      }
+      return rects;
+    };
+
+    const runTransition = (prevSlide, nextSlide, prevRects, direction) => {
+      if (!prevSlide || !nextSlide || prevSlide === nextSlide) return;
+      if (document.documentElement.dataset.motionPaused === 'true') return;
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const trans = (nextSlide.querySelector('.slide-root')?.getAttribute('data-transition') || 'none').toLowerCase();
+      if (trans === 'none') return;
+      const scale = Math.min(window.innerWidth / w, window.innerHeight / h) || 1;
+
+      if (trans === 'magic' && prevRects && prevRects.size > 0) {
+        const nextCounts = new Map();
+        const nextEls = Array.from(nextSlide.querySelectorAll('[data-match]'));
+        for (const el of nextEls) {
+          const k = el.getAttribute('data-match');
+          if (k) nextCounts.set(k, (nextCounts.get(k) || 0) + 1);
+        }
+        let animatedPairs = 0;
+        for (const el of nextEls) {
+          const k = el.getAttribute('data-match');
+          if (!k || nextCounts.get(k) !== 1) continue;
+          const from = prevRects.get(k);
+          if (!from) continue;
+          const to = el.getBoundingClientRect();
+          if (to.width <= 0 || to.height <= 0) continue;
+          const dx = (from.left - to.left) / scale;
+          const dy = (from.top - to.top) / scale;
+          const sx = from.width / to.width;
+          const sy = from.height / to.height;
+          el.animate([
+            { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, transformOrigin: 'top left' },
+            { transform: 'none', transformOrigin: 'top left' }
+          ], { duration: 480, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+          animatedPairs++;
+        }
+        if (animatedPairs > 0) return;
+        // Degrade cleanly to fade when no valid unique matched pair exists.
+      }
+
+      if (trans === 'push') {
+        const offset = direction < 0 ? '-100%' : '100%';
+        nextSlide.animate([
+          { transform: `translateX(${offset})`, opacity: 0.9 },
+          { transform: 'translateX(0)', opacity: 1 }
+        ], { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+        return;
+      }
+
+      // fade (and magic fallback)
+      nextSlide.animate([
+        { opacity: 0 },
+        { opacity: 1 }
+      ], { duration: 300, easing: 'ease-out' });
+    };
+
+    const getState = () => {
+      const active = slides[idx];
+      const maxS = active ? maxStepOf(active) : 0;
+      return {
+        type: 'codealta.slides.present.state',
+        slideId: active ? (active.dataset.slideId || '') : '',
+        index: idx,
+        step,
+        maxStep: maxS,
+        slideCount: slides.length,
+        blackout: blackout.getAttribute('data-on') === 'true',
+        paused: document.documentElement.dataset.motionPaused === 'true',
+      };
+    };
+
+    const publishState = () => {
+      const state = getState();
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(state, '*');
+        }
+      } catch {}
+      return state;
+    };
+
+    const fit = () => {
+      const s = Math.min(window.innerWidth / w, window.innerHeight / h);
+      vp.style.transform = `scale(${s})`;
+    };
+    const show = (nextIdx, nextStep = 0) => {
+      if (!slides.length) { hud.textContent = '0 / 0'; return publishState(); }
+      const prevIdx = idx;
+      const prevSlide = slides[prevIdx];
+      // Measure outgoing geometry BEFORE changing visibility so Magic Move FLIP has real non-zero bounds!
+      const prevRects = prevSlide && prevIdx !== nextIdx ? collectUniqueMatchRects(prevSlide) : null;
+      idx = Math.max(0, Math.min(slides.length - 1, nextIdx));
+      const active = slides[idx];
+      const maxS = maxStepOf(active);
+      step = Math.max(0, Math.min(maxS, nextStep));
+      slides.forEach((el, i) => el.setAttribute('data-active', i === idx ? 'true' : 'false'));
+      applySteps(active, step);
+      if (prevSlide && prevSlide !== active) {
+        runTransition(prevSlide, active, prevRects, idx >= prevIdx ? 1 : -1);
+      }
+      document.dispatchEvent(new CustomEvent('codealta:slide-changed', { detail: { index: idx, slideId: active.dataset.slideId } }));
+      hud.textContent = maxS > 0 ? `${idx + 1} / ${slides.length} · step ${step}/${maxS}` : `${idx + 1} / ${slides.length}`;
+      return publishState();
+    };
+    const advance = () => {
+      if (!slides.length) return getState();
+      const maxS = maxStepOf(slides[idx]);
+      if (step < maxS) return show(idx, step + 1);
+      if (idx < slides.length - 1) return show(idx + 1, 0);
+      return publishState();
+    };
+    const retreat = () => {
+      if (!slides.length) return getState();
+      if (step > 0) return show(idx, step - 1);
+      if (idx > 0) return show(idx - 1, maxStepOf(slides[idx - 1]));
+      return publishState();
+    };
+    const togglePauseMotion = (explicit) => {
+      const next = typeof explicit === 'boolean' ? explicit : document.documentElement.dataset.motionPaused !== 'true';
+      document.documentElement.dataset.motionPaused = next ? 'true' : 'false';
+      return publishState();
+    };
+    const setBlackout = (explicit) => {
+      const next = typeof explicit === 'boolean' ? explicit : blackout.getAttribute('data-on') !== 'true';
+      blackout.setAttribute('data-on', next ? 'true' : 'false');
+      return publishState();
+    };
+    const closeJump = () => {
+      jumpBox.setAttribute('data-open', 'false');
+      jumpInput.blur();
+    };
+    const openJump = () => {
+      if (!slides.length) return;
+      jumpInput.max = String(slides.length);
+      jumpInput.value = String(idx + 1);
+      jumpBox.setAttribute('data-open', 'true');
+      jumpInput.focus();
+      jumpInput.select();
+    };
+    jumpInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const n = Number(jumpInput.value);
+        if (Number.isInteger(n) && n >= 1 && n <= slides.length) show(n - 1, 0);
+        closeJump();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeJump();
+      }
+    });
+    jumpInput.addEventListener('blur', closeJump);
+    window.addEventListener('resize', fit);
+    // The position and the pointer show while the pointer moves; two seconds later the slide is alone again.
+    let idleTimer = 0;
+    let toldAt = 0;
+    const embedded = window.parent && window.parent !== window;
+    if (embedded) hud.style.display = 'none';
+    const wake = () => {
+      // The window that shows the player has its own controls: it is told that the pointer moves, at most twice a second.
+      if (embedded && Date.now() - toldAt > 400) {
+        toldAt = Date.now();
+        try { window.parent.postMessage({ type: 'codealta.slides.present.activity' }, '*'); } catch {}
+      }
+      hud.setAttribute('data-show', 'true');
+      document.documentElement.dataset.pointerIdle = 'false';
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        hud.setAttribute('data-show', 'false');
+        document.documentElement.dataset.pointerIdle = 'true';
+      }, 2000);
+    };
+    window.addEventListener('pointermove', wake, { passive: true });
+    window.addEventListener('pointerdown', wake, { passive: true });
+    const handleCommand = (msg) => {
+      if (!msg) return getState();
+      if (msg.cmd === 'next') return advance();
+      if (msg.cmd === 'prev') return retreat();
+      if (msg.cmd === 'blackout') return setBlackout(typeof msg.on === 'boolean' ? msg.on : undefined);
+      if (msg.cmd === 'pauseMotion') return togglePauseMotion(typeof msg.paused === 'boolean' ? msg.paused : undefined);
+      if (msg.cmd === 'jump') {
+        const targetIdx = typeof msg.slideId === 'string'
+          ? slides.findIndex(s => s.dataset.slideId === msg.slideId)
+          : Number(msg.index);
+        if (targetIdx >= 0 && targetIdx < slides.length) return show(targetIdx, Number(msg.step) || 0);
+      }
+      return publishState();
+    };
+    window.__codealtaPresentCommand = handleCommand;
+    window.__codealtaPresentState = getState;
+    window.addEventListener('message', (e) => {
+      if (e.source !== window.parent) return;
+      const msg = e.data;
+      if (!msg || msg.type !== 'codealta.slides.present.command') return;
+      handleCommand(msg);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (jumpBox.getAttribute('data-open') === 'true') return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        try { if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'codealta.slides.present.exit' }, '*'); } catch {}
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ' || e.key === 'PageDown' || e.key === 'Enter') { e.preventDefault(); advance(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Backspace') { e.preventDefault(); retreat(); }
+      else if (e.key === 'Home') { e.preventDefault(); show(0, 0); }
+      else if (e.key === 'End') { e.preventDefault(); show(slides.length - 1, 0); }
+      else if (e.key === 'b' || e.key === 'B' || e.key === '.') { setBlackout(); }
+      else if (e.key === 'p' || e.key === 'P') { togglePauseMotion(); }
+      else if (e.key === 'g' || e.key === 'G') { e.preventDefault(); openJump(); }
+    });
+    fit();
+    show(0, 0);
+  })();
+  </script>
+<script>
+(() => {
+  const nodes = Array.from(document.querySelectorAll('.slide-shader-bg'));
+  if (!nodes.length) return;
+  const VS = `
+    attribute vec2 a_pos;
+    varying vec2 v_uv;
+    void main() {
+      v_uv = a_pos * 0.5 + 0.5;
+      gl_Position = vec4(a_pos, 0.0, 1.0);
+    }
+  `;
+  const HEADER = `
+    precision mediump float;
+    varying vec2 v_uv;
+    uniform float u_time;
+    uniform vec2 u_resolution;
+    uniform sampler2D u_image;
+    uniform float u_hasImage;
+    uniform float u_speed;
+    uniform float u_intensity;
+    uniform vec3 u_colorA;
+    uniform vec3 u_colorB;
+    uniform vec3 u_accent;
+    vec2 imgUv(vec2 uv) { return vec2(uv.x, 1.0 - uv.y); }
+  `;
+  const PRESETS = {
+    aurora: HEADER + `
+      void main() {
+        float t = u_time * u_speed;
+        vec2 uv = v_uv;
+        float w1 = sin(uv.x * 3.8 + t * 0.9 + sin(uv.y * 2.5 - t * 0.5));
+        float w2 = cos(uv.y * 4.4 - t * 0.7 + cos(uv.x * 3.1 + t * 0.4));
+        float band = smoothstep(-0.6, 0.9, (w1 + w2) * 0.5);
+        if (u_hasImage > 0.5) {
+          vec2 disp = vec2(w1, w2) * 0.012 * u_intensity;
+          vec3 col = texture2D(u_image, clamp(imgUv(uv) + disp, 0.001, 0.999)).rgb;
+          col = mix(col, col + u_accent * (0.28 * u_intensity), band * 0.65);
+          gl_FragColor = vec4(col, 1.0);
+        } else {
+          vec3 base = mix(u_colorA, u_colorB, uv.y);
+          vec3 glow = mix(base, u_accent, band * 0.45 * u_intensity);
+          gl_FragColor = vec4(glow, 1.0);
+        }
+      }
+    `,
+    ripple: HEADER + `
+      void main() {
+        float t = u_time * u_speed;
+        vec2 p = v_uv - vec2(0.5);
+        float d = length(p);
+        float wave = sin(d * 24.0 - t * 3.2) * exp(-d * 2.2);
+        vec2 offset = normalize(p + vec2(0.0001)) * wave * 0.018 * u_intensity;
+        if (u_hasImage > 0.5) {
+          vec3 col = texture2D(u_image, clamp(imgUv(v_uv) + offset, 0.001, 0.999)).rgb;
+          col += vec3(0.10, 0.14, 0.18) * max(0.0, wave) * u_intensity;
+          gl_FragColor = vec4(col, 1.0);
+        } else {
+          vec3 col = mix(u_colorA, u_colorB, clamp(v_uv.y + wave * 0.25, 0.0, 1.0));
+          col = mix(col, u_accent, max(0.0, wave) * 0.6 * u_intensity);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      }
+    `,
+    kenburns: HEADER + `
+      void main() {
+        float t = u_time * u_speed * 0.14;
+        float zoom = 1.0 + (0.08 + 0.06 * sin(t)) * u_intensity;
+        vec2 pan = vec2(sin(t * 0.8), cos(t * 0.6)) * 0.035 * u_intensity;
+        vec2 uv = (v_uv - 0.5) / zoom + 0.5 + pan;
+        float vig = smoothstep(0.95, 0.25, length(v_uv - 0.5));
+        if (u_hasImage > 0.5) {
+          vec3 col = texture2D(u_image, clamp(imgUv(uv), 0.001, 0.999)).rgb;
+          col *= mix(0.78, 1.06, vig);
+          gl_FragColor = vec4(col, 1.0);
+        } else {
+          vec3 col = mix(u_colorA, u_colorB, uv.y) * mix(0.85, 1.1, vig);
+          col += u_accent * (0.14 * vig * u_intensity);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      }
+    `,
+    mesh: HEADER + `
+      void main() {
+        float t = u_time * u_speed;
+        vec2 uv = v_uv;
+        vec2 q = vec2(
+          sin(uv.x * 3.0 + t * 0.7) * cos(uv.y * 2.5 - t * 0.5),
+          cos(uv.x * 2.2 - t * 0.6) * sin(uv.y * 3.4 + t * 0.8)
+        );
+        if (u_hasImage > 0.5) {
+          vec3 col = texture2D(u_image, clamp(imgUv(uv + q * 0.015 * u_intensity), 0.001, 0.999)).rgb;
+          col = mix(col, mix(u_colorB, u_accent, 0.5 + 0.5 * q.x), 0.18 * u_intensity);
+          gl_FragColor = vec4(col, 1.0);
+        } else {
+          float m1 = smoothstep(-0.8, 0.8, q.x);
+          float m2 = smoothstep(-0.8, 0.8, q.y);
+          vec3 col = mix(u_colorA, u_colorB, m1);
+          col = mix(col, u_accent, m2 * 0.42 * u_intensity);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      }
+    `,
+    waves: HEADER + `
+      void main() {
+        float t = u_time * u_speed;
+        vec2 uv = v_uv;
+        float r1 = sin(uv.x * 5.0 + t * 1.1) * 0.08 * u_intensity;
+        float r2 = sin(uv.x * 8.0 - t * 0.8 + 1.5) * 0.05 * u_intensity;
+        float ribbon = smoothstep(0.06, 0.0, abs(uv.y - 0.52 - r1)) + smoothstep(0.05, 0.0, abs(uv.y - 0.36 - r2)) * 0.65;
+        if (u_hasImage > 0.5) {
+          vec3 col = texture2D(u_image, clamp(imgUv(uv + vec2(0.0, r1 * 0.18)), 0.001, 0.999)).rgb;
+          col += u_accent * ribbon * 0.35 * u_intensity;
+          gl_FragColor = vec4(col, 1.0);
+        } else {
+          vec3 col = mix(u_colorA, u_colorB, uv.y);
+          col = mix(col, u_accent, clamp(ribbon * 0.5, 0.0, 0.75));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      }
+    `
+  };
+
+  const parseCssRgb = (raw, fallback) => {
+    if (!raw) return fallback;
+    const s = raw.trim();
+    if (s.startsWith('#')) {
+      const h = s.slice(1);
+      if (h.length === 3) return [parseInt(h[0]+h[0],16)/255, parseInt(h[1]+h[1],16)/255, parseInt(h[2]+h[2],16)/255];
+      if (h.length >= 6) return [parseInt(h.slice(0,2),16)/255, parseInt(h.slice(2,4),16)/255, parseInt(h.slice(4,6),16)/255];
+    }
+    const m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+    if (m) return [Number(m[1])/255, Number(m[2])/255, Number(m[3])/255];
+    return fallback;
+  };
+
+  // A role of the slide can be any CSS color (a tone mixes it with color-mix, a design system may give oklch):
+  // the browser computes it on a probe and a 1x1 canvas turns it into sRGB bytes.
+  const resolveCssColor = (scope, varName, fallback) => {
+    try {
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;color:var(' + varName + ')';
+      scope.appendChild(probe);
+      const computed = getComputedStyle(probe).color;
+      probe.remove();
+      const pixel = document.createElement('canvas');
+      pixel.width = 1; pixel.height = 1;
+      const ctx = pixel.getContext('2d');
+      if (!ctx || !computed) return fallback;
+      ctx.fillStyle = '#010203';
+      ctx.fillStyle = computed;
+      if (ctx.fillStyle === '#010203' && !/^rgb\(\s*1,\s*2,\s*3\s*\)$/.test(computed)) return parseCssRgb(computed, fallback);
+      ctx.fillRect(0, 0, 1, 1);
+      const d = ctx.getImageData(0, 0, 1, 1).data;
+      return [d[0] / 255, d[1] / 255, d[2] / 255];
+    } catch {
+      return fallback;
+    }
+  };
+
+  let frozen = false;
+  let frozenOverrideMs = null;
+  const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const activeInstances = new Map();
+
+  const disposeInstance = (host) => {
+    const inst = activeInstances.get(host);
+    if (!inst) return;
+    activeInstances.delete(host);
+    try {
+      const lose = inst.gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+    } catch {}
+  };
+
+  const initInstance = (host, forceWebGl) => {
+    if (activeInstances.has(host)) return activeInstances.get(host);
+    const canvas = host.querySelector('.slide-shader-canvas');
+    if (!canvas) return null;
+    const poster = host.querySelector('.slide-shader-poster');
+    if (reducedMotion && !forceWebGl && poster && poster.getAttribute('src')) {
+      canvas.style.display = 'none';
+      return null;
+    }
+    const gl = canvas.getContext('webgl', { alpha: false, antialias: true, preserveDrawingBuffer: true });
+    if (!gl) { canvas.style.display = 'none'; return null; }
+    canvas.style.display = '';
+    const preset = (host.dataset.shaderPreset || 'aurora').toLowerCase();
+    let fsSource = PRESETS[preset] || PRESETS.aurora;
+    if (host.dataset.shaderGlsl && host.dataset.shaderAllowCustom !== 'false') {
+      try {
+        const decoded = atob(host.dataset.shaderGlsl);
+        if (decoded.length <= 16384 && !/while\s*\(/i.test(decoded)) {
+          fsSource = decoded.includes('uniform float u_time') ? decoded : (HEADER + '\n' + decoded);
+        }
+      } catch {}
+    }
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { gl.deleteShader(sh); return null; }
+      return sh;
+    };
+    const vs = compile(gl.VERTEX_SHADER, VS);
+    let fs = compile(gl.FRAGMENT_SHADER, fsSource);
+    if (!fs && fsSource !== PRESETS.aurora) fs = compile(gl.FRAGMENT_SHADER, PRESETS.aurora);
+    if (!vs || !fs) { canvas.style.display = 'none'; return null; }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { canvas.style.display = 'none'; return null; }
+    gl.useProgram(prog);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+    const locPos = gl.getAttribLocation(prog, 'a_pos');
+    gl.enableVertexAttribArray(locPos);
+    gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
+
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([15, 23, 42, 255]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    const colorScope = host.closest('.slide-root') || document.body;
+    const inst = {
+      host, canvas, gl, prog, tex,
+      hasImage: 0,
+      speed: Number(host.dataset.shaderSpeed) || 0.6,
+      intensity: Number(host.dataset.shaderIntensity) || 0.5,
+      stillMs: Number(host.dataset.stillMs) || 1500,
+      colorA: resolveCssColor(colorScope, '--slide-surface', [0.06, 0.09, 0.16]),
+      colorB: resolveCssColor(colorScope, '--slide-surface-alt', [0.12, 0.16, 0.24]),
+      accent: resolveCssColor(colorScope, '--slide-accent', [0.22, 0.74, 0.97]),
+      uTime: gl.getUniformLocation(prog, 'u_time'),
+      uRes: gl.getUniformLocation(prog, 'u_resolution'),
+      uImg: gl.getUniformLocation(prog, 'u_image'),
+      uHasImg: gl.getUniformLocation(prog, 'u_hasImage'),
+      uSpeed: gl.getUniformLocation(prog, 'u_speed'),
+      uIntensity: gl.getUniformLocation(prog, 'u_intensity'),
+      uColorA: gl.getUniformLocation(prog, 'u_colorA'),
+      uColorB: gl.getUniformLocation(prog, 'u_colorB'),
+      uAccent: gl.getUniformLocation(prog, 'u_accent'),
+      textureReady: Promise.resolve(),
+    };
+
+    const draw = (tSec) => {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.useProgram(prog);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (inst.uImg) gl.uniform1i(inst.uImg, 0);
+      if (inst.uTime) gl.uniform1f(inst.uTime, tSec);
+      if (inst.uRes) gl.uniform2f(inst.uRes, canvas.width, canvas.height);
+      if (inst.uHasImg) gl.uniform1f(inst.uHasImg, inst.hasImage);
+      if (inst.uSpeed) gl.uniform1f(inst.uSpeed, inst.speed);
+      if (inst.uIntensity) gl.uniform1f(inst.uIntensity, inst.intensity);
+      if (inst.uColorA) gl.uniform3fv(inst.uColorA, inst.colorA);
+      if (inst.uColorB) gl.uniform3fv(inst.uColorB, inst.colorB);
+      if (inst.uAccent) gl.uniform3fv(inst.uAccent, inst.accent);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    };
+    inst.draw = draw;
+
+    const imgSrc = host.dataset.shaderImage || host.dataset.shaderPoster || poster?.getAttribute('src');
+    if (imgSrc) {
+      inst.textureReady = new Promise((resolve) => {
+        const img = new Image();
+        if (!imgSrc.startsWith('data:')) img.crossOrigin = 'anonymous';
+        const done = () => resolve();
+        img.onload = () => {
+          try {
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+            inst.hasImage = 1;
+            draw((frozen ? (frozenOverrideMs ?? inst.stillMs) : inst.stillMs) / 1000);
+          } catch {}
+          done();
+        };
+        img.onerror = done;
+        img.src = imgSrc;
+        setTimeout(done, 4000);
+      });
+    }
+
+    activeInstances.set(host, inst);
+    return inst;
+  };
+
+  const isHostActive = (host) => {
+    const slideWrap = host.closest('.deck-slide');
+    return !slideWrap || slideWrap.getAttribute('data-active') !== 'false';
+  };
+
+  const syncActiveShaders = () => {
+    if (frozen) return;
+    for (const host of nodes) {
+      if (isHostActive(host)) {
+        const inst = initInstance(host, false);
+        if (inst) inst.draw((reducedMotion ? inst.stillMs : 0) / 1000);
+      } else {
+        disposeInstance(host);
+      }
+    }
+  };
+
+  const isPaused = () => frozen || reducedMotion || document.documentElement.dataset.motionPaused === 'true' || document.visibilityState === 'hidden';
+  const renderActive = (nowMs) => {
+    for (const inst of activeInstances.values()) {
+      if (!frozen && !isHostActive(inst.host)) continue;
+      const t = frozen ? (frozenOverrideMs ?? inst.stillMs) / 1000 : (reducedMotion ? inst.stillMs / 1000 : nowMs / 1000);
+      inst.draw(t);
+    }
+  };
+
+  // Freeze every shader across all slides at its deterministic still time (or explicit override) and keep frozen until resumed.
+  window.__codealtaFreezeShadersAsync = async (globalStillMs) => {
+    frozen = true;
+    frozenOverrideMs = typeof globalStillMs === 'number' && Number.isFinite(globalStillMs) ? globalStillMs : null;
+    for (const host of nodes) {
+      const inst = initInstance(host, true);
+      if (!inst) continue;
+      await inst.textureReady;
+      const targetMs = frozenOverrideMs !== null ? frozenOverrideMs : inst.stillMs;
+      inst.draw(targetMs / 1000);
+      // Bake deterministic WebGL frame into poster <img> so PDF/@media print renders exact shader output without exceeding WebGL context limits.
+      try {
+        const dataUrl = inst.canvas.toDataURL('image/png');
+        let poster = host.querySelector('.slide-shader-poster');
+        if (!poster) {
+          poster = document.createElement('img');
+          poster.className = 'slide-shader-poster';
+          poster.alt = '';
+          poster.setAttribute('aria-hidden', 'true');
+          host.insertBefore(poster, inst.canvas);
+        }
+        poster.setAttribute('src', dataUrl);
+      } catch {}
+      // Release context on multi-slide decks after baking so 50+ shader slides never hit the browser WebGL context cap!
+      if (nodes.length > 4 && !isHostActive(host)) disposeInstance(host);
+    }
+    return true;
+  };
+
+  window.__codealtaResumeShaders = () => {
+    frozen = false;
+    frozenOverrideMs = null;
+    syncActiveShaders();
+  };
+
+  window.__codealtaSeekShaders = (stillMs) => {
+    void window.__codealtaFreezeShadersAsync(stillMs);
+  };
+
+  document.addEventListener('codealta:slide-changed', syncActiveShaders);
+  window.addEventListener('beforeprint', () => { void window.__codealtaFreezeShadersAsync(null); });
+
+  const start = performance.now();
+  syncActiveShaders();
+  if (!reducedMotion) {
+    const tick = (now) => {
+      if (!isPaused()) renderActive(now - start);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+})();
+</script>
+</body>
+</html>

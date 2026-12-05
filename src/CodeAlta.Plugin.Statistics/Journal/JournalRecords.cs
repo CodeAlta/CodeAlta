@@ -479,6 +479,9 @@ internal sealed class SystemPromptRecord : JournalRecord
 
     /// <summary>Gets or sets the approximate tokens of the whole.</summary>
     public long ApproxTokens { get; set; }
+
+    /// <summary>Gets or sets the skills automatically bound by the session's agent prompt, scoped by source when known (for example <c>builtin/artifact-page</c>).</summary>
+    public List<string>? BoundSkills { get; set; }
 }
 
 /// <summary>

@@ -80,13 +80,25 @@ public sealed partial class SessionRuntimeService
 
     private async Task<SessionArchiveResult> SetSessionArchivedBodyAsync(string sessionId, bool archived, bool withChildren, Func<string, bool> ownerBusy)
     {
-        var family = SessionFamily(sessionId, await ListStoredSessionsAsync().ConfigureAwait(false));
+        var projects = await _projectCatalog.LoadAsync(CancellationToken.None).ConfigureAwait(false);
+        var archivedProjects = projects.Where(static project => project.Archived).Select(static project => project.Id).ToHashSet(StringComparer.Ordinal);
+        var stored = await ListStoredSessionsAsync().ConfigureAwait(false);
+        var byId = stored.ToDictionary(static session => session.SessionId, StringComparer.OrdinalIgnoreCase);
+        var family = SessionFamily(sessionId, stored);
         if (family.Count == 0) return SessionArchiveResult.Refused("session_missing");
+        bool InArchivedProject(string id) => byId.TryGetValue(id, out var descriptor)
+            && descriptor.Kind == SessionViewKind.ProjectSession
+            && !string.IsNullOrWhiteSpace(descriptor.ProjectRef)
+            && archivedProjects.Contains(descriptor.ProjectRef);
+        // Sessions of an archived project are read-only: refuse a direct change, and never mutate archived-project descendants.
+        if (InArchivedProject(family[0])) return SessionArchiveResult.Refused("archived_project", family[0]);
+        var targets = (withChildren ? family : [family[0]]).Where(id => !InArchivedProject(id)).ToArray();
         if (archived)
         {
             // The sessions below one that is archived alone report to it: none of them may be at work either.
             foreach (var member in family)
             {
+                if (InArchivedProject(member)) continue;
                 if (ownerBusy(member) || RefuseIfHeldElsewhere(member) is not null) return SessionArchiveResult.Refused("session_in_use", member);
                 var refusal = await GetActorForWork(member).QueryAsync(token => new ValueTask<string?>(ArchiveRefusalAsync(member, token)), CancellationToken.None)
                     .ConfigureAwait(false);
@@ -95,7 +107,7 @@ public sealed partial class SessionRuntimeService
         }
 
         var changed = new List<string>();
-        foreach (var member in withChildren ? family : [family[0]])
+        foreach (var member in targets)
         {
             string status;
             try
@@ -141,6 +153,9 @@ public sealed partial class SessionRuntimeService
         {
             if (archived && await ArchiveRefusalAsync(sessionId, token).ConfigureAwait(false) is { } refusal) return refusal;
             if (await ResolveOwnedSessionBodyAsync(sessionId, token).ConfigureAwait(false) is not { } session) return "session_missing";
+            if (session.Kind == SessionViewKind.ProjectSession && !string.IsNullOrWhiteSpace(session.ProjectRef)
+                && (await _projectCatalog.GetByIdAsync(session.ProjectRef, token).ConfigureAwait(false))?.Archived == true)
+                return "archived_project";
             // Read as it is, never as a blank state: what the session chose (its mode, its queue) is written back with it.
             var local = await _sessionViewCatalog.JournalStore.ReadLatestStateAsync(sessionId, session.CreatedAt, token).ConfigureAwait(false)
                 ?? new SessionViewLocalState();

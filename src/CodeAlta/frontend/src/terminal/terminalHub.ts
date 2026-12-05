@@ -196,10 +196,14 @@ export function createTerminalHub(api: TerminalsApi, timers: Timers = { set: (ru
       sizes.set(id, { columns, rows });
       void size(id);
     },
-    /** Creates a terminal in the folder of a session, of a project, or of the user. */
-    async create(projectId: string | null, sessionId: string | null, integration = true, profile: string | null = null) {
+    /**
+     * Creates a terminal in the folder of a session, of a project, or of the user. Without a session, `checkout` names a
+     * checkout of the repository of the project, where its next session works: the terminal starts in the folder of the
+     * project there.
+     */
+    async create(projectId: string | null, sessionId: string | null, integration = true, profile: string | null = null, checkout: string | null = null) {
       if (!epoch) return { status: "unavailable", terminal: null };
-      const reply = await api.create({ expectedEpoch: epoch, projectId, sessionId, profile, columns: null, rows: null, integration }, { timeoutMilliseconds: 20_000 });
+      const reply = await api.create({ expectedEpoch: epoch, projectId, sessionId, profile, columns: null, rows: null, integration, checkout }, { timeoutMilliseconds: 20_000 });
       // The terminal is listed at once: the host says so too, a moment before or after.
       const created = reply.terminal;
       if (reply.status === "ok" && created && !list.some(terminal => terminal.id === created.id)) {

@@ -26,14 +26,14 @@ export type SessionSettingsApi = Readonly<{
  * The catalogs of the host for a session of a project (null for a chat) in a space (null for the one its project is
  * in, else the default one).
  */
-export function sessionSettingsApi(epoch: string, projectId: string | null, projectPath: string | null, spaceId: string | null): SessionSettingsApi {
+export function sessionSettingsApi(epoch: string, projectId: string | null, projectPath: string | null, spaceId: string | null, sessionKind: string | null = null): SessionSettingsApi {
   const options = (signal: AbortSignal) => ({ signal, timeoutMilliseconds: 15000 });
   return {
-    key: JSON.stringify([epoch, projectId, projectPath, spaceId]),
+    key: JSON.stringify([epoch, projectId, projectPath, spaceId, sessionKind]),
     tiers: { epoch, spaceId },
     models: (providerId, signal) => modelCatalog.models({ expectedEpoch: epoch, providerId }, options(signal))
       .then(reply => reply.status === "ok" ? { models: reply.models, order: reply.modelsOrder ?? null } : { models: [], order: null }),
-    prompts: signal => workspace.draftPrompts({ expectedHostEpoch: epoch, projectId, projectPath, spaceId }, options(signal))
+    prompts: signal => workspace.draftPrompts({ expectedHostEpoch: epoch, projectId, projectPath, spaceId, sessionKind }, options(signal))
       .then(reply => reply.status === "ok" ? { prompts: reply.prompts, defaultPromptId: reply.defaultPromptId } : null),
     permissionModes: (providerId, signal) => workspace.draftPermissionModes({ expectedHostEpoch: epoch, providerId }, options(signal))
       .then(reply => reply.status === "ok" ? { modes: reply.permissionModes, defaultMode: reply.defaultPermissionMode } : null),

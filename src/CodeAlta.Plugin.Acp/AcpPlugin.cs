@@ -18,6 +18,7 @@ public sealed class AcpPlugin : PluginBase
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
     private readonly Uri? _registryUri;
+    private string? _userDataDirectory;
     private string? _cacheRoot;
     private AcpRegistryCatalog? _catalog;
     private AcpModelCacheStore? _modelCache;
@@ -41,8 +42,15 @@ public sealed class AcpPlugin : PluginBase
         _registryUri = registryUri;
     }
 
+    /// <summary>Gets or initializes the folder of the data of CodeAlta, for tests; the host's by default.</summary>
+    internal string UserDataDirectory
+    {
+        get => _userDataDirectory ??= Context.Host.UserDataDirectory;
+        init => _userDataDirectory = value;
+    }
+
     /// <summary>Gets the folder of the cache of the plugin (<c>~/.alta/cache/acp</c>), shared by the normal and the developer instance.</summary>
-    internal string CacheRoot => _cacheRoot ??= Path.Combine(Context.Host.UserDataDirectory, "cache", "acp");
+    internal string CacheRoot => _cacheRoot ??= Path.Combine(UserDataDirectory, "cache", "acp");
 
     internal IAcpConnectionFactory ConnectionFactory { get; init; } = AcpProcessConnectionFactory.Instance;
 
@@ -74,10 +82,17 @@ public sealed class AcpPlugin : PluginBase
                 {
                     Description = "What starts the agent in ACP mode, such as --acp.",
                 },
+                new PluginProviderSetting(AcpAgentSettings.DataDirectoryKey, "Data folder", PluginProviderSettingKind.Path)
+                {
+                    Description = "Optional folder for this provider's cache, settings and account state (outside a sandbox; sandboxed sessions isolate each provider in its own sandbox home). Leave blank to use the agent's default folder.",
+                    Placeholder = "~/.alta/plugin-data/acp/<provider key>",
+                    OmitOnDuplicate = true,
+                },
                 new PluginProviderSetting(AcpAgentSettings.EnvironmentKey, "Environment", PluginProviderSettingKind.Map)
                 {
                     Description = "Variables set for the agent, also in a sandbox: a token or an API key signs it in there.",
                     Advanced = true,
+                    OmitOnDuplicate = true,
                 },
                 new PluginProviderSetting(AcpAgentSettings.SandboxHostsKey, "Hosts in a sandbox", PluginProviderSettingKind.List)
                 {
@@ -93,7 +108,33 @@ public sealed class AcpPlugin : PluginBase
             CreateRuntime = CreateRuntime,
             Account = new AcpAccount(ProbeDirectory, ConnectionFactory),
             Catalog = Catalog,
+            PrepareAdditionalInstance = PrepareAdditionalInstance,
         };
+    }
+
+    // Assigns a profile-scoped data folder and strips explicit profile flags from duplicated arguments so the copy
+    // does not keep pointing at the source account's profile.
+    internal IReadOnlyDictionary<string, object?> PrepareAdditionalInstance(string providerKey, IReadOnlyDictionary<string, object?> values)
+    {
+        var updates = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            [AcpAgentSettings.DataDirectoryKey] = AcpAgentSettings.DefaultDataDirectory(UserDataDirectory, providerKey),
+        };
+        if (values.TryGetValue(AcpAgentSettings.CommandKey, out var rawCommand) && rawCommand is string command && !string.IsNullOrWhiteSpace(command) &&
+            values.TryGetValue(AcpAgentSettings.ArgumentsKey, out var rawArgs) && rawArgs is IEnumerable<object?> items)
+        {
+            var arguments = items.OfType<string>().ToArray();
+            if (AntigravityCli.IsAcpServer(command, arguments))
+            {
+                var stripped = AntigravityCli.StripProfileFlags(arguments);
+                if (stripped.Count != arguments.Length)
+                {
+                    updates[AcpAgentSettings.ArgumentsKey] = stripped.Cast<object?>().ToArray();
+                }
+            }
+        }
+
+        return updates;
     }
 
     /// <inheritdoc />
@@ -162,6 +203,14 @@ public sealed class AcpPlugin : PluginBase
         else if (agent.UsesPackageRunner)
         {
             detail = $"{agent.CommandName} fetches the agent at its first start.";
+        }
+
+        if (agent.ResolveDataDirectory() is { } dataDirectory)
+        {
+            var folderDetail = AntigravityCliQuirks.Runs(agent)
+                ? $"Its data folder is {dataDirectory} (stores cache, settings and sign-in token separately from the default agy profile)."
+                : $"Its data folder is {dataDirectory}.";
+            detail = string.IsNullOrWhiteSpace(detail) ? folderDetail : $"{detail} {folderDetail}";
         }
 
         return Task.FromResult<PluginProviderDescription?>(new PluginProviderDescription(agent.CommandLine, detail));

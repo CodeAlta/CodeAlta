@@ -489,6 +489,31 @@ public sealed class CopilotDirectProviderTests
     }
 
     [TestMethod]
+    [DataRow(null, "company.ghe.com")]
+    [DataRow("company.ghe.com", "github.com")]
+    public async Task DeviceFlow_NeitherUsesNorExchangesACachedCredentialFromAnotherHost(string? cachedHost, string configuredHost)
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new CopilotDirectCredentialStore(temp.Path, "work");
+        await store.WriteAsync(new() { EnterpriseDomain = cachedHost, GitHubToken = "old-test", CopilotToken = "old-copilot-test",
+            CopilotApiBaseUri = "https://previous.example" }, default);
+        var requests = new List<(Uri?, string?)>();
+        using var http = new HttpClient(new StubHandler(request =>
+        {
+            requests.Add((request.RequestUri, request.Headers.Authorization?.ToString()));
+            return new HttpResponseMessage(HttpStatusCode.BadRequest);
+        }));
+        var login = new CopilotDirectLoginManager(http);
+        Assert.IsNull(await login.GetCredentialStatusAsync(new("work", temp.Path, configuredHost)));
+        var manager = new CopilotDirectAuthManager(new() { ProviderKey = "work", StateRootPath = temp.Path,
+            Auth = new() { EnterpriseDomain = configuredHost } }, http);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => manager.GetCredentialAsync(default).AsTask());
+        Assert.HasCount(1, requests);
+        Assert.AreEqual(new Uri($"https://{configuredHost}/login/device/code"), requests[0].Item1);
+        Assert.IsNull(requests[0].Item2, "Only a new, unauthenticated device login may be started.");
+    }
+
+    [TestMethod]
     public async Task CopilotDirectLoginManager_DeviceFlow_StoresCachedCredential()
     {
         using var temp = TestTempDirectory.Create();

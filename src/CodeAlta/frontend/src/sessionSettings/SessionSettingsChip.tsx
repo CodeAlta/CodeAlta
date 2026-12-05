@@ -117,7 +117,7 @@ export function SessionSettingsChip({ id, providers, choices, value, onChange, d
   const model = models.find(candidate => candidate.id === shown.modelId);
   const modelName = (candidate: SessionSettingsModel | undefined) => candidate ? candidate.name || candidate.id : undefined;
   const reasoning = reasoningShown(shown.reasoningEffort, model && { name: modelName(model)!, efforts: model.efforts, effortsComplete: model.effortsComplete });
-  const agentId = value.agentPromptId ?? choices.defaultPromptId;
+  const agentId = choices.prompts.some(p => p.id === value.agentPromptId) ? value.agentPromptId : choices.defaultPromptId;
   const agentName = choices.prompts.find(prompt => prompt.id === agentId)?.name ?? agentId ?? t(choices.loadingPrompts ? "Loading…" : "Default");
   // Without a default provider in the settings, the first enabled one is used: the list says so.
   const anyDefault = providers.some(candidate => candidate.isDefault);
@@ -139,7 +139,6 @@ export function SessionSettingsChip({ id, providers, choices, value, onChange, d
     agent={<HTMLSelect fill id={`composer-agent-${id}`} aria-label={t("Agent prompt")} value={agentId ?? ""} disabled={disabled || choices.prompts.length === 0}
       onChange={event => onChange({ ...value, agentPromptId: event.target.value === choices.defaultPromptId ? null : event.target.value || null })}>
       {!agentId && <option value="">{t(choices.loadingPrompts ? "Loading…" : "Default")}</option>}
-      {agentId && !choices.prompts.some(prompt => prompt.id === agentId) && <option value={agentId}>{agentId}</option>}
       {choices.prompts.map(prompt => <option key={prompt.id} value={prompt.id}>
         {prompt.id === choices.defaultPromptId && prompt.name !== t("Default") ? `${prompt.name} · ${t("Default")}` : prompt.name}</option>)}
     </HTMLSelect>}

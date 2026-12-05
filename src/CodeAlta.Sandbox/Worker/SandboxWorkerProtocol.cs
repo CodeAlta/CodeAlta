@@ -24,6 +24,8 @@ internal sealed record SandboxWorkerMessage
 
     public List<string>? WritableRoots { get; init; }
 
+    public List<string>? ProtectedRoots { get; init; }
+
     public string? Scratchpad { get; init; }
 
     public List<string>? TemporaryFolders { get; init; }

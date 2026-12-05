@@ -126,3 +126,39 @@ test("an image of the web is its alternative text, unless the text asks for its 
   assert.doesNotMatch(tracker, /href="javascript/, "only an address of the web is a picture");
   assert.doesNotMatch(tracker, /data-file-link="mark"[^>]*>shot/, "a picture of the web is no file");
 });
+
+test("fenced ::: containers (including nested) and <!-- slide --> directives carry parser-marked attributes", () => {
+  const parse = createMarkdownParser({ placeholderMark: "M" });
+  const source = [
+    '<!-- slide id="bench" layout="proof" section="Agents" -->',
+    "# Heading",
+    "",
+    ":::: slot {name=media}",
+    "::: chart {type=column}",
+    "| A | B |",
+    "| - | - |",
+    "| 1 | 2 |",
+    ":::",
+    "::::",
+    "",
+    "::: notes",
+    "Speaker notes with a fenced code block:",
+    "```md",
+    ":::",
+    "```",
+    ":::",
+  ].join("\n");
+  const html = parse(source);
+  assert.match(html, /<div data-container="M:slide" data-container-info="M:Agents · bench · proof"><\/div>/);
+  assert.match(html, /<div data-container="M:slot" data-container-info="M:\{name=media\}">/);
+  assert.match(html, /<div data-container="M:chart" data-container-info="M:\{type=column\}">/);
+  assert.match(html, /<table>/);
+  assert.match(html, /<div data-container="M:notes">/);
+  // The ::: inside the fenced markdown code block did not prematurely close ::: notes.
+  assert.match(html, /<code class="language-md">:::\n<\/code>/);
+
+  // Real compiler include syntax (`<!-- include src="..." -->`) renders as a slide divider, and unclosed `:::` stays linear.
+  const incHtml = parse('<!-- include src="slides/intro.md" -->\n\n::: unclosed\n::: also-unclosed\nPlain text');
+  assert.match(incHtml, /<div data-container="M:slide" data-container-info="M:include slides\/intro\.md"><\/div>/);
+  assert.match(incHtml, /Plain text/);
+});

@@ -14,12 +14,14 @@ public sealed class RpcChannelBudgetTests
     /// of a side question (<c>sideQuestion.ask</c>) is the channel of its panel: one at a time per session, for as long as it
     /// streams. A shell command of the prompt (<c>shellCommands.run</c>) holds a channel while it runs, four at most per session.
     /// A measurement of the disk usage (<c>diskUsage.scan</c>) holds one while it runs, and so does a clean of build output
-    /// (<c>diskUsage.clean</c>), one at a time, which may outlast the time a request may take.
+    /// (<c>diskUsage.clean</c>), one at a time, which may outlast the time a request may take. The artifacts a command asks
+    /// to show (<c>artifacts.watch</c>) are one channel of the page, the forty-first: the budget went from 40 to 48 with it.
+    /// What the budget keeps away from is what the host lets one page hold (<c>MaximumChannelsPerSession</c>, 512), far above.
     /// </summary>
-    private const int PageBudget = 40;
+    private const int PageBudget = 48;
 
     /// <summary>The channel methods the services offer today. A new one takes room from the budget: count it here.</summary>
-    private const int Offered = 40;
+    private const int Offered = 41;
 
     [TestMethod]
     public void TheChannelsOfTheServices_AreCounted_AndStayWithinThePageBudget()

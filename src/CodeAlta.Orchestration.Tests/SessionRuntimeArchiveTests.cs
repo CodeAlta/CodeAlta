@@ -231,6 +231,41 @@ public sealed class SessionRuntimeArchiveTests
         Assert.AreEqual("ok", await deleteProjectTask);
     }
 
+    [TestMethod]
+    public async Task ArchiveAndRestore_RefuseArchivedProjectSession_AndSkipArchivedProjectChildren()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var projects = new ProjectCatalog(fixture.Options);
+        var archivedDir = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(fixture.Project.ProjectPath)!, "archived-project")).FullName;
+        var archivedProject = await projects.UpsertFromPathAsync(archivedDir);
+
+        await fixture.CreateSessionAsync("writable-parent");
+        await fixture.CreateSessionInProjectAsync(archivedProject, "archived-child", parent: "writable-parent");
+
+        // Archive both while both projects are still writable.
+        var initialArchive = await fixture.Runtime.SetSessionArchivedAsync("writable-parent", archived: true, withChildren: true);
+        Assert.AreEqual("ok", initialArchive.Status);
+        CollectionAssert.AreEquivalent(new[] { "writable-parent", "archived-child" }, initialArchive.Changed.ToArray());
+
+        // Now archive the second project, making its sessions read-only.
+        var evidence = (await projects.ReadArchiveAsync(archivedProject.Id, archivedProject.ProjectPath))!;
+        Assert.AreEqual(ProjectDisplayNameRenameStatus.Updated,
+            await projects.SetArchivedAsync(archivedProject.Id, archivedProject.ProjectPath, evidence.SourcePath, evidence.Revision, expectedArchived: false, archived: true));
+
+        // Direct restore of a session in an archived project is refused.
+        var directRestore = await fixture.Runtime.SetSessionArchivedAsync("archived-child", archived: false, withChildren: true);
+        Assert.AreEqual("archived_project", directRestore.Status);
+        Assert.AreEqual("archived-child", directRestore.BlockingSessionId);
+        Assert.IsEmpty(directRestore.Changed);
+
+        // Restoring the writable parent with children restores only the writable parent and leaves the archived-project child archived.
+        var parentRestore = await fixture.Runtime.SetSessionArchivedAsync("writable-parent", archived: false, withChildren: true);
+        Assert.AreEqual("ok", parentRestore.Status);
+        CollectionAssert.AreEqual(new[] { "writable-parent" }, parentRestore.Changed.ToArray());
+        var childState = await fixture.Journal.ReadLatestStateAsync("archived-child", CreatedAt);
+        Assert.IsTrue(childState?.Archived, "Child in archived project must stay archived when writable parent is restored.");
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly TempDirectory _temp;
@@ -302,18 +337,21 @@ public sealed class SessionRuntimeArchiveTests
             return document.RootElement.GetProperty("raw").Clone();
         }
 
-        public async Task CreateSessionAsync(string id, string? parent = null, string? permissionMode = null, bool queued = false)
+        public Task CreateSessionAsync(string id, string? parent = null, string? permissionMode = null, bool queued = false)
+            => CreateSessionInProjectAsync(Project, id, parent, permissionMode, queued);
+
+        public async Task CreateSessionInProjectAsync(ProjectDescriptor project, string id, string? parent = null, string? permissionMode = null, bool queued = false)
         {
             var session = new SessionViewDescriptor
             {
-                SessionId = id, Kind = SessionViewKind.ProjectSession, ProviderId = "codex", ProviderKey = "codex", ProjectRef = Project.Id,
-                ParentSessionId = parent, WorkingDirectory = Project.ProjectPath, Title = id, SpaceId = "business",
+                SessionId = id, Kind = SessionViewKind.ProjectSession, ProviderId = "codex", ProviderKey = "codex", ProjectRef = project.Id,
+                ParentSessionId = parent, WorkingDirectory = project.ProjectPath, Title = id, SpaceId = "business",
                 Status = SessionViewStatus.Active, CreatedAt = CreatedAt, UpdatedAt = CreatedAt, LastActiveAt = CreatedAt,
             };
             await Journal.EnsureHeaderAsync(session);
             var store = Journal.CreateSessionStore();
             await store.UpsertSessionAsync(new() { SessionId = id, ProviderId = new("codex"), ProviderKey = "codex", ProtocolFamily = "codex",
-                WorkingDirectory = Project.ProjectPath, Title = id, ParentSessionId = parent, CreatedAt = CreatedAt, UpdatedAt = CreatedAt });
+                WorkingDirectory = project.ProjectPath, Title = id, ParentSessionId = parent, CreatedAt = CreatedAt, UpdatedAt = CreatedAt });
             var local = new SessionViewLocalState { ProviderKey = "codex", ParentSessionId = parent, PermissionMode = permissionMode };
             if (queued) local.QueuedPrompts.Add(new SessionViewQueuedPrompt { QueueItemId = "q1", Kind = "prompt", Prompt = "later", State = "queued" });
             await Journal.AppendStateAsync(session, local);

@@ -18,6 +18,23 @@ public sealed class PromptInheritanceFormatTests
     }
 
     [TestMethod]
+    public void TypedMetadataRoundTripsWithoutChangingAnOmittedTargetIntoAnOverride()
+    {
+        static PromptFileContent Read(string fields) => PromptFileFormat.Parse(PromptResourceKind.Agent, $"---\nname: Test\n{fields}\n---\nText");
+        var file = Read("abstract: false\ntargets:\n - artifact/acme.board\n - '*'\nskills: [brand-kit, layout]");
+        var copy = PromptFileFormat.Parse(PromptResourceKind.Agent, PromptFileFormat.Serialize(PromptResourceKind.Agent, file));
+        Assert.AreEqual(false, copy.IsAbstract);
+        CollectionAssert.AreEqual(new[] { "artifact/acme.board", "*" }, copy.Targets!.ToArray());
+        CollectionAssert.AreEqual(new[] { "brand-kit", "layout" }, copy.Skills.ToArray());
+        Assert.IsNull(Read("skills: false").Targets);
+        Assert.IsFalse(Read("skills: false").SkillsEnabled);
+        Assert.IsEmpty(Read("targets: []").Targets!);
+        Assert.ThrowsExactly<ArgumentException>(() => Read("targets: [artifact//slides]"));
+        Assert.ThrowsExactly<ArgumentException>(() => Read("abstract: sometimes"));
+        Assert.ThrowsExactly<ArgumentException>(() => Read("skills: [../outside]"));
+    }
+
+    [TestMethod]
     public void ThePromptsAnAgentPromptInherits_SurviveASaveOfItsFile()
     {
         var content = new PromptFileContent("MAUI Default", null, null, "Own.", false) { Inherits = ["default", "maui"] };

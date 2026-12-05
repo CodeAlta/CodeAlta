@@ -164,6 +164,24 @@ export function FileLink({ path, line, children }: { path: string; line?: number
   return <a className="plugin-file-link" href="#" title={path} onClick={event => { event.preventDefault(); alta.host.openFile(path, line ? { line } : undefined); }}>{label}</a>;
 }
 
+/**
+ * Registers a live view action handler inside an artifact editor script so agents and Code Mode scripts can invoke it
+ * through `alta artifact view do <ref> <action>`. No-op outside an artifact editor host.
+ */
+export function useArtifactAction(name: string, handler: (input: unknown) => unknown | Promise<unknown>): void {
+  const alta = useAlta();
+  const latest = useRef(handler);
+  latest.current = handler;
+  useEffect(() => {
+    if (!name) return undefined;
+    const runner = (input: unknown) => latest.current(input);
+    void alta.rpc.invoke("artifact.action.register", { name, handler: runner }).catch(() => { /* Not an artifact editor host. */ });
+    return () => {
+      void alta.rpc.invoke("artifact.action.unregister", { name, handler: runner }).catch(() => { });
+    };
+  }, [alta, name]);
+}
+
 /** A link that opens a session of the window. Its text is its children, or the title of the session. */
 export function SessionLink({ sessionId, children }: { sessionId: string; children?: ReactNode }) {
   const alta: Alta = useAlta();

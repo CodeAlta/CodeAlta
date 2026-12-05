@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deliverHostDrop, dropSurface, hostDropEvent, readHostDrop, type HostDropDetail } from "./hostDrops";
+import { deliverHostDrop, dropSurface, hostDropEvent, readHostDrop, slideHostDropEvent, type HostDropDetail, type SlideHostDropDetail } from "./hostDrops";
 import { attachmentLimits } from "./promptImages";
 
 const id = (n: number) => n.toString(16).padStart(32, "0");
@@ -153,4 +153,25 @@ test("a host drop counts an image by the PNG it becomes, and stops reading once 
   assert.deepEqual(result.problems, [{ name: "notes.txt", reason: "over_total" }, { name: "late.png", reason: "over_total" }]);
   const detail = left.surface.events[0].detail as HostDropDetail;
   assert.deepEqual(detail.files.map(file => [file.name, file.type, file.size]), [["shot.bmp", "image/png", png], ["rest.txt", "text/plain", mib - png]]);
+});
+
+test("a host drop of an image onto a focused slide stage delivers it to the slide target", async () => {
+  const events: CustomEvent[] = [];
+  const slideEl = {
+    isConnected: true,
+    getClientRects: () => [{ width: 800, height: 450 }],
+    closest: (selector: string) => selector === "[data-slide-drop-target]" ? slideEl : null,
+    dispatchEvent: (event: CustomEvent) => { events.push(event); return true; },
+  };
+  const root = { elementFromPoint: () => slideEl } as unknown as Document;
+  const res = await deliverHostDrop(
+    { x: 100, y: 100, folders: [], files: [{ id: id(7), name: "hero.png", size: 12 }, { id: id(8), name: "readme.txt", size: 5 }] },
+    async () => ({ status: "ok", mediaType: "image/png", base64: btoa("PNGDATA") }),
+    root,
+  );
+  assert.equal(res.delivered, true);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, slideHostDropEvent);
+  const detail = events[0].detail as SlideHostDropDetail;
+  assert.deepEqual(detail.files, [{ name: "hero.png", base64: btoa("PNGDATA") }]);
 });

@@ -1,6 +1,8 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
-using GitHub.Copilot;
-using GitHub.Copilot.Rpc;
+using Microsoft.Copilot;
+using Microsoft.Copilot.Rpc;
 
 namespace CodeAlta.Agent.Copilot;
 
@@ -53,23 +55,29 @@ public sealed class CopilotManagedSettingsReader
     /// cannot be reached. A token that cannot be resolved, or that the runtime resolves to no account, gives settings
     /// marked <see cref="CopilotManagedSettings.FailClosed"/> with the reason, without failing the other tokens.
     /// </summary>
-    /// <param name="gitHubTokens">The tokens, each the sign-in of a Copilot provider; empty for the computer alone.</param>
+    /// <param name="gitHubTokens">The github.com tokens; empty for the computer alone. Tokens from other hosts require the host overload.</param>
     /// <param name="cancellationToken">Stops the reading and the runtime.</param>
     /// <returns>The settings of each token, in the same order, or the one of the computer when no token is given.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="gitHubTokens"/> is null.</exception>
     /// <exception cref="InvalidOperationException">The runtime could not be started, or refused a request.</exception>
     /// <exception cref="OperationCanceledException">The reading was canceled.</exception>
-    public async Task<IReadOnlyList<CopilotManagedSettings>> ReadAsync(IReadOnlyList<string> gitHubTokens, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<CopilotManagedSettings>> ReadAsync(IReadOnlyList<string> gitHubTokens, CancellationToken cancellationToken)
+        => ReadAsync(CopilotDirectAuthUtilities.PublicHost, gitHubTokens, cancellationToken);
+
+    /// <summary>Resolves settings for tokens issued by one GitHub origin, in a runtime and cache bound to that host.</summary>
+    /// <param name="gitHubHost">The issuer's HTTPS origin or host name (github.com for public GitHub).</param>
+    /// <param name="gitHubTokens">Only tokens for that origin; empty to resolve the computer's settings.</param>
+    /// <param name="cancellationToken">Stops the reading and the runtime.</param>
+    /// <returns>One result per token in order, or a single device result if none are supplied.</returns>
+    /// <exception cref="ArgumentException">The host or a token is blank.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="gitHubTokens"/> is null.</exception>
+    /// <exception cref="InvalidOperationException">The origin is invalid or the runtime cannot answer.</exception>
+    /// <exception cref="OperationCanceledException">The reading was canceled.</exception>
+    public async Task<IReadOnlyList<CopilotManagedSettings>> ReadAsync(string gitHubHost, IReadOnlyList<string> gitHubTokens, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitHubTokens);
-        Directory.CreateDirectory(_home);
-        var client = new CopilotClient(new CopilotClientOptions
-        {
-            Connection = RuntimeConnection.ForStdio(_executable),
-            BaseDirectory = _home,
-            WorkingDirectory = _home,
-            UseLoggedInUser = false,
-        });
+        var options = CreateClientOptions(gitHubHost);
+        var client = new CopilotClient(options);
         await using (client.ConfigureAwait(false))
         {
             await client.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -87,7 +95,8 @@ public sealed class CopilotManagedSettingsReader
 
             if (gitHubTokens.Count == 0)
             {
-                settings.Add(CopilotManagedSettings.From(await client.Rpc.ManagedSettings.ResolveAsync(clientName: ClientName, cancellationToken: cancellationToken).ConfigureAwait(false)));
+                var request = new ManagedSettingsResolveRequest { ClientName = ClientName };
+                settings.Add(CopilotManagedSettings.From(await client.Rpc.ManagedSettings.ResolveAsync(request, cancellationToken).ConfigureAwait(false)));
             }
 
             foreach (var token in gitHubTokens)
@@ -95,8 +104,8 @@ public sealed class CopilotManagedSettingsReader
                 ArgumentException.ThrowIfNullOrWhiteSpace(token, nameof(gitHubTokens));
                 try
                 {
-                    var resolved = CopilotManagedSettings.From(await client.Rpc.ManagedSettings.ResolveAsync(gitHubToken: token.Trim(), clientName: ClientName,
-                        cancellationToken: cancellationToken).ConfigureAwait(false));
+                    var request = new ManagedSettingsResolveRequest { ClientName = ClientName, GitHubToken = token.Trim() };
+                    var resolved = CopilotManagedSettings.From(await client.Rpc.ManagedSettings.ResolveAsync(request, cancellationToken).ConfigureAwait(false));
                     // Without an account, only the computer was read: the policy of the account is not known.
                     settings.Add(resolved.Account is null ? resolved with { FailClosed = true, Diagnostics = [.. resolved.Diagnostics, "The account of a token could not be resolved."] } : resolved);
                 }
@@ -109,5 +118,33 @@ public sealed class CopilotManagedSettingsReader
 
             return preview is null ? settings : [.. settings.Select(resolved => resolved.Strictest(preview))];
         }
+    }
+
+    internal CopilotClientOptions CreateClientOptions(string gitHubHost)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gitHubHost);
+        var host = CopilotDirectAuthUtilities.NormalizeGitHubHost(gitHubHost);
+        var home = Directory.CreateDirectory(Path.Combine(_home, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(host))))).FullName;
+
+        // SDK 2.0.4 passes a replacement environment. Runtime 1.0.117 resolves both the token and the
+        // server policy using COPILOT_GH_HOST; COPILOT_DEBUG_GITHUB_API_URL overrides even that origin.
+        // Forward only system, transport and trust settings, never ambient auth or endpoint overrides.
+        var environment = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+        {
+            ["COPILOT_GH_HOST"] = host,
+            ["COPILOT_TELEMETRY_DISABLED"] = "true",
+        };
+        foreach (var name in (string[])["PATH", "HOME", "USERPROFILE", "SystemRoot", "ProgramData", "TEMP", "TMP", "TMPDIR",
+            "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+            "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"])
+        {
+            if (Environment.GetEnvironmentVariable(name) is { } value) environment[name] = value;
+        }
+        return new CopilotClientOptions
+        {
+            Mode = CopilotClientMode.Empty,
+            Runtime = RuntimeConnection.ForSpawnedStdio(path: _executable, environment: environment, workingDirectory: home, baseDirectory: home),
+            GitHub = new ClientGitHubOptions { UseLoggedInUser = false },
+        };
     }
 }

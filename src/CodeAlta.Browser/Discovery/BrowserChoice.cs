@@ -244,15 +244,23 @@ internal static class BrowserChoice
         var preferredNote = string.Empty;
         if (!string.IsNullOrWhiteSpace(preferred) && !string.Equals(preferred, "auto", StringComparison.OrdinalIgnoreCase))
         {
-            if (Find(usages, preferred) is { } chosen && chosen.Browser.Refusal(profile) is null)
+            if (Find(usages, preferred) is { } chosen)
             {
-                return new BrowserChoiceResult(chosen.Browser, BrowserChoiceSource.Settings, "preferred in Settings");
-            }
+                if (chosen.Browser.Refusal(profile) is null)
+                {
+                    return new BrowserChoiceResult(chosen.Browser, BrowserChoiceSource.Settings, "preferred in Settings");
+                }
 
-            preferredNote = Find(usages, preferred) is null ? $"; {preferred}, preferred in Settings, is not installed" : $"; {preferred}, preferred in Settings, cannot use this profile";
+                preferredNote = $"; {chosen.Browser.Name}, preferred in Settings, cannot use this profile";
+            }
+            else if (!string.Equals(preferred, "codealta", StringComparison.OrdinalIgnoreCase))
+            {
+                preferredNote = $"; {preferred}, preferred in Settings, is not installed";
+            }
         }
 
-        var candidates = usages.Where(usage => usage.Browser.Refusal(profile) is null).ToList();
+        // The browser built into the application is a choice of the user or of the session, never one made for them.
+        var candidates = usages.Where(usage => usage.Browser.Engine != BrowserEngine.Embedded && usage.Browser.Refusal(profile) is null).ToList();
         if (candidates.Count == 0)
         {
             refusal = usages.Count == 0

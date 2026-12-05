@@ -97,6 +97,9 @@ public sealed record AgentSessionViewStateMetadata(
     /// <summary>Gets the options of the session, or <see langword="null"/> for the defaults (<see cref="AgentSessionOptions"/>).</summary>
     public AgentSessionOptions? Options { get; init; }
 
+    /// <summary>Optional kind used to select the agent prompt of this session.</summary>
+    public string? SessionKind { get; init; }
+
     /// <summary>Gets how the session titles itself, or <see langword="null"/> when it follows the setting.</summary>
     public AgentSessionTitleMode? TitleMode { get; init; }
 
@@ -114,6 +117,12 @@ public sealed record AgentSessionViewStateMetadata(
     /// <see langword="null"/> for a session that never ran in the cloud.
     /// </summary>
     public AgentSessionCloud? Cloud { get; init; }
+
+    /// <summary>
+    /// Gets the labels of the session: the identifiers of labels for sessions, each once, in the order they were given;
+    /// <see langword="null"/> for none.
+    /// </summary>
+    public IReadOnlyList<string>? Labels { get; init; }
 }
 
 /// <summary>

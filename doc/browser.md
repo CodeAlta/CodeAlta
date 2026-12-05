@@ -8,12 +8,17 @@ what its tabs may reach.
 
 | Project | Role |
 | --- | --- |
-| `CodeAlta.Browser` | Headless and AOT-ready. Finding and choosing browsers, starting them and attaching to them, the CDP connection and its generated bindings, the BiDi driver, the in-page agent, the tools and their texts |
+| `CodeAlta.Browser` | Headless and AOT-ready. Finding and choosing browsers, starting them and attaching to them, the CDP connection and its generated bindings, the BiDi driver, the in-page agent, the tools and their texts, the print of one document (`PagePrinter`) |
 | `CodeAlta.Browser.Cdp.Generator` | Writes `Cdp/generated/*.gen.cs` from the protocol files of `ChromeDevTools/devtools-protocol` at a pinned revision, through a method map (`cdp-methods.json`): only the methods the drivers use are bound |
 | `CodeAlta.Plugin.Browser` | The built-in plugin `browser` (desktop and `altacli`): `alta browser`, the tools of a session, consent, the sandbox, settings, the status item |
 
 The hosts give the plugin what only they know through `BrowserPluginHost`: the folder of a session, its sandbox (as a
 `SessionSandboxReach` of the runtime), how to ask its user, the ports of CodeAlta.
+
+The artifact exporters (`CodeAlta.Plugin.Artifacts`) use one public entry of the library, `PagePrinter`, to write a
+page as PDF or PNG. It starts a headless Chromium for one document and ends it with the print, apart from the
+browsers of sessions: the document is served from the loopback by a server that is also the only proxy of that
+browser, which resolves no name and loads no extension, and the whole print has one time limit.
 
 ## Drivers
 
