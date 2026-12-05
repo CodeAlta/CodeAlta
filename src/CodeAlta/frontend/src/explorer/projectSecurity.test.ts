@@ -100,8 +100,8 @@ test("a sub-project whose repository is pseudonymized is not made normal by itse
   assert.deepEqual(calls, ["secure p1 false"]);
   // A host that refuses says why, as before.
   assert.deepEqual(await makeProjectNormal(host({ secure: "write_failed" }).api, epoch, "p1"), { status: "write_failed" });
-  // The message of the form names the repository, in every language.
-  const message = "This project is still pseudonymized: its repository says so. Stop pseudonymizing the repository to stop it here.";
+  // The message of the form has its text in every language.
+  const message = "This project is still pseudonymized: a project that contains it says so. Stop pseudonymizing that project to stop it here.";
   for (const locale of locales) if (locale !== "en") assert.notEqual(translate(locale, message), message, locale);
 });
 

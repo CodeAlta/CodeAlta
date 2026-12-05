@@ -122,7 +122,7 @@ export async function saveProjectSecurity(api: ProjectSecurityApi, epoch: string
 
 /**
  * Makes a project normal again: its next sessions send what they hold; those that were confidential stay so. A
- * sub-project whose repository is pseudonymized stays so once its own choice is gone: that is `still_secured`, no success.
+ * sub-project of a pseudonymized project or repository stays so once its own choice is gone: that is `still_secured`, no success.
  */
 export async function makeProjectNormal(api: ProjectSecurityApi, epoch: string, projectId: string): Promise<ProjectSecurityOutcome> {
   const answer = await api.setProjectSecure({ expectedHostEpoch: epoch, projectId, secure: false }, timeout).catch(() => null);

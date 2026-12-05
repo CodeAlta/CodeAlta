@@ -82,7 +82,7 @@ test("the menu of a project offers its pseudonymization only while the Pseudonym
     await press(button("Stop pseudonymizing…"));
     await until(`!!${button("Stop pseudonymizing")}`, "the question before it stops");
     await press(button("Stop pseudonymizing"));
-    await until(`[...${form}.querySelectorAll('[role="alert"]')].some(alert => alert.textContent.includes('still pseudonymized: its repository says so'))`, "the form says that the project is still pseudonymized, and why");
+    await until(`[...${form}.querySelectorAll('[role="alert"]')].some(alert => alert.textContent.includes('still pseudonymized: a project that contains it says so'))`, "the form says that the project is still pseudonymized, and why");
     assert.equal(await evaluate(`!!${form}.querySelector('.project-security-confirm')`), false, "the question is not asked again");
     assert.equal(await evaluate(`pseudonymizerFixture.state.secure.has('project')`), true);
     assert.equal(await evaluate(`[...document.querySelectorAll('.bp6-toast')].some(toast => toast.textContent.includes('no longer pseudonymized'))`), false, "nothing says it stopped");
