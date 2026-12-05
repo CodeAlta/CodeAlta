@@ -33,7 +33,49 @@ public sealed class ConfidentialSessionTests
 
         Assert.AreEqual(0, provider.Requests.Count, "Nothing reaches the provider.");
         Assert.IsTrue(await host.RuntimeService.IsConfidentialAsync(session, CancellationToken.None));
-        _ = failure;
+        // The user is told what is the case, the project, and what to do about it.
+        StringAssert.Contains(await ToldAsync(host, session, failure), SessionRuntimeService.ProjectPseudonymizedPluginOffMessage);
+    }
+
+    [TestMethod]
+    public async Task ASessionThatStaysConfidential_WithoutAPlugin_SaysThatTheSessionIs_NotItsProject()
+    {
+        await using var root = new HeadlessTestRoot();
+        Pseudonymize(root.ProjectRoot);
+        var provider = new ScriptedTurnProvider();
+        var host = await root.CreateHostAsync(provider);
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        var session = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Confidential");
+        // It sends pseudonyms once, which records that it is confidential.
+        host.RuntimeService.ProviderBoundaryOf = _ => new ReplacingBoundary();
+        provider.Turns.Enqueue(ScriptedTurnProvider.Reply($"Bonjour {Token}."));
+        await host.RuntimeService.SendAsync(session, options, new AgentSendOptions { Input = AgentInput.Text($"Le dossier de M. {Name}") }).WithinAsync(TestDeadlines.Hang);
+        Assert.AreEqual(1, provider.Requests.Count);
+
+        // The project stops being pseudonymized and the plugin is turned off: the session stays confidential.
+        File.Delete(Path.Combine(root.ProjectRoot, ".alta", "config.toml"));
+        host.RuntimeService.ProviderBoundaryOf = _ => null;
+        Exception? failure = null;
+        try
+        {
+            await host.RuntimeService.SendAsync(session, options, new AgentSendOptions { Input = AgentInput.Text("La suite") }).WithinAsync(TestDeadlines.Hang);
+        }
+        catch (Exception exception) when (exception is not AssertFailedException)
+        {
+            failure = exception;
+        }
+
+        Assert.AreEqual(1, provider.Requests.Count, "Nothing more reaches the provider.");
+        var told = await ToldAsync(host, session, failure);
+        StringAssert.Contains(told, SessionRuntimeService.SessionConfidentialPluginOffMessage);
+        Assert.IsFalse(told.Contains(SessionRuntimeService.ProjectPseudonymizedPluginOffMessage, StringComparison.Ordinal), "Its project is not pseudonymized any more.");
+    }
+
+    // What the user is told of a turn that sent nothing: what the send threw, and what the session recorded.
+    private static async Task<string> ToldAsync(CodeAlta.Orchestration.Hosting.CodeAltaHost host, SessionViewDescriptor session, Exception? failure)
+    {
+        var history = await host.RuntimeService.TryReadStoredHistoryAsync(session);
+        return failure + "\n" + string.Join("\n", (history ?? []).Select(static @event => @event.ToJson()));
     }
 
     [TestMethod]

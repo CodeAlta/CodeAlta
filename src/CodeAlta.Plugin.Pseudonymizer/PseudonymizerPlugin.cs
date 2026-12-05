@@ -143,6 +143,9 @@ public sealed partial class PseudonymizerPlugin : PluginBase
     }
 
     /// <inheritdoc />
+    public override bool GivesProviderBoundaries => true;
+
+    /// <inheritdoc />
     public override IAgentProviderBoundary? GetProviderBoundary(PluginProviderBoundaryContext context)
     {
         ArgumentNullException.ThrowIfNull(context);

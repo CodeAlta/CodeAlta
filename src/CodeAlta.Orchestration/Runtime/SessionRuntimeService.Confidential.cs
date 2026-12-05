@@ -6,9 +6,16 @@ namespace CodeAlta.Orchestration.Runtime;
 
 public sealed partial class SessionRuntimeService
 {
-    /// <summary>What a confidential session that cannot pseudonymize what it sends tells the user: nothing was sent.</summary>
-    internal const string PseudonymizerNotReadyMessage =
-        "This project is pseudonymized and the Pseudonymizer plugin is off: turn it on in Settings > Plugins. Nothing was sent.";
+    /// <summary>What a session of a pseudonymized project tells the user when no plugin pseudonymizes: nothing was sent.</summary>
+    internal const string ProjectPseudonymizedPluginOffMessage =
+        "The project of this session is pseudonymized and the Pseudonymizer plugin is off: turn it on in Settings > Plugins. Nothing was sent.";
+
+    /// <summary>
+    /// What a session that is confidential while its project is not pseudonymized (it sent pseudonyms once, or comes from
+    /// a session that is confidential) tells the user when no plugin pseudonymizes: nothing was sent.
+    /// </summary>
+    internal const string SessionConfidentialPluginOffMessage =
+        "This session stays confidential, as it or the session it comes from was pseudonymized, and the Pseudonymizer plugin is off: turn it on in Settings > Plugins. Nothing was sent.";
 
     /// <summary>What a session whose project configuration cannot be read tells the user: nothing was sent.</summary>
     internal const string ProjectConfigurationUnreadableMessage =
@@ -74,6 +81,19 @@ public sealed partial class SessionRuntimeService
         }
 
         return new ConfidentialLineage(Recorded: false, projects);
+    }
+
+    // Whether the project of the session itself asks for pseudonyms now; false when it does not, or cannot be read.
+    private async ValueTask<bool> ProjectPseudonymizesAsync(SessionViewDescriptor session, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return _configStore.ReadProjectPseudonymized((await ResolveProjectAsync(session, cancellationToken).ConfigureAwait(false))?.ProjectPath) == true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return false;
+        }
     }
 
     // What the session asks at each request whether it is confidential, and for its boundary then. It is built even while
@@ -167,7 +187,10 @@ public sealed partial class SessionRuntimeService
                 _recorded = true;
             }
 
-            return owner.ProviderBoundaryOf?.Invoke(scope) ?? throw new AgentProviderBoundaryException(PseudonymizerNotReadyMessage);
+            if (owner.ProviderBoundaryOf?.Invoke(scope) is { } boundary) return boundary;
+            // No plugin pseudonymizes: the user is told why the session asks for it, its project or its own past.
+            throw new AgentProviderBoundaryException(await owner.ProjectPseudonymizesAsync(session, cancellationToken).ConfigureAwait(false)
+                ? ProjectPseudonymizedPluginOffMessage : SessionConfidentialPluginOffMessage);
         }
     }
 }

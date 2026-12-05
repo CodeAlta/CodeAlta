@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Catalog;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using CodeAlta.Plugins;
 using CodeAlta.Plugins.Abstractions;
@@ -177,6 +178,39 @@ public sealed class ProviderBoundaryTests
     }
 
     [TestMethod]
+    public async Task APluginLimitedToOtherSpaces_IsNamed_WhenASessionOfAnotherSpaceAsksForItsBoundary()
+    {
+        using var temp = TestTempDirectory.Create();
+        foreach (var type in new[] { typeof(BoundaryPlugin), typeof(RefusingPlugin) })
+        {
+            var registry = new PluginContributionRegistry();
+            var active = await ActivateAsync(type, registry, temp.Path);
+            // The plugin is given to the space "work" alone, under the id the configuration names it by.
+            var id = PluginContributionRegistry.PluginIdOf(active.Descriptor.RuntimeKey, active.SourcePackage?.PackageId);
+            var adapter = new PluginContributionAdapterService(registry) { SpaceAssignments = () => SpaceAssignments.Parse($"[plugins.\"{id}\"]\nspaces = [\"work\"]\n") };
+            Assert.IsFalse(adapter.IsAvailableInSpace(id, active.RuntimeContext.Scope, "home"), id);
+            var bridge = new PluginOrchestrationBridge(adapter, () => [active]);
+            SessionToolHookScope Session(string? space) => new("session", "project", temp.Path, space);
+
+            if (type == typeof(BoundaryPlugin))
+            {
+                Assert.IsNotNull(bridge.GetProviderBoundary(Session("work")), "A session of its space gets its boundary.");
+                // In another space the plugin runs and does not answer: turning it on would change nothing.
+                var refused = Assert.ThrowsExactly<AgentProviderBoundaryException>(() => bridge.GetProviderBoundary(Session("home")));
+                Assert.AreEqual("This session is confidential, and the Boundary fixture plugin is limited to other spaces: give it the space of this session in Settings > Plugins. Nothing was sent.",
+                    refused.Message);
+            }
+            else
+            {
+                // A plugin that does not say that it gives boundaries is not named: no plugin pseudonymizes, as far as the host knows.
+                Assert.IsNull(bridge.GetProviderBoundary(Session("home")));
+            }
+
+            await active.DeactivateAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [TestMethod]
     public async Task WhatAPluginRefuses_KeepsItsMessage_AndAPluginThatFailsIsNamed()
     {
         using var temp = TestTempDirectory.Create();
@@ -319,6 +353,8 @@ public sealed class ProviderBoundaryTests
     [Plugin("boundary-fixture", DisplayName = "Boundary fixture")]
     public sealed class BoundaryPlugin : PluginBase
     {
+        public override bool GivesProviderBoundaries => true;
+
         public override IAgentProviderBoundary? GetProviderBoundary(PluginProviderBoundaryContext context) => new ReplacingBoundary();
     }
 

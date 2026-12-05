@@ -41,9 +41,12 @@ public sealed partial class PluginOrchestrationBridge
     /// the session give (<see cref="PluginBase.GetProviderBoundary"/>), asked at each request.
     /// </summary>
     /// <param name="scope">The session.</param>
-    /// <returns>The boundary; <see langword="null"/> when no running plugin that applies to the session gives one.</returns>
+    /// <returns>The boundary; <see langword="null"/> when no running plugin gives boundaries to the sessions of this project.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="scope"/> is <see langword="null"/>.</exception>
-    /// <exception cref="AgentProviderBoundaryException">Two plugins give one, or a plugin failed to: the session sends nothing.</exception>
+    /// <exception cref="AgentProviderBoundaryException">
+    /// Two plugins give one, a plugin failed to, or the plugin that gives boundaries is not given to the space of the
+    /// session: the session sends nothing.
+    /// </exception>
     public IAgentProviderBoundary? GetProviderBoundary(SessionToolHookScope scope)
     {
         ArgumentNullException.ThrowIfNull(scope);
@@ -56,8 +59,9 @@ public sealed partial class PluginOrchestrationBridge
         };
         IAgentProviderBoundary? found = null;
         // The plugins the tool hooks of the session are run for: a plugin of another project or space is not asked.
-        var applicable = _adapter.GetApplicableActivePlugins(_getActivePlugins(),
-            new PluginAdapterOperationOptions { ProjectId = scope.ProjectId, ProjectPath = scope.WorkingDirectory, SessionId = scope.SessionId, SpaceId = scope.SpaceId });
+        var running = _getActivePlugins();
+        var options = new PluginAdapterOperationOptions { ProjectId = scope.ProjectId, ProjectPath = scope.WorkingDirectory, SessionId = scope.SessionId, SpaceId = scope.SpaceId };
+        var applicable = _adapter.GetApplicableActivePlugins(running, options).ToArray();
         foreach (var active in applicable)
         {
             if (active.Instance is not { } plugin) continue;
@@ -81,7 +85,13 @@ public sealed partial class PluginOrchestrationBridge
             found = boundary;
         }
 
-        return found;
+        if (found is not null || scope.SpaceId is null) return found;
+        // A plugin that pseudonymizes runs, and only the space of the session keeps it from this one: turning it on would
+        // change nothing, giving it the space does. It is not asked for a boundary: it says itself that it gives some.
+        var elsewhere = _adapter.GetApplicableActivePlugins(running, options with { SpaceId = null })
+            .FirstOrDefault(active => active.Instance is { GivesProviderBoundaries: true } && !applicable.Contains(active));
+        return elsewhere is null ? null : throw new AgentProviderBoundaryException(
+            $"This session is confidential, and the {elsewhere.Descriptor.DisplayName ?? elsewhere.Descriptor.TypeName} plugin is limited to other spaces: give it the space of this session in Settings > Plugins. Nothing was sent.");
     }
 
     private sealed class PluginToolInterceptor(PluginOrchestrationBridge bridge, SessionToolHookScope scope) : AgentToolInterceptor

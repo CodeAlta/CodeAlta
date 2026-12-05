@@ -89,6 +89,7 @@ People, contact details (emails, phone numbers, postal codes) and identifiers (b
 A pseudonymized session sends nothing it could not pseudonymize. The turn stops with a message that says why, when:
 
 - the Pseudonymizer plugin is off: turn it on in **Settings > Plugins**, also to stop pseudonymizing the project;
+- the plugin is given to other [spaces](../spaces.md#what-a-space-has) only: give it the space of the session in **Settings > Plugins**;
 - the model of the project's language is not downloaded yet: the session's **Pseudonymizer** item offers the download;
 - the model cannot run, or a part of the request cannot be analyzed;
 - the project's `.alta/config.toml` cannot be read, so CodeAlta cannot tell whether the project is pseudonymized;

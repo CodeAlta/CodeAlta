@@ -398,6 +398,14 @@ public abstract class PluginBase : IAsyncDisposable
         return null;
     }
 
+    /// <summary>
+    /// Gets whether the plugin gives boundaries (<see cref="GetProviderBoundary"/>), without being asked for one. A
+    /// confidential session the plugin does not apply to, as one of a space the plugin is not given to, is then told that,
+    /// in the place of being told that no plugin pseudonymizes. A plugin that overrides
+    /// <see cref="GetProviderBoundary"/> returns <see langword="true"/>.
+    /// </summary>
+    public virtual bool GivesProviderBoundaries => false;
+
     /// <summary>Gets the time CodeAlta waits for a hook of a plugin by default: 10 seconds.</summary>
     public static TimeSpan DefaultHookTimeout { get; } = TimeSpan.FromSeconds(10);
 

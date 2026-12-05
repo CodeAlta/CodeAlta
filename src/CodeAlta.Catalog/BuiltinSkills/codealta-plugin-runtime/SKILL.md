@@ -68,7 +68,7 @@ Pass the API type to `alta plugin api`, then read `plugin.cs` in the linked samp
 | Code Mode library script | `GetScripts()` | `PluginScriptContribution` | [automation-trigger](samples/automation-trigger/) |
 | Credential provider | `GetCredentialProviders()` | `PluginCredentialProviderContribution` | [Credential providers](https://codealta.io/docs/plugins/developers/#credential-providers) |
 | Model provider | `GetModelProviders()` | `PluginModelProviderContribution` | — |
-| Confidential-session provider boundary | `GetProviderBoundary` | `PluginProviderBoundaryContext` | — |
+| Confidential-session provider boundary | `GetProviderBoundary`, with `GivesProviderBoundaries` returning `true` | `PluginProviderBoundaryContext` | — |
 | Tool hook | `OnToolCallAsync`, `OnToolResultAsync` | `PluginToolCallContext`, `PluginToolResultContext` | [Tool hooks: complete PowerShell check sample](https://codealta.io/docs/plugins/developers/#tool-hooks) |
 | Run start or end hook | `OnBeforeAgentRunAsync`, `OnAgentRunEndedAsync` | `PluginBeforeAgentRunContext`, `PluginAgentRunEndedContext` | [Continue after a run](https://codealta.io/docs/plugins/developers/#continue-after-a-run) |
 | Event observer | `OnAgentEventAsync` | `PluginAgentEventContext` | [Contribution points and hooks](https://codealta.io/docs/plugins/developers/#contribution-points-and-hooks) |
