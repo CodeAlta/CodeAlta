@@ -30,6 +30,9 @@ public sealed class CodeAltaHostOptions
     /// </remarks>
     public string? StateRoot { get; init; }
 
+    /// <summary>Gets whether this host is the developer instance, independently of its state root.</summary>
+    public bool IsDeveloper { get; init; }
+
     /// <summary>
     /// Gets how the host reads and writes the configuration of the user (<see cref="CatalogOptions.Config"/>): the file as
     /// it is by default; overlays, a strict reading or no write for a process such as the command line.

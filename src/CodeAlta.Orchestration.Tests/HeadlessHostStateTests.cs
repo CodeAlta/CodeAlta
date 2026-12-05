@@ -1,6 +1,9 @@
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
+using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
+using CodeAlta.Plugins;
+using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Orchestration.Tests;
 
@@ -12,6 +15,53 @@ namespace CodeAlta.Orchestration.Tests;
 [TestClass]
 public sealed class HeadlessHostStateTests
 {
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AHostReportsDeveloperModeOnlyWhenExplicit(bool developer)
+    {
+        await using var root = new HeadlessTestRoot();
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = root.GlobalRoot,
+            StateRoot = root.StateRoot,
+            CurrentProjectPath = root.ProjectRoot,
+            DiscoveryScope = new SessionDiscoveryScope(root.Home, root.Root),
+            BuiltInSkillRoot = root.BuiltInSkillRoot,
+            McpPorts = root.McpPorts,
+            ReadsUserHome = false,
+            OwnsLogging = false,
+            IsHeadless = true,
+            IsDeveloper = developer,
+            ReadOnlyGlobalState = true,
+            ApplicationDatabase = root.CreateDatabase().Database,
+            PluginFrontend = PluginFrontends.Cli,
+            PluginBuiltIns =
+            [
+                new BuiltInPluginDefinition
+                {
+                    Id = "state-probe", DisplayName = "State Probe", Frontends = PluginFrontends.Cli,
+                    PluginType = typeof(StateProbePlugin), Factory = static () => new StateProbePlugin(),
+                },
+            ],
+        });
+
+        var context = host.PluginRuntime.ActivePlugins.Single().RuntimeContext;
+        Assert.AreEqual(developer, context.Host.IsDeveloper, "a separate state root does not set the flag");
+
+        var state = context.Services.State;
+        await state.WriteJsonAsync(PluginStateScope.User, "value", 1);
+        await state.WriteJsonAsync(PluginStateScope.Instance, "value", 2);
+        Assert.AreEqual(1, await state.ReadJsonAsync<int>(PluginStateScope.User, "value"));
+        Assert.AreEqual(2, await state.ReadJsonAsync<int>(PluginStateScope.Instance, "value"));
+        Assert.AreEqual(Path.Combine(root.GlobalRoot, "plugin-data", "builtin_state-probe"), state.GetDirectory(PluginStateScope.User));
+        Assert.AreEqual(Path.Combine(root.StateRoot, "plugin-data", "builtin_state-probe"), state.GetDirectory(PluginStateScope.Instance));
+    }
+
+    /// <summary>A built-in plugin used to check the host's runtime context.</summary>
+    [Plugin("state-probe", Frontends = PluginFrontends.Cli)]
+    public sealed class StateProbePlugin : PluginBase;
+
     [TestMethod]
     public async Task ReadOnlyGlobalState_WithItsOwnStateRoot_WritesNothingUnderTheGlobalRoot()
     {

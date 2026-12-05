@@ -668,8 +668,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                             },
                             SafeMode = options.PluginSafeMode,
                             IsHeadless = options.IsHeadless,
-                            // Only the developer instance keeps its state apart on the profile it shares.
-                            IsDeveloper = catalogOptions.HasSeparateStateRoot,
+                            IsDeveloper = options.IsDeveloper,
                             Frontend = options.PluginFrontend,
                             StartupFeedback = options.PluginStartupFeedback,
                             AuthoringProfile = options.PluginAuthoringProfile,
