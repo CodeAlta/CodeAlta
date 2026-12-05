@@ -14,7 +14,7 @@ import { createUsageReads, sessionTotalsAfterRead, usageMessage, validateUsage, 
 import { formatDuration } from "./toolCall";
 import type { createMutationCapability } from "./sessionOperations";
 import { useShellLanguage } from "./shellLanguage";
-import type { MessageKey } from "./localization";
+import { formatLocale, type MessageKey } from "./localization";
 
 const minimumReadInterval = 4000;
 const segmentLabels: Record<string, MessageKey> = { active: "Active context", headroom: "Input headroom", input: "Input", uncachedInput: "Uncached input",
@@ -22,14 +22,16 @@ const segmentLabels: Record<string, MessageKey> = { active: "Active context", he
 
 /** A proportional stacked bar with its legend (value and share per slice), the TUI's breakdown chart. */
 function UsageBreakdown({ segments, label }: { segments: readonly UsageSegment[]; label: string }) {
-  const { t } = useShellLanguage();
+  const { t, locale } = useShellLanguage();
   if (!segments.length) return null;
-  return <div className="usage-breakdown" role="img" aria-label={`${label}: ${segments.map(segment => `${t(segmentLabels[segment.key])} ${groupedTokens(segment.tokens)} (${segment.share}%)`).join(", ")}`}>
+  const regional = formatLocale(locale);
+  const share = (value: number) => (value / 100).toLocaleString(regional, { style: "percent", maximumFractionDigits: 1 });
+  return <div className="usage-breakdown" role="img" aria-label={`${label}: ${segments.map(segment => `${t(segmentLabels[segment.key])} ${groupedTokens(segment.tokens, regional)} (${share(segment.share)})`).join(", ")}`}>
     <div className="usage-breakdown-bar" aria-hidden="true">{segments.map(segment =>
       <span key={segment.key} data-segment={segment.key} style={{ flexGrow: Math.max(segment.share, .6) }} />)}</div>
     <ul className="usage-breakdown-legend" aria-hidden="true">{segments.map(segment => <li key={segment.key} data-segment={segment.key}>
       <span className="usage-breakdown-dot" /><span>{t(segmentLabels[segment.key])}</span>
-      <strong>{groupedTokens(segment.tokens)}</strong><small>{segment.share}%</small></li>)}</ul>
+      <strong>{groupedTokens(segment.tokens, regional)}</strong><small>{share(segment.share)}</small></li>)}</ul>
   </div>;
 }
 
@@ -62,7 +64,8 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
   /** Opens a page of the user guide, for the note of a usage that is only estimated. */
   onOpenDocumentation?: (page: string, anchor: string | null) => void;
 }) {
-  const { t } = useShellLanguage();
+  const { t, locale } = useShellLanguage();
+  const regional = useMemo(() => formatLocale(locale), [locale]);
   const trigger = useRef<HTMLButtonElement>(null);
   const lastRead = useRef(0);
   const runtime = useRef<string | null>(null);
@@ -142,8 +145,11 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
   const estimated = observed ? observation?.source === "LocalEstimate" : !!usage && persistedUsageIsEstimate(persisted);
   const percent = usage?.percent ?? null;
   const intent = usageIntent(percent);
-  const summary = usage ? `${estimated ? "~" : ""}${compactTokens(usage.used)}${usage.limit ? ` / ${compactTokens(usage.limit)}` : ""}` : null;
-  const shownSummary = percent === null ? summary! : `${Math.round(percent)}% · ${summary}`;
+  const compact = (value: string) => compactTokens(value, regional);
+  const grouped = (value: string | null | undefined) => groupedTokens(value, regional);
+  const summary = usage ? `${estimated ? "~" : ""}${compact(usage.used)}${usage.limit ? ` / ${compact(usage.limit)}` : ""}` : null;
+  const meterPercent = percent === null ? null : (percent / 100).toLocaleString(regional, { style: "percent" });
+  const shownSummary = meterPercent === null ? summary! : `${meterPercent} · ${summary}`;
   const label = usage
     ? estimated ? t("Estimated context usage: {summary}", { summary: shownSummary }) : t("Context usage: {summary}", { summary: shownSummary })
     : t("Context usage unknown");
@@ -157,20 +163,20 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
   const sessionInput = inputTokens(totals?.operation);
   const sessionSegments = operationSegments(totals?.operation);
   const sessionDuration = totals?.operation.durationMs ? formatDuration(Number(totals.operation.durationMs)) : "";
-  const sessionFacts = totals ? [sessionInput && sessionInput.uncached !== sessionInput.total && t("{count} input tokens", { count: groupedTokens(sessionInput.total) }),
+  const sessionFacts = totals ? [sessionInput && sessionInput.uncached !== sessionInput.total && t("{count} input tokens", { count: grouped(sessionInput.total) }),
     sessionDuration && t("duration {duration}", { duration: sessionDuration }),
-    ...totals.costs.map(cost => t("cost {cost}", { cost: costText(cost) ?? cost.cost }))].filter((value): value is string => !!value) : [];
+    ...totals.costs.map(cost => t("cost {cost}", { cost: costText(cost, regional) ?? cost.cost }))].filter((value): value is string => !!value) : [];
   const updated = observation?.sourceUpdatedAt ?? observation?.eventTimestamp ?? null;
-  const updatedTime = updated && !Number.isNaN(new Date(updated).getTime()) ? new Date(updated).toLocaleTimeString([], { hour12: false }) : null;
-  const envelope = [observation?.window?.totalContextEnvelope && t("context window {tokens} tokens", { tokens: groupedTokens(observation.window.totalContextEnvelope) }),
-    observation?.window?.maxOutputTokens && t("max output {tokens} tokens", { tokens: groupedTokens(observation.window.maxOutputTokens) })].filter(Boolean).join("; ");
+  const updatedTime = updated && !Number.isNaN(new Date(updated).getTime()) ? new Date(updated).toLocaleTimeString(regional) : null;
+  const envelope = [observation?.window?.totalContextEnvelope && t("context window {tokens} tokens", { tokens: grouped(observation.window.totalContextEnvelope) }),
+    observation?.window?.maxOutputTokens && t("max output {tokens} tokens", { tokens: grouped(observation.window.maxOutputTokens) })].filter(Boolean).join("; ");
   // The slices show the input in its parts; their sum is said once, beside the title.
   const wholeInput = inputTokens(operation);
-  const operationFacts = operation ? [wholeInput && wholeInput.uncached !== wholeInput.total && t("{count} input tokens", { count: groupedTokens(wholeInput.total) }),
+  const operationFacts = operation ? [wholeInput && wholeInput.uncached !== wholeInput.total && t("{count} input tokens", { count: grouped(wholeInput.total) }),
     operation.reasoningEffort && t("effort {effort}", { effort: operation.reasoningEffort }),
     operation.initiator && t("initiator {initiator}", { initiator: operation.initiator }),
     operation.durationMs && formatDuration(Number(operation.durationMs)) && t("duration {duration}", { duration: formatDuration(Number(operation.durationMs)) }),
-    operation.cost && t("cost {cost}", { cost: costText(operation) ?? operation.cost })].filter((value): value is string => !!value) : [];
+    operation.cost && t("cost {cost}", { cost: costText(operation, regional) ?? operation.cost })].filter((value): value is string => !!value) : [];
   // The provider knows more than the two windows the turns report (the limit of a model, the credits spent): it is
   // asked when the window opens. What the turns reported is shown until it answers, and when it cannot.
   const live = useMemo(() => sessionLimits(limits), [limits]);
@@ -190,13 +196,13 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
   // When the sign-in of the account of the provider ends, where the provider says it (the claude.ai sign-in of Claude Code).
   const signInExpiresAt = observation?.signInExpiresAt ?? persistedSignInExpiry(persisted);
   const signIn = signInEnd(signInExpiresAt, Date.now(), Number.POSITIVE_INFINITY);
-  const signInDate = signInExpiresAt ? new Date(signInExpiresAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+  const signInDate = signInExpiresAt ? new Date(signInExpiresAt).toLocaleString(regional, { dateStyle: "medium", timeStyle: "short" }) : "";
   return <>
     <Button ref={trigger} id="session-usage-trigger" data-usage-target={JSON.stringify(target)} variant="minimal" className="context-usage" data-intent={intent}
       disabled={!allowed} aria-label={label} aria-haspopup="dialog" aria-expanded={open && allowed} title={label} onClick={() => { if (capability.canMutate()) { setOpen(true); read(open ? "periodic" : "open"); } }}>
       {usage ? <ContextRing percent={percent} /> : <AppIcon name="usage" size={15} />}
-      {usage && percent !== null && <span className="context-usage-text">{`${Math.round(percent)}%`}</span>}
-      {usage && <span className="context-usage-tokens">{estimated && "~"}{compactTokens(usage.used)}{usage.limit ? <><span className="context-usage-slash">/</span>{compactTokens(usage.limit)}</> : null}</span>}
+      {usage && meterPercent !== null && <span className="context-usage-text">{meterPercent}</span>}
+      {usage && <span className="context-usage-tokens">{estimated && "~"}{compact(usage.used)}{usage.limit ? <><span className="context-usage-slash">/</span>{compact(usage.limit)}</> : null}</span>}
     </Button>
     <CacheCountdown expiresAt={cacheExpiresAt} />
     <SignInEnd expiresAt={signInExpiresAt} provider={provider} />
@@ -215,10 +221,10 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
             {updatedTime && <span className="bp6-text-muted">{t("updated {time}", { time: updatedTime })}</span>}
             <span role="status" className="bp6-text-muted">{copied === true ? t("Usage copied.") : copied === false ? t("Clipboard unavailable; nothing copied.") : ""}</span></div>
         </header>
-        <UsageCard title={t("Context window")} aside={messages !== null && t("{count} messages", { count: messages })}>
-          <div className="context-usage-headline" data-intent={intent}><strong>{percent === null ? "—" : `${percent.toFixed(1)}%`}</strong>
-            <span>{usage ? usage.limit ? t("{used} / {limit} input tokens", { used: groupedTokens(usage.used), limit: groupedTokens(usage.limit) })
-              : t("{used} tokens", { used: groupedTokens(usage.used) }) : t("Waiting for usage data from the active session.")}</span></div>
+        <UsageCard title={t("Context window")} aside={messages !== null && t("{count} messages", { count: messages.toLocaleString(regional) })}>
+          <div className="context-usage-headline" data-intent={intent}><strong>{percent === null ? "—" : (percent / 100).toLocaleString(regional, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 })}</strong>
+            <span>{usage ? usage.limit ? t("{used} / {limit} input tokens", { used: grouped(usage.used), limit: grouped(usage.limit) })
+              : t("{used} tokens", { used: grouped(usage.used) }) : t("Waiting for usage data from the active session.")}</span></div>
           <UsageBreakdown segments={contextSegments(usage)} label={t("Context window")} />
           {estimated && <p className="usage-card-note context-usage-estimate">
             {t("Estimated from the conversation: the provider of this session has not reported its token usage. Agents that run their own loop, such as ACP agents, may never report it.")}
@@ -244,12 +250,12 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
             ? t("Ended on {date}: the turns of this provider fail until it is signed in again.", { date: signInDate })
             : t("Ends on {date}. Sign in again before then: once it ends, the turns of this provider fail until it is signed in again.", { date: signInDate })}</p>
         </UsageCard>}
-        {total && <UsageCard title={t("Session total")} aside={t("{used} tokens", { used: groupedTokens(total.totalTokens) })}>
+        {total && <UsageCard title={t("Session total")} aside={t("{used} tokens", { used: grouped(total.totalTokens) })}>
           <dl className="context-usage-grid">
-            <div><dt>{t("Input")}</dt><dd>{groupedTokens(total.inputTokens)}</dd></div>
-            <div><dt>{t("Output")}</dt><dd>{groupedTokens(total.outputTokens)}</dd></div>
-            <div><dt>{t("Cached input")}</dt><dd>{groupedTokens(total.cachedInputTokens)}</dd></div>
-            <div><dt>{t("Reasoning")}</dt><dd>{groupedTokens(total.reasoningTokens)}</dd></div>
+            <div><dt>{t("Input")}</dt><dd>{grouped(total.inputTokens)}</dd></div>
+            <div><dt>{t("Output")}</dt><dd>{grouped(total.outputTokens)}</dd></div>
+            <div><dt>{t("Cached input")}</dt><dd>{grouped(total.cachedInputTokens)}</dd></div>
+            <div><dt>{t("Reasoning")}</dt><dd>{grouped(total.reasoningTokens)}</dd></div>
           </dl>
         </UsageCard>}
         {status && !fromHistory && snapshot?.status !== "no_observation" && snapshot?.status !== "missing_session"
