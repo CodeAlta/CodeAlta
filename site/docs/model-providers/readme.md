@@ -241,11 +241,19 @@ A provider can list models you never use, such as the models of other vendors th
 
 The rules are `models_hide` and `models_show` in the [configuration file](configuration.md#models-of-a-provider).
 
-### Model details
+### List of the models
 
-The **Models** page of CodeAlta Desktop shows each model's limits, price per million tokens, inputs, knowledge cutoff and release date. For a subscription (Claude Code, Codex, Copilot, a coding plan), it shows the price of the model's vendor and names it.
+In CodeAlta Desktop, the **Models** tab of **Settings > Models** lists the models of every enabled provider in one table:
 
-When a provider adds or retires models, open **Settings > Models**, choose the provider above the inventory and click **Refresh models**. CodeAlta reads that provider's models again without a restart. Reopen a model picker to see the updated list.
+- The search box finds models by provider, name, id or description. The filters beside it narrow the list further: **Provider** (several at once), **Capabilities** (reasoning, tools, image input, structured output: a model has all those you choose), **Status** (current or deprecated), **Used by** (the tiers or Adaptive) and **Properties** (known price, open weights). Each value says how many models have it, and a filter is there only when the models give it something to choose.
+- Click a column header to sort by it, again for the other way, and a third time for the order of the providers.
+- **Group by provider** keeps the models of each provider together under its name. Turned off, the list is flat and has a **Provider** column.
+- **Columns** chooses the columns shown, among them the prices per million tokens, the release date and the knowledge cutoff.
+- Click a model to see its details beside the list: its limits, price per million tokens, inputs, knowledge cutoff and release date. For a subscription (Claude Code, Codex, Copilot, a coding plan), the price is the one of the model's vendor, which the details name. **Used by** names the [tiers and the levels of Adaptive](../model-tiers.md) that use the model, and each opens its tab.
+
+The filters, the sort, the grouping and the columns are kept for the next time. Under the list, **Models shown in the model list of the prompt** sets how many models the model list of the prompt shows before it scrolls.
+
+When a provider adds or retires models, click the refresh button beside its name in the list, or **Refresh models** and then the provider or **All providers**. CodeAlta reads the models again without a restart. Reopen a model picker to see the updated list.
 
 Reasoning effort is chosen per provider and model:
 

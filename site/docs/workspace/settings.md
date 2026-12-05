@@ -240,9 +240,11 @@ password_secret = "NETWORK_PROXY_PASSWORD"
 
 {{ alta_shot "alta-desktop-models.webp" "alta-models.png" "Model browser showing provider models and capability metadata" "The model browser lists the models of every provider with their context size and capabilities." }}
 
-The model browser (**Settings > Models**, `Ctrl+G Ctrl+O` or `/models`) lists the models of every provider with their context size, their capabilities (reasoning, tool calls, images) and their model refs, such as `codex:gpt-5.5@high`.
+**Settings > Models** (`Ctrl+G Ctrl+O` or `/models`) has three tabs:
 
-Above it, **Model tiers** sets the models of the Complex, Standard and Quick tiers, the fallback to the next model of a tier when a provider fails, and the resume of a session when the limit resets. See [Model Tiers and Fallback](../model-tiers.md).
+- **Models** lists the models of every provider with their ids, context size, prices and capabilities (reasoning, tool calls, images), which you filter, sort and group. A model ref names a provider, a model and an effort, such as `codex:gpt-5.5@high`. See [List of the models](../model-providers/readme.md#list-of-the-models).
+- **Tiers** sets the models of the Complex, Standard and Quick tiers, the fallback to the next model of a tier when a provider fails, and the resume of a session when the limit resets. See [Model Tiers and Fallback](../model-tiers.md).
+- **Adaptive** sets the model and the critics of each of its levels. See [Adaptive](../model-tiers.md#adaptive).
 
 ## Agent prompts
 

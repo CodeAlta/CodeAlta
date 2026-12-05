@@ -10,11 +10,11 @@ When a provider runs out of quota or stays unavailable, the fallback can move a 
 
 ## Set the tiers
 
-In CodeAlta Desktop, open **Settings > Models**: the **Model tiers** section comes first.
+In CodeAlta Desktop, open **Settings > Models** and its **Tiers** tab.
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-model-tiers.webp" alt="The Model tiers section of Settings > Models: the Complex, Standard and Quick tiers, each with its models in order and the model it gives now, and the switch of the fallback" loading="lazy">
-  <figcaption class="small text-secondary mt-2">Settings > Models > Model tiers: the models of each tier in order, and the fallback.</figcaption>
+  <img src="{{site.basepath}}/img/alta-desktop-model-tiers.webp" alt="The Tiers tab of Settings > Models: the Complex, Standard and Quick tiers, each with its models in order and the model it gives now, and the switch of the fallback" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Settings > Models > Tiers: the models of each tier in order, and the fallback.</figcaption>
 </figure>
 
 - Each row of a tier is a provider, a model and the reasoning efforts to use, the preferred first. **Add a model** adds a row, and its `×` removes it. An [agent of the ACP registry](model-providers/acp-agents.md) is a provider like the others, with the models it lists once tested.
@@ -48,13 +48,13 @@ With **Adaptive**, CodeAlta runs each turn you send on the models of a level, wh
 Critics of another family of models see other mistakes: in November 2026, GPT-6.1 Sol for the turns with Claude Sonnet 5.5 as the critic solved as many hard tasks of real repositories as Claude Opus 5.5 alone, for about a quarter of its cost, and more Terminal-Bench tasks than any model alone.
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-adaptive.webp" alt="The Adaptive section of Settings > Models: Set up Adaptive turned on, a line saying the levels are the recommended ones, and a table of the four levels with the model of their turns, its effort, their critics and the Default level" loading="lazy">
+  <img src="{{site.basepath}}/img/alta-desktop-adaptive.webp" alt="The Adaptive tab of Settings > Models: Set up Adaptive turned on, a line saying the levels are the recommended ones, and a table of the four levels with the model of their turns, its effort, their critics and the Default level" loading="lazy">
   <figcaption class="small text-secondary mt-2">Settings > Models > Adaptive: the model and the critics of each level.</figcaption>
 </figure>
 
 ### Set up the levels
 
-In **Settings > Models**, in the **Adaptive** section under the tiers, turn on **Set up Adaptive**.
+In **Settings > Models**, on the **Adaptive** tab, turn on **Set up Adaptive**.
 
 - When the providers you signed in to have models CodeAlta tested (such as Codex and Claude Code), turning it on sets the four levels with them. Later, **Recommended for your accounts** lists them again whenever your levels differ, and **Use the recommended levels** puts them back.
 - Otherwise, the table of the levels has a **Choose a model** button on each row: give each level you want its model, then its critics with **Add a critic**, up to three. The reasoning effort of each model is beside it. A level needs only its model: without critics, its changes are rechecked.
@@ -89,7 +89,7 @@ Wherever its tiers come from, a session never takes a model whose provider is no
 
 ## Fallback when a provider fails
 
-The fallback is off until you turn on **Fall back to the next model of the tier when a provider fails**, in the **Model tiers** section or in the **New sessions** section of a space with tiers of its own. Its two boxes choose the failures it acts on, both by default:
+The fallback is off until you turn on **Fall back to the next model of the tier when a provider fails**, on the **Tiers** tab of **Settings > Models** or in the **New sessions** section of a space with tiers of its own. Its two boxes choose the failures it acts on, both by default:
 
 - **Quota reached**: the quota, the usage limit or the credits of the account are used up, or the provider limits requests for more than a minute;
 - **Provider unavailable**: the provider stays unavailable (outage, overload, network) after its own retries, or the account cannot use the model (unknown to the provider, or not in the plan of the account). For a model the account cannot use, the session goes on with the next other model of the tier, which can be another model of the same provider.
