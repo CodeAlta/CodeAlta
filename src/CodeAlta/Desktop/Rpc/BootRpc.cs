@@ -894,6 +894,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(SettingsSetResponse))]
 [JsonSerializable(typeof(SettingsReportRequest))]
 [JsonSerializable(typeof(SettingsReportResponse))]
+[JsonSerializable(typeof(SettingsToldRequest))]
 [JsonSerializable(typeof(SettingsEvent))]
 [JsonSerializable(typeof(CanvasDescribeRequest))]
 [JsonSerializable(typeof(CanvasDescribeResponse))]

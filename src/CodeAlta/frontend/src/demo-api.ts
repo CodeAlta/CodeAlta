@@ -351,7 +351,7 @@ export const documentation = Object.freeze({ menu: async () => ({ status: "unava
 export const sessionUserInput = Object.freeze({ cancel: unavailable, list: emptyPage, resolve: unavailable });
 // The settings of the host: a browser without the host has the built-in ones of the page alone, read only where the page keeps them.
 export const settings = Object.freeze({ catalog: async () => ({ status: "unavailable", settings: [] }), get: async () => ({ status: "unavailable", value: null, source: null, message: null, choices: null }),
-  set: async () => ({ status: "unavailable", value: null, previous: null, message: null }), reportWindow: async () => ({ status: "unavailable" }), watch: unavailable });
+  set: async () => ({ status: "unavailable", value: null, previous: null, message: null }), reportWindow: async () => ({ status: "unavailable" }), told: async () => ({ status: "unavailable" }), watch: unavailable });
 
 const demoAttribution = Object.freeze({ status: "unavailable", coAuthor: true, coAuthorTrailer: "", defaultCoAuthorTrailer: "", externalWriting: true,
   externalWritingInstruction: "", defaultExternalWritingInstruction: "", message: null });

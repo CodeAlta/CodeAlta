@@ -163,12 +163,62 @@ public sealed class DesktopSettingsTests
         var secondary = new List<SettingsEvent>();
         using (fixture.Settings.Watch("window-2", secondary.Add)) Assert.HasCount(0, secondary);
 
+        // A page watches and goes away before it reads what it was given, as an effect React runs twice does: nothing is lost.
+        var gone = new List<SettingsEvent>();
+        using (fixture.Settings.Watch(null, gone.Add)) Assert.HasCount(2, gone);
         var events = new List<SettingsEvent>();
         using var watch = fixture.Settings.Watch(null, events.Add);
         CollectionAssert.AreEqual(new[] { ("changed", "sessions.archive_policies"), ("changed", "commits.co_author") }, events.Select(static told => (told.Kind, told.Id!)).ToArray());
+        CollectionAssert.AreEqual(gone.Select(static told => told.Change).ToArray(), events.Select(static told => told.Change).ToArray(), "A change keeps its id, by which a page shows it once.");
+        Assert.IsTrue(events.All(static told => told.Change is { Length: > 0 }) && events[0].Change != events[1].Change);
+
+        // A change a page was given while it watched is kept as well, until a page says it showed it.
+        Assert.AreEqual(AltaSettingStatus.Ok, (await fixture.Settings.SetAsync("commits.co_author", Value("true"), null, Agent, CancellationToken.None)).Status);
+        Assert.HasCount(3, events);
+        Assert.IsTrue(fixture.Settings.Told(events[0].Change!));
+        Assert.IsFalse(fixture.Settings.Told(events[0].Change!), "Told once.");
         var later = new List<SettingsEvent>();
-        using var again = fixture.Settings.Watch(null, later.Add);
-        Assert.HasCount(0, later, "Each change is told once.");
+        using (fixture.Settings.Watch(null, later.Add))
+            CollectionAssert.AreEqual(new[] { events[1].Change, events[2].Change }, later.Select(static told => told.Change).ToArray(), "What was shown is not given again.");
+        foreach (var change in events.Skip(1)) fixture.Settings.Told(change.Change!);
+        var last = new List<SettingsEvent>();
+        using var again = fixture.Settings.Watch(null, last.Add);
+        Assert.HasCount(0, last);
+    }
+
+    [TestMethod]
+    public async Task ThePage_SaysItShowedAChange_ThroughItsService_AndAStreamThatEndsUnreadLosesNothing()
+    {
+        using var fixture = Fixture.Create();
+        var service = new SettingsService(fixture.Settings, "host");
+        fixture.Settings.Announce("sessions.archive_policies", Value("""[{"labels":["audit"]}]"""), Value("[]"), Agent);
+
+        // A first stream gives the change to the bridge of a page that goes away: the page never showed it.
+        using (var left = new CancellationTokenSource())
+        {
+            await using var stream = service.WatchAsync(new("host"), null, left.Token).GetAsyncEnumerator();
+            Assert.IsTrue(await stream.MoveNextAsync());
+            await left.CancelAsync();
+        }
+
+        using var timeout = new CancellationTokenSource(TestTime.Seconds(30));
+        string change;
+        await using (var stream = service.WatchAsync(new("host"), null, timeout.Token).GetAsyncEnumerator())
+        {
+            Assert.IsTrue(await stream.MoveNextAsync());
+            Assert.AreEqual(("changed", "sessions.archive_policies"), (stream.Current.Kind, stream.Current.Id));
+            change = stream.Current.Change!;
+        }
+
+        Assert.AreEqual("stale_epoch", service.Told(new("old", change)).Status);
+        Assert.AreEqual("invalid_request", service.Told(new("host", null)).Status);
+        Assert.AreEqual("ok", service.Told(new("host", change)).Status);
+        // What was shown is not given again: the next page reads what comes after.
+        await using var next = service.WatchAsync(new("host"), null, timeout.Token).GetAsyncEnumerator();
+        var first = next.MoveNextAsync().AsTask();
+        fixture.Settings.Open("storage", null, null);
+        Assert.IsTrue(await first.WithinAsync(TestTime.Seconds(30)));
+        Assert.AreEqual("show", next.Current.Kind);
     }
 
     [TestMethod]

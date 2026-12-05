@@ -6,6 +6,7 @@ export type SettingsApi = Readonly<{
   get(request: { expectedEpoch: string; id: string | null; projectId: string | null }, options?: { timeoutMilliseconds?: number }): Promise<SettingsValueResponse>;
   set(request: { expectedEpoch: string; id: string | null; value: string | null; projectId: string | null }, options?: { timeoutMilliseconds?: number }): Promise<SettingsSetResponse>;
   reportWindow(request: { expectedEpoch: string; values: SettingsWindowValue[]; requestId: string | null; error: string | null }, options?: { timeoutMilliseconds?: number }): Promise<SettingsReportResponse>;
+  told(request: { expectedEpoch: string; change: string | null }, options?: { timeoutMilliseconds?: number }): Promise<SettingsReportResponse>;
   watch(request: { expectedEpoch: string }, options?: { signal?: AbortSignal }): Promise<AsyncIterable<SettingsEvent>>;
 }>;
 
@@ -28,7 +29,9 @@ const parse = (text: string | null | undefined): unknown => {
 /**
  * The link of the window with the settings of the host: the catalog (read again when the plugins change it), a value,
  * a change, and the events of the registry, which the window handles (`show` opens a setting, `changed` tells of a
- * change an agent made, `write` changes a setting the page keeps). One hub for the window, connected to one host.
+ * change an agent made, `write` changes a setting the page keeps). A `changed` is given to its listeners once, and the
+ * host is told it was shown: until then the host gives it again, to a page that watches after one that went away
+ * before it read it. One hub for the window, connected to one host.
  */
 export function createSettingsHub(api: SettingsApi, options: { reconnectMilliseconds?: number; timers?: Timers } = {}) {
   const reconnectMilliseconds = options.reconnectMilliseconds ?? 2000;
@@ -38,6 +41,8 @@ export function createSettingsHub(api: SettingsApi, options: { reconnectMillisec
   let snapshot: SettingsHubSnapshot = Object.freeze({ descriptors: null });
   let epoch: string | null = null;
   let catalogRequest = 0;
+  // The changes this page showed, by their id: the host gives a change again until it is told, and a page shows it once.
+  const shown = new Set<string>();
 
   function publish(next: SettingsHubSnapshot) {
     snapshot = next;
@@ -71,6 +76,19 @@ export function createSettingsHub(api: SettingsApi, options: { reconnectMillisec
           for await (const event of await api.watch({ expectedEpoch: hostEpoch }, { signal: abort.signal })) {
             if (abort.signal.aborted) return;
             if (event.kind === "catalog") void readCatalog();
+            if (event.kind === "changed" && event.change) {
+              // Nobody is there to show it: the host keeps it for the page that will be.
+              if (eventListeners.size === 0) continue;
+              const again = shown.has(event.change);
+              if (!again) {
+                shown.add(event.change);
+                if (shown.size > 64) shown.delete(shown.values().next().value!);
+                for (const listener of [...eventListeners]) listener(event);
+              }
+              // Told once it was shown, and again for one the host gave twice: its first answer may not have arrived.
+              void api.told({ expectedEpoch: hostEpoch, change: event.change }, { timeoutMilliseconds: 15_000 }).catch(() => { /* The host gives it again; it is not shown again. */ });
+              continue;
+            }
             for (const listener of [...eventListeners]) listener(event);
           }
         } catch { /* Watched again below. */ }

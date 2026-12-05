@@ -37,7 +37,7 @@ internal sealed class DesktopSettings : IAltaSettings
     // The page applies a change it is asked for only before this, well before the host stops waiting for its answer:
     // a change the host reports as not made is never made later.
     private static readonly TimeSpan WindowApply = TimeSpan.FromSeconds(2.5);
-    // The changes kept for a main window that was not listening: the newest ones.
+    // The changes kept until a page of the main window says it showed them: the newest ones.
     private const int MaximumUntold = 16;
 
     private readonly DesktopSettingsCatalog _catalog;
@@ -47,7 +47,8 @@ internal sealed class DesktopSettings : IAltaSettings
     private readonly Dictionary<string, JsonElement> _window = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<AltaSettingChoice>> _windowChoices = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource<string?>> _pending = new(StringComparer.Ordinal);
-    // The changes no page of the main window was there to be told of: the next one that watches is told.
+    // The changes no page of the main window has said it showed (`Told`): a page that starts watching is given them, since
+    // a page that was given one may be gone before it read it (a window that reloads, an effect React runs twice).
     private readonly List<SettingsEvent> _untold = [];
     // One change of a setting of the host at a time: each reads the value before and after its own write.
     private readonly SemaphoreSlim _hostWrites = new(1, 1);
@@ -203,16 +204,21 @@ internal sealed class DesktopSettings : IAltaSettings
     {
         var registration = _watchers.Watch(label, watcher);
         if (!string.IsNullOrWhiteSpace(label) && label != DesktopWindows.MainLabel) return registration;
-        // A change made while the main window had no page (it was starting or reloading) is told now, with its Undo.
+        // What no page has said it showed is given again, with its Undo: a page shows a change once, by its id.
         SettingsEvent[] untold;
-        lock (_gate)
-        {
-            untold = [.. _untold];
-            _untold.Clear();
-        }
-
+        lock (_gate) untold = [.. _untold];
         foreach (var change in untold) watcher(change);
         return registration;
+    }
+
+    /// <summary>Takes note that a page of the main window showed a change to the user: it is not given to a page again.</summary>
+    /// <param name="change">The id of the change (<see cref="SettingsEvent.Change"/>).</param>
+    /// <returns>True when the change was still kept.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="change"/> is null.</exception>
+    internal bool Told(string change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        lock (_gate) return _untold.RemoveAll(kept => string.Equals(kept.Change, change, StringComparison.Ordinal)) > 0;
     }
 
     /// <summary>
@@ -328,14 +334,16 @@ internal sealed class DesktopSettings : IAltaSettings
         var change = new SettingsEvent("changed")
         {
             Id = setting.Id, Value = SettingValues.Text(result.Value), Previous = SettingValues.Text(result.Previous),
-            Origin = origin.Kind, SessionId = origin.SessionId, Who = origin.Name, ProjectId = projectId,
+            Origin = origin.Kind, SessionId = origin.SessionId, Who = origin.Name, ProjectId = projectId, Change = Guid.NewGuid().ToString("N"),
         };
-        if (_watchers.Publish(change, DesktopWindows.MainLabel)) return;
+        // Kept before it is given: a page that is given it may be gone before it reads it.
         lock (_gate)
         {
             if (_untold.Count == MaximumUntold) _untold.RemoveAt(0);
             _untold.Add(change);
         }
+
+        _watchers.Publish(change, DesktopWindows.MainLabel);
     }
 
     private void OnPluginsChanged()

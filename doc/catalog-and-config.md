@@ -98,7 +98,7 @@ Skills are also read from `.agents/skills/` of the project and of the home folde
   listed. Why archive and not retention: the result of a run stays findable, and retention keeps deleting by age. The policies of a file change one at a time under its lock (`AddGlobalSessionArchivePolicy`,
   `RemoveGlobalSessionArchivePolicy` and their project forms), from Settings › Storage and `alta session archive-policy`.
   Those of the user's file are a setting of the user (`sessions.archive_policies`): a change by anyone but the window is
-  told to it with a way to take it back (`IAltaSettings.Announce`), also when it starts listening after the change, and a
+  told to it with a way to take it back (`IAltaSettings.Announce`), again to each page that starts watching until one says it showed it, and a
   host without a window does not change them. The file of a project whose folder holds the profile, as the home folder
   does, is the user's file (`IsGlobalConfigOfProject`): it is guarded and told as such.
 - MCP connections are JSON (`mcp.json`) so they stay compatible with other clients; TOML only overlays policy.

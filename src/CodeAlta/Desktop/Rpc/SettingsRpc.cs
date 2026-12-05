@@ -92,6 +92,20 @@ internal sealed class SettingsService
         return new("ok");
     }
 
+    /// <summary>
+    /// Takes note that the page showed a change someone but the window made (a <c>changed</c> event): until then, the host
+    /// gives it again to a page of the main window that starts watching.
+    /// </summary>
+    [NeoRpcMethod("told")]
+    public SettingsReportResponse Told(SettingsToldRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused);
+        if (request.Change is not { Length: > 0 and <= 64 } change) return new("invalid_request");
+        _settings.Told(change);
+        return new("ok");
+    }
+
     /// <summary>The events of the settings for this page, until the page goes away.</summary>
     [NeoRpcMethod("watch")]
     public NeoRpcChannel<SettingsEvent> Watch(SettingsRequest request, NeoRpcContext context, CancellationToken cancellationToken)
@@ -196,5 +210,14 @@ internal sealed record SettingsReportResponse(string Status);
 /// When a <c>write</c> expires, in milliseconds since 1970 (UTC), as a text: the page makes the change before, else answers
 /// that it did not, since the host has stopped waiting for it.
 /// </param>
+/// <param name="Change">
+/// The id of a <c>changed</c>: the host gives the change to the pages of the main window until one answers <c>told</c> with
+/// it, once it showed the change to the user. A page shows a change once.
+/// </param>
 internal sealed record SettingsEvent(string Kind, string? Page = null, string? Id = null, string? Value = null, string? Previous = null, string? Origin = null,
-    string? SessionId = null, string? Who = null, string? ProjectId = null, string? RequestId = null, string? Expires = null);
+    string? SessionId = null, string? Who = null, string? ProjectId = null, string? RequestId = null, string? Expires = null, string? Change = null);
+
+/// <summary>Says that the page showed a change to the user.</summary>
+/// <param name="ExpectedEpoch">The host epoch the page believes it is talking to.</param>
+/// <param name="Change">The id of the change (<see cref="SettingsEvent.Change"/>).</param>
+internal sealed record SettingsToldRequest(string ExpectedEpoch, string? Change);
