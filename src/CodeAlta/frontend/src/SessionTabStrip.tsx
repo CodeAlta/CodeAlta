@@ -265,12 +265,20 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
       frame = 0;
       markTitleBars(host);
     };
-    markTitleBar.current = () => { frame ||= requestAnimationFrame(mark); };
+    const schedule = () => { frame ||= requestAnimationFrame(mark); };
+    markTitleBar.current = schedule;
     mark();
-    const resized = new ResizeObserver(markTitleBar.current);
+    const resized = new ResizeObserver(schedule);
     resized.observe(host);
-    window.addEventListener(titleBarRoomChangedEvent, markTitleBar.current);
-    return () => { markTitleBar.current = () => { }; cancelAnimationFrame(frame); resized.disconnect(); window.removeEventListener(titleBarRoomChangedEvent, markTitleBar.current); };
+    // What lies over the title row beside the tabs changes their room without resizing the dock: a button of a plugin
+    // that comes or goes among the window actions, the brand, the window controls that come with the state of the window.
+    const shell = host.closest(".workspace-shell");
+    const observeOver = () => shell?.querySelectorAll(":scope > .window-brand, :scope > .window-actions, :scope > .window-controls").forEach(element => resized.observe(element));
+    observeOver();
+    const mounted = new MutationObserver(() => { observeOver(); schedule(); });
+    if (shell) mounted.observe(shell, { childList: true });
+    window.addEventListener(titleBarRoomChangedEvent, schedule);
+    return () => { markTitleBar.current = () => { }; cancelAnimationFrame(frame); resized.disconnect(); mounted.disconnect(); window.removeEventListener(titleBarRoomChangedEvent, schedule); };
   }, []);
   const label = (tab: SessionTab | null) => tab ? `${plainTitle(snapshot && resolveSessionTab(snapshot, tab)?.title || t("Unavailable session"))} - ${
     tab.projectId === null ? t("Chat") : snapshot?.projects.find(project => project.id === tab.projectId)?.name ?? t("Unavailable project")}` : newSessionLabel ?? t("New session");
