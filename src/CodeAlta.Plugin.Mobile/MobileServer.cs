@@ -158,8 +158,13 @@ internal sealed partial class MobileServer : IAsyncDisposable
         {
             var context = invocation.HttpContext;
             if (!Authorized(context)) return Results.Unauthorized();
-            if (context.Request.Path.StartsWithSegments("/api/sessions") && context.Request.RouteValues["id"] is string id
-                && await LocalMoveAsync(id, context.RequestAborted).ConfigureAwait(false) is { } moved) return moved;
+            if (context.Request.Path.StartsWithSegments("/api/sessions") && context.Request.RouteValues["id"] is string id)
+            {
+                if (await LocalMoveAsync(id, context.RequestAborted).ConfigureAwait(false) is { } moved) return moved;
+                if (HttpMethods.IsPost(context.Request.Method) && context.GetEndpoint()?.Metadata.GetMetadata<AllowArchivedWrite>() is null
+                    && await _options.Sessions.FindAsync(id, context.RequestAborted).ConfigureAwait(false) is { } session && MobileSessions.IsArchived(session))
+                    return ArchivedWrite();
+            }
             return await next(invocation).ConfigureAwait(false);
         });
         api.MapGet("/push", () => _options.Push is { } push
@@ -183,7 +188,7 @@ internal sealed partial class MobileServer : IAsyncDisposable
         // The search of this computer's sessions, of the projects the phone keeps to: ?q=words&project=a&project=b.
         api.MapGet("/search", async (string? q, string[]? project, CancellationToken ct) => _options.Search is { } search
             ? Json(await search.SearchAsync(q, project, ct).ConfigureAwait(false)) : Results.NotFound());
-        api.MapGet("/sessions/{id}",async (string id, CancellationToken ct) => Json(await _options.Sessions.GetAsync(id, ct).ConfigureAwait(false)));
+        api.MapGet("/sessions/{id}", async (string id, CancellationToken ct) => Json(await _options.Sessions.GetAsync(id, ct).ConfigureAwait(false)));
         api.MapGet("/sessions/{id}/events", async (string id, long? since, CancellationToken ct) =>
             Json(await _options.Sessions.EventsAsync(id, Math.Max(0, since ?? 0), ct).ConfigureAwait(false)));
         // The timeline from its end: the phone opens a session on its latest events, and reads older ones as it scrolls up.
@@ -231,7 +236,8 @@ internal sealed partial class MobileServer : IAsyncDisposable
         api.MapPost("/sessions/{id}/abort", async (string id, CancellationToken ct) => Json(await _options.Api.AbortAsync(id, ct).ConfigureAwait(false)));
         api.MapGet("/sessions/{id}/archive-children", async (string id, CancellationToken ct) => Json(await _options.Api.ArchiveChildrenAsync(id, ct).ConfigureAwait(false)));
         api.MapPost("/sessions/{id}/archive", async (string id, bool? withChildren, CancellationToken ct) => Json(await _options.Api.ArchiveAsync(id, withChildren == true, ct).ConfigureAwait(false)));
-        api.MapPost("/sessions/{id}/restore", async (string id, CancellationToken ct) => Json(await _options.Api.RestoreAsync(id, ct).ConfigureAwait(false)));
+        api.MapPost("/sessions/{id}/restore", async (string id, CancellationToken ct) => Json(await _options.Api.RestoreAsync(id, ct).ConfigureAwait(false)))
+            .WithMetadata(new AllowArchivedWrite());
         api.MapGet("/sessions/{id}/ask", async (string id, CancellationToken ct) => Json(await _options.Asks.GetAsync(id, ct).ConfigureAwait(false)));
         api.MapPost("/sessions/{id}/ask/answer", async (string id, HttpRequest request, CancellationToken ct) =>
             await BodyAsync(request, ct).ConfigureAwait(false) is { } body ? Json(await _options.Asks.AnswerAsync(id, body, ct).ConfigureAwait(false)) : Invalid());
@@ -452,6 +458,10 @@ internal sealed partial class MobileServer : IAsyncDisposable
             : Results.Text(value.ToJsonString(), "application/json", statusCode: value.Count == 1 && value["error"] is JsonValue ? StatusCodes.Status400BadRequest : StatusCodes.Status200OK);
 
     private static IResult Invalid() => Error(StatusCodes.Status400BadRequest, "The request is not valid.");
+
+    private sealed class AllowArchivedWrite;
+
+    private static IResult ArchivedWrite() => Error(StatusCodes.Status409Conflict, "Restore the archived session before changing it.");
 
     private static IResult Error(int status, string message) => Results.Text(new JsonObject { ["error"] = message }.ToJsonString(), "application/json", statusCode: status);
 
