@@ -162,12 +162,19 @@ public static partial class SlidesThemeBinding
             Name: fallback.DisplayName,
             Dark1: dark ? bg : ink,
             Light1: dark ? ink : bg,
-            Dark2: surfaceAlt,
-            Light2: border,
+            Dark2: dark ? surfaceAlt : inkMuted,
+            Light2: dark ? inkMuted : surfaceAlt,
             Accent1: accent,
-            Accent2: inkMuted,
+            Accent2: "34D399",
+            Accent3: "FBBF24",
+            Accent4: "A78BFA",
+            Accent5: "FB7185",
+            Accent6: "94A3B8",
+            Hyperlink: accent,
+            FollowedHyperlink: "A78BFA",
             HeadingFont: majorFont,
-            BodyFont: minorFont);
+            BodyFont: minorFont,
+            IsDark: dark);
     }
 
     /// <summary>

@@ -39,7 +39,55 @@ public sealed record SlidesPptxThemePalette(
     string Hyperlink = "38BDF8",
     string FollowedHyperlink = "A78BFA",
     string HeadingFont = "Segoe UI",
-    string BodyFont = "Segoe UI");
+    string BodyFont = "Segoe UI",
+    bool IsDark = true);
+
+/// <summary>One color stop inside a linear gradient (<see cref="Position"/> in <c>0..1</c>).</summary>
+public sealed record SlidesPptxGradientStop(
+    double Position,
+    string ColorHex,
+    double Alpha = 1.0);
+
+/// <summary>A CSS linear gradient expressed in CSS degrees (0 = bottom-to-top, 90 = left-to-right, 180 = top-to-bottom).</summary>
+public sealed record SlidesPptxLinearGradient(
+    double AngleDeg,
+    IReadOnlyList<SlidesPptxGradientStop> Stops);
+
+/// <summary>An outer drop shadow measured from CSS <c>box-shadow</c>.</summary>
+public sealed record SlidesPptxShadow(
+    double OffsetXPx,
+    double OffsetYPx,
+    double BlurPx,
+    string ColorHex,
+    double Alpha = 0.3);
+
+/// <summary>Box or cell padding insets in logical CSS pixels.</summary>
+public sealed record SlidesPptxInsets(
+    double LeftPx = 0,
+    double TopPx = 0,
+    double RightPx = 0,
+    double BottomPx = 0);
+
+/// <summary>One edge of a table cell or shape border.</summary>
+public sealed record SlidesPptxBorderSide(
+    double WidthPx,
+    string ColorHex,
+    double Alpha = 1.0);
+
+/// <summary>Resolved visual styling for a native OOXML chart so titles, axes, gridlines, and series match the slide theme and mode.</summary>
+public sealed record SlidesPptxChartStyle(
+    string TextColorHex = "F8FAFC",
+    string MutedColorHex = "94A3B8",
+    string GridlineColorHex = "F8FAFC",
+    double GridlineAlpha = 0.14,
+    string FontFamily = "Segoe UI",
+    IReadOnlyList<string>? SeriesColorsHex = null,
+    double TitleFontSizePx = 24,
+    double AxisFontSizePx = 16,
+    double LegendFontSizePx = 17,
+    double? AxisMin = null,
+    double? AxisMax = null,
+    double? MajorUnit = null);
 
 /// <summary>A single placeholder slot declared on an OpenXML <c>slideLayout</c>.</summary>
 public sealed record SlidesPptxPlaceholder(
@@ -67,14 +115,29 @@ public sealed record SlidesPptxTextRun(
     bool Underline = false,
     bool Strikethrough = false,
     string ColorHex = "F8FAFC",
-    string? Href = null);
+    string? Href = null,
+    double ColorAlpha = 1.0,
+    double? LetterSpacingPx = null,
+    bool AllCaps = false,
+    SlidesPptxLinearGradient? TextGradient = null,
+    string? HighlightHex = null,
+    double HighlightAlpha = 1.0,
+    bool LineBreakAfter = false,
+    int BaselinePercent = 0);
 
 /// <summary>One paragraph inside a shape or table cell.</summary>
 public sealed record SlidesPptxParagraph(
     IReadOnlyList<SlidesPptxTextRun> Runs,
     string Align = "left",
     string? ListKind = null,
-    int ListLevel = 0);
+    int ListLevel = 0,
+    double? LineHeightPx = null,
+    double SpaceBeforePx = 0,
+    double SpaceAfterPx = 0,
+    double MarginLeftPx = 0,
+    double IndentPx = 0,
+    string? BulletColorHex = null,
+    int? OrderedStartAt = null);
 
 /// <summary>One cell inside a native OpenXML <c>a:tbl</c> table.</summary>
 public sealed record SlidesPptxTableCell(
@@ -83,13 +146,27 @@ public sealed record SlidesPptxTableCell(
     bool IsHeader,
     IReadOnlyList<SlidesPptxParagraph> Paragraphs,
     string? FillHex = null,
-    string? BorderHex = null);
+    string? BorderHex = null,
+    int RowSpan = 1,
+    int ColSpan = 1,
+    double FillAlpha = 1.0,
+    SlidesPptxInsets? Padding = null,
+    string VerticalAlign = "top",
+    SlidesPptxBorderSide? BorderTop = null,
+    SlidesPptxBorderSide? BorderRight = null,
+    SlidesPptxBorderSide? BorderBottom = null,
+    SlidesPptxBorderSide? BorderLeft = null);
 
 /// <summary>Media payload for a native <c>p:pic</c> element (with optional SVG blip paired with PNG fallback).</summary>
 public sealed record SlidesPptxImageInput(
     byte[] PngFallbackBytes,
     byte[]? SvgBytes = null,
-    string AltText = "");
+    string AltText = "",
+    double NaturalWidth = 0,
+    double NaturalHeight = 0,
+    string? ObjectFit = null,
+    double ObjectPositionX = 0.5,
+    double ObjectPositionY = 0.5);
 
 /// <summary>Native chart data exported as <c>ppt/charts/chartN.xml</c> plus an embedded <c>.xlsx</c> workbook.</summary>
 public sealed record SlidesPptxChartSeriesInput(string Name, IReadOnlyList<double> Values);
@@ -99,7 +176,8 @@ public sealed record SlidesPptxChartInput(
     string ChartType,
     string? Title,
     IReadOnlyList<string> Categories,
-    IReadOnlyList<SlidesPptxChartSeriesInput> Series);
+    IReadOnlyList<SlidesPptxChartSeriesInput> Series,
+    SlidesPptxChartStyle? Style = null);
 
 /// <summary>Kind of object emitted onto a PowerPoint slide.</summary>
 public enum SlidesPptxNodeKind
@@ -136,7 +214,17 @@ public sealed record SlidesPptxNodeInput(
     SlidesPptxImageInput? Image = null,
     int? Step = null,
     string? MatchKey = null,
-    SlidesPptxChartInput? Chart = null);
+    SlidesPptxChartInput? Chart = null,
+    double FillAlpha = 1.0,
+    SlidesPptxLinearGradient? FillGradient = null,
+    double StrokeAlpha = 1.0,
+    double Opacity = 1.0,
+    SlidesPptxShadow? Shadow = null,
+    SlidesPptxInsets? TextInsets = null,
+    string VerticalAnchor = "top",
+    bool NoWrap = false,
+    bool AutoFitText = false,
+    bool IsEllipse = false);
 
 /// <summary>One slide ready to be serialized into <c>ppt/slides/slideN.xml</c>.</summary>
 public sealed record SlidesPptxSlideInput(
@@ -146,7 +234,10 @@ public sealed record SlidesPptxSlideInput(
     string? BackgroundHex,
     IReadOnlyList<SlidesPptxNodeInput> Nodes,
     string? NotesText = null,
-    string? Transition = null);
+    string? Transition = null,
+    SlidesPptxLinearGradient? BackgroundGradient = null,
+    byte[]? BackgroundImagePng = null,
+    bool? IsDark = null);
 
 /// <summary>Full resolved deck ready for pure-C# OpenXML packaging.</summary>
 public sealed record SlidesPptxDeckInput(
@@ -158,4 +249,5 @@ public sealed record SlidesPptxDeckInput(
     bool ShowSlideNumbers,
     IReadOnlyList<SlidesPptxLayoutInput> Layouts,
     IReadOnlyList<SlidesPptxSlideInput> Slides,
-    IReadOnlyList<ArtifactProblem> PreflightLosses);
+    IReadOnlyList<ArtifactProblem> PreflightLosses,
+    string Lang = "en-US");

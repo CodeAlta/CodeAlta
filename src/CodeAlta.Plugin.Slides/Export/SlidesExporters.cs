@@ -95,6 +95,7 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             {
                 ViewportWidth = compiled.Scene.CanvasWidth,
                 ViewportHeight = compiled.Scene.CanvasHeight,
+                CaptureIslands = options.Profile != SlidesExportProfile.VisualCopy,
                 CaptureFullSlideImage = options.Profile == SlidesExportProfile.VisualCopy,
             };
             var batchDocs = visibleEntries.Select(static e => e.Html).ToArray();

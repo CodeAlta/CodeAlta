@@ -571,7 +571,11 @@ public sealed class SlidesPolishTests
 
             using var zip = System.IO.Compression.ZipFile.OpenRead(outPptx);
             var mediaEntries = zip.Entries.Where(static e => e.FullName.StartsWith("ppt/media/image", StringComparison.Ordinal)).ToList();
-            Assert.IsTrue(mediaEntries.Count >= 2, $"Expected at least 2 embedded media entries in PPTX, found {mediaEntries.Count}.");
+            Assert.IsTrue(mediaEntries.Count >= 1, $"Expected at least 1 embedded media entry in PPTX, found {mediaEntries.Count}.");
+            using var slideReader = new StreamReader(zip.GetEntry("ppt/slides/slide1.xml")!.Open(), Encoding.UTF8);
+            var slideXml = slideReader.ReadToEnd();
+            var picCount = System.Text.RegularExpressions.Regex.Matches(slideXml, "<p:pic\\b").Count;
+            Assert.IsTrue(picCount >= 2, $"Expected at least 2 <p:pic> elements referencing embedded media, found {picCount}.");
         }
         finally
         {

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
 using CodeAlta.Artifacts;
@@ -44,6 +45,8 @@ public sealed class SlidesPptxPackageWriter
     private const string RelTypeViewProps = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/viewProps";
     private const string RelTypeTableStyles = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles";
     private const string RelTypeImage = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+    private const string RelTypeHyperlink = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+    private const string TableStyleNoGridGuid = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
 
     private static readonly XmlWriterSettings XmlSettings = new()
     {
@@ -110,9 +113,29 @@ public sealed class SlidesPptxPackageWriter
                 MapStructuralFallbackSlide(seg, ast.Frontmatter, nodes, losses, pngFallback);
             }
 
+            var resolvedPalette = themePalette ?? new SlidesPptxThemePalette();
+            var slideDefaultDark = seg.Header.Mode is { Length: > 0 } segMode
+                ? !string.Equals(segMode, "light", StringComparison.OrdinalIgnoreCase)
+                : resolvedPalette.IsDark;
+
             // Map visible `::: chart` nodes (resolved layout slots + frames ONLY; never unmapped hidden slots!) to native OOXML charts!
             if (options.Profile != SlidesExportProfile.VisualCopy)
             {
+                var measuredChartStyles = new Dictionary<string, MeasuredChartStyle>(StringComparer.Ordinal);
+                if (measured is not null)
+                {
+                    foreach (var el in measured.Elements)
+                    {
+                        if (el.ChartStyle is not null)
+                        {
+                            var key = el.ElementId
+                                ?? (el.DataAttributes.TryGetValue("data-alta-owner-id", out var oid) ? oid : null);
+                            if (!string.IsNullOrWhiteSpace(key))
+                                measuredChartStyles[key] = el.ChartStyle;
+                        }
+                    }
+                }
+
                 var (chartRecipe, _) = CodeAlta.Plugin.Slides.Compile.SlideLayoutRecipes.Resolve(seg.Header.Layout ?? ast.Frontmatter.Defaults.Layout, ast.Frontmatter);
                 var chartAssign = CodeAlta.Plugin.Slides.Compile.SlideLayoutRecipes.Assign(chartRecipe, seg.Nodes);
                 var visibleChartRootNodes = new List<SlideNodeAst>();
@@ -143,11 +166,48 @@ public sealed class SlidesPptxPackageWriter
                             nodes.RemoveAll(x => string.Equals(x.Name, n.NodeId, StringComparison.Ordinal));
                             if (parsedChart is not null)
                             {
+                                var (axisMin, axisMax, axisTicks) = CodeAlta.Plugin.Slides.Compile.SlidesChartRenderer.ComputeSignedDomain(parsedChart);
+                                double? majorUnit = axisTicks.Count >= 2 ? Math.Abs(axisTicks[1] - axisTicks[0]) : null;
+                                SlidesPptxChartStyle chartStyle;
+                                if (measuredChartStyles.TryGetValue(n.NodeId, out var mcs))
+                                {
+                                    chartStyle = new SlidesPptxChartStyle(
+                                        TextColorHex: CleanHex(mcs.TextColorHex, slideDefaultDark ? "F8FAFC" : "0F172A"),
+                                        MutedColorHex: CleanHex(mcs.MutedColorHex, slideDefaultDark ? "94A3B8" : "475569"),
+                                        GridlineColorHex: CleanHex(mcs.GridlineColorHex, slideDefaultDark ? "F8FAFC" : "0F172A"),
+                                        GridlineAlpha: mcs.GridlineAlpha,
+                                        FontFamily: string.IsNullOrWhiteSpace(mcs.FontFamily) ? resolvedPalette.BodyFont : mcs.FontFamily,
+                                        SeriesColorsHex: mcs.SeriesColorsHex.Count > 0 ? mcs.SeriesColorsHex.Select(static c => CleanHex(c, "38BDF8")).ToList() : null,
+                                        TitleFontSizePx: mcs.TitleFontSizePx,
+                                        AxisFontSizePx: mcs.AxisFontSizePx,
+                                        LegendFontSizePx: mcs.LegendFontSizePx,
+                                        AxisMin: axisMin,
+                                        AxisMax: axisMax,
+                                        MajorUnit: majorUnit);
+                                }
+                                else
+                                {
+                                    var isSlideDark = measured?.IsDark ?? slideDefaultDark;
+                                    var textHex = isSlideDark ? resolvedPalette.Light1 : resolvedPalette.Dark1;
+                                    var mutedHex = isSlideDark ? "94A3B8" : "475569";
+                                    chartStyle = new SlidesPptxChartStyle(
+                                        TextColorHex: textHex,
+                                        MutedColorHex: mutedHex,
+                                        GridlineColorHex: textHex,
+                                        GridlineAlpha: 0.16,
+                                        FontFamily: resolvedPalette.BodyFont,
+                                        SeriesColorsHex: [resolvedPalette.Accent1, resolvedPalette.Accent2, resolvedPalette.Accent3, resolvedPalette.Accent4, resolvedPalette.Accent5, resolvedPalette.Accent6],
+                                        AxisMin: axisMin,
+                                        AxisMax: axisMax,
+                                        MajorUnit: majorUnit);
+                                }
+
                                 var chartInput = new SlidesPptxChartInput(
                                     parsedChart.ChartType,
                                     parsedChart.Title,
                                     parsedChart.Categories,
-                                    [.. parsedChart.Series.Select(static s => new SlidesPptxChartSeriesInput(s.Name, s.Values))]);
+                                    [.. parsedChart.Series.Select(static s => new SlidesPptxChartSeriesInput(s.Name, s.Values))],
+                                    chartStyle);
                                 var chartNode = new SlidesPptxNodeInput(
                                     Name: n.NodeId,
                                     Kind: SlidesPptxNodeKind.Chart,
@@ -196,8 +256,8 @@ public sealed class SlidesPptxPackageWriter
                 var nextStep = mot.Step ?? nd.Step;
                 if (mot.OwnMatch is not null)
                 {
-                    claimedMatchOwners.Add(nd.Name);
-                    nodes[ni] = nd with { Step = nextStep, MatchKey = mot.OwnMatch };
+                    var keyToUse = claimedMatchOwners.Add(nd.Name) ? mot.OwnMatch : null;
+                    nodes[ni] = nd with { Step = nextStep, MatchKey = keyToUse };
                 }
                 else
                 {
@@ -226,8 +286,8 @@ public sealed class SlidesPptxPackageWriter
                 }
             }
 
-            // If this slide has a shader background and we are in Editable mode without a captured shader island, emit its static poster/fallback behind content.
-            if (options.Profile != SlidesExportProfile.VisualCopy)
+            // If this slide has a shader background and we are in Editable mode without a captured background/shader island, emit its static poster/fallback behind content.
+            if (options.Profile != SlidesExportProfile.VisualCopy && measured?.BackgroundImagePngBytes is null)
             {
                 var shaderNode = seg.Nodes.FirstOrDefault(static n => n.Kind == SlideNodeKind.Shader);
                 if (shaderNode is not null && !nodes.Any(n => string.Equals(n.Name, shaderNode.NodeId, StringComparison.Ordinal)))
@@ -257,18 +317,33 @@ public sealed class SlidesPptxPackageWriter
                 }
             }
 
+            if (options.Profile != SlidesExportProfile.VisualCopy && measured?.BackgroundImagePngBytes is { Length: > 0 })
+            {
+                losses.Add(new ArtifactProblem(
+                    "pptx.backgroundImageFallback",
+                    $"Slide `{seg.SlideId}` composite CSS/shader background exported as a slide background PNG image.",
+                    seg.SourceFile));
+            }
+
             var notes = options.IncludeNotes && !string.IsNullOrWhiteSpace(seg.NotesMarkdown)
                 ? seg.NotesMarkdown.Trim()
                 : null;
+
+            var fallbackBgHex = slideDefaultDark
+                ? (resolvedPalette.IsDark ? resolvedPalette.Dark1 : "0F172A")
+                : (resolvedPalette.IsDark ? "F8FAFC" : resolvedPalette.Light1);
 
             slides.Add(new SlidesPptxSlideInput(
                 SlideId: seg.SlideId,
                 LayoutId: layoutId,
                 Skipped: seg.Header.Skip,
-                BackgroundHex: measured?.BackgroundHex ?? "0F172A",
+                BackgroundHex: measured?.BackgroundHex ?? fallbackBgHex,
                 Nodes: nodes,
                 NotesText: notes,
-                Transition: seg.Header.Transition ?? ast.Frontmatter.Defaults.Transition));
+                Transition: seg.Header.Transition ?? ast.Frontmatter.Defaults.Transition,
+                BackgroundGradient: ConvertGradient(measured?.BackgroundGradient),
+                BackgroundImagePng: measured?.BackgroundImagePngBytes,
+                IsDark: measured?.IsDark ?? slideDefaultDark));
         }
 
         if (options.Profile == SlidesExportProfile.StrictEditable && losses.Count > 0)
@@ -287,7 +362,8 @@ public sealed class SlidesPptxPackageWriter
             ShowSlideNumbers: ast.Frontmatter.Chrome.Number,
             Layouts: layouts,
             Slides: slides,
-            PreflightLosses: losses);
+            PreflightLosses: losses,
+            Lang: NormalizeLanguageTag(ast.Frontmatter.Lang));
     }
 
     /// <summary>Writes a complete, OOXML-compliant <c>.pptx</c> archive into <paramref name="output"/>.</summary>
@@ -413,19 +489,34 @@ public sealed class SlidesPptxPackageWriter
 
         var hasAnyNotes = options.IncludeNotes && visibleSlides.Any(static s => !string.IsNullOrWhiteSpace(s.NotesText));
         var mediaFiles = new List<(string Path, byte[] Bytes)>();
+        var mediaByHash = new Dictionary<string, string>(StringComparer.Ordinal);
         var chartParts = new List<(int ChartNum, SlidesPptxChartInput Chart)>();
-        var slideMediaRels = new Dictionary<int, List<(string RelId, string RelType, string Target)>>();
+        var slideMediaRels = new Dictionary<int, List<(string RelId, string RelType, string Target, bool External)>>();
+        var slideBgRelMap = new Dictionary<int, string>();
+        var slideHyperlinkMap = new Dictionary<(int SlideIdx, string Url), string>();
         var slideNotesIndices = new HashSet<int>();
 
-        // Pre-allocate media and chart paths so relationships and zip entries stay deterministic.
+        // Pre-allocate deduplicated media, chart, background, and external hyperlink relationships deterministically.
         var mediaSeq = 0;
         var chartSeq = 0;
         var nodeMediaMap = new Dictionary<(int SlideIdx, int NodeIdx), (string PngRelId, string? SvgRelId)>();
         var nodeChartMap = new Dictionary<(int SlideIdx, int NodeIdx), string>();
+
+        string RegisterMedia(byte[] bytes, string ext)
+        {
+            var hashKey = ext + ":" + Convert.ToHexString(SHA256.HashData(bytes));
+            if (mediaByHash.TryGetValue(hashKey, out var existing))
+                return existing;
+            var fileName = $"image{++mediaSeq}.{ext}";
+            mediaFiles.Add(($"ppt/media/{fileName}", bytes));
+            mediaByHash[hashKey] = fileName;
+            return fileName;
+        }
+
         for (var sIdx = 0; sIdx < visibleSlides.Count; sIdx++)
         {
             var slide = visibleSlides[sIdx];
-            var rels = new List<(string RelId, string RelType, string Target)>();
+            var rels = new List<(string RelId, string RelType, string Target, bool External)>();
             var nextRelNum = 2; // rId1 is always slideLayout; notesSlide takes next if present
             if (options.IncludeNotes && !string.IsNullOrWhiteSpace(slide.NotesText))
             {
@@ -433,33 +524,64 @@ public sealed class SlidesPptxPackageWriter
                 nextRelNum++;
             }
 
+            if (slide.BackgroundImagePng is { Length: > 0 } bgPng)
+            {
+                var bgName = RegisterMedia(bgPng, "png");
+                var bgRelId = $"rId{nextRelNum++}";
+                rels.Add((bgRelId, RelTypeImage, $"../media/{bgName}", false));
+                slideBgRelMap[sIdx] = bgRelId;
+            }
+
+            void CollectLinks(IReadOnlyList<SlidesPptxParagraph>? paragraphs)
+            {
+                if (paragraphs is null) return;
+                foreach (var p in paragraphs)
+                {
+                    foreach (var run in p.Runs)
+                    {
+                        if (!IsExternalHyperlink(run.Href)) continue;
+                        var url = run.Href!.Trim();
+                        if (!slideHyperlinkMap.ContainsKey((sIdx, url)))
+                        {
+                            var hRelId = $"rId{nextRelNum++}";
+                            slideHyperlinkMap[(sIdx, url)] = hRelId;
+                            rels.Add((hRelId, RelTypeHyperlink, url, true));
+                        }
+                    }
+                }
+            }
+
             for (var nIdx = 0; nIdx < slide.Nodes.Count; nIdx++)
             {
                 var node = slide.Nodes[nIdx];
+                CollectLinks(node.Paragraphs);
+                if (node.TableCells is { Count: > 0 } tCells)
+                {
+                    foreach (var cell in tCells) CollectLinks(cell.Paragraphs);
+                }
+
                 if (node.Kind == SlidesPptxNodeKind.Chart && node.Chart is not null)
                 {
                     var chartNum = ++chartSeq;
                     var chartRelId = $"rId{nextRelNum++}";
                     chartParts.Add((chartNum, node.Chart));
-                    rels.Add((chartRelId, SlidesPptxChartWriter.RelTypeChart, $"../charts/chart{chartNum}.xml"));
+                    rels.Add((chartRelId, SlidesPptxChartWriter.RelTypeChart, $"../charts/chart{chartNum}.xml", false));
                     nodeChartMap[(sIdx, nIdx)] = chartRelId;
                     continue;
                 }
 
                 if (node.Kind != SlidesPptxNodeKind.Picture || node.Image is null) continue;
 
-                var pngName = $"image{++mediaSeq}.png";
+                var pngName = RegisterMedia(node.Image.PngFallbackBytes, "png");
                 var pngRelId = $"rId{nextRelNum++}";
-                mediaFiles.Add(($"ppt/media/{pngName}", node.Image.PngFallbackBytes));
-                rels.Add((pngRelId, RelTypeImage, $"../media/{pngName}"));
+                rels.Add((pngRelId, RelTypeImage, $"../media/{pngName}", false));
 
                 string? svgRelId = null;
                 if (node.Image.SvgBytes is { Length: > 0 } svgBytes)
                 {
-                    var svgName = $"image{++mediaSeq}.svg";
+                    var svgName = RegisterMedia(svgBytes, "svg");
                     svgRelId = $"rId{nextRelNum++}";
-                    mediaFiles.Add(($"ppt/media/{svgName}", svgBytes));
-                    rels.Add((svgRelId, RelTypeImage, $"../media/{svgName}"));
+                    rels.Add((svgRelId, RelTypeImage, $"../media/{svgName}", false));
                 }
 
                 nodeMediaMap[(sIdx, nIdx)] = (pngRelId, svgRelId);
@@ -508,7 +630,7 @@ public sealed class SlidesPptxPackageWriter
                 var layoutNum = layoutIndexById.TryGetValue(slide.LayoutId, out var li) ? li : 1;
                 var hasNotes = slideNotesIndices.Contains(sIdx);
 
-                WriteXmlEntry(zip, $"ppt/slides/slide{slideNum}.xml", w => WriteSlide(w, slide, sIdx, nodeMediaMap, nodeChartMap, options));
+                WriteXmlEntry(zip, $"ppt/slides/slide{slideNum}.xml", w => WriteSlide(w, deck, slide, sIdx, slideBgRelMap.GetValueOrDefault(sIdx), nodeMediaMap, nodeChartMap, slideHyperlinkMap, options));
                 WriteXmlEntry(zip, $"ppt/slides/_rels/slide{slideNum}.xml.rels", w => WriteSlideRels(w, layoutNum, hasNotes ? slideNum : null, slideMediaRels[sIdx]));
 
                 if (hasNotes)
@@ -548,6 +670,7 @@ public sealed class SlidesPptxPackageWriter
     {
         var capturesById = measured.IslandCaptures.ToDictionary(c => c.CaptureId, StringComparer.Ordinal);
         var shapeSeq = 0;
+        var hasTitlePlaceholder = false;
 
         foreach (var el in measured.Elements)
         {
@@ -562,6 +685,22 @@ public sealed class SlidesPptxPackageWriter
                 ? dsVal : null;
             string? measuredMatch = el.DataAttributes.TryGetValue("data-match", out var dmRaw) && !string.IsNullOrWhiteSpace(dmRaw)
                 ? dmRaw.Trim() : null;
+
+            if (string.Equals(el.TagName, "chart", StringComparison.OrdinalIgnoreCase))
+            {
+                // Placeholder bounds carrier replaced by native OOXML chart in MapFromAstAndMeasurements.
+                nodes.Add(new SlidesPptxNodeInput(
+                    Name: name,
+                    Kind: SlidesPptxNodeKind.ShapeText,
+                    X: el.Bounds.X,
+                    Y: el.Bounds.Y,
+                    Width: el.Bounds.Width,
+                    Height: el.Bounds.Height,
+                    Step: measuredStep,
+                    MatchKey: measuredMatch));
+                continue;
+            }
+
             if (el.MarkedAsCaptureIsland)
             {
                 if (el.CaptureId is null || !capturesById.TryGetValue(el.CaptureId, out var cap))
@@ -597,7 +736,8 @@ public sealed class SlidesPptxPackageWriter
                     Height: cap.Bounds.Height,
                     Image: new SlidesPptxImageInput(cap.PngBytes, svgBytes, el.AltText ?? name),
                     Step: measuredStep,
-                    MatchKey: measuredMatch));
+                    MatchKey: measuredMatch,
+                    Opacity: el.Opacity));
                 continue;
             }
 
@@ -609,7 +749,16 @@ public sealed class SlidesPptxPackageWriter
                     c.IsHeader,
                     ConvertParagraphs(c.Paragraphs),
                     c.FillHex,
-                    c.BorderColorHex)).ToList();
+                    c.BorderColorHex,
+                    RowSpan: Math.Max(1, c.RowSpan),
+                    ColSpan: Math.Max(1, c.ColSpan),
+                    FillAlpha: c.FillAlpha,
+                    Padding: ConvertInsets(c.Padding),
+                    VerticalAlign: c.VerticalAlign,
+                    BorderTop: ConvertBorderSide(c.BorderTop),
+                    BorderRight: ConvertBorderSide(c.BorderRight),
+                    BorderBottom: ConvertBorderSide(c.BorderBottom),
+                    BorderLeft: ConvertBorderSide(c.BorderLeft))).ToList();
 
                 nodes.Add(new SlidesPptxNodeInput(
                     Name: name,
@@ -622,7 +771,8 @@ public sealed class SlidesPptxPackageWriter
                     ColumnWidthsPx: el.ColumnWidthsPx,
                     RowHeightsPx: el.RowHeightsPx,
                     Step: measuredStep,
-                    MatchKey: measuredMatch));
+                    MatchKey: measuredMatch,
+                    Opacity: el.Opacity));
                 continue;
             }
 
@@ -630,6 +780,12 @@ public sealed class SlidesPptxPackageWriter
             {
                 if (TryDecodeImageDataUri(el.ImageSrc, fallbackPng, out var imgInput))
                 {
+                    byte[]? pairedSvg = imgInput.SvgBytes;
+                    if (pairedSvg is null && !string.IsNullOrWhiteSpace(el.InlineSvgMarkup) && !HasSvgAnimation(el.InlineSvgMarkup))
+                    {
+                        pairedSvg = SanitizeStaticSvgBytes(el.InlineSvgMarkup);
+                    }
+
                     nodes.Add(new SlidesPptxNodeInput(
                         Name: name,
                         Kind: SlidesPptxNodeKind.Picture,
@@ -637,9 +793,28 @@ public sealed class SlidesPptxPackageWriter
                         Y: el.Bounds.Y,
                         Width: el.Bounds.Width,
                         Height: el.Bounds.Height,
-                        Image: imgInput with { AltText = el.AltText ?? name },
+                        FillHex: el.FillHex,
+                        StrokeHex: el.StrokeHex,
+                        StrokeWidthPx: el.StrokeWidthPx,
+                        CornerRadiusPx: el.CornerRadiusPx,
+                        RotationDeg: el.RotationDeg,
+                        Image: imgInput with
+                        {
+                            SvgBytes = pairedSvg,
+                            AltText = el.AltText ?? name,
+                            NaturalWidth = el.NaturalWidth,
+                            NaturalHeight = el.NaturalHeight,
+                            ObjectFit = el.ObjectFit,
+                            ObjectPositionX = el.ObjectPositionX,
+                            ObjectPositionY = el.ObjectPositionY,
+                        },
                         Step: measuredStep,
-                        MatchKey: measuredMatch));
+                        MatchKey: measuredMatch,
+                        FillAlpha: el.FillAlpha,
+                        StrokeAlpha: el.StrokeAlpha,
+                        Opacity: el.Opacity,
+                        Shadow: ConvertShadow(el.Shadow),
+                        IsEllipse: el.IsEllipse));
                 }
                 else
                 {
@@ -673,17 +848,47 @@ public sealed class SlidesPptxPackageWriter
                     Height: el.Bounds.Height,
                     Image: new SlidesPptxImageInput(fallbackPng, svgBytes, el.AltText ?? name),
                     Step: measuredStep,
-                    MatchKey: measuredMatch));
+                    MatchKey: measuredMatch,
+                    Opacity: el.Opacity));
                 continue;
             }
 
-            var isTitle = string.Equals(el.TagName, "h1", StringComparison.OrdinalIgnoreCase);
+            var hasBoxPaint = !string.IsNullOrWhiteSpace(el.FillHex) || el.FillGradient is not null || (!string.IsNullOrWhiteSpace(el.StrokeHex) && el.StrokeWidthPx > 0);
+            var isTitle = !hasTitlePlaceholder && !hasBoxPaint && string.Equals(el.TagName, "h1", StringComparison.OrdinalIgnoreCase);
+            if (isTitle) hasTitlePlaceholder = true;
+
+            var convertedParas = el.Paragraphs is { Count: > 0 } ? ConvertParagraphs(el.Paragraphs) : null;
+            var boxX = el.Bounds.X;
+            var boxW = el.Bounds.Width;
+
+            // Add modest width slack on the non-anchored side for unfilled wrapped paragraphs so minor font-metric drift
+            // between Chromium DirectWrite and PowerPoint never forces a stray extra line break.
+            if (!hasBoxPaint && !el.NoWrap && convertedParas is { Count: > 0 })
+            {
+                var slack = Math.Clamp(boxW * 0.035, 8.0, 28.0);
+                var align = convertedParas[0].Align.ToLowerInvariant();
+                if (align is "center")
+                {
+                    boxX -= slack * 0.5;
+                    boxW += slack;
+                }
+                else if (align is "right" or "end")
+                {
+                    boxX -= slack;
+                    boxW += slack;
+                }
+                else
+                {
+                    boxW += slack;
+                }
+            }
+
             nodes.Add(new SlidesPptxNodeInput(
                 Name: name,
                 Kind: SlidesPptxNodeKind.ShapeText,
-                X: el.Bounds.X,
+                X: boxX,
                 Y: el.Bounds.Y,
-                Width: el.Bounds.Width,
+                Width: boxW,
                 Height: el.Bounds.Height,
                 PlaceholderType: isTitle ? "title" : null,
                 FillHex: el.FillHex,
@@ -691,9 +896,19 @@ public sealed class SlidesPptxPackageWriter
                 StrokeWidthPx: el.StrokeWidthPx,
                 CornerRadiusPx: el.CornerRadiusPx,
                 RotationDeg: el.RotationDeg,
-                Paragraphs: el.Paragraphs is { Count: > 0 } ? ConvertParagraphs(el.Paragraphs) : null,
+                Paragraphs: convertedParas,
                 Step: measuredStep,
-                MatchKey: measuredMatch));
+                MatchKey: measuredMatch,
+                FillAlpha: el.FillAlpha,
+                FillGradient: ConvertGradient(el.FillGradient),
+                StrokeAlpha: el.StrokeAlpha,
+                Opacity: el.Opacity,
+                Shadow: ConvertShadow(el.Shadow),
+                TextInsets: ConvertInsets(el.TextInsets),
+                VerticalAnchor: el.VerticalAnchor,
+                NoWrap: el.NoWrap,
+                AutoFitText: el.AutoFitText,
+                IsEllipse: el.IsEllipse));
         }
     }
 
@@ -845,15 +1060,44 @@ public sealed class SlidesPptxPackageWriter
                 Text: r.Text,
                 FontFamily: r.FontFamily,
                 FontSizePx: r.FontSizePx,
-                Bold: r.FontWeight >= 600,
+                Bold: r.FontWeight >= 650,
                 Italic: r.Italic,
                 Underline: r.Underline,
                 Strikethrough: r.Strikethrough,
                 ColorHex: CleanHex(r.ColorHex, "F8FAFC"),
-                Href: r.Href)).ToList(),
+                Href: r.Href,
+                ColorAlpha: r.ColorAlpha,
+                LetterSpacingPx: r.LetterSpacingPx,
+                AllCaps: r.AllCaps,
+                TextGradient: ConvertGradient(r.TextGradient),
+                HighlightHex: r.HighlightHex,
+                HighlightAlpha: r.HighlightAlpha,
+                LineBreakAfter: r.LineBreakAfter,
+                BaselinePercent: r.BaselinePercent)).ToList(),
             Align: p.Align,
             ListKind: p.ListKind,
-            ListLevel: p.ListLevel)).ToList();
+            ListLevel: p.ListLevel,
+            LineHeightPx: p.LineHeightPx > 0 ? p.LineHeightPx : null,
+            SpaceBeforePx: p.SpaceBeforePx,
+            SpaceAfterPx: p.SpaceAfterPx,
+            MarginLeftPx: p.MarginLeftPx,
+            IndentPx: p.IndentPx,
+            BulletColorHex: p.BulletColorHex,
+            OrderedStartAt: p.OrderedStartAt)).ToList();
+
+    private static SlidesPptxLinearGradient? ConvertGradient(MeasuredLinearGradient? g)
+        => g is not null && g.Stops.Count >= 2
+            ? new SlidesPptxLinearGradient(g.AngleDeg, [.. g.Stops.Select(static s => new SlidesPptxGradientStop(s.Position, CleanHex(s.ColorHex, "000000"), s.Alpha))])
+            : null;
+
+    private static SlidesPptxShadow? ConvertShadow(MeasuredShadow? s)
+        => s is not null ? new SlidesPptxShadow(s.OffsetXPx, s.OffsetYPx, s.BlurPx, CleanHex(s.ColorHex, "000000"), s.Alpha) : null;
+
+    private static SlidesPptxInsets? ConvertInsets(MeasuredInsets? i)
+        => i is not null ? new SlidesPptxInsets(i.LeftPx, i.TopPx, i.RightPx, i.BottomPx) : null;
+
+    private static SlidesPptxBorderSide? ConvertBorderSide(MeasuredBorderSide? b)
+        => b is not null && b.WidthPx > 0.05 ? new SlidesPptxBorderSide(b.WidthPx, CleanHex(b.ColorHex, "334155"), b.Alpha) : null;
 
     private static List<SlidesPptxLayoutInput> BuildDefaultLayouts() =>
     [
@@ -1165,7 +1409,7 @@ public sealed class SlidesPptxPackageWriter
         w.WriteStartElement("p", "cSld", NsP);
         w.WriteStartElement("p", "bg", NsP);
         w.WriteStartElement("p", "bgPr", NsP);
-        WriteSolidRgbFill(w, deck.Theme.Dark1);
+        WriteSolidRgbFill(w, deck.Theme.IsDark ? deck.Theme.Dark1 : deck.Theme.Light1);
         w.WriteStartElement("a", "effectLst", NsA);
         w.WriteEndElement();
         w.WriteEndElement();
@@ -1173,14 +1417,10 @@ public sealed class SlidesPptxPackageWriter
 
         w.WriteStartElement("p", "spTree", NsP);
         WriteGroupShapeHeader(w);
-        if (!string.IsNullOrWhiteSpace(deck.MasterFooter))
-        {
-            WritePlaceholderShape(w, 2, "Footer Placeholder 1", "ftr", 10, 96, 1020, 900, 40, deck.MasterFooter);
-        }
         w.WriteEndElement();
         w.WriteEndElement();
 
-        WriteClrMap(w);
+        WriteClrMap(w, deck.Theme.IsDark);
 
         w.WriteStartElement("p", "sldLayoutIdLst", NsP);
         for (var i = 0; i < layoutCount; i++)
@@ -1250,10 +1490,13 @@ public sealed class SlidesPptxPackageWriter
 
     private static void WriteSlide(
         XmlWriter w,
+        SlidesPptxDeckInput deck,
         SlidesPptxSlideInput slide,
         int slideIndex,
+        string? bgRelId,
         Dictionary<(int SlideIdx, int NodeIdx), (string PngRelId, string? SvgRelId)> nodeMediaMap,
         Dictionary<(int SlideIdx, int NodeIdx), string> nodeChartMap,
+        Dictionary<(int SlideIdx, string Url), string> slideHyperlinkMap,
         SlidesPptxOptions options)
     {
         w.WriteStartElement("p", "sld", NsP);
@@ -1262,11 +1505,31 @@ public sealed class SlidesPptxPackageWriter
         if (slide.Skipped) w.WriteAttributeString("show", "0");
 
         w.WriteStartElement("p", "cSld", NsP);
-        if (!string.IsNullOrWhiteSpace(slide.BackgroundHex))
+        if (!string.IsNullOrWhiteSpace(bgRelId) || slide.BackgroundGradient is not null || !string.IsNullOrWhiteSpace(slide.BackgroundHex))
         {
             w.WriteStartElement("p", "bg", NsP);
             w.WriteStartElement("p", "bgPr", NsP);
-            WriteSolidRgbFill(w, slide.BackgroundHex);
+            if (!string.IsNullOrWhiteSpace(bgRelId))
+            {
+                w.WriteStartElement("a", "blipFill", NsA);
+                w.WriteAttributeString("rotWithShape", "1");
+                w.WriteStartElement("a", "blip", NsA);
+                w.WriteAttributeString("r", "embed", NsR, bgRelId);
+                w.WriteEndElement();
+                w.WriteStartElement("a", "stretch", NsA);
+                w.WriteStartElement("a", "fillRect", NsA);
+                w.WriteEndElement();
+                w.WriteEndElement();
+                w.WriteEndElement();
+            }
+            else if (slide.BackgroundGradient is not null)
+            {
+                WriteLinearGradientFill(w, slide.BackgroundGradient);
+            }
+            else
+            {
+                WriteSolidRgbFill(w, slide.BackgroundHex!);
+            }
             w.WriteStartElement("a", "effectLst", NsA);
             w.WriteEndElement();
             w.WriteEndElement();
@@ -1278,6 +1541,7 @@ public sealed class SlidesPptxPackageWriter
 
         uint nextShapeId = 2;
         var stepShapes = new List<(int Step, uint ShapeId)>();
+        var lang = NormalizeLanguageTag(deck.Lang);
         for (var nIdx = 0; nIdx < slide.Nodes.Count; nIdx++)
         {
             var node = slide.Nodes[nIdx];
@@ -1286,11 +1550,11 @@ public sealed class SlidesPptxPackageWriter
             {
                 case SlidesPptxNodeKind.ShapeText:
                     emittedId = nextShapeId++;
-                    WriteShapeTextNode(w, emittedId.Value, node);
+                    WriteShapeTextNode(w, emittedId.Value, node, slideIndex, slideHyperlinkMap, lang);
                     break;
                 case SlidesPptxNodeKind.Table:
                     emittedId = nextShapeId++;
-                    WriteTableNode(w, emittedId.Value, node);
+                    WriteTableNode(w, emittedId.Value, node, slideIndex, slideHyperlinkMap, lang);
                     break;
                 case SlidesPptxNodeKind.Picture:
                     if (nodeMediaMap.TryGetValue((slideIndex, nIdx), out var media))
@@ -1318,8 +1582,15 @@ public sealed class SlidesPptxPackageWriter
         w.WriteEndElement();
 
         w.WriteStartElement("p", "clrMapOvr", NsP);
-        w.WriteStartElement("a", "masterClrMapping", NsA);
-        w.WriteEndElement();
+        if (slide.IsDark is { } slideDark && slideDark != deck.Theme.IsDark)
+        {
+            WriteClrMapOverride(w, slideDark);
+        }
+        else
+        {
+            w.WriteStartElement("a", "masterClrMapping", NsA);
+            w.WriteEndElement();
+        }
         w.WriteEndElement();
 
         SlidesPptxTimingWriter.WriteTransition(w, slide.Transition);
@@ -1331,18 +1602,24 @@ public sealed class SlidesPptxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteSlideRels(XmlWriter w, int layoutNum, int? notesSlideNum, List<(string RelId, string RelType, string Target)> extraRels)
+    private static void WriteSlideRels(XmlWriter w, int layoutNum, int? notesSlideNum, List<(string RelId, string RelType, string Target, bool External)> extraRels)
     {
         w.WriteStartElement("Relationships", NsRel);
         WriteRel(w, "rId1", RelTypeSlideLayout, $"../slideLayouts/slideLayout{layoutNum}.xml");
         if (notesSlideNum is { } notesNum)
             WriteRel(w, "rId2", RelTypeNotesSlide, $"../notesSlides/notesSlide{notesNum}.xml");
-        foreach (var (relId, relType, target) in extraRels)
-            WriteRel(w, relId, relType, target);
+        foreach (var (relId, relType, target, external) in extraRels)
+            WriteRel(w, relId, relType, target, external);
         w.WriteEndElement();
     }
 
-    private static void WriteShapeTextNode(XmlWriter w, uint shapeId, SlidesPptxNodeInput node)
+    private static void WriteShapeTextNode(
+        XmlWriter w,
+        uint shapeId,
+        SlidesPptxNodeInput node,
+        int slideIndex,
+        Dictionary<(int SlideIdx, string Url), string> slideHyperlinkMap,
+        string lang)
     {
         w.WriteStartElement("p", "sp", NsP);
 
@@ -1367,17 +1644,25 @@ public sealed class SlidesPptxPackageWriter
         w.WriteEndElement();
         w.WriteEndElement();
 
-        w.WriteStartElement("p", "spPr", NsP);
-        WriteXfrm(w, NsA, node.X, node.Y, node.Width, node.Height, node.RotationDeg);
-        w.WriteStartElement("a", "prstGeom", NsA);
-        w.WriteAttributeString("prst", node.CornerRadiusPx > 1 ? "roundRect" : "rect");
-        w.WriteStartElement("a", "avLst", NsA);
-        w.WriteEndElement();
-        w.WriteEndElement();
+        var hasStroke = !string.IsNullOrWhiteSpace(node.StrokeHex) && node.StrokeWidthPx > 0.05;
+        var strokeInset = hasStroke ? node.StrokeWidthPx * 0.5 : 0.0;
+        var geomX = node.X + strokeInset;
+        var geomY = node.Y + strokeInset;
+        var geomW = Math.Max(1.0, node.Width - strokeInset * 2.0);
+        var geomH = Math.Max(1.0, node.Height - strokeInset * 2.0);
+        var geomRadius = Math.Max(0.0, node.CornerRadiusPx - strokeInset);
 
-        if (!string.IsNullOrWhiteSpace(node.FillHex))
+        w.WriteStartElement("p", "spPr", NsP);
+        WriteXfrm(w, NsA, geomX, geomY, geomW, geomH, node.RotationDeg);
+        WritePresetGeometry(w, node.IsEllipse, geomRadius, geomW, geomH);
+
+        if (node.FillGradient is not null)
         {
-            WriteSolidRgbFill(w, node.FillHex);
+            WriteLinearGradientFill(w, node.FillGradient);
+        }
+        else if (!string.IsNullOrWhiteSpace(node.FillHex))
+        {
+            WriteSolidRgbFill(w, node.FillHex, node.FillAlpha);
         }
         else
         {
@@ -1385,36 +1670,106 @@ public sealed class SlidesPptxPackageWriter
             w.WriteEndElement();
         }
 
-        if (!string.IsNullOrWhiteSpace(node.StrokeHex) && node.StrokeWidthPx > 0)
+        if (hasStroke)
         {
             w.WriteStartElement("a", "ln", NsA);
-            w.WriteAttributeString("w", ToEmu(node.StrokeWidthPx).ToString(CultureInfo.InvariantCulture));
-            WriteSolidRgbFill(w, node.StrokeHex);
+            w.WriteAttributeString("w", Math.Max(6350, ToEmu(node.StrokeWidthPx)).ToString(CultureInfo.InvariantCulture));
+            WriteSolidRgbFill(w, node.StrokeHex!, node.StrokeAlpha);
             w.WriteEndElement();
+        }
+        else
+        {
+            w.WriteStartElement("a", "ln", NsA);
+            w.WriteStartElement("a", "noFill", NsA);
+            w.WriteEndElement();
+            w.WriteEndElement();
+        }
+
+        if (node.Shadow is not null)
+        {
+            WriteOuterShadow(w, node.Shadow);
         }
         w.WriteEndElement();
 
         // PresentationML shapes ALWAYS use p:txBody (never a:txBody).
+        var insets = node.TextInsets ?? new SlidesPptxInsets();
+        var lIns = Math.Max(0, ToEmu(Math.Max(0, insets.LeftPx - strokeInset)));
+        var tIns = Math.Max(0, ToEmu(Math.Max(0, insets.TopPx - strokeInset)));
+        var rIns = Math.Max(0, ToEmu(Math.Max(0, insets.RightPx - strokeInset)));
+        var bIns = Math.Max(0, ToEmu(Math.Max(0, insets.BottomPx - strokeInset)));
+        var anchor = node.VerticalAnchor.ToLowerInvariant() switch
+        {
+            "middle" or "center" or "ctr" => "ctr",
+            "bottom" or "b" => "b",
+            _ => "t",
+        };
+
         w.WriteStartElement("p", "txBody", NsP);
         w.WriteStartElement("a", "bodyPr", NsA);
-        w.WriteAttributeString("wrap", "square");
+        w.WriteAttributeString("wrap", node.NoWrap ? "none" : "square");
+        w.WriteAttributeString("lIns", lIns.ToString(CultureInfo.InvariantCulture));
+        w.WriteAttributeString("tIns", tIns.ToString(CultureInfo.InvariantCulture));
+        w.WriteAttributeString("rIns", rIns.ToString(CultureInfo.InvariantCulture));
+        w.WriteAttributeString("bIns", bIns.ToString(CultureInfo.InvariantCulture));
+        w.WriteAttributeString("rtlCol", "0");
+        w.WriteAttributeString("anchor", anchor);
+        if (node.AutoFitText)
+        {
+            w.WriteStartElement("a", "spAutoFit", NsA);
+            w.WriteEndElement();
+        }
+        else
+        {
+            w.WriteStartElement("a", "noAutofit", NsA);
+            w.WriteEndElement();
+        }
         w.WriteEndElement();
         w.WriteStartElement("a", "lstStyle", NsA);
         w.WriteEndElement();
-        WriteParagraphs(w, node.Paragraphs);
+        WriteParagraphs(w, node.Paragraphs, slideIndex, slideHyperlinkMap, lang);
         w.WriteEndElement();
 
         w.WriteEndElement();
     }
 
-    private static void WriteTableNode(XmlWriter w, uint shapeId, SlidesPptxNodeInput node)
+    private static void WriteTableNode(
+        XmlWriter w,
+        uint shapeId,
+        SlidesPptxNodeInput node,
+        int slideIndex,
+        Dictionary<(int SlideIdx, string Url), string> slideHyperlinkMap,
+        string lang)
     {
         var cells = node.TableCells ?? [];
         if (cells.Count == 0) return;
 
-        var rowCount = cells.Max(static c => c.Row) + 1;
-        var colCount = cells.Max(static c => c.Column) + 1;
-        var lookup = cells.ToDictionary(static c => (c.Row, c.Column));
+        var rawRowCount = cells.Max(static c => c.Row + Math.Clamp(c.RowSpan, 1, 500));
+        var rawColCount = cells.Max(static c => c.Column + Math.Clamp(c.ColSpan, 1, 200));
+        const int maxTableCells = 20_000;
+        if (rawRowCount <= 0 || rawColCount <= 0 || (long)rawRowCount * rawColCount > maxTableCells)
+            return;
+
+        var rowCount = rawRowCount;
+        var colCount = rawColCount;
+        var lookup = new Dictionary<(int Row, int Col), SlidesPptxTableCell>();
+        var hMerged = new HashSet<(int Row, int Col)>();
+        var vMerged = new HashSet<(int Row, int Col)>();
+        foreach (var cell in cells)
+        {
+            if (cell.Row < 0 || cell.Column < 0 || cell.Row >= rowCount || cell.Column >= colCount) continue;
+            lookup[(cell.Row, cell.Column)] = cell;
+            var rs = Math.Clamp(cell.RowSpan, 1, rowCount - cell.Row);
+            var cs = Math.Clamp(cell.ColSpan, 1, colCount - cell.Column);
+            for (var dr = 0; dr < rs; dr++)
+            {
+                for (var dc = 0; dc < cs; dc++)
+                {
+                    if (dr == 0 && dc == 0) continue;
+                    if (dc > 0) hMerged.Add((cell.Row + dr, cell.Column + dc));
+                    if (dr > 0) vMerged.Add((cell.Row + dr, cell.Column + dc));
+                }
+            }
+        }
 
         w.WriteStartElement("p", "graphicFrame", NsP);
 
@@ -1441,7 +1796,7 @@ public sealed class SlidesPptxPackageWriter
         w.WriteStartElement("a", "tbl", NsA);
         w.WriteStartElement("a", "tblPr", NsA);
         w.WriteAttributeString("firstRow", "1");
-        w.WriteAttributeString("bandRow", "1");
+        w.WriteElementString("a", "tableStyleId", NsA, TableStyleNoGridGuid);
         w.WriteEndElement();
 
         w.WriteStartElement("a", "tblGrid", NsA);
@@ -1463,23 +1818,64 @@ public sealed class SlidesPptxPackageWriter
             {
                 lookup.TryGetValue((r, c), out var cell);
                 w.WriteStartElement("a", "tc", NsA);
+                if (cell is not null)
+                {
+                    if (cell.RowSpan > 1) w.WriteAttributeString("rowSpan", cell.RowSpan.ToString(CultureInfo.InvariantCulture));
+                    if (cell.ColSpan > 1) w.WriteAttributeString("gridSpan", cell.ColSpan.ToString(CultureInfo.InvariantCulture));
+                }
+                if (hMerged.Contains((r, c))) w.WriteAttributeString("hMerge", "1");
+                if (vMerged.Contains((r, c))) w.WriteAttributeString("vMerge", "1");
+
                 // DrawingML table cells use a:txBody.
                 w.WriteStartElement("a", "txBody", NsA);
                 w.WriteStartElement("a", "bodyPr", NsA);
                 w.WriteEndElement();
                 w.WriteStartElement("a", "lstStyle", NsA);
                 w.WriteEndElement();
-                WriteParagraphs(w, cell?.Paragraphs);
+                WriteParagraphs(w, cell?.Paragraphs, slideIndex, slideHyperlinkMap, lang);
                 w.WriteEndElement();
+
+                var pad = cell?.Padding;
+                var tcAnchor = (cell?.VerticalAlign ?? "top").ToLowerInvariant() switch
+                {
+                    "middle" or "center" or "ctr" => "ctr",
+                    "bottom" or "b" => "b",
+                    _ => "t",
+                };
 
                 w.WriteStartElement("a", "tcPr", NsA);
-                if (!string.IsNullOrWhiteSpace(cell?.FillHex))
-                    WriteSolidRgbFill(w, cell.FillHex);
-                w.WriteEndElement();
+                if (pad is not null)
+                {
+                    w.WriteAttributeString("marL", Math.Max(0, ToEmu(pad.LeftPx)).ToString(CultureInfo.InvariantCulture));
+                    w.WriteAttributeString("marR", Math.Max(0, ToEmu(pad.RightPx)).ToString(CultureInfo.InvariantCulture));
+                    w.WriteAttributeString("marT", Math.Max(0, ToEmu(pad.TopPx)).ToString(CultureInfo.InvariantCulture));
+                    w.WriteAttributeString("marB", Math.Max(0, ToEmu(pad.BottomPx)).ToString(CultureInfo.InvariantCulture));
+                }
+                w.WriteAttributeString("anchor", tcAnchor);
 
-                w.WriteEndElement();
+                // Strict ECMA-376 CT_TableCellProperties child order: lnL, lnR, lnT, lnB, THEN fill!
+                var fallbackBorder = cell?.BorderBottom is null && !string.IsNullOrWhiteSpace(cell?.BorderHex)
+                    ? new SlidesPptxBorderSide(1.0, cell.BorderHex!, 1.0)
+                    : null;
+                WriteTableCellBorder(w, "lnL", cell?.BorderLeft);
+                WriteTableCellBorder(w, "lnR", cell?.BorderRight);
+                WriteTableCellBorder(w, "lnT", cell?.BorderTop);
+                WriteTableCellBorder(w, "lnB", cell?.BorderBottom ?? fallbackBorder);
+
+                if (!string.IsNullOrWhiteSpace(cell?.FillHex))
+                {
+                    WriteSolidRgbFill(w, cell.FillHex!, cell.FillAlpha);
+                }
+                else
+                {
+                    w.WriteStartElement("a", "noFill", NsA);
+                    w.WriteEndElement();
+                }
+                w.WriteEndElement(); // a:tcPr
+
+                w.WriteEndElement(); // a:tc
             }
-            w.WriteEndElement();
+            w.WriteEndElement(); // a:tr
         }
 
         w.WriteEndElement();
@@ -1497,7 +1893,7 @@ public sealed class SlidesPptxPackageWriter
         w.WriteAttributeString("id", shapeId.ToString(CultureInfo.InvariantCulture));
         w.WriteAttributeString("name", string.IsNullOrWhiteSpace(node.MatchKey) ? node.Name : $"!!{node.MatchKey}");
         if (!string.IsNullOrWhiteSpace(node.Image?.AltText))
-            w.WriteAttributeString("descr", node.Image.AltText);
+            w.WriteAttributeString("descr", SanitizeXmlText(node.Image.AltText));
         w.WriteEndElement();
         w.WriteStartElement("p", "cNvPicPr", NsP);
         w.WriteStartElement("a", "picLocks", NsA);
@@ -1511,6 +1907,12 @@ public sealed class SlidesPptxPackageWriter
         w.WriteStartElement("p", "blipFill", NsP);
         w.WriteStartElement("a", "blip", NsA);
         w.WriteAttributeString("r", "embed", NsR, pngRelId);
+        if (node.Opacity < 0.996)
+        {
+            w.WriteStartElement("a", "alphaModFix", NsA);
+            w.WriteAttributeString("amt", Math.Clamp((int)Math.Round(node.Opacity * 100000.0), 0, 100000).ToString(CultureInfo.InvariantCulture));
+            w.WriteEndElement();
+        }
         if (!string.IsNullOrWhiteSpace(svgRelId))
         {
             w.WriteStartElement("a", "extLst", NsA);
@@ -1523,19 +1925,71 @@ public sealed class SlidesPptxPackageWriter
             w.WriteEndElement();
         }
         w.WriteEndElement();
+
+        // Honor CSS object-fit: cover / contain with exact OOXML <a:srcRect> math (before <a:stretch>).
+        if (node.Image is { NaturalWidth: > 0, NaturalHeight: > 0 } img
+            && !string.IsNullOrWhiteSpace(img.ObjectFit))
+        {
+            var fit = img.ObjectFit.Trim().ToLowerInvariant();
+            if (fit is "cover" or "contain")
+            {
+                var boxW = Math.Max(1.0, node.Width);
+                var boxH = Math.Max(1.0, node.Height);
+                var s = fit == "cover"
+                    ? Math.Max(boxW / img.NaturalWidth, boxH / img.NaturalHeight)
+                    : Math.Min(boxW / img.NaturalWidth, boxH / img.NaturalHeight);
+                var fw = boxW / (img.NaturalWidth * s);
+                var fh = boxH / (img.NaturalHeight * s);
+                var px = Math.Clamp(img.ObjectPositionX, 0.0, 1.0);
+                var py = Math.Clamp(img.ObjectPositionY, 0.0, 1.0);
+                var l = (int)Math.Round((1.0 - fw) * px * 100000.0);
+                var r = (int)Math.Round((1.0 - fw) * (1.0 - px) * 100000.0);
+                var t = (int)Math.Round((1.0 - fh) * py * 100000.0);
+                var b = (int)Math.Round((1.0 - fh) * (1.0 - py) * 100000.0);
+                if (Math.Abs(l) > 250 || Math.Abs(r) > 250 || Math.Abs(t) > 250 || Math.Abs(b) > 250)
+                {
+                    w.WriteStartElement("a", "srcRect", NsA);
+                    if (l != 0) w.WriteAttributeString("l", l.ToString(CultureInfo.InvariantCulture));
+                    if (t != 0) w.WriteAttributeString("t", t.ToString(CultureInfo.InvariantCulture));
+                    if (r != 0) w.WriteAttributeString("r", r.ToString(CultureInfo.InvariantCulture));
+                    if (b != 0) w.WriteAttributeString("b", b.ToString(CultureInfo.InvariantCulture));
+                    w.WriteEndElement();
+                }
+            }
+        }
+
         w.WriteStartElement("a", "stretch", NsA);
         w.WriteStartElement("a", "fillRect", NsA);
         w.WriteEndElement();
         w.WriteEndElement();
         w.WriteEndElement();
 
+        var hasStroke = !string.IsNullOrWhiteSpace(node.StrokeHex) && node.StrokeWidthPx > 0.05;
+        var strokeInset = hasStroke ? node.StrokeWidthPx * 0.5 : 0.0;
+        var geomX = node.X + strokeInset;
+        var geomY = node.Y + strokeInset;
+        var geomW = Math.Max(1.0, node.Width - strokeInset * 2.0);
+        var geomH = Math.Max(1.0, node.Height - strokeInset * 2.0);
+        var geomRadius = Math.Max(0.0, node.CornerRadiusPx - strokeInset);
+
         w.WriteStartElement("p", "spPr", NsP);
-        WriteXfrm(w, NsA, node.X, node.Y, node.Width, node.Height, node.RotationDeg);
-        w.WriteStartElement("a", "prstGeom", NsA);
-        w.WriteAttributeString("prst", "rect");
-        w.WriteStartElement("a", "avLst", NsA);
-        w.WriteEndElement();
-        w.WriteEndElement();
+        WriteXfrm(w, NsA, geomX, geomY, geomW, geomH, node.RotationDeg);
+        WritePresetGeometry(w, node.IsEllipse, geomRadius, geomW, geomH);
+        if (!string.IsNullOrWhiteSpace(node.FillHex))
+        {
+            WriteSolidRgbFill(w, node.FillHex!, node.FillAlpha);
+        }
+        if (hasStroke)
+        {
+            w.WriteStartElement("a", "ln", NsA);
+            w.WriteAttributeString("w", Math.Max(6350, ToEmu(node.StrokeWidthPx)).ToString(CultureInfo.InvariantCulture));
+            WriteSolidRgbFill(w, node.StrokeHex!, node.StrokeAlpha);
+            w.WriteEndElement();
+        }
+        if (node.Shadow is not null)
+        {
+            WriteOuterShadow(w, node.Shadow);
+        }
         w.WriteEndElement();
 
         w.WriteEndElement();
@@ -1636,7 +2090,7 @@ public sealed class SlidesPptxPackageWriter
         w.WriteEndElement();
         w.WriteEndElement();
 
-        WriteClrMap(w);
+        WriteClrMap(w, isDark: false);
 
         w.WriteStartElement("p", "notesStyle", NsP);
         w.WriteEndElement();
@@ -1738,7 +2192,12 @@ public sealed class SlidesPptxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteParagraphs(XmlWriter w, IReadOnlyList<SlidesPptxParagraph>? paragraphs)
+    private static void WriteParagraphs(
+        XmlWriter w,
+        IReadOnlyList<SlidesPptxParagraph>? paragraphs,
+        int slideIndex = -1,
+        Dictionary<(int SlideIdx, string Url), string>? slideHyperlinkMap = null,
+        string lang = "en-US")
     {
         if (paragraphs is null || paragraphs.Count == 0)
         {
@@ -1751,66 +2210,209 @@ public sealed class SlidesPptxPackageWriter
             w.WriteStartElement("a", "p", NsA);
             var algn = para.Align.ToLowerInvariant() switch
             {
-                "center" => "ctr",
-                "right" or "end" => "r",
+                "center" or "-webkit-center" => "ctr",
+                "right" or "end" or "-webkit-right" => "r",
                 "justify" => "just",
                 _ => "l",
             };
             w.WriteStartElement("a", "pPr", NsA);
+            if (para.MarginLeftPx > 0.5)
+                w.WriteAttributeString("marL", ToEmu(para.MarginLeftPx).ToString(CultureInfo.InvariantCulture));
+            if (Math.Abs(para.IndentPx) > 0.5)
+                w.WriteAttributeString("indent", ToEmu(para.IndentPx).ToString(CultureInfo.InvariantCulture));
+            if (para.ListLevel > 0)
+                w.WriteAttributeString("lvl", Math.Clamp(para.ListLevel, 0, 8).ToString(CultureInfo.InvariantCulture));
             w.WriteAttributeString("algn", algn);
+
+            // Strict ECMA-376 CT_TextParagraphProperties child order: lnSpc, spcBef, spcAft, buClr, buFont, buNone/buAutoNum/buChar.
+            if (para.LineHeightPx is > 0.5 and double lhPx)
+            {
+                var spcPts = Math.Clamp((int)Math.Round(lhPx * 50.0), 200, 158400);
+                w.WriteStartElement("a", "lnSpc", NsA);
+                w.WriteStartElement("a", "spcPts", NsA);
+                w.WriteAttributeString("val", spcPts.ToString(CultureInfo.InvariantCulture));
+                w.WriteEndElement();
+                w.WriteEndElement();
+            }
+            if (para.SpaceBeforePx > 0.5)
+            {
+                var spcBef = Math.Clamp((int)Math.Round(para.SpaceBeforePx * 50.0), 0, 158400);
+                w.WriteStartElement("a", "spcBef", NsA);
+                w.WriteStartElement("a", "spcPts", NsA);
+                w.WriteAttributeString("val", spcBef.ToString(CultureInfo.InvariantCulture));
+                w.WriteEndElement();
+                w.WriteEndElement();
+            }
+            if (para.SpaceAfterPx > 0.5)
+            {
+                var spcAft = Math.Clamp((int)Math.Round(para.SpaceAfterPx * 50.0), 0, 158400);
+                w.WriteStartElement("a", "spcAft", NsA);
+                w.WriteStartElement("a", "spcPts", NsA);
+                w.WriteAttributeString("val", spcAft.ToString(CultureInfo.InvariantCulture));
+                w.WriteEndElement();
+                w.WriteEndElement();
+            }
+
             if (para.ListKind == "bullet")
             {
+                if (!string.IsNullOrWhiteSpace(para.BulletColorHex))
+                {
+                    w.WriteStartElement("a", "buClr", NsA);
+                    w.WriteStartElement("a", "srgbClr", NsA);
+                    w.WriteAttributeString("val", CleanHex(para.BulletColorHex, "38BDF8"));
+                    w.WriteEndElement();
+                    w.WriteEndElement();
+                }
+                w.WriteStartElement("a", "buFont", NsA);
+                w.WriteAttributeString("typeface", "Arial");
+                w.WriteEndElement();
                 w.WriteStartElement("a", "buChar", NsA);
                 w.WriteAttributeString("char", "•");
                 w.WriteEndElement();
             }
             else if (para.ListKind == "ordered")
             {
-                w.WriteStartElement("a", "buAutoNum", NsA);
-                w.WriteAttributeString("type", "arabicPeriod");
+                if (!string.IsNullOrWhiteSpace(para.BulletColorHex))
+                {
+                    w.WriteStartElement("a", "buClr", NsA);
+                    w.WriteStartElement("a", "srgbClr", NsA);
+                    w.WriteAttributeString("val", CleanHex(para.BulletColorHex, "38BDF8"));
+                    w.WriteEndElement();
+                    w.WriteEndElement();
+                }
+                w.WriteStartElement("a", "buFont", NsA);
+                w.WriteAttributeString("typeface", "Segoe UI");
+                w.WriteEndElement();
+                if (para.OrderedStartAt is > 32767)
+                {
+                    // DrawingML a:buAutoNum/@startAt is bounded to 1..32767; emit a literal marker so XML stays schema-valid.
+                    w.WriteStartElement("a", "buChar", NsA);
+                    w.WriteAttributeString("char", "•");
+                    w.WriteEndElement();
+                }
+                else
+                {
+                    w.WriteStartElement("a", "buAutoNum", NsA);
+                    w.WriteAttributeString("type", "arabicPeriod");
+                    if (para.OrderedStartAt is > 1)
+                        w.WriteAttributeString("startAt", para.OrderedStartAt.Value.ToString(CultureInfo.InvariantCulture));
+                    w.WriteEndElement();
+                }
+            }
+            else
+            {
+                w.WriteStartElement("a", "buNone", NsA);
                 w.WriteEndElement();
             }
-            w.WriteEndElement();
+            w.WriteEndElement(); // a:pPr
 
             if (para.Runs.Count == 0)
             {
                 w.WriteStartElement("a", "endParaRPr", NsA);
-                w.WriteAttributeString("lang", "en-US");
+                w.WriteAttributeString("lang", lang);
                 w.WriteEndElement();
             }
             else
             {
                 foreach (var run in para.Runs)
                 {
-                    w.WriteStartElement("a", "r", NsA);
-                    w.WriteStartElement("a", "rPr", NsA);
-                    w.WriteAttributeString("lang", "en-US");
-                    // Unified scale: 72 px = 36 pt = 3600 hundredths of a point (50 hundredths/px).
-                    var sz = Math.Clamp((int)Math.Round(run.FontSizePx * 50.0), 600, 40000);
-                    w.WriteAttributeString("sz", sz.ToString(CultureInfo.InvariantCulture));
-                    if (run.Bold) w.WriteAttributeString("b", "1");
-                    if (run.Italic) w.WriteAttributeString("i", "1");
-                    if (run.Underline) w.WriteAttributeString("u", "sng");
-                    if (run.Strikethrough) w.WriteAttributeString("strike", "sngStrike");
-                    w.WriteAttributeString("dirty", "0");
+                    if (!string.IsNullOrEmpty(run.Text))
+                    {
+                        w.WriteStartElement("a", "r", NsA);
+                        WriteRunProperties(w, run, slideIndex, slideHyperlinkMap, lang);
+                        w.WriteElementString("a", "t", NsA, SanitizeXmlText(run.Text));
+                        w.WriteEndElement();
+                    }
 
-                    WriteSolidRgbFill(w, run.ColorHex);
-                    w.WriteStartElement("a", "latin", NsA);
-                    w.WriteAttributeString("typeface", string.IsNullOrWhiteSpace(run.FontFamily) ? "Segoe UI" : run.FontFamily);
-                    w.WriteEndElement();
-                    w.WriteEndElement();
-
-                    w.WriteElementString("a", "t", NsA, run.Text);
-                    w.WriteEndElement();
+                    if (run.LineBreakAfter)
+                    {
+                        w.WriteStartElement("a", "br", NsA);
+                        WriteRunProperties(w, run, slideIndex, null, lang);
+                        w.WriteEndElement();
+                    }
                 }
 
                 w.WriteStartElement("a", "endParaRPr", NsA);
-                w.WriteAttributeString("lang", "en-US");
+                w.WriteAttributeString("lang", lang);
                 w.WriteEndElement();
             }
 
             w.WriteEndElement();
         }
+    }
+
+    private static void WriteRunProperties(
+        XmlWriter w,
+        SlidesPptxTextRun run,
+        int slideIndex,
+        Dictionary<(int SlideIdx, string Url), string>? slideHyperlinkMap,
+        string lang)
+    {
+        w.WriteStartElement("a", "rPr", NsA);
+        w.WriteAttributeString("lang", lang);
+        // Unified scale: 72 px = 36 pt = 3600 hundredths of a point (50 hundredths/px).
+        var sz = Math.Clamp((int)Math.Round(run.FontSizePx * 50.0), 200, 40000);
+        w.WriteAttributeString("sz", sz.ToString(CultureInfo.InvariantCulture));
+        if (run.Bold) w.WriteAttributeString("b", "1");
+        if (run.Italic) w.WriteAttributeString("i", "1");
+        if (run.Underline) w.WriteAttributeString("u", "sng");
+        if (run.Strikethrough) w.WriteAttributeString("strike", "sngStrike");
+        if (run.AllCaps) w.WriteAttributeString("cap", "all");
+        if (run.BaselinePercent != 0)
+            w.WriteAttributeString("baseline", Math.Clamp(run.BaselinePercent * 1000, -100000, 100000).ToString(CultureInfo.InvariantCulture));
+        if (run.LetterSpacingPx is { } lsPx && Math.Abs(lsPx) > 0.05)
+        {
+            var spc = Math.Clamp((int)Math.Round(lsPx * 50.0), -40000, 40000);
+            w.WriteAttributeString("spc", spc.ToString(CultureInfo.InvariantCulture));
+        }
+        w.WriteAttributeString("dirty", "0");
+
+        // Strict ECMA-376 CT_TextCharacterProperties child order: fill, highlight, latin, ea, cs, hlinkClick.
+        if (run.TextGradient is not null)
+        {
+            WriteLinearGradientFill(w, run.TextGradient);
+        }
+        else
+        {
+            WriteSolidRgbFill(w, run.ColorHex, run.ColorAlpha);
+        }
+
+        if (!string.IsNullOrWhiteSpace(run.HighlightHex))
+        {
+            w.WriteStartElement("a", "highlight", NsA);
+            w.WriteStartElement("a", "srgbClr", NsA);
+            w.WriteAttributeString("val", CleanHex(run.HighlightHex, "1E293B"));
+            if (run.HighlightAlpha < 0.996)
+            {
+                w.WriteStartElement("a", "alpha", NsA);
+                w.WriteAttributeString("val", Math.Clamp((int)Math.Round(run.HighlightAlpha * 100000.0), 0, 100000).ToString(CultureInfo.InvariantCulture));
+                w.WriteEndElement();
+            }
+            w.WriteEndElement();
+            w.WriteEndElement();
+        }
+
+        var typeface = string.IsNullOrWhiteSpace(run.FontFamily) ? "Segoe UI" : run.FontFamily;
+        w.WriteStartElement("a", "latin", NsA);
+        w.WriteAttributeString("typeface", typeface);
+        w.WriteEndElement();
+        w.WriteStartElement("a", "ea", NsA);
+        w.WriteAttributeString("typeface", typeface);
+        w.WriteEndElement();
+        w.WriteStartElement("a", "cs", NsA);
+        w.WriteAttributeString("typeface", typeface);
+        w.WriteEndElement();
+
+        if (slideHyperlinkMap is not null
+            && IsExternalHyperlink(run.Href)
+            && slideHyperlinkMap.TryGetValue((slideIndex, run.Href!.Trim()), out var hRelId))
+        {
+            w.WriteStartElement("a", "hlinkClick", NsA);
+            w.WriteAttributeString("r", "id", NsR, hRelId);
+            w.WriteEndElement();
+        }
+
+        w.WriteEndElement();
     }
 
     private static void WriteEmptyParagraph(XmlWriter w)
@@ -1857,13 +2459,26 @@ public sealed class SlidesPptxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteClrMap(XmlWriter w)
+    private static void WriteClrMap(XmlWriter w, bool isDark)
     {
         w.WriteStartElement("p", "clrMap", NsP);
-        w.WriteAttributeString("bg1", "lt1");
-        w.WriteAttributeString("tx1", "dk1");
-        w.WriteAttributeString("bg2", "lt2");
-        w.WriteAttributeString("tx2", "dk2");
+        WriteClrMapAttributes(w, isDark);
+        w.WriteEndElement();
+    }
+
+    private static void WriteClrMapOverride(XmlWriter w, bool isDark)
+    {
+        w.WriteStartElement("a", "overrideClrMapping", NsA);
+        WriteClrMapAttributes(w, isDark);
+        w.WriteEndElement();
+    }
+
+    private static void WriteClrMapAttributes(XmlWriter w, bool isDark)
+    {
+        w.WriteAttributeString("bg1", isDark ? "dk1" : "lt1");
+        w.WriteAttributeString("tx1", isDark ? "lt1" : "dk1");
+        w.WriteAttributeString("bg2", isDark ? "dk2" : "lt2");
+        w.WriteAttributeString("tx2", isDark ? "lt2" : "dk2");
         w.WriteAttributeString("accent1", "accent1");
         w.WriteAttributeString("accent2", "accent2");
         w.WriteAttributeString("accent3", "accent3");
@@ -1872,6 +2487,122 @@ public sealed class SlidesPptxPackageWriter
         w.WriteAttributeString("accent6", "accent6");
         w.WriteAttributeString("hlink", "hlink");
         w.WriteAttributeString("folHlink", "folHlink");
+    }
+
+    private static void WritePresetGeometry(XmlWriter w, bool isEllipse, double cornerRadiusPx, double widthPx, double heightPx)
+    {
+        w.WriteStartElement("a", "prstGeom", NsA);
+        if (isEllipse)
+        {
+            w.WriteAttributeString("prst", "ellipse");
+            w.WriteStartElement("a", "avLst", NsA);
+            w.WriteEndElement();
+        }
+        else if (cornerRadiusPx > 0.5)
+        {
+            w.WriteAttributeString("prst", "roundRect");
+            var shortSide = Math.Max(1.0, Math.Min(widthPx, heightPx));
+            var clampedR = Math.Min(cornerRadiusPx, shortSide * 0.5);
+            var adj = Math.Clamp((int)Math.Round((clampedR / shortSide) * 100000.0), 0, 50000);
+            w.WriteStartElement("a", "avLst", NsA);
+            w.WriteStartElement("a", "gd", NsA);
+            w.WriteAttributeString("name", "adj");
+            w.WriteAttributeString("fmla", $"val {adj.ToString(CultureInfo.InvariantCulture)}");
+            w.WriteEndElement();
+            w.WriteEndElement();
+        }
+        else
+        {
+            w.WriteAttributeString("prst", "rect");
+            w.WriteStartElement("a", "avLst", NsA);
+            w.WriteEndElement();
+        }
+        w.WriteEndElement();
+    }
+
+    private static void WriteTableCellBorder(XmlWriter w, string elementName, SlidesPptxBorderSide? side)
+    {
+        w.WriteStartElement("a", elementName, NsA);
+        if (side is null || side.WidthPx <= 0.05)
+        {
+            w.WriteAttributeString("w", "0");
+            w.WriteStartElement("a", "noFill", NsA);
+            w.WriteEndElement();
+        }
+        else
+        {
+            w.WriteAttributeString("w", Math.Max(6350, ToEmu(side.WidthPx)).ToString(CultureInfo.InvariantCulture));
+            w.WriteAttributeString("cap", "flat");
+            w.WriteAttributeString("cmpd", "sng");
+            w.WriteAttributeString("algn", "ctr");
+            WriteSolidRgbFill(w, side.ColorHex, side.Alpha);
+        }
+        w.WriteEndElement();
+    }
+
+    private static void WriteOuterShadow(XmlWriter w, SlidesPptxShadow shadow)
+    {
+        var distPx = Math.Sqrt(shadow.OffsetXPx * shadow.OffsetXPx + shadow.OffsetYPx * shadow.OffsetYPx);
+        var dirDeg = (Math.Atan2(shadow.OffsetYPx, shadow.OffsetXPx) * (180.0 / Math.PI) + 360.0) % 360.0;
+        var blurEmu = Math.Max(0, ToEmu(Math.Min(shadow.BlurPx, 120.0)));
+        var distEmu = Math.Max(0, ToEmu(Math.Min(distPx, 120.0)));
+        var dirVal = Math.Clamp((int)Math.Round(dirDeg * 60000.0), 0, 21599999);
+        var alpha = Math.Clamp((int)Math.Round(shadow.Alpha * 100000.0), 1000, 100000);
+
+        w.WriteStartElement("a", "effectLst", NsA);
+        w.WriteStartElement("a", "outerShdw", NsA);
+        w.WriteAttributeString("blurRad", blurEmu.ToString(CultureInfo.InvariantCulture));
+        w.WriteAttributeString("dist", distEmu.ToString(CultureInfo.InvariantCulture));
+        w.WriteAttributeString("dir", dirVal.ToString(CultureInfo.InvariantCulture));
+        w.WriteAttributeString("algn", "tl");
+        w.WriteAttributeString("rotWithShape", "0");
+        w.WriteStartElement("a", "srgbClr", NsA);
+        w.WriteAttributeString("val", CleanHex(shadow.ColorHex, "000000"));
+        w.WriteStartElement("a", "alpha", NsA);
+        w.WriteAttributeString("val", alpha.ToString(CultureInfo.InvariantCulture));
+        w.WriteEndElement();
+        w.WriteEndElement();
+        w.WriteEndElement();
+        w.WriteEndElement();
+    }
+
+    private static void WriteLinearGradientFill(XmlWriter w, SlidesPptxLinearGradient grad)
+    {
+        var stops = grad.Stops.OrderBy(static s => s.Position).ToList();
+        if (stops.Count < 2)
+        {
+            if (stops.Count == 1) WriteSolidRgbFill(w, stops[0].ColorHex, stops[0].Alpha);
+            return;
+        }
+
+        // CSS angle: 0deg = bottom->top, 90deg = left->right, 180deg = top->bottom.
+        // DrawingML a:lin/@ang: 0 = left->right, 90deg (5400000) = top->bottom, 270deg = bottom->top.
+        var ooxmlDeg = ((grad.AngleDeg - 90.0) % 360.0 + 360.0) % 360.0;
+        var angVal = Math.Clamp((int)Math.Round(ooxmlDeg * 60000.0), 0, 21599999);
+
+        w.WriteStartElement("a", "gradFill", NsA);
+        w.WriteStartElement("a", "gsLst", NsA);
+        foreach (var stop in stops)
+        {
+            var pos = Math.Clamp((int)Math.Round(stop.Position * 100000.0), 0, 100000);
+            w.WriteStartElement("a", "gs", NsA);
+            w.WriteAttributeString("pos", pos.ToString(CultureInfo.InvariantCulture));
+            w.WriteStartElement("a", "srgbClr", NsA);
+            w.WriteAttributeString("val", CleanHex(stop.ColorHex, "000000"));
+            if (stop.Alpha < 0.996)
+            {
+                w.WriteStartElement("a", "alpha", NsA);
+                w.WriteAttributeString("val", Math.Clamp((int)Math.Round(stop.Alpha * 100000.0), 0, 100000).ToString(CultureInfo.InvariantCulture));
+                w.WriteEndElement();
+            }
+            w.WriteEndElement();
+            w.WriteEndElement();
+        }
+        w.WriteEndElement();
+        w.WriteStartElement("a", "lin", NsA);
+        w.WriteAttributeString("ang", angVal.ToString(CultureInfo.InvariantCulture));
+        w.WriteAttributeString("scaled", "1");
+        w.WriteEndElement();
         w.WriteEndElement();
     }
 
@@ -1880,7 +2611,7 @@ public sealed class SlidesPptxPackageWriter
         var prefix = xfrmNs == NsP ? "p" : "a";
         w.WriteStartElement(prefix, "xfrm", xfrmNs);
         if (Math.Abs(rotationDeg) > 0.01)
-            w.WriteAttributeString("rot", ((int)Math.Round(rotationDeg * 60000.0)).ToString(CultureInfo.InvariantCulture));
+            w.WriteAttributeString("rot", ((int)Math.Round(((rotationDeg % 360.0) + 360.0) % 360.0 * 60000.0)).ToString(CultureInfo.InvariantCulture));
         w.WriteStartElement("a", "off", NsA);
         w.WriteAttributeString("x", ToEmu(x).ToString(CultureInfo.InvariantCulture));
         w.WriteAttributeString("y", ToEmu(y).ToString(CultureInfo.InvariantCulture));
@@ -1892,22 +2623,80 @@ public sealed class SlidesPptxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteSolidRgbFill(XmlWriter w, string hex)
+    private static void WriteSolidRgbFill(XmlWriter w, string hex, double alpha = 1.0)
     {
         w.WriteStartElement("a", "solidFill", NsA);
         w.WriteStartElement("a", "srgbClr", NsA);
         w.WriteAttributeString("val", CleanHex(hex, "000000"));
+        if (alpha < 0.996)
+        {
+            w.WriteStartElement("a", "alpha", NsA);
+            w.WriteAttributeString("val", Math.Clamp((int)Math.Round(alpha * 100000.0), 0, 100000).ToString(CultureInfo.InvariantCulture));
+            w.WriteEndElement();
+        }
         w.WriteEndElement();
         w.WriteEndElement();
     }
 
-    private static void WriteRel(XmlWriter w, string id, string type, string target)
+    private static void WriteRel(XmlWriter w, string id, string type, string target, bool external = false)
     {
         w.WriteStartElement("Relationship", NsRel);
         w.WriteAttributeString("Id", id);
         w.WriteAttributeString("Type", type);
         w.WriteAttributeString("Target", target);
+        if (external) w.WriteAttributeString("TargetMode", "External");
         w.WriteEndElement();
+    }
+
+    private static bool IsExternalHyperlink(string? href)
+    {
+        if (string.IsNullOrWhiteSpace(href)) return false;
+        var s = href.Trim();
+        return s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+               || s.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+               || s.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeLanguageTag(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "en-US";
+        var s = raw.Trim();
+        if (s.Contains('-')) return s;
+        return s.ToLowerInvariant() switch
+        {
+            "en" => "en-US",
+            "fr" => "fr-FR",
+            "de" => "de-DE",
+            "es" => "es-ES",
+            "ja" => "ja-JP",
+            "zh" => "zh-CN",
+            _ => s,
+        };
+    }
+
+    private static string SanitizeXmlText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        StringBuilder? sb = null;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (char.IsHighSurrogate(ch) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                sb?.Append(ch);
+                sb?.Append(text[i + 1]);
+                i++;
+                continue;
+            }
+            var valid = ch == 0x09 || ch == 0x0A || ch == 0x0D || (ch >= 0x20 && ch <= 0xD7FF) || (ch >= 0xE000 && ch <= 0xFFFD);
+            if (!valid)
+            {
+                sb ??= new StringBuilder(text, 0, i, text.Length);
+                continue;
+            }
+            sb?.Append(ch);
+        }
+        return sb is null ? text : sb.ToString();
     }
 
     private static long ToEmu(double logicalPx)
