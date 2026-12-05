@@ -5,15 +5,7 @@ using System.Text;
 using System.Xml;
 using CodeAlta.Artifacts;
 
-namespace CodeAlta.Plugin.Slides.Export;
-
-/// <summary>
-/// Options controlling <c>.docx</c> slide export behavior.
-/// </summary>
-public sealed record SlidesDocxOptions(
-    SlidesExportProfile Profile = SlidesExportProfile.EditableDeck,
-    bool IncludeNotes = false,
-    bool IncludeSkipped = false);
+namespace CodeAlta.Artifacts.Export;
 
 /// <summary>
 /// Pure C# OpenXML (<c>.docx</c>) package writer built directly on <see cref="ZipArchive"/> and <see cref="XmlWriter"/>
@@ -22,7 +14,7 @@ public sealed record SlidesDocxOptions(
 /// tables (<c>w:tbl</c>), native DrawingML charts (<c>c:chart</c> + embedded <c>.xlsx</c>), pictures with PNG fallback
 /// and <c>asvg:svgBlip</c> vector extensions, and optional speaker-notes pages.
 /// </summary>
-public sealed class SlidesDocxPackageWriter
+public sealed class OpenXmlDocxWriter
 {
     /// <summary>WordprocessingML maximum page size in EMU (22 inches = 31,680 twips).</summary>
     private const double MaxWordPageEmu = 20_116_800.0;
@@ -64,8 +56,8 @@ public sealed class SlidesDocxPackageWriter
 
     /// <summary>Writes a complete, valid <c>.docx</c> package to <paramref name="output"/>.</summary>
     public ValueTask<IReadOnlyList<ArtifactProblem>> WriteAsync(
-        SlidesPptxDeckInput deck,
-        SlidesDocxOptions options,
+        CanvasDeckInput deck,
+        CanvasDocxOptions options,
         Stream output,
         CancellationToken cancellationToken)
     {
@@ -78,7 +70,7 @@ public sealed class SlidesDocxPackageWriter
         var canvasH = Math.Max(180, deck.CanvasHeightPx);
         // 1920x1080 -> 12,192,000 x 6,858,000 EMU (13.333" x 7.5" landscape), clamped within Word's 22" maximum.
         var emuPerPx = Math.Min(
-            (double)SlidesPptxPackageWriter.EmuPerLogicalPixel,
+            (double)OpenXmlPptxWriter.EmuPerLogicalPixel,
             Math.Min(MaxWordPageEmu / canvasW, MaxWordPageEmu / canvasH));
 
         var pageWidthEmu = (long)Math.Round(canvasW * emuPerPx);
@@ -129,12 +121,12 @@ public sealed class SlidesDocxPackageWriter
             return relId;
         }
 
-        var chartEntries = new List<(int ChartNumber, SlidesPptxChartInput Chart)>();
-        string RegisterChart(SlidesPptxChartInput chart)
+        var chartEntries = new List<(int ChartNumber, CanvasChartInput Chart)>();
+        string RegisterChart(CanvasChartInput chart)
         {
             var num = chartEntries.Count + 1;
             chartEntries.Add((num, chart));
-            return AddRel(SlidesPptxChartWriter.RelTypeChart, $"charts/chart{num}.xml");
+            return AddRel(OpenXmlChartWriter.RelTypeChart, $"charts/chart{num}.xml");
         }
 
         var listDefs = new List<ListDefinition>();
@@ -208,9 +200,9 @@ public sealed class SlidesDocxPackageWriter
             foreach (var (chartNum, chart) in chartEntries)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                WriteZipXml(zip, $"word/charts/chart{chartNum}.xml", w => SlidesPptxChartWriter.WriteChartXml(w, chart));
-                WriteZipXml(zip, $"word/charts/_rels/chart{chartNum}.xml.rels", w => SlidesPptxChartWriter.WriteChartRels(w, chartNum));
-                WriteZipBytes(zip, $"word/embeddings/Microsoft_Excel_Worksheet{chartNum}.xlsx", SlidesPptxChartWriter.BuildEmbeddedWorkbookBytes(chart));
+                WriteZipXml(zip, $"word/charts/chart{chartNum}.xml", w => OpenXmlChartWriter.WriteChartXml(w, chart));
+                WriteZipXml(zip, $"word/charts/_rels/chart{chartNum}.xml.rels", w => OpenXmlChartWriter.WriteChartRels(w, chartNum));
+                WriteZipBytes(zip, $"word/embeddings/Microsoft_Excel_Worksheet{chartNum}.xlsx", OpenXmlChartWriter.BuildEmbeddedWorkbookBytes(chart));
             }
         }
 
@@ -219,8 +211,8 @@ public sealed class SlidesDocxPackageWriter
 
     private static int WriteDocumentXml(
         XmlWriter w,
-        SlidesPptxDeckInput deck,
-        SlidesDocxOptions options,
+        CanvasDeckInput deck,
+        CanvasDocxOptions options,
         double emuPerPx,
         long pageWidthEmu,
         long pageHeightEmu,
@@ -228,7 +220,7 @@ public sealed class SlidesDocxPackageWriter
         long pageHeightTwips,
         Func<byte[], string, string> registerMedia,
         Func<string?, string?> registerHyperlink,
-        Func<SlidesPptxChartInput, string> registerChart,
+        Func<CanvasChartInput, string> registerChart,
         Func<string, string, string, int, int, long, long, int> registerList,
         CancellationToken cancellationToken)
     {
@@ -286,7 +278,7 @@ public sealed class SlidesDocxPackageWriter
                         relHeight += 1024u;
                         switch (node.Kind)
                         {
-                            case SlidesPptxNodeKind.ShapeText:
+                            case CanvasNodeKind.ShapeText:
                                 WriteShapeTextAnchor(
                                     writer,
                                     ref nextDocPrId,
@@ -298,7 +290,7 @@ public sealed class SlidesDocxPackageWriter
                                     registerHyperlink,
                                     registerList);
                                 break;
-                            case SlidesPptxNodeKind.Table:
+                            case CanvasNodeKind.Table:
                                 WriteTableAnchor(
                                     writer,
                                     ref nextDocPrId,
@@ -310,7 +302,7 @@ public sealed class SlidesDocxPackageWriter
                                     registerHyperlink,
                                     registerList);
                                 break;
-                            case SlidesPptxNodeKind.Picture:
+                            case CanvasNodeKind.Picture:
                                 WritePictureAnchor(
                                     writer,
                                     ref nextDocPrId,
@@ -319,7 +311,7 @@ public sealed class SlidesDocxPackageWriter
                                     emuPerPx,
                                     registerMedia);
                                 break;
-                            case SlidesPptxNodeKind.Chart when node.Chart is not null:
+                            case CanvasNodeKind.Chart when node.Chart is not null:
                                 WriteChartAnchor(
                                     writer,
                                     ref nextDocPrId,
@@ -408,7 +400,7 @@ public sealed class SlidesDocxPackageWriter
     private static void WriteSlideBackground(
         XmlWriter w,
         ref uint nextDocPrId,
-        SlidesPptxSlideInput slide,
+        CanvasSlideInput slide,
         string slideBgHex,
         long pageWidthEmu,
         long pageHeightEmu,
@@ -504,7 +496,7 @@ public sealed class SlidesDocxPackageWriter
         XmlWriter w,
         ref uint nextDocPrId,
         uint relHeight,
-        SlidesPptxNodeInput node,
+        CanvasNodeInput node,
         string slideBgHex,
         double emuPerPx,
         string lang,
@@ -681,7 +673,7 @@ public sealed class SlidesDocxPackageWriter
         XmlWriter w,
         ref uint nextDocPrId,
         uint relHeight,
-        SlidesPptxNodeInput node,
+        CanvasNodeInput node,
         string slideBgHex,
         double emuPerPx,
         string lang,
@@ -737,7 +729,7 @@ public sealed class SlidesDocxPackageWriter
         }
 
         // Build exact occupancy grid so RowSpan (vMerge) and ColSpan (gridSpan) map cleanly into WordprocessingML.
-        var grid = new SlidesPptxTableCell?[rows, cols];
+        var grid = new CanvasTableCell?[rows, cols];
         foreach (var cell in cells)
         {
             var rs = Math.Max(1, cell.RowSpan);
@@ -997,12 +989,12 @@ public sealed class SlidesDocxPackageWriter
         XmlWriter w,
         ref uint nextDocPrId,
         uint relHeight,
-        SlidesPptxNodeInput node,
+        CanvasNodeInput node,
         double emuPerPx,
         Func<byte[], string, string> registerMedia)
     {
         if (node.Image is null) return;
-        var pngBytes = node.Image.PngFallbackBytes is { Length: > 0 } b ? b : SlidesPptxPackageWriter.MinimalTransparentPng;
+        var pngBytes = node.Image.PngFallbackBytes is { Length: > 0 } b ? b : OpenXmlPptxWriter.MinimalTransparentPng;
         var pngRelId = registerMedia(pngBytes, "png");
         string? svgRelId = null;
         if (node.Image.SvgBytes is { Length: > 0 } svgBytes)
@@ -1138,9 +1130,9 @@ public sealed class SlidesDocxPackageWriter
         XmlWriter w,
         ref uint nextDocPrId,
         uint relHeight,
-        SlidesPptxNodeInput node,
+        CanvasNodeInput node,
         double emuPerPx,
-        Func<SlidesPptxChartInput, string> registerChart)
+        Func<CanvasChartInput, string> registerChart)
     {
         var chartRelId = registerChart(node.Chart!);
         var xEmu = ToEmu(node.X, emuPerPx);
@@ -1173,7 +1165,7 @@ public sealed class SlidesDocxPackageWriter
         int slideNumber,
         string slideId,
         string notesText,
-        SlidesPptxThemePalette theme,
+        CanvasThemePalette theme,
         double emuPerPx,
         long pageWidthEmu,
         long pageHeightEmu,
@@ -1303,7 +1295,7 @@ public sealed class SlidesDocxPackageWriter
 
     private static void WriteWordParagraphs(
         XmlWriter w,
-        IReadOnlyList<SlidesPptxParagraph> paragraphs,
+        IReadOnlyList<CanvasParagraph> paragraphs,
         string surfaceBgHex,
         double emuPerPx,
         string lang,
@@ -1513,7 +1505,7 @@ public sealed class SlidesDocxPackageWriter
         string? highlightHex,
         int baselinePercent,
         string lang,
-        SlidesPptxLinearGradient? textGradient = null)
+        CanvasLinearGradient? textGradient = null)
     {
         w.WriteStartElement("w", "r", NsW);
         w.WriteStartElement("w", "rPr", NsW);
@@ -1748,14 +1740,14 @@ public sealed class SlidesDocxPackageWriter
 
     private static void WriteTableCellBorders(
         XmlWriter w,
-        SlidesPptxTableCell cell,
+        CanvasTableCell cell,
         string cellBgHex,
         double emuPerPx,
         bool includeTop,
         bool includeBottom)
     {
         var fallback = !string.IsNullOrWhiteSpace(cell.BorderHex)
-            ? new SlidesPptxBorderSide(1.0, cell.BorderHex!, 1.0)
+            ? new CanvasBorderSide(1.0, cell.BorderHex!, 1.0)
             : null;
         var hasPerSide = cell.BorderTop is not null || cell.BorderRight is not null || cell.BorderBottom is not null || cell.BorderLeft is not null;
 
@@ -1772,7 +1764,7 @@ public sealed class SlidesDocxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteCellBorderSide(XmlWriter w, string name, SlidesPptxBorderSide? side, string bgHex, double emuPerPx)
+    private static void WriteCellBorderSide(XmlWriter w, string name, CanvasBorderSide? side, string bgHex, double emuPerPx)
     {
         w.WriteStartElement("w", name, NsW);
         if (side is null || side.WidthPx <= 0.05)
@@ -1830,7 +1822,7 @@ public sealed class SlidesDocxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteLinearGradientFill(XmlWriter w, SlidesPptxLinearGradient grad)
+    private static void WriteLinearGradientFill(XmlWriter w, CanvasLinearGradient grad)
     {
         var stops = grad.Stops.OrderBy(static s => s.Position).ToList();
         if (stops.Count < 2)
@@ -1868,7 +1860,7 @@ public sealed class SlidesDocxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteWord14TextGradientFill(XmlWriter w, SlidesPptxLinearGradient grad)
+    private static void WriteWord14TextGradientFill(XmlWriter w, CanvasLinearGradient grad)
     {
         var stops = grad.Stops.OrderBy(static s => s.Position).ToList();
         if (stops.Count < 2) return;
@@ -1904,7 +1896,7 @@ public sealed class SlidesDocxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteOuterShadow(XmlWriter w, SlidesPptxShadow shadow, double emuPerPx)
+    private static void WriteOuterShadow(XmlWriter w, CanvasShadow shadow, double emuPerPx)
     {
         var distPx = Math.Sqrt(shadow.OffsetXPx * shadow.OffsetXPx + shadow.OffsetYPx * shadow.OffsetYPx);
         var dirDeg = (Math.Atan2(shadow.OffsetYPx, shadow.OffsetXPx) * (180.0 / Math.PI) + 360.0) % 360.0;
@@ -1937,7 +1929,7 @@ public sealed class SlidesDocxPackageWriter
         WriteDefaultCt(w, "xml", "application/xml");
         WriteDefaultCt(w, "png", "image/png");
         if (hasSvgMedia) WriteDefaultCt(w, "svg", "image/svg+xml");
-        if (chartCount > 0) WriteDefaultCt(w, "xlsx", SlidesPptxChartWriter.ContentTypeXlsx);
+        if (chartCount > 0) WriteDefaultCt(w, "xlsx", OpenXmlChartWriter.ContentTypeXlsx);
 
         WriteOverrideCt(w, "/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
         WriteOverrideCt(w, "/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
@@ -1948,7 +1940,7 @@ public sealed class SlidesDocxPackageWriter
         WriteOverrideCt(w, "/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
         for (var i = 1; i <= chartCount; i++)
         {
-            WriteOverrideCt(w, $"/word/charts/chart{i}.xml", SlidesPptxChartWriter.ContentTypeChart);
+            WriteOverrideCt(w, $"/word/charts/chart{i}.xml", OpenXmlChartWriter.ContentTypeChart);
         }
         w.WriteEndElement();
     }
@@ -2004,7 +1996,7 @@ public sealed class SlidesDocxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteStylesXml(XmlWriter w, SlidesPptxThemePalette theme, string lang)
+    private static void WriteStylesXml(XmlWriter w, CanvasThemePalette theme, string lang)
     {
         var bodyFont = string.IsNullOrWhiteSpace(theme.BodyFont) ? "Segoe UI" : theme.BodyFont;
         w.WriteStartElement("w", "styles", NsW);
@@ -2112,7 +2104,7 @@ public sealed class SlidesDocxPackageWriter
         w.WriteEndElement();
     }
 
-    private static void WriteThemeXml(XmlWriter w, SlidesPptxThemePalette theme)
+    private static void WriteThemeXml(XmlWriter w, CanvasThemePalette theme)
     {
         w.WriteStartElement("a", "theme", NsA);
         w.WriteAttributeString("name", SanitizeXmlText(theme.Name));
@@ -2207,7 +2199,7 @@ public sealed class SlidesDocxPackageWriter
         w.WriteEndElement();
     }
 
-    private static string ResolveSlideBackgroundHex(SlidesPptxSlideInput slide, SlidesPptxThemePalette theme, bool isDark)
+    private static string ResolveSlideBackgroundHex(CanvasSlideInput slide, CanvasThemePalette theme, bool isDark)
     {
         var fallback = isDark ? CleanHex(theme.Dark1, "09090B") : CleanHex(theme.Light1, "FFFFFF");
         if (!string.IsNullOrWhiteSpace(slide.BackgroundHex))
@@ -2217,7 +2209,7 @@ public sealed class SlidesDocxPackageWriter
         return fallback;
     }
 
-    private static string ResolveShapeBackgroundHex(SlidesPptxNodeInput node, string slideBgHex)
+    private static string ResolveShapeBackgroundHex(CanvasNodeInput node, string slideBgHex)
     {
         if (!string.IsNullOrWhiteSpace(node.FillHex))
         {

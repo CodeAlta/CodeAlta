@@ -44,8 +44,8 @@ public sealed class SlidesDocxFidelityTests
         ],
         Exporters = static () =>
         [
-            new(OfficeImoDocumentExporter.Contribution, ArtifactsPlugin.Id),
-            .. SlidesExporters.All.Select(static e => new ArtifactExporterRegistration(e, SlidesPlugin.Id)),
+            .. new ArtifactsPlugin().GetArtifactExporters().Select(static e => new ArtifactExporterRegistration(e, ArtifactsPlugin.Id)),
+            .. new SlidesPlugin().GetArtifactExporters().Select(static e => new ArtifactExporterRegistration(e, SlidesPlugin.Id)),
         ],
     });
 
@@ -66,14 +66,18 @@ public sealed class SlidesDocxFidelityTests
     }
 
     [TestMethod]
-    public void ExporterPrecedence_SlidesGetsSlidesDocxExporter_WhilePageKeepsOfficeImoDocumentExporter()
+    public void ExporterPrecedence_SlidesBindsEditableDocxSource_WhilePageKeepsReflowableFlowDocx()
     {
         var service = CreateService();
         var slideDocx = service.GetExporters(null, SlidesArtifactType.TypeId).Single(e => e.Contribution.Id == "docx");
         var pageDocx = service.GetExporters(null, PageArtifactType.TypeId).Single(e => e.Contribution.Id == "docx");
 
-        Assert.IsInstanceOfType<SlidesDocxExporter>(slideDocx.Contribution.Handler);
-        Assert.IsInstanceOfType<OfficeImoDocumentExporter>(pageDocx.Contribution.Handler);
+        Assert.AreEqual(ArtifactsPlugin.Id, slideDocx.PluginId);
+        Assert.AreEqual("Word document", slideDocx.Contribution.DisplayName);
+        StringAssert.Contains(slideDocx.Contribution.Description, "landscape Word slides");
+        Assert.IsNotNull(slideDocx.Contribution.OptionsSchema);
+        Assert.AreEqual("Word document", pageDocx.Contribution.DisplayName);
+        Assert.IsNull(pageDocx.Contribution.OptionsSchema);
     }
 
     [TestMethod]

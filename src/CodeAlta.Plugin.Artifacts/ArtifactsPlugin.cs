@@ -1,3 +1,4 @@
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Artifacts;
@@ -17,5 +18,12 @@ public sealed partial class ArtifactsPlugin : PluginBase
 
     /// <inheritdoc />
     public override IEnumerable<ArtifactExporterContribution> GetArtifactExporters() =>
-        [ZipArtifactExporter.Contribution, SingleHtmlArtifactExporter.Contribution, OfficeImoDocumentExporter.Contribution, PrintedArtifactExporter.Pdf, PrintedArtifactExporter.Png];
+    [
+        ZipArtifactExporter.Contribution,
+        SingleHtmlArtifactExporter.Contribution,
+        ArtifactDocumentExportEngine.CreateDocxContribution(OfficeImoDocumentExporter.FlowBackend),
+        ArtifactDocumentExportEngine.CreatePptxContribution(),
+        ArtifactDocumentExportEngine.CreatePdfContribution(),
+        PrintedArtifactExporter.Png,
+    ];
 }

@@ -14,7 +14,7 @@ namespace CodeAlta.Plugin.Slides;
 /// Built-in <c>slides</c> artifact type implementation: creation, validation, description, and guarded
 /// <c>artifact.operate</c> handlers over <c>deck.md</c> and optional <c>slides/*.md</c> includes.
 /// </summary>
-public sealed partial class SlidesArtifactType : IArtifactType
+public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumentSource
 {
     /// <summary>The artifact type id (<c>slides</c>).</summary>
     public const string TypeId = "slides";

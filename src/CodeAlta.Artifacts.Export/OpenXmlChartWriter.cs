@@ -3,14 +3,14 @@ using System.IO.Compression;
 using System.Text;
 using System.Xml;
 
-namespace CodeAlta.Plugin.Slides.Export;
+namespace CodeAlta.Artifacts.Export;
 
 /// <summary>
 /// Emits native OpenXML DrawingML Chart parts (<c>ppt/charts/chartN.xml</c>, <c>ppt/charts/_rels/chartN.xml.rels</c>)
 /// backed by real embedded Excel workbooks (<c>ppt/embeddings/Microsoft_Excel_WorksheetN.xlsx</c>) so PowerPoint's
 /// native <em>Edit Data</em> works cleanly. Zero reflection, NativeAOT-compatible.
 /// </summary>
-internal static class SlidesPptxChartWriter
+internal static class OpenXmlChartWriter
 {
     internal const string RelTypeChart = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
     internal const string RelTypePackage = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package";
@@ -33,7 +33,7 @@ internal static class SlidesPptxChartWriter
     };
 
     /// <summary>Writes the <c>&lt;p:graphicFrame&gt;</c> referencing <paramref name="chartRelId"/> on a slide.</summary>
-    public static void WriteChartGraphicFrame(XmlWriter w, uint shapeId, SlidesPptxNodeInput node, string chartRelId)
+    public static void WriteChartGraphicFrame(XmlWriter w, uint shapeId, CanvasNodeInput node, string chartRelId)
     {
         w.WriteStartElement("p", "graphicFrame", NsP);
 
@@ -83,9 +83,9 @@ internal static class SlidesPptxChartWriter
     ];
 
     /// <summary>Writes <c>ppt/charts/chartN.xml</c> with cached categories/values, theme-aware typography/colors, and an external workbook link.</summary>
-    public static void WriteChartXml(XmlWriter w, SlidesPptxChartInput chart)
+    public static void WriteChartXml(XmlWriter w, CanvasChartInput chart)
     {
-        var style = chart.Style ?? new SlidesPptxChartStyle();
+        var style = chart.Style ?? new CanvasChartStyle();
         var inkHex = CleanHex(style.TextColorHex, "F8FAFC");
         var mutedHex = CleanHex(style.MutedColorHex, inkHex);
         var gridHex = CleanHex(style.GridlineColorHex, inkHex);
@@ -272,7 +272,7 @@ internal static class SlidesPptxChartWriter
     }
 
     /// <summary>Generates a minimal, OOXML-valid embedded <c>.xlsx</c> workbook matching the chart series data.</summary>
-    public static byte[] BuildEmbeddedWorkbookBytes(SlidesPptxChartInput chart)
+    public static byte[] BuildEmbeddedWorkbookBytes(CanvasChartInput chart)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
@@ -368,7 +368,7 @@ internal static class SlidesPptxChartWriter
         return ms.ToArray();
     }
 
-    private static void WriteSeries(XmlWriter w, SlidesPptxChartInput chart, int seriesIndex, bool isPie, bool isLine, IReadOnlyList<string> palette)
+    private static void WriteSeries(XmlWriter w, CanvasChartInput chart, int seriesIndex, bool isPie, bool isLine, IReadOnlyList<string> palette)
     {
         var s = chart.Series[seriesIndex];
         var col = ColLetter(seriesIndex + 1);
@@ -759,5 +759,5 @@ internal static class SlidesPptxChartWriter
     }
 
     private static string ToEmu(double px)
-        => ((long)Math.Round(px * SlidesPptxPackageWriter.EmuPerLogicalPixel)).ToString(CultureInfo.InvariantCulture);
+        => ((long)Math.Round(px * OpenXmlPptxWriter.EmuPerLogicalPixel)).ToString(CultureInfo.InvariantCulture);
 }

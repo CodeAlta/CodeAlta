@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Browser.Tools;
 using CodeAlta.Plugin.Slides.Compile;
 using CodeAlta.Plugin.Slides.Markdown;
@@ -10,10 +11,22 @@ using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Plugin.Slides.Export;
 
-/// <summary>Registry of all built-in exporters contributed by <see cref="SlidesPlugin"/>.</summary>
+/// <summary>Registry of built-in exporters contributed by <see cref="SlidesPlugin"/>.</summary>
 public static class SlidesExporters
 {
-    /// <summary>Gets all exporters for <c>type: "slides"</c>.</summary>
+    /// <summary>
+    /// Gets the exporters registered by <see cref="SlidesPlugin.GetArtifactExporters"/>.
+    /// <c>docx</c>, <c>pptx</c>, and <c>pdf</c> are served by the shared <see cref="ArtifactDocumentExportEngine"/>
+    /// bound to <see cref="SlidesArtifactType"/> via <see cref="IArtifactDocumentSource"/>.
+    /// </summary>
+    public static IReadOnlyList<ArtifactExporterContribution> PluginExporters { get; } =
+    [
+        SlidesHtmlExporter.Contribution,
+        SlidesWebZipExporter.Contribution,
+        SlidesNotesExporter.Contribution,
+    ];
+
+    /// <summary>Gets all Slides exporters including the direct <c>pptx</c>/<c>docx</c>/<c>pdf</c> compatibility façades.</summary>
     public static IReadOnlyList<ArtifactExporterContribution> All { get; } =
     [
         SlidesPptxExporter.Contribution,
@@ -31,6 +44,9 @@ public sealed class SlidesPptxExporter : IArtifactExporter
     /// <summary>Format id (<c>pptx</c>).</summary>
     public const string FormatId = "pptx";
 
+    /// <summary>JSON Schema describing PowerPoint export options for Slides.</summary>
+    public const string OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","title":"Profile","description":"Editable: native text, tables and charts, pictures where PowerPoint has no equivalent. Visual copy: each slide as one exact picture. Strict: refuses the export when anything would become a picture.","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","title":"Speaker notes","description":"Write the private notes of each slide into the notes pane of PowerPoint.","default":false},"includeSkipped":{"type":"boolean","title":"Skipped slides","description":"Keep the slides marked as skipped, as hidden slides.","default":false},"includeBuildSteps":{"type":"boolean","title":"Build steps","description":"Keep click-by-click builds as PowerPoint animations.","default":true},"oneSlidePerBuildStep":{"type":"boolean","title":"One slide per build step","description":"Write each build step as a slide of its own instead of an animation.","default":false}},"additionalProperties":false}""";
+
     /// <summary>Gets the exporter contribution.</summary>
     public static ArtifactExporterContribution Contribution { get; } = new()
     {
@@ -40,37 +56,33 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         FileExtension = ".pptx",
         MediaType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         Types = [SlidesArtifactType.TypeId],
-        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","title":"Profile","description":"Editable: native text, tables and charts, pictures where PowerPoint has no equivalent. Visual copy: each slide as one exact picture. Strict: refuses the export when anything would become a picture.","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","title":"Speaker notes","description":"Write the private notes of each slide into the notes pane of PowerPoint.","default":false},"includeSkipped":{"type":"boolean","title":"Skipped slides","description":"Keep the slides marked as skipped, as hidden slides.","default":false},"includeBuildSteps":{"type":"boolean","title":"Build steps","description":"Keep click-by-click builds as PowerPoint animations.","default":true},"oneSlidePerBuildStep":{"type":"boolean","title":"One slide per build step","description":"Write each build step as a slide of its own instead of an animation.","default":false}},"additionalProperties":false}""",
+        OptionsSchema = OptionsSchema,
         Handler = new SlidesPptxExporter(),
     };
 
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(output);
+        var doc = await PrepareDocumentAsync(context, cancellationToken).ConfigureAwait(false);
+        return await ArtifactDocumentExportEngine.ExportDocumentAsync(ArtifactDocumentFormat.Pptx, doc, context, output, flowBackend: null, cancellationToken).ConfigureAwait(false);
+    }
 
+    internal static async ValueTask<ArtifactExportDocument> PrepareDocumentAsync(ArtifactExportContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
         var options = ParseOptions(context.Options);
-        var (deckInput, preflightLosses, visibleCount) = await PrepareMeasuredDeckAsync(
+        var (deckInput, preflightLosses) = await PrepareMeasuredDeckAsync(
             context,
             options,
             formatLabel: "PPTX",
             lossPrefix: "slides.pptx",
             cancellationToken).ConfigureAwait(false);
-
-        context.ReportProgress?.Invoke(new ArtifactExportProgress("Building PowerPoint deck…", visibleCount, Math.Max(1, visibleCount)));
-        var writer = new SlidesPptxPackageWriter();
-        var writerLosses = await writer.WriteAsync(deckInput, options, output, cancellationToken).ConfigureAwait(false);
-        if (preflightLosses.Count == 0) return writerLosses;
-        var allLosses = new List<ArtifactProblem>(preflightLosses.Count + writerLosses.Count);
-        allLosses.AddRange(preflightLosses);
-        allLosses.AddRange(writerLosses);
-        return allLosses;
+        return new ResolvedCanvasDocument(deckInput, PptxOptions: options) { Losses = preflightLosses };
     }
 
-    internal static async ValueTask<(SlidesPptxDeckInput Deck, List<ArtifactProblem> PreflightLosses, int VisibleCount)> PrepareMeasuredDeckAsync(
+    internal static async ValueTask<(CanvasDeckInput Deck, List<ArtifactProblem> PreflightLosses)> PrepareMeasuredDeckAsync(
         ArtifactExportContext context,
-        SlidesPptxOptions options,
+        CanvasPptxOptions options,
         string formatLabel,
         string lossPrefix,
         CancellationToken cancellationToken)
@@ -79,10 +91,10 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
             throw new InvalidDataException($"Cannot export slides with fatal source errors: {compiled.Diagnostics[0].Message}");
 
-        if (options.Profile == SlidesExportProfile.VisualCopy && !PageLayoutExtractor.IsAvailable)
+        if (options.Profile == CanvasExportProfile.VisualCopy && !PageLayoutExtractor.IsAvailable)
             throw new InvalidDataException($"Visual Copy {formatLabel} profile requires a local Chromium browser.");
 
-        if (options.Profile == SlidesExportProfile.StrictEditable && !PageLayoutExtractor.IsAvailable)
+        if (options.Profile == CanvasExportProfile.StrictEditable && !PageLayoutExtractor.IsAvailable)
             throw new InvalidDataException($"Strict Editable {formatLabel} profile requires a local Chromium browser for verified layout measurement.");
 
         var measured = new MeasuredDocumentLayout?[compiled.Ast.Segments.Count];
@@ -107,7 +119,6 @@ public sealed class SlidesPptxExporter : IArtifactExporter
                     seg.SourceFile));
             }
             CollectNodeLosses(seg, seg.Nodes, preflightLosses, formatLabel, lossPrefix);
-            // Only retain bundled HTML bytes when a browser is available to measure them.
             if (canMeasure)
                 visibleEntries.Add((i, bundled));
         }
@@ -120,8 +131,8 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             {
                 ViewportWidth = compiled.Scene.CanvasWidth,
                 ViewportHeight = compiled.Scene.CanvasHeight,
-                CaptureIslands = options.Profile != SlidesExportProfile.VisualCopy,
-                CaptureFullSlideImage = options.Profile == SlidesExportProfile.VisualCopy,
+                CaptureIslands = options.Profile != CanvasExportProfile.VisualCopy,
+                CaptureFullSlideImage = options.Profile == CanvasExportProfile.VisualCopy,
             };
             var batchDocs = visibleEntries.Select(static e => e.Html).ToArray();
             var batchResults = await PageLayoutExtractor.ExtractBatchAsync(
@@ -133,11 +144,10 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             {
                 measured[visibleEntries[k].SegmentIndex] = batchResults[k];
             }
-            // Release bundled slide HTML buffers before OpenXML zip packaging.
             visibleEntries.Clear();
         }
 
-        if (options.Profile == SlidesExportProfile.StrictEditable && preflightLosses.Count > 0)
+        if (options.Profile == CanvasExportProfile.StrictEditable && preflightLosses.Count > 0)
         {
             throw new InvalidDataException($"Strict Editable {formatLabel} export refused due to {preflightLosses.Count} fidelity issue(s): {preflightLosses[0].Message}");
         }
@@ -146,7 +156,7 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         var themeMode = compiled.Ast.Frontmatter.Defaults.Mode ?? standaloneTheme.DefaultMode;
         var palette = SlidesThemeBinding.ResolvePptxThemePalette(context.Folder, standaloneTheme, themeMode, compiled.Ast.Frontmatter.Fonts);
         var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, measured, options, themePalette: palette);
-        return (deckInput, preflightLosses, visibleCount);
+        return (deckInput, preflightLosses);
     }
 
     /// <summary>Computes preflight export fidelity loss diagnostics for included slides without writing output bytes.</summary>
@@ -165,9 +175,9 @@ public sealed class SlidesPptxExporter : IArtifactExporter
             {
                 losses.Add(new ArtifactProblem(
                     $"{lossPrefix}.chromiumAbsent",
-                    opts.Profile == SlidesExportProfile.VisualCopy
+                    opts.Profile == CanvasExportProfile.VisualCopy
                         ? $"Local Chromium browser was not found; Visual Copy {formatLabel} requires Chromium."
-                        : opts.Profile == SlidesExportProfile.StrictEditable
+                        : opts.Profile == CanvasExportProfile.StrictEditable
                             ? $"Local Chromium browser was not found; Strict Editable {formatLabel} requires Chromium."
                             : $"Local Chromium browser was not found; Editable {formatLabel} will use structural pure-C# layout fallback.",
                     "deck.md"));
@@ -190,7 +200,7 @@ public sealed class SlidesPptxExporter : IArtifactExporter
                     }
                 }
 
-                if (opts.Profile != SlidesExportProfile.VisualCopy)
+                if (opts.Profile != CanvasExportProfile.VisualCopy)
                 {
                     CollectNodeLosses(seg, seg.Nodes, losses, formatLabel, lossPrefix);
                 }
@@ -240,30 +250,33 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         }
     }
 
-    internal static SlidesPptxOptions ParseOptions(JsonElement? options)
+    internal static CanvasPptxOptions ParseOptions(JsonElement? options)
     {
-        if (options is not { ValueKind: JsonValueKind.Object } obj) return new SlidesPptxOptions();
+        if (options is not { ValueKind: JsonValueKind.Object } obj) return new CanvasPptxOptions();
         var profile = obj.TryGetProperty("profile", out var p) && p.ValueKind == JsonValueKind.String
             ? p.GetString() switch
             {
-                "visual-copy" => SlidesExportProfile.VisualCopy,
-                "strict" => SlidesExportProfile.StrictEditable,
-                _ => SlidesExportProfile.EditableDeck,
+                "visual-copy" => CanvasExportProfile.VisualCopy,
+                "strict" => CanvasExportProfile.StrictEditable,
+                _ => CanvasExportProfile.EditableDeck,
             }
-            : SlidesExportProfile.EditableDeck;
+            : CanvasExportProfile.EditableDeck;
         var includeNotes = obj.TryGetProperty("includeNotes", out var n) && n.ValueKind == JsonValueKind.True;
         var includeSkipped = obj.TryGetProperty("includeSkipped", out var s) && s.ValueKind == JsonValueKind.True;
         var includeBuildSteps = !obj.TryGetProperty("includeBuildSteps", out var b) || b.ValueKind != JsonValueKind.False;
         var oneSlidePerBuildStep = obj.TryGetProperty("oneSlidePerBuildStep", out var os) && os.ValueKind == JsonValueKind.True;
-        return new SlidesPptxOptions(profile, includeNotes, includeSkipped, includeBuildSteps, oneSlidePerBuildStep);
+        return new CanvasPptxOptions(profile, includeNotes, includeSkipped, includeBuildSteps, oneSlidePerBuildStep);
     }
 }
 
 /// <summary>Exports a <c>slides</c> artifact to a landscape 1-slide-per-page Word (<c>.docx</c>) document.</summary>
 public sealed class SlidesDocxExporter : IArtifactExporter
 {
-    /// <summary>Format id (<c>docx</c> — overrides generic page Word document for <c>type: "slides"</c>).</summary>
+    /// <summary>Format id (<c>docx</c>).</summary>
     public const string FormatId = "docx";
+
+    /// <summary>JSON Schema describing Word export options for Slides.</summary>
+    public const string OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","title":"Profile","description":"Editable: native text, tables, charts, and pictures matching the slides. Visual copy: each slide as one exact picture. Strict: refuses the export when anything would become a picture.","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","title":"Speaker notes","description":"Append a speaker notes page after each slide that has private notes.","default":false},"includeSkipped":{"type":"boolean","title":"Skipped slides","description":"Include slides marked as skipped.","default":false}},"additionalProperties":false}""";
 
     /// <summary>Gets the exporter contribution.</summary>
     public static ArtifactExporterContribution Contribution { get; } = new()
@@ -274,42 +287,40 @@ public sealed class SlidesDocxExporter : IArtifactExporter
         FileExtension = ".docx",
         MediaType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         Types = [SlidesArtifactType.TypeId],
-        OptionsSchema = """{"type":"object","properties":{"profile":{"type":"string","title":"Profile","description":"Editable: native text, tables, charts, and pictures matching the slides. Visual copy: each slide as one exact picture. Strict: refuses the export when anything would become a picture.","enum":["editable","visual-copy","strict"],"default":"editable"},"includeNotes":{"type":"boolean","title":"Speaker notes","description":"Append a speaker notes page after each slide that has private notes.","default":false},"includeSkipped":{"type":"boolean","title":"Skipped slides","description":"Include slides marked as skipped.","default":false}},"additionalProperties":false}""",
+        OptionsSchema = OptionsSchema,
         Handler = new SlidesDocxExporter(),
     };
 
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
     {
+        var doc = await PrepareDocumentAsync(context, cancellationToken).ConfigureAwait(false);
+        return await ArtifactDocumentExportEngine.ExportDocumentAsync(ArtifactDocumentFormat.Docx, doc, context, output, flowBackend: null, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async ValueTask<ArtifactExportDocument> PrepareDocumentAsync(ArtifactExportContext context, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(output);
-
         var pptxOptions = SlidesPptxExporter.ParseOptions(context.Options) with { IncludeBuildSteps = false, OneSlidePerBuildStep = false };
-        var docxOptions = new SlidesDocxOptions(pptxOptions.Profile, pptxOptions.IncludeNotes, pptxOptions.IncludeSkipped);
-
-        var (deckInput, preflightLosses, visibleCount) = await SlidesPptxExporter.PrepareMeasuredDeckAsync(
+        var docxOptions = new CanvasDocxOptions(pptxOptions.Profile, pptxOptions.IncludeNotes, pptxOptions.IncludeSkipped);
+        var (deckInput, preflightLosses) = await SlidesPptxExporter.PrepareMeasuredDeckAsync(
             context,
             pptxOptions,
             formatLabel: "Word",
             lossPrefix: "slides.docx",
             cancellationToken).ConfigureAwait(false);
-
-        context.ReportProgress?.Invoke(new ArtifactExportProgress("Building Word document…", visibleCount, Math.Max(1, visibleCount)));
-        var writer = new SlidesDocxPackageWriter();
-        var writerLosses = await writer.WriteAsync(deckInput, docxOptions, output, cancellationToken).ConfigureAwait(false);
-        if (preflightLosses.Count == 0) return writerLosses;
-        var allLosses = new List<ArtifactProblem>(preflightLosses.Count + writerLosses.Count);
-        allLosses.AddRange(preflightLosses);
-        allLosses.AddRange(writerLosses);
-        return allLosses;
+        return new ResolvedCanvasDocument(deckInput, DocxOptions: docxOptions) { Losses = preflightLosses };
     }
 }
 
 /// <summary>Exports a <c>slides</c> artifact to an exact-aspect (16:9 / 4:3) zero-margin vector PDF.</summary>
 public sealed class SlidesPdfExporter : IArtifactExporter
 {
-    /// <summary>Format id (<c>pdf</c> — overrides generic page PDF for <c>type: "slides"</c>).</summary>
+    /// <summary>Format id (<c>pdf</c>).</summary>
     public const string FormatId = "pdf";
+
+    /// <summary>JSON Schema describing PDF export options for Slides.</summary>
+    public const string OptionsSchema = """{"type":"object","properties":{"handoutWithNotes":{"type":"boolean","title":"Handout with speaker notes","description":"Print the private notes of each slide under it.","default":false},"oneSlidePerBuildStep":{"type":"boolean","title":"One page per build step","description":"Print each build step as a page of its own.","default":false}},"additionalProperties":false}""";
 
     /// <summary>Gets the exporter contribution.</summary>
     public static ArtifactExporterContribution Contribution { get; } = new()
@@ -320,18 +331,21 @@ public sealed class SlidesPdfExporter : IArtifactExporter
         FileExtension = ".pdf",
         MediaType = "application/pdf",
         Types = [SlidesArtifactType.TypeId],
-        OptionsSchema = """{"type":"object","properties":{"handoutWithNotes":{"type":"boolean","title":"Handout with speaker notes","description":"Print the private notes of each slide under it.","default":false},"oneSlidePerBuildStep":{"type":"boolean","title":"One page per build step","description":"Print each build step as a page of its own.","default":false}},"additionalProperties":false}""",
+        OptionsSchema = OptionsSchema,
         Handler = new SlidesPdfExporter(),
     };
 
     /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(output);
+        var doc = PreparePrintHtml(context, cancellationToken);
+        return await ArtifactDocumentExportEngine.ExportDocumentAsync(ArtifactDocumentFormat.Pdf, doc, context, output, flowBackend: null, cancellationToken).ConfigureAwait(false);
+    }
 
-        if (!PagePrinter.IsAvailable)
-            throw new InvalidDataException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer: PDF export prints slides with one.");
+    internal static ArtifactPrintHtml PreparePrintHtml(ArtifactExportContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
         if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
@@ -356,35 +370,12 @@ public sealed class SlidesPdfExporter : IArtifactExporter
         }
         bundled = InjectPdfPrintNormalizationHtml(bundled);
 
-        // Map logical pixels to exact inches at 96 CSS px/in (1920x1080 -> 20" x 11.25", zero margins).
-        var printOptions = new PagePrintOptions
+        return new ArtifactPrintHtml(
+            new ArtifactCanvasSize(compiled.Scene.CanvasWidth, compiled.Scene.CanvasHeight),
+            bundled)
         {
-            Landscape = compiled.Scene.CanvasWidth >= compiled.Scene.CanvasHeight,
-            PreferCssPageSize = true,
-            PaperWidthInches = compiled.Scene.CanvasWidth / 96.0,
-            PaperHeightInches = compiled.Scene.CanvasHeight / 96.0,
-            MarginTopInches = 0,
-            MarginBottomInches = 0,
-            MarginLeftInches = 0,
-            MarginRightInches = 0,
-            PrintBackground = true,
-            ViewportWidth = compiled.Scene.CanvasWidth,
-            ViewportHeight = compiled.Scene.CanvasHeight,
+            Losses = problems,
         };
-
-        context.ReportProgress?.Invoke(new ArtifactExportProgress($"Printing {compiled.Scene.Slides.Count(static s => !s.Skipped)} slides to PDF…"));
-        byte[] pdfBytes;
-        try
-        {
-            pdfBytes = await PagePrinter.PrintAsync(bundled, PagePrintKind.Pdf, printOptions, PagePrinter.DefaultTimeout, cancellationToken).ConfigureAwait(false);
-        }
-        catch (PagePrintException ex)
-        {
-            throw new InvalidDataException(ex.Message, ex);
-        }
-
-        await output.WriteAsync(pdfBytes, cancellationToken).ConfigureAwait(false);
-        return problems;
     }
 
     /// <summary>

@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Artifacts;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Plugin.Slides;
 using CodeAlta.Plugin.Slides.Compile;
 using CodeAlta.Plugin.Slides.Export;
@@ -362,11 +363,11 @@ public sealed class SlidesSlice5Tests
             [], []);
 
         var ast = SlidesMarkdownParser.Parse(folder);
-        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [fakeMeasured], new SlidesPptxOptions(IncludeBuildSteps: true));
+        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [fakeMeasured], new CanvasPptxOptions(IncludeBuildSteps: true));
         var s0Nodes = deckInput.Slides[0].Nodes;
         Assert.AreEqual(1, s0Nodes.Count(n => n.Name == "signed-bar"), "Measured chart must not duplicate into both picture + native chart.");
         var barChartNode = s0Nodes.Single(n => n.Name == "signed-bar");
-        Assert.AreEqual(SlidesPptxNodeKind.Chart, barChartNode.Kind);
+        Assert.AreEqual(CanvasNodeKind.Chart, barChartNode.Kind);
         Assert.AreEqual(222.0, barChartNode.X);
         Assert.AreEqual(2, barChartNode.Step, "Native chart must inherit parent block step=2.");
         Assert.IsFalse(s0Nodes.Any(n => n.Name == "hidden-chart"), "Unmapped slot chart must NOT be exported to PPTX.");
@@ -374,7 +375,7 @@ public sealed class SlidesSlice5Tests
         var pptxPath = Path.Combine(_root, "s5-fixes.pptx");
         await using (var fs = File.Create(pptxPath))
         {
-            await new SlidesPptxPackageWriter().WriteAsync(deckInput, new SlidesPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
+            await new SlidesPptxPackageWriter().WriteAsync(deckInput, new CanvasPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
         }
 
         using (var pres = PresentationDocument.Open(pptxPath, false))
@@ -510,12 +511,12 @@ public sealed class SlidesSlice5Tests
         StringAssert.Contains(aliasHtml, "slide-stage-vp");
 
         var ast = SlidesMarkdownParser.Parse(folder);
-        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [], new SlidesPptxOptions(IncludeBuildSteps: true));
+        var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(ast, [], new CanvasPptxOptions(IncludeBuildSteps: true));
         var pptxPath = Path.Combine(_root, "e2e-morph-alias.pptx");
         IReadOnlyList<CodeAlta.Artifacts.ArtifactProblem> writeLosses;
         await using (var fs = File.Create(pptxPath))
         {
-            writeLosses = await new SlidesPptxPackageWriter().WriteAsync(deckInput, new SlidesPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
+            writeLosses = await new SlidesPptxPackageWriter().WriteAsync(deckInput, new CanvasPptxOptions(IncludeBuildSteps: true), fs, CancellationToken.None);
         }
 
         Assert.IsFalse(writeLosses.Any(l => l.Code == "slides.pptx.magicMoveFallback"), string.Join("; ", writeLosses.Select(l => l.Message)));

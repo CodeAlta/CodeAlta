@@ -172,6 +172,11 @@ public sealed class ArchitectureGuardrailTests
         // frontend, no window, no plugin runtime and no session: a host gives it what it needs of those.
         foreach (var reference in References(Path.Combine(sourceRoot, "CodeAlta.Artifacts", "CodeAlta.Artifacts.csproj")))
             Assert.IsTrue(reference is "CodeAlta.Artifacts.Format" or "CodeAlta.Plugins.Abstractions" or "CodeAlta.Catalog" or "CodeAlta.Core", $"CodeAlta.Artifacts references {reference}.");
+        // The shared artifact document export engine is headless and plugin-independent: it knows the plugin abstractions
+        // and the Chromium browser helper only.
+        CollectionAssert.AreEqual(
+            new[] { "CodeAlta.Browser", "CodeAlta.Plugins.Abstractions" },
+            References(Path.Combine(sourceRoot, "CodeAlta.Artifacts.Export", "CodeAlta.Artifacts.Export.csproj")));
     }
 
     [TestMethod]

@@ -150,21 +150,39 @@ public sealed class SlidesPluginTests
         {
             var svc = CreateService();
 
-            // 1. Type-specific exporter precedence: slides gets SlidesPdfExporter & SlidesHtmlExporter, while page keeps generic ones.
+            // 1. Unified document export binding & type-specific exporter precedence:
+            //    docx/pptx/pdf come from the shared ArtifactsPlugin engine bound to SlidesArtifactType (IArtifactDocumentSource),
+            //    while html/slides-web-zip/notes come from SlidesPlugin and page keeps generic exporters (including generic pptx).
             var slideExporters = svc.GetExporters(projectPath: null, typeId: SlidesArtifactType.TypeId);
             var pageExporters = svc.GetExporters(projectPath: null, typeId: PageArtifactType.TypeId);
 
-            Assert.IsInstanceOfType<SlidesPdfExporter>(slideExporters.Single(e => e.Contribution.Id == "pdf").Contribution.Handler);
-            Assert.IsInstanceOfType<SlidesDocxExporter>(slideExporters.Single(e => e.Contribution.Id == "docx").Contribution.Handler);
+            var slidePdf = slideExporters.Single(e => e.Contribution.Id == "pdf");
+            var slideDocx = slideExporters.Single(e => e.Contribution.Id == "docx");
+            var slidePptx = slideExporters.Single(e => e.Contribution.Id == "pptx");
+            Assert.AreEqual(ArtifactsPlugin.Id, slidePdf.PluginId);
+            Assert.AreEqual(ArtifactsPlugin.Id, slideDocx.PluginId);
+            Assert.AreEqual(ArtifactsPlugin.Id, slidePptx.PluginId);
+            Assert.AreEqual("Word document", slideDocx.Contribution.DisplayName);
+            StringAssert.Contains(slideDocx.Contribution.Description, "landscape Word slides");
+            Assert.AreEqual("PowerPoint deck", slidePptx.Contribution.DisplayName);
+            Assert.AreEqual("PDF slides", slidePdf.Contribution.DisplayName);
+            Assert.IsNotNull(slideDocx.Contribution.OptionsSchema);
+            Assert.IsNotNull(slidePptx.Contribution.OptionsSchema);
+            Assert.IsNotNull(slidePdf.Contribution.OptionsSchema);
+
             Assert.IsInstanceOfType<SlidesHtmlExporter>(slideExporters.Single(e => e.Contribution.Id == "html").Contribution.Handler);
             Assert.IsInstanceOfType<SlidesWebZipExporter>(slideExporters.Single(e => e.Contribution.Id == "slides-web-zip").Contribution.Handler);
-            Assert.IsInstanceOfType<SlidesPptxExporter>(slideExporters.Single(e => e.Contribution.Id == "pptx").Contribution.Handler);
             Assert.IsInstanceOfType<SlidesNotesExporter>(slideExporters.Single(e => e.Contribution.Id == "notes").Contribution.Handler);
 
-            Assert.IsInstanceOfType<PrintedArtifactExporter>(pageExporters.Single(e => e.Contribution.Id == "pdf").Contribution.Handler);
-            Assert.IsInstanceOfType<OfficeImoDocumentExporter>(pageExporters.Single(e => e.Contribution.Id == "docx").Contribution.Handler);
+            var pagePdf = pageExporters.Single(e => e.Contribution.Id == "pdf");
+            var pageDocx = pageExporters.Single(e => e.Contribution.Id == "docx");
+            var pagePptx = pageExporters.Single(e => e.Contribution.Id == "pptx");
+            Assert.AreEqual(ArtifactsPlugin.Id, pagePdf.PluginId);
+            Assert.AreEqual(ArtifactsPlugin.Id, pageDocx.PluginId);
+            Assert.AreEqual(ArtifactsPlugin.Id, pagePptx.PluginId);
+            Assert.AreEqual("Word document", pageDocx.Contribution.DisplayName);
+            Assert.IsNull(pageDocx.Contribution.OptionsSchema);
             Assert.IsInstanceOfType<SingleHtmlArtifactExporter>(pageExporters.Single(e => e.Contribution.Id == "html").Contribution.Handler);
-            Assert.IsFalse(pageExporters.Any(e => e.Contribution.Id == "pptx"));
 
             // 2. Create a deck with private notes, a skipped slide, and a referenced local asset.
             var folder = Path.Combine(root.FullName, "privacy-deck");

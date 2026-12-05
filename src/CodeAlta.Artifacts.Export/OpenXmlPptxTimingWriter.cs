@@ -1,14 +1,14 @@
 using System.Globalization;
 using System.Xml;
 
-namespace CodeAlta.Plugin.Slides.Export;
+namespace CodeAlta.Artifacts.Export;
 
 /// <summary>
 /// Emits OpenXML PresentationML slide transitions (<c>p:transition</c> + <c>mc:AlternateContent</c> <c>p159:morph</c>
 /// with <c>p:fade</c> fallback) and click-step build animations (<c>p:timing</c> <c>mainSeq</c>) targeting exact
 /// emitted shape IDs. Zero reflection, NativeAOT-compatible.
 /// </summary>
-internal static class SlidesPptxTimingWriter
+internal static class OpenXmlPptxTimingWriter
 {
     private const string NsP = "http://schemas.openxmlformats.org/presentationml/2006/main";
     private const string NsMc = "http://schemas.openxmlformats.org/markup-compatibility/2006";

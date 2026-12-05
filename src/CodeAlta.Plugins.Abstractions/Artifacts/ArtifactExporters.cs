@@ -39,6 +39,13 @@ public sealed record ArtifactExporterContribution
     /// <summary>Gets what writes the export.</summary>
     public required IArtifactExporter Handler { get; init; }
 
+    /// <summary>
+    /// Gets an optional binder used by generic shared document exporters (<c>docx</c>, <c>pptx</c>, <c>pdf</c>) when
+    /// an artifact type implements <see cref="IArtifactDocumentSource"/>. Returning <see langword="null"/> indicates
+    /// the document source declined this format for that type.
+    /// </summary>
+    public Func<IArtifactDocumentSource, ArtifactExporterContribution?>? BindDocumentSource { get; init; }
+
     /// <summary>Gets a message that says why the contribution is not valid, or <see langword="null"/> when it is.</summary>
     /// <returns>The reason, in a sentence.</returns>
     public string? Validate()

@@ -1,9 +1,9 @@
 using CodeAlta.Artifacts;
 
-namespace CodeAlta.Plugin.Slides.Export;
+namespace CodeAlta.Artifacts.Export;
 
 /// <summary>Export fidelity profile for PowerPoint (<c>.pptx</c>) generation.</summary>
-public enum SlidesExportProfile
+public enum CanvasExportProfile
 {
     /// <summary>Browser-measured native editable objects with explicit per-node island fallback receipts.</summary>
     EditableDeck,
@@ -16,15 +16,15 @@ public enum SlidesExportProfile
 }
 
 /// <summary>Options controlling <c>.pptx</c> export behavior.</summary>
-public sealed record SlidesPptxOptions(
-    SlidesExportProfile Profile = SlidesExportProfile.EditableDeck,
+public sealed record CanvasPptxOptions(
+    CanvasExportProfile Profile = CanvasExportProfile.EditableDeck,
     bool IncludeNotes = false,
     bool IncludeSkipped = false,
     bool IncludeBuildSteps = true,
     bool OneSlidePerBuildStep = false);
 
 /// <summary>Deck color palette and typography mapped into <c>ppt/theme/theme1.xml</c>.</summary>
-public sealed record SlidesPptxThemePalette(
+public sealed record CanvasThemePalette(
     string Name = "CodeAlta Slides",
     string Dark1 = "0F172A",
     string Light1 = "F8FAFC",
@@ -43,18 +43,18 @@ public sealed record SlidesPptxThemePalette(
     bool IsDark = true);
 
 /// <summary>One color stop inside a linear gradient (<see cref="Position"/> in <c>0..1</c>).</summary>
-public sealed record SlidesPptxGradientStop(
+public sealed record CanvasGradientStop(
     double Position,
     string ColorHex,
     double Alpha = 1.0);
 
 /// <summary>A CSS linear gradient expressed in CSS degrees (0 = bottom-to-top, 90 = left-to-right, 180 = top-to-bottom).</summary>
-public sealed record SlidesPptxLinearGradient(
+public sealed record CanvasLinearGradient(
     double AngleDeg,
-    IReadOnlyList<SlidesPptxGradientStop> Stops);
+    IReadOnlyList<CanvasGradientStop> Stops);
 
 /// <summary>An outer drop shadow measured from CSS <c>box-shadow</c>.</summary>
-public sealed record SlidesPptxShadow(
+public sealed record CanvasShadow(
     double OffsetXPx,
     double OffsetYPx,
     double BlurPx,
@@ -62,20 +62,20 @@ public sealed record SlidesPptxShadow(
     double Alpha = 0.3);
 
 /// <summary>Box or cell padding insets in logical CSS pixels.</summary>
-public sealed record SlidesPptxInsets(
+public sealed record CanvasInsets(
     double LeftPx = 0,
     double TopPx = 0,
     double RightPx = 0,
     double BottomPx = 0);
 
 /// <summary>One edge of a table cell or shape border.</summary>
-public sealed record SlidesPptxBorderSide(
+public sealed record CanvasBorderSide(
     double WidthPx,
     string ColorHex,
     double Alpha = 1.0);
 
 /// <summary>Resolved visual styling for a native OOXML chart so titles, axes, gridlines, and series match the slide theme and mode.</summary>
-public sealed record SlidesPptxChartStyle(
+public sealed record CanvasChartStyle(
     string TextColorHex = "F8FAFC",
     string MutedColorHex = "94A3B8",
     string GridlineColorHex = "F8FAFC",
@@ -90,7 +90,7 @@ public sealed record SlidesPptxChartStyle(
     double? MajorUnit = null);
 
 /// <summary>A single placeholder slot declared on an OpenXML <c>slideLayout</c>.</summary>
-public sealed record SlidesPptxPlaceholder(
+public sealed record CanvasPlaceholder(
     string Name,
     string PlaceholderType,
     uint? PlaceholderIndex,
@@ -100,13 +100,13 @@ public sealed record SlidesPptxPlaceholder(
     double Height);
 
 /// <summary>A layout definition emitted as <c>ppt/slideLayouts/slideLayoutN.xml</c>.</summary>
-public sealed record SlidesPptxLayoutInput(
+public sealed record CanvasLayoutInput(
     string Id,
     string Name,
-    IReadOnlyList<SlidesPptxPlaceholder> Placeholders);
+    IReadOnlyList<CanvasPlaceholder> Placeholders);
 
 /// <summary>One styled run of text inside a paragraph.</summary>
-public sealed record SlidesPptxTextRun(
+public sealed record CanvasTextRun(
     string Text,
     string FontFamily = "Segoe UI",
     double FontSizePx = 28,
@@ -119,15 +119,15 @@ public sealed record SlidesPptxTextRun(
     double ColorAlpha = 1.0,
     double? LetterSpacingPx = null,
     bool AllCaps = false,
-    SlidesPptxLinearGradient? TextGradient = null,
+    CanvasLinearGradient? TextGradient = null,
     string? HighlightHex = null,
     double HighlightAlpha = 1.0,
     bool LineBreakAfter = false,
     int BaselinePercent = 0);
 
 /// <summary>One paragraph inside a shape or table cell.</summary>
-public sealed record SlidesPptxParagraph(
-    IReadOnlyList<SlidesPptxTextRun> Runs,
+public sealed record CanvasParagraph(
+    IReadOnlyList<CanvasTextRun> Runs,
     string Align = "left",
     string? ListKind = null,
     int ListLevel = 0,
@@ -140,25 +140,25 @@ public sealed record SlidesPptxParagraph(
     int? OrderedStartAt = null);
 
 /// <summary>One cell inside a native OpenXML <c>a:tbl</c> table.</summary>
-public sealed record SlidesPptxTableCell(
+public sealed record CanvasTableCell(
     int Row,
     int Column,
     bool IsHeader,
-    IReadOnlyList<SlidesPptxParagraph> Paragraphs,
+    IReadOnlyList<CanvasParagraph> Paragraphs,
     string? FillHex = null,
     string? BorderHex = null,
     int RowSpan = 1,
     int ColSpan = 1,
     double FillAlpha = 1.0,
-    SlidesPptxInsets? Padding = null,
+    CanvasInsets? Padding = null,
     string VerticalAlign = "top",
-    SlidesPptxBorderSide? BorderTop = null,
-    SlidesPptxBorderSide? BorderRight = null,
-    SlidesPptxBorderSide? BorderBottom = null,
-    SlidesPptxBorderSide? BorderLeft = null);
+    CanvasBorderSide? BorderTop = null,
+    CanvasBorderSide? BorderRight = null,
+    CanvasBorderSide? BorderBottom = null,
+    CanvasBorderSide? BorderLeft = null);
 
 /// <summary>Media payload for a native <c>p:pic</c> element (with optional SVG blip paired with PNG fallback).</summary>
-public sealed record SlidesPptxImageInput(
+public sealed record CanvasImageInput(
     byte[] PngFallbackBytes,
     byte[]? SvgBytes = null,
     string AltText = "",
@@ -169,18 +169,18 @@ public sealed record SlidesPptxImageInput(
     double ObjectPositionY = 0.5);
 
 /// <summary>Native chart data exported as <c>ppt/charts/chartN.xml</c> plus an embedded <c>.xlsx</c> workbook.</summary>
-public sealed record SlidesPptxChartSeriesInput(string Name, IReadOnlyList<double> Values);
+public sealed record CanvasChartSeriesInput(string Name, IReadOnlyList<double> Values);
 
-/// <summary>Structured chart payload attached to a <see cref="SlidesPptxNodeKind.Chart"/> node.</summary>
-public sealed record SlidesPptxChartInput(
+/// <summary>Structured chart payload attached to a <see cref="CanvasNodeKind.Chart"/> node.</summary>
+public sealed record CanvasChartInput(
     string ChartType,
     string? Title,
     IReadOnlyList<string> Categories,
-    IReadOnlyList<SlidesPptxChartSeriesInput> Series,
-    SlidesPptxChartStyle? Style = null);
+    IReadOnlyList<CanvasChartSeriesInput> Series,
+    CanvasChartStyle? Style = null);
 
 /// <summary>Kind of object emitted onto a PowerPoint slide.</summary>
-public enum SlidesPptxNodeKind
+public enum CanvasNodeKind
 {
     /// <summary>Native PresentationML text/shape (<c>p:sp</c> with <c>p:txBody</c>).</summary>
     ShapeText,
@@ -193,9 +193,9 @@ public enum SlidesPptxNodeKind
 }
 
 /// <summary>One concrete visual object emitted onto a PowerPoint slide.</summary>
-public sealed record SlidesPptxNodeInput(
+public sealed record CanvasNodeInput(
     string Name,
-    SlidesPptxNodeKind Kind,
+    CanvasNodeKind Kind,
     double X,
     double Y,
     double Width,
@@ -207,47 +207,64 @@ public sealed record SlidesPptxNodeInput(
     double StrokeWidthPx = 0,
     double CornerRadiusPx = 0,
     double RotationDeg = 0,
-    IReadOnlyList<SlidesPptxParagraph>? Paragraphs = null,
-    IReadOnlyList<SlidesPptxTableCell>? TableCells = null,
+    IReadOnlyList<CanvasParagraph>? Paragraphs = null,
+    IReadOnlyList<CanvasTableCell>? TableCells = null,
     IReadOnlyList<double>? ColumnWidthsPx = null,
     IReadOnlyList<double>? RowHeightsPx = null,
-    SlidesPptxImageInput? Image = null,
+    CanvasImageInput? Image = null,
     int? Step = null,
     string? MatchKey = null,
-    SlidesPptxChartInput? Chart = null,
+    CanvasChartInput? Chart = null,
     double FillAlpha = 1.0,
-    SlidesPptxLinearGradient? FillGradient = null,
+    CanvasLinearGradient? FillGradient = null,
     double StrokeAlpha = 1.0,
     double Opacity = 1.0,
-    SlidesPptxShadow? Shadow = null,
-    SlidesPptxInsets? TextInsets = null,
+    CanvasShadow? Shadow = null,
+    CanvasInsets? TextInsets = null,
     string VerticalAnchor = "top",
     bool NoWrap = false,
     bool AutoFitText = false,
     bool IsEllipse = false);
 
 /// <summary>One slide ready to be serialized into <c>ppt/slides/slideN.xml</c>.</summary>
-public sealed record SlidesPptxSlideInput(
+public sealed record CanvasSlideInput(
     string SlideId,
     string LayoutId,
     bool Skipped,
     string? BackgroundHex,
-    IReadOnlyList<SlidesPptxNodeInput> Nodes,
+    IReadOnlyList<CanvasNodeInput> Nodes,
     string? NotesText = null,
     string? Transition = null,
-    SlidesPptxLinearGradient? BackgroundGradient = null,
+    CanvasLinearGradient? BackgroundGradient = null,
     byte[]? BackgroundImagePng = null,
     bool? IsDark = null);
 
 /// <summary>Full resolved deck ready for pure-C# OpenXML packaging.</summary>
-public sealed record SlidesPptxDeckInput(
+public sealed record CanvasDeckInput(
     string Title,
     int CanvasWidthPx,
     int CanvasHeightPx,
-    SlidesPptxThemePalette Theme,
+    CanvasThemePalette Theme,
     string? MasterFooter,
     bool ShowSlideNumbers,
-    IReadOnlyList<SlidesPptxLayoutInput> Layouts,
-    IReadOnlyList<SlidesPptxSlideInput> Slides,
+    IReadOnlyList<CanvasLayoutInput> Layouts,
+    IReadOnlyList<CanvasSlideInput> Slides,
     IReadOnlyList<ArtifactProblem> PreflightLosses,
     string Lang = "en-US");
+
+/// <summary>Options controlling fixed-canvas Word (<c>.docx</c>) generation.</summary>
+public sealed record CanvasDocxOptions(
+    CanvasExportProfile Profile = CanvasExportProfile.EditableDeck,
+    bool IncludeNotes = false,
+    bool IncludeSkipped = false);
+
+/// <summary>
+/// Engine-owned resolved fixed-canvas document returned by <see cref="CodeAlta.Plugins.Abstractions.IArtifactDocumentSource.PrepareAsync"/>
+/// when an artifact type (such as Slides) supplies pre-resolved native charts, theme palettes, transitions, or
+/// browserless structural fallback alongside browser-measured geometry.
+/// </summary>
+public sealed record ResolvedCanvasDocument(
+    CanvasDeckInput Deck,
+    CanvasPptxOptions? PptxOptions = null,
+    CanvasDocxOptions? DocxOptions = null)
+    : CodeAlta.Plugins.Abstractions.ArtifactExportDocument;

@@ -1606,6 +1606,37 @@ public sealed partial class ArtifactService
             }
         }
 
+        // Bind generic shared document exporters (docx/pptx/pdf) to the registered artifact type when it implements
+        // IArtifactDocumentSource. Preserves winning format id, extension, media type, and registration order;
+        // explicit type-specific exporters (Types.Count > 0) already took precedence above and stay untouched.
+        if (typeId is not null
+            && GetTypes(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == typeId)?.Contribution.Handler is IArtifactDocumentSource documentSource)
+        {
+            for (var i = exporters.Count - 1; i >= 0; i--)
+            {
+                var current = exporters[i];
+                var contrib = current.Contribution;
+                if (contrib.Types is { Count: > 0 } || contrib.BindDocumentSource is null) continue;
+                var bound = contrib.BindDocumentSource(documentSource);
+                if (bound is null)
+                {
+                    exporters.RemoveAt(i);
+                    continue;
+                }
+
+                exporters[i] = current with
+                {
+                    Contribution = bound with
+                    {
+                        Id = contrib.Id,
+                        FileExtension = contrib.FileExtension,
+                        MediaType = contrib.MediaType,
+                        BindDocumentSource = null,
+                    },
+                };
+            }
+        }
+
         return exporters;
     }
 

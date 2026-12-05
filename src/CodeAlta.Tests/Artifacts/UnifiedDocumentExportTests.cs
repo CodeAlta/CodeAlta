@@ -1,0 +1,253 @@
+using System.IO.Compression;
+using System.Text;
+using CodeAlta.Artifacts;
+using CodeAlta.Browser.Tools;
+using CodeAlta.Plugin.Artifacts;
+using CodeAlta.Plugin.Slides;
+using CodeAlta.Plugins.Abstractions;
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Validation;
+
+namespace CodeAlta.Tests.Artifacts;
+
+/// <summary>
+/// Verifies the unified <see cref="IArtifactDocumentSource"/> contract and shared <c>docx</c>/<c>pptx</c>/<c>pdf</c>
+/// export engine across custom third-party plugin artifact types, generic <c>page</c> artifacts (HTML and Markdown),
+/// and built-in <c>slides</c> decks.
+/// </summary>
+[TestClass]
+public sealed class UnifiedDocumentExportTests
+{
+    private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
+    private string _root = null!;
+
+    [TestInitialize]
+    public void CreateRoot() => Directory.CreateDirectory(_root = Path.Combine(Path.GetTempPath(), "codealta-unified-export-" + Guid.NewGuid().ToString("N")));
+
+    [TestCleanup]
+    public void DeleteRoot()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch { }
+    }
+
+    private static ArtifactService CreateService(params ArtifactTypeRegistration[] extraTypes) => new(new ArtifactServiceOptions
+    {
+        Types = () =>
+        [
+            new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+            new(SlidesArtifactType.Contribution, SlidesPlugin.Id),
+            .. extraTypes,
+        ],
+        Exporters = static () =>
+        [
+            .. new ArtifactsPlugin().GetArtifactExporters().Select(static e => new ArtifactExporterRegistration(e, ArtifactsPlugin.Id)),
+            .. new SlidesPlugin().GetArtifactExporters().Select(static e => new ArtifactExporterRegistration(e, SlidesPlugin.Id)),
+        ],
+    });
+
+    [TestMethod]
+    public async Task CustomPluginType_ImplementingIArtifactDocumentSource_GetsDocxPptxPdfWithoutOpenXmlCode()
+    {
+        if (!PageLayoutExtractor.IsAvailable) Assert.Inconclusive("Local Chromium browser not available.");
+
+        var customType = new FakeBoardArtifactType(omitPptx: false);
+        var service = CreateService(new ArtifactTypeRegistration(customType.Contribution, "acme.boards"));
+
+        var exporters = service.GetExporters(projectPath: null, typeId: customType.Contribution.Id);
+        var docx = exporters.Single(e => e.Contribution.Id == "docx");
+        var pptx = exporters.Single(e => e.Contribution.Id == "pptx");
+        var pdf = exporters.Single(e => e.Contribution.Id == "pdf");
+
+        Assert.AreEqual(ArtifactsPlugin.Id, docx.PluginId);
+        Assert.AreEqual(ArtifactsPlugin.Id, pptx.PluginId);
+        Assert.AreEqual(ArtifactsPlugin.Id, pdf.PluginId);
+        Assert.AreEqual("Word document (Acme Board)", docx.Contribution.DisplayName);
+        Assert.AreEqual("PowerPoint (Acme Board)", pptx.Contribution.DisplayName);
+        Assert.AreEqual("PDF (Acme Board)", pdf.Contribution.DisplayName);
+
+        var folder = Path.Combine(_root, "acme-board");
+        await service.CreateAsync(new() { Folder = folder, Type = customType.Contribution.Id, Title = "Q4 Board" }, CancellationToken.None);
+
+        var docxOut = Path.Combine(_root, "board.docx");
+        var pptxOut = Path.Combine(_root, "board.pptx");
+        var pdfOut = Path.Combine(_root, "board.pdf");
+
+        await service.ExportAsync(folder, "docx", docxOut, includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+        await service.ExportAsync(folder, "pptx", pptxOut, includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+        await service.ExportAsync(folder, "pdf", pdfOut, includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+
+        // Validate Office 2021 OpenXML schemas on both DOCX and PPTX, and verify %PDF- signature.
+        using (var wordDoc = WordprocessingDocument.Open(docxOut, isEditable: false))
+        {
+            var errors = new OpenXmlValidator(FileFormatVersions.Office2021).Validate(wordDoc).ToList();
+            Assert.AreEqual(0, errors.Count, string.Join("\n", errors.Take(10).Select(static e => $"{e.Part?.Uri}: {e.Description}")));
+            var docXml = wordDoc.MainDocumentPart!.Document!.OuterXml;
+            StringAssert.Contains(docXml, "Acme Board Page 1");
+            StringAssert.Contains(docXml, "Acme Board Page 2");
+        }
+
+        using (var presDoc = PresentationDocument.Open(pptxOut, isEditable: false))
+        {
+            var errors = new OpenXmlValidator(FileFormatVersions.Office2021).Validate(presDoc).ToList();
+            Assert.AreEqual(0, errors.Count, string.Join("\n", errors.Take(10).Select(static e => $"{e.Part?.Uri}: {e.Description}")));
+            Assert.AreEqual(2, presDoc.PresentationPart!.SlideParts.Count(), "Expected 2 slides for 2 canvas pages.");
+        }
+
+        var pdfBytes = File.ReadAllBytes(pdfOut);
+        Assert.IsGreaterThan(200, pdfBytes.Length);
+        StringAssert.StartsWith(Encoding.ASCII.GetString(pdfBytes, 0, 5), "%PDF-");
+    }
+
+    [TestMethod]
+    public void CustomPluginType_DescribeReturningNull_OmitsThatFormatFromExporters()
+    {
+        var customType = new FakeBoardArtifactType(omitPptx: true);
+        var service = CreateService(new ArtifactTypeRegistration(customType.Contribution, "acme.boards"));
+
+        var exporters = service.GetExporters(projectPath: null, typeId: customType.Contribution.Id);
+        Assert.IsTrue(exporters.Any(e => e.Contribution.Id == "docx"), "docx should still be offered.");
+        Assert.IsTrue(exporters.Any(e => e.Contribution.Id == "pdf"), "pdf should still be offered.");
+        Assert.IsFalse(exporters.Any(e => e.Contribution.Id == "pptx"), "pptx must be omitted when Describe(Pptx) returns null.");
+    }
+
+    [TestMethod]
+    public async Task GenericMarkdownPage_ExportsToDocxPdfAndPptxOutOfTheBox()
+    {
+        if (!PageLayoutExtractor.IsAvailable) Assert.Inconclusive("Local Chromium browser not available.");
+
+        var service = CreateService();
+        var folder = Path.Combine(_root, "md-report");
+        await service.CreateAsync(new() { Folder = folder, Type = PageArtifactType.TypeId, Title = "Markdown Report" }, CancellationToken.None);
+        File.WriteAllText(Path.Combine(folder, "index.md"), "# Executive Brief\n\nThis **Markdown** report exports to Word, PDF, and PowerPoint.\n\n- Revenue up 24%\n- Latency down 38%\n", Utf8);
+        var manifestPath = Path.Combine(folder, ArtifactManifest.FileName);
+        var manifestJson = File.ReadAllText(manifestPath, Utf8).Replace("\"index.html\"", "\"index.md\"", StringComparison.Ordinal);
+        File.WriteAllText(manifestPath, manifestJson, Utf8);
+
+        var docxOut = Path.Combine(_root, "report.docx");
+        var pdfOut = Path.Combine(_root, "report.pdf");
+        var pptxOut = Path.Combine(_root, "report.pptx");
+
+        await service.ExportAsync(folder, "docx", docxOut, includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+        await service.ExportAsync(folder, "pdf", pdfOut, includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+        await service.ExportAsync(folder, "pptx", pptxOut, includeReview: false, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+
+        Assert.IsTrue(File.Exists(docxOut) && new FileInfo(docxOut).Length > 1000);
+        StringAssert.StartsWith(Encoding.ASCII.GetString(File.ReadAllBytes(pdfOut), 0, 5), "%PDF-");
+
+        using var presDoc = PresentationDocument.Open(pptxOut, isEditable: false);
+        var errors = new OpenXmlValidator(FileFormatVersions.Office2021).Validate(presDoc).ToList();
+        Assert.AreEqual(0, errors.Count, string.Join("\n", errors.Take(10).Select(static e => $"{e.Part?.Uri}: {e.Description}")));
+        Assert.AreEqual(1, presDoc.PresentationPart!.SlideParts.Count());
+    }
+
+    [TestMethod]
+    public async Task SlidesUnifiedExport_IncludeReviewDoesNotLeakSpeakerNotesOrSkippedSlidesAcrossAllThreeFormats()
+    {
+        if (!PageLayoutExtractor.IsAvailable) Assert.Inconclusive("Local Chromium browser not available.");
+
+        const string NotesSecret = "UNIFIED_SECRET_NOTES_SENTINEL_7391";
+        const string SkippedSecret = "UNIFIED_SKIPPED_SLIDE_SENTINEL_8842";
+
+        var service = CreateService();
+        var folder = Path.Combine(_root, "privacy-unified");
+        await service.CreateAsync(new() { Folder = folder, Type = SlidesArtifactType.TypeId, Title = "Unified Privacy Deck" }, CancellationToken.None);
+        File.WriteAllText(Path.Combine(folder, "deck.md"),
+            $"""
+            ---
+            slides: 1
+            title: Unified Privacy Deck
+            ---
+
+            <!-- slide id="public" -->
+            # Public Headline
+
+            Safe audience content.
+
+            ::: notes
+            {NotesSecret}
+            :::
+
+            ---
+
+            <!-- slide id="hidden" skip="true" -->
+            # Hidden Slide
+
+            {SkippedSecret}
+            """, Utf8);
+
+        var docxOut = Path.Combine(_root, "privacy.docx");
+        var pptxOut = Path.Combine(_root, "privacy.pptx");
+        var pdfOut = Path.Combine(_root, "privacy.pdf");
+
+        // Even with includeReview: true, audience exports must NEVER leak speaker notes or skipped slides by default.
+        await service.ExportAsync(folder, "docx", docxOut, includeReview: true, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+        await service.ExportAsync(folder, "pptx", pptxOut, includeReview: true, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+        await service.ExportAsync(folder, "pdf", pdfOut, includeReview: true, exportOptions: null, consent: null, projectPath: null, CancellationToken.None);
+
+        foreach (var zipPath in new[] { docxOut, pptxOut })
+        {
+            using var zip = ZipFile.OpenRead(zipPath);
+            foreach (var entry in zip.Entries)
+            {
+                using var ms = new MemoryStream();
+                using (var s = entry.Open()) s.CopyTo(ms);
+                var text = Encoding.UTF8.GetString(ms.ToArray());
+                Assert.IsFalse(text.Contains(NotesSecret, StringComparison.Ordinal), $"Notes leaked into {Path.GetFileName(zipPath)}!{entry.FullName}");
+                Assert.IsFalse(text.Contains(SkippedSecret, StringComparison.Ordinal), $"Skipped slide leaked into {Path.GetFileName(zipPath)}!{entry.FullName}");
+            }
+        }
+
+        Assert.IsTrue(File.Exists(pdfOut) && new FileInfo(pdfOut).Length > 200);
+        StringAssert.StartsWith(Encoding.ASCII.GetString(File.ReadAllBytes(pdfOut), 0, 5), "%PDF-");
+    }
+
+    private sealed class FakeBoardArtifactType : IArtifactType, IArtifactDocumentSource
+    {
+        private readonly bool _omitPptx;
+
+        public FakeBoardArtifactType(bool omitPptx)
+        {
+            _omitPptx = omitPptx;
+            Contribution = new ArtifactTypeContribution
+            {
+                Id = "acme.board",
+                DisplayName = "Acme Board",
+                Description = "Multi-page visual board test artifact.",
+                Handler = this,
+            };
+        }
+
+        public ArtifactTypeContribution Contribution { get; }
+
+        public ValueTask<ArtifactManifest> CreateAsync(ArtifactCreateContext context, CancellationToken cancellationToken)
+        {
+            File.WriteAllText(Path.Combine(context.Folder, "index.html"), "<!doctype html><html><body><h1>Acme Board</h1></body></html>", Utf8);
+            return ValueTask.FromResult(context.Manifest with { Entry = "index.html" });
+        }
+
+        public ArtifactDocumentFormatInfo? Describe(ArtifactDocumentFormat format) => format switch
+        {
+            ArtifactDocumentFormat.Docx => new ArtifactDocumentFormatInfo { DisplayName = "Word document (Acme Board)", Description = "Exports each Acme board page to Word." },
+            ArtifactDocumentFormat.Pptx => _omitPptx ? null : new ArtifactDocumentFormatInfo { DisplayName = "PowerPoint (Acme Board)", Description = "Exports each Acme board page to PowerPoint." },
+            ArtifactDocumentFormat.Pdf => new ArtifactDocumentFormatInfo { DisplayName = "PDF (Acme Board)", Description = "Exports Acme board pages as a PDF." },
+            _ => null,
+        };
+
+        public ValueTask<ArtifactExportDocument> PrepareAsync(ArtifactDocumentFormat format, ArtifactExportContext context, CancellationToken cancellationToken)
+        {
+            var pages = new ArtifactHtmlPage[]
+            {
+                new("page-1", Utf8.GetBytes("<!doctype html><html><body style='margin:0;width:1920px;height:1080px;background:#0f172a;color:#f8fafc;font-family:sans-serif;padding:72px;box-sizing:border-box'><h1>Acme Board Page 1</h1><p>First canvas page exported through the shared engine.</p></body></html>")),
+                new("page-2", Utf8.GetBytes("<!doctype html><html><body style='margin:0;width:1920px;height:1080px;background:#1e293b;color:#f8fafc;font-family:sans-serif;padding:72px;box-sizing:border-box'><h1>Acme Board Page 2</h1><p>Second canvas page with zero OpenXML code in the plugin.</p></body></html>")),
+            };
+            return ValueTask.FromResult<ArtifactExportDocument>(new ArtifactCanvasPages(
+                Size: new ArtifactCanvasSize(1920, 1080),
+                Pages: pages)
+            {
+                Title = context.Manifest.Id ?? "Acme Board",
+                Lang = "en-US",
+            });
+        }
+    }
+}

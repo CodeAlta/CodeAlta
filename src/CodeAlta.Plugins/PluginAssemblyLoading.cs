@@ -162,6 +162,7 @@ public sealed class PluginAssemblyLoader
         "CodeAlta.Catalog",
         // The types the contracts of artifacts are written with: one copy, the host's.
         "CodeAlta.Artifacts.Format",
+        "CodeAlta.Artifacts.Export",
         "Microsoft.Data.Sqlite",
         "Microsoft.Extensions.AI.Abstractions",
         "XenoAtom.CommandLine",

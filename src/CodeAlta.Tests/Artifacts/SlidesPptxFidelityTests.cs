@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using CodeAlta.Artifacts;
 using CodeAlta.Browser.Tools;
+using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.Slides;
 using CodeAlta.Plugin.Slides.Compile;
 using CodeAlta.Plugin.Slides.Export;
@@ -36,7 +37,11 @@ public sealed class SlidesPptxFidelityTests
     private static ArtifactService CreateService() => new(new ArtifactServiceOptions
     {
         Types = static () => [new(SlidesArtifactType.Contribution, SlidesPlugin.Id)],
-        Exporters = static () => [.. SlidesExporters.All.Select(static e => new ArtifactExporterRegistration(e, SlidesPlugin.Id))],
+        Exporters = static () =>
+        [
+            .. new ArtifactsPlugin().GetArtifactExporters().Select(static e => new ArtifactExporterRegistration(e, ArtifactsPlugin.Id)),
+            .. new SlidesPlugin().GetArtifactExporters().Select(static e => new ArtifactExporterRegistration(e, SlidesPlugin.Id)),
+        ],
     });
 
     private static void AssertOpenXmlValid(string pptxPath)

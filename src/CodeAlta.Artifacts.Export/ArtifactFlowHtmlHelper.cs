@@ -1,0 +1,269 @@
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using AngleSharp.Html.Parser;
+using CodeAlta.Artifacts;
+using Markdig;
+
+namespace CodeAlta.Artifacts.Export;
+
+/// <summary>
+/// Bundles a local HTML or Markdown entry inside an artifact folder into a single self-contained UTF-8 HTML document
+/// with local stylesheets, scripts, and media inlined as data URIs for sealed Chromium rendering (PDF / PPTX).
+/// </summary>
+internal static partial class ArtifactFlowHtmlHelper
+{
+    internal const long MaximumAssetBytes = 32L * 1024 * 1024;
+    private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly MarkdownPipeline MarkdownPipeline = new MarkdownPipelineBuilder()
+        .UseAdvancedExtensions()
+        .DisableHtml()
+        .Build();
+
+    public static bool IsHtml(string entry)
+        => entry.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
+           || entry.EndsWith(".htm", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsMarkdown(string entry)
+        => ArtifactMarkdownPage.IsMarkdown(entry);
+
+    public static (ReadOnlyMemory<byte> HtmlBytes, IReadOnlyList<ArtifactProblem> Problems) BuildSelfContainedHtml(
+        string folder,
+        string entry,
+        string? documentTitle,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!ArtifactPath.IsSafe(entry) || ArtifactContent.Resolve(folder, entry) is not { } full || ArtifactContent.Read(folder, full) is not { } bytes)
+            throw new InvalidDataException($"The page `{entry}` is not a file of the artifact that can be read.");
+
+        var text = Encoding.UTF8.GetString(bytes.AsSpan(bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0));
+        if (IsMarkdown(entry))
+        {
+            var bodyHtml = Markdig.Markdown.ToHtml(text, MarkdownPipeline);
+            var safeTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(documentTitle) ? Path.GetFileNameWithoutExtension(entry) : documentTitle);
+            var wrapped = $$"""
+                <!doctype html>
+                <html lang="en">
+                <head>
+                  <meta charset="utf-8" />
+                  <title>{{safeTitle}}</title>
+                  <style>
+                    @page { margin: 0.75in; }
+                    * { box-sizing: border-box; }
+                    body {
+                      margin: 0;
+                      padding: 48px 56px;
+                      font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+                      font-size: 16px;
+                      line-height: 1.6;
+                      color: #0f172a;
+                      background: #ffffff;
+                    }
+                    h1, h2, h3, h4 { margin: 1.2em 0 0.5em; line-height: 1.25; color: #0f172a; }
+                    h1 { font-size: 2.1em; margin-top: 0; }
+                    h2 { font-size: 1.5em; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25em; }
+                    p, ul, ol, pre, table, blockquote { margin: 0 0 1em; }
+                    code { font-family: 'Cascadia Mono', Consolas, monospace; font-size: 0.9em; background: #f1f5f9; padding: 0.12em 0.35em; border-radius: 4px; }
+                    pre { background: #f8fafc; border: 1px solid #e2e8f0; padding: 14px 18px; border-radius: 8px; overflow-x: auto; }
+                    pre code { background: transparent; padding: 0; }
+                    blockquote { border-left: 4px solid #3b82f6; padding: 0.2em 0 0.2em 1em; color: #334155; }
+                    table { width: 100%; border-collapse: collapse; }
+                    th, td { border: 1px solid #cbd5e1; padding: 8px 12px; text-align: left; }
+                    th { background: #f1f5f9; font-weight: 600; }
+                    img { max-width: 100%; height: auto; }
+                  </style>
+                </head>
+                <body>
+                {{bodyHtml}}
+                </body>
+                </html>
+                """;
+            return InlineLocalAssets(folder, entry, wrapped, cancellationToken);
+        }
+
+        if (IsHtml(entry))
+        {
+            return InlineLocalAssets(folder, entry, text, cancellationToken);
+        }
+
+        throw new InvalidDataException($"The entry `{entry}` is not an HTML or Markdown document.");
+    }
+
+    private static (ReadOnlyMemory<byte> HtmlBytes, IReadOnlyList<ArtifactProblem> Problems) InlineLocalAssets(
+        string folder,
+        string entry,
+        string html,
+        CancellationToken cancellationToken)
+    {
+        var problems = new List<ArtifactProblem>();
+        long usedBytes = 0;
+        var parser = new HtmlParser();
+        var doc = parser.ParseDocument(html);
+        var baseDir = Path.GetDirectoryName(entry.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
+
+        string? TryInlineAsset(string? rawRef, bool asDataUri, out string? resolvedRel)
+        {
+            resolvedRel = null;
+            if (string.IsNullOrWhiteSpace(rawRef)) return null;
+            var trimmed = rawRef.Trim();
+            if (trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith('#')
+                || trimmed.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("//", StringComparison.Ordinal)
+                || trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                problems.Add(new ArtifactProblem("export.external", $"External resource `{trimmed}` was not fetched during offline export.", trimmed));
+                return null;
+            }
+
+            var clean = trimmed;
+            var q = clean.IndexOfAny(['?', '#']);
+            if (q >= 0) clean = clean[..q];
+            var rel = string.IsNullOrEmpty(baseDir) ? clean : $"{baseDir}/{clean}";
+            rel = NormalizeRelativePath(rel);
+            resolvedRel = rel;
+            if (rel is null || !ArtifactPath.IsSafe(rel) || ArtifactContent.Resolve(folder, rel) is not { } fullPath || ArtifactContent.Read(folder, fullPath) is not { } data)
+            {
+                problems.Add(new ArtifactProblem("export.missing", $"Referenced asset `{trimmed}` was not found inside the artifact.", trimmed));
+                return null;
+            }
+
+            if (usedBytes + data.Length > MaximumAssetBytes)
+            {
+                problems.Add(new ArtifactProblem("export.tooLarge", $"Asset `{trimmed}` exceeded the inline export media budget.", trimmed));
+                return null;
+            }
+
+            usedBytes += data.Length;
+            if (!asDataUri)
+                return Encoding.UTF8.GetString(data.AsSpan(data.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0));
+
+            var mime = GetMimeType(rel);
+            return $"data:{mime};base64,{Convert.ToBase64String(data)}";
+        }
+
+        // Inline <link rel="stylesheet" href="...">
+        foreach (var link in doc.QuerySelectorAll("link[rel~='stylesheet'][href]").ToList())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var href = link.GetAttribute("href");
+            var cssText = TryInlineAsset(href, asDataUri: false, out var cssRel);
+            if (cssText is null) continue;
+            var rewritten = RewriteCssUrls(folder, cssRel ?? entry, cssText, ref usedBytes, problems);
+            var style = doc.CreateElement("style");
+            style.TextContent = rewritten;
+            link.Parent?.ReplaceChild(style, link);
+        }
+
+        // Rewrite url(...) inside inline <style> blocks
+        foreach (var style in doc.QuerySelectorAll("style").ToList())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!string.IsNullOrEmpty(style.TextContent))
+                style.TextContent = RewriteCssUrls(folder, entry, style.TextContent, ref usedBytes, problems);
+        }
+
+        // Inline <script src="...">
+        foreach (var script in doc.QuerySelectorAll("script[src]").ToList())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var src = script.GetAttribute("src");
+            var jsText = TryInlineAsset(src, asDataUri: false, out _);
+            if (jsText is null) continue;
+            script.RemoveAttribute("src");
+            script.TextContent = jsText;
+        }
+
+        // Inline <img src="...">
+        foreach (var img in doc.QuerySelectorAll("img[src]").ToList())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var src = img.GetAttribute("src");
+            var dataUri = TryInlineAsset(src, asDataUri: true, out _);
+            if (dataUri is not null)
+                img.SetAttribute("src", dataUri);
+        }
+
+        var serialized = "<!doctype html>\n" + doc.DocumentElement.OuterHtml;
+        return (Utf8.GetBytes(serialized), problems);
+    }
+
+    private static string RewriteCssUrls(string folder, string cssRelativePath, string css, ref long usedBytes, List<ArtifactProblem> problems)
+    {
+        var baseDir = Path.GetDirectoryName(cssRelativePath.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
+        var localUsed = usedBytes;
+        var rewritten = CssUrlRegex().Replace(css, match =>
+        {
+            var raw = match.Groups[1].Value.Trim().Trim('\'', '"');
+            if (string.IsNullOrEmpty(raw)
+                || raw.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                || raw.StartsWith('#')
+                || raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                return match.Value;
+            }
+
+            var clean = raw;
+            var q = clean.IndexOfAny(['?', '#']);
+            if (q >= 0) clean = clean[..q];
+            var rel = NormalizeRelativePath(string.IsNullOrEmpty(baseDir) ? clean : $"{baseDir}/{clean}");
+            if (rel is null || !ArtifactPath.IsSafe(rel) || ArtifactContent.Resolve(folder, rel) is not { } fullPath || ArtifactContent.Read(folder, fullPath) is not { } data)
+                return match.Value;
+
+            if (localUsed + data.Length > MaximumAssetBytes)
+            {
+                problems.Add(new ArtifactProblem("export.tooLarge", $"CSS asset `{raw}` exceeded the inline export media budget.", raw));
+                return match.Value;
+            }
+
+            localUsed += data.Length;
+            return $"url(\"data:{GetMimeType(rel)};base64,{Convert.ToBase64String(data)}\")";
+        });
+        usedBytes = localUsed;
+        return rewritten;
+    }
+
+    private static string? NormalizeRelativePath(string raw)
+    {
+        var parts = raw.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var stack = new List<string>(parts.Length);
+        foreach (var part in parts)
+        {
+            if (part == ".") continue;
+            if (part == "..")
+            {
+                if (stack.Count == 0) return null;
+                stack.RemoveAt(stack.Count - 1);
+                continue;
+            }
+            stack.Add(part);
+        }
+        return stack.Count == 0 ? null : string.Join('/', stack);
+    }
+
+    private static string GetMimeType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".svg" => "image/svg+xml",
+        ".woff2" => "font/woff2",
+        ".woff" => "font/woff",
+        ".ttf" => "font/ttf",
+        ".otf" => "font/otf",
+        _ => "application/octet-stream",
+    };
+
+    [GeneratedRegex(@"url\(\s*([^)]+?)\s*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex CssUrlRegex();
+}

@@ -608,7 +608,7 @@ public sealed class SlidesPolishTests
             var writer = new CodeAlta.Plugin.Slides.Export.SlidesPptxPackageWriter();
 
             // With notes enabled: notesMaster1 MUST reference its own distinct ppt/theme/theme2.xml (never theme1.xml).
-            var optsWithNotes = new CodeAlta.Plugin.Slides.Export.SlidesPptxOptions(IncludeNotes: true);
+            var optsWithNotes = new CodeAlta.Artifacts.Export.CanvasPptxOptions(IncludeNotes: true);
             var deckWithNotes = CodeAlta.Plugin.Slides.Export.SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, [null], optsWithNotes);
             using var msWithNotes = new MemoryStream();
             await writer.WriteAsync(deckWithNotes, optsWithNotes, msWithNotes, CancellationToken.None);
@@ -639,7 +639,7 @@ public sealed class SlidesPolishTests
             }
 
             // Without notes: omit notesMaster1 and theme2.xml cleanly.
-            var optsNoNotes = new CodeAlta.Plugin.Slides.Export.SlidesPptxOptions(IncludeNotes: false);
+            var optsNoNotes = new CodeAlta.Artifacts.Export.CanvasPptxOptions(IncludeNotes: false);
             var deckNoNotes = CodeAlta.Plugin.Slides.Export.SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, [null], optsNoNotes);
             using var msNoNotes = new MemoryStream();
             await writer.WriteAsync(deckNoNotes, optsNoNotes, msNoNotes, CancellationToken.None);

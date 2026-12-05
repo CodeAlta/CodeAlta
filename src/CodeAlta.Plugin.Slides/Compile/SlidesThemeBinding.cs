@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Artifacts;
-using CodeAlta.Plugin.Slides.Export;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Plugin.Slides.Markdown;
 
 namespace CodeAlta.Plugin.Slides.Compile;
@@ -181,10 +181,10 @@ public static partial class SlidesThemeBinding
     }
 
     /// <summary>
-    /// Resolves a PowerPoint <see cref="SlidesPptxThemePalette"/> from a bound <c>inputs/theme/tokens.json</c>
-    /// (falling back to the standalone <see cref="SlideThemeDefinition"/>) so PPTX masters/themes match the bound look.
+    /// Resolves a canvas <see cref="CanvasThemePalette"/> from a bound <c>inputs/theme/tokens.json</c>
+    /// (falling back to the standalone <see cref="SlideThemeDefinition"/>) so PPTX/DOCX themes match the bound look.
     /// </summary>
-    public static SlidesPptxThemePalette ResolvePptxThemePalette(string artifactFolder, SlideThemeDefinition fallback, string mode, DeckFonts? deckFonts = null)
+    public static CanvasThemePalette ResolvePptxThemePalette(string artifactFolder, SlideThemeDefinition fallback, string mode, DeckFonts? deckFonts = null)
     {
         var dark = string.Equals(mode, "dark", StringComparison.OrdinalIgnoreCase);
         var palette = fallback.PaletteFor(mode);
@@ -240,7 +240,7 @@ public static partial class SlidesThemeBinding
         if (!string.IsNullOrWhiteSpace(deckFonts?.Body) && FirstFontFamily(deckFonts.Body) is { } bf)
             minorFont = bf;
 
-        return new SlidesPptxThemePalette(
+        return new CanvasThemePalette(
             Name: fallback.DisplayName,
             Dark1: dark ? bg : ink,
             Light1: dark ? ink : bg,

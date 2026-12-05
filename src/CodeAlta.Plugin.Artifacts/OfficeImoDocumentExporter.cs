@@ -1,5 +1,6 @@
 using System.Text;
 using CodeAlta.Artifacts;
+using CodeAlta.Artifacts.Export;
 using CodeAlta.Plugins.Abstractions;
 using OfficeIMO;
 using OfficeIMO.Html;
@@ -16,7 +17,7 @@ namespace CodeAlta.Plugin.Artifacts;
 /// with CSS are not, and the export says what was lost. Nothing is fetched from the web and the converter reads no file
 /// by itself: the images of the artifact are given to it in the text.
 /// </summary>
-public sealed class OfficeImoDocumentExporter : IArtifactExporter
+public sealed class OfficeImoDocumentExporter : IArtifactExporter, IArtifactFlowDocxBackend
 {
     /// <summary>The id of the format.</summary>
     public const string FormatId = "docx";
@@ -26,6 +27,9 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter
 
     /// <summary>The most characters of images written into the text a document is made from.</summary>
     internal const long MaximumImageCharacters = 64L * 1024 * 1024;
+
+    /// <summary>Gets the shared reflowable DOCX backend supplied to <see cref="ArtifactDocumentExportEngine"/>.</summary>
+    internal static IArtifactFlowDocxBackend FlowBackend { get; } = new OfficeImoDocumentExporter();
 
     /// <summary>Gets the contribution of the exporter.</summary>
     public static ArtifactExporterContribution Contribution { get; } = new()
@@ -38,6 +42,14 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter
         Handler = new OfficeImoDocumentExporter(),
     };
 
+    /// <inheritdoc />
+    public bool CanExportFlow(string entry)
+        => SingleHtmlArtifactExporter.IsHtml(entry) || ArtifactMarkdownPage.IsMarkdown(entry);
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ArtifactProblem>> ExportFlowAsync(string folder, string entry, Stream output, CancellationToken cancellationToken)
+        => ExportAsync(new ArtifactExportContext(folder, new ArtifactManifest { Id = "00000000-0000-0000-0000-000000000000", Type = "page", Entry = entry }), output, cancellationToken);
+
     /// <summary>Tells whether an artifact has a page this format writes: its entry is an HTML or a Markdown document.</summary>
     /// <param name="context">The artifact.</param>
     /// <returns>Whether it can be exported.</returns>
@@ -45,7 +57,7 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter
     {
         ArgumentNullException.ThrowIfNull(context);
         var entry = context.Manifest.Entry ?? ArtifactContent.IndexDocument;
-        return SingleHtmlArtifactExporter.IsHtml(entry) || ArtifactMarkdownPage.IsMarkdown(entry);
+        return CanExportFlow(entry);
     }
 
     /// <inheritdoc />
