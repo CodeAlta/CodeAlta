@@ -285,8 +285,8 @@ test("a session of a machine that is out of reach, that the person may not drive
     await opened("Nightly build");
     await waitFor(`document.querySelector("#timeline").textContent.includes("Answer")`, "what the phone has of it");
     assert.equal(await evaluate("document.getElementById('composer').dataset.readonly"), "1");
-    assert.match((await texts(".readonly-note"))[0], /^Build box is offline \(last seen 25 min ago\): you can read this session, not drive it\.$/);
-    for (const selector of ["#prompt", "#send", "#pick-model", "#attach"]) assert.equal(await evaluate(visible(selector)), false, `${selector} is not offered`);
+    assert.match((await texts(".readonly-text"))[0], /^Build box is offline \(last seen 25 min ago\): you can read this session, not drive it\.$/);
+    for (const selector of ["#prompt", "#send", "#pick-model", "#attach", ".readonly-restore"]) assert.equal(await evaluate(visible(selector)), false, `${selector} is not offered`);
     assert.equal(await evaluate(visible(".readonly-note")), true);
     assert.deepEqual(await texts("#detail-meta .meta-machine"), ["Build box · offline"]);
     assert.equal(gets("/api/machines/m3/sessions/o1/permissions").length + gets("/api/machines/m3/sessions/o1/ask").length, 0);
@@ -296,7 +296,7 @@ test("a session of a machine that is out of reach, that the person may not drive
     await go("#/machine/m5/session/v1");
     await opened("Looked at only");
     await waitFor(`document.getElementById("composer").dataset.readonly === "1"`, "read only");
-    assert.match((await texts(".readonly-note"))[0], /^You can read this session on View only, not drive it\.$/);
+    assert.match((await texts(".readonly-text"))[0], /^You can read this session on View only, not drive it\.$/);
     assert.equal(posts("/api/machines/m5/sessions/v1/prompt").length, 0);
 
     // A machine whose CodeAlta cannot read its sessions here is told to be updated, and nothing is asked of it.

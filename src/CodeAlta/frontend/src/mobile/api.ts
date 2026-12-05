@@ -1,5 +1,5 @@
 import { isLocalMachine, localKey, machineOf, newRequestId, qualifyPage, qualifySession, sessionBase } from "./machines";
-import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun } from "./contract";
+import type { ActionResult, ApprovalAnswer, ApprovalPage, ApprovalResult, AskAnswerRequest, AskPage, AskResult, EventPage, JobOutput, JobPage, LatestEventPage, LinkedFilePage, MachinePage, NewSessionRequest, NewSessionResult, Options, ProjectList, PromptAttachment, PromptMode, PromptSelection, QueuePage, SearchPage, Session, SessionChoices, SessionPage, TakeOverResult, ToolCallDetail, ToolOutputPage, ToolOutputPlace, UnqueueResult, UnsteerResult, WaitingPage, WaitingRun } from "./contract";
 
 /** What the page says when the server no longer knows this phone. */
 export const signedOutMessage = "This phone is no longer connected: scan the QR code of the Mobile tab again.";
@@ -103,8 +103,8 @@ export function createApi(options: Readonly<{ fetch: FetchLike; store: KeyValueS
   let localDevice: string | null = null;
   let signingIn: Promise<boolean> | null = null;
 
-  const request = (method: string, path: string, body?: unknown, requestId?: string) => options.fetch(path, {
-    method, credentials: "same-origin", cache: "no-store",
+  const request = (method: string, path: string, body?: unknown, requestId?: string, signal?: AbortSignal) => options.fetch(path, {
+    method, credentials: "same-origin", cache: "no-store", signal,
     headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(requestId ? { [requestIdHeader]: requestId } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -149,14 +149,14 @@ export function createApi(options: Readonly<{ fetch: FetchLike; store: KeyValueS
 
   // A command (a POST) carries an id of its own in a header, made once: the request that is made again after a sign-in is the same one,
   // so that the computer, or the machine it sends it to, takes it once. A new session and its first prompt go in one request, under one id.
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
     const requestId = method === "POST" ? newRequestId() : undefined;
-    let response = await request(method, path, body, requestId);
+    let response = await request(method, path, body, requestId, signal);
     if (response.status === 401) {
       const token = store.get(tokenKey);
       if (!token) signOut(notConnectedMessage);
       if (!await signInAgain(token)) signOut();
-      response = await request(method, path, body, requestId);
+      response = await request(method, path, body, requestId, signal);
       if (response.status === 401) signOut();
     }
     return read<T>(response);
@@ -201,6 +201,14 @@ export function createApi(options: Readonly<{ fetch: FetchLike; store: KeyValueS
       // A list of one machine does not say it on each session: the page does.
       const single = machine !== null && machine !== "all" && !isLocalMachine(machine);
       return qualifyPage(single ? { ...page, sessions: (page.sessions ?? []).map(s => ({ ...s, machineId: s.machineId ?? machine })), parents: page.parents?.map(s => ({ ...s, machineId: s.machineId ?? machine })) } : page, localDevice);
+    },
+    /** Searches the sessions of this computer, of the projects named (none: every project); `signal` cancels a search that a newer one replaces. */
+    search: async (query: string, projects: readonly string[], signal?: AbortSignal) => {
+      const parameters = new URLSearchParams({ q: query });
+      for (const project of projects) parameters.append("project", project);
+      const page = await call<SearchPage>("GET", `/api/search?${parameters}`, undefined, signal);
+      const qualify = (session: Session) => qualifySession(session, localDevice);
+      return { ...page, sessions: (page.sessions ?? []).map(qualify), archived: (page.archived ?? []).map(qualify), messages: page.messages ?? [] };
     },
     session: async (id: string) => {
       const read = await call<Session>("GET", session(id));

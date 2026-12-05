@@ -107,7 +107,9 @@ internal sealed class MobilePush : IDisposable
     {
         MobilePushPhone[] phones;
         lock (_gate) phones = [.. _file.Phones.Where(phone => _access.IsPhoneHash(phone.Phone))];
-        if (phones.Length == 0 || allowed?.Invoke() == false || await sessions.GetAsync(notice.SessionId, cancellationToken).ConfigureAwait(false) is null || allowed?.Invoke() == false) return;
+        if (phones.Length == 0 || allowed?.Invoke() == false) return;
+        // An archived session tells nothing: the phone reads it from a search only.
+        if (await sessions.FindAsync(notice.SessionId, cancellationToken).ConfigureAwait(false) is not { } status || MobileSessions.IsArchived(status) || allowed?.Invoke() == false) return;
         var content = new JsonObject { ["sessionId"] = notice.SessionId, ["kind"] = notice.Kind };
         if (notice.MachineId is { } machineId) content["machineId"] = machineId;
         var payload = Encoding.UTF8.GetBytes(content.ToJsonString());

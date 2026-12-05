@@ -105,6 +105,17 @@ test("calls that meet a 401 together share one sign-in", async () => {
   assert.equal(calls.filter(c => c.url === "/api/login").length, 1);
 });
 
+test("a search names its words and its projects, and a newer one cancels it", async () => {
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const { fetch: answer, calls } = server({ "/api/search": [[200, JSON.stringify({ query: "fix parser", sessions: [{ id: "a", title: "Fix" }], machine: "PC", searchOff: false, error: null })]] });
+  const api = createApi({ fetch: (url, init) => { signals.push(init?.signal); return answer(url, init); }, store: memoryStore(), onSignedOut: () => { } });
+  const controller = new AbortController();
+  const page = await api.search("fix parser", ["p1", "p2"], controller.signal);
+  assert.equal(calls[0].url, "/api/search?q=fix+parser&project=p1&project=p2");
+  assert.equal(signals[0], controller.signal);
+  assert.deepEqual([page.sessions.map(s => s.id), page.archived, page.messages], [["a"], [], []], "the groups an older computer leaves out are empty");
+});
+
 test("an empty body is an empty answer, an error status carries the server's error, an unreadable success fails", async () => {
   const { fetch } = server({
     "/api/sessions/a/archive": [[200, ""]],

@@ -127,6 +127,9 @@ public sealed class SearchVectorIndexTests
         CollectionAssert.AreEqual(new long[] { 3, 4, 5, 6 }, Find(new SearchScope { SpaceId = "WORK" }), "a space keeps the rows of no space");
         CollectionAssert.AreEqual(new long[] { 3, 4 }, Find(new SearchScope { ProjectId = "p2" }), "projects compare without case, as SQL does");
         CollectionAssert.AreEqual(new long[] { 1, 2, 5 }, Find(new SearchScope { Projects = new HashSet<string> { "p1" } }), "the projects of a space, and the rows of no project");
+        CollectionAssert.AreEqual(new long[] { 1, 2, 6 }, Find(new SearchScope { Projects = new HashSet<string> { "P1", "p3" }, RequireProject = true }));
+        CollectionAssert.AreEqual(new long[] { 1, 2 }, Find(new SearchScope { SpaceId = "default", Spaces = new HashSet<string> { "DEFAULT", "work" } }),
+            "An additional filter can narrow, but not widen, a caller's space.");
         CollectionAssert.AreEqual(new long[] { 1, 2 }, Find(new SearchScope { SessionId = "s1" }));
         CollectionAssert.AreEqual(new long[] { 3, 4, 5, 6 }, Find(new SearchScope { ExceptSessionId = "s1" }));
         CollectionAssert.AreEqual(new long[] { 1, 3 }, Find(new SearchScope { Role = SearchRole.User }));

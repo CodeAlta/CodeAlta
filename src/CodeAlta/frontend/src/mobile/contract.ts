@@ -165,6 +165,8 @@ export type Session = Readonly<{
   summary: string | null;
   lastActivity: string | null;
   live: Live | null;
+  /** The session is archived: out of the list, found by a search, read with Restore in place of the prompt. */
+  archived?: boolean | null;
 }>;
 
 /** A page of `GET /api/sessions`. */
@@ -179,6 +181,34 @@ export type SessionPage = Readonly<{
   machine: string;
   /** The spaces the phone sees; empty when it sees every space. */
   spaces?: readonly Space[];
+  error: string | null;
+}>;
+
+/** A message of a conversation that the index of search found: a prompt or a final answer. */
+export type SearchMessage = Readonly<{
+  sessionId: string;
+  /** The timeline message to reveal, even if a more recent message contains the same words. */
+  contentId?: string | null;
+  /** The title of its session. */
+  title: string | null;
+  project: string | null;
+  /** The part of the message around what was found, as plain text. */
+  snippet: string;
+  at: string | null;
+  role: string | null;
+}>;
+
+/** What `GET /api/search` found on this computer, in the projects the phone keeps to. */
+export type SearchPage = Readonly<{
+  query: string;
+  /** The sessions whose title, project or id holds every word, the best first. */
+  sessions: readonly Session[];
+  /** The archived sessions found the same way, which the phone opens to read without restoring them. */
+  archived: readonly Session[];
+  messages: readonly SearchMessage[];
+  /** The index of search is off on this computer: only the titles were searched. */
+  searchOff: boolean;
+  machine: string;
   error: string | null;
 }>;
 
@@ -217,6 +247,8 @@ export type WorkflowFacts = Readonly<{
  */
 export type TimelineEvent = Readonly<{
   seq: number; at: string | null; kind: string; text: string | null; activityId: string | null; attachments?: readonly EventAttachment[] | null;
+  /** The identity of a prompt or answer that can be found by the search index. */
+  contentId?: string | null;
   provenance?: string | null; sourceSessionId?: string | null; parentId?: string | null; images?: readonly EventImage[] | null; workflow?: WorkflowFacts | null;
   /** For a tool call: what it works on, on one line (its command, its file...). The rest is read when the phone opens it. */
   subject?: string | null;

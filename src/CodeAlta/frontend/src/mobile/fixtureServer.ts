@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Machine, WaitingRun } from "./contract";
-import type { ApprovalAutomation, ApprovalRequest, ApprovalResult, Ask, AskResult, BackgroundJob, Live, Options, PromptSelection, QueuedPrompt, Session, SessionChoices, Space, TimelineEvent, ToolCallDetail, UnqueueResult } from "./contract";
+import type { ApprovalAutomation, ApprovalRequest, ApprovalResult, Ask, AskResult, BackgroundJob, Live, Options, PromptSelection, QueuedPrompt, SearchMessage, Session, SessionChoices, Space, TimelineEvent, ToolCallDetail, UnqueueResult } from "./contract";
 
 /** The policy the plugin's server sets on the page (the contract of the phone page). */
 export const mobilePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -89,6 +89,10 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
      * picture of the disk an answer shows; any other image is not found.
      */
     images: new Map<string, Readonly<{ type: string; body: Buffer }>>(),
+    /** The messages the index of search holds: a search finds those that hold one of its words, in sessions of this computer. */
+    searchMessages: [] as SearchMessage[],
+    /** The index of search is off: a search finds titles only. */
+    searchOff: false,
   };
   const requests: FixtureRequest[] = [];
   const streams = new Set<ServerResponse>();
@@ -158,6 +162,20 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
     if (path === "/api/machines") {
       if (!state.machines) return send(response, 404, { error: "No such route." });
       return send(response, 200, { machines: state.machines, error: null });
+    }
+    if (path === "/api/search") {
+      // As the plugin: this computer's sessions whose title holds every word (the archived ones apart), the latest first, and
+      // the messages that hold one of them; all in the projects named.
+      const words = (url.searchParams.get("q") ?? "").toLowerCase().split(/\s+/u).filter(Boolean), projects = url.searchParams.getAll("project");
+      const inProjects = (s: Session | undefined) => !!s && !s.machineId && (projects.length === 0 || projects.includes(s.projectId ?? ""));
+      const kept = (s: Session) => inProjects(s) && words.every(word => (s.title ?? "").toLowerCase().includes(word));
+      const latest = (a: Session, b: Session) => Date.parse(b.lastActivity!) - Date.parse(a.lastActivity!);
+      const messages = state.searchOff ? [] : state.searchMessages.filter(m => inProjects(sessionOf(m.sessionId)) && words.some(word => m.snippet.toLowerCase().includes(word)));
+      return send(response, 200, {
+        query: url.searchParams.get("q") ?? "", sessions: state.sessions.filter(kept).sort(latest),
+        archived: [...archived.values()].filter(kept).sort(latest).map(s => ({ ...s, archived: true })), messages,
+        searchOff: state.searchOff, machine: "FIXTURE-PC", error: null,
+      });
     }
     const addressed = /^\/api\/sessions\/([^/]+)/u.exec(path);
     if (addressed && state.moved.has(sid(decodeURIComponent(addressed[1])))) {
@@ -277,12 +295,14 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
         state.sessions.push(back);
         return send(response, 200, { ok: true });
       }
-      const target = sessionOf(id);
+      // As the plugin: an archived session is read as the others, and says it.
+      const target = sessionOf(id) ?? archived.get(id);
+      if (request.method === "POST" && archived.has(id)) return send(response, 409, { error: "Restore the archived session before changing it." });
       if (action === "archive-children" && target) {
         return send(response, 200, { hasChildren: state.sessions.some(s => s.parentId && keyOf(s.parentMachineId ?? s.machineId, s.parentId) === id) });
       }
       if (!target) return send(response, 404, { error: "No such session." });
-      if (!action) return send(response, 200, target);
+      if (!action) return send(response, 200, archived.has(id) ? { ...target, archived: true } : target);
       if (action === "events") {
         const since = Number(url.searchParams.get("since") ?? 0);
         const events = (state.events.get(id) ?? []).filter(e => e.seq > since);
@@ -403,6 +423,8 @@ export async function startFixtureServer(files: Readonly<Record<string, Readonly
     origin: `http://127.0.0.1:${port}`,
     state,
     requests,
+    /** The archived sessions, by their keys: out of the list, found by a search, restored by `POST .../restore`. */
+    archived,
     /** Tells the open event streams of a live update (and keeps it on the session). */
     push(live: Live) {
       const target = sessionOf(keyOf(live.machineId, live.id));

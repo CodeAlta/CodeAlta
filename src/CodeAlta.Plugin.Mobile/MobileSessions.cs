@@ -5,9 +5,10 @@ using CodeAlta.Plugins.Abstractions;
 namespace CodeAlta.Plugin.Mobile;
 
 /// <summary>
-/// The sessions the phone sees: those of the spaces the plugin is assigned to (Settings &gt; Plugins), archived ones left
-/// out, read with <c>alta session list</c>, <c>alta session status</c> and <c>alta session events</c>. A session of another
-/// space is not found, so the phone can neither read it nor act on it.
+/// The sessions the phone sees: those of the spaces the plugin is assigned to (Settings &gt; Plugins), read with
+/// <c>alta session list</c>, <c>alta session status</c> and <c>alta session events</c>. The archived ones are left out of the
+/// list, and read when a search found them. A session of another space is not found, so the phone can neither read it nor
+/// act on it.
 /// </summary>
 internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceService spaces, MobileLive live, bool strictSpaces = false)
 {
@@ -139,15 +140,26 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
     internal async Task<JsonObject> SpaceAsync(string spaceId, CancellationToken cancellationToken)
         => (await NamesAsync(cancellationToken).ConfigureAwait(false)).Space(spaceId);
 
+    /// <summary>The names of the projects, by their ids.</summary>
+    internal async Task<IReadOnlyDictionary<string, string>> ProjectNamesAsync(CancellationToken cancellationToken)
+        => (await NamesAsync(cancellationToken).ConfigureAwait(false)).Projects;
+
+    /// <summary>Sessions of <c>alta session list</c> as the list shows them; <paramref name="parentTitles"/> names the parents of sub-agents.</summary>
+    internal async Task<JsonObject[]> DescribeAsync(IEnumerable<JsonObject> items, IReadOnlyDictionary<string, string?> parentTitles, CancellationToken cancellationToken)
+    {
+        var names = await NamesAsync(cancellationToken).ConfigureAwait(false);
+        return [.. items.Select(item => Describe(item, names, parentTitles))];
+    }
+
     /// <summary>The name of a provider, as the desktop shows it; its key when alta names it not.</summary>
     internal async Task<string> ProviderNameAsync(string providerKey, CancellationToken cancellationToken)
         => (await NamesAsync(cancellationToken).ConfigureAwait(false)).Providers.GetValueOrDefault(providerKey) ?? providerKey;
 
-    /// <summary>One session as the list shows it, or null when the phone does not see it.</summary>
+    /// <summary>One session as the list shows it, archived or not, or null when the phone does not see it.</summary>
     internal async Task<JsonObject?> GetAsync(string sessionId, CancellationToken cancellationToken)
     {
         var status = await FindAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return status is null || IsArchived(status) ? null : Describe(status, await NamesAsync(cancellationToken).ConfigureAwait(false));
+        return status is null ? null : Describe(status, await NamesAsync(cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -162,6 +174,12 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         var assigned = Spaces;
         // A session written before sessions had a space is in every space of its project.
         if (!VisibleSpace(status, assigned)) return null;
+        if (assigned.Count > 0 && MobileAlta.Text(status, "spaceId") is null)
+        {
+            // The status has only the recorded space, not the membership of a legacy session. Ask the same question as the list.
+            var listed = await SearchListAsync(assigned, 1, 64 * 1024, [sessionId], cancellationToken).ConfigureAwait(false);
+            if (!listed.OfType("alta.session.item").Any(item => MobileAlta.Text(item, "sessionId") == sessionId)) return null;
+        }
         // Only a status says what an idle session suggests (a list does not): each read of one gives it to the live state,
         // which pushes it to the phone as it does a suggestion it saw told. Opening a session reads its status.
         live.Adopt(sessionId, MobileAlta.Text(status, "projectId"), MobileAlta.Text(status, "promptSuggestion"));
@@ -174,6 +192,18 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
     private bool VisibleSpace(JsonObject item, IReadOnlyList<string> assigned)
         => assigned.Count == 0 || (MobileAlta.Text(item, "spaceId") is { } space
             ? assigned.Contains(space, StringComparer.OrdinalIgnoreCase) : !strictSpaces);
+
+    /// <summary>Reads all states in the given spaces. An id selection is read from the current catalogue, not a cached listing.</summary>
+    internal Task<MobileAltaResult> SearchListAsync(IReadOnlyList<string> assigned, int limit, int maximumBytes, IReadOnlyCollection<string>? ids,
+        CancellationToken cancellationToken)
+    {
+        List<string> args = ["session", "list", "--state", "all"];
+        foreach (var space in assigned) args.AddRange(["--space", space]);
+        if (ids is not null)
+            foreach (var id in ids) args.AddRange(["--id", id]);
+        args.AddRange(["--limit", limit.ToString(CultureInfo.InvariantCulture)]);
+        return MobileAlta.RunLongAsync(alta, args, maximumBytes, cancellationToken);
+    }
 
     /// <summary>
     /// The timeline of a session after a sequence number, read with <c>alta session events</c> a page at a time, from the
@@ -373,7 +403,7 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         var provider = MobileAlta.Text(selection, "providerKey") ?? MobileAlta.Text(item, "providerKey");
         var model = MobileAlta.Text(selection, "modelId");
         var agent = MobileAlta.Text(selection, "agentPromptId") ?? MobileAlta.Text(item, "agentPromptId");
-        return new JsonObject
+        var session = new JsonObject
         {
             ["id"] = id,
             ["title"] = MobileAlta.Text(item, "title"),
@@ -399,6 +429,9 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
             // What the plugin saw of the session since it started; else what alta says of it now.
             ["live"] = live.Describe(id) ?? live.Quiet(id, projectId, MobileAlta.Flag(item, "isRunning")),
         };
+        // Only an archived session says it: the phone reads it, and offers to restore it in place of the prompt.
+        if (IsArchived(item)) session["archived"] = true;
+        return session;
     }
 
     // The names the list shows, as alta gave them at one time.
@@ -444,11 +477,13 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         return text.Length <= MaximumSummary ? text : text[..(MaximumSummary - 1)] + "…";
     }
 
-    private static bool IsArchived(JsonObject item)
+    /// <summary>Whether a session of <c>alta session list</c> or <c>alta session status</c> is archived.</summary>
+    internal static bool IsArchived(JsonObject item)
         => string.Equals(MobileAlta.Text(item, "state"), "archived", StringComparison.OrdinalIgnoreCase)
            || string.Equals(MobileAlta.Text(item, "status"), "archived", StringComparison.OrdinalIgnoreCase);
 
-    private static DateTimeOffset LastActivity(JsonObject item)
+    /// <summary>When a session was last active; <see cref="DateTimeOffset.MinValue"/> when it does not say.</summary>
+    internal static DateTimeOffset LastActivity(JsonObject item)
     {
         foreach (var name in (string[])["lastActiveAt", "updatedAt", "createdAt"])
             if (MobileAlta.Text(item, name) is { } text && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at))

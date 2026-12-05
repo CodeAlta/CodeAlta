@@ -3347,6 +3347,7 @@ public sealed partial class AltaLiveToolTests
 
         Assert.AreEqual(AltaExitCodes.Success, events.ExitCode, events.Stderr);
         var record = ReadJsonLines(events.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.event");
+        Assert.AreEqual("user-1", record.GetProperty("metadata").GetProperty("contentId").GetString());
         Assert.AreEqual(content, record.GetProperty("content")[0].GetProperty("text").GetString(), "The history of alta keeps the lines that name the files.");
         CollectionAssert.AreEqual(new[] { ("photo.png", "image/png", "photo.png"), ("notes.txt", "text/plain", "notes.txt") },
             record.GetProperty("metadata").GetProperty("attachments").EnumerateArray()

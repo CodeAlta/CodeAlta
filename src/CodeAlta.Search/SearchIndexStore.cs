@@ -515,6 +515,17 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
             command.Parameters.AddWithValue("$space", space);
         }
 
+        if (scope.Spaces is { } spaces)
+        {
+            if (spaces.Count == 0) where.Append(" AND 0");
+            else
+            {
+                where.Append(" AND i.space_id COLLATE NOCASE IN (");
+                AppendIds(command, where, "$s", spaces);
+                where.Append(')');
+            }
+        }
+
         if (scope.ProjectId is { } project)
         {
             where.Append(" AND i.project_id = $project COLLATE NOCASE");
@@ -522,23 +533,21 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
         }
         else if (scope.Projects is { } projects)
         {
-            where.Append(" AND (i.project_id IS NULL");
-            if (projects.Count > 0)
+            if (scope.RequireProject && projects.Count == 0) where.Append(" AND 0");
+            else
             {
-                where.Append(" OR i.project_id IN (");
-                var index = 0;
-                foreach (var id in projects)
+                where.Append(" AND (");
+                if (!scope.RequireProject) where.Append("i.project_id IS NULL");
+                if (projects.Count > 0)
                 {
-                    if (index > 0) where.Append(',');
-                    where.Append("$p").Append(index);
-                    command.Parameters.AddWithValue("$p" + index, id);
-                    index++;
+                    if (!scope.RequireProject) where.Append(" OR ");
+                    where.Append("i.project_id COLLATE NOCASE IN (");
+                    AppendIds(command, where, "$p", projects);
+                    where.Append(')');
                 }
 
                 where.Append(')');
             }
-
-            where.Append(')');
         }
 
         if (scope.SessionId is { } session)
@@ -579,6 +588,12 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     {
         if (values is not { Count: > 0 }) return;
         where.Append(" AND (i.").Append(column).Append(" IS NULL OR i.").Append(column).Append(" COLLATE NOCASE NOT IN (");
+        AppendIds(command, where, prefix, values);
+        where.Append("))");
+    }
+
+    private static void AppendIds(SqliteCommand command, StringBuilder where, string prefix, IReadOnlySet<string> values)
+    {
         var index = 0;
         foreach (var value in values)
         {
@@ -587,8 +602,6 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
             command.Parameters.AddWithValue(prefix + index, value);
             index++;
         }
-
-        where.Append("))");
     }
 
     /// <summary>Gets items by their ids.</summary>

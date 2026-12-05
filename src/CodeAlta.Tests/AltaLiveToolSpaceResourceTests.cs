@@ -644,6 +644,14 @@ public sealed partial class AltaLiveToolTests
         var renamed = await fixture.Dispatcher.InvokeAsync(["session", "title", visible, "--set=--renamed"], caller: caller).ConfigureAwait(false);
         Assert.AreEqual(AltaExitCodes.Success, renamed.ExitCode, renamed.Transcript);
         Assert.AreEqual("--renamed", (await fixture.Runtime.GetSessionTitleAsync(visible).ConfigureAwait(false))?.Title);
+
+        var archive = await fixture.Dispatcher.InvokeAsync(["session", "archive", visible], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, archive.ExitCode, archive.Transcript);
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "title", visible, "--set=Changed"], caller: caller).ConfigureAwait(false),
+            "session.archived");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", visible, "--with-children"], caller: caller).ConfigureAwait(false),
+            "session.archived");
+        Assert.AreEqual("--renamed", (await fixture.Runtime.GetSessionTitleAsync(visible).ConfigureAwait(false))?.Title);
     }
 
     [TestMethod]

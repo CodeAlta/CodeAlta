@@ -25,10 +25,10 @@ test("the top bar holds the commands of each page, its menu the others, and a se
   try {
     await phone.signIn();
 
-    // ---- The list: the logo with its dot, New, Filter, Refresh and "⋯" ----
+    // ---- The list: the logo with its dot, New, Search, Filter, Refresh and "⋯" ----
     for (const pixels of [375, 320]) {
       await width(pixels);
-      assert.deepEqual((await barButtons()).map(button => button.id), ["new", "filter", "refresh", "bar-more"], `the bar of the list at ${pixels} px`);
+      assert.deepEqual((await barButtons()).map(button => button.id), ["new", "search", "filter", "refresh", "bar-more"], `the bar of the list at ${pixels} px`);
       assert.ok((await barButtons()).every(button => button.width >= 44 && button.height >= 44), JSON.stringify(await barButtons()));
       assert.equal(await evaluate(`getComputedStyle(document.querySelector("#brand img")).display`), "block", "the logo");
       assert.ok(await fits(), `no overflow at ${pixels} px`);
@@ -140,7 +140,7 @@ test("the top bar holds the commands of each page, its menu the others, and a se
     assert.equal(await evaluate("!!history.state?.barMenu"), false, "the entry of the menu is gone");
     await evaluate(tapMenuItem("#menu-new"));
     await waitFor(`location.hash === "#/new" && !document.getElementById("create").hidden`, "a new session");
-    assert.deepEqual((await barButtons()).map(button => button.id), ["back", "new", "filter", "refresh", "bar-more"], "the new-session page keeps the commands of the list");
+    assert.deepEqual((await barButtons()).map(button => button.id), ["back", "new", "filter", "refresh", "bar-more"], "the new-session page keeps the commands of the list, but the search of the list");
     await evaluate("history.back()");
     await waitFor(`location.hash === "#/session/s1" && !document.getElementById("detail").hidden`, "Back to the session, not to the menu");
     assert.equal(await evaluate(`document.getElementById("bar-menu").hidden`), true);

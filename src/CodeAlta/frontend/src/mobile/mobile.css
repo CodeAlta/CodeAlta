@@ -861,6 +861,25 @@ textarea:focus, select:focus { outline: 2px solid var(--accent); outline-offset:
 .find-bar-more:disabled { color: var(--muted); cursor: default; }
 /* While a session is searched, its composer, its approvals and its ask make room for what is found. */
 body.session-finding :is(#composer, #ask) { display: none !important; }
+/* The search of the sessions (listSearch.ts): its bar covers the top bar of the list, and its results take the place of the
+   list, which stays under them as it was. Their tabs stay under the bar (its bottom, set by the script) while they scroll. */
+.find-bar.list-search { position: fixed; top: 0; left: 0; right: 0; z-index: 4; }
+#home.searching > :not(.search-results) { display: none !important; }
+.search-note:empty { display: none; }
+.search-tabs { position: sticky; top: 0; z-index: 2; display: flex; margin: 0 0 .5rem; border-bottom: 1px solid var(--line); background: var(--bg); }
+.search-tabs[hidden], .search-tab[hidden] { display: none; }
+.search-tab { display: flex; flex: 1 1 auto; flex-direction: column; align-items: center; justify-content: center; gap: .125rem; min-width: 0; min-height: 44px; padding: .25rem;
+  border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; font-size: .875rem; font-weight: 600; text-align: center; cursor: pointer; }
+.search-tab > :first-child { max-width: 100%; overflow-wrap: anywhere; }
+.search-tab[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--text); }
+.search-tab-count { min-width: 1.25rem; padding: 0 .375rem; border-radius: 999px; background: var(--panel-2); font-size: .75rem; font-variant-numeric: tabular-nums; line-height: 1.25rem; }
+.search-tab[aria-selected="true"] .search-tab-count { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); }
+.search-empty { margin: 1rem .25rem; }
+.search-card .card-link { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.search-card .meta { overflow: hidden; color: var(--muted); font-size: .75rem; white-space: nowrap; text-overflow: ellipsis; }
+.search-snippet { display: -webkit-box; margin: .25rem 0 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+  font-size: .8125rem; line-height: 1.35; overflow-wrap: anywhere; }
+.search-snippet mark { border-radius: 2px; background: color-mix(in srgb, var(--yellow) 35%, transparent); color: inherit; }
 .output-viewer[data-finding] .output-viewer-bar { display: none; }
 /* The places found, as the desktop marks them; the place shown brighter. */
 ::highlight(find-in-page) { background-color: #5c4a14; }
@@ -882,6 +901,9 @@ body.session-finding :is(#composer, #ask) { display: none !important; }
 #machine-list button:disabled { opacity: .55; cursor: default; }
 .machine-row-name { display: inline-flex; align-items: center; gap: .4rem; min-width: 0; overflow-wrap: anywhere; }
 .machine-row-status { display: block; }
-.readonly-note { display: none; margin: 0; padding: .625rem .75rem; border-radius: 8px; background: var(--panel-2); color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
-#composer[data-readonly="1"] .readonly-note { display: block; }
+.readonly-note { display: none; align-items: center; gap: .75rem; margin: 0; padding: .625rem .75rem; border-radius: 8px; background: var(--panel-2); color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+#composer[data-readonly="1"] .readonly-note { display: flex; }
+.readonly-text { flex: 1 1 auto; min-width: 0; }
+.readonly-restore { flex: none; }
+.readonly-restore[hidden] { display: none; }
 #composer[data-readonly="1"] :is(#prompt, .composer-actions, #suggestion, #attach-strip, #attach-note) { display: none; }

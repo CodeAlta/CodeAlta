@@ -256,18 +256,28 @@ export function createFindBar(options: FindBarOptions) {
   const ownEntry = () => !!(window.history.state as Record<string, unknown> | null)?.[historyKey];
   const popped = () => { if (!ownEntry()) end(); };
 
-  /** Opens the bar on the text looked for last, with the keyboard: called from a tap, as the keyboard opens only then. */
-  function start() {
-    if (open) { input.focus(); input.select(); return; }
-    open = true;
-    bar.hidden = false;
-    window.history.pushState({ ...(window.history.state as object | null ?? {}), [historyKey]: true }, "");
-    window.addEventListener("popstate", popped);
-    options.onOpen?.();
-    input.value = text;
+  /**
+   * Opens the bar on the text looked for last, with the keyboard: called from a tap, as the keyboard opens only then. With
+   * `given`, opens it on that text without the keyboard: the page is searched for it at once.
+   */
+  function start(given?: string) {
+    const opening = !open;
+    if (opening) {
+      open = true;
+      bar.hidden = false;
+      window.history.pushState({ ...(window.history.state as object | null ?? {}), [historyKey]: true }, "");
+      window.addEventListener("popstate", popped);
+      options.onOpen?.();
+      input.value = text;
+    }
+    if (given !== undefined) {
+      input.value = given;
+      if (!take() && opening) search(true);
+      return;
+    }
     input.focus();
     input.select();
-    if (text) search(true); else show();
+    if (opening) { if (text) search(true); else show(); }
   }
   // Closes the bar by its entry in the history, when it is the one shown.
   function leave() {
@@ -302,8 +312,26 @@ export function createFindBar(options: FindBarOptions) {
     close: leave,
     dismiss: end,
     isOpen: (): boolean => open,
+    /** Whether the text is still in the open bar, including typing that has not been searched yet. */
+    isLookingFor: (given: string): boolean => open && input.value === given,
+    /** How many places the page holds of what is looked for. */
+    count: (): number => ranges.length,
     /** Searches the page again, keeping the place shown. */
     refresh: () => { if (open) search(false); },
+    /** Shows a particular result, or the start of its message if the words are not in its rendered text. */
+    revealIn(node: HTMLElement) {
+      const index = ranges.findIndex(range => node.contains(range.startContainer));
+      shown = index;
+      markFound(marks, ranges, shown);
+      show();
+      if (index >= 0) {
+        reveal(ranges[shown]);
+      } else {
+        window.cancelAnimationFrame(revealing);
+        const band = options.seen(bar);
+        options.scroller().scrollTop += node.getBoundingClientRect().top - band.top;
+      }
+    },
     /** Shows again what the bar says of the page: whether it holds all of what can be searched. */
     changed: () => { if (open) show(); },
   };

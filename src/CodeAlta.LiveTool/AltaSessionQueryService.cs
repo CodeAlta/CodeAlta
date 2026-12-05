@@ -91,7 +91,12 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
     /// The warnings of the resolution are written to <see cref="AltaCommandContext.Stderr"/> only when it succeeds, so
     /// that a caller that lists the sessions after a null result writes those of the listing alone, as before.
     /// </remarks>
-    public async Task<IReadOnlyList<AltaSessionInfo>?> TryResolveAsync(AltaCommandContext context, IReadOnlyList<string> sessionIds)
+    /// <param name="context">The command.</param>
+    /// <param name="sessionIds">Exact session ids.</param>
+    /// <param name="skipMissing">Whether to omit missing ids instead of asking the caller to list all sessions.</param>
+    /// <param name="includeActivity">Whether each info includes its current runtime activity.</param>
+    public async Task<IReadOnlyList<AltaSessionInfo>?> TryResolveAsync(AltaCommandContext context, IReadOnlyList<string> sessionIds,
+        bool skipMissing = false, bool includeActivity = true)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(sessionIds);
@@ -109,28 +114,26 @@ internal sealed class AltaSessionQueryService : IAltaSessionQueryService
             var viewState = await TryLoadViewStateAsync(quiet, sessionCatalog, cancellationToken).ConfigureAwait(false);
             var knownPrompts = new KnownPrompts(quiet, _listPrompts);
             var resolved = new Dictionary<string, AltaSessionInfo>(StringComparer.Ordinal);
-            var infos = new AltaSessionInfo[sessionIds.Count];
+            var infos = new List<AltaSessionInfo>(sessionIds.Count);
             for (var index = 0; index < sessionIds.Count; index++)
             {
                 var sessionId = sessionIds[index];
-                if (string.IsNullOrWhiteSpace(sessionId))
-                {
-                    return null;
-                }
+                if (string.IsNullOrWhiteSpace(sessionId)) return null;
 
                 if (!resolved.TryGetValue(sessionId, out var info))
                 {
                     var session = await runtime.TryGetRecoverableSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
                     if (session is null || !string.Equals(session.SessionId, sessionId, StringComparison.Ordinal))
                     {
+                        if (skipMissing) continue;
                         return null;
                     }
 
-                    info = await BuildSessionInfoAsync(runtime, sessionCatalog, viewState, knownPrompts, session, includeActivity: true, cancellationToken).ConfigureAwait(false);
+                    info = await BuildSessionInfoAsync(runtime, sessionCatalog, viewState, knownPrompts, session, includeActivity, cancellationToken).ConfigureAwait(false);
                     resolved[sessionId] = info;
                 }
 
-                infos[index] = info;
+                infos.Add(info);
             }
 
             context.Stderr.Write(warnings.ToString());

@@ -360,6 +360,7 @@ public sealed class SearchVectorIndex
         private int _session = Any;
         private int _except = Any;
         private bool[]? _projects;
+        private bool[]? _spaces;
         private bool[]? _excludedProjects;
         private bool[]? _excludedSpaces;
 
@@ -383,6 +384,7 @@ public sealed class SearchVectorIndex
             if (scope.Since is { } since) filter._since = since.ToUnixTimeMilliseconds();
             if (scope.Until is { } until) filter._until = until.ToUnixTimeMilliseconds();
             if (scope.SpaceId is { } space) filter._space = spaces.Find(space);
+            filter._spaces = spaces.Flags(scope.Spaces, nullValue: false);
             if (scope.ProjectId is { } project)
             {
                 filter._project = projects.Find(project);
@@ -390,7 +392,7 @@ public sealed class SearchVectorIndex
             }
             else
             {
-                filter._projects = projects.Flags(scope.Projects, nullValue: true);
+                filter._projects = projects.Flags(scope.Projects, nullValue: !scope.RequireProject);
             }
 
             if (scope.SessionId is { } session)
@@ -404,7 +406,7 @@ public sealed class SearchVectorIndex
             filter._excludedSpaces = spaces.Flags(scope.ExcludedSpaces, nullValue: false);
             filter._simple = filter._role == 0 && filter._since == long.MinValue && filter._until == long.MaxValue && filter._space == Any
                 && filter._project == Any && filter._session == Any && filter._except <= 0 && filter._projects is null
-                && filter._excludedProjects is null && filter._excludedSpaces is null;
+                && filter._spaces is null && filter._excludedProjects is null && filter._excludedSpaces is null;
             return filter;
         }
 
@@ -419,6 +421,7 @@ public sealed class SearchVectorIndex
             if (at < _since || at > _until) return false;
             var space = columns.Spaces[row];
             if (_space != Any && space != 0 && space != _space) return false;
+            if (_spaces is { } spaces && (space >= spaces.Length || !spaces[space])) return false;
             if (_excludedSpaces is { } excludedSpaces && space < excludedSpaces.Length && excludedSpaces[space]) return false;
             var project = columns.Projects[row];
             if (_project != Any && project != _project) return false;

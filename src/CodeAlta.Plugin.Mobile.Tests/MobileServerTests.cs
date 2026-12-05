@@ -11,6 +11,52 @@ namespace CodeAlta.Plugin.Mobile.Tests;
 public sealed partial class MobileServerTests
 {
     [TestMethod]
+    public async Task Search_RequiresPairing_AndArchivedSessionsCanOnlyBeReadOrRestored()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var unpaired = await fixture.Client.GetAsync("/api/search?q=notes");
+        Assert.AreEqual(HttpStatusCode.Unauthorized, unpaired.StatusCode);
+
+        var old = FakeAlta.Status("old", "p1", "work", state: "archived");
+        fixture.Alta.Answer("session status old", old)
+            .Answer("session list", FakeAlta.Session("old", "p1", "work", "2026-10-24T10:00:00Z", "Old notes", state: "archived"))
+            .Answer("session restore old", (_, _) =>
+            {
+                old["state"] = "idle";
+                old["status"] = "active";
+                return FakeAlta.Transcript(0);
+            });
+        await fixture.SignInAsync();
+        var search = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/search?q=notes&project=p1"))!;
+        Assert.AreEqual("old", (string?)search["archived"]![0]!["id"]);
+        var session = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/sessions/old"))!;
+        Assert.IsTrue((bool)session["archived"]!);
+
+        using var prompt = await fixture.PostAsync("/api/sessions/old/prompt", new JsonObject { ["text"] = "Continue" });
+        Assert.AreEqual(HttpStatusCode.Conflict, prompt.StatusCode);
+        Assert.IsEmpty(fixture.Alta.CallsOf("session send"));
+        using var rename = await fixture.PostAsync("/api/sessions/old/rename", new JsonObject { ["title"] = "New title" });
+        using var delete = await fixture.PostAsync("/api/sessions/old/delete", new JsonObject());
+        Assert.AreEqual(HttpStatusCode.Conflict, rename.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Conflict, delete.StatusCode);
+        Assert.IsEmpty(fixture.Alta.CallsOf("session title"));
+        Assert.IsEmpty(fixture.Alta.CallsOf("session delete"));
+
+        using var restore = await fixture.PostAsync("/api/sessions/old/restore", new JsonObject());
+        Assert.AreEqual(HttpStatusCode.OK, restore.StatusCode);
+        Assert.HasCount(1, fixture.Alta.CallsOf("session restore old"));
+        using var continued = await fixture.PostAsync("/api/sessions/old/prompt", new JsonObject { ["text"] = "Continue" });
+        Assert.AreEqual(HttpStatusCode.OK, continued.StatusCode);
+        Assert.HasCount(1, fixture.Alta.CallsOf("session send"));
+        using var renamed = await fixture.PostAsync("/api/sessions/old/rename", new JsonObject { ["title"] = "New title" });
+        using var deleted = await fixture.PostAsync("/api/sessions/old/delete", new JsonObject());
+        Assert.AreEqual(HttpStatusCode.OK, renamed.StatusCode);
+        Assert.AreEqual(HttpStatusCode.OK, deleted.StatusCode);
+        Assert.HasCount(1, fixture.Alta.CallsOf("session title"));
+        Assert.HasCount(1, fixture.Alta.CallsOf("session delete"));
+    }
+
+    [TestMethod]
     public async Task ArchiveChildren_RequiresPairing_AndPassesTheChoiceToAlta()
     {
         await using var fixture = await Fixture.StartAsync();
@@ -878,7 +924,7 @@ public sealed partial class MobileServerTests
             {
                 Port = port, Access = access, Hosts = () => ["desk.tail1234.ts.net:2584"], Files = files, Sessions = sessions,
                 // An answer the session takes long to take is said pending at once: no test waits the seconds of a phone.
-                Api = api, Asks = mobileAsks, Permissions = mobilePermissions, Live = live, Push = push, Machines = router, Logger = XenoAtom.Logging.LogManager.GetLogger("mobile-tests"),
+                Api = api, Search = new MobileSearch(alta, sessions), Asks = mobileAsks, Permissions = mobilePermissions, Live = live, Push = push, Machines = router, Logger = XenoAtom.Logging.LogManager.GetLogger("mobile-tests"),
             });
             await server.StartAsync(default);
             var client = new HttpClient(new HttpClientHandler { UseCookies = true }) { BaseAddress = new Uri($"http://127.0.0.1:{port}") };

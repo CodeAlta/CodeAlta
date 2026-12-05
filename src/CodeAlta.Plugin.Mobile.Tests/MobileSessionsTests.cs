@@ -6,6 +6,21 @@ namespace CodeAlta.Plugin.Mobile.Tests;
 public sealed class MobileSessionsTests
 {
     [TestMethod]
+    public async Task Get_UsesProjectMembershipForASessionWithNoRecordedSpace()
+    {
+        var legacy = FakeAlta.Status("old", "p1", "work", state: "archived");
+        legacy.Remove("spaceId");
+        var alta = new FakeAlta().Answer("session status old", legacy);
+        var sessions = new MobileSessions(alta, new FakeSpaces("work"), new MobileLive());
+        Assert.IsNull(await sessions.GetAsync("old", default), "A legacy session missing from the scoped list is not visible.");
+
+        var item = FakeAlta.Session("old", "p1", "work", "2026-10-24T10:00:00Z", state: "archived");
+        item.Remove("spaceId");
+        alta.Answer("session list --state all --space work --id old", item);
+        Assert.IsTrue((bool)(await sessions.GetAsync("old", default))!["archived"]!);
+    }
+
+    [TestMethod]
     public async Task ArchiveChildren_ChecksAllDescendantsAndRespectsAssignedSpaces()
     {
         var alta = new FakeAlta()
@@ -178,8 +193,9 @@ public sealed class MobileSessionsTests
 
         Assert.IsNotNull(await sessions.GetAsync("mine", default));
         Assert.IsNull(await sessions.GetAsync("theirs", default));
-        Assert.IsNull(await sessions.GetAsync("old", default), "An archived session is not opened.");
-        Assert.IsNotNull(await sessions.FindAsync("old", default), "It can still be restored.");
+        Assert.IsNull((await sessions.GetAsync("mine", default))!["archived"], "Only an archived session says it.");
+        Assert.IsTrue((bool)(await sessions.GetAsync("old", default))!["archived"]!, "An archived session is read, and says it.");
+        Assert.IsNotNull(await sessions.FindAsync("old", default), "It can be restored.");
         Assert.IsNull(await sessions.EventsAsync("theirs", 0, default));
         Assert.IsNull(await api.PromptAsync("theirs", new JsonObject { ["text"] = "Hello" }, default));
         Assert.IsNull(await api.AbortAsync("theirs", default));
@@ -908,6 +924,7 @@ public sealed class MobileSessionsTests
                 }),
                 ["metadata"] = new JsonObject
                 {
+                    ["contentId"] = "user:3",
                     ["attachments"] = new JsonArray(
                         new JsonObject { ["title"] = "photo.png", ["mediaType"] = "image/png", ["id"] = "20261024-01-photo-1a2b3c4d.png" },
                         new JsonObject { ["title"] = "notes.txt", ["mediaType"] = "text/plain", ["id"] = "20261024-02-notes-1a2b3c4d.txt" },
@@ -919,6 +936,7 @@ public sealed class MobileSessionsTests
         var page = await api.EventsAsync("a", 0, default);
 
         var events = (JsonArray)page!["events"]!;
+        Assert.AreEqual("user:3", (string?)events[0]!["contentId"]);
         Assert.AreEqual("Read these", (string?)events[0]!["text"], "The phone gets the words, never the paths of this computer.");
         CollectionAssert.AreEqual(new[] { ("photo.png", "image/png", "20261024-01-photo-1a2b3c4d.png"), ("notes.txt", "text/plain", "20261024-02-notes-1a2b3c4d.txt") },
             ((JsonArray)events[0]!["attachments"]!).Select(static file => ((string?)file!["title"], (string?)file["mediaType"], (string?)file["id"])).ToArray(),

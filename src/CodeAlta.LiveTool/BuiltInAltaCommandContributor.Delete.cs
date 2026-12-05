@@ -63,6 +63,12 @@ internal sealed partial class BuiltInAltaCommandContributor
             {
                 if (mobile)
                 {
+                    if (string.Equals(member.SessionId, resolvedId, StringComparison.OrdinalIgnoreCase)
+                        && member.Status == SessionViewStatus.Archived)
+                    {
+                        refusal = MobileArchivedRefused(context);
+                        return false;
+                    }
                     if (await MobileCanChangeSessionAsync(context, member).ConfigureAwait(false)) return true;
                     refusal = MobileSpaceRefused(context);
                     return false;
@@ -126,6 +132,9 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private static int MobileSpaceRefused(AltaCommandContext context)
         => Unsupported(context, "space.notAssignedToMobile", "The Mobile plugin cannot change sessions outside its assigned spaces. Nothing was changed.");
+
+    private static int MobileArchivedRefused(AltaCommandContext context)
+        => Unsupported(context, "session.archived", "Restore the archived session before changing it.");
 
     private static int DeleteRefused(AltaCommandContext context, string status, string sessionId, string blockingId)
     {
