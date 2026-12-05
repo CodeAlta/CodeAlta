@@ -23,6 +23,7 @@ export const modelTierMessages = {
   "Fall back to the next model of the tier when a provider fails": ["Pasar al siguiente modelo del nivel cuando falla un proveedor", "Passer au modèle suivant du niveau quand un fournisseur échoue", "Bei Ausfall eines Anbieters zum nächsten Modell der Stufe wechseln", "プロバイダーが失敗したら階層の次のモデルに切り替える", "提供商失败时切换到该层级的下一个模型"],
   "Quota reached": ["Cuota alcanzada", "Quota atteint", "Kontingent erreicht", "クォータ到達", "已达配额"],
   "Provider unavailable": ["Proveedor no disponible", "Fournisseur indisponible", "Anbieter nicht verfügbar", "プロバイダー利用不可", "提供商不可用"],
+  "The model tiers could not be read.": ["No se pudieron leer los niveles de modelos.", "Impossible de lire les niveaux de modèles.", "Die Modellstufen konnten nicht gelesen werden.", "モデルの階層を読み込めませんでした。", "无法读取模型层级。"],
   "The model tiers were not saved ({status}).": ["Los niveles de modelos no se guardaron ({status}).", "Les niveaux de modèles n’ont pas été enregistrés ({status}).", "Die Modellstufen wurden nicht gespeichert ({status}).", "モデルの階層は保存されませんでした ({status})。", "模型层级未保存（{status}）。"],
   // The composer: a tier at the top of the model list.
   "Tiers": ["Niveles", "Niveaux", "Stufen", "階層", "层级"],

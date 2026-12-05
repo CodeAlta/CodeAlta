@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type ReactElement } from "react";
-import { Button, Checkbox, InputGroup, Menu, MenuDivider, MenuItem, NumericInput, PopoverNext, Switch, Tag } from "@blueprintjs/core";
+import { Button, Callout, Checkbox, InputGroup, Menu, MenuDivider, MenuItem, NumericInput, PopoverNext, Switch, Tag } from "@blueprintjs/core";
 import { globalConfig, type ModelCatalogModel, type ModelCatalogProvider } from "#neoastra";
 import { AppIcon } from "./AppIcon";
 import { matchingModels } from "./modelPicker";
 import { addTierTarget, emptyTiers, maximumMaxResumes, moveEffort, moveTierTarget, readTierState, removeTierTarget, replaceTierTarget, setTierReasoning, startingEfforts, tierLabels,
-  tierLists, tierNames, tierStore, useTiers, type TierName, type TierState, type TierStore, type TierTarget } from "./modelTiers";
+  tierLists, tierNames, tierStore, useTierReading, type TierName, type TierReading, type TierState, type TierStore, type TierTarget } from "./modelTiers";
 import { ProviderIcon } from "./ProviderIcon";
 import { useShellLanguage } from "./shellLanguage";
 import { inSpace } from "./spaces/spaces";
@@ -17,11 +17,24 @@ const dragType = "application/x-codealta-model-tier";
 export type TierProviderSpaces = Readonly<{ of: (providerKey: string) => readonly string[]; name: (spaceId: string) => string }>;
 
 /**
+ * What stands in the place of the tiers, or of Adaptive, until the host said what it holds: that they load, or that they
+ * could not be read, with a way to read them again.
+ */
+export function TiersNotRead({ reading }: { reading: TierReading }) {
+  const { t } = useShellLanguage();
+  return reading.failed
+    ? <Callout compact intent="warning" role="alert" className="model-tiers-unread">{t("The model tiers could not be read.")}
+      <Button size="small" icon={<AppIcon name="refresh" size={14} />} text={t("Try again")} onClick={reading.retry} /></Callout>
+    : <p role="status" className="model-tiers-unread">{t("Loading…")}</p>;
+}
+
+/**
  * The tiers of models on the Tiers tab of Settings > Models and on the page of a space: three ordered lists, a row for
  * each model of a configured provider with its reasoning efforts in order, and the fallback. A change is saved at once;
  * rows move by drag or with Alt+Arrow keys on their handle, and change their model in place from the button of their
  * name. The tiers of a space offer the providers it has; the global tiers, the usual settings of every space, offer
- * every provider and name the spaces of one that is not in all of them.
+ * every provider and name the spaces of one that is not in all of them. Until the tiers are read, it shows that they load
+ * or could not be read, and nothing that would save over them.
  */
 export function ModelTierSettings({ epoch, providers, models, spaceId = null, spaces = null, api = globalConfig, store = tierStore }: {
   epoch: string; providers: readonly ModelCatalogProvider[]; models: ReadonlyMap<string, readonly ModelCatalogModel[]>;
@@ -42,7 +55,8 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
     return t("Only in {spaces}", { spaces: listed.map(id => spaces!.name(id)).join(", ") });
   };
   const scope = spaceId ? { spaceId } : null;
-  const read = useTiers(epoch, scope, store);
+  const reading = useTierReading(epoch, scope, store);
+  const read = reading.tiers;
   const [shown, setShown] = useState<TierState | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -118,6 +132,7 @@ export function ModelTierSettings({ epoch, providers, models, spaceId = null, sp
     if (moved) void save(moved);
   }
 
+  if (!read) return <TiersNotRead reading={reading} />;
   return <section ref={section} className="model-tier-settings" data-space={spaceId ? "true" : undefined}
     {...(spaceId ? { "aria-label": t("Model tiers") } : { "aria-labelledby": "model-tiers-title" })}>
     {/* The tiers of a space are shown under its own heading, with its own fallback. */}

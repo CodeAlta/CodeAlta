@@ -1264,6 +1264,8 @@ input.scheme-color-well:disabled { cursor: not-allowed; opacity: .6; }
 /* The tiers of models, on the Tiers tab of Settings > Models and on the page of a space: three ordered lists side by side, one under the other in a narrow window. */
 .model-tier-settings { flex: none; display: grid; gap: 8px; container-type: inline-size; }
 .model-tier-settings[data-space="true"] { margin: 8px 0 0; }
+/* In the place of the tiers until they are read. */
+.model-tiers-unread.bp6-callout .bp6-button { margin-left: 10px; }
 .space-model-tiers .settings-field-help { overflow-wrap: anywhere; }
 .model-tier-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 16px; }
 .model-tier-header h2 { margin: 0; font-size: 14px; }

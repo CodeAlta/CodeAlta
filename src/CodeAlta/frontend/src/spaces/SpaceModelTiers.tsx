@@ -1,8 +1,8 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { HTMLSelect } from "@blueprintjs/core";
 import { globalConfig } from "#neoastra";
-import { composerTierEntries, readTierState, tierLists, tierStore, useTiers, type TierStore } from "../modelTiers";
-import { ModelTierSettings, type TierProviderSpaces } from "../ModelTierSettings";
+import { composerTierEntries, readTierState, tierLists, tierStore, useTierReading, type TierStore } from "../modelTiers";
+import { ModelTierSettings, TiersNotRead, type TierProviderSpaces } from "../ModelTierSettings";
 import { useProviderModels } from "../providerModels";
 import { SettingsField as Field } from "../SettingsField";
 import { useShellLanguage } from "../shellLanguage";
@@ -20,7 +20,8 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
   const { t } = useShellLanguage();
   const epoch = hub.hostEpoch();
   const scope = { spaceId: space.id };
-  const tiers = useTiers(epoch, scope, store);
+  const reading = useTierReading(epoch, scope, store);
+  const tiers = reading.tiers;
   const { providers, models } = useProviderModels(epoch);
   const state = useSyncExternalStore(hub.subscribe, hub.getSnapshot, hub.getSnapshot);
   const spaces = useMemo<TierProviderSpaces>(() => ({
@@ -57,6 +58,8 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
       </HTMLSelect>
     </Field>
     {notice && <p role="alert" className="error-text">{notice}</p>}
+    {/* Until the tiers of the space are read, the choice above says nothing of them: this says that they load, or why not. */}
+    {epoch && !tiers && <TiersNotRead reading={reading} />}
     {own && epoch && <ModelTierSettings epoch={epoch} spaceId={space.id} spaces={spaces} providers={providers} models={models} api={api} store={store} />}
   </div>;
 }

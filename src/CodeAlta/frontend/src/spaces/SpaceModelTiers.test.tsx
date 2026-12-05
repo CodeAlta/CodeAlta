@@ -22,9 +22,8 @@ const reply = (source: "global" | "space"): GlobalConfigModelTiersResponse => ({
   ],
 });
 
-function render(source: "global" | "space") {
-  const store = createTierStore(() => Promise.reject(new Error("not read")));
-  store.set("epoch", readTierState(reply(source))!, { spaceId: "business" });
+function render(source: "global" | "space" | null, store = createTierStore(() => Promise.reject(new Error("not read")))) {
+  if (source) store.set("epoch", readTierState(reply(source))!, { spaceId: "business" });
   const snapshot = { spaces: [space], assignments: readAssignments({ status: "ok", providers: [{ key: "codex", spaces: ["personal"] }], mcpServers: [], plugins: [], skills: [], prompts: [] }) };
   const hub = { hostEpoch: () => "epoch", subscribe: () => () => {}, getSnapshot: () => snapshot } as unknown as SpacesHub;
   return renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
@@ -45,4 +44,23 @@ test("a space on the global tiers says what they give, and one with tiers of its
   // The space has a fallback of its own beside its tiers.
   assert.match(own, /Fall back to the next model of the tier when a provider fails/);
   assert.doesNotMatch(own, /id="model-tiers-title"/);
+});
+
+test("until the tiers of a space are read, nothing of them can be changed; a read that failed says so and offers to try again", async () => {
+  // Not read yet: the choice is not offered, and no tier or fallback that a change would save empty.
+  const store = createTierStore(() => Promise.reject(new Error("no answer")));
+  const loading = render(null, store);
+  assert.match(loading, /<select[^>]*disabled=""/);
+  assert.match(loading, /<p role="status" class="model-tiers-unread">Loading…<\/p>/);
+  assert.doesNotMatch(loading, /model-tier-settings|model-tier-columns|Fall back to the next model|Try again/);
+
+  // The host did not answer.
+  await store.refresh("epoch", { spaceId: "business" });
+  const failed = render(null, store);
+  assert.match(failed, /role="alert"[^>]*>.*The model tiers could not be read\.<button/);
+  assert.match(failed, /Try again/);
+  assert.match(failed, /<select[^>]*disabled=""/);
+  assert.doesNotMatch(failed, /Loading…|model-tier-settings|Fall back to the next model/);
+  // The tiers of another space, or the global ones, are another reading.
+  assert.equal(store.failed("epoch"), false);
 });

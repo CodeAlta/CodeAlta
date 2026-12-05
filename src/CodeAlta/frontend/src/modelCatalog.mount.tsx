@@ -15,7 +15,7 @@ const state = { reads: [] as string[], probes: [] as string[], listed: "retired"
   status: "ok", replyEpoch: "epoch", replyProvider: null as string | null, reject: false, saved: [] as string[],
   // The provider whose models cannot be listed; how many more providers there are, none of which lists its models; how
   // many more models the second provider lists; what was chosen for the next Send; the reads of the tiers that wait.
-  unlisted: null as string | null, broken: 0, extra: 0, applied: [] as CatalogNextSendTarget[], tierReads: [] as (() => void)[] };
+  unlisted: null as string | null, broken: 0, extra: 0, applied: [] as CatalogNextSendTarget[], tierReads: [] as ((answered?: boolean) => void)[] };
 const selections = createNextSendSelectionStore(() => null, () => {});
 const readProviders = async () => ({ status: "ok", epoch: "epoch", truncated: false,
   providers: ["first", "second", "disabled", ...Array.from({ length: state.broken }, (_, index) => `broken-${index + 1}`)].map(id => ({ id, name: id, type: "openai-chat", enabled: id !== "disabled", availability: "Ready", isDefault: false, defaultModel: null, observedAt: null })) });
@@ -71,8 +71,11 @@ function Fixture() {
   Object.assign(state, { unmount: () => setMounted(false), remount: () => setGeneration(value => value + 1),
     open: (tab: ModelsTab) => setFocus(current => ({ tab, ticket: (current?.ticket ?? 0) + 1 })),
     selectSession: () => setSession(true),
-    // The page opens again over tiers the host has not answered yet; `tierReads` answers them.
-    holdTiers: () => { setTierStore(createTierStore(() => new Promise(resolve => state.tierReads.push(() => resolve(tiers))))); setGeneration(value => value + 1); } });
+    // The page opens again over tiers the host has not answered yet; `tierReads` answers them, or fails them with `false`.
+    holdTiers: () => {
+      setTierStore(createTierStore(() => new Promise((resolve, reject) => state.tierReads.push((answered = true) => answered ? resolve(tiers) : reject(new Error("no answer"))))));
+      setGeneration(value => value + 1);
+    } });
   return <div className="settings-dialog-content" style={{ height: "100%" }}>{mounted && <ModelCatalogPanel key={generation} epoch="epoch" readProviders={readProviders} readModels={readModels}
     refreshModels={refreshModels} readChoices={readChoices} target={session ? { epoch: "epoch", sessionId: "session-1" } : null} focus={focus} tierApi={tierApi} store={tierStore}
     selections={selections} pendingSend={false} pendingSelection={null} onApply={async chosen => { state.applied.push(chosen); return "applied"; }} />}</div>;

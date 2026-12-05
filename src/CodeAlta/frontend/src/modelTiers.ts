@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { globalConfig, type GlobalConfigModelTiersResponse, type ModelFallbackSetting, type ModelTierChoiceItem, type ModelTierList } from "#neoastra";
 import { keepIfSame } from "./keepIfSame";
 
@@ -317,6 +317,8 @@ const pendingRereads: PendingRereads = { delay: 2000, reads: 90, schedule: (run,
  */
 export function createTierStore(read: Read, rereads: PendingRereads = pendingRereads) {
   let readings: ReadonlyMap<string, TierState> = new Map();
+  // The scopes whose last reading gave no tiers, with none planned after it.
+  let failures: ReadonlySet<string> = new Set();
   const scopes = new Map<string, Readonly<{ epoch: string; scope: TierScope | null }>>();
   const loading = new Set<string>();
   // The pending readings made in a row for each scope, and the scopes whose next reading is planned.
@@ -332,11 +334,20 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
     readings = new Map(readings).set(key, state);
     tell();
   };
+  const fail = (key: string, failed: boolean) => {
+    if (failures.has(key) === failed) return;
+    const next = new Set(failures);
+    if (failed) next.add(key); else next.delete(key);
+    failures = next;
+    tell();
+  };
   async function refresh(epoch: string, scope: TierScope | null = null) {
     const key = scopeKey(epoch, scope);
     scopes.set(key, { epoch, scope });
     if (loading.has(key)) return;
     loading.add(key);
+    // A reading that failed is being made again: until it answers, the scope loads.
+    fail(key, false);
     try {
       const reply = await read({ expectedEpoch: epoch, spaceId: scope?.spaceId ?? null, sessionId: scope?.sessionId ?? null },
         { timeoutMilliseconds: 15_000 });
@@ -344,9 +355,11 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
       if (state) put(key, state);
       if (reply.status !== "ok" || reply.pending !== true) pending.delete(key);
       else planAgain(key, epoch, scope);
+      fail(key, !state);
     } catch {
       // The reading the window has stays; one made while the providers are prepared is tried again.
       if (pending.has(key)) planAgain(key, epoch, scope);
+      fail(key, !planned.has(key));
     }
     finally { loading.delete(key); }
   }
@@ -365,6 +378,10 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
     get: () => readings,
     /** The reading of a scope, or undefined until it is read. */
     of: (epoch: string, scope?: TierScope | null) => readings.get(scopeKey(epoch, scope)),
+    /** The scopes whose last reading failed, by their key; a new set each time one changes. */
+    failures: () => failures,
+    /** Whether the last reading of a scope failed, with no other one planned. */
+    failed: (epoch: string, scope?: TierScope | null) => failures.has(scopeKey(epoch, scope)),
     /** Reads the tiers of a scope again from the host. */
     refresh,
     /** Reads again every scope of a host the window read, once its providers changed what the tiers give. */
@@ -375,6 +392,7 @@ export function createTierStore(read: Read, rereads: PendingRereads = pendingRer
     set(epoch: string, state: TierState, scope: TierScope | null = null) {
       const key = scopeKey(epoch, scope);
       put(key, state);
+      fail(key, false);
       for (const [other, known] of scopes) if (other !== key && known.epoch === epoch) void refresh(known.epoch, known.scope);
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -395,4 +413,20 @@ export function useTiers(epoch: string | null | undefined, scope: TierScope | nu
   const spaceId = scope?.spaceId ?? null, sessionId = scope?.sessionId ?? null;
   useEffect(() => { if (epoch) void store.refresh(epoch, spaceId || sessionId ? { spaceId, sessionId } : null); }, [epoch, spaceId, sessionId, store]);
   return epoch ? readings.get(scopeKey(epoch, spaceId || sessionId ? { spaceId, sessionId } : null)) ?? null : null;
+}
+
+/**
+ * The tiers of a scope for what changes them: the tiers once they are read, whether their reading failed with nothing
+ * read before, and what reads them again. Nothing is changed over tiers that are not read: a save would replace what
+ * the host holds with the empty tiers the window would show.
+ */
+export type TierReading = Readonly<{ tiers: TierState | null; failed: boolean; retry: () => void }>;
+
+export function useTierReading(epoch: string | null | undefined, scope: TierScope | null = null, store: TierStore = tierStore): TierReading {
+  const tiers = useTiers(epoch, scope, store);
+  const failures = useSyncExternalStore(store.subscribe, store.failures, store.failures);
+  const spaceId = scope?.spaceId ?? null, sessionId = scope?.sessionId ?? null;
+  const failed = !tiers && !!epoch && failures.has(scopeKey(epoch, spaceId || sessionId ? { spaceId, sessionId } : null));
+  const retry = useCallback(() => { if (epoch) void store.refresh(epoch, spaceId || sessionId ? { spaceId, sessionId } : null); }, [epoch, spaceId, sessionId, store]);
+  return useMemo(() => ({ tiers, failed, retry }), [tiers, failed, retry]);
 }

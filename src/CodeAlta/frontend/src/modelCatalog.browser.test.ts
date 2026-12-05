@@ -361,7 +361,7 @@ test("many providers that list no model leave the table its place, and a long li
   }, options);
 });
 
-test("the tiers and Adaptive are shown once their settings are read, never as if they were empty", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+test("the tiers and Adaptive are shown once their settings are read, never as if they were empty; a read that fails is tried again", { skip: !edge, timeout: testLimit(90_000) }, async () => {
   await withCanvas(async page => {
     await listed(page);
     await page.evaluate(`catalogFixture.holdTiers()`);
@@ -374,6 +374,28 @@ test("the tiers and Adaptive are shown once their settings are read, never as if
     await page.evaluate(`catalogFixture.open('tiers')`);
     await page.until(`${tab} === 'tiers' && document.querySelector('.models-panel [role="status"]')?.textContent === 'Loading…'`, "the tiers, which wait");
     assert.equal(await page.evaluate(`document.querySelector('.models-panel .model-tier-settings, .models-panel input, .models-panel button')`), null);
+
+    // The host does not answer: the tab says so instead of loading for ever, and offers to read again.
+    const failure = `document.querySelector('.models-panel [role="alert"]')`;
+    await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read(false))`);
+    await page.until(`${failure}?.textContent.startsWith('The model tiers could not be read.')`, "the tiers that could not be read");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.models-panel button')].map(button => button.textContent)`), ["Try again"]);
+    assert.equal(await page.evaluate(`document.querySelector('.models-panel .model-tier-settings, .models-panel input')`), null);
+    await page.evaluate(`catalogFixture.open('adaptive')`);
+    await page.until(`${tab} === 'adaptive' && ${failure}?.textContent.startsWith('The model tiers could not be read.')`, "Adaptive, which says the same");
+    assert.equal(await page.evaluate(`document.querySelector('.models-panel .adaptive-settings, .models-panel input')`), null);
+    await page.clickText(".models-panel .bp6-button", "Try again");
+    await page.until(`catalogFixture.tierReads.length === 1 && !${failure} && document.querySelector('.models-panel [role="status"]')?.textContent === 'Loading…'`, "the tiers read again");
+    await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read(false))`);
+    await page.until(`${failure}`, "a second failure, said again");
+    // The tiers read again when their tab opens; when that fails too, the tab says it as Adaptive did.
+    await page.evaluate(`catalogFixture.open('tiers')`);
+    await page.until(`${tab} === 'tiers' && catalogFixture.tierReads.length === 1 && document.querySelector('.models-panel [role="status"]')?.textContent === 'Loading…'`, "the tiers read again by their tab");
+    await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read(false))`);
+    await page.until(`${failure}?.textContent.startsWith('The model tiers could not be read.')`, "the failure on the Tiers tab");
+    assert.equal(await page.evaluate(`document.querySelector('.models-panel .model-tier-settings, .models-panel input')`), null);
+    await page.clickText(".models-panel .bp6-button", "Try again");
+    await page.until(`catalogFixture.tierReads.length === 1`, "the tiers read a third time");
     await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read())`);
     await page.until(`document.querySelector('.models-panel section.model-tier[aria-label="Complex"] .model-tier-model strong')?.textContent === 'first-mini'`, "the tiers the host holds");
     await page.evaluate(`catalogFixture.open('adaptive')`);

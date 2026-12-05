@@ -51,6 +51,19 @@ test("the tiers show their models in order with their efforts, the model each gi
   assert.match(html, /Quota reached/);
 });
 
+test("tiers that are not read show no tier and no fallback to change, and say when they could not be read", async () => {
+  const store = createTierStore(() => Promise.reject(new Error("no answer")));
+  const render = (spaceId: string | null) => renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale: "en", choice: "en", setLanguage: never } },
+    createElement(ModelTierSettings, { epoch: "epoch", spaceId, store, api: { saveModelTiers: never }, providers: [], models: new Map() })));
+  for (const spaceId of [null, "business"]) {
+    assert.equal(render(spaceId), '<p role="status" class="model-tiers-unread">Loading…</p>', "nothing that a change would save over what the host holds");
+    await store.refresh("epoch", spaceId ? { spaceId } : null);
+    const failed = render(spaceId);
+    assert.match(failed, /^<div[^>]*role="alert"[^>]*>.*The model tiers could not be read\.<button[^>]*>.*Try again.*<\/button><\/div>$/);
+    assert.doesNotMatch(failed, /<input|model-tier-settings/);
+  }
+});
+
 test("the resume after a limit is offered with the fallback on quota, and its number of resumes once it is on", () => {
   const render = (fallback: { enabled: boolean; onQuota: boolean; resume: boolean; maxResumes: number }) => {
     const store = createTierStore(() => Promise.reject(new Error("not read")));

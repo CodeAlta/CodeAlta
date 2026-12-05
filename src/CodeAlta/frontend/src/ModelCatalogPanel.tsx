@@ -10,8 +10,8 @@ import type { ModelNextSend } from "./modelCatalog/ModelDetails";
 import { ModelList, type ModelRefreshNotice } from "./modelCatalog/ModelList";
 import { modelsTabs, modelsTabStatus, modelsTabTitles, type ModelsTab } from "./modelCatalog/modelsTabs";
 import { ModelPickerSettings } from "./ModelPickerSettings";
-import { ModelTierSettings, type TierProviderSpaces } from "./ModelTierSettings";
-import { tierStore, useTiers, type TierStore } from "./modelTiers";
+import { ModelTierSettings, TiersNotRead, type TierProviderSpaces } from "./ModelTierSettings";
+import { tierStore, useTierReading, type TierStore } from "./modelTiers";
 
 type ProvidersRead = (request: ModelCatalogProvidersRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogProvidersResponse>;
 type ModelsRead = (request: ModelCatalogModelsRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogModelsResponse>;
@@ -46,7 +46,8 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
   const [refreshing, setRefreshing] = useState<ReadonlySet<string>>(new Set());
   const [refreshNotices, setRefreshNotices] = useState<readonly ModelRefreshNotice[]>([]);
   const refreshController = useRef<AbortController | null>(null);
-  const tiers = useTiers(epoch, null, store);
+  const tierReading = useTierReading(epoch, null, store);
+  const tiers = tierReading.tiers;
   useEffect(() => { if (focus) setTab(focus.tab); }, [focus?.tab, focus?.ticket]);
   useEffect(() => {
     setProviders(undefined); setProvidersError(""); setPages(new Map()); setModelErrors(new Map());
@@ -173,10 +174,10 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
         {tab === "models" && <ModelList epoch={epoch} providers={activeProviders?.providers} providersError={providersError} models={models} errors={modelErrors} truncated={truncated}
           loading={loadingModels} tiers={tiers} refreshing={refreshing} refreshNotices={refreshNotices} onRefresh={ids => void refresh(ids)} onOpenTab={setTab}
           nextSend={{ target, readChoices, selections, pendingSend, pendingSelection, onApply }} />}
-        {/* The tiers and Adaptive are changed once they are read: a switch over settings not read yet would save over them. */}
-        {tab !== "models" && !tiers && <p role="status">{t("Loading…")}</p>}
-        {tab === "tiers" && tiers && <ModelTierSettings epoch={epoch} providers={activeProviders?.providers ?? []} spaces={providerSpaces} models={models} api={tierApi} store={store} />}
-        {tab === "adaptive" && tiers && <AdaptiveSettings epoch={epoch} state={tiers} api={tierApi} store={store} providers={activeProviders?.providers ?? []} models={models} />}
+        {tab === "tiers" && <ModelTierSettings epoch={epoch} providers={activeProviders?.providers ?? []} spaces={providerSpaces} models={models} api={tierApi} store={store} />}
+        {/* Adaptive is changed once the tiers that hold it are read, as the tiers are: a switch over settings not read yet would save over them. */}
+        {tab === "adaptive" && (tiers ? <AdaptiveSettings epoch={epoch} state={tiers} api={tierApi} store={store} providers={activeProviders?.providers ?? []} models={models} />
+          : <TiersNotRead reading={tierReading} />)}
       </div>
     </>}
   </main>;

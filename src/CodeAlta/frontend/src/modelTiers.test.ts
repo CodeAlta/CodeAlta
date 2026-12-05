@@ -153,11 +153,51 @@ test("the store reads the tiers of a host once at a time and tells its listeners
   assert.ok(store.of("e1"));
   await store.refresh("bad");
   assert.equal(store.of("bad"), undefined, "A reading that is not ok gives none.");
+  assert.equal(told, 2, "and its listeners are told that it failed");
   store.set("e1", emptyTiers);
-  assert.equal(told, 2);
+  assert.equal(told, 3);
   stop();
   store.set("e1", state());
-  assert.equal(told, 2);
+  assert.equal(told, 3);
+});
+
+test("the store says when the tiers of a scope could not be read, until a reading answers", async () => {
+  let answer: "throw" | "unavailable" | "ok" = "throw";
+  let reads = 0;
+  const store = createTierStore(async () => { reads++; if (answer === "throw") throw new Error("no answer"); return { ...reply(), status: answer }; });
+  const told: boolean[] = [];
+  store.subscribe(() => told.push(store.failed("e1")));
+  assert.equal(store.failed("e1"), false, "not read yet is not failed");
+  await store.refresh("e1");
+  assert.equal(store.failed("e1"), true);
+  assert.equal(store.of("e1"), undefined);
+  assert.equal(store.failed("e1", { spaceId: "work" }), false, "another scope is another reading");
+  // Reading again: the scope loads until the host answers, and an answer that gives no tiers is a failure too.
+  answer = "unavailable";
+  await store.refresh("e1");
+  assert.deepEqual(told, [true, false, true]);
+  answer = "ok";
+  await store.refresh("e1");
+  assert.equal(store.failed("e1"), false);
+  assert.ok(store.of("e1"));
+  // A reading that fails later keeps the tiers the window has; a save ends a failure.
+  answer = "throw";
+  await store.refresh("e1");
+  assert.ok(store.of("e1"), "the reading the window has stays");
+  await store.refresh("e2");
+  assert.equal(store.failed("e2"), true);
+  store.set("e2", state());
+  assert.equal(store.failed("e2"), false);
+  assert.equal(reads, 5);
+
+  // A reading that is planned again while the providers are prepared is not a failure.
+  const planned: (() => void)[] = [];
+  let attempt = 0;
+  const starting = createTierStore(async () => { attempt++; if (attempt > 1) throw new Error("timeout"); return reply({ pending: true }); },
+    { delay: 10, reads: 2, schedule: run => { planned.push(run); } });
+  await starting.refresh("e1");
+  assert.equal(starting.failed("e1"), false);
+  assert.equal(planned.length, 1);
 });
 
 test("a reading made while a provider of the tiers is prepared is made again until the tiers give their models (#367)", async () => {
