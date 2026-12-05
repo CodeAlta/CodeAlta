@@ -366,7 +366,7 @@ public sealed partial class SessionRuntimeService
             ProjectFolders = projectFolders,
             Repositories = [.. projectRoots.Where(static root => !string.IsNullOrWhiteSpace(root)).Select(Path.GetFullPath)],
             Scratchpad = SandboxScratchpadOf(sessionId),
-            Readable = [.. await ToolOutputGrantAsync(sessionId, cancellationToken).ConfigureAwait(false), .. EarlierScratchpadFiles(sessionId)],
+            Readable = await ToolOutputGrantAsync(sessionId, cancellationToken).ConfigureAwait(false),
             SkillFolders = await SkillFoldersOfAsync(sessionId, cancellationToken).ConfigureAwait(false),
             ProjectSecrets = await SandboxProjectSecretsAsync(sessionId, cancellationToken).ConfigureAwait(false),
             WithheldVariables = _entries.TryGetValue(sessionId, out var attached) ? attached.Identity.SharedSecretVariables : [],
@@ -442,30 +442,8 @@ public sealed partial class SessionRuntimeService
     // The agent is told to read the whole of a long output in the tool output of its session, which CodeAlta writes
     // outside the sandbox (exec, a command run outside it): the sandbox reads that folder, of this session alone. It is
     // made now, since a sandbox grants a folder that exists as it starts.
-    // The scratchpad files a session wrote before it was sandboxed, in the scratchpad of every session: its sandbox reads
-    // them, and does not write them, so that it goes on in its own folder with what it wrote down before. They are known
-    // by the end of their name, the mark the Session Context gives the scratchpad file of the session: six characters
-    // of a hash of its id, which no file says more about. A fork is told the mark of the session it comes from, whose
-    // files are also those that session and its other forks write: a sandboxed fork reads none of them.
-    private IReadOnlyList<string> EarlierScratchpadFiles(string sessionId)
-    {
-        if (_entries.TryGetValue(sessionId, out var attached) && attached.ForkedFrom is not null)
-        {
-            return [];
-        }
-
-        try
-        {
-            return Directory.Exists(ScratchpadRoot)
-                ? [.. Directory.EnumerateFiles(ScratchpadRoot, $"*-{SystemPrompts.SystemPromptBuilder.ScratchpadMark(sessionId)}.md", SearchOption.TopDirectoryOnly)]
-                : [];
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return [];
-        }
-    }
-
+    // No file of the scratchpad of every session is granted with it, not even the files named for this session: a
+    // fork is told the file name of the session it comes from, so that name does not say who wrote a file.
     private async Task<IReadOnlyList<string>> ToolOutputGrantAsync(string sessionId, CancellationToken cancellationToken)
     {
         try

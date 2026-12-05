@@ -672,38 +672,13 @@ public sealed class SessionSandboxTests
         Assert.AreEqual(Path.Combine(root, "codemode", "s"), await f.Runtime.GetScriptSourcesAsync("s"), "a session that is not sandboxed keeps it in the scratchpad");
     }
 
-    // A session that is sandboxed after it wrote its scratchpad file goes on in the folder of its sandbox: its sandbox
-    // reads the file it wrote before, in the scratchpad of every session, so that what it wrote down is not lost, and
-    // neither writes it nor reads the file of another session (#497).
+    // A session that is sandboxed after it wrote its scratchpad file goes on in the folder of its sandbox. The file it
+    // wrote before is not granted to it: its name ends with a mark that a fork shares with the session it comes from,
+    // so the file may be the one another session writes (#497).
     [TestMethod]
-    public async Task ASandboxedSession_ReadsTheScratchpadFilesItWroteBefore_AndNoOther()
-    {
-        var backend = new InProcessBackend();
-        await using var f = await Fixture.CreateAsync(backend);
-        await f.CreateSessionAsync("s");
-        var root = Directory.CreateDirectory(f.Runtime.ScratchpadRoot).FullName;
-        var mark = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("s"u8), 0, 3);
-        var earlier = Path.Combine(root, $"2026-12-01-long-request-{mark}.md");
-        var other = Path.Combine(root, $"2026-12-01-long-request-{(mark == "000000" ? "111111" : "000000")}.md");
-        File.WriteAllText(earlier, "written before the sandbox");
-        File.WriteAllText(other, "of another session");
-        f.WriteConfig("[sandbox]\nall_sessions = \"workspace\"\n");
-        var tools = f.RoutedTools("s");
-
-        var rewritten = await tools.CallAsync("write_file", new { path = earlier, content = "changed" });
-
-        Assert.IsFalse(rewritten.Success, "the file it wrote before is read, not written");
-        Assert.AreEqual("written before the sandbox", File.ReadAllText(earlier));
-        var policy = backend.Starts.Single();
-        CollectionAssert.Contains(policy.ReadOnly.ToArray(), earlier);
-        Assert.IsFalse(policy.ReadOnly.Concat(policy.ReadWrite).Any(path => string.Equals(path, other, StringComparison.OrdinalIgnoreCase) || string.Equals(path, root, StringComparison.OrdinalIgnoreCase)),
-            "neither the file of another session nor the scratchpad of every session is granted");
-    }
-
-    // A fork is told the scratchpad file of the session it comes from, which that session and its other forks go on
-    // writing: the sandbox of a fork reads none of the files with that mark, nor a file with a mark of its own id.
-    [TestMethod]
-    public async Task ASandboxedFork_ReadsNoScratchpadFileOfTheSessionItComesFrom()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ASandboxedSession_IsGrantedNoFileOfTheScratchpadOfEverySession(bool fork)
     {
         var backend = new InProcessBackend();
         await using var f = await Fixture.CreateAsync(backend);
@@ -711,15 +686,16 @@ public sealed class SessionSandboxTests
         await f.CreateSessionAsync("fork", f.Project, forkOf: "s");
         var root = Directory.CreateDirectory(f.Runtime.ScratchpadRoot).FullName;
         static string Mark(string id) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id)), 0, 3);
-        File.WriteAllText(Path.Combine(root, $"2026-12-01-long-request-{Mark("s")}.md"), "of the session, written after the fork too");
+        File.WriteAllText(Path.Combine(root, $"2026-12-01-long-request-{Mark("s")}.md"), "of the session and of its fork");
         File.WriteAllText(Path.Combine(root, $"2026-12-01-long-request-{Mark("fork")}.md"), "of nobody");
         f.WriteConfig("[sandbox]\nall_sessions = \"workspace\"\n");
 
-        Assert.IsTrue((await f.RoutedTools("fork").CallAsync("list_dir", new { path = f.Project.ProjectPath })).Success);
+        Assert.IsTrue((await f.RoutedTools(fork ? "fork" : "s").CallAsync("list_dir", new { path = f.Project.ProjectPath })).Success);
 
         var policy = backend.Starts.Single();
-        Assert.IsFalse(policy.ReadOnly.Concat(policy.ReadWrite).Any(path => path.StartsWith(root, StringComparison.OrdinalIgnoreCase) && !path.Contains("sandbox", StringComparison.OrdinalIgnoreCase)),
-            "no file of the scratchpad of every session is granted to a fork");
+        var own = Path.Combine(root, "sandbox");
+        Assert.IsFalse(policy.ReadOnly.Concat(policy.ReadWrite).Any(path => path.StartsWith(root, StringComparison.OrdinalIgnoreCase) && !path.StartsWith(own, StringComparison.OrdinalIgnoreCase)),
+            "no file of the scratchpad of every session is granted, nor that folder");
     }
 
     // The folders a profile adds for writing are written by the file tools as by the commands: the worker of the sandbox
