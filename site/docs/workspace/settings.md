@@ -200,6 +200,7 @@ A session never hands a tool it does without to another session, and does not ch
 
 - **Remove old scratchpad files on startup**, on by default: the files of the scratchpad not changed for a week. A session that runs again after a restart still finds its recent files. Once **File sizes** has measured, a line under it says how much the next start removes.
 - **Delete inactive sessions**, **After 3 months** by default: a number and a unit (days, weeks, months, years), or **Never**. A session with a [bookmark](../bookmarks.md) is kept.
+- **Archive policies**: the [archive policies](../sessions/readme.md#archive-policies) of your configuration, and of the selected project. They archive the sessions of a label or the runs of an automation while CodeAlta runs, and do not wait for the next startup.
 
 Cleanup runs at the **next startup**, never at once: scratchpad cleanup on Windows, macOS and Linux, session cleanup on local Windows storage only. When one does not run, the card says why. A session is inactive since its file was last written (viewing it does not count). Open sessions, drafts and active work are kept, and a session goes only with the sessions it started or that continue it, once all are inactive; its [Statistics](../plugins/statistics.md) are saved first. Other files of the `sessions` folder older than the duration go too. The card shows the progress and result of the last cleanup.
 

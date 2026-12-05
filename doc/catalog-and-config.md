@@ -92,7 +92,12 @@ Skills are also read from `.agents/skills/` of the project and of the home folde
   `DesktopSessionArchivePolicies`, after the restoration, then hourly) archives, never deletes, through
   `SetSessionArchivedAsync` with the children, so its refusals (work, questions, queued prompts) apply; it leaves out the
   sessions `SessionRetentionProtection.IsSessionKept` names (open, bookmarked, claimed) and every session while an owner
-  is not ready. Why archive and not retention: the result of a run stays findable, and retention keeps deleting by age.
+  is not ready. A policy of a project archives nothing outside its project: it does not apply to a session with a session
+  below it that is not of the project. Why archive and not retention: the result of a run stays findable, and retention
+  keeps deleting by age. The policies of a file change one at a time under its lock (`AddGlobalSessionArchivePolicy`,
+  `RemoveGlobalSessionArchivePolicy` and their project forms), from Settings › Storage and `alta session archive-policy`.
+  Those of the user's file are a setting of the user (`sessions.archive_policies`): a change by anyone but the window is
+  told to it with a way to take it back (`IAltaSettings.Announce`), and a host without a window does not change them.
 - MCP connections are JSON (`mcp.json`) so they stay compatible with other clients; TOML only overlays policy.
 - **Overlays.** `CatalogOptions.Config` (`CodeAltaConfigOptions`) tells every store built from those options how to read
   the user's configuration: the file, or none (`IgnoreUserConfig`), then each `CodeAltaConfigOverlay` in order (the

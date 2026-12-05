@@ -77,7 +77,7 @@ services the host registered. Nothing is shared between invocations.
 | --- | --- |
 | `version`, `tool` | Host version, live-tool status and command capabilities. |
 | `project`, `space`, `label` | The project catalog, the spaces that group projects, and the labels that group projects inside a space or sessions inside a project (`--for sessions`; `session label`, `session list --label`, `session create --label`) ([catalog and config](catalog-and-config.md)). `project manifest` edits the project map of a repository, a file of the repository: agents cannot write under `.alta` with their file tools, a sandbox only reads it, and a change that would add a problem to the map is refused. |
-| `session` | Create, send, queue, steer, abort, compact, inspect, report, fork, rewind, archive; peer `message` and `request`. |
+| `session` | Create, send, queue, steer, abort, compact, inspect, report, fork, rewind, archive; peer `message` and `request`. `session archive-policy` lists, adds and removes archive policies: those of a project in its file, those of the user's file only where `settings` exists, as a list of items agents may change, and the window is told of each change. |
 | `provider`, `model` | Configured providers, model refs (`provider:model@effort`), tiers. |
 | `prompt`, `skill` | File-backed agent and system prompts; skills ([skills](skills.md)). |
 | `ask`, `review`, `notes` | Questions to the user, reviews ([review](review.md)), the session's sticky notes. |

@@ -193,7 +193,11 @@ Agents use `alta session archive <id>` and `alta session restore <id>` (with `--
 
 ### Archive policies
 
-An archive policy archives sessions by itself: those of some [labels](../labels.md#labels-of-sessions), or the runs of some [automations](../automations.md), once they have been inactive for some days, or beyond the most recent ones. For example, a weekly cleanup of the audits and the pull request reviews:
+An archive policy archives sessions by itself: those of some [labels](../labels.md#labels-of-sessions), or the runs of some [automations](../automations.md), once they have been inactive for some days, or beyond the most recent ones.
+
+In CodeAlta Desktop, **Settings > Advanced > Storage** lists them under **Archive policies**. To add one, choose a label or an automation, fill **Inactive days**, **Sessions kept** or both, and click **Add**. The trash of a row removes its policy. With a project selected, its policies are listed after yours, and **Project** stores a new one in its file.
+
+In a configuration file, each policy is a table. For example, a weekly cleanup of the audits and the pull request reviews:
 
 ```toml
 [[sessions.archive_policies]]
@@ -210,9 +214,16 @@ keep_last = 10
 - A policy without a label or an automation, or without `older_than_days` or `keep_last`, is not applied.
 - A session is archived, never deleted: find it with **Archived** in the session browser, or in the search. Its sessions below are archived with it, and a session below another one is never archived alone.
 - A session is kept while it is open in a tab, bookmarked, at work, waits for an answer or has queued prompts, and so is a session with such a session below it.
-- CodeAlta Desktop applies the policies once the window is restored, then every hour.
+- CodeAlta Desktop applies the policies once the window is restored, then every hour. The [log](../workspace/settings.md#logs-and-recovery) says what each pass archived and kept, or why it was skipped.
 
-Policies in your `~/.alta/config.toml` apply to the sessions of every project and to the chats. Policies in the `.alta/config.toml` of a project apply to its own sessions: commit the file to share them with your team.
+Policies in your `~/.alta/config.toml` apply to the sessions of every project and to the chats. Policies in the `.alta/config.toml` of a project apply to its own sessions: commit the file to share them with your team. A policy of a project archives nothing outside its project: it leaves alone a session that has a session below it in another project or in a chat. A policy of your own file archives such a session with the sessions below it.
+
+Agents list and change the policies with `alta session archive-policy list`, `add` and `remove`, and `--project` for the file of a project. When an agent changes a policy of your own file, CodeAlta Desktop shows a message with **Show** and **Undo**. In CodeAlta TUI, an agent changes the policies of a project only. Ask in your own words:
+
+```text
+Archive the audit sessions of this project after a week.
+Which archive policies do I have?
+```
 
 ## Move a session
 
