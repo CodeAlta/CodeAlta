@@ -256,6 +256,34 @@ internal static class AltaScriptAnnotations
                 ["status"] = AltaValue.Enum("open", "pending", "later", "in-progress", "done", "dismissed", "all"),
             },
         },
+        // Without --project, the policies of the user's file: changed only when the user asks, and only where a window shows the change.
+        ["session archive-policy list"] = new()
+        {
+            Stdin = AltaStdinKind.None,
+            Result = "(ArchivePolicyItem | ArchivePolicySummary)[]",
+        },
+        // Refused without --label or --automation (usage.missingSessions) and without --older-than-days or --keep-last (usage.missingWhen).
+        ["session archive-policy add"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["label"] = AltaValue.StringList,
+                ["automation"] = AltaValue.StringList,
+                ["older-than-days"] = AltaValue.Integer,
+                ["keep-last"] = AltaValue.Integer,
+            },
+            Required = [],
+            Stdin = AltaStdinKind.None,
+            Result = "ArchivePolicyChanged",
+        },
+        ["session archive-policy remove"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal) { ["number"] = AltaValue.Integer },
+            Required = ["number"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArchivePolicyChanged",
+        },
+
         ["prompt create"] = new() { Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal) { ["scope"] = AltaValue.Enum("global", "project") } },
         ["prompt show"] = new() { Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal) { ["scope"] = AltaValue.Enum("global", "project", "builtin", "all") } },
         ["prompt list"] = new() { Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal) { ["scope"] = AltaValue.Enum("global", "project", "builtin", "all") } },
@@ -1272,6 +1300,41 @@ internal static class AltaScriptAnnotations
           type: "alta.artifact.view.closed";
           folder: string;
           closed: boolean;
+        }
+
+        /** An archive policy of a configuration file: the sessions it archives, and when. */
+        interface ArchivePolicyRecord extends AltaRecord {
+          /** Its place in its file, from 1: what `remove` takes. */
+          number: number;
+          scope: "user" | "project";
+          projectId?: string;
+          /** The ids of the labels for sessions whose sessions it archives. */
+          labels: string[];
+          /** The automations whose runs it archives, by their name or their id. */
+          automations: string[];
+          olderThanDays?: number;
+          keepLast?: number;
+        }
+
+        interface ArchivePolicyItem extends ArchivePolicyRecord {
+          type: "alta.session.archive_policy";
+          /** False for a policy the file writes that is not applied; `problem` says why. */
+          applied: boolean;
+          problem?: string;
+        }
+
+        interface ArchivePolicySummary extends AltaRecord { type: "alta.session.archive_policy.summary"; count: number; truncated: boolean; }
+
+        interface ArchivePolicyChanged extends ArchivePolicyRecord {
+          type: "alta.session.archive_policy.changed";
+          /** `unchanged` for a policy the file already had. */
+          change: "added" | "removed" | "unchanged";
+          /** Labels the policy names that are no label for sessions now. */
+          unknownLabels?: string[];
+          /** Automations the policy names that do not exist now. */
+          unknownAutomations?: string[];
+          /** The command that takes the change back. */
+          undo?: string;
         }
         """;
 }

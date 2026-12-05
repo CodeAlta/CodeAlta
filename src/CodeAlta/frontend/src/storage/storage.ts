@@ -4,7 +4,7 @@ import { formatLocale } from "../localization";
 export type { StoragePreferences, StorageMeasurement } from "#neoastra";
 
 /** Injectable generated RPC contract. Paths are returned by the host, never supplied for cleanup. */
-export type StorageApi = Pick<typeof storage, "readSettings" | "saveSettings" | "scan">;
+export type StorageApi = Pick<typeof storage, "readSettings" | "saveSettings" | "scan" | "archivePolicies" | "addArchivePolicy" | "removeArchivePolicy">;
 
 /**
  * Fixed category order keeps colors stable across empty and partial measurements. The chart palette has ten colors:

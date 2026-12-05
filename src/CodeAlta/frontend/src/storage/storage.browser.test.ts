@@ -123,6 +123,78 @@ test("Storage edits valid durations only and measures independently without clea
     await act("document.querySelector('#storage-scratchpad').click()");
     assert.equal(await evaluate(`${state}.settings.clearScratchpadOnStartup`), false);
 
+    // The archive policies of the user's file: one line per policy, with the names of its labels, and a row that adds one.
+    const policies = "document.querySelector('[data-setting=\"sessions.archive_policies\"]')";
+    const rows = `[...${policies}.querySelectorAll('.storage-archive-policy-list li')].map(row => row.querySelector('.storage-archive-policy-text').textContent)`;
+    const target = `${policies}.querySelector('select[aria-label="Sessions to archive"]')`, add = `[...${policies}.querySelectorAll('button')].find(button => button.textContent === 'Add')`;
+    const number = (label: string, value: string) => act(`(() => { const field = ${policies}.querySelector('input[aria-label="${label}"]'); field.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)}); field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    const removeRow = async (index: number) => {
+      // The confirmation of a row removed before is gone: the one clicked below is this row's.
+      await until("document.querySelector('.provider-settings-confirm') === null");
+      await act(`${policies}.querySelectorAll('.storage-archive-policy-list li')[${index}].querySelector('button').click()`);
+      await until("document.querySelector('.provider-settings-confirm button') !== null");
+      await act("document.querySelector('.provider-settings-confirm button').click()");
+    };
+    await until(`${policies} && ${policies}.querySelector('.storage-archive-policy-list') !== null`);
+    assert.deepEqual(await evaluate(rows), ["Audit · after 7 days"], "a label is shown by its name");
+    assert.deepEqual(await evaluate(`[...${target}.querySelectorAll('optgroup')].map(group => [group.label, ...[...group.children].map(option => option.textContent)])`),
+      [["Labels", "Audit", "PR review"], ["Automations", "Nightly review"]]);
+    assert.equal(await evaluate(`${policies}.querySelector('.settings-scope')`), null, "without a project, a policy is the user's");
+    assert.equal(await evaluate(`${add}.disabled`), true, "nothing to add yet");
+    await select(target, "automation:Nightly review");
+    assert.equal(await evaluate(`${add}.disabled`), true, "a policy says when it archives");
+    await number("Sessions kept", "0");
+    assert.equal(await evaluate(`${add}.disabled`), true, "0 sessions kept is no policy");
+    await number("Sessions kept", "10");
+    await act(`${add}.click()`);
+    await until(`${rows}.length === 2`);
+    assert.deepEqual(await evaluate(rows), ["Audit · after 7 days", "Nightly review · keeps the last 10"]);
+    assert.deepEqual(await evaluate(`${state}.policyCalls.at(-1)`), { kind: "add", scope: "Global", projectId: null,
+      policy: { scope: "Global", index: -1, labels: [], automations: ["Nightly review"], olderThanDays: null, keepLast: 10, applied: true } });
+    assert.deepEqual(await evaluate(`[${target}.value, ${policies}.querySelector('input[aria-label="Sessions kept"]').value, ${add}.disabled]`), ["", "", true], "the row is ready for another policy");
+    // A policy is removed after its name is confirmed, beside its row.
+    await removeRow(0);
+    await until(`${rows}.length === 1`);
+    assert.deepEqual(await evaluate(`[${state}.policyCalls.at(-1).kind, ${state}.policyCalls.at(-1).policy.labels, ${state}.policyCalls.at(-1).policy.index]`), ["remove", ["audit"], 0]);
+    assert.deepEqual(await evaluate(rows), ["Nightly review · keeps the last 10"]);
+    // With a project selected, its policies follow those of the user, each row says whose it is, and a new one is stored where chosen.
+    await act(`${state}.policies.Project.push({ labels: ["sre"], automations: [], olderThanDays: 3, keepLast: 5, applied: false }); ${f}.setProject({ id: "p1", name: "Site" })`);
+    await until(`${rows}.length === 2`);
+    assert.deepEqual(await evaluate(`[...${policies}.querySelectorAll('.storage-archive-policy-list li')].map(row => [...row.querySelectorAll('.bp6-tag')].map(tag => tag.textContent))`),
+      [["Global"], ["Not applied", "Project"]], "a policy the file writes that is not applied says so");
+    assert.equal(await evaluate(`${rows}[1]`), "sre · after 3 days · keeps the last 5", "a label that is not known is shown by its id");
+    await select(target, "label:pr-review");
+    await number("Inactive days", "14");
+    await act(`[...${policies}.querySelectorAll('.settings-scope button')].find(button => button.textContent === 'Project: Site').click()`);
+    await act(`${add}.click()`);
+    await until(`${rows}.length === 3`);
+    assert.deepEqual(await evaluate(`[${state}.policyCalls.at(-1).scope, ${state}.policyCalls.at(-1).projectId, ${state}.policies.Project.at(-1).labels, ${state}.policies.Project.at(-1).olderThanDays]`),
+      ["Project", "p1", ["pr-review"], 14]);
+    await removeRow(1);
+    await until(`${rows}.length === 2`);
+    assert.deepEqual(await evaluate(`[${state}.policyCalls.at(-1).kind, ${state}.policyCalls.at(-1).scope, ${state}.policyCalls.at(-1).policy.labels]`), ["remove", "Project", ["sre"]]);
+    // A file that holds as many policies as are read says so, and the row keeps what was typed.
+    await select(target, "label:audit");
+    await number("Inactive days", "30");
+    await act(`${state}.policyStatus = 'full'; ${add}.click()`);
+    await until("document.body.textContent.includes('No more archive policies fit in this file.')");
+    assert.equal(await evaluate(`${target}.value`), "label:audit");
+    await act(`${state}.policyStatus = 'ok'; ${f}.setProject(null)`);
+    await until(`${rows}.length === 1`);
+    // An agent added a policy to the user's file: the page lists it, a toast names it, and Undo takes it back.
+    const nightly = { labels: [], automations: ["Nightly review"], olderThanDays: null, keepLast: 10, applied: true }, bugs = { labels: ["pr-review"], automations: [], olderThanDays: 2, keepLast: null, applied: true };
+    await act(`${state}.policies.Global.push(${JSON.stringify(bugs)}); ${f}.announce(${JSON.stringify([nightly])}, ${JSON.stringify([nightly, bugs])}, "Weekly cleanup")`);
+    await until(`${rows}.length === 2 && document.querySelector('.settings-change-toast') !== null`);
+    assert.equal(await evaluate("document.querySelector('.settings-change-toast').textContent"), "Weekly cleanup added the archive policy PR review · after 2 days Show");
+    await capture("storage-archive-policies");
+    await act("[...document.querySelectorAll('.bp6-toast .bp6-button')].find(button => button.textContent === 'Undo').click()");
+    await until(`${rows}.length === 1`);
+    assert.deepEqual(await evaluate(`[${state}.policyCalls.at(-1).kind, ${state}.policyCalls.at(-1).scope, ${state}.policyCalls.at(-1).policy.labels, ${state}.policies.Global.length]`), ["remove", "Global", ["pr-review"], 1]);
+    await act(`${f}.announce(${JSON.stringify([nightly, bugs])}, ${JSON.stringify([nightly])}, null)`);
+    await until("document.querySelector('.settings-change-toast')?.textContent === 'The archive policy PR review · after 2 days was removed Show'");
+    await act("document.querySelectorAll('.bp6-toast').forEach(toast => toast.querySelector('button[aria-label=\"Close\"]')?.click())");
+
     // Write failure is explicit, leaves host preferences unchanged and does not retry an invalid draft.
     await act(`${state}.saveStatus = 'write_failed'`); await input("48"); await key("Enter", 13);
     assert.equal(await evaluate(`${state}.settings.retentionAmount`), 47);

@@ -283,6 +283,8 @@ import { nextTheme, themeLabel, useWindowPreferences } from "./windowPreferences
 import { AppearanceSettings, themeIcons } from "./AppearanceSettings";
 import { TimelineEmphasisProvider } from "./timelineEmphasis/useTimelineEmphasis";
 import { StorageSettings } from "./storage/StorageSettings";
+import { archivePoliciesSetting } from "./storage/archivePolicies";
+import { announceArchivePolicyChange } from "./storage/archivePolicyToast";
 import { DiskUsagePanel } from "./diskUsage/DiskUsagePanel";
 import { createDiskUsageHub } from "./diskUsage/diskUsageHub";
 import "./diskUsage/diskUsage.css";
@@ -3240,6 +3242,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }, [terminalEpoch]);
   const automationState = useSyncExternalStore(automationsHub.subscribe, automationsHub.getSnapshot);
   // An automation starts a session without the window asking: the sessions are read again when its runs change.
+  // The automations an archive policy can name, in Settings.
+  const automationNames = useMemo(() => [...new Set(automationState.items.map(item => item.name))].sort((left, right) => left.localeCompare(right)), [automationState.items]);
   const automationRuns = automationState.runs.map(run => `${run.id}:${run.status}:${run.sessionId ?? ""}`).join("|");
   // Its first run may create the label of its runs: the labels are read again too.
   useEffect(() => { if (automationRuns) { readSessionList.current(); void labelsHub.refresh(); } }, [automationRuns]);
@@ -4259,6 +4263,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const entry = settingEntries.find(candidate => candidate.id === event.id);
     if (!entry) return;
     const who = event.sessionId ? currentSnapshot.current?.sessions.find(session => session.id === event.sessionId)?.title ?? null : null;
+    if (entry.id === archivePoliciesSetting) {
+      // The policies of the user's file are a list: the toast names the policy added or removed.
+      announceArchivePolicyChange({ previous: parseSettingValue(event.previous), value: parseSettingValue(event.value), who, t, api: storage, epoch: pluginEpoch,
+        labelNames: new Map(spaceSessionLabels.map(label => [label.id, label.name])),
+        onShow: () => settingsNavigation.open({ page: entry.page, setting: entry.id }), onUndone: () => setSettingsChanges(count => count + 1) });
+      return;
+    }
     const value = settingValueText(language.locale, entry, parseSettingValue(event.value));
     const label = settingText(language.locale, entry.label, entry.builtIn);
     const message = who ? t("{who} changed {setting} to {value}", { who, setting: label, value })
@@ -7483,6 +7494,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             return item ? () => { closeSettings(); openCanvasHere(item); } : undefined; })()} />
       : settingsSection === "speech" ? <SpeechSettings api={speechApi} speech={speech} epoch={owned ? status!.hostEpoch : null} />
       : settingsSection === "storage" ? <StorageSettings api={storage} epoch={owned ? status!.hostEpoch : null} onOpenFile={owned ? closeSettings : undefined}
+          project={settingsProject} sessionLabels={spaceSessionLabels} automations={automationNames} policiesRevision={settingsChanges}
           diskUsage={owned ? <DiskUsagePanel hub={diskUsageHub} epoch={status?.hostEpoch ?? null} spaces={spacesState.spaces}
             onOpenSession={id => { closeSettings(); void openAutomationSession(id); }} /> : undefined}
           maintenance={storageMaintenance.maintenance} retention={storageMaintenance.retention} />

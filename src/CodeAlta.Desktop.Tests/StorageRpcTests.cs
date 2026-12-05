@@ -70,6 +70,56 @@ public sealed class StorageRpcTests
         finally { Directory.Delete(root, true); }
     }
 
+    [TestMethod]
+    public async Task ArchivePolicies_AreListedAddedAndRemoved_InTheFileOfTheUserAndInTheFileOfAProject()
+    {
+        var root = NewRoot();
+        var options = new CatalogOptions { GlobalRoot = Directory.CreateDirectory(Path.Combine(root, "global")).FullName };
+        var projectRoot = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+        try
+        {
+            var projects = new ProjectCatalog(options);
+            var projectId = (await projects.UpsertFromPathAsync(projectRoot, null)).Id;
+            var service = new StorageService(options, "host", null, null, projects);
+            Assert.AreEqual("stale_epoch", (await service.ArchivePoliciesAsync(new("old", null), default)).Status);
+            Assert.AreEqual("stale_epoch", (await service.AddArchivePolicyAsync(new("old", null, "Global", Audit("Global")), default)).Status);
+            Assert.AreEqual("unknown_project", (await service.ArchivePoliciesAsync(new("host", "no-such-project"), default)).Status);
+            Assert.HasCount(0, (await service.ArchivePoliciesAsync(new("host", projectId), default)).Policies);
+
+            // A policy that would archive what nobody chose is refused, and the file is not written.
+            Assert.AreEqual("invalid", (await service.AddArchivePolicyAsync(new("host", null, "Global", Audit("Global") with { OlderThanDays = null }), default)).Status);
+            Assert.AreEqual("invalid", (await service.AddArchivePolicyAsync(new("host", null, "Global", Audit("Global") with { Labels = [] }), default)).Status);
+            Assert.AreEqual("invalid", (await service.AddArchivePolicyAsync(new("host", null, "Project", Audit("Project")), default)).Status, "A project scope names its project.");
+            Assert.IsFalse(File.Exists(options.ConfigPath));
+
+            Assert.AreEqual("ok", (await service.AddArchivePolicyAsync(new("host", projectId, "Global", Audit("Global")), default)).Status);
+            var nightly = new StorageArchivePolicy("Project", -1, [], ["Nightly review"], null, 10, true);
+            var listed = await service.AddArchivePolicyAsync(new("host", projectId, "Project", nightly), default);
+            Assert.AreEqual("ok", listed.Status);
+            CollectionAssert.AreEqual(new[] { ("Global", 0, 7), ("Project", 0, 0) }, listed.Policies.Select(static policy => (policy.Scope, policy.Index, policy.OlderThanDays ?? 0)).ToArray());
+            var store = new CodeAltaConfigStore(options);
+            Assert.HasCount(1, store.LoadGlobalSessionArchivePolicies());
+            Assert.AreEqual(10, store.LoadProjectSessionArchivePolicies(projectRoot).Single().KeepLast);
+            // Without the project, the page shows the policies of the user alone.
+            Assert.HasCount(1, (await service.ArchivePoliciesAsync(new("host", null), default)).Policies);
+
+            // The policy the page shows is removed where it is now, whatever its place when the page read it.
+            var removed = await service.RemoveArchivePolicyAsync(new("host", projectId, "Project", nightly with { Index = 4 }), default);
+            Assert.AreEqual("ok", removed.Status);
+            Assert.AreEqual("Global", removed.Policies.Single().Scope);
+            Assert.AreEqual("ok", (await service.RemoveArchivePolicyAsync(new("host", projectId, "Project", nightly), default)).Status, "Gone already: the page reads the list again.");
+            Assert.AreEqual("ok", (await service.RemoveArchivePolicyAsync(new("host", null, "Global", listed.Policies[0]), default)).Status);
+            Assert.HasCount(0, store.LoadGlobalSessionArchivePolicyEntries());
+
+            await File.WriteAllTextAsync(options.ConfigPath, "[[sessions.archive_policies]\nlabels = 'do-not-echo-secret'\n");
+            Assert.AreEqual("config_invalid", (await service.ArchivePoliciesAsync(new("host", null), default)).Status);
+            Assert.AreEqual("config_invalid", (await service.AddArchivePolicyAsync(new("host", null, "Global", Audit("Global")), default)).Status);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static StorageArchivePolicy Audit(string scope) => new(scope, -1, ["audit", "pr-review"], [], 7, null, true);
+
     private static string NewRoot() => Path.Combine(Path.GetTempPath(), "codealta-storage-rpc-" + Guid.NewGuid().ToString("N"));
 
     private static async Task<StorageScanResponse> ReadScanAsync(StorageService service, StorageRequest request)

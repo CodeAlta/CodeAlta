@@ -36,6 +36,18 @@ public interface IAltaSettings
     /// <exception cref="ArgumentNullException"><paramref name="id"/> or <paramref name="origin"/> is null.</exception>
     ValueTask<AltaSettingWrite> SetAsync(string id, JsonElement? value, string? projectId, AltaSettingOrigin origin, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Tells the user of a change a command of its own made to a list of items of their settings
+    /// (<see cref="AltaSettingDescriptor.ManagedBy"/>), as <see cref="SetAsync"/> does for the changes it makes: the window
+    /// shows the change with a way to take it back, and the log keeps it.
+    /// </summary>
+    /// <param name="id">The id of the list.</param>
+    /// <param name="value">The items now.</param>
+    /// <param name="previous">The items before.</param>
+    /// <param name="origin">Who changed them.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="id"/> or <paramref name="origin"/> is null.</exception>
+    void Announce(string id, JsonElement value, JsonElement previous, AltaSettingOrigin origin);
+
     /// <summary>Opens Settings in the window, on a page, and makes a setting of it glow.</summary>
     /// <param name="page">The page: an id of the catalog, <c>spaces/&lt;id&gt;/&lt;section&gt;</c> or <c>plugin/&lt;key&gt;/&lt;canvas&gt;</c>; null for the page of <paramref name="id"/>.</param>
     /// <param name="id">The setting that glows; null for the page alone.</param>

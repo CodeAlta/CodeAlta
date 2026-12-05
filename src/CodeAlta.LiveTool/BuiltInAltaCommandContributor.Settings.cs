@@ -313,6 +313,13 @@ internal sealed partial class BuiltInAltaCommandContributor
     // The project of a value per project: one of the space of the caller.
     private static async Task<(string? ProjectId, int ExitCode)> SettingsProjectAsync(AltaCommandContext context, string? projectRef)
     {
+        var (project, exitCode) = await ProjectOfCallerSpaceAsync(context, projectRef).ConfigureAwait(false);
+        return (project?.Id, exitCode);
+    }
+
+    // The project a command names with --project, one of the space of the caller; null without --project.
+    private static async Task<(ProjectDescriptor? Project, int ExitCode)> ProjectOfCallerSpaceAsync(AltaCommandContext context, string? projectRef)
+    {
         if (NormalizeOptionalText(projectRef) is not { } reference) return (null, AltaExitCodes.Success);
         if (!context.TryGetRequired<ProjectCatalog>(nameof(ProjectCatalog), out var catalog)) return (null, AltaExitCodes.ServiceUnavailable);
         var project = await ResolveProjectAsync(catalog, reference, context, includeArchived: false).ConfigureAwait(false);
@@ -320,7 +327,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (await CallerSpaceFilterAsync(context).ConfigureAwait(false) is { } filter
             && !string.Equals(filter.SpaceId, SpaceDescriptor.DefaultId, StringComparison.Ordinal) && !project.Spaces.Contains(filter.SpaceId, StringComparer.Ordinal))
             return (null, PermissionDenied(context, "space.notOwnSpace", $"Project '{reference}' is not in the space of this session."));
-        return (project.Id, AltaExitCodes.Success);
+        return (project, AltaExitCodes.Success);
     }
 
     // Who changes a setting, for the window that shows the change.

@@ -370,6 +370,27 @@ public sealed class AltaScriptBindingTests
     }
 
     [TestMethod]
+    public void ArchivePolicyCommands_TakeListsAndNumbersInCodeMode()
+    {
+        using var root = TestTempDirectory.Create();
+        var (_, binding) = Create(root.Path);
+
+        Assert.IsTrue(binding.TryCreateCommandLine("alta.session.archivePolicy.add", """
+            {"label":["audit","pr-review"],"automation":["Nightly review"],"olderThanDays":7,"keepLast":10,"project":"site"}
+            """, out var added, out var error), error?.Message);
+        CollectionAssert.AreEqual(
+            new[] { "session", "archive-policy", "add", "--label=audit", "--label=pr-review", "--automation=Nightly review", "--older-than-days=7", "--keep-last=10", "--project=site" },
+            added!.Arguments.ToArray());
+
+        Assert.IsTrue(binding.TryCreateCommandLine("alta.session.archivePolicy.remove", """{"number":2}""", out var removed, out error), error?.Message);
+        CollectionAssert.AreEqual(new[] { "session", "archive-policy", "remove", "--", "2" }, removed!.Arguments.ToArray());
+        Assert.IsFalse(binding.TryCreateCommandLine("alta.session.archivePolicy.remove", "{}", out _, out error));
+        StringAssert.Contains(error!.Message, "missing `number`");
+        Assert.IsTrue(binding.TryCreateCommandLine("alta.session.archivePolicy.list", "{}", out var listed, out error), error?.Message);
+        CollectionAssert.AreEqual(new[] { "session", "archive-policy", "list" }, listed!.Arguments.ToArray());
+    }
+
+    [TestMethod]
     public void ArtifactCommands_AcceptJsonObjectStdinAndRepeatableOptionsInCodeMode()
     {
         using var root = TestTempDirectory.Create();

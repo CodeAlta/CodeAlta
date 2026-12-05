@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Button, Callout, Card, HTMLSelect, HTMLTable, NumericInput, PopoverNext, SegmentedControl, Switch } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
-import { SettingsPage } from "../SettingsPage";
+import { SettingsPage, type SettingsProject } from "../SettingsPage";
 import { SettingsFileLocations } from "../SettingsFileLocation";
 import { useSettingsFiles, type SettingsFilesApi } from "../settingsFiles";
 import { settingsFailure, type SettingsNotice } from "../settingsEditing";
@@ -10,6 +10,7 @@ import { useShellLanguage } from "../shellLanguage";
 import { categoryBytes, oldScratchpadText, shareText, retentionAmount, retentionUnits, storageBytes, storageCategories, storageSize, type StorageApi, type StorageMeasurement, type StoragePreferences } from "./storage";
 import { retentionProgress } from "./maintenance";
 import { ShareDonut, ShareSwatch } from "./ShareDonut";
+import { ArchivePoliciesEditor } from "./ArchivePoliciesEditor";
 import "./storage.css";
 import { formatLocale } from "../localization";
 
@@ -36,9 +37,20 @@ export interface StorageRetentionSummary {
   freedBytes?: string;
 }
 
-/** Global storage preferences and a read-only measurement of the profile. No category has a removal action. */
-export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, maintenance, retention }: {
+const noNames: readonly never[] = [];
+
+/**
+ * Global storage preferences, the archive policies of sessions (of the user and of the selected project), and a
+ * read-only measurement of the profile. No category has a removal action.
+ */
+export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, maintenance, retention, project = null, sessionLabels = noNames, automations = noNames, policiesRevision }: {
   epoch: string | null; api: StorageApi; filesApi?: SettingsFilesApi; onOpenFile?: () => void;
+  /** The selected project, whose archive policies are listed with those of the user. */
+  project?: SettingsProject;
+  /** The labels for sessions and the names of the automations an archive policy can name. */
+  sessionLabels?: readonly Readonly<{ id: string; name: string }>[]; automations?: readonly string[];
+  /** Changes when someone else changed the archive policies. */
+  policiesRevision?: unknown;
   /**
    * The disk usage of the projects, their worktrees and their sessions: the card of the sizes
    * switches between it and the sizes of the profile. None where the window has no host of its own.
@@ -145,6 +157,8 @@ export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, m
             {settings.clearScratchpadOnStartup && oldScratchpad && <p className="storage-hint storage-scratchpad-old">{oldScratchpad}</p>}
           </div>
           <RetentionEditor settings={settings} disabled={busy} onSave={next => void save(next)} />
+          <ArchivePoliciesEditor epoch={epoch} api={api} project={project} labels={sessionLabels} automations={automations} revision={policiesRevision}
+            disabled={busy} setNotice={setNotice} />
         </>}
         {maintenance && <MaintenanceStatus maintenance={maintenance} />}
         {retention && <RetentionStatus retention={retention} />}

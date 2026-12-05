@@ -98,6 +98,9 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         Disruptive("session rewind"),
         Mutating("session archive"),
         Mutating("session restore"),
+        Read("session archive-policy list"),
+        Mutating("session archive-policy add"),
+        Mutating("session archive-policy remove"),
         Disruptive("session delete"),
         Read("session join"),
         Mutating("session message"),
@@ -888,6 +891,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         group.Add(CreateSessionRewindCommand(context));
         group.Add(CreateSessionArchiveCommand(context, archive: true));
         group.Add(CreateSessionArchiveCommand(context, archive: false));
+        group.Add(CreateSessionArchivePolicyCommand(context));
         group.Add(CreateSessionDeleteCommand(context));
         group.Add(CreateSessionJoinCommand(context));
         group.Add(CreateSessionMessageCommand(context));
@@ -900,6 +904,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 "Common: list by project, send prompts, inspect result/metrics snapshots, and steer active runs.",
                 "A session is a list of turns (`session turns`): `session rewind` removes one and the turns after it.",
                 "`session archive` takes a session out of the lists, `session restore` brings it back, `session delete` removes it for good.",
+            "`session archive-policy` lists and changes which sessions CodeAlta archives by itself, by their labels or their automation.",
                 "Examples:",
                 "  `alta session current`",
                 "  `alta session list --project CodeAlta --state all --limit 20`",
@@ -915,6 +920,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             "A session is a list of turns (`session turns`): `session fork` starts a new",
             "session at one of them, `session rewind` removes one and the turns after it.",
             "`session archive` takes a session out of the lists, `session restore` brings it back, `session delete` removes it for good.",
+            "`session archive-policy` lists and changes which sessions CodeAlta archives by itself, by their labels or their automation.",
             "Examples:",
             "  `alta session current`",
             "  `alta session list --project CodeAlta --state all --limit 20`",

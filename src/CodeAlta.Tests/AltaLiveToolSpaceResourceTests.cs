@@ -758,6 +758,10 @@ public sealed partial class AltaLiveToolTests
             return new(new AltaSettingWrite(AltaSettingStatus.Ok, value, Poll.Default, null));
         }
 
+        public void Announce(string id, JsonElement value, JsonElement previous, AltaSettingOrigin origin)
+        {
+        }
+
         public bool Open(string? page, string? id, string? callerSessionId) => false;
     }
 

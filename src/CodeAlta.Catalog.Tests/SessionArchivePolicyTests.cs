@@ -68,6 +68,99 @@ public sealed class SessionArchivePolicyTests
         });
     }
 
+    [TestMethod]
+    public void APolicy_IsAddedToTheUserFile_OnceOnly_AndTheRestOfTheFileStays()
+    {
+        WithStore((store, _) =>
+        {
+            File.WriteAllText(store.ConfigPath, "# Mine\n[sessions]\ntitle = \"first_prompt\"\n\n[custom]\nkeep = 'yes'\n");
+            var audit = new SessionArchivePolicy(["audit", "pr-review"], [], TimeSpan.FromDays(7), null);
+            var added = store.AddGlobalSessionArchivePolicy(audit);
+            Assert.AreEqual(SessionArchivePolicyEdit.Ok, added.Status);
+            Assert.HasCount(0, added.Before);
+            Assert.HasCount(1, added.After);
+            Assert.AreEqual(7, added.Changed!.OlderThanDays);
+
+            // The same sessions at the same time, named in another order: the file has it already.
+            var again = store.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["pr-review", "audit"], [], TimeSpan.FromDays(7), null));
+            Assert.AreEqual(SessionArchivePolicyEdit.Exists, again.Status);
+            Assert.IsNull(again.Changed);
+            Assert.AreEqual(SessionArchivePolicyEdit.Ok, store.AddGlobalSessionArchivePolicy(new SessionArchivePolicy([], ["Nightly review"], null, 10)).Status);
+
+            var policies = store.LoadGlobalSessionArchivePolicies();
+            Assert.HasCount(2, policies);
+            CollectionAssert.AreEqual(new[] { "audit", "pr-review" }, policies[0].Labels.ToArray());
+            Assert.AreEqual(10, policies[1].KeepLast);
+            var text = File.ReadAllText(store.ConfigPath);
+            StringAssert.Contains(text, "# Mine");
+            StringAssert.Contains(text, "keep = 'yes'");
+            Assert.AreEqual(AgentSessionTitleMode.FirstPrompt, store.LoadGlobalSessionTitleMode());
+        });
+    }
+
+    [TestMethod]
+    public void APolicy_IsRemovedByItsPlace_OrByHowItIsWritten_AndTheLastOneLeavesNoTable()
+    {
+        WithStore((store, root) =>
+        {
+            var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            Assert.HasCount(0, store.LoadProjectSessionArchivePolicyEntries(project));
+            store.AddProjectSessionArchivePolicy(project, new SessionArchivePolicy(["audit"], [], TimeSpan.FromDays(7), null));
+            store.AddProjectSessionArchivePolicy(project, new SessionArchivePolicy(["sre"], [], null, 5));
+            store.AddProjectSessionArchivePolicy(project, new SessionArchivePolicy([], ["Nightly review"], null, 10));
+            Assert.HasCount(0, store.LoadGlobalSessionArchivePolicyEntries(), "The file of a project is not the file of the user.");
+
+            Assert.AreEqual(SessionArchivePolicyEdit.NotFound, store.RemoveProjectSessionArchivePolicy(project, 3).Status);
+            Assert.AreEqual(SessionArchivePolicyEdit.NotFound, store.RemoveProjectSessionArchivePolicy(project, -1).Status);
+            var second = store.RemoveProjectSessionArchivePolicy(project, 1);
+            Assert.AreEqual(SessionArchivePolicyEdit.Ok, second.Status);
+            CollectionAssert.AreEqual(new[] { "sre" }, second.Changed!.Labels);
+            Assert.HasCount(2, second.After);
+
+            // A list read before the removal above names the third policy at a place another one has now: the one written is removed.
+            var nightly = new CodeAltaSessionArchivePolicyDocument { Automations = ["Nightly review"], KeepLast = 10 };
+            var moved = store.RemoveProjectSessionArchivePolicy(project, 0, nightly);
+            Assert.AreEqual(SessionArchivePolicyEdit.Ok, moved.Status);
+            CollectionAssert.AreEqual(new[] { "Nightly review" }, moved.Changed!.Automations);
+            Assert.AreEqual(SessionArchivePolicyEdit.NotFound, store.RemoveProjectSessionArchivePolicy(project, 0, nightly).Status, "It is gone: nothing else is removed in its place.");
+            CollectionAssert.AreEqual(new[] { "audit" }, store.LoadProjectSessionArchivePolicies(project).Single().Labels.ToArray());
+
+            Assert.AreEqual(SessionArchivePolicyEdit.Ok, store.RemoveProjectSessionArchivePolicy(project, 0).Status);
+            Assert.IsFalse(File.ReadAllText(Path.Combine(project, ".alta", "config.toml")).Contains("sessions", StringComparison.Ordinal));
+        });
+    }
+
+    [TestMethod]
+    public void TheEntriesOfAFile_SayWhyAPolicyIsNotApplied_AndAFileHoldsNoMoreThanItsMaximum()
+    {
+        WithStore((store, _) =>
+        {
+            File.WriteAllText(store.ConfigPath, "[[sessions.archive_policies]]\nlabels = [\"audit\"]\n\n[[sessions.archive_policies]]\nlabels = [\"bug\"]\nkeep_last = 3\n");
+            var entries = store.LoadGlobalSessionArchivePolicyEntries();
+            Assert.HasCount(2, entries);
+            Assert.IsNull(entries[0].Policy);
+            StringAssert.Contains(entries[0].Problem, "older_than_days");
+            Assert.AreEqual(3, entries[1].Policy!.KeepLast);
+            Assert.IsNull(entries[1].Problem);
+
+            // A policy that is not applied is removed like another one.
+            Assert.AreEqual(SessionArchivePolicyEdit.Ok, store.RemoveGlobalSessionArchivePolicy(0).Status);
+            for (var index = 1; index < SessionArchivePolicy.MaximumPolicies; index++)
+                Assert.AreEqual(SessionArchivePolicyEdit.Ok, store.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["bug"], [], TimeSpan.FromDays(index), null)).Status);
+            var full = store.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["bug"], [], TimeSpan.FromDays(3000), null));
+            Assert.AreEqual(SessionArchivePolicyEdit.Full, full.Status);
+            Assert.HasCount(SessionArchivePolicy.MaximumPolicies, store.LoadGlobalSessionArchivePolicies());
+        });
+
+        WithStore((store, _) =>
+        {
+            File.WriteAllText(store.ConfigPath, "[[sessions.archive_policies]\nlabels = 3\n");
+            Assert.ThrowsExactly<InvalidDataException>(() => store.LoadGlobalSessionArchivePolicyEntries());
+            Assert.ThrowsExactly<InvalidDataException>(() => store.AddGlobalSessionArchivePolicy(new SessionArchivePolicy(["bug"], [], null, 1)),
+                "A file that cannot be read is not written over.");
+        });
+    }
+
     private static void WithStore(Action<CodeAltaConfigStore, string> action)
     {
         var root = Path.Combine(Path.GetTempPath(), "codealta-archive-policies-" + Guid.NewGuid().ToString("N"));

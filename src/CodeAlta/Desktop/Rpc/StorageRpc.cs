@@ -8,7 +8,10 @@ using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
 
-/// <summary>Owned-host storage settings and metadata measurement. No RPC accepts a path or deletes data.</summary>
+/// <summary>
+/// Owned-host storage settings and metadata measurement, and the archive policies of sessions of the user's file and of
+/// the file of a project. No RPC accepts a path or deletes data.
+/// </summary>
 [NeoRpcService("storage", Version = 1)]
 internal sealed class StorageService
 {
@@ -18,6 +21,7 @@ internal sealed class StorageService
     private readonly string? _epoch;
     private readonly IStartupScratchpadCleanup? _scratchpadCleanup;
     private readonly SessionRetentionService? _retention;
+    private readonly ProjectCatalog? _projects;
     private readonly SemaphoreSlim _settingsGate = new(1, 1);
 
     internal StorageService() { }
@@ -28,8 +32,13 @@ internal sealed class StorageService
         : this(options, epoch, scratchpadCleanup, null) { }
 
     internal StorageService(CatalogOptions options, string epoch, IStartupScratchpadCleanup? scratchpadCleanup,
-        SessionRetentionService? retention)
+        SessionRetentionService? retention) : this(options, epoch, scratchpadCleanup, retention, null) { }
+
+    /// <param name="projects">The projects whose archive policies the page reads and changes; null for those of the user alone.</param>
+    internal StorageService(CatalogOptions options, string epoch, IStartupScratchpadCleanup? scratchpadCleanup,
+        SessionRetentionService? retention, ProjectCatalog? projects)
     {
+        _projects = projects;
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(epoch);
         _config = new(options);
@@ -78,6 +87,102 @@ internal sealed class StorageService
         }
         finally { _settingsGate.Release(); }
     }
+
+    /// <summary>
+    /// Reads the archive policies of sessions: those of the user's file, then those of the file of the project named,
+    /// each in the order of its file.
+    /// </summary>
+    [NeoRpcMethod("archivePolicies")]
+    public async Task<StorageArchivePoliciesResponse> ArchivePoliciesAsync(StorageArchivePoliciesRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } status) return new(status, []);
+        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (project.Status != "ok") return new(project.Status, []);
+        return await Task.Run(() => ReadArchivePolicies(project.Root), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Adds an archive policy to the user's file (<c>Global</c>) or to the file of the project named (<c>Project</c>); a
+    /// policy the file already has is not written twice.
+    /// </summary>
+    [NeoRpcMethod("addArchivePolicy")]
+    public Task<StorageArchivePoliciesResponse> AddArchivePolicyAsync(StorageArchivePolicyRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Policy is not { } wanted || !SessionArchivePolicy.TryRead(Document(wanted), out var policy, out _))
+            return Task.FromResult(new StorageArchivePoliciesResponse(Refuse(request.ExpectedEpoch) ?? "invalid", []));
+        return ChangeArchivePoliciesAsync(request, (root, _) => root is null ? _config!.AddGlobalSessionArchivePolicy(policy!) : _config!.AddProjectSessionArchivePolicy(root, policy!), cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes an archive policy from the user's file or from the file of the project named: the one written as the page
+    /// shows it, at the place the page shows it or wherever a change made meanwhile left it.
+    /// </summary>
+    [NeoRpcMethod("removeArchivePolicy")]
+    public Task<StorageArchivePoliciesResponse> RemoveArchivePolicyAsync(StorageArchivePolicyRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Policy is not { } shown) return Task.FromResult(new StorageArchivePoliciesResponse(Refuse(request.ExpectedEpoch) ?? "invalid", []));
+        return ChangeArchivePoliciesAsync(request, (root, index) => root is null
+            ? _config!.RemoveGlobalSessionArchivePolicy(index, Document(shown))
+            : _config!.RemoveProjectSessionArchivePolicy(root, index, Document(shown)), cancellationToken);
+    }
+
+    private async Task<StorageArchivePoliciesResponse> ChangeArchivePoliciesAsync(StorageArchivePolicyRequest request, Func<string?, int, SessionArchivePolicyEdit> change,
+        CancellationToken cancellationToken)
+    {
+        if (Refuse(request.ExpectedEpoch) is { } status) return new(status, []);
+        if (request.Scope is not ("Global" or "Project") || request.Scope == "Project" && request.ProjectId is null) return new("invalid", []);
+        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (project.Status != "ok") return new(project.Status, []);
+        await _settingsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var edit = change(request.Scope == "Project" ? project.Root : null, request.Policy?.Index ?? -1);
+                    // A policy that is there already, or gone already, is what the page asked for: it reads the list again.
+                    return edit.Status == SessionArchivePolicyEdit.Full ? new StorageArchivePoliciesResponse("full", []) : ReadArchivePolicies(project.Root);
+                }
+                catch (InvalidDataException) { return new StorageArchivePoliciesResponse("config_invalid", []); }
+                catch (Exception exception) when (IsConfigurationFailure(exception)) { return new StorageArchivePoliciesResponse("write_failed", []); }
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally { _settingsGate.Release(); }
+    }
+
+    private StorageArchivePoliciesResponse ReadArchivePolicies(string? projectRoot)
+    {
+        try
+        {
+            var policies = _config!.LoadGlobalSessionArchivePolicyEntries().Select(static (entry, index) => Policy("Global", index, entry)).ToList();
+            if (projectRoot is not null) policies.AddRange(_config.LoadProjectSessionArchivePolicyEntries(projectRoot).Select(static (entry, index) => Policy("Project", index, entry)));
+            return new("ok", policies);
+        }
+        // Parser exceptions can quote configuration contents. Do not send them to the renderer.
+        catch (InvalidDataException) { return new("config_invalid", []); }
+        catch (Exception exception) when (IsConfigurationFailure(exception)) { return new("read_failed", []); }
+    }
+
+    private async Task<(string Status, string? Root)> ResolveProjectAsync(string? projectId, CancellationToken cancellationToken)
+        => projectId is null ? ("ok", null)
+            : _projects is null ? ("project_unavailable", null)
+            : await SettingsProjectScope.ResolveRootAsync(_projects, projectId, cancellationToken).ConfigureAwait(false);
+
+    private static StorageArchivePolicy Policy(string scope, int index, SessionArchivePolicyEntry entry)
+        => new(scope, index, entry.Document.Labels ?? [], entry.Document.Automations ?? [], entry.Document.OlderThanDays, entry.Document.KeepLast, entry.Policy is not null);
+
+    private static CodeAltaSessionArchivePolicyDocument Document(StorageArchivePolicy policy) => new()
+    {
+        Labels = policy.Labels is { Count: > 0 } labels ? [.. labels.Take(256)] : null,
+        Automations = policy.Automations is { Count: > 0 } automations ? [.. automations.Take(256)] : null,
+        OlderThanDays = policy.OlderThanDays,
+        KeepLast = policy.KeepLast,
+    };
 
     /// <summary>Streams bounded metadata progress and a final measurement; closing it stops only this scan.</summary>
     [NeoRpcMethod("scan")]
@@ -208,6 +313,37 @@ internal sealed record StorageRequest(string? ExpectedEpoch);
 internal sealed record StoragePreferences(bool ClearScratchpadOnStartup, bool RetentionEnabled, int RetentionAmount, string RetentionUnit);
 internal sealed record StorageSettingsResponse(string Status, string? RootPath, StoragePreferences? Settings, string? Error);
 internal sealed record StorageSaveRequest(string? ExpectedEpoch, StoragePreferences? Settings);
+
+/// <summary>Asks for the archive policies of the user's file and of the file of a project.</summary>
+/// <param name="ExpectedEpoch">The host epoch the page believes it is talking to.</param>
+/// <param name="ProjectId">The project whose policies are listed after those of the user; null for those of the user alone.</param>
+internal sealed record StorageArchivePoliciesRequest(string? ExpectedEpoch, string? ProjectId);
+
+/// <summary>One archive policy as its file writes it.</summary>
+/// <param name="Scope"><c>Global</c> for the user's file, <c>Project</c> for the file of the project.</param>
+/// <param name="Index">Its place in its file, from 0.</param>
+/// <param name="Labels">The ids of the labels for sessions whose sessions it archives.</param>
+/// <param name="Automations">The automations whose runs it archives, by their name or their id.</param>
+/// <param name="OlderThanDays">The days of inactivity after which a session is archived; null for no age.</param>
+/// <param name="KeepLast">How many of the most recent sessions are kept; null for no such number.</param>
+/// <param name="Applied">False for a policy the file writes that is not applied.</param>
+internal sealed record StorageArchivePolicy(string Scope, int Index, IReadOnlyList<string> Labels, IReadOnlyList<string> Automations, int? OlderThanDays, int? KeepLast,
+    bool Applied);
+
+/// <summary>The archive policies now, or why they were not read or changed.</summary>
+/// <param name="Status">
+/// <c>ok</c>; <c>invalid</c> for a policy that names no session or no time; <c>full</c> for a file that holds as many policies as
+/// are read; <c>config_invalid</c>, <c>read_failed</c> or <c>write_failed</c> for the file; else the refusal of the project.
+/// </param>
+/// <param name="Policies">The policies of the user's file, then those of the project.</param>
+internal sealed record StorageArchivePoliciesResponse(string Status, IReadOnlyList<StorageArchivePolicy> Policies);
+
+/// <summary>Asks to add or to remove an archive policy.</summary>
+/// <param name="ExpectedEpoch">The host epoch the page believes it is talking to.</param>
+/// <param name="ProjectId">The project the page shows; null for none.</param>
+/// <param name="Scope"><c>Global</c> for the user's file, <c>Project</c> for the file of the project.</param>
+/// <param name="Policy">The policy to add, or the one to remove as the page shows it.</param>
+internal sealed record StorageArchivePolicyRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, StorageArchivePolicy? Policy);
 internal sealed record StorageCategory(string Id,
     [property: NeoRpcInt64(NeoRpcInt64Policy.String), JsonConverter(typeof(NeoRpcInt64JsonConverter))] long Bytes,
     [property: NeoRpcInt64(NeoRpcInt64Policy.String), JsonConverter(typeof(NeoRpcInt64JsonConverter))] long FileCount);

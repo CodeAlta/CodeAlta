@@ -132,6 +132,26 @@ public sealed class DesktopSettingsTests
     }
 
     [TestMethod]
+    public void AChangeOfAListOfItems_MadeByACommandOfItsOwn_IsToldToTheWindow()
+    {
+        using var fixture = Fixture.Create();
+        var events = new List<SettingsEvent>();
+        using var watch = fixture.Settings.Watch(null, events.Add);
+        var policies = fixture.Catalog.Find("sessions.archive_policies")!;
+        Assert.AreEqual((AltaSettingKinds.Collection, AltaSettingAccess.ReadWrite, "alta session archive-policy", "storage"), (policies.Kind, policies.Agents, policies.ManagedBy, policies.Page));
+
+        fixture.Settings.Announce("sessions.archive_policies", Value("""[{"labels":["audit"]}]"""), Value("[]"), Agent);
+        var told = events.Single();
+        Assert.AreEqual(("changed", "sessions.archive_policies", """[{"labels":["audit"]}]""", "[]", "agent", "session-1"), (told.Kind, told.Id, told.Value, told.Previous, told.Origin, told.SessionId));
+
+        // Nothing changed, an unknown list, or a change of the window itself: the window is not told.
+        fixture.Settings.Announce("sessions.archive_policies", Value("[]"), Value("[]"), Agent);
+        fixture.Settings.Announce("no.such_list", Value("[1]"), Value("[]"), Agent);
+        fixture.Settings.Announce("sessions.archive_policies", Value("[1]"), Value("[]"), AltaSettingOrigin.Window);
+        Assert.HasCount(1, events);
+    }
+
+    [TestMethod]
     public async Task Agents_ChangePreferences_ButNeverWhatProtectsTheUser_AndEachChangeIsTold()
     {
         using var fixture = Fixture.Create();

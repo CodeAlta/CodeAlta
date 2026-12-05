@@ -176,6 +176,14 @@ internal sealed class DesktopSettings : IAltaSettings
     }
 
     /// <inheritdoc />
+    public void Announce(string id, JsonElement value, JsonElement previous, AltaSettingOrigin origin)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        ArgumentNullException.ThrowIfNull(origin);
+        if (Find(id, null) is { } setting && !SettingValues.Same(value, previous)) Announce(setting, new(AltaSettingStatus.Ok, value, previous, null), null, origin);
+    }
+
+    /// <inheritdoc />
     public bool Open(string? page, string? id, string? callerSessionId)
     {
         var setting = id is null ? null : Find(id, null);

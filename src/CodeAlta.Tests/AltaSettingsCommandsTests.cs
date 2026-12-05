@@ -233,6 +233,10 @@ public sealed class AltaSettingsCommandsTests
             return new(new AltaSettingWrite(AltaSettingStatus.Ok, wanted, previous, null));
         }
 
+        public List<(string Id, string Value, string Previous, AltaSettingOrigin Origin)> Announced { get; } = [];
+
+        public void Announce(string id, JsonElement value, JsonElement previous, AltaSettingOrigin origin) => Announced.Add((id, value.GetRawText(), previous.GetRawText(), origin));
+
         public bool Open(string? page, string? id, string? callerSessionId)
         {
             if (!HasWindow) return false;

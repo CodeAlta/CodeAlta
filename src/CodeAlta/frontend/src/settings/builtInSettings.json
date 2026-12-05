@@ -293,6 +293,8 @@
     { "id": "storage.session_retention.unit", "page": "storage", "section": "Automatic cleanup", "label": "Retention unit", "keywords": ["retention"],
       "kind": "choice", "choices": [{ "value": "days", "label": "days" }, { "value": "weeks", "label": "weeks" }, { "value": "months", "label": "months" }, { "value": "years", "label": "years" }],
       "default": "months", "owner": "host", "agents": "read", "applies": "nextStart" },
+    { "id": "sessions.archive_policies", "page": "storage", "section": "Automatic cleanup", "label": "Archive policies", "keywords": ["archive", "policy", "label", "automation", "cleanup", "old sessions"],
+      "kind": "collection", "owner": "host", "agents": "readWrite", "managedBy": "alta session archive-policy" },
     { "id": "mcp_host.server", "page": "mcpHost", "section": "CodeAlta MCP server", "label": "Run the MCP server", "keywords": ["mcp", "remote", "automation"],
       "kind": "boolean", "default": true, "owner": "host", "agents": "read", "writable": false },
     { "id": "mcp_host.tailnet", "page": "mcpHost", "section": "CodeAlta MCP server", "label": "Listen on the Tailscale network", "keywords": ["tailscale", "remote", "network"],

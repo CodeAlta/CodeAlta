@@ -74,6 +74,17 @@
 .storage-table tr[data-empty] { color: var(--muted); }
 .storage-table tr[data-empty] .storage-swatch { opacity: .35; }
 
+/* The archive policies: their name, one line per policy, then the row that adds one. */
+.storage-settings .storage-archive-policies.settings-field { grid-template-columns: minmax(0, 1fr); }
+.storage-archive-policy-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.storage-archive-policy-list li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }
+.storage-archive-policy-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.storage-archive-policy-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.storage-archive-policy-add > .bp6-html-select { flex: 1 1 120px; min-width: 0; }
+.storage-archive-policy-add > .bp6-numeric-input { flex: 0 1 108px; min-width: 0; }
+.storage-archive-policy-add > .bp6-numeric-input .bp6-input-group { flex: 1 1 auto; width: auto; min-width: 0; }
+.storage-archive-policy-add > .bp6-numeric-input .bp6-input { width: 100%; }
+
 /* A narrow page: the retention controls go under their name. */
 @container (max-width: 400px) {
   .storage-settings .storage-retention.settings-field { grid-template-columns: minmax(0, 1fr); }

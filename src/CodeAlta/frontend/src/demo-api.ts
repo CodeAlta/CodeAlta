@@ -193,6 +193,9 @@ export const fleetServer = Object.freeze({ status: async () => ({ status: "unava
 export const storage = Object.freeze({
   readSettings: async () => ({ status: "unavailable", rootPath: null, settings: null, error: null }),
   saveSettings: async () => ({ status: "unavailable", rootPath: null, settings: null, error: null }),
+  archivePolicies: async () => ({ status: "unavailable", policies: [] }),
+  addArchivePolicy: async () => ({ status: "unavailable", policies: [] }),
+  removeArchivePolicy: async () => ({ status: "unavailable", policies: [] }),
   scan: async () => (async function* () { yield { status: "unavailable", snapshot: null, processedFiles: "0", processedDirectories: "0" }; })(),
   watchMaintenance: unavailable,
   watchRetention: unavailable,

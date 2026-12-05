@@ -1274,7 +1274,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     }));
                     chrome.AddHandlers(builder);
                     var configStore = new CodeAltaConfigStore(catalog);
-                    builder.AddStorageService(new StorageService(catalog, epoch, host.StartupScratchpadCleanup, retention.Service));
+                    builder.AddStorageService(new StorageService(catalog, epoch, host.StartupScratchpadCleanup, retention.Service, host.ProjectCatalog));
                     // The proxy: saved, applied at once, and checked through settings not saved yet.
                     builder.AddNetworkService(options.Network is { Sandboxed: false } ownedNetwork
                         ? new NetworkService(catalog, ownedNetwork, epoch)

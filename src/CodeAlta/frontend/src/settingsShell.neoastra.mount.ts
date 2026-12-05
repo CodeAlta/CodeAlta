@@ -25,6 +25,7 @@ export const storage = {
   readSettings: async () => ({ status: "ok", rootPath: "/fixture/.alta", error: null,
     settings: { clearScratchpadOnStartup: true, retentionEnabled: true, retentionAmount: 3, retentionUnit: "months" } }),
   saveSettings: unavailable,
+  archivePolicies: async () => ({ status: "ok", policies: [] }), addArchivePolicy: unavailable, removeArchivePolicy: unavailable,
   scan: async () => ({ status: "ok", snapshot: { rootPath: "/fixture/.alta", totalBytes: "0", completedAt: "2026-10-10T00:00:00Z",
     categories: [], skippedLinks: "0", skippedEntries: "0", isPartial: false } }),
 };
