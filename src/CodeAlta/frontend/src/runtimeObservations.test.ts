@@ -193,56 +193,82 @@ test("what a panel said last stays when it stops watching, until a refresh reads
   assert.equal(sessionRunning(owner.getSnapshot(), other), false);
 });
 
-test("a refresh that is being read keeps the last report of a panel over the answer it already holds", async () => {
+test("a refresh that is being read keeps the last report of a panel over an answer asked before it", async () => {
   const waiting = new Map<string, (value: SessionRuntimeScopedResponse) => void>();
   const asked = new Map<string, () => void>();
   const owner = createRuntimeObservations(request => new Promise(resolve => { waiting.set(request.sessionId, resolve); asked.get(request.sessionId)?.(); }));
   const untilAsked = (id: string) => waiting.has(id) ? Promise.resolve() : new Promise<void>(resolve => asked.set(id, resolve));
-  const one = target("one").tab, two = target("two").tab;
+  const one = target("one").tab, two = target("two").tab, three = target("three").tab;
+  const running = (tab: typeof one) => sessionRunning(owner.getSnapshot(), tab);
   const reading = owner.refresh([target("one"), target("two"), target("three")]);
   await untilAsked("one"); waiting.get("one")!(idle("one"));
   await untilAsked("two");
-  // Both sessions start a run and go behind another tab, after the answer for the first and before the one for the second.
-  owner.setLive(one, true); owner.setLive(one, null);
-  owner.setLive(two, true); owner.setLive(two, null);
-  assert.equal(sessionRunning(owner.getSnapshot(), one), true);
+  // The three sessions start a run and go behind another tab: after the answer for the first, while the host is asked
+  // about the second, and before it is asked about the third.
+  for (const tab of [one, two, three]) { owner.setLive(tab, true); owner.setLive(tab, null); }
+  assert.deepEqual([one, two, three].map(running), [true, true, true]);
   waiting.get("two")!(idle("two"));
   await untilAsked("three");
-  assert.equal(sessionRunning(owner.getSnapshot(), one), true, "the answer read before the report does not hide it");
-  assert.equal(sessionRunning(owner.getSnapshot(), two), false, "the answer read after the report replaces it");
+  assert.equal(running(one), true, "the answer read before the report does not hide it");
+  assert.equal(running(two), true, "nor does the answer that was asked for before the report: the host may have answered before the run");
   waiting.get("three")!(idle("three")); await reading;
-  assert.equal(sessionRunning(owner.getSnapshot(), one), true);
+  assert.equal(running(three), false, "the answer asked for after the report replaces it");
+  assert.deepEqual([one, two].map(running), [true, true]);
+  // The next refresh asks after both reports.
   waiting.clear();
-  const next = owner.refresh([target("one")]);
-  await untilAsked("one"); waiting.get("one")!(idle("one")); await next;
-  assert.equal(sessionRunning(owner.getSnapshot(), one), false);
+  const next = owner.refresh([target("one"), target("two")]);
+  await untilAsked("one"); waiting.get("one")!(idle("one"));
+  await untilAsked("two"); waiting.get("two")!(idle("two")); await next;
+  assert.deepEqual([one, two].map(running), [false, false]);
+});
+
+test("the answer of the host is the row behind a panel that reported while the host was asked and still watches", async () => {
+  let release!: (value: SessionRuntimeScopedResponse) => void;
+  const owner = createRuntimeObservations(() => new Promise(resolve => { release = resolve; }));
+  const tab = target().tab;
+  // The panel reports while the host is asked, and goes on watching: its report wins while it does, and the answer is the row behind it.
+  const reading = owner.refresh([target()]);
+  owner.setLive(tab, false);
+  release(reply()); await reading;
+  assert.equal(sessionRunning(owner.getSnapshot(), tab), false);
+  assert.equal(owner.getSnapshot().rows.get(tabKey(tab))?.label, "Observed active run");
 });
 
 test("the last report of a panel says nothing of another host", async () => {
   const owner = createRuntimeObservations(async () => reply());
-  const tab = target().tab;
+  const tab = target().tab, other = target("other").tab;
   await owner.refresh([target()]);
   owner.setLive(tab, true);
+  // A session the host was never asked about has no row to say that it is of the host of before.
+  owner.setLive(other, true);
   owner.invalidate();
-  owner.setLive(tab, null);
-  assert.equal(sessionRunning(owner.getSnapshot(), tab), false);
-  assert.equal(owner.getSnapshot().rows.get(tabKey(tab))?.stale, true);
+  owner.setLive(tab, null); owner.setLive(other, null);
+  for (const value of [tab, other]) {
+    assert.equal(sessionRunning(owner.getSnapshot(), value), false);
+    assert.equal(owner.getSnapshot().rows.get(tabKey(value))?.stale, true);
+  }
+  assert.deepEqual([...owner.getRunning()], []);
+  // A report made with the new host is one of that host.
+  owner.setLive(other, true); owner.setLive(other, null);
+  assert.equal(sessionRunning(owner.getSnapshot(), other), true);
 });
 
-test("a poll reads the sessions that run first, then the open tabs, then the others", async () => {
+test("a refresh reads the sessions that run first, then its groups in their order, each session once", async () => {
   const owner = createRuntimeObservations(async request => reply(request.sessionId));
   const tabs = (from: number, count: number) => Array.from({ length: count }, (_, index) => target(String(from + index)).tab);
   const ids = (order: readonly { sessionId: string }[]) => order.map(tab => tab.sessionId);
-  const open = tabs(100, 3), others = [...tabs(0, 40), ...open];
-  assert.deepEqual(ids(runtimePollOrder(owner.getSnapshot(), open, others)).slice(0, 5), ["100", "101", "102", "0", "1"]);
-  assert.equal(runtimePollOrder(owner.getSnapshot(), open, others).length, 43, "each session once");
+  // As the window polls: the sessions listed in the selected scope, the open tabs, then every session.
+  const listed = tabs(0, 2), open = [...tabs(100, 3), listed[1]], all = [...tabs(0, 40), ...open];
+  assert.deepEqual(ids(runtimePollOrder(owner.getSnapshot(), [listed, open, all])).slice(0, 7), ["0", "1", "100", "101", "102", "2", "3"]);
+  assert.equal(runtimePollOrder(owner.getSnapshot(), [listed, open, all]).length, 43);
   // A session without a tab runs, far down the list, and so does an open one behind another tab.
-  owner.setLive(others[39], true); owner.setLive(others[39], null);
+  owner.setLive(all[39], true); owner.setLive(all[39], null);
   owner.setLive(open[2], true); owner.setLive(open[2], null);
-  const order = runtimePollOrder(owner.getSnapshot(), open, others);
-  assert.deepEqual(ids(order).slice(0, 5), ["102", "39", "100", "101", "0"]);
-  // Within the rows of a poll, they keep their spinner; once the host says they stopped, they give their place back.
+  const order = runtimePollOrder(owner.getSnapshot(), [listed, open, all]);
+  assert.deepEqual(ids(order).slice(0, 6), ["102", "39", "0", "1", "100", "101"]);
+  assert.equal(order.length, 43);
+  // Within the rows of a refresh they keep their spinner, which a refresh that left them out would end.
   await owner.refresh(order.map(tab => target(tab.sessionId)));
-  assert.equal(sessionRunning(owner.getSnapshot(), others[39]), true);
+  assert.equal(sessionRunning(owner.getSnapshot(), all[39]), true);
   assert.equal(owner.getSnapshot().rows.size, maximumRuntimeRows);
 });

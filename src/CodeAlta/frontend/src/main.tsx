@@ -77,7 +77,7 @@ import { ActivityRail } from "./ActivityRail";
 import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, dockNodeName, draftNodeId, frontDockNodeIds, hasTransientDraft, paneNodeIds, revealBesideTab, sessionDraftNodeId, sessionNodeId, sessionTabPresentation, type SessionTabView } from "./sessionTabLayout";
 import { createReferencePopupLifetime } from "./referencePopup";
 import { SessionBrowser, type ArchivedSessionControls, type CheckedSessionControls } from "./SavedSessionBrowser";
-import { createRuntimeObservations, maximumRuntimeRows, runtimePollOrder, runtimeTarget } from "./runtimeObservations";
+import { createRuntimeObservations, runtimePollOrder, runtimeTarget } from "./runtimeObservations";
 import { archiveScopeCurrent, createProjectArchive, type ArchiveScope } from "./projectArchive";
 import { useProjectArchiveQuestion } from "./explorer/ProjectArchiveQuestion";
 import { createProjectDeletion, projectDeleteCurrent, type ProjectDeleteTarget } from "./projectDeletion";
@@ -2847,8 +2847,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const enabled = owned && !!currentHostEpoch.current && !!mutation?.capability.canMutate() && !settingsVisible.current && currentView.current === "workspace";
     return { store: runtimeObservations, enabled, canObserve: (tab: SessionTab) => !!runtimeTarget(currentSnapshot.current, tab, currentHostEpoch.current ?? undefined), refresh: (requested: readonly SessionTab[]) => {
       if (!enabled || settingsVisible.current || currentView.current !== "workspace") return;
-      const targets = requested.slice(0, maximumRuntimeRows).map(tab => runtimeTarget(currentSnapshot.current, tab, currentHostEpoch.current ?? undefined)).filter(target => target !== null);
-      return runtimeObservations.refresh(targets, requested.length - targets.length);
+      // A refresh replaces every row, and only a refresh ends the spinner of a session no pane watches: the sessions
+      // shown as running are read first, with the ones asked for, whoever asks.
+      const running = runtimeObservations.getRunning();
+      const order = runtimePollOrder(runtimeObservations.getSnapshot(), [requested, polledTabs().filter(tab => running.has(tabKey(tab)))]);
+      const targets = order.map(tab => runtimeTarget(currentSnapshot.current, tab, currentHostEpoch.current ?? undefined)).filter(target => target !== null);
+      return runtimeObservations.refresh(targets, order.length - targets.length);
     } };
   }
 
@@ -3064,17 +3068,20 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   useEffect(() => { void readWanted.current(); }, [wantedKeyNow]);
   // Whether the list shown was read with what is needed now: a search that finds nothing has then looked everywhere.
   const wantsServed = !snapshot?.sessionsTruncated || servedWants.get(snapshot) === wantedKeyNow;
-  const autoStatusRefresh = useRef<() => Promise<void> | undefined>(() => undefined);
-  autoStatusRefresh.current = () => {
-    if (!snapshot || document.visibilityState === "hidden") return;
-    const observable = (rows: readonly (typeof snapshot.sessions)[number][]) => rows.flatMap(row => {
+  // What the poll reads, in the order its limit of rows cuts: the sessions listed in the selected scope, the open tabs
+  // (a run can start behind another tab), the sessions listed in the expanded scopes, then the rest.
+  const polledTabs = (): SessionTab[] => {
+    if (!snapshot) return [];
+    return [...visibleSessions, ...snapshot.sessions.filter(row => tabs.open.some(tab => tab.sessionId === row.id)),
+      ...[...openScopes.values()].flatMap(scope => listedSessions(scope.entries).map(row => row.session)), ...snapshot.sessions].flatMap(row => {
       const tab = selectedTab(snapshot, row.scopeKind === "project" ? row.projectId : null, row.id);
       return tab && runtimeTarget(snapshot, tab, status?.hostEpoch ?? undefined) ? [tab] : [];
     });
-    // After the sessions that run and the open tabs: the sessions listed in the selected scope and in the expanded ones, then the rest.
-    const observed = runtimePollOrder(runtimeObservations.getSnapshot(), observable(snapshot.sessions.filter(row => tabs.open.some(tab => tab.sessionId === row.id))),
-      observable([...visibleSessions, ...[...openScopes.values()].flatMap(scope => listedSessions(scope.entries).map(row => row.session)), ...snapshot.sessions]));
-    return runtimeObservationControls().refresh(observed);
+  };
+  const autoStatusRefresh = useRef<() => Promise<void> | undefined>(() => undefined);
+  autoStatusRefresh.current = () => {
+    if (!snapshot || document.visibilityState === "hidden") return;
+    return runtimeObservationControls().refresh(polledTabs());
   };
   // What runs is observed per session, whatever is selected, listed or open: only another host makes the observations
   // stale, before the refresh below asks it. Otherwise every running spinner of the sidebar would hide until the next poll.
