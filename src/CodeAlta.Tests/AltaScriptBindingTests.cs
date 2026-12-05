@@ -377,6 +377,9 @@ public sealed class AltaScriptBindingTests
         var services = new AltaServiceCollection()
             .Add(new CatalogOptions { GlobalRoot = root.Path })
             .Add(new CodeAlta.Artifacts.ArtifactService(new() { Types = static () => [] }))
+            // `artifact open` and `artifact view` are commands of a host with a window only.
+            .Add<IAltaArtifactView>(new NoArtifactWindow())
+            .Add<IAltaArtifactLiveViews>(new NoArtifactWindow())
             .Add(registry);
         var dispatcher = new AltaCommandDispatcher(registry, services);
         var described = dispatcher.Describe(AltaCallerIdentity.Cli, root.Path);
@@ -417,5 +420,26 @@ public sealed class AltaScriptBindingTests
         var opFn = binding.Functions.Single(static f => f.Path == "alta.artifact.op");
         Assert.AreEqual("ArtifactOperation", opFn.ResultType);
         Assert.IsFalse((opFn.InputSchemaJson ?? "").Contains("\"stdin\":{\"type\":\"string\"", StringComparison.Ordinal), "JSON stdin must accept plain JS objects, not only strings.");
+    }
+
+    // Stands for a host with a window, so that its commands are in the tree: no test here runs them.
+    private sealed class NoArtifactWindow : IAltaArtifactView, IAltaArtifactLiveViews
+    {
+        public bool Show(string folder, string? title, string? projectId, string? callerSessionId) => false;
+
+        public ValueTask<IReadOnlyList<ArtifactLiveViewInfo>> ListAsync(string? callerSessionId, CancellationToken cancellationToken)
+            => ValueTask.FromResult<IReadOnlyList<ArtifactLiveViewInfo>>([]);
+
+        public ValueTask<ArtifactLiveViewState?> GetStateAsync(string folder, string? callerSessionId, CancellationToken cancellationToken)
+            => ValueTask.FromResult<ArtifactLiveViewState?>(null);
+
+        public ValueTask<ArtifactLiveViewState?> WaitUntilOpenAsync(string folder, TimeSpan timeout, string? callerSessionId, CancellationToken cancellationToken)
+            => ValueTask.FromResult<ArtifactLiveViewState?>(null);
+
+        public ValueTask<ArtifactLiveViewActionResult> InvokeAsync(string folder, string action, string? inputJson, TimeSpan timeout, string? callerSessionId, CancellationToken cancellationToken)
+            => ValueTask.FromResult(new ArtifactLiveViewActionResult("notOpen"));
+
+        public ValueTask<ArtifactLiveViewActionResult> CloseAsync(string folder, TimeSpan timeout, string? callerSessionId, CancellationToken cancellationToken)
+            => ValueTask.FromResult(new ArtifactLiveViewActionResult("notOpen"));
     }
 }

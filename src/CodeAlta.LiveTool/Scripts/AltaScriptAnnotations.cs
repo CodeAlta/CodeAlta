@@ -400,27 +400,27 @@ internal static class AltaScriptAnnotations
 
         ["artifact pull"] = new()
         {
-            Required = ["ref"],
+            Required = ["store-ref"],
             Stdin = AltaStdinKind.None,
             Result = "ArtifactDetail",
         },
 
-        ["artifact font list"] = new()
+        ["artifact font search"] = new()
         {
             Stdin = AltaStdinKind.None,
             Result = "AltaRecord[]",
         },
 
-        ["artifact font preview"] = new()
+        ["artifact font list"] = new()
         {
-            Required = ["fontId"],
+            Required = ["ref"],
             Stdin = AltaStdinKind.None,
-            Result = "AltaRecord",
+            Result = "AltaRecord[]",
         },
 
         ["artifact font install"] = new()
         {
-            Required = ["ref", "fontId"],
+            Required = ["ref", "font-id"],
             Stdin = AltaStdinKind.None,
             Result = "AltaRecord",
         },
