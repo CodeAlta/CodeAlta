@@ -25,9 +25,8 @@ internal static class ClaudeCodeExternalTurns
     /// streamed, or the last answer of a turn, which it sometimes leaves out altogether. When nothing in the transcript
     /// holds that leaf, the turns are followed from the last assistant entry the session recorded
     /// (<see cref="ClaudeCodeProviderState.Anchor"/>); the results of the calls of that entry, which the session holds
-    /// already, are left out. When the anchor is not written either, they are followed from the last entry the previous
-    /// read found (<see cref="ClaudeCodeTranscriptPosition.Leaf"/>), and the turns the CLI of CodeAlta wrote since, which
-    /// the session holds, are left out.
+    /// already, are left out. If the last answer was never written, its preceding entry in the same turn can be used
+    /// instead. The last read's position is not evidence that the conversation continued from that answer.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="state"/> is null.</exception>
@@ -82,8 +81,24 @@ internal static class ClaudeCodeExternalTurns
         var position = positions?.Choose(persisted.SessionId, persisted.Position, leaf) ?? persisted.Position;
         var result = ClaudeCodeTranscriptReader.ReadAfter(path, leaf, position, cancellationToken);
         var fromAnchor = false;
-        var fromWritten = false;
-        if (result.Status == ClaudeCodeTranscriptReadStatus.LeafNotFound &&
+        var fromBeforeAnswer = false;
+        if (persisted.UnwrittenAnswer is { } unwritten && result.Status == ClaudeCodeTranscriptReadStatus.Read &&
+            result.Turns is [{ } leading, ..] && leading is { TriggerText: null, Compaction: null } &&
+            !leading.Messages.Any(static message => message.Role == AgentConversationRole.User) &&
+            (string.Equals(leading.FirstUuid, unwritten, StringComparison.Ordinal) ||
+             string.Equals(leading.LastUuid, unwritten, StringComparison.Ordinal)))
+        {
+            // The session already holds this answer. If the CLI flushed it since the last read, follow from it
+            // rather than adding it to the journal as an answer made outside CodeAlta.
+            var late = ClaudeCodeTranscriptReader.ReadAfter(path, unwritten, null, cancellationToken, requireWrittenEntry: true);
+            if (late.Status == ClaudeCodeTranscriptReadStatus.Read && string.Equals(late.Leaf, result.Leaf, StringComparison.Ordinal))
+            {
+                result = late;
+                persisted = persisted with { Leaf = unwritten, Anchor = unwritten, UnwrittenAnswer = null };
+            }
+        }
+
+        if (result.Status == ClaudeCodeTranscriptReadStatus.LeafNotFound && persisted.UnwrittenAnswer is null &&
             persisted.Anchor is { } anchor && !string.Equals(anchor, leaf, StringComparison.Ordinal))
         {
             var anchored = ClaudeCodeTranscriptReader.ReadAfter(path, anchor, position, cancellationToken);
@@ -94,16 +109,18 @@ internal static class ClaudeCodeExternalTurns
             }
         }
 
-        // Neither the leaf nor the anchor was written (the CLI left out the last answer of a turn): nothing was changed
-        // outside CodeAlta when only the CLI of CodeAlta wrote after the last entry a read found.
-        if (result.Status == ClaudeCodeTranscriptReadStatus.LeafNotFound && persisted.Position is { Leaf: { } written } recorded &&
-            !string.Equals(written, leaf, StringComparison.Ordinal) && !string.Equals(written, persisted.Anchor, StringComparison.Ordinal))
+        // The entry before this answer was sent or seen in the same turn. A generic read position can be from a
+        // previous turn, and an entrypoint identifies a kind of client, not the session that sent the prompt.
+        if (result.Status == ClaudeCodeTranscriptReadStatus.LeafNotFound && persisted.BeforeAnswer is { } before &&
+            string.Equals(leaf, persisted.Anchor, StringComparison.Ordinal) &&
+            !WasReadAt(persisted.Position, leaf) && !WasReadAt(position, leaf))
         {
-            var followed = ClaudeCodeTranscriptReader.ReadAfter(path, written, recorded, cancellationToken);
-            if (followed.Status is ClaudeCodeTranscriptReadStatus.Read or ClaudeCodeTranscriptReadStatus.Unchanged)
+            var followed = ClaudeCodeTranscriptReader.ReadAfter(path, before, null, cancellationToken, requireWrittenEntry: true);
+            if (followed.Status == ClaudeCodeTranscriptReadStatus.Read && DoesNotReplayPartialAnswer(followed.Turns))
             {
                 result = followed;
-                fromWritten = true;
+                persisted = persisted with { Leaf = before, Anchor = before, BeforeAnswer = null, UnwrittenAnswer = leaf };
+                fromBeforeAnswer = true;
             }
         }
 
@@ -112,7 +129,7 @@ internal static class ClaudeCodeExternalTurns
         {
             case ClaudeCodeTranscriptReadStatus.Missing:
                 return AgentExternalTurns.Missing;
-            case ClaudeCodeTranscriptReadStatus.Unchanged when !fromAnchor && !fromWritten:
+            case ClaudeCodeTranscriptReadStatus.Unchanged when !fromAnchor:
                 return AgentExternalTurns.Unchanged;
             case ClaudeCodeTranscriptReadStatus.CannotFollow or ClaudeCodeTranscriptReadStatus.LeafNotFound:
                 // Nothing is appended: the conversation goes on from where the transcript is now, and what is written
@@ -125,19 +142,11 @@ internal static class ClaudeCodeExternalTurns
 
         var turns = new List<AgentExternalTurn>(result.Turns.Count);
         var entries = new List<string>(result.Turns.Count);
-        var ownTurnsFirst = fromWritten;
         foreach (var turn in result.Turns)
         {
-            if (ownTurnsFirst && turn.Entrypoint is null or ClaudeCodeSession.OwnEntrypoint)
-            {
-                // A turn of the session, which the journal holds: the turns made elsewhere are read after it.
-                persisted = persisted with { Leaf = turn.LastUuid, Anchor = turn.LastUuid };
-                continue;
-            }
-
-            ownTurnsFirst = false;
             IReadOnlyList<AgentConversationMessage> messages = turn.Messages;
-            if (fromAnchor && turns.Count == 0 && turn.Compaction is null && messages.FirstOrDefault()?.Role is AgentConversationRole.Tool)
+            if ((fromAnchor || fromBeforeAnswer) && turns.Count == 0 && turn.Compaction is null &&
+                messages.FirstOrDefault()?.Role is AgentConversationRole.Tool)
             {
                 // The results of the calls of the anchor: the session recorded a result for each of them already.
                 messages = [.. messages.SkipWhile(static message => message.Role is AgentConversationRole.Tool)];
@@ -175,12 +184,24 @@ internal static class ClaudeCodeExternalTurns
                         Assistants = persisted.Assistants + assistants,
                         Leaf = written == 0 ? persisted.Leaf : entries[written - 1],
                         Anchor = written == 0 ? persisted.Anchor : entries[written - 1],
+                        BeforeAnswer = null,
+                        UnwrittenAnswer = written == 0 ? persisted.UnwrittenAnswer : null,
                     }).ToJson();
                 }
 
                 return Follow(persisted, result, users, assistants).ToJson();
             });
     }
+
+    private static bool WasReadAt(ClaudeCodeTranscriptPosition? position, string leaf)
+        => position is not null && (string.Equals(position.Leaf, leaf, StringComparison.Ordinal) || string.Equals(position.Tail, leaf, StringComparison.Ordinal));
+
+    // An assistant before the next prompt may be another block of the answer the journal already holds. With no
+    // boundary there is no way to tell how much of that answer the CLI wrote; keep the cannot-follow notice.
+    private static bool DoesNotReplayPartialAnswer(IReadOnlyList<ClaudeCodeTranscriptTurn> turns)
+        => turns is not [{ Compaction: null, TriggerText: null } leading, ..] ||
+           leading.Messages.FirstOrDefault()?.Role == AgentConversationRole.User ||
+           !leading.Messages.Any(static message => message.Role == AgentConversationRole.Assistant);
 
     /// <summary>
     /// Reads the turns of a conversation Claude Code brought from the cloud into a new transcript (<c>--teleport</c>), to
@@ -271,6 +292,10 @@ internal static class ClaudeCodeExternalTurns
             Anchor = result.Leaf ?? persisted.Anchor,
             Position = result.Position ?? persisted.Position,
             Cost = result.TotalCostUsd ?? persisted.Cost,
+            BeforeAnswer = null,
+            UnwrittenAnswer = result.Status is ClaudeCodeTranscriptReadStatus.CannotFollow or ClaudeCodeTranscriptReadStatus.LeafNotFound
+                ? null
+                : persisted.UnwrittenAnswer,
         };
 
     internal static AgentExternalTurnOrigin ToOrigin(ClaudeCodeTranscriptOrigin origin)

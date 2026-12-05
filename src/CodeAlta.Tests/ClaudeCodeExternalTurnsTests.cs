@@ -255,7 +255,7 @@ public sealed class ClaudeCodeExternalTurnsTests
             transcript.User("u2", "a1", "Read the file.", "sdk-cli"),
             transcript.Assistant("a2", "u2", "msg_2", ToolUse("toolu_1", "Read", new JsonObject()), "sdk-cli"),
             transcript.ToolResult("r2", "a2", "toolu_1", "contents", "sdk-cli"));
-        var state = positioned with { Users = 2, Assistants = 3, Leaf = "a3", Anchor = "a3" };
+        var state = positioned with { Users = 2, Assistants = 3, Leaf = "a3", Anchor = "a3", BeforeAnswer = "a2" };
 
         var read = ClaudeCodeExternalTurns.Read(directory.Path, state, directory.Path, CancellationToken.None);
 
@@ -265,10 +265,21 @@ public sealed class ClaudeCodeExternalTurnsTests
         Assert.AreEqual((2, 3, "r2"), (after.Users, after.Assistants, after.Leaf), "It goes on from the last entry the CLI wrote.");
         Assert.AreEqual(AgentExternalTurnsStatus.Unchanged,
             ClaudeCodeExternalTurns.Read(directory.Path, after, directory.Path, CancellationToken.None).Status);
+
+        transcript.Append(transcript.Assistant("a3", "r2", "msg_3", Text("The last answer."), "sdk-cli"));
+        var late = ClaudeCodeExternalTurns.Read(directory.Path, after, directory.Path, CancellationToken.None);
+        Assert.AreEqual(AgentExternalTurnsStatus.Read, late.Status);
+        Assert.AreEqual(0, late.Turns.Count, "An answer flushed later is still the session's own answer.");
+        var afterLate = ClaudeCodeProviderState.Read(late.ProviderStateAfter!(0, 0, 0))!;
+        Assert.AreEqual((2, 3, "a3"), (afterLate.Users, afterLate.Assistants, afterLate.Leaf));
+        Assert.IsNull(afterLate.UnwrittenAnswer);
     }
 
     [TestMethod]
-    public void ALastAnswerTheCliNeverWrote_DoesNotHideTheTurnsMadeAfterIt()
+    [DataRow("claude-vscode", nameof(AgentExternalTurnOrigin.VsCode))]
+    [DataRow("sdk-cli", nameof(AgentExternalTurnOrigin.OtherApplication))]
+    [DataRow(null, nameof(AgentExternalTurnOrigin.Unknown))]
+    public void ALastAnswerTheCliNeverWrote_DoesNotHideTheTurnsMadeAfterIt(string? entrypoint, string origin)
     {
         using var directory = TestTempDirectory.Create();
         var transcript = Transcript.For(directory, "c1");
@@ -280,18 +291,118 @@ public sealed class ClaudeCodeExternalTurnsTests
         transcript.Append(
             transcript.User("u2", "a1", "Go on.", "sdk-cli"),
             transcript.Assistant("a2", "u2", "msg_2", Text("Went on."), "sdk-cli"),
-            // VS Code resumed the conversation at the last entry the CLI wrote.
-            transcript.User("u3", "a2", "From VS Code."),
-            transcript.Assistant("a4", "u3", "msg_4", Text("Answered there.")));
+            // Another client resumed the conversation at the last entry the CLI wrote.
+            transcript.User("u3", "a2", "From elsewhere.", entrypoint),
+            transcript.Assistant("a4", "u3", "msg_4", Text("Answered there."), entrypoint));
 
-        var read = ClaudeCodeExternalTurns.Read(
-            directory.Path, positioned with { Users = 2, Assistants = 2, Leaf = "a3", Anchor = "a3" }, directory.Path, CancellationToken.None);
+        var state = positioned with { Users = 2, Assistants = 2, Leaf = "a3", Anchor = "a3", BeforeAnswer = "a2" };
+        var positions = new ClaudeCodeTranscriptPositions();
+        var read = ClaudeCodeExternalTurns.Read(directory.Path, state, directory.Path, positions, CancellationToken.None);
 
         Assert.AreEqual(AgentExternalTurnsStatus.Read, read.Status);
         var turn = read.Turns.Single();
-        Assert.AreEqual(AgentExternalTurnOrigin.VsCode, turn.Origin);
+        Assert.AreEqual(origin, turn.Origin.ToString());
+        Assert.AreEqual("From elsewhere.", ((AgentMessagePart.Text)turn.Messages[0].Parts[0]).Value);
+        var reread = ClaudeCodeExternalTurns.Read(directory.Path, state, directory.Path, positions, CancellationToken.None);
+        Assert.AreEqual(1, reread.Turns.Count, "A read cached by the executor does not count as a journal write.");
         var after = ClaudeCodeProviderState.Read(read.ProviderStateAfter!(1, 1, 1))!;
         Assert.AreEqual((3, 3, "a4"), (after.Users, after.Assistants, after.Leaf));
+        Assert.AreEqual(AgentExternalTurnsStatus.Unchanged,
+            ClaudeCodeExternalTurns.Read(directory.Path, after, directory.Path, positions, CancellationToken.None).Status);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ALastAnswerRemovedFromTheTranscript_IsNotAnUnwrittenAnswer(bool keepPrompt)
+    {
+        using var directory = TestTempDirectory.Create();
+        var transcript = Transcript.For(directory, "c1");
+        var firstPrompt = transcript.User("u1", null, "first", "sdk-cli");
+        var firstAnswer = transcript.Assistant("a1", "u1", "msg_1", Text("Answer."), "sdk-cli");
+        transcript.Write(firstPrompt, firstAnswer);
+        var first = ClaudeCodeExternalTurns.Read(directory.Path, new ClaudeCodeProviderState("c1", 1, 1, Leaf: "a1", Anchor: "a1"), directory.Path, CancellationToken.None);
+        var positioned = ClaudeCodeProviderState.Read(first.ProviderStateAfter!(0, 0, 0))!;
+        var secondPrompt = transcript.User("u2", "a1", "Second.", "sdk-cli");
+        transcript.Append(secondPrompt, transcript.Assistant("a2", "u2", "msg_2", Text("Second answer."), "sdk-cli"));
+        var state = positioned with { Users = 2, Assistants = 2, Leaf = "a2", Anchor = "a2", BeforeAnswer = "u2" };
+        var positions = new ClaudeCodeTranscriptPositions();
+        if (keepPrompt)
+        {
+            var observed = ClaudeCodeExternalTurns.Read(directory.Path, state, directory.Path, positions, CancellationToken.None);
+            Assert.AreEqual(AgentExternalTurnsStatus.Read, observed.Status);
+            Assert.AreEqual("a2", positions.Choose("c1", state.Position, state.Leaf)?.Leaf);
+        }
+
+        // Either the whole turn was removed or its answer was seen on disk before disappearing.
+        transcript.Write(keepPrompt ? [firstPrompt, firstAnswer, secondPrompt] : [firstPrompt, firstAnswer]);
+
+        var read = ClaudeCodeExternalTurns.Read(directory.Path, state, directory.Path, positions, CancellationToken.None);
+        Assert.AreEqual(AgentExternalTurnsStatus.CannotFollow, read.Status);
+    }
+
+    [TestMethod]
+    public void FallbackDoesNotReplayAnAlreadyRecordedBlockOfAPartialAnswer()
+    {
+        using var directory = TestTempDirectory.Create();
+        var transcript = Transcript.For(directory, "c1");
+        transcript.Write(
+            transcript.User("u1", null, "First.", "sdk-cli"),
+            transcript.Assistant("a1", "u1", "msg_1", Text("The first block."), "sdk-cli"));
+        // A state may have the final block's UUID even if only an earlier block of that message was written.
+        var state = new ClaudeCodeProviderState("c1", 1, 1, Leaf: "a2", Anchor: "a2", BeforeAnswer: "u1");
+
+        var read = ClaudeCodeExternalTurns.Read(directory.Path, state, directory.Path, CancellationToken.None);
+
+        Assert.AreEqual(AgentExternalTurnsStatus.CannotFollow, read.Status);
+        Assert.AreEqual(0, read.Turns.Count, "Without a safe boundary, a partial answer must not be added a second time.");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ACompletedTurn_RecordsItsOwnPrecedingEntryForAnUnwrittenAnswer(bool afterTool)
+    {
+        using var directory = TestTempDirectory.Create();
+        var cli = new ClaudeCodeFakeCli { ConfigRoot = Path.Combine(directory.Path, "claude") };
+        if (afterTool)
+        {
+            cli.OnUserMessage = (process, user) =>
+            {
+                process.EmitAssistant("msg_1", new JsonArray(ToolUse("c1", "Read", new JsonObject())));
+                process.EmitToolResult("c1", "contents");
+                process.EmitTextTurn("msg_2", "ok", user);
+                return Task.CompletedTask;
+            };
+        }
+
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
+        await using var session = await runtime.CreateSessionAsync(CreateOptions(runtime, directory));
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("first") }).WithinAsync(Timeout);
+        var process = SessionProcess(cli);
+        var prompt = process.UserMessages.Single().GetProperty("uuid").GetString()!;
+        var transcript = new Transcript(TranscriptPath(cli, directory, process.SessionId), process.SessionId, directory.Path);
+        transcript.Write(transcript.User(prompt, null, "first", "sdk-cli"));
+        var checkpoint = prompt;
+        if (afterTool)
+        {
+            var call = process.Entries[0];
+            checkpoint = "disk-result";
+            transcript.Append(
+                transcript.Assistant(call, prompt, "msg_1", ToolUse("c1", "Read", new JsonObject()), "sdk-cli"),
+                transcript.ToolResult(checkpoint, call, "c1", "contents", "sdk-cli"));
+        }
+
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(directory.Path));
+        var state = (await store.GetStateAsync(session.SessionId))!;
+
+        var read = await ReadAsync(cli, state, directory);
+
+        Assert.AreEqual(AgentExternalTurnsStatus.Read, read.Status);
+        Assert.AreEqual(0, read.Turns.Count, "Even on the first turn, the prompt is already in the journal.");
+        var after = ClaudeCodeProviderState.Read(read.ProviderStateAfter!(0, 0, 0))!;
+        Assert.AreEqual(checkpoint, after.Leaf);
+        Assert.AreEqual(process.Entries.Last(), after.UnwrittenAnswer);
     }
 
     [TestMethod]
@@ -617,10 +728,10 @@ public sealed class ClaudeCodeExternalTurnsTests
 
         public static string Line(JsonObject line) => line.ToJsonString();
 
-        public string User(string uuid, string? parent, string text, string entrypoint = "claude-vscode")
+        public string User(string uuid, string? parent, string text, string? entrypoint = "claude-vscode")
             => User(uuid, parent, new JsonArray(Text(text)), entrypoint);
 
-        public string User(string uuid, string? parent, JsonArray content, string entrypoint = "claude-vscode")
+        public string User(string uuid, string? parent, JsonArray content, string? entrypoint = "claude-vscode")
             => Node("user", uuid, parent, entrypoint, line => line["message"] = new JsonObject { ["role"] = "user", ["content"] = content },
                 line => line["origin"] = new JsonObject { ["kind"] = "human" });
 
@@ -645,7 +756,7 @@ public sealed class ClaudeCodeExternalTurnsTests
                 ["content"] = new JsonArray(new JsonObject { ["tool_use_id"] = toolUseId, ["type"] = "tool_result", ["content"] = content, ["is_error"] = false }),
             }, line => line["sourceToolAssistantUUID"] = parent);
 
-        public string Assistant(string uuid, string parent, string messageId, JsonObject block, string entrypoint = "claude-vscode")
+        public string Assistant(string uuid, string parent, string messageId, JsonObject block, string? entrypoint = "claude-vscode")
             => Node("assistant", uuid, parent, entrypoint, line => line["message"] = new JsonObject
             {
                 ["model"] = "claude-test",
@@ -657,7 +768,7 @@ public sealed class ClaudeCodeExternalTurnsTests
                 ["usage"] = new JsonObject { ["input_tokens"] = 1, ["output_tokens"] = 1 },
             }, null);
 
-        private string Node(string type, string uuid, string? parent, string entrypoint, Action<JsonObject> fill, Action<JsonObject>? extra)
+        private string Node(string type, string uuid, string? parent, string? entrypoint, Action<JsonObject> fill, Action<JsonObject>? extra)
         {
             var line = new JsonObject { ["parentUuid"] = parent, ["isSidechain"] = false, ["type"] = type };
             fill(line);
@@ -665,7 +776,11 @@ public sealed class ClaudeCodeExternalTurnsTests
             line["timestamp"] = new DateTimeOffset(2026, 10, 14, 8, 0, 0, TimeSpan.Zero).AddSeconds(++_clock)
                 .ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
             line["userType"] = "external";
-            line["entrypoint"] = entrypoint;
+            if (entrypoint is not null)
+            {
+                line["entrypoint"] = entrypoint;
+            }
+
             line["cwd"] = cwd;
             line["sessionId"] = conversation;
             line["version"] = "2.1.296";
