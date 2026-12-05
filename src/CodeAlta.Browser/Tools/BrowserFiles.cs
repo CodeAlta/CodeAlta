@@ -17,9 +17,10 @@ namespace CodeAlta.Browser.Tools;
 internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> ReadRoots, IReadOnlyList<string> WriteRoots, string TemporaryDirectory)
 {
     // Names of files that hold secrets: a page never gets them, whatever folder they are in.
-    private static readonly ImmutableArray<string> SecretNames = [".env", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "known_hosts"];
-    private static readonly ImmutableArray<string> SecretExtensions = [".pem", ".key", ".pfx", ".p12", ".kdbx", ".keystore", ".jks"];
-    private static readonly ImmutableArray<string> SecretFolders = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".alta"];
+    // (What an artifact may not carry says the same of these files, in a list of its own: `ArtifactPath`. A test keeps the two alike.)
+    internal static readonly ImmutableArray<string> SecretNames = [".env", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "known_hosts"];
+    internal static readonly ImmutableArray<string> SecretExtensions = [".pem", ".key", ".pfx", ".p12", ".kdbx", ".keystore", ".jks"];
+    internal static readonly ImmutableArray<string> SecretFolders = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".alta"];
 
     // How many links a path may go through before it is refused: a loop of links never ends otherwise.
     private const int MaximumLinks = 40;
@@ -239,6 +240,25 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Tells whether a path is in a folder where artifacts that came from outside are installed (<c>.alta/artifacts</c>
+    /// of a project), or is that folder. The page of such an artifact is shown by the artifact's own server, under its
+    /// own policy, and never as a file of a project.
+    /// </summary>
+    /// <param name="path">A full path.</param>
+    /// <returns>Whether it is.</returns>
+    public static bool IsInArtifactStore(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        var names = path.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (var index = 0; index + 1 < names.Length; index++)
+        {
+            if (names[index].Equals(".alta", StringComparison.OrdinalIgnoreCase) && names[index + 1].Equals("artifacts", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>Whether a path is a folder or inside it.</summary>

@@ -173,6 +173,13 @@ internal sealed partial class BuiltInAltaCommandContributor
                 : $"Project '{reference}' was not found."));
         }
 
+        // An installed artifact declares nothing and is declared by no map: it has none, and its project's is not its own.
+        if (project.Installed)
+        {
+            return (catalog, null, UsageError(context, "project.installedArtifact",
+                $"'{project.Slug}' is an artifact that came from outside, installed in a project: it has no project map. Name the repository: `{commandPath} --project <project>`.", commandPath));
+        }
+
         // A sub-project's map is the one of its repository, unless the sub-project is named or has a map of its own (a
         // nested map): the map of the level the session works in.
         if (reference is null && project.ParentId is { } parentId && !File.Exists(ProjectManifest.PathOf(project.ProjectPath))

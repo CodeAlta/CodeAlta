@@ -161,6 +161,8 @@ public sealed class LocalSecretStoreTests
         var error = Assert.ThrowsExactly<SecretStoreUnavailableException>(() => FileStore(root.Path).TryGetSecret("TOKEN", out _));
         StringAssert.Contains(error.Message, "set it again");
         Assert.AreEqual(0, FileStore(root.Path).GetSecretValues().Count, "What cannot be read is not masked, and cannot leak.");
+        // For what is about to leave the computer, a value that cannot be read is one that cannot be looked for: a failure.
+        Assert.ThrowsExactly<SecretStoreUnavailableException>(() => FileStore(root.Path).ReadSecretValues());
     }
 
     [TestMethod]
@@ -207,6 +209,25 @@ public sealed class LocalSecretStoreTests
         }
 
         Assert.IsFalse(Directory.Exists(store.FolderPath));
+    }
+
+    // A file says what protected it. The key store of another system is not one of this one: its program is not looked for here.
+    [TestMethod]
+    public void ForKind_GivesTheProtectionAFileWasWrittenWith_OnTheSystemThatHasIt()
+    {
+        using var root = new TempRoot();
+        Assert.AreEqual(SecretProtectionKinds.File, LocalSecretStore.ForKind(SecretProtectionKinds.File, root.Path).Kind);
+        foreach (var (kind, here) in new[]
+        {
+            (SecretProtectionKinds.Dpapi, OperatingSystem.IsWindows()), (SecretProtectionKinds.Keychain, OperatingSystem.IsMacOS()), (SecretProtectionKinds.Libsecret, OperatingSystem.IsLinux()),
+        })
+        {
+            // (Made, not used: nothing is asked of a key store here.)
+            if (here) Assert.AreEqual(kind, LocalSecretStore.ForKind(kind, root.Path).Kind);
+            else Assert.ThrowsExactly<SecretStoreUnavailableException>(() => LocalSecretStore.ForKind(kind, root.Path), kind);
+        }
+
+        Assert.ThrowsExactly<SecretStoreUnavailableException>(() => LocalSecretStore.ForKind("another", root.Path));
     }
 
     // A node started at boot (a LaunchDaemon, a lingering unit) has no login session: the key leaves the Keychain for a file.

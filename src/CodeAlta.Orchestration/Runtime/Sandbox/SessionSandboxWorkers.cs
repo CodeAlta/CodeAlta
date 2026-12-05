@@ -97,7 +97,7 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
                     // those its profile adds. The folders of the sandbox itself (scratchpad, temp) are given beside them.
                     var client = await SandboxWorkerClient.StartAsync(_backend, policy, _commandLine(), proxy?.Endpoint,
                         new SandboxWorkerInit(start.SessionId, start.ProviderId, policy.WorkingDirectory, [policy.WorkingDirectory, .. start.Folders.Writable, .. policy.ProfileWrite],
-                            start.Folders.Scratchpad, Host().HomeDirectory, start.CommandGuard) { TemporaryFolders = [policy.Temp] }, cancellationToken).ConfigureAwait(false);
+                            start.Folders.Scratchpad, Host().HomeDirectory, start.CommandGuard) { TemporaryFolders = [policy.Temp], ProtectedRoots = start.Folders.Protected }, cancellationToken).ConfigureAwait(false);
                     slot.Current = new Running(client, proxy, key, policy);
                 }
                 catch

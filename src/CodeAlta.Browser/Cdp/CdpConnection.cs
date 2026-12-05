@@ -44,6 +44,8 @@ internal sealed class CdpConnection : IAsyncDisposable
     private readonly TaskCompletionSource<Exception?> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _nextId;
     private Task? _reader;
+    // Whether the close was asked here: said before the socket is closed, which the browser answers by closing its end.
+    private volatile bool _closedHere;
 
     private CdpConnection(ClientWebSocket socket)
     {
@@ -104,7 +106,7 @@ internal sealed class CdpConnection : IAsyncDisposable
 
     internal async Task<JsonElement> SendAsync<TParams>(string? sessionId, string method, TParams parameters, JsonTypeInfo<TParams> parametersInfo, CancellationToken cancellationToken)
     {
-        if (IsClosed) throw new CdpException(method, 0, "The connection to the browser is closed.");
+        if (IsClosed) throw ClosedFor(method);
         var id = Interlocked.Increment(ref _nextId);
         var pending = new Pending(method, sessionId);
         _pending[id] = pending;
@@ -137,12 +139,22 @@ internal sealed class CdpConnection : IAsyncDisposable
         }
         catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException)
         {
-            throw new CdpException(method, 0, "The connection to the browser is closed.");
+            throw ClosedFor(method, IsClosed ? null : exception);
         }
         finally
         {
             _pending.TryRemove(id, out _);
         }
+    }
+
+    // The failure of a command on a connection that is no longer there, with what ended it: the browser (it closed the
+    // socket, as it does when it exits), this side, or a break of the socket. Without it, a browser that went away
+    // under a command and a connection closed too early here read the same.
+    private CdpException ClosedFor(string method, Exception? broke = null)
+    {
+        broke ??= _closed.Task.IsCompletedSuccessfully ? _closed.Task.Result : null;
+        var why = _closedHere ? "it was closed here" : broke is not null ? $"it broke ({broke.Message.TrimEnd('.')})" : "the browser ended it";
+        return new CdpException(method, 0, $"The connection to the browser is closed: {why}.");
     }
 
     private async Task ReadLoopAsync()
@@ -220,7 +232,7 @@ internal sealed class CdpConnection : IAsyncDisposable
         if (!_closed.TrySetResult(failure)) return;
         foreach (var (id, pending) in _pending)
         {
-            if (_pending.TryRemove(id, out _)) pending.Completion.TrySetException(new CdpException(pending.Method, 0, "The connection to the browser is closed."));
+            if (_pending.TryRemove(id, out _)) pending.Completion.TrySetException(ClosedFor(pending.Method));
         }
 
         Browser.Complete();
@@ -233,6 +245,7 @@ internal sealed class CdpConnection : IAsyncDisposable
     {
         if (!_closing.IsCancellationRequested)
         {
+            _closedHere = true;
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));

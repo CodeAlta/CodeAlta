@@ -118,6 +118,17 @@ public sealed class PluginApiReferenceTests
     }
 
     [TestMethod]
+    public void TheFormatOfArtifacts_IsPartOfTheApi_SinceAPluginIsCompiledAgainstIt()
+    {
+        // The contracts of artifacts are written with these types, and an author uses its helpers.
+        var manifest = Reference.Find("ArtifactManifest").First(static type => type.Name == "ArtifactManifest");
+        Assert.IsNotNull(manifest.Summary);
+        Assert.IsTrue(manifest.Members.Any(static member => member.Signature.Contains("TypeData", StringComparison.Ordinal)));
+        Assert.IsTrue(Reference.Find("ArtifactPath").Any(static type => type.Name == "ArtifactPath"));
+        Assert.IsTrue(Reference.Find("IArtifactType").Any(static type => type.Name == "IArtifactType"));
+    }
+
+    [TestMethod]
     public void ANameThatIsNotInTheApi_IsAnsweredWithTheNamesThatAreCloseToIt()
     {
         // A name an agent guessed: no type and no member has it.
@@ -131,6 +142,11 @@ public sealed class PluginApiReferenceTests
         Assert.IsTrue(near.All(static name => name.Contains("Context", StringComparison.Ordinal)), string.Join(", ", near));
         Assert.IsTrue(near.Count is > 12 and <= 32, near.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
         Assert.AreEqual(3, Reference.Suggest("PluginUiContext", 3).Count);
+        // More types have the word than are returned: those that start as the name starts are the ones kept.
+        Assert.IsTrue(Reference.Suggest("PluginUiContext", 3).All(static name => name.StartsWith("Plugin", StringComparison.Ordinal)));
+        // The names that share the most words come first, wherever the family word is in the name.
+        Assert.IsTrue(Reference.Suggest("PluginArtifactEditorContext", 3).All(static name => name.Contains("Artifact", StringComparison.Ordinal)), string.Join(", ", Reference.Suggest("PluginArtifactEditorContext", 3)));
+        Assert.IsTrue(Reference.Suggest("IArtifactContext", 3).All(static name => name.Contains("Artifact", StringComparison.Ordinal)));
 
         // Without a type for the last word, a word before it; "Plugin" alone and unknown words name nothing.
         Assert.IsTrue(Reference.Suggest("DialogZzzqq").All(static name => name.Contains("Dialog", StringComparison.Ordinal)));

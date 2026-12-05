@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 import type { StorageMaintenance, StorageRetentionMaintenance } from "#neoastra";
-import { disconnectedMaintenance, followMaintenance, maintenanceNotice, retentionProgress, scratchpadReason, type MaintenanceApi, type MaintenanceState } from "./maintenance";
+import { disconnectedMaintenance, followMaintenance, retentionProgress, scratchpadReason, type MaintenanceApi, type MaintenanceState } from "./maintenance";
 
 const scratchpad = (state: string): StorageMaintenance => ({ state, removedFiles: "9223372036854775807", removedDirectories: "2",
   processedFiles: "9223372036854775807", processedDirectories: "2", removedBytes: "0", skippedEntries: "0", reasons: [], startedAt: null, completedAt: null });
@@ -106,24 +106,14 @@ test("liveness loss marks unfinished maintenance unavailable without fabricating
   assert.equal(initial.scratchpad.state, "running", "Previously published snapshots remain immutable.");
 });
 
-test("status messages never describe unqualified, disabled or unknown maintenance as success", () => {
-  for (const reason of ["external_admission_unqualified", "desktop_admission_unqualified", "protection_unavailable"])
-    assert.equal(maintenanceNotice("retention", retention("skipped", reason))?.key, "Session cleanup is not available yet.");
-  assert.equal(maintenanceNotice("retention", retention("skipped", "disabled"))?.key, "Session cleanup is off.");
-  assert.equal(maintenanceNotice("retention", retention("skipped", "archive_unavailable"))?.key, "Saved Statistics are unavailable.");
-  assert.equal(maintenanceNotice("retention", retention("skipped", "invalid_cutoff"))?.key, "Check the retention duration.");
-  assert.equal(maintenanceNotice("retention", retention("skipped", "unknown-private"))?.key, "Session cleanup was skipped.");
-  assert.equal(maintenanceNotice("retention", retention("unknown"))?.intent, "warning");
-  assert.equal(maintenanceNotice("scratchpad", scratchpad("canceled"))?.key, "Scratchpad cleanup was canceled.");
-  assert.equal(maintenanceNotice("scratchpad", scratchpad("notstarted")), undefined);
-  assert.equal(maintenanceNotice("retention", retention("not_started")), undefined);
+test("scratchpad reasons map known host codes and keep unknown codes bounded", () => {
   assert.equal(scratchpadReason(["invalid-configuration"]), "Check the storage configuration.");
+  assert.equal(scratchpadReason(["disabled"]), "Scratchpad cleanup is off.");
+  assert.equal(scratchpadReason(["canceled"]), "Scratchpad cleanup was canceled.");
   assert.equal(scratchpadReason(["unexpected-private"]), "Some scratchpad items were kept.");
   // A system without path-safe removal keeps everything by design: neither kept items nor a warning.
   assert.equal(scratchpadReason(["platform-path-safety-unavailable"]), "Scratchpad cleanup does not run on this system.");
-  assert.deepEqual(maintenanceNotice("scratchpad", { ...scratchpad("skipped"), reasons: ["platform-path-safety-unavailable"] }),
-    { key: "Scratchpad cleanup does not run on this system.", intent: "none" });
-  assert.equal(maintenanceNotice("scratchpad", scratchpad("skipped"))?.key, "Scratchpad cleanup was skipped.");
+  assert.equal(scratchpadReason([]), undefined);
 });
 
 test("session cleanup progress counts sessions and freed space once the pass has listed them", () => {

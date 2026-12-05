@@ -77,9 +77,66 @@ public sealed class AcpSessionUpdatesTests
         Assert.AreEqual("tool_call_update", update.Kind);
         Assert.AreEqual("completed", AcpJson.GetString(update.Value, "status"));
         Assert.IsFalse(update.Value.TryGetProperty("title", out _));
-        var result = AcpToolCalls.CreateResult(update.Value, success: true);
+        var result = AcpToolCalls.CreateResult(update.Value, success: true, "/work");
         var text = ((AgentToolResultItem.Text)result.Items.Single()).Value;
         Assert.AreEqual("Done.\nEdited /work/Program.cs.\nCreated /work/New.cs.", text);
+    }
+
+    [TestMethod]
+    public void ToolCallUpdate_WithAPicture_HasItInTheResultOfTheCall()
+    {
+        var update = AcpJson.Parse("""
+            {"toolCallId":"call-1","status":"completed","kind":"other","content":[
+              {"type":"content","content":{"type":"text","text":"A chart."}},
+              {"type":"content","content":{"type":"image","data":"aGVsbG8=","mimeType":"image/jpeg","uri":"file:///work/out/chart.jpg"}}]}
+            """);
+
+        var result = AcpToolCalls.CreateResult(update, success: true, "/work");
+
+        Assert.AreEqual(2, result.Items.Count);
+        Assert.AreEqual("A chart.", ((AgentToolResultItem.Text)result.Items[0]).Value, "the picture is not also named in the text");
+        Assert.AreEqual(new AgentToolResultItem.Image("aGVsbG8=", "image/jpeg", "chart.jpg"), result.Items[1]);
+
+        var alone = AcpToolCalls.CreateResult(
+            AcpJson.Parse("""{"toolCallId":"call-2","status":"completed","content":[{"type":"content","content":{"type":"image","data":"aGVsbG8=","mimeType":"image/png"}}]}"""),
+            success: true,
+            "/work");
+        Assert.AreEqual(new AgentToolResultItem.Image("aGVsbG8=", "image/png"), alone.Items.Single(), "a picture alone is the whole result");
+    }
+
+    [TestMethod]
+    public void ReadOfAnImageFile_ThatReportsNoPicture_HasTheFileAsItsPicture()
+    {
+        var folder = Directory.CreateTempSubdirectory("codealta-acp-image-").FullName;
+        try
+        {
+            var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+            File.WriteAllBytes(Path.Combine(folder, "toast.png"), bytes);
+            File.WriteAllText(Path.Combine(folder, "notes.txt"), "text");
+            // What the Antigravity CLI reports of the read of an image: the address of the file, and no picture.
+            var address = OperatingSystem.IsWindows() ? "/" + Path.Combine(folder, "toast.png").Replace('\\', '/') : Path.Combine(folder, "toast.png");
+            string Update(string kind, string path) => $$$"""
+                {"toolCallId":"call-1","status":"completed","kind":"{{{kind}}}","locations":[{"path":{{{JsonSerializer.Serialize(path)}}}}],
+                 "rawOutput":"Showing binary file of type image/png","content":[{"type":"content","content":{"type":"text","text":"Showing binary file of type image/png"}}]}
+                """;
+
+            var result = AcpToolCalls.CreateResult(AcpJson.Parse(Update("read", address)), success: true, folder);
+
+            Assert.AreEqual("Showing binary file of type image/png", ((AgentToolResultItem.Text)result.Items[0]).Value);
+            Assert.AreEqual(new AgentToolResultItem.Image(Convert.ToBase64String(bytes), "image/png", "toast.png"), result.Items[1]);
+
+            var relative = AcpToolCalls.CreateResult(AcpJson.Parse(Update("read", "toast.png")), success: true, folder);
+            Assert.IsInstanceOfType<AgentToolResultItem.Image>(relative.Items[1], "a path that is not rooted is in the working directory");
+
+            Assert.AreEqual(1, AcpToolCalls.CreateResult(AcpJson.Parse(Update("read", "notes.txt")), success: true, folder).Items.Count, "a file that is not an image");
+            Assert.AreEqual(1, AcpToolCalls.CreateResult(AcpJson.Parse(Update("read", "missing.png")), success: true, folder).Items.Count, "a file that is not there");
+            Assert.AreEqual(1, AcpToolCalls.CreateResult(AcpJson.Parse(Update("edit", "toast.png")), success: true, folder).Items.Count, "a call that is not a read");
+            Assert.AreEqual(1, AcpToolCalls.CreateResult(AcpJson.Parse(Update("read", "toast.png")), success: false, folder).Items.Count, "a read that failed");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     [TestMethod]

@@ -10,8 +10,8 @@ namespace CodeAlta.Desktop.Tests;
 [TestClass]
 public sealed class SshServerInstallerTests
 {
-    private const string Ubuntu = "os=Linux\narch=x86_64\nhome=/home/me\nuser=me\nhostname=box\ndotnet=/usr/bin/dotnet\nsdk=10.0.114 [/usr/lib/dotnet/sdk]\n"
-        + "runtime=Microsoft.NETCore.App 10.0.14 [x]\nlinger=no\nfirewall=ufw\n";
+    private const string Ubuntu = "os=Linux\narch=x86_64\nhome=/home/me\nuser=me\nhostname=box\ndotnet=/usr/bin/dotnet\nsdk=11.0.100 [/usr/lib/dotnet/sdk]\n"
+        + "runtime=Microsoft.NETCore.App 11.0.0 [x]\nruntime=Microsoft.AspNetCore.App 11.0.0 [x]\nlinger=no\nfirewall=ufw\n";
 
     public TestContext TestContext { get; set; } = null!;
 
@@ -75,7 +75,7 @@ public sealed class SshServerInstallerTests
     public async Task AlwaysOn_OnMacOS_TheServerIsALaunchDaemonOfThePerson_AndThePinIsReadBeforeItsStatus()
     {
         const string Pin = "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        const string Mac = "os=Darwin\narch=arm64\nhome=/Users/me\nuser=me\nhostname=mac\ndotnet=/usr/local/share/dotnet/dotnet\nsdk=10.0.402 [x]\nsudo=nopassword\n";
+        const string Mac = "os=Darwin\narch=arm64\nhome=/Users/me\nuser=me\nhostname=mac\ndotnet=/usr/local/share/dotnet/dotnet\nsdk=11.0.100 [x]\nruntime=Microsoft.NETCore.App 11.0.0 [x]\nruntime=Microsoft.AspNetCore.App 11.0.0 [x]\nsudo=nopassword\n";
         var ssh = new SshNodeInstallerTests.ScriptedSsh();
         ssh.Answers.Enqueue(new SshResult(0, Mac, ""));
         ssh.Answers.Enqueue(new SshResult(0, "4.1.0\n", ""));

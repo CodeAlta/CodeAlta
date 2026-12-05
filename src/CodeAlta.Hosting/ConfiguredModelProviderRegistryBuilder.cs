@@ -723,7 +723,7 @@ public static class ConfiguredModelProviderRegistryBuilder
             Auth = new CopilotDirectAuthOptions
             {
                 AuthSource = authSource,
-                EnterpriseDomain = NormalizeDomain(definition.GitHubEnterpriseUrl),
+                EnterpriseDomain = NormalizeText(definition.GitHubEnterpriseUrl),
                 GitHubTokenEnvironmentVariable = githubTokenEnv,
                 CopilotTokenEnvironmentVariable = copilotTokenEnv,
             },
@@ -1550,24 +1550,6 @@ public static class ConfiguredModelProviderRegistryBuilder
 
     private static string? NormalizeText(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-
-    private static string? NormalizeDomain(string? value)
-    {
-        var normalized = NormalizeText(value);
-        if (normalized is null)
-        {
-            return null;
-        }
-
-        if (!normalized.Contains("://", StringComparison.Ordinal))
-        {
-            normalized = "https://" + normalized;
-        }
-
-        return Uri.TryCreate(normalized, UriKind.Absolute, out var uri) && !string.IsNullOrWhiteSpace(uri.Host)
-            ? uri.Host
-            : null;
-    }
 
     // The provider of models.dev whose models a configured provider serves: the one its settings name, else the one
     // models.dev lists with its endpoint (a coding plan, a reseller), else the one named as its key, else the one of

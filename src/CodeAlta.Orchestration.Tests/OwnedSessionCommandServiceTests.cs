@@ -995,6 +995,32 @@ public sealed class OwnedSessionCommandServiceTests
     }, sessionPermissionModes: true);
 
     [TestMethod]
+    [DataRow("copilot-sdk", "assisted")]
+    [DataRow("copilot", "default")]
+    [DataRow("openai-responses", "default")]
+    [DataRow("anthropic", "default")]
+    [DataRow("codex-cli", "default")]
+    [DataRow("claude-code", "default")]
+    public Task ManagedPolicy_AssistedDefaultRequiresProviderSupport(string type, string expected) => Fixture.RunAsync(async f =>
+    {
+        var descriptor = f.Provider.Descriptor with { ProviderType = type, PermissionModes = type switch
+        {
+            "copilot-sdk" => ["default", "acceptEdits", "assisted", "bypassPermissions"],
+            "claude-code" => ["default", "acceptEdits", "auto", "bypassPermissions"],
+            _ => [],
+        } };
+        f.Host.ModelProviderRegistry.RegisterOrReplace(descriptor, f.Provider.CreateRuntime);
+        f.Host.RuntimeService.ManagedPolicies.Set("organization", new ManagedPolicy { DefaultPermissionMode = "assisted" });
+        var choices = f.Host.Commands.GetNewSessionPermissionModes(descriptor.ProviderId.Value);
+        Assert.AreEqual(expected, choices.DefaultMode);
+        Assert.AreEqual(type == "copilot-sdk", choices.Modes.Contains("assisted"));
+        f.Provider.ReleaseAll();
+        var send = f.Accept(f.AdmitSend(new OwnedTextSendRequest("attach", f.SessionId, "input")));
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(send.Completion)).Outcome);
+        Assert.AreEqual(expected, f.Provider.Options!.PermissionMode);
+    }, sessionPermissionModes: true);
+
+    [TestMethod]
     public Task ManagedPolicy_GivesAnExplicitMode_ToAProviderWithModesOfItsOwn_ThatWouldStartInItsOwnSettings() => Fixture.RunAsync(async f =>
     {
         // Claude Code given no mode starts in the one of its own settings, which may be Bypass.
@@ -1938,6 +1964,35 @@ public sealed class OwnedSessionCommandServiceTests
         var given = f.Provider.Input!.Items.OfType<AgentInputItem.HostContext>().Where(static item => item.Kind == AgentInputItem.HostContext.SkillKind)
             .Select(static item => System.Text.RegularExpressions.Regex.Match(item.Value, "<skill_content name=\"([^\"]+)\"").Groups[1].Value).ToArray();
         CollectionAssert.AreEquivalent(offered, given, "A send gives what the composer is offered, and nothing else.");
+        f.Provider.ReleaseAll();
+        Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(admission.Receipt.Completion)).Outcome);
+    });
+
+    [TestMethod]
+    public Task SkillSend_AnotherNameOfASkill_GivesThatSkill_AndLeadsNowhereElse() => Fixture.RunAsync(async f =>
+    {
+        // The host gives other names for skills, as the command of a type of artifact is one. A name that is the name
+        // of a skill, that leads to no skill a prompt can name, or that a prompt cannot write, is none.
+        f.Host.RuntimeService.PromptSkillAliases = static (_, _) =>
+        [
+            new("page", "fixture-builtin", "Page", "A page."), new("fixture-builtin", "fixture-builtin", "Itself", "The name of a skill."),
+            new("nowhere", "no-such-skill", "Nowhere", "Leads to no skill."), new("two words", "fixture-builtin", "No name", "Not a name of a prompt."),
+        ];
+        var project = await f.Observe(f.Host.ProjectCatalog.GetByPathAsync(f.ProjectRoot, CancellationToken.None));
+        CollectionAssert.AreEqual(new[] { "page" }, f.Host.RuntimeService.PromptSkillAliasesOf(project, await f.Observe(f.Host.RuntimeService.ListPromptSkillsAsync(project, null))).Select(static alias => alias.Name).ToArray());
+
+        // Named by its other name, once: the skill is given as when it is named by its own, and the text stays what was typed.
+        const string Typed = "/page for the quarter, /PAGE again, and /nowhere";
+        var admission = f.AdmitSend(new OwnedTextSendRequest("alias-send", f.SessionId, Typed) { Skills = true });
+        Assert.IsNotNull(admission.Receipt);
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, admission.Receipt, "alias send");
+        var items = f.Provider.Input!.Items;
+        var notes = items.OfType<AgentInputItem.HostContext>().Where(static item => item.Kind == AgentInputItem.HostContext.SkillKind).ToArray();
+        Assert.HasCount(1, notes);
+        StringAssert.Contains(notes[0].Value, "<skill_content name=\"fixture-builtin\"");
+        // The note says the name the message uses, which a history then shows as the skill it gave.
+        StringAssert.Contains(notes[0].Value, PromptSkillHistory.CalledAs("page"));
+        Assert.AreEqual(Typed, items.OfType<AgentInputItem.Text>().Single().Value);
         f.Provider.ReleaseAll();
         Assert.AreEqual(OwnedSessionCommandOutcome.Completed, (await f.Observe(admission.Receipt.Completion)).Outcome);
     });

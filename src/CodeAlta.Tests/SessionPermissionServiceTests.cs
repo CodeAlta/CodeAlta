@@ -96,6 +96,19 @@ public sealed class SessionPermissionServiceTests
     }
 
     [TestMethod]
+    public async Task AProviderRequiredHumanReview_IsNotAnsweredByAutoApprovalOrFullTrust()
+    {
+        var request = Request() with { RequiresUserDecision = true };
+        await using var service = new SessionPermissionService();
+        var review = await service.RegisterAsync("session", request, autoApprove: true, CancellationToken.None);
+        Assert.IsTrue(review.IsPending);
+        Assert.IsTrue(await service.ResolveAsync(review.Snapshot.Handle, AgentPermissionDecisionKind.AllowOnce));
+        Assert.AreEqual(AgentPermissionDecisionSource.User, (await review.Completion).Source);
+        service.FullTrust = true;
+        Assert.AreEqual(AgentPermissionDecisionSource.Unattended, (await service.OwnedDefaultPermissionHandler(request, CancellationToken.None)).Source);
+    }
+
+    [TestMethod]
     public async Task PendingSnapshot_IsIndependentImmutableScalarData()
     {
         await using var service = new SessionPermissionService();

@@ -15,7 +15,7 @@ export function managedPolicyLines(policy: ManagedPolicyResponse | null): readon
   const lines: ManagedPolicyLine[] = [];
   if (policy.freshPolicyMissing) lines.push({ key: "No session runs until the policy is read again." });
   if (policy.bypassPermissionsDisabled) lines.push({ key: "Bypass permissions is turned off." });
-  if (policy.assistedPermissionsDisabled) lines.push({ key: "Auto is turned off." });
+  if (policy.assistedPermissionsDisabled) lines.push({ key: "Assisted Permissions and Claude Code Auto are turned off." });
   if (policy.defaultPermissionMode) lines.push({ key: "New sessions start in {mode}.", mode: policy.defaultPermissionMode });
   if (policy.sandboxRequired) lines.push({ key: "Every session runs in the sandbox." });
   if (policy.runOutsideSandboxDisallowed) lines.push({ key: "No command runs outside the sandbox." });

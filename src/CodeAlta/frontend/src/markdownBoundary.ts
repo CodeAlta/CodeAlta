@@ -4,7 +4,7 @@ import { highlightCode } from "./codeHighlight";
 import { diagramAppearance, diagrams, type DiagramAppearance } from "./diagrams";
 import { charts, isVegaLiteLanguage, vegaLiteAppearance, type ChartAppearance, type ChartData } from "./vegaLite/vegaLite";
 import { loadedMath } from "./math";
-import { createMarkdownParser, fileName, footnoteAttribute, frontMatterEntries, frontMatterLineCount, splitFrontMatter } from "./markdown";
+import { containerAttribute, containerInfoAttribute, createMarkdownParser, fileName, footnoteAttribute, frontMatterEntries, frontMatterLineCount, splitFrontMatter } from "./markdown";
 import { markdownHrefTarget } from "./markdownLinks";
 import { sessionLinkTarget } from "./sessionLinks";
 import { displayMathAttribute, mathAttribute } from "./markdownMath";
@@ -191,12 +191,20 @@ export function createMarkdownRenderer(view: Window & typeof globalThis, labels:
     const ownFootnote = footnote !== null && (tag === "sup" && /^ref-\d{1,4}$/.test(footnote) || tag === "div" && footnote === "notes"
       || tag === "li" && /^note-\d{1,4}$/.test(footnote));
     if (ownFootnote) data.attrValue = footnote!;
+    // A fenced `:::` container or `<!-- slide -->` divider keeps its kind and info without the mark.
+    const containerKind = name === containerAttribute && tag === "div" && value.startsWith(`${placeholderMark}:`) ? value.slice(placeholderMark.length + 1) : null;
+    const ownContainer = containerKind !== null && /^[a-zA-Z0-9_-]{1,32}$/.test(containerKind);
+    if (ownContainer) data.attrValue = containerKind!;
+    const containerInfo = name === containerInfoAttribute && tag === "div" && value.startsWith(`${placeholderMark}:`) ? value.slice(placeholderMark.length + 1).slice(0, 200) : null;
+    if (containerInfo !== null) { data.attrValue = containerInfo; data.forceKeepAttr = true; }
     data.keepAttr = name === "title"
       || link
       || lines !== null
       || image
       || formula
       || ownFootnote
+      || ownContainer
+      || containerInfo !== null
       || name === "class" && tag === "code" && /^language-[a-zA-Z0-9_-]{1,32}$/.test(value)
       || name === "open" && tag === "details"
       || name === "scope" && tag === "th" && /^(col|row|colgroup|rowgroup)$/.test(value)
@@ -486,6 +494,46 @@ export function createMarkdownRenderer(view: Window & typeof globalThis, labels:
       quote.setAttribute("data-alert", kind);
     }
   }
+  // Fenced `:::` containers and `<!-- slide ... -->` dividers produced by the parser become styled cards/banners.
+  function dressContainers(fragment: DocumentFragment) {
+    const infoPrefix = `${placeholderMark}:`;
+    for (const block of Array.from(fragment.querySelectorAll<HTMLElement>(`div[${containerAttribute}]`))) {
+      const kind = block.getAttribute(containerAttribute) ?? "container";
+      const rawInfo = block.getAttribute(containerInfoAttribute);
+      block.removeAttribute(containerInfoAttribute);
+      const info = rawInfo && rawInfo.startsWith(infoPrefix)
+        ? rawInfo.slice(infoPrefix.length).slice(0, 200)
+        : rawInfo;
+      if (kind === "slide" && block.childNodes.length === 0) {
+        block.className = "markdown-slide-divider";
+        const badge = view.document.createElement("span");
+        badge.className = "markdown-slide-divider-badge";
+        badge.textContent = "SLIDE";
+        block.append(badge);
+        if (info) {
+          const meta = view.document.createElement("span");
+          meta.className = "markdown-slide-divider-meta";
+          meta.textContent = info;
+          block.append(meta);
+        }
+        continue;
+      }
+      block.className = "markdown-container";
+      const header = view.document.createElement("div");
+      header.className = "markdown-container-header";
+      const badge = view.document.createElement("span");
+      badge.className = "markdown-container-kind";
+      badge.textContent = kind;
+      header.append(badge);
+      if (info) {
+        const meta = view.document.createElement("span");
+        meta.className = "markdown-container-info";
+        meta.textContent = info;
+        header.append(meta);
+      }
+      block.prepend(header);
+    }
+  }
   // The text of a tracker writes its images in HTML too (the work items of Azure DevOps): an `<img>` of the web becomes
   // the link of a picture, as the parser writes one for Markdown, before the sanitizer, which removes every `<img>`.
   // A link around the image gives way to it: links do not nest.
@@ -560,7 +608,7 @@ export function createMarkdownRenderer(view: Window & typeof globalThis, labels:
         fragment = purifier.sanitize(html, {
           ALLOWED_TAGS: tags,
           ALLOWED_ATTR: ["href", "title", "class", "open", "scope", "align", "colspan", "rowspan", "start", "value", "reversed", sourceLinesAttribute, fileImageAttribute,
-            mathAttribute, displayMathAttribute, footnoteAttribute],
+            mathAttribute, displayMathAttribute, footnoteAttribute, containerAttribute, containerInfoAttribute],
           ALLOW_ARIA_ATTR: false, ALLOW_DATA_ATTR: false, RETURN_DOM_FRAGMENT: true,
         });
       } finally { sourceLinesMark = null; }
@@ -576,6 +624,7 @@ export function createMarkdownRenderer(view: Window & typeof globalThis, labels:
       dressMath(fragment, pending);
       dressTasks(fragment);
       dressAlerts(fragment);
+      dressContainers(fragment);
       // Authored pre/code and fenced code share a harmless region, never app controls.
       if (timelineCodeBlocks) for (const pre of Array.from(fragment.querySelectorAll("pre"))) {
         if (pre.children.length !== 1 || pre.firstElementChild?.tagName !== "CODE") continue;

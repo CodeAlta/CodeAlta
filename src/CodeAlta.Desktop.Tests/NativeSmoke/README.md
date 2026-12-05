@@ -12,7 +12,7 @@ code into this prototype. The parent plan/parity ledger owns milestone acceptanc
 
 ## Build and reproduce
 
-Requires .NET SDK 10, Node/npm for building, and a graphical desktop with the native browser runtime.
+Requires .NET SDK 11, Node/npm for building, and a graphical desktop with the native browser runtime.
 Run from this directory, not from the production application directory:
 
 ```powershell
@@ -26,7 +26,7 @@ npm --prefix frontend audit
 # dotnet build -t:NeoAstraStageFrontendClient --no-restore
 # npm --prefix frontend install --no-audit --no-fund
 
-./Verify-Native.ps1 -Executable ./bin/Release/net10.0/alta-desktop-probe.exe
+./Verify-Native.ps1 -Executable ./bin/Release/net11.0/alta-desktop-probe.exe
 ./Verify-Package.ps1
 ./Verify-Package.ps1 -OutputType WinExe
 

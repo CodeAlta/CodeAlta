@@ -38,7 +38,7 @@ internal sealed partial class ProtectedEntryHolds : IDisposable
 
     private ProtectedEntryHolds(List<SafeFileHandle> handles) => _handles = handles;
 
-    /// <summary>Holds the entries of a policy, after <see cref="MxcRequests.Prepare"/> made what it makes.</summary>
+    /// <summary>Holds the entries of a policy, after <see cref="SandboxPolicy.PrepareFolders"/> prepared their parent folders.</summary>
     /// <param name="policy">The policy.</param>
     /// <returns>The holds, to dispose once the container ended.</returns>
     /// <exception cref="SandboxUnavailableException">An entry cannot be held: the sandbox could replace it.</exception>

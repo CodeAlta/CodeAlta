@@ -465,6 +465,92 @@ public sealed partial class AltaSpaceCommandsTests
         return values;
     }
 
+    // A format as a plugin brings one: the text of an HTML page, which says what it does not keep.
+    private sealed class TextExporter : CodeAlta.Plugins.Abstractions.IArtifactExporter
+    {
+        public static CodeAlta.Plugins.Abstractions.ArtifactExporterContribution Contribution { get; } = new()
+        {
+            Id = "fixture.text", DisplayName = "Plain text", Description = "The text of the page, without its styles.", FileExtension = ".txt", MediaType = "text/plain",
+            Types = ["page"], Handler = new TextExporter(),
+        };
+
+        public bool CanExport(CodeAlta.Plugins.Abstractions.ArtifactTypeContext context) => context.Manifest.Entry?.EndsWith(".html", StringComparison.Ordinal) == true;
+
+        public async ValueTask<IReadOnlyList<CodeAlta.Artifacts.ArtifactProblem>> ExportAsync(CodeAlta.Plugins.Abstractions.ArtifactExportContext context, Stream output,
+            CancellationToken cancellationToken)
+        {
+            var page = await File.ReadAllTextAsync(Path.Combine(context.Folder, context.Manifest.Entry!), cancellationToken);
+            var review = Directory.Exists(Path.Combine(context.Folder, "review")) ? "with its review" : "without its review";
+            await output.WriteAsync(System.Text.Encoding.UTF8.GetBytes($"{context.Manifest.Card!.Title} ({review})\n{page}"), cancellationToken);
+            return [new("export.styles", "The styles of the page are not kept.")];
+        }
+    }
+
+    // Stands for the window that shows an artifact in a tab: it records what it is asked to show.
+    private sealed class RecordingArtifactView : IAltaArtifactView
+    {
+        public List<(string Folder, string? Title, string? ProjectId, string? SessionId)> Shown { get; } = [];
+
+        /// <summary>Whether a window is there to show a tab.</summary>
+        public bool HasWindow { get; set; } = true;
+
+        public bool Show(string folder, string? title, string? projectId, string? callerSessionId)
+        {
+            if (HasWindow) Shown.Add((folder, title, projectId, callerSessionId));
+            return HasWindow;
+        }
+    }
+
+    // Stands for the model of a safety analysis: it records what it is asked, and answers what the test says.
+    private sealed class ScriptedAnalyst : CodeAlta.Artifacts.IArtifactAnalyst
+    {
+        public List<(CodeAlta.Artifacts.ArtifactAnalysisModel Model, string Prompt, string Folder)> Asked { get; } = [];
+
+        public string Answer { get; set; } = string.Empty;
+
+        public Exception? Failure { get; set; }
+
+        public ValueTask<string> AskAsync(CodeAlta.Artifacts.ArtifactAnalysisModel model, string prompt, string folder, CancellationToken cancellationToken)
+        {
+            Asked.Add((model, prompt, folder));
+            return Failure is null ? new(Answer) : ValueTask.FromException<string>(Failure);
+        }
+    }
+
+    private sealed class CountingCodeHost : CodeAlta.Artifacts.IArtifactCodeHost
+    {
+        public int Loads { get; private set; }
+
+        public ValueTask<CodeAlta.Artifacts.ArtifactCode> LoadAsync(CodeAlta.Artifacts.ArtifactCodeRequest request, CancellationToken cancellationToken)
+        {
+            Loads++;
+            return new(new CodeAlta.Artifacts.ArtifactCode(
+                [new CodeAlta.Plugins.Abstractions.ArtifactOperation
+                {
+                    Name = "stamp",
+                    Description = "Writes a stamp in the artifact.",
+                    Handler = static async (context, token) =>
+                    {
+                        await File.WriteAllTextAsync(Path.Combine(context.Folder, "stamp.txt"), "stamped", token);
+                        return new CodeAlta.Plugins.Abstractions.ArtifactOperationResult { Changed = ["stamp.txt"] };
+                    },
+                }], [], []));
+        }
+
+        public void Unload(string folder)
+        {
+        }
+    }
+
+    private sealed class KnownSessionQuery(List<SessionViewDescriptor> sessions) : IAltaSessionQueryService
+    {
+        public async IAsyncEnumerable<AltaSessionInfo> LoadAsync(AltaCommandContext context)
+        {
+            await Task.CompletedTask;
+            foreach (var session in sessions) yield return new AltaSessionInfo(session, null, IsRunning: false, HasActiveSession: false, "idle");
+        }
+    }
+
     private sealed class FakeSpaceView : IAltaSpaceView
     {
         public string? ShownSpaceId { get; set; }
@@ -511,9 +597,40 @@ public sealed partial class AltaSpaceCommandsTests
 
         public SessionViewCatalog? SessionCatalog { get; private set; }
 
+        private ApplicationDatabase? Database { get; set; }
+
+        public List<SessionViewDescriptor> KnownSessions { get; } = [];
+
+        /// <summary>Stands for what builds the code an artifact carries: it counts the builds, and brings one operation.</summary>
+        public CountingCodeHost Code { get; } = new();
+
+        /// <summary>Stands for the model a safety analysis is asked of.</summary>
+        public ScriptedAnalyst Analyst { get; } = new();
+
+        /// <summary>Stands for the window that shows an artifact in a tab.</summary>
+        public RecordingArtifactView ArtifactView { get; } = new();
+
+        /// <summary>The addresses the browser of the user was asked to open.</summary>
+        public List<Uri> Launched { get; } = [];
+
+        /// <summary>The server that shows an artifact in a browser, which here opens none.</summary>
+        public CodeAlta.Artifacts.ArtifactBrowserServer? Browser { get; private set; }
+
+        /// <summary>Stands for a drive a plugin brings: it keeps every revision, and gives an address for each artifact.</summary>
+        public MemoryDrive Drive { get; } = new();
+
+        /// <summary>The secrets this computer knows, which an artifact is scanned for before it leaves.</summary>
+        public List<string> KnownSecrets { get; } = [];
+
+        /// <summary>Whether a plugin is assigned to a space, by their ids; null for every plugin in every space.</summary>
+        public Func<string, string, bool>? OfferedInSpace { get; set; }
+
+        /// <summary>The stores that plugins of projects bring, beside the drive every project uses.</summary>
+        public List<CodeAlta.Artifacts.ArtifactStoreRegistration> ProjectStores { get; } = [];
+
         private AltaCommandDispatcher Dispatcher { get; set; } = null!;
 
-        public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false)
+        public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false, bool window = true, bool browser = false)
         {
             var root = Path.Combine(Path.GetTempPath(), "CodeAlta.AltaSpaceCommandsTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(root, "home"));
@@ -521,6 +638,33 @@ public sealed partial class AltaSpaceCommandsTests
             var services = new AltaServiceCollection().Add(fixture.Options).Add(fixture.Projects);
             if (spaces) services.Add(fixture.Spaces);
             if (view) services.Add<IAltaSpaceView>(fixture.View);
+            // The artifacts, with the type the built-in plugin brings.
+            if (artifacts)
+            {
+                services.Add(new CodeAlta.Artifacts.ArtifactService(new CodeAlta.Artifacts.ArtifactServiceOptions
+                {
+                    Types = static () => [new(CodeAlta.Plugin.Artifacts.PageArtifactType.Contribution, "artifacts")],
+                    Exporters = static () => [new(CodeAlta.Plugin.Artifacts.ZipArtifactExporter.Contribution, "artifacts"), new(TextExporter.Contribution, "fixture")],
+                    Stores = () => [new(fixture.Drive.Contribution, "fixture"), .. fixture.ProjectStores],
+                    Connections = new CodeAlta.Artifacts.ArtifactStoreConnections(CodeAlta.Artifacts.ArtifactStoreConnections.PathOf(fixture.Options.GlobalRoot)),
+                    Trust = new CodeAlta.Artifacts.ArtifactTrustStore(CodeAlta.Artifacts.ArtifactTrustStore.PathOf(fixture.Options.GlobalRoot)),
+                    KnownSecrets = () => fixture.KnownSecrets,
+                    // Every plugin is in every space, unless a test says which plugin is in which.
+                    OfferedInSpace = (plugin, space) => fixture.OfferedInSpace?.Invoke(plugin, space) ?? true,
+                    Code = fixture.Code,
+                    Analyst = fixture.Analyst,
+                }));
+                if (window) services.Add<IAltaArtifactView>(fixture.ArtifactView);
+                if (browser) services.Add(fixture.Browser = new CodeAlta.Artifacts.ArtifactBrowserServer { Launcher = address => { fixture.Launched.Add(address); return true; } });
+                // The sessions as a host tells them, with the worktree each works in: what says where a session writes.
+                if (sessions) services.Add<IAltaSessionQueryService>(new KnownSessionQuery(fixture.KnownSessions));
+                // And the index a search of the artifacts reads, in the application database of the instance.
+                fixture.Database = ApplicationDatabase.Create(fixture.Options);
+                services.Add(new CodeAlta.Artifacts.ArtifactCatalogIndex(new CodeAlta.Artifacts.ArtifactCatalogStore(fixture.Database), fixture.Projects)
+                {
+                    GlobalArtifactsRoot = Path.Combine(fixture.Options.GlobalRoot, "artifacts"),
+                });
+            }
             if (sessions)
             {
                 fixture.SessionCatalog = new SessionViewCatalog(fixture.Options);
@@ -564,11 +708,21 @@ public sealed partial class AltaSpaceCommandsTests
             return error;
         }
 
+        public async Task<JsonElement> FailsWithAsync(int exitCode, string code, string[] args, string? stdin = null, AltaCallerIdentity? caller = null, string? cwd = null)
+        {
+            var result = await Dispatcher.InvokeAsync(args, stdin, caller ?? Mcp, cwd);
+            Assert.AreEqual(exitCode, result.ExitCode, $"alta {string.Join(' ', args)}: {result.Stdout}");
+            var error = Records(result).Single(static line => Type(line) == "alta.error");
+            Assert.AreEqual(code, error.GetProperty("code").GetString(), string.Join(' ', args));
+            return error;
+        }
+
         public JsonElement Single(AltaCommandResult result, string type)
             => Records(result).Single(line => Type(line) == type);
 
         public void Dispose()
         {
+            Database?.DisposeAsync().AsTask().GetAwaiter().GetResult();
             for (var attempt = 0; Directory.Exists(Root); attempt++)
             {
                 try

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>Built-in slides artifact plugin for CodeAlta: Markdown-first deck compiler, UTF-8 byte-span round-trip patcher, layout recipes, motion state, and pure C# OpenXML PPTX/PDF/HTML exporters.</Description>
+    <Authors>Alexandre Mutel</Authors>
+    <PackageTags>codealta;plugin;artifacts;slides;presentations;markdown;pptx;agentic;ai</PackageTags>
+    <PackageProjectUrl>https://github.com/xoofx/CodeAlta</PackageProjectUrl>
+    <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AngleSharp" />
+    <PackageReference Include="Markdig" />
+    <PackageReference Include="SharpYaml" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CodeAlta.Artifacts.Export\CodeAlta.Artifacts.Export.csproj" />
+    <ProjectReference Include="..\CodeAlta.Browser\CodeAlta.Browser.csproj" />
+    <ProjectReference Include="..\CodeAlta.Plugins.Abstractions\CodeAlta.Plugins.Abstractions.csproj" />
+    <InternalsVisibleTo Include="CodeAlta.Tests" />
+  </ItemGroup>
+</Project>

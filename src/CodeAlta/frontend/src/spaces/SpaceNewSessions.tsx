@@ -1,18 +1,17 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Card, HTMLSelect } from "@blueprintjs/core";
-import { agentPrompts, sandboxSettings, type AgentPromptEntry } from "#neoastra";
+import { workspace, sandboxSettings, type SessionPromptChoice } from "#neoastra";
 import { SandboxScopeSelect, useSandboxScopes, type SandboxScopeApi } from "../sandbox/SandboxScopeControls";
 import { SettingsField as Field } from "../SettingsField";
 import { useShellLanguage } from "../shellLanguage";
 import { SpaceModelTiers } from "./SpaceModelTiers";
 import type { SpaceSectionProps } from "./spaceSection";
-import { inSpace, resourceSpaces } from "./spaces";
 
 /** The agent prompts a new session can start with: those of the user, one per id. */
-export async function readAgentPrompts(epoch: string): Promise<readonly AgentPromptEntry[] | null> {
+export async function readAgentPrompts(epoch: string, spaceId: string): Promise<readonly SessionPromptChoice[] | null> {
   try {
-    const reply = await agentPrompts.list({ expectedEpoch: epoch, projectId: null }, { timeoutMilliseconds: 15_000 });
-    return reply.status === "ok" ? reply.prompts.filter(prompt => prompt.kind === "Agent" && !prompt.shadowed) : null;
+    const reply = await workspace.draftPrompts({ expectedHostEpoch: epoch, projectId: null, projectPath: null, spaceId }, { timeoutMilliseconds: 15_000 });
+    return reply.status === "ok" ? reply.prompts : null;
   } catch { return null; }
 }
 
@@ -23,7 +22,7 @@ export async function readAgentPrompts(epoch: string): Promise<readonly AgentPro
  */
 export function SpaceNewSessions({ read = readAgentPrompts, sandbox = sandboxSettings, ...section }: SpaceSectionProps & Readonly<{
   /** Reads the agent prompts; the page of Settings by default. */
-  read?: (epoch: string) => Promise<readonly AgentPromptEntry[] | null>;
+  read?: typeof readAgentPrompts;
   /** The sandbox of the sessions of the space; the host by default. */
   sandbox?: SandboxScopeApi;
 }>) {
@@ -32,24 +31,23 @@ export function SpaceNewSessions({ read = readAgentPrompts, sandbox = sandboxSet
   const state = useSyncExternalStore(hub.subscribe, hub.getSnapshot, hub.getSnapshot);
   const epoch = hub.hostEpoch();
   const sandboxes = useSandboxScopes(epoch, sandbox);
-  const [prompts, setPrompts] = useState<readonly AgentPromptEntry[] | null>(null);
+  const [prompts, setPrompts] = useState<readonly SessionPromptChoice[] | null>(null);
   useEffect(() => {
     if (!epoch) return;
     let alive = true;
-    void read(epoch).then(value => { if (alive) setPrompts(value); });
+    setPrompts(null);
+    void read(epoch, space.id).then(value => { if (alive) setPrompts(value); });
     return () => { alive = false; };
-  }, [epoch, read]);
+  }, [epoch, read, space.id, state.assignments]);
   if (!state.available) return null;
-  const chosen = space.agentPrompt ?? "default";
-  const offered = (prompts ?? []).filter(prompt => inSpace(resourceSpaces(state.assignments, "prompt", prompt.id), space.id));
-  // What the space names stays shown, also when the space no longer has it: the user sees it and chooses another.
-  const listed = offered.some(prompt => prompt.id === chosen) ? offered : [...offered, { id: chosen, name: chosen } as AgentPromptEntry];
+  const listed = prompts ?? [];
+  const chosen = listed.find(prompt => prompt.id === space.agentPrompt)?.id ?? listed.find(prompt => prompt.id === "default")?.id ?? listed[0]?.id ?? "";
   const id = `space-${space.id}`;
   return <Card className="appearance-settings space-section" aria-labelledby={`${id}-new-sessions`}>
     <h2 id={`${id}-new-sessions`}>{t("New sessions")}</h2>
     <Field label={t("Agent prompt")} htmlFor={`${id}-agent-prompt`}
       notice={<p className="settings-field-help">{t("A new session of this space starts with it when none is chosen.")}</p>}>
-      <HTMLSelect id={`${id}-agent-prompt`} className="space-agent-prompt" value={chosen} disabled={!canEdit || busy || prompts === null}
+      <HTMLSelect id={`${id}-agent-prompt`} className="space-agent-prompt" value={chosen} disabled={!canEdit || busy || !listed.length}
         onChange={event => { const next = event.currentTarget.value; void run(() => hub.setAgentPrompt(space.id, next === "default" ? null : next), true); }}>
         {listed.map(prompt => <option key={prompt.id} value={prompt.id}>{prompt.name || prompt.id}</option>)}
       </HTMLSelect>

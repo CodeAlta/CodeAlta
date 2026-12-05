@@ -63,14 +63,7 @@ internal sealed class DesktopSessionResources
             project, otherProjectRoots: null, space) with { IncludeInvalid = false, IncludeShadowed = false, IncludeUntrusted = false, ModelVisibleOnly = true };
         var skills = (await _host.SkillCatalog.ListAsync(skillQuery, cancellationToken).ConfigureAwait(false)).Select(static skill => skill.Name);
 
-        var prompts = AgentPromptCatalog.InSpace(new AgentPromptCatalog().ListEffectivePrompts(new AgentPromptCatalogQuery
-        {
-            ProjectRoot = project?.ProjectPath,
-            InheritedProjectRoots = ProjectResourceRoots.Inherited(project),
-            ProjectPromptResourcesTrusted = project is not null,
-            UserCodeAltaRoot = _host.CatalogOptions.GlobalRoot,
-            UserProfileRoot = profile,
-        }), space).Select(static prompt => prompt.DisplayName);
+        var prompts = runtime.ListOwnedPrompts(project, space, record.SessionKind).Select(static prompt => prompt.DisplayName);
 
         var mcp = new McpManagementService().RefreshSnapshot(new McpManagementRequest { ProjectDirectory = project?.ProjectPath, Home = _home, ProbeWritability = false });
         var servers = mcp.Policy.Enabled

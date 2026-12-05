@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Catalog.Skills;
@@ -52,6 +53,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         IStartupScratchpadCleanup? startupScratchpadCleanup,
         SessionRetentionProtection retentionProtection,
         bool followExternalSessions,
+        CodeAlta.Credentials.IUserPresenceVerifier? userPresence,
         bool runsQueuesOfDetachedSessions)
     {
         CatalogOptions = catalogOptions;
@@ -69,9 +71,54 @@ public sealed class CodeAltaHost : IAsyncDisposable
         RuntimeService = runtimeService;
         ProjectFileSearchService = projectFileSearchService;
         PluginRuntime = pluginRuntime;
+        ArtifactTrust = new ArtifactTrustStore(ArtifactTrustStore.PathOf(catalogOptions.GlobalRoot));
+        ArtifactPlaces = new ArtifactPlaces(projectCatalog, catalogOptions);
+        ArtifactBrowser = new ArtifactBrowserServer(ArtifactLibraries.ShippedFolder());
+        ArtifactFonts = new ArtifactFontService(ArtifactFontService.CacheRootOf(catalogOptions.GlobalRoot));
+        ArtifactCode = new ArtifactPluginHost(pluginRuntime, catalogOptions.GlobalRoot);
+        Artifacts = new ArtifactService(new ArtifactServiceOptions
+        {
+            Exporters = () => [.. pluginRuntime.GetArtifactExporters().Select(static exporter => new ArtifactExporterRegistration(exporter.Contribution, exporter.PluginId, exporter.ScopeProjectPath))],
+            // The stores the plugins bring, beside the two of this computer, whose folders the user connected.
+            Stores = () => [.. pluginRuntime.GetArtifactStores().Select(static store => new ArtifactStoreRegistration(store.Contribution, store.PluginId, store.ScopeProjectPath))],
+            Connections = new ArtifactStoreConnections(ArtifactStoreConnections.PathOf(catalogOptions.GlobalRoot)),
+            Trust = ArtifactTrust,
+            Code = ArtifactCode,
+            Analyst = new ArtifactAnalyst(runtimeService),
+            // What a person decides about an artifact is confirmed by the verification of the user of this system.
+            Confirmer = new ArtifactPresenceConfirmer(userPresence),
+            // The secrets of this computer, looked for in an artifact before it leaves.
+            KnownSecrets = new LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
+            SecretsOfWhatLeaves = () =>
+            {
+                try
+                {
+                    return new LocalSecretStore(catalogOptions.GlobalRoot).ReadSecretValues();
+                }
+                catch (SecretStoreUnavailableException exception)
+                {
+                    // A secret that cannot be read is one that cannot be looked for: nothing leaves meanwhile.
+                    throw new IOException("The secrets of this computer cannot be read now, so they cannot be looked for in what leaves it: nothing was written. "
+                        + "Unlock the key store of the system, or set the secret again, and run it again.", exception);
+                }
+            },
+            Types = () => [.. pluginRuntime.GetArtifactTypes().Select(static type => new ArtifactTypeRegistration(type.Contribution, type.PluginId, type.ScopeProjectPath) { PluginKey = type.RuntimeKey })],
+            // A plugin of the user brings its types, its stores and its formats to the spaces it is assigned to.
+            OfferedInSpace = (pluginId, spaceId) => pluginRuntime.Adapter.IsAvailableInSpace(pluginId, PluginScope.Global, spaceId),
+            ApplicationVersion = ApplicationVersion(),
+            Libraries = ArtifactLibrarySet.Load(ArtifactLibraries.ShippedFolder()),
+        });
+        // The command of a type of artifact is another name of its skill in a prompt: `/page` calls the skill that writes a page.
+        runtimeService.PromptSkillAliases = (projectPath, spaceId) =>
+        [
+            .. Artifacts.InSpace(spaceId).GetTypes(projectPath).Select(static type => type.Contribution)
+                .Where(static type => type.SkillName is { Length: > 0 } skill && !string.Equals(type.Command, skill, StringComparison.OrdinalIgnoreCase))
+                .Select(static type => new Runtime.PromptSkillAlias(type.Command, type.SkillName!, type.DisplayName, type.Description)),
+        ];
         // A plugin assigned to some spaces adds nothing to the sessions of the others.
         pluginRuntime.Adapter.SpaceAssignments ??= new CachedSpaceAssignments(new CodeAltaConfigStore(catalogOptions)).Current;
         ApplicationDatabase = applicationDatabase;
+        ArtifactCatalog = new ArtifactCatalogIndex(new ArtifactCatalogStore(applicationDatabase), projectCatalog) { GlobalArtifactsRoot = Path.Combine(catalogOptions.GlobalRoot, "artifacts") };
         CurrentProject = currentProject;
         Commands = new OwnedSessionCommandService(runtimeService, projectCatalog, catalogOptions, ownedCommandReceiptCapacity, reviewOwnedCommandPermissions, enableOwnedAsks, enableOwnedUserInput,
             runsQueuesOfDetachedSessions)
@@ -95,6 +142,15 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 .FirstOrDefault(state => state.ProviderId == provider && state.Descriptor.IsEnabled
                     && state.Availability == ModelProviderAvailability.Ready)?.Models ?? [],
             ModelOptions = modelProviderInitializationService.SetModelOptionAsync,
+            DefaultPromptOf = (project, spaceId) =>
+            {
+                if (project.Kind != ProjectKind.Artifact) return null;
+                var typeId = ArtifactService.ReadManifest(project.ProjectPath).Manifest?.Type;
+                if (string.IsNullOrEmpty(typeId)) return null;
+                return Artifacts.InSpace(spaceId).GetTypes(project.ProjectPath)
+                    .FirstOrDefault(candidate => string.Equals(candidate.Contribution.Id, typeId, StringComparison.Ordinal))
+                    ?.Contribution.AgentPromptName;
+            },
         };
         Commands.Fallback.ProviderStates = () => modelProviderInitializationService.CurrentStates;
         // A run that failed because its provider no longer has the model: the models of that provider are read again, so that
@@ -162,6 +218,16 @@ public sealed class CodeAltaHost : IAsyncDisposable
     // Whether the provider of a run defers tools for its model: a provider that cannot be created defers none.
     // Reads the models of a provider again after a run said it has no longer the model: what fails (a provider removed,
     // the host shutting down) only leaves the list as it was.
+    // The version of the application that runs, without its build metadata: what an artifact says created it.
+    private static string? ApplicationVersion()
+    {
+        var version = System.Reflection.Assembly.GetEntryAssembly()?.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), inherit: false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion;
+        if (string.IsNullOrWhiteSpace(version)) return null;
+        var plus = version.IndexOf('+', StringComparison.Ordinal);
+        return plus > 0 ? version[..plus] : version;
+    }
+
     private static async Task RevalidateQuietlyAsync(ModelProviderInitializationService service, string provider)
     {
         try
@@ -386,6 +452,39 @@ public sealed class CodeAltaHost : IAsyncDisposable
     public PluginRuntimeManager PluginRuntime { get; }
 
     /// <summary>
+    /// Gets the service of artifacts: what creates and changes them, with the types the running plugins bring. The
+    /// one service of the host, so that every change of one artifact is ordered.
+    /// </summary>
+    public ArtifactService Artifacts { get; }
+
+    /// <summary>
+    /// Gets what builds and runs the code an artifact carries, once the service of artifacts found that it may run. It
+    /// is stopped with the host.
+    /// </summary>
+    public ArtifactPluginHost ArtifactCode { get; }
+
+    /// <summary>
+    /// Gets the record of the artifacts a person trusted. Whoever records a trust in it has first had a person confirm
+    /// it, in a way no agent answers.
+    /// </summary>
+    public ArtifactTrustStore ArtifactTrust { get; }
+
+    /// <summary>Gets what shows an artifact in a web browser of this computer; it listens from the first artifact it is asked to show.</summary>
+    public ArtifactBrowserServer ArtifactBrowser { get; }
+
+    /// <summary>Gets the shared open-source font catalog, disk cache, and artifact font installer.</summary>
+    public ArtifactFontService ArtifactFonts { get; }
+
+    /// <summary>Gets what says where a copy of an artifact is, and whether it is a folder of a project.</summary>
+    public ArtifactPlaces ArtifactPlaces { get; }
+
+    /// <summary>
+    /// Gets the index of the artifacts the project maps declare, in the application database: what a search of them
+    /// reads. It is brought up to date with the files when it is asked.
+    /// </summary>
+    public ArtifactCatalogIndex ArtifactCatalog { get; }
+
+    /// <summary>
     /// Gets the SQLite database of this instance, shared by the list of sessions and the plugins. It is a borrowed view:
     /// the host disposes it when it opened it.
     /// </summary>
@@ -598,8 +697,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 builtInSkillRootProvider,
                 new PluginSkillRootProvider(() => pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)),
             ]);
+            Func<IReadOnlyList<string>> pluginPromptRoots = () => [.. pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)
+                .Where(static resource => resource.Kind == PluginResourceKind.AgentDefinitionRoot && !string.IsNullOrWhiteSpace(resource.Path))
+                .Select(static resource => resource.Path)];
             var instructionTemplateProvider = new AgentInstructionTemplateProvider(skillCatalog, catalogOptions, contentLocator: null, configStore: null, discoveryScope: options.DiscoveryScope)
             {
+                PluginPromptRoots = pluginPromptRoots,
                 AppliesSpaceIdentities = options.AppliesSpaceIdentities,
                 SkillPromptCatalog = options.SkillPromptCatalog,
                 PreferredSkills = options.PreferredSkills,
@@ -700,6 +803,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 : options.ReviewOwnedPermissionsPolicy is { } live
                     ? () => !live()
                     : () => options.AutoApproveOwnedPermissions && !options.ReviewOwnedCommandPermissions;
+            var promptCatalog = new Runtime.SystemPrompts.AgentPromptCatalog(contentLocator: null, pluginPromptRoots: pluginPromptRoots);
             runtimeService = new SessionRuntimeService(
                 agentHub,
                 agentSessionCatalog,
@@ -710,6 +814,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 skillCatalog,
                 autoApproveOwnedPermissions)
             {
+                PromptCatalog = promptCatalog,
                 FileSearchCache = projectFileSnapshotCache,
                 PluginEventObserver = eventObserver,
                 PluginEventCurrentProjectId = currentProject.Id,
@@ -717,6 +822,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 SessionPermissionModes = options.SessionPermissionModes || options.FullTrust,
                 FullTrust = options.FullTrust,
                 Headless = options.HeadlessInstructions,
+                HasInteractiveUser = options.HasInteractiveUi && !options.IsHeadless,
                 WithoutReviews = options.WithoutReviews,
                 InheritPermissionMode = options.InheritPermissionModePolicy,
                 ShowsPromptSuggestions = options.ShowsPromptSuggestions,
@@ -781,6 +887,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 startupScratchpadCleanup,
                 retentionProtection,
                 options.FollowExternalSessions,
+                options.UserPresenceVerifier,
                 options.RunsQueuesOfDetachedSessions);
             // The markers written while no instance ran are read at once, beside the start of the frontend.
             host.ExternalSessions?.Start();
@@ -960,6 +1067,10 @@ public sealed class CodeAltaHost : IAsyncDisposable
     {
         await ModelProviderInitializationService.DrainAsync().ConfigureAwait(false);
         await ModelProviderRegistry.DisposeAsync().ConfigureAwait(false);
+        // The code of the artifacts, which was built with the plugin runtime, stops before the runtime does.
+        await ArtifactCode.DisposeAsync().ConfigureAwait(false);
+        await ArtifactBrowser.DisposeAsync().ConfigureAwait(false);
+        ArtifactFonts.Dispose();
     }
 
     /// <summary>Closes owned read/command admission and starts their independent shutdown controls without joining them.</summary>

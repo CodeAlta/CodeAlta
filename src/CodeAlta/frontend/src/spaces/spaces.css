@@ -11,9 +11,10 @@
 
 /* The space in the title bar, before the zoom and the theme. The tab strip leaves it the room it takes. */
 .ide-shell { --space-switch-width: 0px; }
-.window-actions .space-switch.bp6-button { position: relative; flex: none; gap: 5px; max-width: 168px; min-height: 28px; padding: 0 6px; color: var(--text); font-size: 12px; }
-.window-actions .space-switch[data-alone].bp6-button { min-width: 28px; padding: 0; color: var(--muted); }
-.window-actions .space-switch.bp6-button:hover, .bp6-popover-open > .space-switch.bp6-button { color: var(--text); }
+.window-actions .space-switch.bp6-button { position: relative; flex: none; gap: 5px; max-width: 168px; min-height: 28px; padding: 0 6px; font-size: 12px; }
+/* The name of the space is read: it is not muted as the icons of the title bar are, of which the switch alone is one. */
+.window-actions .space-switch.bp6-minimal:not(.bp6-disabled, [data-alone]) { color: var(--text); }
+.window-actions .space-switch[data-alone].bp6-button { min-width: 28px; padding: 0; }
 .space-switch .bp6-button-text { min-width: 0; margin: 0; overflow: hidden; }
 .space-switch-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .space-switch > .bp6-icon:last-child, .space-switch > svg:last-child { margin: 0; color: var(--muted); }

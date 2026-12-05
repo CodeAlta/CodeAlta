@@ -15,6 +15,7 @@ public sealed class AgentInstructionTemplateProvider
     private readonly CatalogOptions? _catalogOptions;
     private readonly CodeAltaConfigStore? _configStore;
     private readonly SystemPromptBuilder _promptBuilder;
+    private readonly AgentPromptCatalog _prompts;
 
     // Kept for the life of the provider, so that the reads of each prompt reuse what they parsed: the store of the file
     // of the catalog options, which the tiers are read from, and the spaces of the catalog.
@@ -88,6 +89,9 @@ public sealed class AgentInstructionTemplateProvider
     // When the headless run of the runtime ends (SessionRuntimeService.RunDeadline); null without a runtime or a limit.
     internal Func<DateTimeOffset?>? RunDeadline { get; set; }
 
+    /// <summary>Gets an optional provider of plugin-contributed agent prompt root folders.</summary>
+    public Func<IReadOnlyList<string>>? PluginPromptRoots { get; init; }
+
     /// <summary>
     /// Gets how the prompt lists the skills of a session of a project and a space: <c>full</c> (every skill with its
     /// description), <c>compact</c> (names and titles) or <c>auto</c> (full while there are few). Null, or a host whose
@@ -157,6 +161,7 @@ public sealed class AgentInstructionTemplateProvider
         // The store made here is the one of the catalog options: the tiers are read through it too.
         if (configStore is null) _modelSettingsStore = _configStore;
         _promptBuilder = new SystemPromptBuilder(contentLocator);
+        _prompts = new AgentPromptCatalog(contentLocator);
     }
 
     /// <summary>
@@ -209,7 +214,7 @@ public sealed class AgentInstructionTemplateProvider
         ArgumentNullException.ThrowIfNull(session);
         ValidateDiscoveryPaths(session, project);
         var context = ResolvePromptContext(session, project);
-        var skills = await ListSessionSkillsAsync(project, context.SpaceResources, cancellationToken).ConfigureAwait(false);
+        var skills = await ListSessionSkillsAsync(project, selectedPromptName ?? session.AgentPromptId, session.SessionKind, context, cancellationToken).ConfigureAwait(false);
         var bundle = BuildPromptBundle(session, project, model, selectedPromptName, context, skills);
         session.AgentPromptId = bundle.Manifest.Composition.AgentPromptName;
         return new AgentInstructionBundle
@@ -260,7 +265,7 @@ public sealed class AgentInstructionTemplateProvider
         var context = ResolvePromptContext(session, project);
         // The prompt is built synchronously here: the skills are listed on this thread, which their cache answers at once
         // while nothing changed in their folders.
-        var skills = ListSessionSkillsAsync(project, context.SpaceResources, CancellationToken.None)
+        var skills = ListSessionSkillsAsync(project, selectedPromptName ?? session.AgentPromptId, session.SessionKind, context, CancellationToken.None)
             .ConfigureAwait(false)
             .GetAwaiter()
             .GetResult();
@@ -268,7 +273,7 @@ public sealed class AgentInstructionTemplateProvider
     }
 
     // What the prompt of a session is built from beside the session itself: the tiers of the settings and its space.
-    private sealed record PromptContext(ModelSettings Models, IReadOnlyList<SpaceDescriptor> Spaces, SpaceDescriptor Space, SpaceFilter SpaceResources);
+    private sealed record PromptContext(ModelSettings Models, IReadOnlyList<SpaceDescriptor> Spaces, SpaceDescriptor Space, SpaceFilter SpaceResources, IReadOnlyList<AgentPromptDescriptor> Prompts, IReadOnlyList<string> PluginRoots);
 
     private PromptContext ResolvePromptContext(SessionViewDescriptor session, ProjectDescriptor? project)
     {
@@ -277,7 +282,9 @@ public sealed class AgentInstructionTemplateProvider
         var spaceId = SpaceCatalog.ResolveSessionSpace(session.SpaceId, project, spaces);
         var spaceResources = SpaceFilter.Load(_configStore, spaceId, spaces);
         var space = spaces.First(space => string.Equals(space.Id, spaceId, StringComparison.Ordinal));
-        return new PromptContext(models, spaces, space, spaceResources);
+        var pluginRoots = PluginPromptRoots?.Invoke() ?? [];
+        var prompts = _promptBuilder.ListPrompts(project?.ProjectPath, project, UserHomeRoot, _catalogOptions?.GlobalRoot, pluginRoots);
+        return new PromptContext(models, spaces, space, spaceResources, prompts, pluginRoots);
     }
 
     private SystemPromptBundle BuildPromptBundle(
@@ -286,12 +293,12 @@ public sealed class AgentInstructionTemplateProvider
         string? model,
         string? selectedPromptName,
         PromptContext context,
-        IReadOnlyList<SkillDescriptor>? skills)
+        SessionSkills skills)
     {
         var projectRoots = string.IsNullOrWhiteSpace(project?.ProjectPath)
             ? Array.Empty<string>()
             : [project.ProjectPath];
-        var (models, spaces, space, spaceResources) = context;
+        var (models, spaces, space, spaceResources, prompts, pluginRoots) = context;
         // The tiers and the fallback of the space (its own, or the global ones), with the providers it has.
         var tiers = ModelTierScope.Of(models, space, spaceResources.Assignments);
         var attribution = _configStore?.LoadGlobalAttributionSettings() ?? AttributionSettings.Default;
@@ -303,16 +310,22 @@ public sealed class AgentInstructionTemplateProvider
             Model = model,
             Session = session,
             Project = project,
+            SessionKind = session.SessionKind,
+            EffectivePrompts = prompts,
             WorkingDirectory = session.WorkingDirectory,
             ProjectRoots = projectRoots,
             SelectedPromptName = selectedPromptName ?? session.AgentPromptId,
+            PluginPromptRoots = pluginRoots,
             UserProfileRoot = UserHomeRoot,
             ReadsUserHome = ReadsUserHome,
             UserCodeAltaRoot = _catalogOptions?.GlobalRoot,
             InstanceStateRoot = _catalogOptions?.StateRoot,
             ScratchpadRoot = ScratchpadRoot,
             DiscoveryScope = DiscoveryScope,
-            AvailableSkillsMarkdown = BuildSkillsDeveloperInstructions(session, project, spaceResources, skills),
+            AvailableSkillsMarkdown = BuildSkillsDeveloperInstructions(session, project, spaceResources, skills.Available),
+            ActiveSkillsMarkdown = skills.Active.Count == 0 ? null : string.Join("\n\n", skills.Active.Select(static activation => activation.Payload)),
+            BoundSkillNames = [.. skills.Active.Select(static activation => activation.Descriptor.Name)],
+            BoundSkills = [.. skills.Active.Select(static activation => FormatScopedBoundSkill(activation.Descriptor))],
             SpaceResources = spaceResources,
             DisabledTools = WithSessionPatterns(HostDisabledTools(space), session.SessionId),
             DisabledFeatures = SessionPromptFeatures(DisabledPromptFeatures, session),
@@ -348,13 +361,14 @@ public sealed class AgentInstructionTemplateProvider
         var spaces = LoadSpaces();
         var spaceId = SpaceCatalog.ResolveSessionSpace(session.SpaceId, project, spaces);
         var disabled = new HashSet<string>(HostDisabledTools(spaces.First(space => string.Equals(space.Id, spaceId, StringComparison.Ordinal))), StringComparer.Ordinal);
-        var prompt = new AgentPromptCatalog().ResolvePrompt(new AgentPromptCatalogQuery
+        var prompt = _prompts.ResolvePrompt(new AgentPromptCatalogQuery
         {
             ProjectRoot = project?.ProjectPath,
             InheritedProjectRoots = ProjectResourceRoots.Inherited(project),
             ProjectPromptResourcesTrusted = project is not null,
             UserCodeAltaRoot = _catalogOptions?.GlobalRoot,
             UserProfileRoot = UserHomeRoot,
+            PluginPromptRoots = PluginPromptRoots?.Invoke() ?? [],
         }, agentPromptId);
         disabled.UnionWith(prompt?.DisabledTools ?? []);
         disabled.UnionWith(SessionPatternTools(session.SessionId));
@@ -439,15 +453,19 @@ public sealed class AgentInstructionTemplateProvider
         }
     }
 
-    // The skills the model of a session sees; null without a catalog, or when the prompt lists none.
-    private async Task<IReadOnlyList<SkillDescriptor>?> ListSessionSkillsAsync(
+    private sealed record SessionSkills(IReadOnlyList<SkillDescriptor> Available, IReadOnlyList<SkillActivation> Active);
+
+    // Bindings belong to the prompt, never to the journal of manual skill activations.
+    private async Task<SessionSkills> ListSessionSkillsAsync(
         ProjectDescriptor? project,
-        SpaceFilter space,
+        string? promptName,
+        string? sessionKind,
+        PromptContext context,
         CancellationToken cancellationToken)
     {
         if (!ListsSkills || _skillCatalog is null || _catalogOptions is null)
         {
-            return null;
+            return new([], []);
         }
 
         var query = SkillCatalogQuery.ForProject(
@@ -456,17 +474,20 @@ public sealed class AgentInstructionTemplateProvider
             UserHomeRoot,
             project,
             otherProjectRoots: null,
-            space);
-        return await _skillCatalog.ListAsync(
-                query with
-                {
-                    IncludeInvalid = false,
-                    IncludeShadowed = false,
-                    IncludeUntrusted = false,
-                    ModelVisibleOnly = true,
-                },
-                cancellationToken)
-            .ConfigureAwait(false);
+            context.SpaceResources) with { IncludeInvalid = false, IncludeShadowed = false, IncludeUntrusted = false };
+        var listed = await _skillCatalog.ListAsync(query, cancellationToken).ConfigureAwait(false);
+        var selected = context.Prompts.FirstOrDefault(p => string.Equals(p.PromptName, promptName, StringComparison.OrdinalIgnoreCase))
+            ?? SystemPromptBuilder.SelectFallback(context.Prompts, sessionKind, context.SpaceResources);
+        var active = new List<SkillActivation>();
+        foreach (var name in selected?.Skills ?? [])
+        {
+            // A binding is explicit: a skill hidden from model invocation can be bound, but a disabled,
+            // untrusted, shadowed or out-of-space skill cannot.
+            if (listed.Any(s => s.Name == name) && await _skillCatalog.ActivateAsync(query, name, cancellationToken).ConfigureAwait(false)
+                is { Descriptor: { IsEnabled: true, IsTrusted: true, IsValid: true, IsShadowed: false } } activation)
+                active.Add(activation);
+        }
+        return new([.. listed.Where(s => s.IsModelVisible && !active.Any(a => a.Descriptor.Name == s.Name))], active);
     }
 
     private string? BuildSkillsDeveloperInstructions(
@@ -589,6 +610,19 @@ public sealed class AgentInstructionTemplateProvider
         var end = description.IndexOf(". ", StringComparison.Ordinal);
         if (end > 0) description = description[..(end + 1)];
         return description.Length <= 100 ? description : description[..99].TrimEnd() + "…";
+    }
+
+    private static string FormatScopedBoundSkill(SkillDescriptor skill)
+    {
+        var source = skill.SourceKind switch
+        {
+            SkillSourceKind.ProjectAlta or SkillSourceKind.ProjectCommon or SkillSourceKind.ProjectCopilot or SkillSourceKind.ProjectFolder => "project",
+            SkillSourceKind.UserAlta or SkillSourceKind.UserCommon or SkillSourceKind.UserCopilot or SkillSourceKind.UserFolder => "user",
+            SkillSourceKind.Builtin => "builtin",
+            SkillSourceKind.Plugin => "plugin",
+            _ => null,
+        };
+        return source is null ? skill.Name : $"{source}/{skill.Name}";
     }
 
     private static string ToLocationLabel(SkillSourceKind sourceKind)

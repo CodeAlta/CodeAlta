@@ -343,8 +343,14 @@ internal sealed class JournalBuilder
     public JournalBuilder Compaction(DateTimeOffset time, string run, string trigger = "threshold", long before = 200000, long after = 20000)
         => Add($"{{\"$type\":\"sessionUpdate\",\"kind\":\"CompactionCompleted\",\"message\":\"compacted\",\"details\":{{\"schema\":\"s\",\"contentId\":\"c\",\"trigger\":\"{trigger}\",\"summaryMarkdown\":\"…\",\"tokensBefore\":{before},\"tokensAfter\":{after},\"tokensRemoved\":{before - after}}},\"usage\":{{\"scope\":\"Compaction\"}},{Envelope(time, run)}");
 
-    public JournalBuilder SystemPrompt(DateTimeOffset time, string run, int systemChars = 5000, int developerChars = 20000, string reason = "session_start")
-        => Add($"{{\"$type\":\"system_prompt\",\"reason\":\"{reason}\",\"effectivePromptHash\":\"h\",\"agentPromptId\":\"default\",\"systemMessage\":\"{new string('s', systemChars)}\",\"developerInstructions\":\"{new string('d', developerChars)}\",\"providerPayloadSummary\":{{\"channelMapping\":\"m\",\"appliedToProvider\":true,\"lossy\":false}},\"statistics\":{{\"systemApproxTokens\":1,\"developerApproxTokens\":2,\"totalApproxTokens\":{(systemChars + developerChars) / 4},\"systemChars\":{systemChars},\"developerChars\":{developerChars}}},\"change\":{{\"kind\":\"initial\",\"addedParts\":[],\"removedParts\":[],\"changedParts\":[]}},{Envelope(time, run)}");
+    public JournalBuilder SystemPrompt(DateTimeOffset time, string run, int systemChars = 5000, int developerChars = 20000, string reason = "session_start",
+        string agentPromptId = "default", IReadOnlyList<string>? boundSkills = null)
+    {
+        var usage = boundSkills is { Count: > 0 }
+            ? $",\"agentPromptUsage\":{{\"promptName\":{JsonSerializer.Serialize(agentPromptId)},\"boundSkills\":{JsonSerializer.Serialize(boundSkills)}}}"
+            : string.Empty;
+        return Add($"{{\"$type\":\"system_prompt\",\"reason\":\"{reason}\",\"effectivePromptHash\":\"h\",\"agentPromptId\":{JsonSerializer.Serialize(agentPromptId)},\"systemMessage\":\"{new string('s', systemChars)}\",\"developerInstructions\":\"{new string('d', developerChars)}\",\"providerPayloadSummary\":{{\"channelMapping\":\"m\",\"appliedToProvider\":true,\"lossy\":false}},\"statistics\":{{\"systemApproxTokens\":1,\"developerApproxTokens\":2,\"totalApproxTokens\":{(systemChars + developerChars) / 4},\"systemChars\":{systemChars},\"developerChars\":{developerChars}}},\"change\":{{\"kind\":\"initial\",\"addedParts\":[],\"removedParts\":[],\"changedParts\":[]}}{usage},{Envelope(time, run)}");
+    }
 
     public JournalBuilder LocalMessage(DateTimeOffset time, string run, string type = "local.assistantMessage")
         => AddRaw(type, "{\"role\":\"Assistant\",\"parts\":[{\"$type\":\"reasoning\",\"value\":\"…\"}]}", time, run);

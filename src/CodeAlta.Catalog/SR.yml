@@ -48,6 +48,12 @@
   fr: "La configuration a changé sur disque. Rechargez-la et réappliquez vos modifications ; le démarrage n'a pas repris."
   ja: "ディスク上の設定が変更されました。再読み込みして編集を再適用してください。起動は続行されていません。"
   zh: "磁盘上的配置已更改。请重新加载并重新应用编辑；启动尚未继续。"
+"Provider configuration changed on disk. Refresh before saving again.":
+  de: "Die Anbieterkonfiguration wurde auf dem Datenträger geändert. Aktualisieren Sie sie, bevor Sie erneut speichern."
+  es: "La configuración de proveedores cambió en disco. Actualiza antes de volver a guardar."
+  fr: "La configuration des fournisseurs a changé sur disque. Actualisez-la avant d'enregistrer à nouveau."
+  ja: "ディスク上のプロバイダー設定が変更されました。もう一度保存する前に更新してください。"
+  zh: "磁盘上的提供方配置已更改。请先刷新，再重新保存。"
 "Repair the TOML and save to continue. Recovery only reads and validates configuration; it does not initialize providers, plugins or sessions.":
   de: "Reparieren und speichern Sie das TOML, um fortzufahren. Die Wiederherstellung liest und validiert nur die Konfiguration; sie initialisiert keine Anbieter, Plugins oder Sitzungen."
   es: "Repara el TOML y guarda para continuar. La recuperación solo lee y valida la configuración; no inicializa proveedores, plugins ni sesiones."
@@ -534,6 +540,18 @@
   fr: "Informations supplémentaires sur la réponse : {0}"
   ja: "質問への回答に関する追加情報: {0}"
   zh: "提问响应的附加反馈：{0}"
+"Artifact drives":
+  de: "Artefakt-Laufwerke"
+  es: "Unidades de artefactos"
+  fr: "Lecteurs d’artefacts"
+  ja: "アーティファクトのドライブ"
+  zh: "工件云端硬盘"
+"Artifacts":
+  de: "Artefakte"
+  es: "Artefactos"
+  fr: "Artefacts"
+  ja: "アーティファクト"
+  zh: "工件"
 "Ask canceled locally.":
   de: "Frage lokal abgebrochen."
   es: "Pregunta cancelada localmente."
@@ -672,6 +690,12 @@
   fr: "Les deux"
   ja: "両方"
   zh: "两者"
+"Brings the page, the plain type of artifact: an HTML or Markdown page with its files.":
+  de: "Bringt die Seite mit, den einfachen Artefakttyp: eine HTML- oder Markdown-Seite mit ihren Dateien."
+  es: "Aporta la página, el tipo básico de artefacto: una página HTML o Markdown con sus archivos."
+  fr: "Apporte la page, le type d’artefact de base : une page HTML ou Markdown avec ses fichiers."
+  ja: "アーティファクトの基本タイプであるページを提供します。ファイルを伴う HTML または Markdown のページです。"
+  zh: "提供页面这一基本工件类型：带有其文件的 HTML 或 Markdown 页面。"
 "Browse discovered skills, validation diagnostics, source precedence, and provenance.":
   de: "Entdeckte Skills, Validierungsdiagnosen, Quellenpriorität und Herkunft anzeigen."
   es: "Explore las skills descubiertas, los diagnósticos de validación, la precedencia de fuentes y la procedencia."
@@ -1644,6 +1668,12 @@
   fr: "Exécute le serveur d'application Codex d'OpenAI comme fournisseur de modèles."
   ja: "OpenAI の Codex アプリサーバーをモデルプロバイダーとして実行します。"
   zh: "将 OpenAI 的 Codex 应用服务器作为模型提供方运行。"
+"Runs the GitHub Copilot coding agent through its native SDK.":
+  de: "Führt den Coding-Agenten von GitHub Copilot über sein natives SDK aus."
+  es: "Ejecuta el agente de programación de GitHub Copilot mediante su SDK nativo."
+  fr: "Exécute l’agent de développement de GitHub Copilot via son SDK natif."
+  ja: "ネイティブ SDK を通じて GitHub Copilot のコーディングエージェントを実行します。"
+  zh: "通过原生 SDK 运行 GitHub Copilot 编程代理。"
 "The issues of a Jira project, for the projects whose configuration names one.":
   de: "Die Vorgänge eines Jira-Projekts, für Projekte, deren Konfiguration eines nennt."
   es: "Las incidencias de un proyecto de Jira, para los proyectos cuya configuración indica uno."
@@ -3564,6 +3594,12 @@
   fr: "Garder ce commentaire de ligne et remettre le focus dans l’éditeur fichier."
   ja: "保持 行コメントと戻る フォーカスへ ファイル エディター."
   zh: "保留此行评论并将焦点返回文件编辑器。"
+"Keeps artifacts in the drives of the user (Google Drive, Microsoft 365), in the part of a drive the user gave CodeAlta.":
+  de: "Bewahrt Artefakte in den Laufwerken des Benutzers auf (Google Drive, Microsoft 365), in dem Teil eines Laufwerks, den der Benutzer CodeAlta gegeben hat."
+  es: "Guarda los artefactos en las unidades del usuario (Google Drive, Microsoft 365), en la parte de una unidad que el usuario dio a CodeAlta."
+  fr: "Conserve les artefacts dans les lecteurs de l’utilisateur (Google Drive, Microsoft 365), dans la partie d’un lecteur que l’utilisateur a donnée à CodeAlta."
+  ja: "アーティファクトをユーザーのドライブ (Google Drive、Microsoft 365) の、ユーザーが CodeAlta に与えた部分に保存します。"
+  zh: "将工件保存在用户的云端硬盘（Google Drive、Microsoft 365）中用户交给 CodeAlta 的部分。"
 "Key":
   de: "Schlüssel"
   es: "clave"
@@ -9542,3 +9578,27 @@
   fr: "Changement de modèle après un échec"
   ja: "失敗後のモデル切り替え"
   zh: "失败后切换模型"
+"Design System":
+  de: "Designsystem"
+  es: "Sistema de diseño"
+  fr: "Système de design"
+  ja: "デザインシステム"
+  zh: "设计系统"
+"Brings the design-system artifact type: W3C DTCG 2025.10 tokens, multi-mode themes, WCAG 2.2 AA audit, component specimens, and deck masters.":
+  de: "Stellt den Artefakttyp design-system bereit: W3C-DTCG-2025.10-Tokens, Mehrmodus-Themes, WCAG-2.2-AA-Prüfung, Komponentenmuster und Folienmaster."
+  es: "Aporta el tipo de artefacto design-system: tokens W3C DTCG 2025.10, temas multimodo, auditoría WCAG 2.2 AA, muestras de componentes y patrones de diapositivas."
+  fr: "Apporte le type d’artefact design-system : jetons W3C DTCG 2025.10, thèmes multimodes, audit WCAG 2.2 AA, spécimens de composants et masques de diapositives."
+  ja: "design-system アーティファクト型を提供します：W3C DTCG 2025.10 トークン、マルチモードテーマ、WCAG 2.2 AA 監査、コンポーネント標本、スライドマスター。"
+  zh: "提供 design-system 工件类型：W3C DTCG 2025.10 令牌、多模式主题、WCAG 2.2 AA 对比度审计、组件样本与演示母版。"
+"Slides":
+  de: "Folien"
+  es: "Diapositivas"
+  fr: "Diapositives"
+  ja: "スライド"
+  zh: "幻灯片"
+"Brings the slides artifact type: Markdown-first presentation decks with live stage editing, audience-safe presenting, and editable PPTX/PDF/HTML export.":
+  de: "Stellt den Artefakttyp slides bereit: Markdown-basierte Präsentationen mit direkter Bühnenbearbeitung, publikumssicherem Präsentieren und bearbeitbarem PPTX-/PDF-/HTML-Export."
+  es: "Aporta el tipo de artefacto slides: presentaciones centradas en Markdown con edición en directo, modo presentación seguro para el público y exportación editable a PPTX/PDF/HTML."
+  fr: "Apporte le type d’artefact slides : présentations centrées sur Markdown avec édition en direct, présentation sécurisée pour le public et export éditable PPTX/PDF/HTML."
+  ja: "slides アーティファクト型を提供します：Markdown ファーストのプレゼンテーション、ライブステージ編集、安全な発表モード、編集可能な PPTX/PDF/HTML エクスポート。"
+  zh: "提供 slides 工件类型：以 Markdown 为核心的演示文稿，支持实时舞台编辑、面向观众的安全放映以及可编辑的 PPTX/PDF/HTML 导出。"

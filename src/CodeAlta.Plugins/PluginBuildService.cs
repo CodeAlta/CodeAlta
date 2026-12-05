@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using CodeAlta.Plugins.Abstractions;
+using XenoAtom.Glob;
 
 namespace CodeAlta.Plugins;
 
@@ -348,12 +349,12 @@ public sealed partial class PluginBuildService : IPluginBuildService
         var standardOutput = outputBuilder.ToString();
         var standardError = errorBuilder.ToString();
         diagnostics.AddRange(ParseDiagnostics(standardOutput, package.PackageDirectory));
-        AddTargetPathMessages(targetOutputs, standardOutput);
+        AddTargetPathMessages(targetOutputs, standardOutput, package.EntryFilePath);
         if (exitCode != 0 && LooksLikeFileBasedBuildIsUnsupported(standardOutput, standardError))
         {
             runtimeDiagnostics.Add(PluginRuntimeDiagnostic.Error(
                 PluginRuntimeDiagnosticSource.Build,
-                "The selected .NET SDK did not recognize `dotnet build plugin.cs` as a file-based C# build. Ensure the plugin root contains CodeAlta's generated global.json selecting a supported .NET 10 SDK, install a supported SDK if needed, or start CodeAlta with --plugin-safe-mode / --no-plugins to bypass dynamic source plugins.",
+                "The selected .NET SDK did not recognize `dotnet build plugin.cs` as a file-based C# build. Ensure the plugin root contains CodeAlta's generated global.json selecting a supported .NET 11 SDK, install a supported SDK if needed, or start CodeAlta with --plugin-safe-mode / --no-plugins to bypass dynamic source plugins.",
                 package.PackageId,
                 package.EntryFilePath));
         }
@@ -562,13 +563,37 @@ public sealed partial class PluginBuildService : IPluginBuildService
     }
 
     private const string TargetPathMessagePrefix = "CodeAltaPluginTargetPath=";
+    private const string ProjectTargetPathMessagePrefix = "CodeAltaPluginProjectTargetPath=";
+    private const string ProjectTargetPathSeparator = "=>";
 
-    private static void AddTargetPathMessages(List<PluginBuildTargetOutput> targetOutputs, string standardOutput)
+    private static void AddTargetPathMessages(List<PluginBuildTargetOutput> targetOutputs, string standardOutput, string entryFilePath)
     {
+        var entryCandidates = BuildEntryProjectCandidates(entryFilePath);
         using var reader = new StringReader(standardOutput);
         while (reader.ReadLine() is { } line)
         {
             var trimmed = line.Trim();
+            if (trimmed.StartsWith(ProjectTargetPathMessagePrefix, StringComparison.Ordinal))
+            {
+                var payload = trimmed[ProjectTargetPathMessagePrefix.Length..];
+                var separator = payload.IndexOf(ProjectTargetPathSeparator, StringComparison.Ordinal);
+                if (separator > 0)
+                {
+                    var projectPath = payload[..separator];
+                    var targetPath = payload[(separator + ProjectTargetPathSeparator.Length)..];
+                    if (MatchesEntryProject(projectPath, entryCandidates))
+                    {
+                        targetOutputs.Add(new PluginBuildTargetOutput
+                        {
+                            TargetName = "Build",
+                            ItemSpec = targetPath,
+                        });
+                    }
+                }
+
+                continue;
+            }
+
             if (!trimmed.StartsWith(TargetPathMessagePrefix, StringComparison.Ordinal))
             {
                 continue;
@@ -579,6 +604,107 @@ public sealed partial class PluginBuildService : IPluginBuildService
                 TargetName = "CodeAltaPluginTargetPath",
                 ItemSpec = trimmed[TargetPathMessagePrefix.Length..],
             });
+        }
+    }
+
+    private static HashSet<string> BuildEntryProjectCandidates(string entryFilePath)
+    {
+        var candidates = new HashSet<string>(GetPathComparer());
+        void AddEntry(string path)
+        {
+            var full = Path.GetFullPath(path);
+            candidates.Add(full);
+            candidates.Add(full + ".csproj");
+        }
+
+        AddEntry(entryFilePath);
+        var directory = Path.GetDirectoryName(entryFilePath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            var resolvedDirectory = ResolvePhysicalDirectoryPath(directory);
+            if (resolvedDirectory is not null)
+            {
+                AddEntry(Path.Combine(resolvedDirectory, Path.GetFileName(entryFilePath)));
+            }
+        }
+
+        return candidates;
+    }
+
+    private static bool MatchesEntryProject(string projectPath, HashSet<string> entryCandidates)
+    {
+        if (string.IsNullOrWhiteSpace(projectPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(projectPath);
+            if (entryCandidates.Contains(full))
+            {
+                return true;
+            }
+
+            var directory = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                var resolvedDirectory = ResolvePhysicalDirectoryPath(directory);
+                if (resolvedDirectory is not null && entryCandidates.Contains(Path.Combine(resolvedDirectory, Path.GetFileName(full))))
+                {
+                    return true;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+
+        return false;
+    }
+
+    private static string? ResolvePhysicalDirectoryPath(string directory)
+    {
+        try
+        {
+            if (!Directory.Exists(directory))
+            {
+                return null;
+            }
+
+            var info = new DirectoryInfo(directory);
+            if (info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            {
+                return Path.TrimEndingDirectorySeparator(Path.GetFullPath(target.FullName));
+            }
+
+            // Walk ancestor segments so symlinks such as /var -> /private/var on macOS resolve consistently.
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+            var root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root))
+            {
+                return full;
+            }
+
+            var relative = full[root.Length..];
+            if (string.IsNullOrEmpty(relative))
+            {
+                return full;
+            }
+
+            var current = root;
+            foreach (var segment in relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var next = Path.Combine(current, segment);
+                current = new DirectoryInfo(next).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? next;
+            }
+
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(current));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
         }
     }
 
@@ -797,7 +923,7 @@ public sealed record PluginBuildManifest
     public required string OutputAssemblyPath { get; init; }
 
     /// <summary>Gets the target framework.</summary>
-    public string TargetFramework { get; init; } = "net10.0";
+    public string TargetFramework { get; init; } = "net11.0";
 
     /// <summary>Gets the CodeAlta build identity.</summary>
     public required string CodeAltaBuildIdentity { get; init; }
@@ -891,7 +1017,13 @@ public sealed class PluginBuildManifestStore
             return new PluginBuildManifestLookupResult { Manifest = manifest, Reason = "Build identity changed." };
         }
 
-        var currentSourceHashes = ComputeSourceInputHashes(package);
+        var discovery = DiscoverSourceInputs(package);
+        if (!discovery.IsComplete)
+        {
+            return new PluginBuildManifestLookupResult { Manifest = manifest, Reason = "Source inputs include dynamic build directives and require a build." };
+        }
+
+        var currentSourceHashes = ComputeSourceInputHashes(package, discovery.Paths);
         if (!DictionaryEquals(manifest.SourceInputHashes, currentSourceHashes))
         {
             return new PluginBuildManifestLookupResult { Manifest = manifest, Reason = "Source inputs changed." };
@@ -966,7 +1098,13 @@ public sealed class PluginBuildManifestStore
         ArgumentNullException.ThrowIfNull(package);
         try
         {
-            var text = string.Join('\n', ComputeSourceInputHashes(package).OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => pair.Key + "=" + pair.Value));
+            var discovery = DiscoverSourceInputs(package);
+            if (!discovery.IsComplete)
+            {
+                return null;
+            }
+
+            var text = string.Join('\n', ComputeSourceInputHashes(package, discovery.Paths).OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => pair.Key + "=" + pair.Value));
             return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -976,9 +1114,12 @@ public sealed class PluginBuildManifestStore
     }
 
     private static IReadOnlyDictionary<string, string> ComputeSourceInputHashes(SourcePluginPackage package)
+        => ComputeSourceInputHashes(package, DiscoverSourceInputs(package).Paths);
+
+    private static IReadOnlyDictionary<string, string> ComputeSourceInputHashes(SourcePluginPackage package, IReadOnlyList<string> sourcePaths)
     {
         var hashes = new Dictionary<string, string>(GetPathComparer());
-        foreach (var sourcePath in DiscoverSourceInputs(package))
+        foreach (var sourcePath in sourcePaths)
         {
             hashes[Path.GetRelativePath(package.PackageDirectory, sourcePath)] = HashFile(sourcePath);
         }
@@ -987,64 +1128,412 @@ public sealed class PluginBuildManifestStore
     }
 
     private static IReadOnlyList<string> DiscoverPackageDirectives(SourcePluginPackage package)
-        => DiscoverSourceInputs(package)
+        => DiscoverSourceInputs(package).Paths
+            .Where(static path => path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             .SelectMany(File.ReadLines)
             .Select(static line => line.Trim())
-            .Where(static line => line.StartsWith("#:package ", StringComparison.OrdinalIgnoreCase))
+            .Where(static line => line.StartsWith("#:package", StringComparison.OrdinalIgnoreCase) &&
+                (line.Length == "#:package".Length || char.IsWhiteSpace(line["#:package".Length])))
             .Distinct(StringComparer.Ordinal)
             .OrderBy(static directive => directive, StringComparer.Ordinal)
             .ToArray();
 
-    private static IReadOnlyList<string> DiscoverSourceInputs(SourcePluginPackage package)
+    private readonly record struct SourceInputDiscovery(IReadOnlyList<string> Paths, bool IsComplete);
+
+    private static SourceInputDiscovery DiscoverSourceInputs(SourcePluginPackage package)
     {
-        var sourcePaths = new List<string>();
-        var seenPaths = new HashSet<string>(GetPathComparer());
-        Add(package.EntryFilePath);
-        return sourcePaths;
+        var allPaths = new List<string>();
+        var allSeen = new HashSet<string>(GetPathComparer());
+        var visitedProjects = new HashSet<string>(GetPathComparer());
+        var isComplete = true;
 
-        void Add(string sourcePath)
+        var entryFullPath = NormalizePathOrNull(package.EntryFilePath);
+        if (entryFullPath is not null)
         {
-            string fullPath;
-            try
-            {
-                fullPath = Path.GetFullPath(sourcePath);
-            }
-            catch (Exception exception) when (exception is ArgumentException or NotSupportedException)
-            {
-                return; // An `#:include` line whose text is no path names no source file: the build reports it.
-            }
+            DiscoverProject(entryFullPath);
+        }
 
-            if (!seenPaths.Add(fullPath) || !File.Exists(fullPath))
+        return new(allPaths, isComplete);
+
+        void DiscoverProject(string projectEntryPath)
+        {
+            var normalizedEntry = NormalizePathOrNull(projectEntryPath);
+            if (normalizedEntry is null || !visitedProjects.Add(normalizedEntry) || !File.Exists(normalizedEntry))
             {
                 return;
             }
 
-            sourcePaths.Add(fullPath);
-            foreach (var includePath in ReadIncludeDirectives(fullPath))
+            if (!normalizedEntry.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
             {
-                Add(Path.IsPathRooted(includePath)
-                    ? includePath
-                    : Path.Combine(Path.GetDirectoryName(fullPath)!, includePath));
+                isComplete = false;
+                if (allSeen.Add(normalizedEntry))
+                {
+                    allPaths.Add(normalizedEntry);
+                }
+
+                return;
+            }
+
+            // Within one file-based project, $(MSBuildProjectName) is the entry file's name without extension,
+            // and #:include / #:exclude directives apply in source order.
+            var projectName = Path.GetFileNameWithoutExtension(normalizedEntry);
+            var projectIncluded = new List<string> { normalizedEntry };
+            var projectIncludedSet = new HashSet<string>(GetPathComparer()) { normalizedEntry };
+            var scannedFiles = new HashSet<string>(GetPathComparer());
+            var pendingRefs = new List<string>();
+
+            var scanIndex = 0;
+            while (scanIndex < projectIncluded.Count)
+            {
+                var currentPath = projectIncluded[scanIndex++];
+                if (!projectIncludedSet.Contains(currentPath) || !scannedFiles.Add(currentPath))
+                {
+                    continue;
+                }
+
+                if (!currentPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || !File.Exists(currentPath))
+                {
+                    continue;
+                }
+
+                var sourceDirectory = Path.GetDirectoryName(currentPath)!;
+                foreach (var directive in ReadFileBasedDirectives(currentPath))
+                {
+                    if (directive.Kind == FileBasedDirectiveKind.Project)
+                    {
+                        isComplete = false;
+                        continue;
+                    }
+
+                    var expanded = ExpandKnownProperties(directive.Value, projectName);
+                    if (ContainsDynamicMsBuildSyntax(expanded))
+                    {
+                        isComplete = false;
+                        continue;
+                    }
+
+                    switch (directive.Kind)
+                    {
+                        case FileBasedDirectiveKind.Include:
+                            foreach (var matched in ResolvePattern(sourceDirectory, expanded))
+                            {
+                                if (projectIncludedSet.Add(matched))
+                                {
+                                    projectIncluded.Add(matched);
+                                }
+                            }
+                            break;
+
+                        case FileBasedDirectiveKind.Exclude:
+                            foreach (var matched in ResolvePattern(sourceDirectory, expanded))
+                            {
+                                if (!GetPathComparer().Equals(matched, normalizedEntry))
+                                {
+                                    projectIncludedSet.Remove(matched);
+                                }
+                            }
+                            break;
+
+                        case FileBasedDirectiveKind.Ref:
+                            var normalizedRef = expanded.Replace('\\', Path.DirectorySeparatorChar);
+                            var refPath = Path.IsPathRooted(normalizedRef) ? normalizedRef : Path.Combine(sourceDirectory, normalizedRef);
+                            var fullRef = NormalizePathOrNull(refPath);
+                            if (fullRef is null || Directory.Exists(fullRef) || !fullRef.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                            {
+                                isComplete = false;
+                                if (fullRef is not null && File.Exists(fullRef) && allSeen.Add(fullRef))
+                                {
+                                    allPaths.Add(fullRef);
+                                }
+                            }
+                            else
+                            {
+                                pendingRefs.Add(fullRef);
+                            }
+                            break;
+                    }
+                }
+            }
+
+            foreach (var included in projectIncluded)
+            {
+                if (projectIncludedSet.Contains(included) && allSeen.Add(included))
+                {
+                    allPaths.Add(included);
+                }
+            }
+
+            foreach (var referenced in pendingRefs)
+            {
+                DiscoverProject(referenced);
             }
         }
     }
 
-    private static IEnumerable<string> ReadIncludeDirectives(string sourcePath)
+    private static bool ContainsDynamicMsBuildSyntax(string value)
+        => value.Contains("$(", StringComparison.Ordinal) ||
+           value.Contains("@(", StringComparison.Ordinal) ||
+           value.Contains('%', StringComparison.Ordinal) ||
+           value.Contains(';', StringComparison.Ordinal);
+
+    private static string? NormalizePathOrNull(string path)
     {
-        foreach (var line in File.ReadLines(sourcePath))
+        try
         {
-            var trimmed = line.Trim();
-            if (!trimmed.StartsWith("#:include ", StringComparison.OrdinalIgnoreCase))
+            return Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null; // An `#:include`, `#:exclude` or `#:ref` line whose text is no path names no source file: the build reports it.
+        }
+    }
+
+    private static string ExpandKnownProperties(string value, string projectName)
+        => value.Replace("$(MSBuildProjectName)", projectName, StringComparison.OrdinalIgnoreCase);
+
+    private static IEnumerable<string> ResolvePattern(string baseDirectory, string pattern)
+    {
+        if (string.IsNullOrWhiteSpace(pattern))
+        {
+            yield break;
+        }
+
+        var normalized = pattern.Replace('\\', '/');
+        if (!normalized.Contains('*', StringComparison.Ordinal) && !normalized.Contains('?', StringComparison.Ordinal))
+        {
+            var literalPath = normalized.Replace('/', Path.DirectorySeparatorChar);
+            var literal = NormalizePathOrNull(Path.IsPathRooted(literalPath) ? literalPath : Path.Combine(baseDirectory, literalPath));
+            if (literal is not null && File.Exists(literal))
+            {
+                yield return literal;
+            }
+
+            yield break;
+        }
+
+        // Split the static directory prefix before the first wildcard segment so globs such as
+        // `helpers/**/*.cs` or `../shared/*.cs` scan only the subtree they target.
+        var searchRoot = baseDirectory;
+        string relativePattern;
+        if (Path.IsPathRooted(pattern))
+        {
+            var root = Path.GetPathRoot(pattern) ?? string.Empty;
+            var remainder = pattern[root.Length..].Replace('\\', '/');
+            var (prefix, tail) = SplitStaticPrefix(remainder);
+            searchRoot = NormalizePathOrNull(prefix.Length == 0 ? root : Path.Combine(root, prefix)) ?? string.Empty;
+            relativePattern = tail;
+        }
+        else
+        {
+            var (prefix, tail) = SplitStaticPrefix(normalized);
+            searchRoot = NormalizePathOrNull(prefix.Length == 0 ? baseDirectory : Path.Combine(baseDirectory, prefix)) ?? string.Empty;
+            relativePattern = tail;
+        }
+
+        if (searchRoot.Length == 0 || !Directory.Exists(searchRoot) || string.IsNullOrEmpty(relativePattern))
+        {
+            yield break;
+        }
+
+        var globText = FoldGlobCase(relativePattern);
+        var parsed = GlobPattern.TryParse(globText);
+        if (!parsed.Success || parsed.Pattern is null)
+        {
+            yield break;
+        }
+
+        var maxDepth = relativePattern.Contains("**", StringComparison.Ordinal)
+            ? int.MaxValue
+            : relativePattern.Count(static ch => ch == '/');
+
+        var glob = parsed.Pattern;
+        foreach (var file in EnumerateNonGeneratedFiles(searchRoot, maxDepth))
+        {
+            var relative = Path.GetRelativePath(searchRoot, file).Replace('\\', '/');
+            if (glob.IsMatch(FoldGlobCase(relative)))
+            {
+                yield return file;
+            }
+        }
+    }
+
+    private static (string Prefix, string Pattern) SplitStaticPrefix(string normalizedPattern)
+    {
+        var segments = normalizedPattern.Split('/');
+        var prefixSegments = new List<string>();
+        var index = 0;
+        while (index < segments.Length)
+        {
+            var segment = segments[index];
+            if (segment.Contains('*', StringComparison.Ordinal) || segment.Contains('?', StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            if (segment.Length > 0 && segment != ".")
+            {
+                prefixSegments.Add(segment);
+            }
+
+            index++;
+        }
+
+        return (string.Join(Path.DirectorySeparatorChar, prefixSegments), string.Join('/', segments[index..]));
+    }
+
+    private static IEnumerable<string> EnumerateNonGeneratedFiles(string rootDirectory, int maxDepth)
+    {
+        var visited = new HashSet<string>(GetPathComparer());
+        var pending = new Stack<(string Directory, int Depth)>();
+        pending.Push((rootDirectory, 0));
+        while (pending.Count > 0)
+        {
+            var (current, depth) = pending.Pop();
+            var canonical = TryGetCanonicalDirectory(current);
+            if (!visited.Add(canonical))
             {
                 continue;
             }
 
-            var includePath = trimmed["#:include ".Length..].Trim().Trim('"');
-            if (!string.IsNullOrWhiteSpace(includePath))
+            IEnumerable<string> files;
+            IEnumerable<string> directories;
+            try
             {
-                yield return includePath;
+                files = Directory.EnumerateFiles(current);
+                directories = depth < maxDepth ? Directory.EnumerateDirectories(current) : [];
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var file in files.OrderBy(static path => path, StringComparer.OrdinalIgnoreCase))
+            {
+                yield return file;
+            }
+
+            if (depth >= maxDepth)
+            {
+                continue;
+            }
+
+            foreach (var directory in directories.OrderByDescending(static path => path, StringComparer.OrdinalIgnoreCase))
+            {
+                var name = Path.GetFileName(directory);
+                if (string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "obj", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, ".codealta", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, ".git", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                // Skip symlinked directories so cyclic links cannot trap discovery.
+                try
+                {
+                    if (new DirectoryInfo(directory).LinkTarget is not null)
+                    {
+                        continue;
+                    }
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                pending.Push((directory, depth + 1));
             }
         }
+    }
+
+    private static string TryGetCanonicalDirectory(string directory)
+    {
+        try
+        {
+            var target = new DirectoryInfo(directory).ResolveLinkTarget(returnFinalTarget: true);
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(target?.FullName ?? directory));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        }
+    }
+
+    private static string FoldGlobCase(string value)
+        => OperatingSystem.IsWindows() ? value.ToLowerInvariant() : value;
+
+    private enum FileBasedDirectiveKind
+    {
+        Include,
+        Exclude,
+        Ref,
+        Project,
+    }
+
+    private readonly record struct FileBasedDirective(FileBasedDirectiveKind Kind, string Value);
+
+    private static List<FileBasedDirective> ReadFileBasedDirectives(string sourcePath)
+    {
+        var directives = new List<FileBasedDirective>();
+        foreach (var raw in File.ReadLines(sourcePath))
+        {
+            var line = raw.TrimStart('\uFEFF').Trim();
+            if (!line.StartsWith("#:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var rest = line.AsSpan(2).TrimStart();
+            var separator = rest.IndexOfAny(' ', '\t');
+            if (separator <= 0)
+            {
+                continue;
+            }
+
+            var name = rest[..separator];
+            var value = ParseDirectiveValue(rest[(separator + 1)..]);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                continue;
+            }
+
+            if (name.Equals("include", StringComparison.OrdinalIgnoreCase))
+            {
+                directives.Add(new(FileBasedDirectiveKind.Include, value));
+            }
+            else if (name.Equals("exclude", StringComparison.OrdinalIgnoreCase))
+            {
+                directives.Add(new(FileBasedDirectiveKind.Exclude, value));
+            }
+            else if (name.Equals("ref", StringComparison.OrdinalIgnoreCase))
+            {
+                directives.Add(new(FileBasedDirectiveKind.Ref, value));
+            }
+            else if (name.Equals("project", StringComparison.OrdinalIgnoreCase))
+            {
+                directives.Add(new(FileBasedDirectiveKind.Project, value));
+            }
+        }
+
+        return directives;
+    }
+
+    private static string ParseDirectiveValue(ReadOnlySpan<char> text)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.IsEmpty)
+        {
+            return string.Empty;
+        }
+
+        if (trimmed[0] == '"')
+        {
+            var closing = trimmed[1..].IndexOf('"');
+            return closing >= 0 ? trimmed.Slice(1, closing).ToString() : trimmed[1..].ToString();
+        }
+
+        var whitespace = trimmed.IndexOfAny(' ', '\t');
+        return (whitespace < 0 ? trimmed : trimmed[..whitespace]).ToString();
     }
 
     private static string HashFile(string path)

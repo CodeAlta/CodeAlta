@@ -223,6 +223,46 @@ public sealed class SessionWorkFolderTests
         Assert.AreEqual(OwnedSessionCommandOutcome.Completed, result.Outcome, result.Code);
     }
 
+    [TestMethod]
+    public async Task ASession_IsToldWhichArtifactIsOpenBesideIt_OnceAndAgainWhenItChanges()
+    {
+        using var temp = TempDirectory.Create();
+        var provider = new RecordingProvider();
+        await using var host = await CreateHostAsync(temp, provider);
+        var sessionId = (await host.Commands.CreateDraftSessionAsync(host.CurrentProject, provider.Descriptor, "Review the report")).SessionId;
+        // What the window shows beside each session: none at first.
+        var shown = new Dictionary<string, string?>(StringComparer.Ordinal);
+        host.RuntimeService.ArtifactViewContext = id => shown.GetValueOrDefault(id);
+
+        await SendAsync(host, sessionId, "Hello.");
+        Assert.IsFalse(provider.LastUserText.Contains("artifact-view-context", StringComparison.Ordinal), "Nothing is shown: nothing is told.");
+
+        shown[sessionId] = "<artifact-view-context>The user has the artifact `report` open.</artifact-view-context>";
+        Assert.AreEqual(shown[sessionId], host.RuntimeService.PeekArtifactViewNote(sessionId));
+        await SendAsync(host, sessionId, "Make the title shorter.");
+        StringAssert.Contains(provider.LastUserText, "<artifact-view-context>The user has the artifact `report` open.</artifact-view-context>");
+        StringAssert.Contains(provider.LastUserText, "Make the title shorter.");
+        // Told once: the next prompt says it again only when it changed.
+        Assert.IsNull(host.RuntimeService.PeekArtifactViewNote(sessionId));
+        await SendAsync(host, sessionId, "And the legend.");
+        Assert.IsFalse(provider.LastUserText.Contains("artifact-view-context", StringComparison.Ordinal));
+        shown[sessionId] = "<artifact-view-context>The user has the artifact `report` open, and comments it.</artifact-view-context>";
+        await SendAsync(host, sessionId, "See my comments.");
+        StringAssert.Contains(provider.LastUserText, "and comments it.");
+
+        // The tab closed: the session is told that too, once.
+        shown.Remove(sessionId);
+        await SendAsync(host, sessionId, "Thanks.");
+        StringAssert.Contains(provider.LastUserText, SessionRuntimeService.ArtifactViewClosedText);
+        await SendAsync(host, sessionId, "Bye.");
+        Assert.IsFalse(provider.LastUserText.Contains("artifact-view-context", StringComparison.Ordinal));
+        // What cannot be read now is not told, and the prompt goes all the same.
+        host.RuntimeService.ArtifactViewContext = static _ => throw new IOException("The folder is gone.");
+        await SendAsync(host, sessionId, "Still there?");
+        StringAssert.Contains(provider.LastUserText, "Still there?");
+        Assert.IsFalse(provider.LastUserText.Contains("artifact-view-context", StringComparison.Ordinal));
+    }
+
     private static Task<CodeAltaHost> CreateHostAsync(TempDirectory temp, RecordingProvider provider)
         => CodeAltaHost.CreateAsync(
             new CodeAltaHostOptions

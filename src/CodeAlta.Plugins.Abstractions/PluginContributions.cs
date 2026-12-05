@@ -58,6 +58,12 @@ public enum PluginPoint
     Script,
     /// <summary>Credential provider type: a vault the secrets of the user can be kept in.</summary>
     CredentialProvider,
+    /// <summary>Artifact type: what gives a kind of artifact its own way to be created, checked, changed and upgraded.</summary>
+    ArtifactType,
+    /// <summary>Artifact store: a place where people keep their files and an artifact can be kept.</summary>
+    ArtifactStore,
+    /// <summary>Artifact exporter: a format artifacts are exported to.</summary>
+    ArtifactExporter,
 }
 
 /// <summary>

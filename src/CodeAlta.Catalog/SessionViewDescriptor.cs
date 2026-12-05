@@ -208,6 +208,10 @@ public sealed class SessionViewDescriptor
     [JsonPropertyName("agent_prompt_id")]
     public string? AgentPromptId { get; set; }
 
+    /// <summary>Optional prompt target kind; omitted for an ordinary session.</summary>
+    [JsonPropertyName("session_kind")]
+    public string? SessionKind { get; set; }
+
     /// <summary>
     /// Gets or sets the cached number of displayable messages when known.
     /// </summary>

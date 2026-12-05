@@ -275,6 +275,7 @@ public sealed class ProjectCatalogCacheTests
             if (underlying == typeof(bool)) return true;
             if (underlying == typeof(int)) return number;
             if (underlying == typeof(ProjectWriteScope)) return ProjectWriteScope.Folder;
+            if (underlying == typeof(ProjectKind)) return ProjectKind.Artifact;
             if (type == typeof(List<string>)) return new List<string> { $"a-{number}", $"b-{number}" };
             if (type == typeof(CheckoutRule)) return new CheckoutRule();
             if (type == typeof(List<ProjectRepositoryRef>)) return new List<ProjectRepositoryRef> { new($"id-{number}", $"slug-{number}", $"name-{number}", $"/path-{number}") };

@@ -40,6 +40,9 @@
     <Project Path="CodeAlta.Sandbox/CodeAlta.Sandbox.csproj" />
     <Project Path="CodeAlta.Pseudonymization/CodeAlta.Pseudonymization.csproj" />
     <Project Path="CodeAlta.Search/CodeAlta.Search.csproj" />
+    <Project Path="CodeAlta.Artifacts.Format/CodeAlta.Artifacts.Format.csproj" />
+    <Project Path="CodeAlta.Artifacts.Export/CodeAlta.Artifacts.Export.csproj" />
+    <Project Path="CodeAlta.Artifacts/CodeAlta.Artifacts.csproj" />
     <Project Path="CodeAlta.Agent.Copilot/CodeAlta.Agent.Copilot.csproj" />
     <Project Path="CodeAlta.Agent.Xai/CodeAlta.Agent.Xai.csproj" />
     <Project Path="CodeAlta.Agent.GoogleGenAI/CodeAlta.Agent.GoogleGenAI.csproj" />
@@ -60,12 +63,17 @@
     <Project Path="CodeAlta.Plugin.Acp/CodeAlta.Plugin.Acp.csproj" />
     <Project Path="CodeAlta.Plugin.Browser/CodeAlta.Plugin.Browser.csproj" />
     <Project Path="CodeAlta.Plugin.CodexCli/CodeAlta.Plugin.CodexCli.csproj" />
+    <Project Path="CodeAlta.Plugin.CopilotSdk/CodeAlta.Plugin.CopilotSdk.csproj" />
     <Project Path="CodeAlta.Plugin.Git/CodeAlta.Plugin.Git.csproj" />
     <Project Path="CodeAlta.Plugin.Jira/CodeAlta.Plugin.Jira.csproj" />
     <Project Path="CodeAlta.Plugin.Mcp/CodeAlta.Plugin.Mcp.csproj" />
     <Project Path="CodeAlta.Plugin.Mobile/CodeAlta.Plugin.Mobile.csproj" />
     <Project Path="CodeAlta.Plugin.Pseudonymizer/CodeAlta.Plugin.Pseudonymizer.csproj" />
     <Project Path="CodeAlta.Plugin.Statistics/CodeAlta.Plugin.Statistics.csproj" />
+    <Project Path="CodeAlta.Plugin.ArtifactDrives/CodeAlta.Plugin.ArtifactDrives.csproj" />
+    <Project Path="CodeAlta.Plugin.Artifacts/CodeAlta.Plugin.Artifacts.csproj" />
+    <Project Path="CodeAlta.Plugin.DesignSystem/CodeAlta.Plugin.DesignSystem.csproj" />
+    <Project Path="CodeAlta.Plugin.Slides/CodeAlta.Plugin.Slides.csproj" />
     <Project Path="CodeAlta.Plugins.Abstractions/CodeAlta.Plugins.Abstractions.csproj" />
     <Project Path="CodeAlta.Plugins.Tui/CodeAlta.Plugins.Tui.csproj" />
     <Project Path="CodeAlta.Plugins/CodeAlta.Plugins.csproj" />

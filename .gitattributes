@@ -2,6 +2,8 @@
 * text=auto
 *.sh text eol=lf
 *.verified.txt text eol=lf working-tree-encoding=UTF-8
+# The libraries CodeAlta gives the pages of artifacts are kept byte for byte: each file is pinned by its SHA-256.
+/src/CodeAlta/frontend/artifact-vendor/** -text
 
 # Exact checkout contracts for accepted catalog/reminder preservation guards.
 /src/CodeAlta.Agent/ModelCatalog/AgentModelMetadataEnricher.cs text eol=crlf

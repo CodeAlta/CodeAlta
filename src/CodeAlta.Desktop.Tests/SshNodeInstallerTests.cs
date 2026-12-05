@@ -13,9 +13,9 @@ public sealed class SshNodeInstallerTests
         user=me
         hostname=pc-ai
         dotnet=/usr/bin/dotnet
-        sdk=10.0.114 [/usr/lib/dotnet/sdk]
-        runtime=Microsoft.AspNetCore.App 10.0.14 [/usr/lib/dotnet/shared/Microsoft.AspNetCore.App]
-        runtime=Microsoft.NETCore.App 10.0.14 [/usr/lib/dotnet/shared/Microsoft.NETCore.App]
+        sdk=11.0.100 [/usr/lib/dotnet/sdk]
+        runtime=Microsoft.AspNetCore.App 11.0.0 [/usr/lib/dotnet/shared/Microsoft.AspNetCore.App]
+        runtime=Microsoft.NETCore.App 11.0.0 [/usr/lib/dotnet/shared/Microsoft.NETCore.App]
         linger=no
         """;
 
@@ -26,11 +26,11 @@ public sealed class SshNodeInstallerTests
         user=me
         hostname=mac
         dotnet=/usr/local/share/dotnet/dotnet
-        sdk=10.0.401 [/usr/local/share/dotnet/sdk]
-        sdk=10.0.402 [/usr/local/share/dotnet/sdk]
-        sdk=9.0.100 [/usr/local/share/dotnet/sdk]
-        runtime=Microsoft.AspNetCore.App 10.0.13 [/usr/local/share/dotnet/shared/Microsoft.AspNetCore.App]
-        runtime=Microsoft.NETCore.App 10.0.13 [/usr/local/share/dotnet/shared/Microsoft.NETCore.App]
+        sdk=11.0.100 [/usr/local/share/dotnet/sdk]
+        sdk=11.0.200 [/usr/local/share/dotnet/sdk]
+        sdk=10.0.100 [/usr/local/share/dotnet/sdk]
+        runtime=Microsoft.AspNetCore.App 11.0.0 [/usr/local/share/dotnet/shared/Microsoft.AspNetCore.App]
+        runtime=Microsoft.NETCore.App 11.0.0 [/usr/local/share/dotnet/shared/Microsoft.NETCore.App]
         desktop=running
         """;
 
@@ -55,13 +55,13 @@ public sealed class SshNodeInstallerTests
     }
 
     [TestMethod]
-    public void Probe_FindsTheSystemAndTheNewestDotNet10()
+    public void Probe_FindsTheSystemAndTheNewestDotNet11()
     {
         var mac = SshNodeInstaller.ReadFacts(MacWithDesktop.ReplaceLineEndings("\n"));
         Assert.AreEqual("osx-arm64", mac.RuntimeIdentifier);
-        Assert.AreEqual("10.0.402", mac.Sdk, "the newest SDK of .NET 10 or later");
-        Assert.AreEqual("10.0.13", mac.Runtime);
-        Assert.AreEqual("10.0.13", mac.AspNetCore, "the ASP.NET Core runtime is read apart from the .NET one");
+        Assert.AreEqual("11.0.200", mac.Sdk, "the newest SDK of .NET 11 or later");
+        Assert.AreEqual("11.0.0", mac.Runtime);
+        Assert.AreEqual("11.0.0", mac.AspNetCore, "the ASP.NET Core runtime is read apart from the .NET one");
         Assert.IsTrue(mac.DesktopRuns);
         var linux = SshNodeInstaller.ReadFacts(Ubuntu.ReplaceLineEndings("\n"));
         Assert.AreEqual("linux-x64", linux.RuntimeIdentifier);
@@ -69,30 +69,38 @@ public sealed class SshNodeInstallerTests
         var musl = SshNodeInstaller.ReadFacts("os=Linux\narch=aarch64\nlibc=musl\n");
         Assert.AreEqual("linux-musl-arm64", musl.RuntimeIdentifier);
         Assert.IsNull(SshNodeInstaller.ReadFacts("os=FreeBSD\narch=amd64\n").RuntimeIdentifier);
-        Assert.IsNull(SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nsdk=8.0.100 [x]\n").Sdk, ".NET 8 is too old");
+        Assert.IsNull(SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nsdk=10.0.100 [x]\n").Sdk, ".NET 10 is too old");
+        var prerelease = SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nsdk=11.0.100-rc.2 [x]\nruntime=Microsoft.NETCore.App 11.0.0-rc.2 [x]\nruntime=Microsoft.AspNetCore.App 11.0.0-rc.2 [x]\n");
+        Assert.IsNull(prerelease.Sdk, "a preview SDK does not satisfy released .NET 11");
+        Assert.IsNull(prerelease.Runtime, "a preview runtime does not run a released .NET 11 application");
+        Assert.IsNull(prerelease.AspNetCore, "a preview ASP.NET Core runtime does not run a released .NET 11 application");
+        var major12 = SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nsdk=12.0.100 [x]\nruntime=Microsoft.NETCore.App 12.0.0 [x]\nruntime=Microsoft.AspNetCore.App 12.0.0 [x]\n");
+        Assert.IsNull(major12.Sdk, ".NET 12 SDK alone does not satisfy .NET 11");
+        Assert.IsNull(major12.Runtime, ".NET 12 runtime alone does not run a .NET 11 application");
+        Assert.IsNull(major12.AspNetCore, "ASP.NET Core 12 alone does not run a .NET 11 application");
     }
 
     // The node declares the ASP.NET Core framework (its phone page is served by Kestrel): a machine that has .NET without it cannot start the node.
     [TestMethod]
     public void Probe_ReadsTheAspNetCoreRuntimeApartFromTheDotNetOne()
     {
-        var runtimes = SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nruntime=Microsoft.NETCore.App 10.0.14 [/r]\nruntime=Microsoft.AspNetCore.App 9.0.3 [/r]\n"
-            + "runtime=Microsoft.AspNetCore.App 10.0.2 [/r]\nruntime=Microsoft.AspNetCore.App 10.0.14 [/r]\nruntime=Microsoft.WindowsDesktop.App 10.0.14 [/r]\n");
-        Assert.AreEqual("10.0.14", runtimes.Runtime);
-        Assert.AreEqual("10.0.14", runtimes.AspNetCore, "the newest of ASP.NET Core 10");
-        var withoutIt = SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nruntime=Microsoft.NETCore.App 10.0.14 [/r]\nruntime=Microsoft.AspNetCore.App 9.0.3 [/r]\n");
-        Assert.AreEqual("10.0.14", withoutIt.Runtime);
-        Assert.IsNull(withoutIt.AspNetCore, "ASP.NET Core 9 does not run the node");
-        var newerOnly = SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nruntime=Microsoft.NETCore.App 10.0.14 [/r]\nruntime=Microsoft.AspNetCore.App 11.0.1 [/r]\n");
-        Assert.IsNull(newerOnly.AspNetCore, "ASP.NET Core 11 alone does not run a node built for 10");
+        var runtimes = SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nruntime=Microsoft.NETCore.App 11.0.2 [/r]\nruntime=Microsoft.AspNetCore.App 10.0.15 [/r]\n"
+            + "runtime=Microsoft.AspNetCore.App 11.0.0 [/r]\nruntime=Microsoft.AspNetCore.App 11.0.2 [/r]\nruntime=Microsoft.WindowsDesktop.App 11.0.2 [/r]\n");
+        Assert.AreEqual("11.0.2", runtimes.Runtime);
+        Assert.AreEqual("11.0.2", runtimes.AspNetCore, "the newest of ASP.NET Core 11");
+        var withoutIt = SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nruntime=Microsoft.NETCore.App 11.0.2 [/r]\nruntime=Microsoft.AspNetCore.App 10.0.15 [/r]\n");
+        Assert.AreEqual("11.0.2", withoutIt.Runtime);
+        Assert.IsNull(withoutIt.AspNetCore, "ASP.NET Core 10 does not run the node");
+        var newerOnly = SshNodeInstaller.ReadFacts("os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nruntime=Microsoft.NETCore.App 11.0.2 [/r]\nruntime=Microsoft.AspNetCore.App 12.0.1 [/r]\n");
+        Assert.IsNull(newerOnly.AspNetCore, "ASP.NET Core 12 alone does not run a node built for 11");
         StringAssert.Contains(SshNodeInstaller.ProbeScript, "Microsoft\\.(NETCore|AspNetCore)\\.App", "the probe lists both runtimes");
     }
 
     [TestMethod]
     public async Task Setup_WhereDotNetHasNoAspNetCore_StopsBeforeInstallingAnythingAndSaysWhich()
     {
-        const string runtimeOnly = "os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nruntime=Microsoft.NETCore.App 10.0.14 [/r]\n";
-        const string sdkWithoutIt = runtimeOnly + "sdk=10.0.114 [/s]\n";
+        const string runtimeOnly = "os=Linux\narch=x86_64\ndotnet=/usr/bin/dotnet\nruntime=Microsoft.NETCore.App 11.0.0 [/r]\n";
+        const string sdkWithoutIt = runtimeOnly + "sdk=11.0.100 [/s]\n";
         foreach (var probe in new[] { runtimeOnly, sdkWithoutIt })
         {
             var ssh = Scripted(new SshResult(0, probe, ""));
@@ -122,7 +130,7 @@ public sealed class SshNodeInstallerTests
         Assert.AreEqual(Link, redeemed, "the desktop redeems the link the node printed");
         CollectionAssert.AreEqual(new[] { "connect:running", "connect:done", "check:running", "check:done", "install:running", "install:done", "service:running",
             "service:done", "pair:running" }, steps.Select(static step => $"{step.Step}:{step.State}").ToArray());
-        Assert.AreEqual("Linux x86_64 · .NET SDK 10.0.114 · ASP.NET Core 10.0.14", steps.Single(static step => step is { Step: "check", State: "done" }).Detail);
+        Assert.AreEqual("Linux x86_64 · .NET SDK 11.0.100 · ASP.NET Core 11.0.0", steps.Single(static step => step is { Step: "check", State: "done" }).Detail);
         StringAssert.Contains(ssh.Scripts[1], "tool update --tool-path \"$TOOLS\" CodeAlta.Node --version '3.4.1' --allow-downgrade", "the version of this desktop, without its build metadata");
         StringAssert.Contains(ssh.Scripts[1], "TOOLS=\"$HOME\"/'.dotnet/tools'");
         StringAssert.Contains(ssh.Scripts[2], "install --listen-all --port 2690");

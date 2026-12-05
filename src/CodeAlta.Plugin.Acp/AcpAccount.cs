@@ -46,6 +46,8 @@ internal sealed class AcpAccount(string probeDirectory, IAcpConnectionFactory co
     /// <summary>Maps the ways to sign in an agent lists.</summary>
     internal static IReadOnlyList<PluginProviderSignInMethod> CreateMethods(AcpAgentSettings agent, IReadOnlyList<JsonElement> methods)
     {
+        var quirks = AcpAgentQuirks.For(agent);
+        var launch = quirks.ResolveLaunch(agent);
         var result = new List<PluginProviderSignInMethod>();
         foreach (var method in methods)
         {
@@ -73,16 +75,18 @@ internal sealed class AcpAccount(string probeDirectory, IAcpConnectionFactory co
             if (AcpJson.TryGetObject(method, "_meta", out var meta) && AcpJson.TryGetObject(meta, "terminal-auth", out var terminal) &&
                 AcpJson.GetString(terminal, "command") is { Length: > 0 } metaCommand)
             {
-                // An agent that names the command of its sign-in.
+                // An agent that names the command of its sign-in: forward only non-secret isolation variables.
                 command = [metaCommand, .. ReadStrings(terminal, "args")];
+                environment = MergeEnvironment(launch.IsolationEnvironment, null);
                 label = AcpJson.GetString(terminal, "label") ?? label;
             }
             else if (string.Equals(AcpJson.GetString(method, "type"), "terminal", StringComparison.Ordinal))
             {
                 // The agent signs in when it is run in a terminal with the arguments of the method, in the place of
                 // the ones that start the protocol.
-                command = [agent.Command, .. PackageArguments(agent), .. ReadStrings(method, "args")];
-                environment = ReadMap(method, "env");
+                var signInArgs = quirks.TerminalSignInArguments(agent, launch, [.. PackageArguments(agent)], [.. ReadStrings(method, "args")]);
+                command = [agent.Command, .. signInArgs];
+                environment = MergeEnvironment(launch.IsolationEnvironment, ReadMap(method, "env"));
             }
 
             result.Add(new PluginProviderSignInMethod(id, label, description) { TerminalCommand = command, TerminalEnvironment = environment });
@@ -94,12 +98,18 @@ internal sealed class AcpAccount(string probeDirectory, IAcpConnectionFactory co
     private async Task<AcpClient> StartAsync(AcpAgentSettings agent, CancellationToken cancellationToken)
     {
         var executable = agent.ResolveExecutable() ?? throw new InvalidOperationException($"{agent.Command} was not found.");
+        var launch = AcpAgentQuirks.For(agent).ResolveLaunch(agent);
         Directory.CreateDirectory(probeDirectory);
+        if (launch.DataDirectory is { } dataDirectory)
+        {
+            Directory.CreateDirectory(dataDirectory);
+        }
+
         AcpClient? client = null;
         try
         {
             client = await connectionFactory.StartAsync(
-                    new AcpConnectionRequest(executable, agent.Arguments, agent.Environment, probeDirectory,
+                    new AcpConnectionRequest(executable, launch.Arguments, launch.Environment, probeDirectory,
                         agent.UsesPackageRunner ? TimeSpan.FromMinutes(10) : TimeSpan.FromMinutes(2)),
                     message =>
                     {
@@ -116,6 +126,51 @@ internal sealed class AcpAccount(string probeDirectory, IAcpConnectionFactory co
         {
             throw new InvalidOperationException($"{agent.CommandName} could not be started: {ex.Message}", ex);
         }
+    }
+
+    private static IReadOnlyDictionary<string, string>? MergeEnvironment(
+        IReadOnlyDictionary<string, string> isolation,
+        IReadOnlyDictionary<string, string>? methodEnvironment)
+    {
+        var merged = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, value) in isolation)
+        {
+            if (IsSafeEnvironmentEntry(name, value))
+            {
+                merged[name] = value;
+            }
+        }
+
+        if (methodEnvironment is { Count: > 0 })
+        {
+            foreach (var (name, value) in methodEnvironment)
+            {
+                if (IsSafeEnvironmentEntry(name, value))
+                {
+                    merged[name] = value;
+                }
+            }
+        }
+
+        return merged.Count == 0 ? null : merged;
+    }
+
+    private static bool IsSafeEnvironmentEntry(string name, string value)
+    {
+        if (string.IsNullOrEmpty(name) || !(char.IsAsciiLetter(name[0]) || name[0] == '_'))
+        {
+            return false;
+        }
+
+        for (var i = 1; i < name.Length; i++)
+        {
+            if (!(char.IsAsciiLetterOrDigit(name[i]) || name[i] == '_'))
+            {
+                return false;
+            }
+        }
+
+        return !value.AsSpan().ContainsAny('\r', '\n', '\0');
     }
 
     // The arguments of a package runner up to its package (npx --yes @scope/agent@1.0): the agent itself, without the

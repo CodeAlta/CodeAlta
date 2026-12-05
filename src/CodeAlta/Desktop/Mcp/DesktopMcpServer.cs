@@ -325,7 +325,7 @@ internal sealed class DesktopMcpServer : IAsyncDisposable
             }
 
             // A protected connection gets its bearer challenge first, but a valid token does not exempt a page.
-            var fromPage = DesktopMcpGuard.FromPage(headers["Sec-Fetch-Site"], headers["Sec-Fetch-Dest"], headers.Origin, host.Value, context.Connection.LocalPort);
+            var fromPage = DesktopMcpGuard.FromPage(headers["Sec-Fetch-Site"], headers["Sec-Fetch-Dest"], headers.Origin, host.Value, context.Connection.LocalPort, headers.Upgrade);
             if (fromPage || status != DesktopMcpGuard.Allowed)
             {
                 var reason = fromPage

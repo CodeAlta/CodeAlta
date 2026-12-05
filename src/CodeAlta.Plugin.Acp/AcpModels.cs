@@ -71,6 +71,17 @@ internal sealed record AcpModelFacts(
     AgentReasoningEffort? DefaultEffort,
     long? ContextWindow);
 
+/// <summary>The resolved launch parameters of an unsandboxed ACP agent process.</summary>
+/// <param name="Arguments">The arguments passed to the agent process.</param>
+/// <param name="Environment">The complete environment variables passed to the agent process.</param>
+/// <param name="IsolationEnvironment">Only the non-secret variables added for <see cref="DataDirectory"/> isolation (safe to include in terminal sign-in commands).</param>
+/// <param name="DataDirectory">The resolved data folder path, or <see langword="null"/> when unset.</param>
+internal sealed record AcpAgentLaunch(
+    IReadOnlyList<string> Arguments,
+    IReadOnlyDictionary<string, string> Environment,
+    IReadOnlyDictionary<string, string> IsolationEnvironment,
+    string? DataDirectory);
+
 /// <summary>
 /// What CodeAlta knows of an agent beyond the protocol: how it names its models, and which provider of the catalog of
 /// models serves them. An agent with ways of its own has a subclass, which <see cref="For"/> chooses; the others are
@@ -95,8 +106,140 @@ internal class AcpAgentQuirks
             return AntigravityAcpQuirks.Instance;
         }
 
-        return CopilotAcpQuirks.Runs(agent) ? CopilotAcpQuirks.Instance : Protocol;
+        if (AntigravityCliQuirks.Runs(agent))
+        {
+            return AntigravityCliQuirks.Instance;
+        }
+
+        if (CopilotAcpQuirks.Runs(agent))
+        {
+            return CopilotAcpQuirks.Instance;
+        }
+
+        if (ClaudeAcpQuirks.Runs(agent))
+        {
+            return ClaudeAcpQuirks.Instance;
+        }
+
+        if (CodexAcpQuirks.Runs(agent))
+        {
+            return CodexAcpQuirks.Instance;
+        }
+
+        return GeminiCliAcpQuirks.Runs(agent) ? GeminiCliAcpQuirks.Instance : Protocol;
     }
+
+    /// <summary>
+    /// Returns the arguments and environment an unsandboxed agent process starts with, applying
+    /// <see cref="AcpAgentSettings.DataDirectory"/> when configured without overriding explicit arguments or variables.
+    /// </summary>
+    public AcpAgentLaunch ResolveLaunch(AcpAgentSettings agent)
+    {
+        ArgumentNullException.ThrowIfNull(agent);
+        var arguments = new List<string>(agent.Arguments);
+        var environment = new Dictionary<string, string>(agent.Environment, StringComparer.Ordinal);
+        var isolation = new Dictionary<string, string>(StringComparer.Ordinal);
+        var dataDirectory = agent.ResolveDataDirectory();
+        if (dataDirectory is not null)
+        {
+            ApplyDataDirectory(dataDirectory, arguments, environment, isolation);
+        }
+
+        ApplyExplicitIsolation(dataDirectory, arguments, environment, isolation);
+        return new AcpAgentLaunch(arguments, environment, isolation, dataDirectory);
+    }
+
+    /// <summary>Applies <paramref name="dataDirectory"/> to an agent launch, without overriding what the provider already sets.</summary>
+    protected virtual void ApplyDataDirectory(
+        string dataDirectory,
+        List<string> arguments,
+        Dictionary<string, string> environment,
+        Dictionary<string, string> isolation)
+    {
+        SetDefaultEnvironment("XDG_CONFIG_HOME", Path.Combine(dataDirectory, "config"), environment, isolation);
+        SetDefaultEnvironment("XDG_DATA_HOME", Path.Combine(dataDirectory, "data"), environment, isolation);
+        SetDefaultEnvironment("XDG_CACHE_HOME", Path.Combine(dataDirectory, "cache"), environment, isolation);
+        SetDefaultEnvironment("XDG_STATE_HOME", Path.Combine(dataDirectory, "state"), environment, isolation);
+    }
+
+    /// <summary>
+    /// Applies isolation settings implied by explicit arguments and preserves non-secret profile-selector variables
+    /// explicitly configured in <paramref name="environment"/> so launch and terminal sign-in target the same profile
+    /// even when <see cref="AcpAgentSettings.DataDirectory"/> is overridden or blank.
+    /// </summary>
+    protected virtual void ApplyExplicitIsolation(
+        string? dataDirectory,
+        IReadOnlyList<string> arguments,
+        Dictionary<string, string> environment,
+        Dictionary<string, string> isolation)
+        => CollectExplicitIsolationEnvironment(environment, isolation);
+
+    /// <summary>
+    /// Preserves non-secret profile-selector variables explicitly configured in <paramref name="environment"/> so
+    /// terminal sign-in targets the same profile even when <see cref="AcpAgentSettings.DataDirectory"/> is overridden or blank.
+    /// </summary>
+    protected virtual void CollectExplicitIsolationEnvironment(
+        IReadOnlyDictionary<string, string> environment,
+        Dictionary<string, string> isolation)
+    {
+        CopyExplicitIsolationVariable("XDG_CONFIG_HOME", environment, isolation);
+        CopyExplicitIsolationVariable("XDG_DATA_HOME", environment, isolation);
+        CopyExplicitIsolationVariable("XDG_CACHE_HOME", environment, isolation);
+        CopyExplicitIsolationVariable("XDG_STATE_HOME", environment, isolation);
+    }
+
+    /// <summary>Sets an environment variable for data-directory isolation unless the provider already sets it.</summary>
+    protected static void SetDefaultEnvironment(
+        string name,
+        string value,
+        Dictionary<string, string> environment,
+        Dictionary<string, string> isolation)
+    {
+        if (TryFindEnvironmentKey(environment, name) is { } existingKey)
+        {
+            var existingValue = environment[existingKey];
+            if (!existingValue.Contains("${", StringComparison.Ordinal))
+            {
+                isolation[existingKey] = existingValue;
+            }
+
+            return;
+        }
+
+        environment[name] = value;
+        isolation[name] = value;
+    }
+
+    /// <summary>Copies a non-secret profile-selector variable from <paramref name="environment"/> into <paramref name="isolation"/> when present.</summary>
+    protected static void CopyExplicitIsolationVariable(
+        string name,
+        IReadOnlyDictionary<string, string> environment,
+        Dictionary<string, string> isolation)
+    {
+        if (TryFindEnvironmentKey(environment, name) is { } existingKey &&
+            TryFindEnvironmentKey(isolation, name) is null)
+        {
+            var existingValue = environment[existingKey];
+            if (!existingValue.Contains("${", StringComparison.Ordinal))
+            {
+                isolation[existingKey] = existingValue;
+            }
+        }
+    }
+
+    private static string? TryFindEnvironmentKey(IReadOnlyDictionary<string, string> map, string name)
+        => map.Keys.FirstOrDefault(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Returns the arguments for a <c>terminal</c> sign-in method of the agent: by default the package-runner prefix
+    /// followed by the arguments the method named.
+    /// </summary>
+    public virtual IReadOnlyList<string> TerminalSignInArguments(
+        AcpAgentSettings agent,
+        AcpAgentLaunch launch,
+        IReadOnlyList<string> packageArguments,
+        IReadOnlyList<string> methodArguments)
+        => [.. packageArguments, .. methodArguments];
 
     /// <summary>Gets the provider of the catalog of models that serves the models of the agent, or <see langword="null"/> to find each by its vendor.</summary>
     public virtual string? CatalogProviderId => null;
@@ -106,6 +249,21 @@ internal class AcpAgentQuirks
     /// tools that waits for its end is then ended when the agent goes on, with a new tool call or with text.
     /// </summary>
     public virtual bool EndsToolCallsWithThePrompt => false;
+
+    /// <summary>
+    /// Returns what the agent can do, from what it said when it was initialized: an agent may do more than the protocol
+    /// lets it say, or say it in a place of its own.
+    /// </summary>
+    /// <param name="announced">What its answer says as the protocol reads it.</param>
+    /// <param name="initialize">Its whole answer to <c>initialize</c>.</param>
+    public virtual AcpAgentCapabilities Capabilities(AcpAgentCapabilities announced, JsonElement initialize) => announced;
+
+    /// <summary>
+    /// Returns the <c>_meta</c> of a request that opens a session (<c>session/new</c>, <c>session/resume</c>,
+    /// <c>session/load</c>) which appends a text to the system prompt of the agent, for an agent that takes it there;
+    /// <see langword="null"/> for an agent that takes the <c>systemPrompt</c> of the protocol.
+    /// </summary>
+    public virtual Dictionary<string, JsonElement>? SystemPromptMeta(string text) => null;
 
     /// <summary>
     /// Returns what the agent needs from the computer in the sandbox of a session, the same for every agent: a home
@@ -222,6 +380,12 @@ internal sealed class CursorAcpQuirks : AcpAgentQuirks
         => string.Equals(agent.AgentId, "cursor", StringComparison.OrdinalIgnoreCase) ||
            CommandFileName(agent.Command).StartsWith("cursor-agent", StringComparison.OrdinalIgnoreCase);
 
+    protected override void ApplyDataDirectory(string dataDirectory, List<string> arguments, Dictionary<string, string> environment, Dictionary<string, string> isolation)
+        => SetDefaultEnvironment("CURSOR_CONFIG_DIR", dataDirectory, environment, isolation);
+
+    protected override void CollectExplicitIsolationEnvironment(IReadOnlyDictionary<string, string> environment, Dictionary<string, string> isolation)
+        => CopyExplicitIsolationVariable("CURSOR_CONFIG_DIR", environment, isolation);
+
     // Choosing a variant would not tell what the others have, and Cursor keeps the last one chosen.
     public override bool LearnsEffortsByModel(IReadOnlyList<AcpListedModel> models)
         => !models.Any(static model => TryParse(model.Id, out _, out _));
@@ -315,18 +479,199 @@ internal sealed class CursorAcpQuirks : AcpAgentQuirks
 }
 
 /// <summary>
-/// Google Antigravity reports its reads (<c>view_file</c>) as they start, but their end only when its prompt ends, with
-/// no output: a session that waited for it would show nothing of a long turn after its first read.
+/// The ACP server of Google Antigravity that the ACP registry has (<c>agy_acp_server</c>) reports its reads
+/// (<c>view_file</c>) as they start, but their end only when its prompt ends, with no output: a session that waited
+/// for it would show nothing of a long turn after its first read. The Antigravity CLI (<c>agy acp</c>), which CodeAlta
+/// installs for the agent (<see cref="AntigravityCliReleases"/>), reports each end as it happens.
 /// </summary>
 internal sealed class AntigravityAcpQuirks : AcpAgentQuirks
 {
     public static AntigravityAcpQuirks Instance { get; } = new();
 
     public static bool Runs(AcpAgentSettings agent)
-        => string.Equals(agent.AgentId, "antigravity-acp", StringComparison.OrdinalIgnoreCase) ||
-           string.Equals(Path.GetFileNameWithoutExtension(CommandFileName(agent.Command)), "agy_acp_server", StringComparison.OrdinalIgnoreCase);
+        => string.Equals(Path.GetFileNameWithoutExtension(CommandFileName(agent.Command)), "agy_acp_server", StringComparison.OrdinalIgnoreCase);
 
     public override bool EndsToolCallsWithThePrompt => true;
+}
+
+/// <summary>
+/// The Antigravity CLI (<c>agy acp</c>), as of 1.5.20:
+/// <list type="bullet">
+/// <item>connects to the MCP servers its client gives over HTTP, as the server of the registry does, but does not say
+/// so when it is initialized (no <c>mcpCapabilities</c>): without this, its sessions would run without the tools of
+/// CodeAlta. Its <c>--process-per-session</c>, which its documentation asks for with these servers, is not passed: a
+/// session of CodeAlta has an agent process of its own, where the option would only add a worker process;</item>
+/// <item>takes a text appended to its system prompt in the <c>_meta</c> of the requests that open a session
+/// (<c>antigravity.systemPrompt.append</c>), which it announces in the <c>_meta</c> of its capabilities, where the
+/// protocol has <c>sessionCapabilities.systemPrompt</c> and the <c>systemPrompt</c> of the request.</item>
+/// </list>
+/// </summary>
+internal sealed class AntigravityCliQuirks : AcpAgentQuirks
+{
+    public static AntigravityCliQuirks Instance { get; } = new();
+
+    /// <summary>The CLI by its executable (<c>agy</c>, or <c>antigravity</c> as its archive names it) started as an ACP server.</summary>
+    public static bool Runs(AcpAgentSettings agent)
+        => AntigravityCli.IsAcpServer(agent.Command, agent.Arguments);
+
+    public override AcpAgentCapabilities Capabilities(AcpAgentCapabilities announced, JsonElement initialize)
+    {
+        ArgumentNullException.ThrowIfNull(announced);
+        AcpJson.TryGetObject(initialize, "agentCapabilities", out var agent);
+        AcpJson.TryGetObject(agent, "_meta", out var meta);
+        AcpJson.TryGetObject(meta, "antigravity", out var antigravity);
+        AcpJson.TryGetObject(antigravity, "systemPrompt", out var systemPrompt);
+        return announced with { McpHttp = true, SystemPrompt = announced.SystemPrompt || AcpJson.GetBoolean(systemPrompt, "append") };
+    }
+
+    public override Dictionary<string, JsonElement>? SystemPromptMeta(string text)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteStartObject("systemPrompt");
+            writer.WriteString("append", text);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+
+        using var document = JsonDocument.Parse(buffer.ToArray());
+        return new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["antigravity"] = document.RootElement.Clone() };
+    }
+
+    protected override void ApplyDataDirectory(string dataDirectory, List<string> arguments, Dictionary<string, string> environment, Dictionary<string, string> isolation)
+    {
+        if (!HasFlag(arguments, "--gemini-dir") && !HasFlag(arguments, "--gemini_dir"))
+        {
+            arguments.Add("--gemini-dir");
+            arguments.Add(Path.Combine(dataDirectory, ".gemini"));
+        }
+    }
+
+    protected override void ApplyExplicitIsolation(
+        string? dataDirectory,
+        IReadOnlyList<string> arguments,
+        Dictionary<string, string> environment,
+        Dictionary<string, string> isolation)
+    {
+        // Isolate browser/terminal OAuth tokens into <gemini-dir>/antigravity-cli/antigravity-oauth-token whenever an
+        // isolated data_dir or explicit non-default --gemini-dir/--app-data-dir is active, so ACP launch, terminal
+        // sign-in and /usage all agree on file-based token storage instead of the shared OS keyring.
+        if (AntigravityCli.IsIsolatedProfile(dataDirectory, arguments, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)))
+        {
+            SetDefaultEnvironment("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1", environment, isolation);
+        }
+        else
+        {
+            CopyExplicitIsolationVariable("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", environment, isolation);
+        }
+    }
+
+    // `agy acp` advertises terminal-login with args ["--login"] (or ["acp", "--login"]): `acp` must always come first,
+    // followed by the provider's --gemini-dir / --app-data-dir flags and the remaining method arguments.
+    public override IReadOnlyList<string> TerminalSignInArguments(
+        AcpAgentSettings agent,
+        AcpAgentLaunch launch,
+        IReadOnlyList<string> packageArguments,
+        IReadOnlyList<string> methodArguments)
+    {
+        var result = new List<string>(packageArguments) { "acp" };
+        var startIndex = methodArguments.Count > 0 && string.Equals(methodArguments[0], "acp", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        var remaining = startIndex == 0 ? methodArguments : methodArguments.Skip(startIndex).ToArray();
+        CopyFlagIfMissing(launch.Arguments, remaining, result, "--gemini-dir", "--gemini_dir");
+        CopyFlagIfMissing(launch.Arguments, remaining, result, "--app-data-dir", "--app_data_dir");
+        result.AddRange(remaining);
+        return result;
+    }
+
+    private static bool HasFlag(IReadOnlyList<string> arguments, string flag)
+        => arguments.Any(argument =>
+            string.Equals(argument, flag, StringComparison.OrdinalIgnoreCase) ||
+            argument.StartsWith(flag + "=", StringComparison.OrdinalIgnoreCase));
+
+    private static void CopyFlagIfMissing(
+        IReadOnlyList<string> source,
+        IReadOnlyList<string> methodArguments,
+        List<string> target,
+        string primaryFlag,
+        string alternateFlag)
+    {
+        if (HasFlag(methodArguments, primaryFlag) || HasFlag(methodArguments, alternateFlag))
+        {
+            return;
+        }
+
+        for (var i = 0; i < source.Count; i++)
+        {
+            var argument = source[i];
+            if (argument.StartsWith(primaryFlag + "=", StringComparison.OrdinalIgnoreCase) ||
+                argument.StartsWith(alternateFlag + "=", StringComparison.OrdinalIgnoreCase))
+            {
+                target.Add(argument);
+                return;
+            }
+
+            if ((string.Equals(argument, primaryFlag, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(argument, alternateFlag, StringComparison.OrdinalIgnoreCase)) &&
+                i + 1 < source.Count)
+            {
+                target.Add(argument);
+                target.Add(source[i + 1]);
+                return;
+            }
+        }
+    }
+}
+
+/// <summary>Claude Agent ACP isolates its profile through <c>CLAUDE_CONFIG_DIR</c>.</summary>
+internal sealed class ClaudeAcpQuirks : AcpAgentQuirks
+{
+    public static ClaudeAcpQuirks Instance { get; } = new();
+
+    public static bool Runs(AcpAgentSettings agent)
+        => string.Equals(agent.AgentId, "claude-acp", StringComparison.OrdinalIgnoreCase) ||
+           agent.Arguments.Any(static argument => argument.Contains("claude-agent-acp", StringComparison.OrdinalIgnoreCase) ||
+                                                  argument.Contains("claude-code-acp", StringComparison.OrdinalIgnoreCase));
+
+    protected override void ApplyDataDirectory(string dataDirectory, List<string> arguments, Dictionary<string, string> environment, Dictionary<string, string> isolation)
+        => SetDefaultEnvironment("CLAUDE_CONFIG_DIR", dataDirectory, environment, isolation);
+
+    protected override void CollectExplicitIsolationEnvironment(IReadOnlyDictionary<string, string> environment, Dictionary<string, string> isolation)
+        => CopyExplicitIsolationVariable("CLAUDE_CONFIG_DIR", environment, isolation);
+}
+
+/// <summary>Codex ACP isolates its profile through <c>CODEX_HOME</c>.</summary>
+internal sealed class CodexAcpQuirks : AcpAgentQuirks
+{
+    public static CodexAcpQuirks Instance { get; } = new();
+
+    public static bool Runs(AcpAgentSettings agent)
+        => string.Equals(agent.AgentId, "codex-acp", StringComparison.OrdinalIgnoreCase) ||
+           agent.Arguments.Any(static argument => argument.Contains("codex-acp", StringComparison.OrdinalIgnoreCase));
+
+    protected override void ApplyDataDirectory(string dataDirectory, List<string> arguments, Dictionary<string, string> environment, Dictionary<string, string> isolation)
+        => SetDefaultEnvironment("CODEX_HOME", dataDirectory, environment, isolation);
+
+    protected override void CollectExplicitIsolationEnvironment(IReadOnlyDictionary<string, string> environment, Dictionary<string, string> isolation)
+        => CopyExplicitIsolationVariable("CODEX_HOME", environment, isolation);
+}
+
+/// <summary>Gemini CLI ACP isolates its profile through <c>GEMINI_CLI_HOME</c>.</summary>
+internal sealed class GeminiCliAcpQuirks : AcpAgentQuirks
+{
+    public static GeminiCliAcpQuirks Instance { get; } = new();
+
+    public static bool Runs(AcpAgentSettings agent)
+        => string.Equals(agent.AgentId, "gemini", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(Path.GetFileNameWithoutExtension(CommandFileName(agent.Command)), "gemini", StringComparison.OrdinalIgnoreCase) ||
+           agent.Arguments.Any(static argument => argument.Contains("gemini-cli", StringComparison.OrdinalIgnoreCase));
+
+    protected override void ApplyDataDirectory(string dataDirectory, List<string> arguments, Dictionary<string, string> environment, Dictionary<string, string> isolation)
+        => SetDefaultEnvironment("GEMINI_CLI_HOME", dataDirectory, environment, isolation);
+
+    protected override void CollectExplicitIsolationEnvironment(IReadOnlyDictionary<string, string> environment, Dictionary<string, string> isolation)
+        => CopyExplicitIsolationVariable("GEMINI_CLI_HOME", environment, isolation);
 }
 
 /// <summary>
@@ -343,6 +688,12 @@ internal sealed class CopilotAcpQuirks : AcpAgentQuirks
            agent.Arguments.Any(static argument => argument.StartsWith("@github/copilot", StringComparison.OrdinalIgnoreCase));
 
     public override string? CatalogProviderId => "github-copilot";
+
+    protected override void ApplyDataDirectory(string dataDirectory, List<string> arguments, Dictionary<string, string> environment, Dictionary<string, string> isolation)
+        => SetDefaultEnvironment("COPILOT_HOME", dataDirectory, environment, isolation);
+
+    protected override void CollectExplicitIsolationEnvironment(IReadOnlyDictionary<string, string> environment, Dictionary<string, string> isolation)
+        => CopyExplicitIsolationVariable("COPILOT_HOME", environment, isolation);
 
     public override AcpModelFacts Describe(AcpListedModel model)
     {

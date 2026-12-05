@@ -27,9 +27,14 @@ public sealed class DesktopArchitectureTests
                 Assert.IsTrue(reference.Name is "XenoAtom.Logging" or "XenoAtom.CommandLine", $"Desktop references no terminal presentation library: {reference.Name}.");
             if (reference.Name.StartsWith("CodeAlta", StringComparison.Ordinal))
                 Assert.IsTrue(reference.Name is "CodeAlta.Catalog" or "CodeAlta.Agent" or "CodeAlta.Hosting" or "CodeAlta.Orchestration" or "CodeAlta.LiveTool" or "CodeAlta.Plugins" or "CodeAlta.Plugins.Abstractions" or "CodeAlta.Plugin.Mcp" or "CodeAlta.Plugin.Git" or "CodeAlta.Plugin.Jira" or "CodeAlta.Plugin.Statistics"
+                    // The artifacts: the format, the service the window and the commands go through, and the built-in
+                    // plugin that brings the page type.
+                    or "CodeAlta.Artifacts.Format" or "CodeAlta.Artifacts" or "CodeAlta.Plugin.Artifacts" or "CodeAlta.Plugin.DesignSystem" or "CodeAlta.Plugin.Slides"
+                    // The built-in plugin that keeps artifacts in the drives of the user.
+                    or "CodeAlta.Plugin.ArtifactDrives"
                     // The pseudonymization of confidential sessions, a plugin of the window.
                     or "CodeAlta.Plugin.Pseudonymizer" or "CodeAlta.Pseudonymization"
-                    or "CodeAlta.Plugin.Mobile" or "CodeAlta.Plugin.Browser" or "CodeAlta.Plugin.Acp" or "CodeAlta.Acp" or "CodeAlta.Plugin.CodexCli" or "CodeAlta.CodexAppServer" or "CodeAlta.NativeEngines" or "CodeAlta.Search"
+                    or "CodeAlta.Plugin.Mobile" or "CodeAlta.Plugin.Browser" or "CodeAlta.Plugin.Acp" or "CodeAlta.Acp" or "CodeAlta.Plugin.CopilotSdk" or "CodeAlta.Plugin.CodexCli" or "CodeAlta.CodexAppServer" or "CodeAlta.NativeEngines" or "CodeAlta.Search"
                     // The desktop executable is also the sandbox worker of its sessions (--sandbox-worker).
                     or "CodeAlta.Sandbox"
                     // The automation engine, which CodeAlta Node runs too.
@@ -45,6 +50,7 @@ public sealed class DesktopArchitectureTests
                     // The vaults of Settings > Secrets, the verification of the user and the sign-ins of websites.
                     or "CodeAlta.Credentials"
                     // What the desktop answers the fill_login tool of a session's browser: the values of a sign-in, or why not.
+                    // The driver of the built-in browser: the desktop drives its own views through the interfaces of the browser library.
                     or "CodeAlta.Browser", reference.Name);
             Assert.AreNotEqual("altatui", reference.Name);
         }

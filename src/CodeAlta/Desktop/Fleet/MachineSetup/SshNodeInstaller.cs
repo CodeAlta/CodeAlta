@@ -92,7 +92,7 @@ internal sealed record SshMachineFacts(string Os, string Architecture, string? R
     public string? Firewall { get; init; }
 
     /// <summary>
-    /// Gets the newest ASP.NET Core runtime (<c>Microsoft.AspNetCore.App</c>) of .NET 10 or later there; null when there is none. CodeAlta Node
+    /// Gets the newest ASP.NET Core runtime (<c>Microsoft.AspNetCore.App</c>) of .NET 11 there; null when there is none. CodeAlta Node
     /// requires it: its Mobile plugin serves the phone page with Kestrel, and the application declares the framework, so that without it the
     /// node does not start at all.
     /// </summary>
@@ -190,9 +190,8 @@ internal sealed partial class SshNodeInstaller(ISshRunner ssh, string desktopVer
         if (facts.RuntimeIdentifier is not { } rid)
             throw Fail(SshSetupSteps.Check, "unsupported_system", $"{facts.OsName} {facts.Architecture}");
         var useSdk = facts.Sdk is not null && !request.PreferRuntimePackage;
-        if (facts.Dotnet is null || facts.Runtime is null && facts.Sdk is null)
+        if (facts.Dotnet is null || facts.Runtime is null)
             throw Fail(SshSetupSteps.Check, "dotnet_missing", $"{facts.OsName} {facts.Architecture}");
-        if (!useSdk && facts.Runtime is null) throw Fail(SshSetupSteps.Check, "dotnet_missing", $"{facts.OsName} {facts.Architecture}");
         // The node declares the ASP.NET Core framework: without it, whichever way the node was installed, it does not start.
         if (facts.AspNetCore is null) throw Fail(SshSetupSteps.Check, "aspnetcore_missing", $"{facts.OsName} {facts.Architecture} · {(useSdk ? $".NET SDK {facts.Sdk}" : $".NET {facts.Runtime}")}");
         var dataRoot = request.DataRoot is { Length: > 0 } root ? root : facts.DesktopRuns ? "~/.alta-node" : null;
@@ -392,15 +391,11 @@ internal sealed partial class SshNodeInstaller(ISshRunner ssh, string desktopVer
             var equal = line.IndexOf('=');
             if (equal <= 0) continue;
             var (key, value) = (line[..equal], line[(equal + 1)..]);
-            // The newest SDK and runtimes of .NET 10 or later: "10.0.114 [/usr/lib/dotnet/sdk]", "Microsoft.NETCore.App 10.0.14 [...]",
-            // "Microsoft.AspNetCore.App 10.0.14 [...]".
-            if (key == "sdk") sdk = Newest(sdk, value.Split(' ')[0]);
-            else if (key == "runtime" && value.Split(' ') is ["Microsoft.NETCore.App", var version, ..]) runtime = Newest(runtime, version);
-            else if (key == "runtime" && value.Split(' ') is ["Microsoft.AspNetCore.App", var aspNetCoreVersion, ..])
-            {
-                // The node runs on ASP.NET Core 10: a newer major beside it does not serve it.
-                if (Parse(aspNetCoreVersion).Major == 10) aspNetCore = Newest(aspNetCore, aspNetCoreVersion);
-            }
+            // The newest released SDK and runtimes of .NET 11: "11.0.100 [/usr/lib/dotnet/sdk]", "Microsoft.NETCore.App 11.0.0 [...]",
+            // "Microsoft.AspNetCore.App 11.0.0 [...]". Prereleases and other majors cannot run a released .NET 11 application.
+            if (key == "sdk") sdk = NewestReleased11(sdk, value.Split(' ')[0]);
+            else if (key == "runtime" && value.Split(' ') is ["Microsoft.NETCore.App", var version, ..]) runtime = NewestReleased11(runtime, version);
+            else if (key == "runtime" && value.Split(' ') is ["Microsoft.AspNetCore.App", var aspNetCoreVersion, ..]) aspNetCore = NewestReleased11(aspNetCore, aspNetCoreVersion);
             else if (key != "runtime") values[key] = value;
         }
 
@@ -415,19 +410,21 @@ internal sealed partial class SshNodeInstaller(ISshRunner ssh, string desktopVer
             _ => null,
         };
         return new SshMachineFacts(os, arch, rid, values.GetValueOrDefault("home") ?? "~", values.GetValueOrDefault("user") ?? "", NullIfEmpty(values.GetValueOrDefault("dotnet")),
-            AtLeast10(sdk), AtLeast10(runtime), values.GetValueOrDefault("desktop") == "running", NullIfEmpty(values.GetValueOrDefault("linger")),
+            sdk, runtime, values.GetValueOrDefault("desktop") == "running", NullIfEmpty(values.GetValueOrDefault("linger")),
             NullIfEmpty(values.GetValueOrDefault("hostname")))
         {
-            AspNetCore = AtLeast10(aspNetCore),
+            AspNetCore = aspNetCore,
             Firewall = NullIfEmpty(values.GetValueOrDefault("firewall")), Tailscale = values.GetValueOrDefault("tailscale") == "yes",
             DevTunnel = values.GetValueOrDefault("devtunnel") == "yes",
             Sudo = values.GetValueOrDefault("sudo") is "root" or "nopassword" or "password" ? values["sudo"] : null,
         };
 
-        static string? Newest(string? current, string candidate)
-            => current is null || Parse(candidate) > Parse(current) ? candidate : current;
-        static Version Parse(string text) => System.Version.TryParse(text.Split('-')[0], out var value) ? value : new Version(0, 0);
-        static string? AtLeast10(string? version) => version is not null && Parse(version).Major >= 10 ? version : null;
+        static string? NewestReleased11(string? current, string candidate)
+        {
+            if (candidate.Contains('-', StringComparison.Ordinal) || !Version.TryParse(candidate, out var parsed) || parsed.Major != 11)
+                return current;
+            return current is null || parsed > Version.Parse(current) ? candidate : current;
+        }
         static string? NullIfEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
