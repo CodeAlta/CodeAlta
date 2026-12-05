@@ -67,14 +67,14 @@ export function DataTable<T>({ label, rows, columns, rowKey, sort, onSort, order
     return sortRows(rows, column?.sort ?? null, sort?.direction ?? "asc", locale);
   }, [rows, columns, sort, ordered, locale]);
   const keys = sorted.map(rowKey);
-  // The rows past the pages shown are not drawn; the selected row always is, with what comes before it.
+  // The rows past the pages shown are not drawn; a row whose details open under it always is, with what comes before it.
   const [pages, setPages] = useState(1);
   const chosen = selected === null ? -1 : keys.indexOf(selected);
-  const limit = Math.max(pages * pageSize, chosen + 1);
+  const limit = Math.max(pages * pageSize, details ? chosen + 1 : 0);
   const shown = sorted.length > limit ? sorted.slice(0, limit) : sorted;
   const more = sorted.length - shown.length;
-  // One row is in the order of Tab, the selected one or the first: the arrows move between the others, as in a list.
-  const entry = chosen >= 0 ? selected : keys[0];
+  // One row is in the order of Tab, the selected one when it is drawn or the first: the arrows move between the others, as in a list.
+  const entry = chosen >= 0 && chosen < shown.length ? selected : keys[0];
   const focusRow = (body: Element | null, key: string) => body?.querySelector<HTMLElement>(`tr[data-row-key="${CSS.escape(key)}"]`)?.focus();
   const frame = useRef<HTMLDivElement>(null);
   // Back from the page of a row: that row has the focus, in view in the table and in the page, as it was left.

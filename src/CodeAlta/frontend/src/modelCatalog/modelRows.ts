@@ -162,6 +162,17 @@ export function restoreModelListPreferences(read: () => string | null): ModelLis
   } catch { return defaultModelListPreferences; }
 }
 
+/**
+ * The preferences after a change made in a window: what is stored with the change over it, so that what another window
+ * changed meanwhile (its columns, while this one changes its grouping) is kept; over what this window has when nothing
+ * is stored or the storage cannot be read.
+ */
+export function changedModelListPreferences(current: ModelListPreferences, read: () => string | null, change: Partial<ModelListPreferences>): ModelListPreferences {
+  let stored: string | null = null;
+  try { stored = read(); } catch { /* Without storage, the window keeps its own preferences. */ }
+  return { ...(stored === null ? current : restoreModelListPreferences(() => stored)), ...change };
+}
+
 export function persistModelListPreferences(write: (value: string) => void, preferences: ModelListPreferences): boolean {
   try { write(JSON.stringify({ values: preferences.values, sort: preferences.sort, grouped: preferences.grouped, columns: preferences.columns })); return true; }
   catch { return false; }

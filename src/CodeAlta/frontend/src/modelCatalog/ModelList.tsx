@@ -11,7 +11,7 @@ import { adaptiveLevelLabels, tierLabels, type TierState } from "../modelTiers";
 import { ModelIcon, ProviderIcon } from "../ProviderIcon";
 import { useShellLanguage } from "../shellLanguage";
 import { ModelDetails, type ModelNextSend } from "./ModelDetails";
-import { filterModels, modelCapabilities, modelFacetCounts, modelListKey, modelRows, modelSortValue, nextModelSort, offeredFacetValues, optionalModelColumns, orderModels,
+import { changedModelListPreferences, filterModels, modelCapabilities, modelFacetCounts, modelListKey, modelRows, modelSortValue, nextModelSort, offeredFacetValues, optionalModelColumns, orderModels,
   persistModelListPreferences, restoreModelListPreferences, type ModelCapability, type ModelFacetId, type ModelListPreferences, type ModelRow, type ModelUse, type OptionalModelColumn } from "./modelRows";
 import type { ModelsTab } from "./modelsTabs";
 
@@ -61,7 +61,7 @@ export function ModelList({ epoch, providers, providersError, models, errors, tr
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   const change = (next: Partial<ModelListPreferences>) => {
-    const value = { ...preferences, ...next };
+    const value = changedModelListPreferences(preferences, () => storage?.getItem(modelListKey) ?? null, next);
     setPreferences(value);
     persistModelListPreferences(text => storage?.setItem(modelListKey, text), value);
   };
@@ -154,9 +154,12 @@ export function ModelList({ epoch, providers, providersError, models, errors, tr
               loading={refreshing.size > 0} disabled={busy || enabled.length === 0}>{t("Refresh models")}</Button>
           </PopoverNext>
         </>} />
-      {refreshNotices.map(({ providerId, notice, failed }) => <p key={providerId ?? ""} className={`model-list-notice${failed ? " error-text" : ""}`} role={failed ? "alert" : "status"}>
-        {providerId !== null && <><strong>{nameOf(providerId)}</strong>: </>}{inventoryNotice(locale, notice)}</p>)}
-      {[...errors].map(([id, notice]) => <p key={id} role="alert" className="model-list-notice error-text"><strong>{nameOf(id)}</strong>: {inventoryNotice(locale, notice)}</p>)}
+      {/* Many providers may fail at once: what they say scrolls in a few lines, and the table keeps the tab. */}
+      {(refreshNotices.length > 0 || errors.size > 0) && <div className="model-list-notices">
+        {refreshNotices.map(({ providerId, notice, failed }) => <p key={providerId ?? ""} className={`model-list-notice${failed ? " error-text" : ""}`} role={failed ? "alert" : "status"}>
+          {providerId !== null && <><strong>{nameOf(providerId)}</strong>: </>}{inventoryNotice(locale, notice)}</p>)}
+        {[...errors].map(([id, notice]) => <p key={id} role="alert" className="model-list-notice error-text"><strong>{nameOf(id)}</strong>: {inventoryNotice(locale, notice)}</p>)}
+      </div>}
       <div className="model-list-split" data-details={selectedRow ? "" : undefined}>
         <DataTable label={t("Models")} rows={visible} columns={columns} rowKey={row => row.key} ordered sort={preferences.sort}
           onSort={next => change({ sort: nextModelSort(preferences.sort, next.column) })} selected={selected} onSelect={setSelected} pageSize={pageSize}

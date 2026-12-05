@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ModelCatalogModel, ModelCatalogProvider } from "#neoastra";
 import { emptyTiers, type TierState } from "../modelTiers";
-import { defaultModelColumns, defaultModelListPreferences, filterModels, modelFacetCounts, modelRows, modelUses, nextModelSort, offeredFacetValues, orderModels,
+import { changedModelListPreferences, defaultModelColumns, defaultModelListPreferences, filterModels, modelFacetCounts, modelRows, modelUses, nextModelSort, offeredFacetValues, orderModels,
   persistModelListPreferences, restoreModelListPreferences, type ModelListPreferences } from "./modelRows";
 
 const provider = (id: string, name = id): ModelCatalogProvider => ({ id, name, type: "openai-chat", enabled: true, availability: "Ready", isDefault: false, defaultModel: null, observedAt: null });
@@ -127,4 +127,18 @@ test("the list remembers its filters, sort, grouping and columns, and reads only
     { values: { provider: ["a"] }, sort: null, grouped: true, columns: ["id", "knowledge"] });
   assert.deepEqual(restoreModelListPreferences(() => JSON.stringify({ sort: { column: "context", direction: "sideways" } })), { values: {}, sort: null, grouped: true, columns: defaultModelColumns });
   assert.deepEqual(restoreModelListPreferences(() => JSON.stringify({ columns: [] })).columns, [], "no optional column is a choice too");
+});
+
+test("a change made in a window keeps what another window stored meanwhile", () => {
+  const mine: ModelListPreferences = { values: { provider: ["alpha"] }, sort: null, grouped: true, columns: ["id", "context"] };
+  // The other window hid a column and sorted; this one, which still shows what it read at first, turns the grouping off.
+  const theirs: ModelListPreferences = { values: { provider: ["alpha"] }, sort: { column: "context", direction: "desc" }, grouped: true, columns: ["id"] };
+  let stored: string | null = null;
+  persistModelListPreferences(value => { stored = value; }, theirs);
+  assert.deepEqual(changedModelListPreferences(mine, () => stored, { grouped: false }), { ...theirs, grouped: false });
+  // The change itself wins over what is stored.
+  assert.deepEqual(changedModelListPreferences(mine, () => stored, { columns: ["release"] }).columns, ["release"]);
+  // With nothing stored, or a storage that cannot be read, the window keeps its own.
+  assert.deepEqual(changedModelListPreferences(mine, () => null, { grouped: false }), { ...mine, grouped: false });
+  assert.deepEqual(changedModelListPreferences(mine, () => { throw new Error("no storage"); }, { sort: { column: "model", direction: "asc" } }), { ...mine, sort: { column: "model", direction: "asc" } });
 });

@@ -10,7 +10,9 @@
 .model-list > * { flex: none; }
 .model-list > p { margin: 0; }
 .model-list .fleet-filters-actions { flex-wrap: wrap; }
-.model-list-notice { font-size: 12.5px; }
+/* What the providers that failed say: a few lines that scroll, so that many of them leave the table its place. */
+.model-list-notices { max-height: 84px; overflow-y: auto; }
+.model-list-notice { margin: 0; font-size: 12.5px; }
 
 /* The table, and the details of the selected model beside it; under it in a narrow window. */
 .model-list > .model-list-split { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px; flex: 1 1 0; min-height: 0; }

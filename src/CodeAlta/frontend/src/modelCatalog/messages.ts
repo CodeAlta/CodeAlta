@@ -18,6 +18,6 @@ export const modelCatalogMessages = {
   "Refresh the models of {name}": ["Actualizar los modelos de {name}", "Actualiser les modèles de {name}", "Modelle von {name} aktualisieren", "{name} のモデルを更新", "刷新 {name} 的模型"],
   // The details of a model.
   "Close details": ["Cerrar los detalles", "Fermer les détails", "Details schließen", "詳細を閉じる", "关闭详情"],
-  "Adaptive {level}": ["Adaptive {level}", "Adaptive {level}", "Adaptive {level}", "Adaptive {level}", "Adaptive {level}"],
-  "Critic of Adaptive {level}": ["Crítico de Adaptive {level}", "Critique d’Adaptive {level}", "Kritiker von Adaptive {level}", "Adaptive {level} の批評者", "Adaptive {level} 的评审者"],
+  "Adaptive {level}": ["Adaptativo {level}", "Adaptatif {level}", "Adaptiv {level}", "アダプティブ {level}", "自适应 {level}"],
+  "Critic of Adaptive {level}": ["Crítico de Adaptativo {level}", "Critique d’Adaptatif {level}", "Kritiker von Adaptiv {level}", "アダプティブ {level} の批評者", "自适应 {level} 的评审者"],
 } as const satisfies Record<string, Row>;

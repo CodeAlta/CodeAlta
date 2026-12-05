@@ -33,7 +33,8 @@ test("the search of Settings opens Models on the tab of the setting it finds, an
     await open("resume when the limit resets");
     await until(`document.querySelector('.settings-dialog-content h1')?.textContent === 'Models' && ${tab} === 'tiers'`, "the Tiers tab of Models");
     await until(`(${glowing} ?? '').split(' ').includes('models.fallback.resume')`, "the fallback, which glows");
-    assert.equal(await evaluate("document.querySelector('.settings-dialog-content [role=\"tab\"][aria-selected=\"true\"] .space-section-tab-title').textContent"), "Tiers");
+    assert.deepEqual(await evaluate("[...document.querySelector('.settings-dialog-content [role=\"tab\"][aria-selected=\"true\"]').querySelectorAll('span[class^=\"space-section-tab-\"]')].map(part => part.textContent)"),
+      ["Tiers", "1 model · fallback on"]);
     await open("set up adaptive");
     await until(`${tab} === 'adaptive'`, "the Adaptive tab of Models");
     await until(`${glowing} === 'models.adaptive'`, "Adaptive, which glows");
@@ -48,5 +49,5 @@ test("the search of Settings opens Models on the tab of the setting it finds, an
     await open("models shown in the model list of the prompt");
     await until(`${tab} === 'models' && ${glowing} === 'models.picker_rows'`, "the setting of the Models tab, which glows");
     assert.deepEqual(exceptions, []);
-  });
+  }, new URL("./modelsSettings.neoastra.mount.ts", import.meta.url));
 });

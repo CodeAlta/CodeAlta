@@ -90,10 +90,10 @@ test("the list of the models fills its tab, filters, sorts, groups and chooses i
     await page.until(`${shownModels}.length === 5`, "the models of several providers at once");
     await closeMenu(page);
     await choose(page, '.model-list [data-facet="capability"]', "Reasoning");
-    await page.until(`${shownModels}.join() === 'first-retired,second-mini'`, "the models that reason");
+    await page.until(`${shownModels}.join() === 'first-retired,first-mini,second-mini'`, "the models that reason");
     await page.clickText(".fleet-filters-menu .bp6-menu-item .bp6-text-overflow-ellipsis", "Image input");
+    await page.until(`${shownModels}.join() === 'first-retired,second-mini'`, "the models that reason and take images: a model has every capability chosen");
     await closeMenu(page);
-    assert.deepEqual(await page.evaluate(shownModels), ["first-retired", "second-mini"], "a model has every capability chosen");
     assert.equal(await page.evaluate(total), "2 of 5");
     await page.click(".model-list .fleet-filters-search input");
     await page.type("second");
@@ -183,7 +183,7 @@ test("the details of the selected model are beside the list, and say what uses i
     assert.equal(await page.evaluate(`document.querySelector('.model-list tr[data-model="first-mini"]').getAttribute('aria-selected')`), "true");
     assert.equal(await page.evaluate(`document.querySelector('.model-details code').textContent`), "first / first-mini");
     assert.equal(await page.evaluate(`[...document.querySelectorAll('.model-details dt')].find(term => term.textContent === 'Release date').nextElementSibling.textContent`), "2026-10-01");
-    assert.equal(await page.evaluate(`!!document.querySelector('.model-details .model-details-next')`), true, "the choice of the model for the next Send stays with its details");
+    assert.equal(await page.evaluate(`document.querySelector('.model-details .model-details-next').textContent.includes('Unavailable without an exact selected owned session.')`), true);
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.model-details-uses .bp6-button')].map(button => button.textContent)`), ["Complex tier", "Critic of Adaptive Medium"]);
 
     // The arrows move the selection, and the details follow.
@@ -192,6 +192,25 @@ test("the details of the selected model are beside the list, and say what uses i
     await page.until(`document.querySelector('.model-details')?.getAttribute('aria-label') === 'Details for first-old'`, "the details of the next model");
     assert.equal(await page.evaluate(`document.querySelector('.model-details-uses')`), null, "a model nothing uses");
     assert.equal(await page.evaluate(`document.querySelector('.model-details [role="status"]').textContent`), "Deprecated");
+
+    // The choice of the model for the next Send of the selected session stays with the details of the model.
+    await page.evaluate(`catalogFixture.selectSession()`);
+    await page.click('.model-list tr[data-model="first-mini"] td[data-column="context"]');
+    const use = `[...document.querySelectorAll('.model-details-next .bp6-button')].find(button => button.textContent === 'Use model for next Send')`;
+    await page.until(`${use} && !${use}.disabled`, "the model offered for the next Send of the session");
+    assert.equal(await page.evaluate(`document.querySelector('.model-details-next code').textContent`), "session-1");
+    await page.evaluate(`(() => { const select = document.querySelector('.model-details-next select');
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'High');
+      select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await page.until(`document.querySelector('.model-details-next select').value === 'High'`, "the effort chosen");
+    await page.clickText(".model-details-next .bp6-button", "Use model for next Send");
+    await page.until(`catalogFixture.applied.length === 1`, "the model chosen for the next Send");
+    assert.deepEqual(await page.evaluate(`catalogFixture.applied[0]`), { epoch: "epoch", sessionId: "session-1", providerKey: "first", modelId: "first-mini", reasoningEffort: "High" });
+    // A model of another provider than the session's is not offered.
+    await page.click('.model-list tr[data-model="second-mini"] td[data-column="context"]');
+    await page.until(`document.querySelector('.model-details')?.getAttribute('aria-label') === 'Details for second-mini' && ${use}?.disabled === true`, "a model of another provider, not offered");
+    assert.equal(await page.evaluate(`document.querySelector('.model-details-next').textContent.includes("This provider is not the selected session's provider.")`), true);
+    assert.equal(await page.evaluate(`catalogFixture.applied.length`), 1);
 
     // In a narrow window the details go under the list.
     await page.resize(700, 900);
@@ -282,5 +301,83 @@ test("Models reports failed and stale refreshes, allows retry and ignores comple
     await page.until(`!document.querySelector('.model-catalog-page')`, "unmounted page");
     await page.evaluate(`catalogFixture.pending.shift()()`);
     assert.equal(await page.evaluate(`catalogFixture.reads.length`), 2, "obsolete refresh does not read again");
+  }, options);
+});
+
+test("a refresh after which a provider lists no model says why, and not that the models are refreshed", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await listed(page);
+    // The provider answers its test, and then cannot list its models (signed out, unavailable).
+    await page.evaluate(`catalogFixture.unlisted = 'first'`);
+    await page.click('.model-list [data-refresh-provider="first"]');
+    await page.until(`${shownModels}.join() === 'second-retired,second-mini' && !document.querySelector('.model-list-refresh').disabled`, "the models of the provider gone");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.model-list-notice')].map(notice => [notice.getAttribute('role'), notice.textContent])`),
+      [["alert", "first: Model inventory unavailable (Unavailable)."]]);
+    // In a run of every provider too: the other one is read, and nothing says that all is refreshed.
+    await page.click(".model-list-refresh");
+    await page.click('[data-refresh="all"]');
+    await page.until(`catalogFixture.probes.join() === 'first,first,second' && !document.querySelector('.model-list-refresh').disabled`, "the run of every provider");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.model-list-notice')].map(notice => notice.getAttribute('role'))`), ["alert"]);
+    // Once it lists its models again, the refresh says so.
+    await page.evaluate(`catalogFixture.unlisted = null`);
+    await page.click(".model-list-refresh");
+    await page.click('[data-refresh="first"]');
+    await page.until(`${shownModels}.length === 5 && document.querySelector('.model-list-notice')?.textContent === 'Models refreshed.'`, "the models listed again");
+    assert.equal(await page.evaluate(`document.querySelectorAll('.model-list-notice').length`), 1);
+  }, options);
+});
+
+test("many providers that list no model leave the table its place, and a long list is drawn a page at a time", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await listed(page);
+    await page.evaluate(`catalogFixture.broken = 12; catalogFixture.extra = 450; catalogFixture.remount()`);
+    await page.until(`document.querySelectorAll('.model-list-notice[role="alert"]').length === 12 && ${total} === '455 in all'`, "the providers that list nothing, and the long list");
+    await page.resize(1200, 620);
+    // What the providers say scrolls in its few lines; the table and the line under it stay in the tab.
+    assert.deepEqual(await page.evaluate(`(() => { const notices = document.querySelector('.model-list-notices'), frame = document.querySelector('.model-list .fleet-table-frame').getBoundingClientRect(),
+      row = document.querySelector('.model-list tr[data-model="first-retired"]').getBoundingClientRect(), footer = document.querySelector('.model-list-footer').getBoundingClientRect();
+      return [notices.scrollHeight > notices.clientHeight, notices.clientHeight <= 90, frame.height >= 200, row.top >= frame.top && row.bottom <= frame.bottom, footer.bottom <= innerHeight]; })()`),
+      [true, true, true, true, true]);
+    await page.resize(1600, 1000, 1.5);
+
+    // The list draws its first page, and says how to see the rest.
+    const drawn = `document.querySelectorAll('.model-list tr[data-row-key]').length`;
+    assert.equal(await page.evaluate(drawn), 200);
+    assert.equal(await page.evaluate(`document.querySelector('.model-list .fleet-table-more').textContent.includes('200 of 455')`), true);
+    // A selected model that a sort sends to the end keeps its details, and the list still draws one page.
+    await page.click('.model-list tr[data-model="first-retired"] td[data-column="context"]');
+    await page.until(`document.querySelector('.model-details')?.getAttribute('aria-label') === 'Details for first-retired'`, "the details of the first model");
+    await page.click(".model-list-group-toggle");
+    await page.click('.model-list th[data-column="model"] .fleet-table-sort');
+    await page.click('.model-list th[data-column="model"] .fleet-table-sort');
+    await page.until(`document.querySelector('.model-list th[data-column="model"]').getAttribute('aria-sort') === 'descending' && ${shownModels}[0] === 'second-retired'`, "the names from the last");
+    assert.equal(await page.evaluate(drawn), 200, "one page, though the selected model is past it");
+    assert.equal(await page.evaluate(`document.querySelector('.model-list tr[data-model="first-retired"]')`), null);
+    assert.equal(await page.evaluate(`document.querySelector('.model-details').getAttribute('aria-label')`), "Details for first-retired");
+    assert.equal(await page.evaluate(`[...document.querySelectorAll('.model-list tr[data-row-key]')].filter(row => row.tabIndex === 0).map(row => row.dataset.model).join()`), "second-retired",
+      "the keyboard still enters the list, at its first row");
+    await page.clickText(".model-list .fleet-table-more .bp6-button", "Show all");
+    await page.until(`${drawn} === 455 && document.querySelector('.model-list tr[data-model="first-retired"]')?.getAttribute('aria-selected') === 'true'`, "every model, the selected one among them");
+  }, options);
+});
+
+test("the tiers and Adaptive are shown once their settings are read, never as if they were empty", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await listed(page);
+    await page.evaluate(`catalogFixture.holdTiers()`);
+    await page.until(`catalogFixture.tierReads.length > 0 && ${shownModels}.length === 5`, "the page over tiers that are not read");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.models-tabs [role="tab"]')].map(tab => tab.querySelector('.space-section-tab-status')?.textContent ?? null)`), ["5", null, null]);
+    // A link opens Adaptive at once: nothing of it can be changed before the host said what it holds.
+    await page.evaluate(`catalogFixture.open('adaptive')`);
+    await page.until(`${tab} === 'adaptive' && document.querySelector('.models-panel [role="status"]')?.textContent === 'Loading…'`, "Adaptive, which waits");
+    assert.equal(await page.evaluate(`document.querySelector('.models-panel .adaptive-settings, .models-panel input, .models-panel button')`), null);
+    await page.evaluate(`catalogFixture.open('tiers')`);
+    await page.until(`${tab} === 'tiers' && document.querySelector('.models-panel [role="status"]')?.textContent === 'Loading…'`, "the tiers, which wait");
+    assert.equal(await page.evaluate(`document.querySelector('.models-panel .model-tier-settings, .models-panel input, .models-panel button')`), null);
+    await page.evaluate(`catalogFixture.tierReads.splice(0).forEach(read => read())`);
+    await page.until(`document.querySelector('.models-panel section.model-tier[aria-label="Complex"] .model-tier-model strong')?.textContent === 'first-mini'`, "the tiers the host holds");
+    await page.evaluate(`catalogFixture.open('adaptive')`);
+    await page.until(`document.querySelector('.models-panel .adaptive-settings [data-level="medium"][data-set="true"]') && document.querySelector('.models-panel .adaptive-settings .bp6-switch input').checked`, "Adaptive as the host holds it");
+    assert.deepEqual(await page.evaluate(`catalogFixture.saved`), [], "nothing was saved");
   }, options);
 });

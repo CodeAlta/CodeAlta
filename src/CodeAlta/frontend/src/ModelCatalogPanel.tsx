@@ -11,7 +11,7 @@ import { ModelList, type ModelRefreshNotice } from "./modelCatalog/ModelList";
 import { modelsTabs, modelsTabStatus, modelsTabTitles, type ModelsTab } from "./modelCatalog/modelsTabs";
 import { ModelPickerSettings } from "./ModelPickerSettings";
 import { ModelTierSettings, type TierProviderSpaces } from "./ModelTierSettings";
-import { emptyTiers, tierStore, useTiers, type TierStore } from "./modelTiers";
+import { tierStore, useTiers, type TierStore } from "./modelTiers";
 
 type ProvidersRead = (request: ModelCatalogProvidersRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogProvidersResponse>;
 type ModelsRead = (request: ModelCatalogModelsRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ModelCatalogModelsResponse>;
@@ -115,6 +115,8 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
     const controller = new AbortController(); refreshController.current = controller;
     setRefreshing(new Set(wanted)); setRefreshNotices([]);
     const failures: ModelRefreshNotice[] = [];
+    // A provider that answered its test and then listed no model (signed out, unavailable) says why in its own line.
+    let unlisted = false;
     const failed = (providerId: string, notice: InventoryNotice) => { failures.push({ providerId, notice, failed: true }); setRefreshNotices([...failures]); };
     try {
       for (const id of wanted) {
@@ -127,12 +129,12 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
           }
           if (reply.status === "busy") { failed(id, "A provider test is already running. Try again after it settles."); return; }
           if (reply.status !== "ok") failed(id, "Model refresh could not be completed.");
-          else await loadModels(id, controller);
+          else if (await loadModels(id, controller) === false) unlisted = true;
         } catch { if (!controller.signal.aborted) failed(id, "Model refresh could not be completed."); }
         if (controller.signal.aborted) return;
         setRefreshing(current => { const next = new Set(current); next.delete(id); return next; });
       }
-      if (failures.length === 0) setRefreshNotices([{ providerId: null, notice: "Models refreshed.", failed: false }]);
+      if (failures.length === 0 && !unlisted) setRefreshNotices([{ providerId: null, notice: "Models refreshed.", failed: false }]);
     } finally { if (refreshController.current === controller) { refreshController.current = null; setRefreshing(new Set()); } }
   }
   const models = useMemo(() => new Map([...pages].map(([id, page]) => [id, page.models])), [pages]);
@@ -171,8 +173,10 @@ export function ModelCatalogPanel({ epoch, readProviders, readModels, refreshMod
         {tab === "models" && <ModelList epoch={epoch} providers={activeProviders?.providers} providersError={providersError} models={models} errors={modelErrors} truncated={truncated}
           loading={loadingModels} tiers={tiers} refreshing={refreshing} refreshNotices={refreshNotices} onRefresh={ids => void refresh(ids)} onOpenTab={setTab}
           nextSend={{ target, readChoices, selections, pendingSend, pendingSelection, onApply }} />}
-        {tab === "tiers" && <ModelTierSettings epoch={epoch} providers={activeProviders?.providers ?? []} spaces={providerSpaces} models={models} api={tierApi} store={store} />}
-        {tab === "adaptive" && <AdaptiveSettings epoch={epoch} state={tiers ?? emptyTiers} api={tierApi} store={store} providers={activeProviders?.providers ?? []} models={models} />}
+        {/* The tiers and Adaptive are changed once they are read: a switch over settings not read yet would save over them. */}
+        {tab !== "models" && !tiers && <p role="status">{t("Loading…")}</p>}
+        {tab === "tiers" && tiers && <ModelTierSettings epoch={epoch} providers={activeProviders?.providers ?? []} spaces={providerSpaces} models={models} api={tierApi} store={store} />}
+        {tab === "adaptive" && tiers && <AdaptiveSettings epoch={epoch} state={tiers} api={tierApi} store={store} providers={activeProviders?.providers ?? []} models={models} />}
       </div>
     </>}
   </main>;
