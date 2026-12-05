@@ -19,6 +19,8 @@ export type NotesDrawerProps = Readonly<{
   onSaveNotes: (slideId: string, markdown: string) => Promise<boolean>;
   /** Told while the drawer is dragged to another height, so that the slide stops taking the pointer meanwhile. */
   onResizing?: (active: boolean) => void;
+  /** Imperative open/close request driven by live view actions (`slides.notes`). */
+  openRequest?: Readonly<{ open: boolean; seq: number }> | null;
 }>;
 
 /**
@@ -38,6 +40,7 @@ export function NotesDrawer({
   onLoadNotes,
   onSaveNotes,
   onResizing,
+  openRequest,
 }: NotesDrawerProps) {
   const [layout, setLayout] = useState(() => restoreNotesDrawer(() => localStorage.getItem(notesDrawerKey)));
   const [draft, setDraft] = useState("");
@@ -62,6 +65,15 @@ export function NotesDrawer({
     setLayout(next);
     storeNotesDrawer(next, stored => localStorage.setItem(notesDrawerKey, stored));
   };
+  useEffect(() => {
+    if (!openRequest) return;
+    setLayout(prev => {
+      if (prev.open === openRequest.open) return prev;
+      const next = { ...prev, open: openRequest.open };
+      storeNotesDrawer(next, stored => localStorage.setItem(notesDrawerKey, stored));
+      return next;
+    });
+  }, [openRequest?.seq]);
 
   useEffect(() => () => resizeCleanupRef.current?.(), []);
 

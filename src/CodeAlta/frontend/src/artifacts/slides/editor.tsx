@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Callout, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../../AppIcon";
 import { useAlta } from "../../pluginScript/PluginScript";
+import { useArtifactAction } from "../../pluginScript/codealta";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
 import { FontPicker, InspectorHeader, MenuSelect, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
 
@@ -184,6 +185,14 @@ export default function SlidesEditor() {
   const [state, setState] = useState<ArtifactEditorState | null>(null);
   const [data, setData] = useState<SlidesInspectPayload | null>(null);
   const [tab, setTab] = useState<"slide" | "element" | "motion" | "deck">("slide");
+  useArtifactAction("slides.inspector", raw => {
+    const requested = raw && typeof raw === "object" ? (raw as { tab?: unknown }).tab : undefined;
+    if (requested !== "slide" && requested !== "element" && requested !== "motion" && requested !== "deck") {
+      throw new Error("tab must be one of 'slide', 'element', 'motion', or 'deck'.");
+    }
+    setTab(requested);
+    return { tab: requested };
+  });
   const [selectedNodeId, setSelectedNodeId] = useState<string>("");
   const [styleColor, setStyleColor] = useState("");
   const [styleBg, setStyleBg] = useState("");

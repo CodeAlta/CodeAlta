@@ -297,6 +297,7 @@ import { speech as speechApi } from "#neoastra";
 import { mcpApps as mcpAppsApi } from "#neoastra";
 import { artifacts as artifactsApi } from "#neoastra";
 import { ArtifactTab } from "./artifacts/ArtifactTab";
+import { closeLiveArtifactTab, dispatchLiveArtifactAction } from "./artifacts/artifactActions";
 import { createMcpAppsHost, McpAppsContext } from "./mcpApps/mcpAppHost";
 import type { SessionDisplayView, SessionOptionsChoice, SpaceSessionResourcesResponse } from "#neoastra";
 import { globalConfig } from "#neoastra";
@@ -3195,6 +3196,36 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       try {
         for await (const request of await artifactsApi.watch({ expectedEpoch: terminalEpoch }, { signal: abort.signal })) {
           if (abort.signal.aborted) return;
+          if (request.kind === "action" && request.requestId && request.action) {
+            const reqId = request.requestId;
+            const tok = request.token ?? "";
+            void dispatchLiveArtifactAction(request.token, request.folder, request.action, request.inputJson).then(outcome =>
+              artifactsApi.viewResult({
+                expectedEpoch: terminalEpoch,
+                requestId: reqId,
+                token: tok,
+                status: outcome.status,
+                errorCode: outcome.errorCode ?? null,
+                errorMessage: outcome.errorMessage ?? null,
+                outputJson: outcome.outputJson ?? null,
+                stateJson: outcome.stateJson ?? null,
+              }).catch(() => undefined));
+            continue;
+          }
+          if (request.kind === "close" && request.requestId) {
+            const outcome = closeLiveArtifactTab(request.token, request.folder);
+            void artifactsApi.viewResult({
+              expectedEpoch: terminalEpoch,
+              requestId: request.requestId,
+              token: request.token ?? "",
+              status: outcome.status,
+              errorCode: outcome.errorCode ?? null,
+              errorMessage: outcome.errorMessage ?? null,
+              outputJson: outcome.outputJson ?? null,
+              stateJson: outcome.stateJson ?? null,
+            }).catch(() => undefined);
+            continue;
+          }
           if (!request.folder || request.folder.length > artifactFolderLimit) continue;
           const project = request.projectId ? currentSnapshot.current?.projects.find(candidate => candidate.id === request.projectId) : undefined;
           openFileLatest.current(artifactTab({ folder: request.folder, title: request.title, project: project ? { id: project.id, path: project.path } : null }));
@@ -7181,7 +7212,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)} onGone={() => closeFile(tab)} />
               : isArtifactTab(tab)
               ? <ArtifactTab key={fileTabKey(tab)} api={artifactsApi} epoch={!status ? undefined : owned ? status.hostEpoch : null} spaceId={spaceId} folder={tab.key ?? ""} title={tab.name}
-                visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)}
+                visible={visible && view === "workspace" && !settingsOpen} onActivate={activateShown(tab, visible)} onClose={() => closeFile(tab)}
                 onTitle={title => setFileTabs(state => renameArtifactTab(state, tab, title))}
                 onOpenLink={url => { openMessageLink(url, null); return true; }}
                 onShowSession={id => showHostSession.current(id)}

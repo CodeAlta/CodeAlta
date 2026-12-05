@@ -8,7 +8,7 @@ namespace CodeAlta.Desktop.Artifacts;
 /// The requests to show an artifact in a tab, from the commands to the pages of the windows: <c>alta artifact open</c>
 /// asks here, and the page of the window that should show the tab reads it on its <c>artifacts.watch</c> channel.
 /// </summary>
-internal sealed class DesktopArtifactTabs : IAltaArtifactView
+internal sealed partial class DesktopArtifactTabs : IAltaArtifactView
 {
     private readonly DesktopPageWatchers<ArtifactShowEvent> _watchers = new();
 

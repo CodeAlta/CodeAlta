@@ -46,8 +46,28 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             },
         ],
         CreateInputSchema = """{"type":"object","properties":{"mode":{"type":"string","enum":["starter","blank"],"description":"Initial content template (default 'starter')."},"layoutMode":{"type":"string","enum":["single-file","multi-file"],"description":"Authoring layout: single `deck.md` or per-slide `slides/*.md` includes (default 'single-file')."},"theme":{"type":"string","enum":["editorial-dark","swiss-paper","midnight-tech","warm-canvas","high-contrast"],"description":"Standalone theme when no design-system is bound."},"title":{"type":"string","description":"Deck title."}},"additionalProperties":false}""",
+        ViewActions = CreateSlidesViewActions(),
         Handler = new SlidesArtifactType(),
     };
+
+    private static ArtifactViewAction[] CreateSlidesViewActions() =>
+    [
+        new() { Name = "slides.goto", Description = "Select and focus a slide in the editor by slide id, 1-based slide number, or 'next', 'previous', 'first', 'last'.", InputSchema = """{"type":"object","properties":{"slide":{"type":["string","integer"],"description":"Slide id, 1-based index, or 'next' | 'previous' | 'first' | 'last'."}},"required":["slide"],"additionalProperties":false}""" },
+        new() { Name = "slides.notes", Description = "Open or close the speaker notes drawer in Focus view.", InputSchema = """{"type":"object","properties":{"open":{"type":"boolean","description":"True to expand the speaker notes drawer, false to collapse it."}},"required":["open"],"additionalProperties":false}""" },
+        new() { Name = "slides.inspector", Description = "Switch the active tab of the Slides Inspector panel ('slide', 'element', 'motion', or 'deck').", InputSchema = """{"type":"object","properties":{"tab":{"type":"string","enum":["slide","element","motion","deck"]}},"required":["tab"],"additionalProperties":false}""" },
+        new() { Name = "present.start", Description = "Start presenting the deck in full-tab Present mode, optionally jumping to a slide or opening a second-display Speaker View.", InputSchema = """{"type":"object","properties":{"from":{"type":["string","integer"],"description":"Optional starting slide id or 1-based slide number."},"speaker":{"type":"boolean","description":"True to also open the separate audience window for dual-display Speaker View."},"display":{"type":"string","description":"Optional display id from present.displays for the audience window."}},"additionalProperties":false}""" },
+        new() { Name = "present.stop", Description = "Exit the active presentation show and close any separate audience window." },
+        new() { Name = "present.restart", Description = "Rebuild and restart the active presentation show from the current saved deck revision." },
+        new() { Name = "present.next", Description = "Advance the active presentation by one click build step or to the next slide." },
+        new() { Name = "present.previous", Description = "Step the active presentation backward by one click build step or to the previous slide." },
+        new() { Name = "present.goto", Description = "Jump the active presentation directly to a slide id or 1-based slide number (and optional build step).", InputSchema = """{"type":"object","properties":{"slide":{"type":["string","integer"],"description":"Slide id or 1-based slide number."},"step":{"type":"integer","minimum":0,"description":"Optional build step index."}},"required":["slide"],"additionalProperties":false}""" },
+        new() { Name = "present.blackout", Description = "Toggle or explicitly set screen blackout during presentation.", InputSchema = """{"type":"object","properties":{"on":{"type":"boolean","description":"True to turn blackout on, false to turn it off; omit to toggle."}},"additionalProperties":false}""" },
+        new() { Name = "present.pause", Description = "Toggle or explicitly pause/resume slide animations and shaders during presentation.", InputSchema = """{"type":"object","properties":{"paused":{"type":"boolean","description":"True to pause motion, false to resume; omit to toggle."}},"additionalProperties":false}""" },
+        new() { Name = "present.speaker", Description = "Open the separate audience window for dual-display Speaker View during an active show.", InputSchema = """{"type":"object","properties":{"display":{"type":"string","description":"Optional target display id from present.displays."}},"additionalProperties":false}""" },
+        new() { Name = "present.displays", Description = "List connected OS displays available for dual-display Speaker View.", ReadOnly = true },
+        new() { Name = "present.timer", Description = "Pause, resume, or reset the presenter rehearsal timer.", InputSchema = """{"type":"object","properties":{"action":{"type":"string","enum":["pause","resume","reset"]}},"required":["action"],"additionalProperties":false}""" },
+        new() { Name = "present.state", Description = "Read the current presentation state (active slide, build step, blackout, paused, speaker mode, elapsed timer; never speaker notes).", ReadOnly = true },
+    ];
 
     /// <inheritdoc />
     public IReadOnlyList<ArtifactOperation> Operations { get; } =

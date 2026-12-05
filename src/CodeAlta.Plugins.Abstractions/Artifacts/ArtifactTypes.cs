@@ -71,6 +71,9 @@ public sealed record ArtifactTypeContribution
     /// <summary>Gets the optional or required named input slots an artifact of this type accepts from other artifacts.</summary>
     public IReadOnlyList<ArtifactInputSlot> InputSlots { get; init; } = [];
 
+    /// <summary>Gets the live view actions this type exposes while open in a host window (invoked via <c>alta artifact view do</c>).</summary>
+    public IReadOnlyList<ArtifactViewAction> ViewActions { get; init; } = [];
+
     /// <summary>Gets the oldest version of the type whose artifacts <see cref="IArtifactType.MigrateAsync"/> upgrades.</summary>
     public int MinTypeVersion { get; init; } = 1;
 
@@ -122,6 +125,15 @@ public sealed record ArtifactTypeContribution
             if (!slotIds.Add(slot.Slot)) return $"declares input slot '{slot.Slot}' twice";
         }
 
+        if (ViewActions is null) return "has no list of view actions";
+        var actionNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var action in ViewActions)
+        {
+            if (action is null) return "has a view action that is null";
+            if (action.Validate() is { } reason) return $"has a view action '{action.Name}' that {reason}";
+            if (!actionNames.Add(action.Name)) return $"declares view action '{action.Name}' twice";
+        }
+
         if (Handler is null) return "has no handler";
         var operations = Handler.Operations;
         if (operations is null) return "has no list of operations";
@@ -153,6 +165,72 @@ public sealed record ArtifactTypeContribution
         {
             return "is not JSON";
         }
+    }
+}
+
+/// <summary>
+/// A live view action declared by an <see cref="ArtifactTypeContribution"/> that an agent or script can run on an open
+/// tab of the artifact via <c>alta artifact view do</c>. The <c>view.*</c> prefix is reserved for built-in host actions.
+/// </summary>
+public sealed record ArtifactViewAction
+{
+    /// <summary>The longest name of a view action.</summary>
+    public const int MaximumNameLength = 64;
+
+    /// <summary>The longest description of a view action.</summary>
+    public const int MaximumDescriptionLength = 300;
+
+    /// <summary>Gets the dotted lowercase identifier of the action, such as <c>present.next</c> or <c>slides.goto</c>.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Gets what the action does, in a short sentence for agents and people.</summary>
+    public required string Description { get; init; }
+
+    /// <summary>Gets an optional JSON Schema (as text) of the action's input payload, or <see langword="null"/> when it takes none.</summary>
+    public string? InputSchema { get; init; }
+
+    /// <summary>Gets an optional JSON Schema (as text) of the action's output payload, or <see langword="null"/>.</summary>
+    public string? OutputSchema { get; init; }
+
+    /// <summary>Gets whether the action only reads live view state without changing what is shown.</summary>
+    public bool ReadOnly { get; init; }
+
+    /// <summary>Returns whether <paramref name="name"/> is a valid dotted lowercase view-action name.</summary>
+    public static bool IsValidName(string? name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > MaximumNameLength) return false;
+        var start = 0;
+        for (var i = 0; i <= name.Length; i++)
+        {
+            if (i == name.Length || name[i] == '.')
+            {
+                var length = i - start;
+                if (length == 0) return false;
+                if (!IsLowerAlphaNum(name[start]) || !IsLowerAlphaNum(name[i - 1])) return false;
+                for (var j = start; j < i; j++)
+                {
+                    var ch = name[j];
+                    if (!IsLowerAlphaNum(ch) && ch != '-') return false;
+                }
+                start = i + 1;
+            }
+        }
+        return true;
+
+        static bool IsLowerAlphaNum(char ch) => (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+    }
+
+    /// <summary>Returns a reason why this action declaration is invalid, or <see langword="null"/> when valid.</summary>
+    public string? Validate()
+    {
+        if (!IsValidName(Name)) return $"has a name that is not 1 to {MaximumNameLength} lowercase letters, digits, hyphens and dots";
+        if (Name.Equals("view", StringComparison.Ordinal) || Name.StartsWith("view.", StringComparison.Ordinal))
+            return "uses the reserved 'view.' prefix";
+        if (string.IsNullOrWhiteSpace(Description) || Description.Length > MaximumDescriptionLength || Description.Any(char.IsControl))
+            return $"has no description, or one longer than {MaximumDescriptionLength} characters or not on one line";
+        if (ArtifactTypeContribution.SchemaProblem(InputSchema) is { } inputProblem) return "has an input schema that " + inputProblem;
+        if (ArtifactTypeContribution.SchemaProblem(OutputSchema) is { } outputProblem) return "has an output schema that " + outputProblem;
+        return null;
     }
 }
 

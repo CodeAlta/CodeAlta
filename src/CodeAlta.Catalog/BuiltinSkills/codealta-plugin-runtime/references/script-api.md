@@ -9,7 +9,7 @@ Named runtime exports only; no default export. `interfaceVersion` is **2**, also
 <!-- exports: codealta -->
 | Use | Exports |
 | --- | --- |
-| Elements and hooks | `html`, `useAlta`, `useVisible`, `useTheme`, `useRpc`, `useStream` |
+| Elements and hooks | `html`, `useAlta`, `useVisible`, `useTheme`, `useRpc`, `useStream`, `useArtifactAction` |
 | Content and links | `Markdown`, `Code`, `Diagram`, `VegaLite`, `Equation`, `FileLink`, `SessionLink` |
 | Icons | `Icon`, `BrandIcon`, `brandIconNames`, `isBrandIcon` |
 | Charts | `Chart`, `Sparkline`, `StatTile`, `CalendarHeatmap`, `WeekdayHourHeatmap` |

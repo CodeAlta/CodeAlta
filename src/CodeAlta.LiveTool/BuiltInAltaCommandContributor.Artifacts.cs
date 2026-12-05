@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
@@ -7,6 +8,7 @@ using CodeAlta.Orchestration.Runtime;
 using XenoAtom.CommandLine;
 // The contracts of plugins have a `Command` of their own: only the two types of artifacts used here are named.
 using ArtifactOperationException = CodeAlta.Plugins.Abstractions.ArtifactOperationException;
+using ArtifactViewAction = CodeAlta.Plugins.Abstractions.ArtifactViewAction;
 using IArtifactType = CodeAlta.Plugins.Abstractions.IArtifactType;
 
 namespace CodeAlta.LiveTool;
@@ -67,6 +69,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactListCommand(context));
         group.Add(CreateArtifactShowCommand(context));
         if (context.Services.Get<IAltaArtifactView>() is not null || context.Services.Get<ArtifactBrowserServer>() is not null) group.Add(CreateArtifactOpenCommand(context));
+        if (context.Services.Get<IAltaArtifactLiveViews>() is not null) group.Add(CreateArtifactViewCommand(context));
         group.Add(CreateArtifactCreateCommand(context));
         group.Add(CreateArtifactRemixCommand(context));
         group.Add(CreateArtifactKeepCommand(context));
@@ -162,16 +165,32 @@ internal sealed partial class BuiltInAltaCommandContributor
     // Where a host can show an artifact: the policy of the command is added where the command is (see the policies of the root).
     private static readonly AltaCommandPolicy ArtifactOpenPolicy = Read("artifact open", requiresRuntime: false, supportsCatalogOnlyContext: true);
 
+    private static readonly AltaCommandPolicy[] ArtifactViewPolicies =
+    [
+        Read("artifact view list", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact view show", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact view do", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Read("artifact view close", requiresRuntime: false, supportsCatalogOnlyContext: true),
+    ];
+
     private static Command CreateArtifactOpenCommand(AltaCommandContext context)
     {
         string? reference = null;
         var browser = false;
+        var wait = false;
+        string? timeoutRaw = null;
         var window = context.Services.Get<IAltaArtifactView>() is not null;
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>() is not null;
         var command = Leaf("open", window ? "Show an artifact to the user, in a tab of the CodeAlta window." : "Show an artifact to the user, in the web browser of this computer.");
         command.Add("<ref>", window ? "Artifact id, key, project id or slug, or folder path; or the path of a plain `.html` file of a project." : "Artifact id, key, project id or slug, or folder path.", value => reference = value);
         if (window && context.Services.Get<ArtifactBrowserServer>() is not null)
             command.Add("browser", "Show it in the web browser of this computer instead of a tab of the window.", value => browser = value is not null);
-        command.Add(async (_, _) => await HandleArtifactOpenAsync(context, reference, browser).ConfigureAwait(false));
+        if (window && liveViews)
+        {
+            command.Add("wait", "Wait until the tab finishes opening and return its initial live view state.", value => wait = value is not null);
+            command.Add("timeout=", "Seconds to wait with --wait (default 10, max 60).", value => timeoutRaw = value);
+        }
+        command.Add(async (_, _) => await HandleArtifactOpenAsync(context, reference, browser, wait, timeoutRaw).ConfigureAwait(false));
         AddHelpText(command, [
             "The page of the artifact is shown in a frame of its own, which reaches nothing of what shows it. Showing an artifact trusts nothing of it: the code of a copy that came from outside does not run, and its page reaches no network.",
             "In the browser, CodeAlta serves the page from this computer only (`url` of the answer), for as long as it runs; the page keeps nothing from one visit to the next. A copy that came from outside the projects is not given to a browser (`artifact.fromOutside`): it is shown in the window.",
@@ -180,7 +199,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         return command;
     }
 
-    private static async ValueTask<int> HandleArtifactOpenAsync(AltaCommandContext context, string? reference, bool browser)
+    private static async ValueTask<int> HandleArtifactOpenAsync(AltaCommandContext context, string? reference, bool browser, bool wait = false, string? timeoutRaw = null)
     {
         const string CommandPath = "alta artifact open";
         var view = context.Services.Get<IAltaArtifactView>();
@@ -239,6 +258,23 @@ internal sealed partial class BuiltInAltaCommandContributor
             }
 
             record["shownIn"] = "window";
+            if (wait && context.Services.Get<IAltaArtifactLiveViews>() is { } liveViews)
+            {
+                var timeout = ParseViewTimeout(timeoutRaw, out var timeoutError);
+                if (timeoutError is not null) return UsageError(context, "usage.invalidTimeout", timeoutError, CommandPath);
+                var live = await liveViews.WaitUntilOpenAsync(target.Folder, timeout, context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+                if (live is null)
+                {
+                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.timeout", AltaExitCodes.TimeoutOrCancellation,
+                        "The tab did not finish loading before the wait timeout elapsed.", CommandPath);
+                    return AltaExitCodes.TimeoutOrCancellation;
+                }
+                record["window"] = live.WindowLabel;
+                record["active"] = live.Active;
+                record["presenting"] = live.Presenting;
+                record["state"] = ParseOptionalJson(live.StateJson);
+                record["registeredActions"] = live.RegisteredActions;
+            }
         }
         else
         {
@@ -1118,6 +1154,16 @@ internal sealed partial class BuiltInAltaCommandContributor
             ["outputSchema"] = SchemaValue(operation.OutputSchema),
         })];
 
+    private static object?[] ViewActionRecords(IReadOnlyList<ArtifactViewAction> actions)
+        => [.. actions.Select(static action => new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["name"] = action.Name,
+            ["description"] = action.Description,
+            ["readOnly"] = action.ReadOnly,
+            ["inputSchema"] = SchemaValue(action.InputSchema),
+            ["outputSchema"] = SchemaValue(action.OutputSchema),
+        })];
+
     // A schema is given as JSON, not as a text that holds JSON.
     private static object? SchemaValue(string? schema)
     {
@@ -1206,6 +1252,7 @@ internal sealed partial class BuiltInAltaCommandContributor
                     ["maxCount"] = slot.MaxCount,
                 }).ToArray(),
                 ["operations"] = OperationRecords(type.Handler),
+                ["viewActions"] = ViewActionRecords(type.ViewActions),
                 // The formats an artifact of this type is exported to (`alta artifact export --format`).
                 ["exporters"] = artifacts.GetExporters(scope, type.Id).Select(static exporter => new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
@@ -1440,7 +1487,11 @@ internal sealed partial class BuiltInAltaCommandContributor
                     }
                 }
 
-                if (artifact.Type is { } type) record["operations"] = OperationRecords(type.Contribution.Handler);
+                if (artifact.Type is { } type)
+                {
+                    record["operations"] = OperationRecords(type.Contribution.Handler);
+                    record["viewActions"] = ViewActionRecords(type.Contribution.ViewActions);
+                }
                 record["content"] = await artifacts.DescribeAsync(target.Folder, target.Scope, context.CancellationToken).ConfigureAwait(false);
             }
 
@@ -2732,6 +2783,303 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             if (owned) fonts.Dispose();
         }
+    }
+
+    private static Command CreateArtifactViewCommand(AltaCommandContext context)
+    {
+        var view = Group("view", "Inspect and control open artifact tabs in the CodeAlta Desktop window (list views, read live state, run built-in or type view actions, close tabs).");
+
+        // alta artifact view list [--project <p> | --all]
+        string? listProject = null;
+        var listAll = false;
+        var list = Leaf("list", "List open artifact tabs in the window: id, folder, type, window, active, presenting.");
+        list.Add("project=", "Filter open views to artifacts inside this project (id, slug, or path).", value => listProject = value);
+        list.Add("all", "List open views across all projects in the current space.", value => listAll = value is not null);
+        list.Add(async (_, _) => await HandleArtifactViewListAsync(context, listProject, listAll).ConfigureAwait(false));
+        AddHelpText(list, "Example: `alta artifact view list`.");
+        view.Add(list);
+
+        // alta artifact view show <ref>
+        string? showRef = null;
+        var show = Leaf("show", "Read the live UI state and available actions of an open artifact tab.");
+        show.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => showRef = value);
+        show.Add(async (_, _) => await HandleArtifactViewShowAsync(context, showRef).ConfigureAwait(false));
+        AddHelpText(show, "Returns the tab's live state (panels, stage mode, selection, zoom, presentation status; never speaker notes) and all available built-in `view.*` and type-declared actions.");
+        view.Add(show);
+
+        // alta artifact view do <ref> <action> [--input <json> | --stdin] [--timeout <seconds>]
+        string? doRef = null;
+        string? doAction = null;
+        string? doInput = null;
+        var doStdin = false;
+        string? doTimeout = null;
+        var run = Leaf("do", "Run a built-in (`view.*`) or type-declared live view action on an open artifact tab (such as `present.start`, `present.next`, `slides.goto`, or `view.stage`).");
+        run.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => doRef = value);
+        run.Add("<action>", "Action name (for example `view.stage`, `slides.goto`, `present.start`, `present.next`).", value => doAction = value);
+        run.Add("input=", "Optional JSON object payload for the action.", value => doInput = value);
+        run.Add("stdin", "Read the JSON input payload from stdin (up to 64 KiB).", value => doStdin = value is not null);
+        run.Add("timeout=", "Seconds to wait for the tab to answer (default 10, max 60).", value => doTimeout = value);
+        run.Add(async (_, _) => await HandleArtifactViewDoAsync(context, doRef, doAction, doInput, doStdin, doTimeout).ConfigureAwait(false));
+        AddHelpText(run,
+            "Run `alta artifact view show <ref>` to discover the exact built-in and type-declared actions available on the tab.",
+            """Examples: `alta artifact view do deck view.stage --input '{"mode":"focused"}'`; `alta artifact view do deck present.start`; `alta artifact view do deck present.next`.""");
+        view.Add(run);
+
+        // alta artifact view close <ref> [--timeout <seconds>]
+        string? closeRef = null;
+        string? closeTimeout = null;
+        var close = Leaf("close", "Close an open artifact tab in the window.");
+        close.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => closeRef = value);
+        close.Add("timeout=", "Seconds to wait for the tab to close (default 10, max 60).", value => closeTimeout = value);
+        close.Add(async (_, _) => await HandleArtifactViewCloseAsync(context, closeRef, closeTimeout).ConfigureAwait(false));
+        AddHelpText(close, "Example: `alta artifact view close deck`.");
+        view.Add(close);
+
+        return view;
+    }
+
+    private static TimeSpan ParseViewTimeout(string? raw, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(raw)) return IAltaArtifactLiveViews.DefaultTimeout;
+        if (!double.TryParse(raw.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+            || double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds <= 0 || seconds > 60)
+        {
+            error = "--timeout must be a number of seconds between 0 and 60.";
+            return IAltaArtifactLiveViews.DefaultTimeout;
+        }
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    private static object? ParseOptionalJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return json;
+        }
+    }
+
+    private static int WriteLiveViewError(AltaCommandContext context, string code, string message, string commandPath)
+    {
+        var exitCode = code switch
+        {
+            "view.notOpen" or "view.actionNotFound" => AltaExitCodes.NotFound,
+            "view.timeout" => AltaExitCodes.TimeoutOrCancellation,
+            "view.busy" => AltaExitCodes.Failure,
+            "view.otherSpace" => AltaExitCodes.PolicyDenied,
+            "view.invalidInput" => AltaExitCodes.Usage,
+            _ => AltaExitCodes.ServiceUnavailable,
+        };
+        AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, code, exitCode, message, commandPath);
+        return exitCode;
+    }
+
+    private static async ValueTask<int> HandleArtifactViewListAsync(AltaCommandContext context, string? projectRef, bool all)
+    {
+        const string CommandPath = "alta artifact view list";
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>();
+        if (liveViews is null) return WriteLiveViewError(context, "view.unavailable", "No interactive artifact views are available in this host.", CommandPath);
+
+        string? filterRoot = null;
+        if (!all && !string.IsNullOrWhiteSpace(projectRef))
+        {
+            if (context.Services.Get<ProjectCatalog>() is not { } catalog
+                || await ResolveProjectAsync(catalog, projectRef, context, includeArchived: true).ConfigureAwait(false) is not { } project)
+            {
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "project.notFound", AltaExitCodes.NotFound, $"Project '{projectRef}' was not found.", CommandPath);
+                return AltaExitCodes.NotFound;
+            }
+            filterRoot = Path.GetFullPath(project.ProjectPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        }
+
+        var views = await liveViews.ListAsync(context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+        var count = 0;
+        foreach (var item in views)
+        {
+            if (filterRoot is not null)
+            {
+                var full = Path.GetFullPath(item.Folder);
+                var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!full.StartsWith(filterRoot, cmp) && !string.Equals(full + Path.DirectorySeparatorChar, filterRoot, cmp))
+                    continue;
+            }
+            count++;
+            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "alta.artifact.view.item",
+                ["version"] = 1,
+                ["correlationId"] = context.CorrelationId,
+                ["id"] = item.Id,
+                ["folder"] = item.Folder,
+                ["title"] = item.Title,
+                ["typeId"] = item.TypeId,
+                ["window"] = item.WindowLabel,
+                ["active"] = item.Active,
+                ["presenting"] = item.Presenting,
+                ["fromOutside"] = item.FromOutside,
+            });
+        }
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.view.summary",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["count"] = count,
+        });
+        return AltaExitCodes.Success;
+    }
+
+    private static async ValueTask<int> HandleArtifactViewShowAsync(AltaCommandContext context, string? reference)
+    {
+        const string CommandPath = "alta artifact view show";
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>();
+        if (liveViews is null) return WriteLiveViewError(context, "view.unavailable", "No interactive artifact views are available in this host.", CommandPath);
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+
+        var live = await liveViews.GetStateAsync(target.Folder, context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+        if (live is null)
+            return WriteLiveViewError(context, "view.notOpen", $"No open tab is currently showing '{target.Folder}'. Open it first with `alta artifact open {reference} --wait`.", CommandPath);
+
+        var open = artifacts.Open(target.Folder, target.Scope);
+        var availableActions = new List<ArtifactViewAction>(BuiltInArtifactViewActions.All);
+        if (!live.FromOutside && open.Type is { } registeredType)
+            availableActions.AddRange(registeredType.Contribution.ViewActions);
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.view.state",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["id"] = open.Manifest.Manifest?.Id,
+            ["folder"] = live.Folder,
+            ["typeId"] = live.TypeId ?? open.Manifest.Manifest?.Type,
+            ["window"] = live.WindowLabel,
+            ["active"] = live.Active,
+            ["presenting"] = live.Presenting,
+            ["fromOutside"] = live.FromOutside,
+            ["state"] = ParseOptionalJson(live.StateJson),
+            ["registeredActions"] = live.RegisteredActions,
+            ["actions"] = ViewActionRecords(availableActions),
+        });
+        return AltaExitCodes.Success;
+    }
+
+    private static async ValueTask<int> HandleArtifactViewDoAsync(
+        AltaCommandContext context,
+        string? reference,
+        string? actionName,
+        string? inputInline,
+        bool useStdin,
+        string? timeoutRaw)
+    {
+        const string CommandPath = "alta artifact view do";
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>();
+        if (liveViews is null) return WriteLiveViewError(context, "view.unavailable", "No interactive artifact views are available in this host.", CommandPath);
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
+
+        var normalizedAction = NormalizeOptionalText(actionName);
+        if (normalizedAction is null || !ArtifactViewAction.IsValidName(normalizedAction))
+            return UsageError(context, "usage.invalidAction", "An action name is required (lowercase segments separated by dots, such as `view.stage` or `present.next`).", CommandPath);
+
+        if (!string.IsNullOrWhiteSpace(inputInline) && useStdin)
+            return UsageError(context, "usage.inputConflict", "Pass either --input or --stdin, not both.", CommandPath);
+
+        var timeout = ParseViewTimeout(timeoutRaw, out var timeoutError);
+        if (timeoutError is not null) return UsageError(context, "usage.invalidTimeout", timeoutError, CommandPath);
+
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+
+        var open = artifacts.Open(target.Folder, target.Scope);
+        var isBuiltIn = BuiltInArtifactViewActions.Find(normalizedAction) is not null;
+        var declaredByType = open.Type?.Contribution.ViewActions.FirstOrDefault(a => string.Equals(a.Name, normalizedAction, StringComparison.Ordinal));
+        if (!isBuiltIn && declaredByType is null)
+        {
+            return WriteLiveViewError(context, "view.actionNotFound",
+                $"Action '{normalizedAction}' is not a built-in `view.*` action or declared by artifact type '{open.Manifest.Manifest?.Type ?? "unknown"}'. Run `alta artifact view show {reference}` to list available actions.",
+                CommandPath);
+        }
+
+        string? inputJson = null;
+        if (useStdin)
+        {
+            var raw = await context.Stdin.ReadToEndAsync(context.CancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(raw)) inputJson = raw.Trim();
+        }
+        else if (!string.IsNullOrWhiteSpace(inputInline))
+        {
+            inputJson = inputInline.Trim();
+        }
+
+        if (inputJson is not null)
+        {
+            if (Encoding.UTF8.GetByteCount(inputJson) > IAltaArtifactLiveViews.MaximumPayloadBytes)
+                return WriteLiveViewError(context, "view.invalidInput", $"Action input exceeds the {IAltaArtifactLiveViews.MaximumPayloadBytes} byte limit.", CommandPath);
+            try
+            {
+                using var parsed = JsonDocument.Parse(inputJson);
+                if (parsed.RootElement.ValueKind != JsonValueKind.Object)
+                    return WriteLiveViewError(context, "view.invalidInput", "Action input must be a JSON object.", CommandPath);
+            }
+            catch (JsonException ex)
+            {
+                return WriteLiveViewError(context, "view.invalidInput", $"Action input is not valid JSON: {ex.Message}", CommandPath);
+            }
+        }
+
+        var result = await liveViews.InvokeAsync(target.Folder, normalizedAction, inputJson, timeout, context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+        if (!string.Equals(result.Status, "ok", StringComparison.Ordinal))
+            return WriteLiveViewError(context, result.ErrorCode ?? "view.unavailable", result.ErrorMessage ?? "The artifact view could not complete the action.", CommandPath);
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.view.action",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["id"] = open.Manifest.Manifest?.Id,
+            ["folder"] = target.Folder,
+            ["action"] = normalizedAction,
+            ["status"] = result.Status,
+            ["output"] = ParseOptionalJson(result.OutputJson),
+            ["state"] = ParseOptionalJson(result.StateJson),
+        });
+        return AltaExitCodes.Success;
+    }
+
+    private static async ValueTask<int> HandleArtifactViewCloseAsync(AltaCommandContext context, string? reference, string? timeoutRaw)
+    {
+        const string CommandPath = "alta artifact view close";
+        var liveViews = context.Services.Get<IAltaArtifactLiveViews>();
+        if (liveViews is null) return WriteLiveViewError(context, "view.unavailable", "No interactive artifact views are available in this host.", CommandPath);
+
+        var timeout = ParseViewTimeout(timeoutRaw, out var timeoutError);
+        if (timeoutError is not null) return UsageError(context, "usage.invalidTimeout", timeoutError, CommandPath);
+
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+
+        var result = await liveViews.CloseAsync(target.Folder, timeout, context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);
+        if (!string.Equals(result.Status, "ok", StringComparison.Ordinal))
+            return WriteLiveViewError(context, result.ErrorCode ?? "view.unavailable", result.ErrorMessage ?? "The artifact tab could not be closed.", CommandPath);
+
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.view.closed",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["folder"] = target.Folder,
+            ["closed"] = true,
+        });
+        return AltaExitCodes.Success;
     }
 
     private sealed class ArtifactCreateOptions

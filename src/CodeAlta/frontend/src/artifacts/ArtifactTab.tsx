@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, HTMLSelect, Menu, MenuDivider, MenuItem, PopoverNext, SegmentedControl, Tag } from "@blueprintjs/core";
 import { ActivitySpinner } from "../ActivitySpinner";
 import { AppIcon } from "../AppIcon";
@@ -24,7 +24,8 @@ import { NotesDrawer } from "./slides/NotesDrawer";
 import { extractNotesFromInspect } from "./slides/notesModel";
 import { SlideInsertBar } from "./slides/SlideInsertBar";
 import { SlideSorter } from "./slides/SlideSorter";
-import { PresenterView } from "./slides/PresenterView";
+import { PresenterView, type PresenterControllerHandle } from "./slides/PresenterView";
+import { ArtifactActionRegistry, ArtifactViewActionError, registerLiveArtifactTab, safeJson } from "./artifactActions";
 import type { MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 import { slideHostDropEvent, type SlideHostDropDetail } from "../hostDrops";
 
@@ -140,7 +141,7 @@ export function messagePreview(text: string): string {
  * The tab of an artifact: its page in a frame of its own, under a bar that names it and says how far it is trusted.
  * The view is opened the first time the tab shows, kept while the tab lives, and closed with it.
  */
-export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible, onActivate, onTitle, onOpenLink, onShowSession, sessionsOf, sessionId = null, onPickFile }: {
+export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible, onActivate, onClose, onTitle, onOpenLink, onShowSession, sessionsOf, sessionId = null, onPickFile }: {
   api: ArtifactsApi;
   /** The space the window shows: a plugin brings the type of an artifact, its stores and its formats to the spaces it is assigned to. */
   spaceId?: string | null;
@@ -152,6 +153,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   title?: string | null;
   visible: boolean;
   onActivate: () => void;
+  /** Closes this artifact tab when requested by `alta artifact view close`. */
+  onClose?: () => void;
   /** The artifact was read: its title, for the tab. */
   onTitle?: (title: string) => void;
   /** Opens a link to the web the user clicked in the page, outside the window; false when it is not opened. */
@@ -642,6 +645,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
 
   // Frozen, allowlisted fullscreen audience presentation show (e.g. type: "slides").
   const [presentShow, setPresentShow] = useState<ArtifactPresentShow | null>(null);
+  const presenterControllerRef = useRef<PresenterControllerHandle | null>(null);
+  const actionRegistry = useMemo(() => new ArtifactActionRegistry(), []);
+  const [registeredActionTick, setRegisteredActionTick] = useState(0);
+  useEffect(() => actionRegistry.subscribe(() => setRegisteredActionTick(n => n + 1)), [actionRegistry]);
+  const [notesOpenRequest, setNotesOpenRequest] = useState<Readonly<{ open: boolean; seq: number }> | null>(null);
   const [presentBusy, setPresentBusy] = useState(false);
   const [presentNote, setPresentNote] = useState<string | null>(null);
   const presentShowRef = useRef<ArtifactPresentShow | null>(null);
@@ -1173,6 +1181,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     preview: patch => { bridgeOf.current?.previewPatch(patch); boardPreviewRef.current?.(patch); },
     undo: () => undoRef.current(),
     redo: () => redoRef.current(),
+    registerAction: (name, handler) => actionRegistry.register(name, handler),
+    unregisterAction: (name, handler) => actionRegistry.unregister(name, handler),
     setStage: next => {
       if (next.viewMode) setStageViewMode(next.viewMode);
       if (next.activePage) setActiveBoardPage(next.activePage);
@@ -1586,6 +1596,309 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     el.addEventListener(slideHostDropEvent, onHostDrop);
     return () => el.removeEventListener(slideHostDropEvent, onHostDrop);
   }, [stageAdapter, stageViewMode, focusedBoard, view, host, editorCalls]);
+  // Live view state & actions registry for `alta artifact view show/do/close` and Code Mode.
+  const liveSnapshotRef = useRef({
+    view, visible, editing, commenting, tweaking, exporting, viewport, zoom,
+    stageViewMode, activePageId, focusedBoard, selection, board, presentShow,
+    onClose, startPresent, stopPresent, openComments, closeComments, startExport,
+    reload: () => reloadLatest.current(true),
+  });
+  liveSnapshotRef.current = {
+    view, visible, editing, commenting, tweaking, exporting, viewport, zoom,
+    stageViewMode, activePageId, focusedBoard, selection, board, presentShow,
+    onClose, startPresent, stopPresent, openComments, closeComments, startExport,
+    reload: () => reloadLatest.current(true),
+  };
+
+  const buildLiveViewState = useCallback((): Record<string, unknown> => {
+    const s = liveSnapshotRef.current;
+    const activePanel = s.exporting ? "export"
+      : s.commenting ? "comments"
+      : s.tweaking ? "tweaks"
+      : s.editing ? "editor"
+      : "none";
+    const present = presenterControllerRef.current?.getState() ?? (s.presentShow ? {
+      showId: s.presentShow.showId,
+      slideCount: s.presentShow.slideCount,
+    } : null);
+    return {
+      folder: s.view?.folder ?? folder,
+      typeId: s.view?.typeId ?? null,
+      revision: revisionOf.current || null,
+      active: s.visible,
+      panel: activePanel,
+      editorShown: s.editing && !s.commenting && !s.tweaking,
+      commenting: s.commenting,
+      tweaking: s.tweaking,
+      exporting: s.exporting,
+      viewport: s.viewport,
+      zoom: s.zoom,
+      stage: s.board ? {
+        mode: s.stageViewMode,
+        page: s.activePageId || null,
+        activeSlideId: s.focusedBoard?.id ?? null,
+        activeSlideIndex: s.focusedBoard ? s.board.artboards.findIndex(b => b.id === s.focusedBoard!.id) : -1,
+        slideCount: s.board.artboards.length,
+      } : null,
+      selection: s.selection,
+      presenting: Boolean(s.presentShow),
+      present,
+    };
+  }, [folder]);
+
+  useEffect(() => {
+    if (!view || view.document) return;
+    const waitForPresenter = async (timeoutMs = 2000): Promise<PresenterControllerHandle | null> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (presenterControllerRef.current) return presenterControllerRef.current;
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      return presenterControllerRef.current;
+    };
+    const resolveSlideTarget = (raw: unknown): { id: string; index: number } | null => {
+      const s = liveSnapshotRef.current;
+      const slidesList = s.presentShow?.slides ?? s.board?.artboards.map(b => ({ id: b.id })) ?? [];
+      if (slidesList.length === 0) return null;
+      if (typeof raw === "number" && Number.isInteger(raw)) {
+        const idx = raw - 1;
+        return idx >= 0 && idx < slidesList.length ? { id: slidesList[idx]!.id, index: idx } : null;
+      }
+      if (typeof raw === "string") {
+        const key = raw.trim();
+        if (/^[0-9]+$/u.test(key)) {
+          const idx = Number.parseInt(key, 10) - 1;
+          return idx >= 0 && idx < slidesList.length ? { id: slidesList[idx]!.id, index: idx } : null;
+        }
+        const curIdx = s.focusedBoard && s.board ? Math.max(0, s.board.artboards.findIndex(b => b.id === s.focusedBoard!.id)) : 0;
+        if (key === "first") return { id: slidesList[0]!.id, index: 0 };
+        if (key === "last") return { id: slidesList[slidesList.length - 1]!.id, index: slidesList.length - 1 };
+        if (key === "next") {
+          const nextIdx = Math.min(slidesList.length - 1, curIdx + 1);
+          return { id: slidesList[nextIdx]!.id, index: nextIdx };
+        }
+        if (key === "previous" || key === "prev") {
+          const prevIdx = Math.max(0, curIdx - 1);
+          return { id: slidesList[prevIdx]!.id, index: prevIdx };
+        }
+        const foundIdx = slidesList.findIndex(item => item.id === key);
+        if (foundIdx >= 0) return { id: slidesList[foundIdx]!.id, index: foundIdx };
+      }
+      return null;
+    };
+
+    return registerLiveArtifactTab({
+      token: view.token,
+      folder: view.folder,
+      readState: buildLiveViewState,
+      close: () => { liveSnapshotRef.current.onClose?.(); },
+      invoke: async (action, rawInput) => {
+        const s = liveSnapshotRef.current;
+        const input = (rawInput && typeof rawInput === "object" ? rawInput : {}) as Record<string, unknown>;
+        const ok = (output?: unknown) => ({
+          status: "ok" as const,
+          outputJson: safeJson(output ?? null),
+          stateJson: safeJson(buildLiveViewState()),
+        });
+
+        // 1. Built-in host actions (`view.*`) — available on every artifact tab.
+        if (action === "view.state") {
+          return ok(buildLiveViewState());
+        }
+        if (action === "view.reload") {
+          s.reload();
+          return ok({ reloaded: true });
+        }
+        if (action === "view.panel") {
+          const panel = input.panel;
+          if (panel === "none") {
+            setEditing(false); setTweaking(false); setExporting(false); if (s.commenting) s.closeComments();
+            return ok({ panel: "none" });
+          }
+          if (panel === "editor") {
+            setExporting(false); setTweaking(false); if (s.commenting) s.closeComments(); setEditing(true);
+            return ok({ panel: "editor" });
+          }
+          if (panel === "comments") {
+            setExporting(false); setTweaking(false); if (!s.commenting) s.openComments();
+            return ok({ panel: "comments" });
+          }
+          if (panel === "tweaks") {
+            setExporting(false); if (s.commenting) s.closeComments(); setTweaking(true);
+            return ok({ panel: "tweaks" });
+          }
+          if (panel === "export") {
+            s.startExport();
+            return ok({ panel: "export", format: typeof input.format === "string" ? input.format : null });
+          }
+          throw new ArtifactViewActionError("view.invalidInput", "panel must be 'editor', 'comments', 'tweaks', 'export', or 'none'.");
+        }
+        if (action === "view.select") {
+          const ids = Array.isArray(input.ids) ? input.ids.filter((v): v is string => typeof v === "string") : null;
+          if (!ids) throw new ArtifactViewActionError("view.invalidInput", "ids must be an array of strings.");
+          bridgeOf.current?.select(ids);
+          editorShown.current = { ...editorShown.current, selection: [...ids] };
+          setSelection([...ids]);
+          return ok({ ids });
+        }
+        if (action === "view.stage") {
+          if (input.mode !== undefined) {
+            if (input.mode !== "focused" && input.mode !== "board" && input.mode !== "grid") {
+              throw new ArtifactViewActionError("view.invalidInput", "mode must be 'focused', 'board', or 'grid'.");
+            }
+            setStageViewMode(input.mode);
+          }
+          if (typeof input.page === "string" && input.page) {
+            setActiveBoardPage(input.page);
+          }
+          return ok({ mode: input.mode ?? s.stageViewMode, page: typeof input.page === "string" ? input.page : s.activePageId });
+        }
+        if (action === "view.viewport") {
+          if (input.size !== undefined) {
+            const normalizedSize = input.size === "mobile" ? "phone" : input.size;
+            if (normalizedSize !== "fit" && normalizedSize !== "desktop" && normalizedSize !== "tablet" && normalizedSize !== "phone") {
+              throw new ArtifactViewActionError("view.invalidInput", "size must be 'fit', 'desktop', 'tablet', or 'phone'.");
+            }
+            setViewport(normalizedSize);
+          }
+          if (typeof input.zoom === "number" && Number.isFinite(input.zoom)) {
+            setZoom(Math.max(0.25, Math.min(4, input.zoom)));
+          }
+          return ok({ size: input.size ?? s.viewport, zoom: typeof input.zoom === "number" ? input.zoom : s.zoom });
+        }
+        if (action === "view.undo") {
+          const undone = await undoRef.current();
+          return ok(undone ?? { status: "empty" });
+        }
+        if (action === "view.redo") {
+          const redone = await redoRef.current();
+          return ok(redone ?? { status: "empty" });
+        }
+
+        // Copies from outside only allow built-in `view.*` actions.
+        if (s.view?.fromOutside) {
+          throw new ArtifactViewActionError("view.unavailable", "Type actions are disabled for copies from outside a project.");
+        }
+
+        // 2. Slides & Present built-in stage actions.
+        if (action === "slides.goto") {
+          const target = resolveSlideTarget(input.slide);
+          if (!target) throw new ArtifactViewActionError("view.invalidInput", "Could not resolve target slide.");
+          setSelection([`board:${target.id}`]);
+          setLastFocusedBoardId(target.id);
+          return ok({ slideId: target.id, index: target.index });
+        }
+        if (action === "slides.notes") {
+          if (typeof input.open !== "boolean") throw new ArtifactViewActionError("view.invalidInput", "open must be a boolean.");
+          setNotesOpenRequest(prev => ({ open: input.open as boolean, seq: (prev?.seq ?? 0) + 1 }));
+          return ok({ open: input.open });
+        }
+        if (action === "present.displays") {
+          const displays = host?.presentDisplays ? await host.presentDisplays() : [];
+          return ok({ displays });
+        }
+        if (action === "present.start") {
+          if (!s.presentShow) {
+            await s.startPresent();
+          }
+          const ctrl = await waitForPresenter(2500);
+          if (!ctrl) throw new ArtifactViewActionError("view.unavailable", "Presentation could not start.");
+          if (input.from !== undefined) {
+            const target = resolveSlideTarget(input.from);
+            if (target) await ctrl.sendCommand({ cmd: "jump", slideId: target.id, index: target.index, step: 0 });
+          }
+          if (input.speaker === true) {
+            const opened = await ctrl.openSpeaker(typeof input.display === "string" ? input.display : null);
+            if (!opened.ok) throw new ArtifactViewActionError("view.unavailable", opened.error || "Could not open speaker audience window.");
+          }
+          return ok(ctrl.getState());
+        }
+        if (action === "present.stop") {
+          if (!s.presentShow) return ok({ stopped: false, presenting: false });
+          s.stopPresent();
+          return ok({ stopped: true, presenting: false });
+        }
+        if (action === "present.restart") {
+          s.stopPresent();
+          await s.startPresent();
+          const ctrl = await waitForPresenter(2500);
+          return ok(ctrl?.getState() ?? { restarted: true });
+        }
+        if (action.startsWith("present.")) {
+          const ctrl = presenterControllerRef.current;
+          if (!ctrl) {
+            throw new ArtifactViewActionError("view.unavailable", "No presentation is currently running. Start one first with `present.start`.");
+          }
+          if (action === "present.state") return ok(ctrl.getState());
+          if (action === "present.next") {
+            await ctrl.sendCommand({ cmd: "next" });
+            return ok(ctrl.getState());
+          }
+          if (action === "present.previous") {
+            await ctrl.sendCommand({ cmd: "prev" });
+            return ok(ctrl.getState());
+          }
+          if (action === "present.goto") {
+            const target = resolveSlideTarget(input.slide);
+            if (!target) throw new ArtifactViewActionError("view.invalidInput", "Could not resolve target slide.");
+            const step = typeof input.step === "number" && Number.isInteger(input.step) && input.step >= 0 ? input.step : 0;
+            await ctrl.sendCommand({ cmd: "jump", slideId: target.id, index: target.index, step });
+            return ok(ctrl.getState());
+          }
+          if (action === "present.blackout") {
+            const current = ctrl.getState();
+            const on = typeof input.on === "boolean" ? input.on : !current.blackout;
+            await ctrl.sendCommand({ cmd: "blackout", on });
+            return ok(ctrl.getState());
+          }
+          if (action === "present.pause") {
+            const current = ctrl.getState();
+            const paused = typeof input.paused === "boolean" ? input.paused : !current.paused;
+            await ctrl.sendCommand({ cmd: "pauseMotion", paused });
+            return ok(ctrl.getState());
+          }
+          if (action === "present.speaker") {
+            const opened = await ctrl.openSpeaker(typeof input.display === "string" ? input.display : null);
+            if (!opened.ok) throw new ArtifactViewActionError("view.unavailable", opened.error || "Could not open speaker audience window.");
+            return ok(ctrl.getState());
+          }
+          if (action === "present.timer") {
+            if (input.action !== "pause" && input.action !== "resume" && input.action !== "reset") {
+              throw new ArtifactViewActionError("view.invalidInput", "action must be 'pause', 'resume', or 'reset'.");
+            }
+            const timerState = ctrl.setTimer(input.action);
+            return ok({ ...ctrl.getState(), ...timerState });
+          }
+        }
+
+        // 3. Editor-script registered actions (via `useArtifactAction` in built-in or third-party plugin editors).
+        if (!actionRegistry.has(action) && s.view?.editor) {
+          setExporting(false); setTweaking(false); if (s.commenting) s.closeComments(); setEditing(true);
+          const ready = await actionRegistry.waitFor(action, 2000);
+          if (!ready) {
+            throw new ArtifactViewActionError("view.unavailable", `Editor script did not mount a handler for '${action}' within 2 seconds.`);
+          }
+        }
+        const out = await actionRegistry.invoke(action, input);
+        return ok(out);
+      },
+    });
+  }, [view, host, actionRegistry, buildLiveViewState]);
+
+  // Report live tab state to DesktopArtifactTabs so `alta artifact open --wait` and `alta artifact view list/show` stay in sync.
+  useEffect(() => {
+    if (!host?.viewState || !view || view.document) return;
+    const timer = window.setTimeout(() => {
+      host.viewState!(view, {
+        active: visible,
+        presenting: Boolean(presentShow),
+        stateJson: safeJson(buildLiveViewState()),
+        registeredActions: actionRegistry.list(),
+      });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [host, view, visible, editing, commenting, tweaking, exporting, viewport, zoom, stageViewMode, activePageId, focusedBoard?.id, selection, presentShow, registeredActionTick, actionRegistry, buildLiveViewState]);
+
   const submitDraftComment = (body: string) => {
     const currentDraft = draft;
     const keepPointing = commenting && Boolean(currentDraft?.anchor && currentDraft?.box);
@@ -2128,6 +2441,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           </div>
           {board && view && stageAdapter?.supportsSpeakerNotes && focusedBoard && (
             <NotesDrawer
+              openRequest={notesOpenRequest}
               slideId={focusedBoard.id}
               slideTitle={focusedBoard.title}
               slideNumber={(focusedBoard.slideIndex ?? board.artboards.findIndex(b => b.id === focusedBoard.id)) + 1}
@@ -2201,6 +2515,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         </div>}
     {presentShow && (
       <PresenterView
+        controllerRef={presenterControllerRef}
         title={name}
         show={presentShow}
         currentDraftRevision={view?.revision}

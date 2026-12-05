@@ -156,6 +156,7 @@ internal sealed partial class ArtifactsService
         // The view before is gone, with what waited on it and what it showed beside a session: the tab says it again for the new one.
         // (The view closes first: what starts on it after that finds it closed, and what started before is ended.)
         _contexts?.ForgetView(view.Token);
+        _tabs?.UnregisterView(view.Token);
         _editors.TryRemove(view.Token, out _);
         _views.Close(view.Token);
         EndExport(view.Token);
@@ -277,6 +278,29 @@ internal sealed partial class ArtifactsService
     // The most libraries a view is told are missing: as many as a manifest names.
     private const int MaximumToldLibraries = 32;
 
+    /// <summary>Reports the live UI state and registered actions of an open artifact tab to the host.</summary>
+    [NeoRpcMethod("viewState")]
+    public ArtifactViewCloseResponse ViewState(ArtifactViewStateRequest request, NeoRpcContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_views is null || _tabs is null) return new("unavailable");
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
+        if (_views.Find(request.Token) is null) return new("closed");
+        _tabs.ReportViewState(request.Token, context.ViewLabel, request.Active, request.Presenting, request.StateJson, request.RegisteredActions);
+        return new("ok");
+    }
+
+    /// <summary>Returns the outcome of a live view action or close request pushed to a tab over <c>artifacts.watch</c>.</summary>
+    [NeoRpcMethod("viewResult")]
+    public ArtifactViewCloseResponse ViewResult(ArtifactViewResultRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_tabs is null) return new("unavailable");
+        if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
+        var matched = _tabs.CompleteRequest(request.RequestId, request.Status, request.ErrorCode, request.ErrorMessage, request.OutputJson, request.StateJson);
+        return new(matched ? "ok" : "expired");
+    }
+
     /// <summary>Closes a view: its files are no longer served.</summary>
     [NeoRpcMethod("close")]
     public ArtifactViewCloseResponse Close(ArtifactViewRequest request)
@@ -285,6 +309,7 @@ internal sealed partial class ArtifactsService
         if (_views is null) return new("unavailable");
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
         _contexts?.ForgetView(request.Token);
+        _tabs?.UnregisterView(request.Token);
         _editors.TryRemove(request.Token, out _);
         // The view closes first: what starts on it after that finds it closed, and what started before is ended.
         var closed = _views.Close(request.Token);
@@ -351,6 +376,7 @@ internal sealed partial class ArtifactsService
                 ? new ArtifactViewAsks(covered.Hash!, covered.CanBeTrusted, covered.PluginFiles, covered.Packages, covered.Network, covered.Downloads, covered.Sessions,
                     [.. covered.Problems.Take(8).Select(static problem => problem.Message)])
                 : null;
+            _tabs?.RegisterView(view, manifest.Id, manifest.Card?.Title, manifest.Type, windowLabel: null);
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
                 trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network,
@@ -563,7 +589,35 @@ internal sealed record ArtifactWatchRequest(string ExpectedEpoch);
 /// <param name="Folder">The full path of the folder of the artifact.</param>
 /// <param name="Title">Its title; null when the command gave none.</param>
 /// <param name="ProjectId">The id of the project that holds it; null when none does.</param>
-internal sealed record ArtifactShowEvent(string Folder, string? Title, string? ProjectId);
+internal sealed record ArtifactShowEvent(
+    string Folder,
+    string? Title,
+    string? ProjectId,
+    string Kind = "show",
+    string? RequestId = null,
+    string? Token = null,
+    string? Action = null,
+    string? InputJson = null);
+
+/// <summary>Live UI state reported by an open artifact tab for <c>alta artifact view</c>.</summary>
+internal sealed record ArtifactViewStateRequest(
+    string ExpectedEpoch,
+    string Token,
+    bool? Active = null,
+    bool? Presenting = null,
+    string? StateJson = null,
+    IReadOnlyList<string>? RegisteredActions = null);
+
+/// <summary>Reply sent by an open artifact tab for a live view action or close request.</summary>
+internal sealed record ArtifactViewResultRequest(
+    string ExpectedEpoch,
+    string RequestId,
+    string Token,
+    string Status,
+    string? ErrorCode = null,
+    string? ErrorMessage = null,
+    string? OutputJson = null,
+    string? StateJson = null);
 
 /// <summary>What the files of an open view are now.</summary>
 /// <param name="Status"><c>ok</c>, <c>closed</c> (no view under the token), <c>failed</c>, <c>unavailable</c> or <c>stale_epoch</c>.</param>

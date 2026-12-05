@@ -169,6 +169,7 @@ export type ArtifactsApi = Readonly<{
   trust(request: { expectedEpoch: string; token: string; hash: string }): Promise<Readonly<{ status: string }>>;
   revoke(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string }>>;
   browse(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; url?: string | null }>>;
+  viewState?(request: { expectedEpoch: string; token: string; active?: boolean | null; presenting?: boolean | null; stateJson?: string | null; registeredActions?: readonly string[] | null }): Promise<{ status: string }>;
   context(request: { expectedEpoch: string; token: string; sessionId: string | null; page: string | null; commenting: boolean; selector: string | null; text: string | null;
     problemCount: number; problems: string[] | null; dirty: boolean; selection: string[] | null;
     presence: { activeSlideId: string | null; viewMode: string | null; selectedSlideCount: number; selectedNodeCount: number } | null }): Promise<unknown>;
@@ -411,6 +412,8 @@ export type ArtifactsHost = Readonly<{
    * shows beside none (the tab is hidden, or the user is in no session). Nothing is waited for: the host is told.
    */
   shows(view: ArtifactViewOpened, sessionId: string | null, shown?: ArtifactShown): void;
+  /** Reports the tab's live UI state and registered view actions for `alta artifact view`. */
+  viewState?(view: ArtifactViewOpened, payload: Readonly<{ active: boolean; presenting: boolean; stateJson: string | null; registeredActions: readonly string[] }>): void;
   /** Where the artifact of a view can go: the formats of a file and the places of the stores the person connected; nothing when the host cannot say. */
   leaving(view: ArtifactViewOpened): Promise<ArtifactLeaving>;
   /**
@@ -490,6 +493,17 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
     } catch { return { error: "failed" }; }
   };
   return {
+    viewState(view, payload) {
+      if (!api.viewState) return;
+      void api.viewState({
+        expectedEpoch: epoch,
+        token: view.token,
+        active: payload.active,
+        presenting: payload.presenting,
+        stateJson: payload.stateJson,
+        registeredActions: [...payload.registeredActions],
+      }).catch(() => undefined);
+    },
     shows(view, sessionId, shown) {
       const p = shown?.presence;
       void api.context({

@@ -169,6 +169,7 @@ internal static class DesktopAltaTools
         if (modelServers is not null) services.Add(modelServers);
         if (providers is not null) services.Add(providers);
         if (artifactView is not null) services.Add(artifactView);
+        if (artifactView is IAltaArtifactLiveViews artifactLiveViews) services.Add(artifactLiveViews);
         if (fleet is IAltaFleetAccess access) services.Add(access);
         if (fleet is IAltaFleetAudit audit) services.Add(audit);
         if (fleet is IAltaFleetPolicy policy) services.Add(policy);

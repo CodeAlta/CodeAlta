@@ -53,6 +53,10 @@ export type ArtifactEditorTarget = Readonly<{
   redo?(): Promise<ArtifactOperated | null>;
   /** Updates host stage view mode, active page, or opens inline Markdown editing on an artboard. */
   setStage?(next: Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null; editBoardId?: string | null }>): void;
+  /** Registers a type-specific live view action handler exposed to agents via `alta artifact view do`. */
+  registerAction?(name: string, handler: (input: unknown) => unknown | Promise<unknown>): () => void;
+  /** Unregisters a previously registered live view action handler. */
+  unregisterAction?(name: string, handler?: (input: unknown) => unknown | Promise<unknown>): void;
   /** Shared host font catalog, preview, remote installer, and local font-file importer available to every artifact type editor. */
   fonts?: Readonly<{
     catalog(request?: Readonly<{ query?: string; category?: string; limit?: number; curatedOnly?: boolean }>): Promise<unknown>;
@@ -147,6 +151,23 @@ export function createArtifactEditorCalls(target: ArtifactEditorTarget): Artifac
       if (input && typeof input === "object") target.setStage?.(input as Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null; editBoardId?: string | null }>);
       changed();
       return target.state();
+    }
+    if (name === "artifact.action.register") {
+      if (!target.registerAction) return false;
+      const req = (input && typeof input === "object" ? input : {}) as { name?: unknown; handler?: unknown };
+      if (typeof req.name !== "string" || !req.name || typeof req.handler !== "function") {
+        throw new AltaError("invalid_request", "Action registration requires a name and handler function.");
+      }
+      target.registerAction(req.name, req.handler as (input: unknown) => unknown | Promise<unknown>);
+      return true;
+    }
+    if (name === "artifact.action.unregister") {
+      if (!target.unregisterAction) return false;
+      const req = (input && typeof input === "object" ? input : {}) as { name?: unknown; handler?: unknown };
+      if (typeof req.name === "string" && req.name) {
+        target.unregisterAction(req.name, typeof req.handler === "function" ? req.handler as (input: unknown) => unknown | Promise<unknown> : undefined);
+      }
+      return true;
     }
     if (name === "artifact.fonts.catalog") {
       if (!target.fonts) return { status: "unavailable", fonts: [], totalCount: 0, source: "none", offline: true, localFonts: [] };
