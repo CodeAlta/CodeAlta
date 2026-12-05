@@ -248,14 +248,17 @@ public sealed partial class SessionRuntimeService
                 return Answer(Refuse("transition_pending", "its attachment is being attached, replaced or retired."));
             // A cloud session being brought here, or a message being sent to it, holds the session as a run does.
             if (_cloudWork.ContainsKey(sessionId)) return Answer(Refuse("cloud_work", "it is being brought back from the cloud, or sent a message there."));
-            if (_remoteControlWanted.ContainsKey(sessionId)) return Answer(Refuse("remote_control", "Remote Control is on."));
+            // Remote Control, background work and a queued prompt stop a deletion of several sessions, and one asked from
+            // another machine, where nobody sees them. The user of this window deletes one session with what it holds.
+            var unseen = projectSessions is not null || requireRemoteAccess;
+            if (unseen && _remoteControlWanted.ContainsKey(sessionId)) return Answer(Refuse("remote_control", "Remote Control is on."));
             _entries.TryGetValue(sessionId, out var entry);
             if (entry?.HasActiveRun == true) return Answer(Refuse("run_active", $"run {entry.ActiveRunId?.Value} is in flight."));
             if (entry?.QueueDrainInProgress == true) return Answer(Refuse("queue_draining", "a prompt of its queue is being sent."));
-            if (entry?.BackgroundTasks.Any(task => task.Outcome is null) == true)
+            if (unseen && entry?.BackgroundTasks.Any(task => task.Outcome is null) == true)
                 return Answer(Refuse("background_running", "its provider works in the background."));
             if (single && runtime is null) return Answer(Refuse("session_in_use", "it has runtime or lineage work in flight."));
-            if (single && (await store.GetSessionAsync(sessionId, token).ConfigureAwait(false))?.ViewState?.QueuedPromptCount > 0)
+            if (single && requireRemoteAccess && (await store.GetSessionAsync(sessionId, token).ConfigureAwait(false))?.ViewState?.QueuedPromptCount > 0)
                 return Answer("queue_pending");
             if (entry is null) return Answer(null);
             var retirement = _forwarding.RetireAsync(entry.Attachment);
