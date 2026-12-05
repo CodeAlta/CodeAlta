@@ -189,8 +189,9 @@ const noDrafts: readonly ReviewDraft[] = [];
 
 /**
  * The **Viewed** check of a file under review: the revision it was viewed at clears it when the file changes. On the
- * `row` of the file in a list it is the box alone, which stays out of the Tab order (`v` marks the selected file) and
- * whose click is not one on the row; a review that cannot be changed still shows there which files were viewed.
+ * `row` of the file in a list it is the box alone, for the pointer: a click on it is not one on the row, and the box
+ * never keeps the keyboard, which goes to the list (its keys act on the selected file, which `v` marks). A review that
+ * cannot be changed still shows there which files were viewed.
  */
 export function ViewedCheck({ path, revision, row = false }: { path: string; revision: string; row?: boolean }) {
   const { t } = useShellLanguage();
@@ -199,8 +200,9 @@ export function ViewedCheck({ path, revision, row = false }: { path: string; rev
   if (!review || !review.setViewed && !(row && viewed)) return null;
   const change = () => review.setViewed?.(path, revision, !viewed);
   if (!row) return <Checkbox className="review-viewed" checked={viewed} label={t("Viewed")} title={`${t("Viewed")} (v)`} onChange={change} />;
-  return <span className="changes-row-viewed" data-viewed={viewed || undefined} title={`${t("Viewed")} (v)`} onClick={event => event.stopPropagation()}>
-    <Checkbox className="review-viewed" checked={viewed} disabled={!review.setViewed} aria-label={t("Viewed")} tabIndex={-1} onChange={change} />
+  return <span className="changes-row-viewed" data-viewed={viewed || undefined} title={t("Viewed")} onClick={event => event.stopPropagation()}>
+    <Checkbox className="review-viewed" checked={viewed} disabled={!review.setViewed} aria-label={t("Viewed")} tabIndex={-1} onChange={change}
+      onFocus={event => event.currentTarget.closest<HTMLElement>('[role="listbox"]')?.focus()} />
   </span>;
 }
 

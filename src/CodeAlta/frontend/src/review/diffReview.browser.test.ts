@@ -296,41 +296,59 @@ test("the review of the changes is written and shown in the diffs of the Changes
     const placeOf = (body: string) => value<unknown[] | null>(`(thread => thread ? [thread.path, thread.side, thread.startLine, thread.endLine] : null)(${threadWith(body)})`);
 
     // #499: a viewed file had a small check on its row, and was marked only from the header of its diff.
-    await t.test("the Changes tab: the row of a file has the Viewed check, which marks it without selecting it, and a viewed row is dimmed", async () => {
+    await t.test("the Changes tab: the row of a file has the Viewed check, which marks it without selecting it, and a viewed row is muted", async () => {
       await reviewPanel();
+      const toggle = `${panel}.querySelector(".changes-review-toggle")`;
       const box = (path: string) => `${row(path)}.querySelector(".changes-row-viewed .bp6-control-indicator")`;
       const checked = (path: string) => `${row(path)}.querySelector(".changes-row-viewed input").checked`;
-      const opacity = (path: string, part: string) => `getComputedStyle(${row(path)}.querySelector("${part}")).opacity`;
-      const looks = `JSON.stringify(["a.txt", "b.txt"].map(path => [getComputedStyle(${panel}.querySelector(\`.changes-file[data-path="\${path}"] .changes-row-viewed\`)).opacity,
-        getComputedStyle(${panel}.querySelector(\`.changes-file[data-path="\${path}"] .changes-row-name\`)).opacity]))`;
+      const headerCheck = `${panel}.querySelector(".changes-diff-header .review-viewed input")`;
+      // What the rows of a.txt and b.txt look like: whether the check shows and takes the pointer, and whether the name, the
+      // counts and the status have the color of secondary text.
+      const looks = `(muted => JSON.stringify(["a.txt", "b.txt"].map(path => {
+        const row = ${panel}.querySelector(\`.changes-file[data-path="\${path}"]\`), check = getComputedStyle(row.querySelector(".changes-row-viewed"));
+        return [check.opacity === "1" && check.pointerEvents !== "none", [".changes-row-name strong", ".changes-counts b", ".changes-counts em", ".changes-status"].every(part => getComputedStyle(row.querySelector(part)).color === muted)];
+      })))((probe => { probe.style.color = "var(--muted)"; ${panel}.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color; })(document.createElement("span")))`;
+      const look = (...rows: [boolean, boolean][]) => until(`${looks} === '${JSON.stringify(rows)}'`, looks);
       const away = () => page.mouse("mouseMoved", { x: 1150, y: 1080 });
-      // Nothing viewed, the keyboard outside the list: no row shows its check. The pointer on a row shows the check of that row.
+      // Nothing viewed, the keyboard outside the list: no row shows its check, and a check that is not shown takes no click.
       await away();
-      await until(`${looks} === '[["0","1"],["0","1"]]'`, looks);
+      await look([false, false], [false, false]);
+      assert.deepEqual(await value(`["a.txt", "b.txt"].map(path => getComputedStyle(${panel}.querySelector(\`.changes-file[data-path="\${path}"] .changes-row-viewed\`)).pointerEvents)`), ["none", "none"]);
+      // The pointer on a row shows the check of that row.
       await page.mouse("mouseMoved", await value<Point>(`(box => ({ x: Math.round(box.left + 60), y: Math.round(box.top + box.height / 2) }))(${row("b.txt")}.getBoundingClientRect())`));
-      await until(`${looks} === '[["0","1"],["1","1"]]'`, looks);
+      await look([false, false], [true, false]);
 
-      // A click on the check marks the file viewed at its revision, and leaves the selected file and its diff where they are.
+      // A click on the check marks the file viewed at its revision; the selected file and its diff stay, and the keyboard is in
+      // the list, not on the check: its keys act on the selected file.
       await clickOn(box("b.txt"));
       await until(`${f}.viewedAsked.length === 1 && ${checked("b.txt")} && ${row("b.txt")}.dataset.viewed === "true"`, `${f}.viewedAsked`);
       assert.deepEqual(await value(`${f}.viewedAsked`), [{ target: "changes", path: "b.txt", revision: "rev-b.txt" }]);
-      assert.deepEqual(await value(`[${row("a.txt")}.getAttribute("aria-selected"), ${row("b.txt")}.getAttribute("aria-selected"), ${panel}.querySelector(".changes-diff").getAttribute("aria-label")]`),
-        ["true", "false", "a.txt"]);
+      assert.deepEqual(await value(`[${row("a.txt")}.getAttribute("aria-selected"), ${row("b.txt")}.getAttribute("aria-selected"), ${panel}.querySelector(".changes-diff").getAttribute("aria-label"),
+        document.activeElement === ${panel}.querySelector(".changes-rows")]`), ["true", "false", "a.txt", true]);
       assert.match(await value<string>(`${panel}.querySelector(".review-bar")?.textContent ?? ""`), /1\/2 files viewed/);
-      // The viewed row is dimmed and keeps its check with the pointer away; the selected row shows its own while the keyboard is in the list.
+      // The viewed row is muted, says so, and keeps its check with the pointer away; the selected row shows its own while
+      // the keyboard is in the list.
       await away();
-      await until(`${looks} === '[["1","1"],["1","0.5"]]'`, looks);
-      assert.equal(await value(opacity("b.txt", ".changes-counts")), "0.5");
+      await look([true, false], [true, true]);
+      assert.deepEqual(await value(`[${row("a.txt")}.title.split("\\n").includes("Viewed"), ${row("b.txt")}.title.split("\\n").includes("Viewed")]`), [false, true]);
 
-      // The keys of the review still work after the click: v marks the selected file, and the header of its diff says so.
+      // v marks the selected file, and the header of its diff says so.
       await press("v");
-      await until(`${f}.viewedAsked.length === 2 && ${checked("a.txt")} && ${panel}.querySelector(".changes-diff-header .review-viewed input").checked`, `${f}.viewedAsked`);
+      await until(`${f}.viewedAsked.length === 2 && ${checked("a.txt")} && ${headerCheck}.checked`, `${f}.viewedAsked`);
       assert.deepEqual(await value(`${f}.viewedAsked[1]`), { target: "changes", path: "a.txt", revision: "rev-a.txt" });
+      // A check box takes no key of the review: after a click on the one of the header, v still marks the file.
+      await clickOn(`${panel}.querySelector(".changes-diff-header .review-viewed .bp6-control-indicator")`);
+      await until(`${f}.viewedAsked.length === 3 && !${headerCheck}.checked && document.activeElement === ${headerCheck}`, `${f}.viewedAsked`);
+      await press("v");
+      await until(`${f}.viewedAsked.length === 4 && ${headerCheck}.checked && ${checked("a.txt")}`, `${f}.viewedAsked`);
       // The check of the header and the one of the row are the same mark: taken away from the row, it is gone from the header.
       await clickOn(box("a.txt"));
-      await until(`${f}.viewedAsked.length === 3 && !${checked("a.txt")} && !${panel}.querySelector(".changes-diff-header .review-viewed input").checked && !${row("a.txt")}.dataset.viewed`, `${f}.viewedAsked`);
-      assert.deepEqual(await value(`${f}.viewedAsked[2]`), { target: "changes", path: "a.txt", revision: null });
-      assert.equal(await value(opacity("a.txt", ".changes-row-name")), "1");
+      await until(`${f}.viewedAsked.length === 5 && !${checked("a.txt")} && !${headerCheck}.checked && !${row("a.txt")}.dataset.viewed`, `${f}.viewedAsked`);
+      assert.deepEqual(await value(`${f}.viewedAsked[4]`), { target: "changes", path: "a.txt", revision: null });
+      // With the keyboard out of the list and the pointer away, the row that is not viewed hides its check again.
+      await evaluate(`${toggle}.focus()`);
+      await away();
+      await look([false, false], [true, true]);
     });
 
     // #498: the editor of a new comment was state of the view of one file, dropped with what it held when the diff was

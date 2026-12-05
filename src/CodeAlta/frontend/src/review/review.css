@@ -192,14 +192,17 @@
 .changes-row-threads[data-drafts] { background: color-mix(in srgb, var(--review-draft) 24%, transparent); }
 .changes-row-writing { flex: none; display: inline-flex; color: var(--review-draft); }
 /* The Viewed check on the row of a file: it stays while it is checked, and shows under the pointer and on the row the
-   keyboard is on. A viewed file is dimmed, so that it reads as done; its comments and its check are not. */
+   keyboard is on. Hidden, it takes no click or tap: the row does. A viewed file reads as done: its name, its counts
+   and its status have the color of secondary text, which stays legible in both themes, and its icon is lighter; its
+   comments and its check are as they were. */
 .changes-file { user-select: none; }
-.changes-row-viewed { flex: none; display: inline-flex; align-items: center; opacity: 0; }
-.changes-row-viewed[data-viewed], .changes-file:hover > .changes-row-viewed, .changes-row-viewed:focus-within,
-.changes-rows:focus-within .changes-file[aria-selected="true"] > .changes-row-viewed { opacity: 1; }
+.changes-row-viewed { flex: none; display: inline-flex; align-items: center; opacity: 0; pointer-events: none; }
+.changes-row-viewed[data-viewed], .changes-rows:focus-within .changes-file[aria-selected="true"] > .changes-row-viewed { opacity: 1; pointer-events: auto; }
+@media (hover: hover) { .changes-file:hover > .changes-row-viewed { opacity: 1; pointer-events: auto; } }
 .changes-row-viewed .review-viewed.bp6-control { margin: 0; min-height: 16px; padding-left: 16px; }
 .changes-row-viewed .review-viewed .bp6-control-indicator { margin: 0 0 0 -16px; }
-.changes-file[data-viewed] > :is(.file-tab-icon, .changes-row-name, .changes-counts, .changes-status) { opacity: .5; }
+.changes-file[data-viewed] :is(.changes-row-name strong, .changes-counts b, .changes-counts em, .changes-status) { color: var(--muted); }
+.changes-file[data-viewed] > .file-tab-icon { opacity: .6; }
 .review-viewed.bp6-control { flex: none; margin: 0 4px 0 0; font-size: 12px; }
 .review-notes { flex: none; display: grid; gap: 6px; max-height: 40%; overflow: auto; padding: 6px 12px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--review-accent) 4%, var(--panel)); }
 .changes-section > .review-notes { max-height: none; }

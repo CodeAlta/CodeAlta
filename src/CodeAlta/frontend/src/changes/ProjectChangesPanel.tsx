@@ -69,7 +69,7 @@ const FileRow = memo(function FileRow({ row, selected, flat, onSelect, threads =
   // Not a button: in review mode the row holds the check that marks the file viewed.
   return <div role="option" className="changes-row changes-file" data-status={row.file.status} data-path={row.file.path} data-viewed={viewed || undefined}
     aria-selected={selected} tabIndex={-1} style={{ paddingLeft: 8 + row.depth * 14 }}
-    title={`${row.file.path}\n${t(changeLabel(row.file.status))}${row.file.originalPath ? `\n${t("Renamed from {path}", { path: row.file.originalPath })}` : ""}`}
+    title={`${row.file.path}\n${t(changeLabel(row.file.status))}${row.file.originalPath ? `\n${t("Renamed from {path}", { path: row.file.originalPath })}` : ""}${viewed ? `\n${t("Viewed")}` : ""}`}
     onClick={() => onSelect(row.file.path)}>
     <span className="file-tab-icon" data-file-tone={look.tone}><AppIcon name={look.icon} size={14} /></span>
     <span className="changes-row-name"><strong>{row.name}</strong>{flat && row.folder && <small>{row.folder}</small>}</span>
