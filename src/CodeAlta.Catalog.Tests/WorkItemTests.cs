@@ -357,6 +357,44 @@ public sealed class WorkItemTests
     }
 
     [TestMethod]
+    public async Task AReference_NamesTheItemOfThatId_AndTheFileOfThatNameOnlyWhenNoItemHasTheId()
+    {
+        CollectionAssert.AreEqual(new[] { "release" }, WorkItemFiles.IdsOf(" release ").ToArray());
+        CollectionAssert.AreEqual(new[] { "release.md", "release" }, WorkItemFiles.IdsOf("release.md").ToArray());
+        CollectionAssert.AreEqual(new[] { "release.MD", "release" }, WorkItemFiles.IdsOf("release.MD").ToArray());
+        CollectionAssert.AreEqual(new[] { "release.md.md", "release.md" }, WorkItemFiles.IdsOf("release.md.md").ToArray());
+        CollectionAssert.AreEqual(new[] { ".md" }, WorkItemFiles.IdsOf(".md").ToArray());
+        Assert.IsEmpty(WorkItemFiles.IdsOf(null));
+        Assert.IsEmpty(WorkItemFiles.IdsOf("  "));
+
+        using var root = new TempRoot();
+        var (items, project) = await root.CreateAsync();
+        var plans = Directory.CreateDirectory(Path.Combine(project.ProjectPath, ".alta", "plans")).FullName;
+        var tasks = Directory.CreateDirectory(Path.Combine(project.ProjectPath, ".alta", "tasks")).FullName;
+        File.WriteAllText(Path.Combine(plans, "release.md"), "# The release\n");
+        // A file whose name has `.md` twice is the plan `release.md`: another plan than `release`.
+        File.WriteAllText(Path.Combine(plans, "release.md.md"), "# The notes of the release\n");
+        File.WriteAllText(Path.Combine(plans, "alone.md"), "# Alone\n");
+        File.WriteAllText(Path.Combine(tasks, "2026-11-08-fix.md"), "---\ntitle: Fix\nkind: problem\nstatus: pending\n---\nBody.\n");
+        File.WriteAllText(Path.Combine(tasks, "2026-11-08-fix.md.md"), "---\ntitle: Fix the notes\nkind: problem\nstatus: pending\n---\nBody.\n");
+
+        Assert.AreEqual("release", items.FindPlan(project, "release")!.Id);
+        Assert.AreEqual("release.md", items.FindPlan(project, "release.md")!.Id, "the plan of that id, not the file of that name");
+        Assert.AreEqual("release.md", items.FindPlan(project, "release.md.md")!.Id);
+        Assert.AreEqual("alone", items.FindPlan(project, "alone.md")!.Id, "the name of a file names its plan when no plan has that id");
+        Assert.IsNull(items.FindPlan(project, "missing.md"));
+        Assert.IsNull(items.FindPlan(project, "../plans/alone.md"), "a path is no id");
+
+        Assert.AreEqual("2026-11-08-fix", items.FindTasks(project, "2026-11-08-fix").Single().Id);
+        Assert.AreEqual("2026-11-08-fix.md", items.FindTasks(project, "2026-11-08-fix.md").Single().Id);
+        Assert.AreEqual("2026-11-08-fix.md", items.FindTasks(project, "2026-11-08-fix.md.md").Single().Id);
+        File.Delete(Path.Combine(tasks, "2026-11-08-fix.md.md"));
+        Assert.AreEqual("2026-11-08-fix", items.FindTasks(project, "2026-11-08-fix.md").Single().Id);
+        Assert.IsEmpty(items.FindTasks(project, "2026-11-08-missing.md"));
+        Assert.IsEmpty(items.FindTasks(project, "../tasks/2026-11-08-fix.md"));
+    }
+
+    [TestMethod]
     public async Task AnItemIsHandedOver_WithTheTitleAndThePromptOfAStart_AndAPlanOfAWorktreeToASessionThatWorksThere()
     {
         using var root = new TempRoot();

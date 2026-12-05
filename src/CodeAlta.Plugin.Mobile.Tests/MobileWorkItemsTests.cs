@@ -62,14 +62,11 @@ public sealed class MobileWorkItemsTests
         var plan = await api.WorkItemAsync("p1", "plan", "big", default);
         Assert.AreEqual(("draft", "todo", true), ((string?)plan!["item"]!["status"], (string?)plan["item"]!["stage"], (bool)plan["truncated"]!));
 
-        // `show` reads a name without its `.md`, which is another plan: the phone is given the item it asked for, or none.
-        alta.Answer("plan show release.md --project p1", Plan("release", "p1", "approved"));
-        Assert.IsNull(await api.WorkItemAsync("p1", "plan", "release.md", default), "never another item than the one named");
-        Assert.IsNull(await api.ActOnWorkItemAsync("p1", "plan", "release.md", new JsonObject { ["action"] = "complete" }, default));
-        Assert.IsEmpty(alta.CallsOf("plan status"));
-        // A task is also named by its short id.
-        alta.Answer("task show p53b --project p1", Task(Parser, "p1"));
+        // alta says which item a reference names (a task by its short id too): what the phone does next is done to that id.
+        alta.Answer("task show p53b --project p1", Task(Parser, "p1")).Answer($"task later {Parser}", (_, _) => FakeAlta.Transcript(0));
         Assert.AreEqual(Parser, (string?)(await api.WorkItemAsync("p1", "task", "p53b", default))!["item"]!["id"]);
+        await api.ActOnWorkItemAsync("p1", "task", "p53b", new JsonObject { ["action"] = "later" }, default);
+        CollectionAssert.AreEqual(new[] { "task", "later", Parser, "--project", "p1" }, alta.CallsOf("task later").Single());
 
         Assert.IsNull(await api.WorkItemAsync("hidden", "task", Parser, default), "a project of another space");
         Assert.IsNull(await api.WorkItemAsync("p1", "task", "missing", default), "no such task");

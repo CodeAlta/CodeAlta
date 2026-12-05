@@ -242,7 +242,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             return UsageError(context, "usage.unknownTag", unknown, Command);
         }
 
-        if (FindTask(context, items, project, StripExtension(taskId), Command, out var notFound) is not { } task)
+        if (FindTask(context, items, project, taskId, Command, out var notFound) is not { } task)
         {
             return notFound;
         }

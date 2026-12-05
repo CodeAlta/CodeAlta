@@ -134,15 +134,10 @@ internal sealed partial class MobileApi
         if (projects.FirstOrDefault(known => string.Equals(known.Id, projectId, StringComparison.OrdinalIgnoreCase)) is not { } project) return null;
         var result = await MobileAlta.RunLongAsync(alta, [kind, "show", id, "--project", project.Id], MaximumWorkItemBytes, cancellationToken).ConfigureAwait(false);
         var record = result.OfType("alta." + kind).FirstOrDefault();
-        // The item asked for, never another one: `show` also reads a name without its `.md`, which is the id of another item.
-        var shown = MobileAlta.Text(record, "id");
-        var named = string.Equals(shown, id, FileNames) || kind == "task" && string.Equals(MobileAlta.Text(record, "shortId"), id, StringComparison.OrdinalIgnoreCase);
-        return record is not null && named && IsWorkItemId(shown)
+        // The id of the record is the one of the item from here on: a task is also named by its short id.
+        return record is not null && IsWorkItemId(MobileAlta.Text(record, "id"))
             && string.Equals(MobileAlta.Text(record, "projectId"), project.Id, StringComparison.OrdinalIgnoreCase) ? (project, record) : null;
     }
-
-    // The ids of items are the names of their files.
-    private static StringComparison FileNames => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>Whether a text is the id of a task or a plan: the name of a file, never a path.</summary>
     internal static bool IsWorkItemId(string? value) => IsId(value) && value!.AsSpan().IndexOfAny('/', '\\') < 0 && value is not ("." or "..");

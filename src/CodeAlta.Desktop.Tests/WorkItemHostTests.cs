@@ -561,6 +561,39 @@ public sealed class WorkItemHostTests
     }
 
     [TestMethod]
+    public async Task ACommand_ActsOnTheItemItsReferenceNames_AlsoWhenAnIdEndsWithMd()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var plans = Directory.CreateDirectory(WorkItemFiles.PlansDirectory(fixture.Project.ProjectPath)).FullName;
+        var tasks = Directory.CreateDirectory(WorkItemFiles.TasksDirectory(fixture.Project.ProjectPath)).FullName;
+        // Two plans and two tasks: the id of one is the name of the file of the other.
+        File.WriteAllText(Path.Combine(plans, "release.md"), "---\ntitle: The release\nstatus: draft\n---\n# The release\n");
+        File.WriteAllText(Path.Combine(plans, "release.md.md"), "---\ntitle: The notes\nstatus: draft\n---\n# The notes\n");
+        File.WriteAllText(Path.Combine(tasks, "2026-11-08-fix.md"), "---\ntitle: Fix\nkind: problem\nstatus: pending\n---\nBody.\n");
+        File.WriteAllText(Path.Combine(tasks, "2026-11-08-fix.md.md"), "---\ntitle: Fix the notes\nkind: problem\nstatus: pending\n---\nBody.\n");
+
+        // Each id of the list names its own item, in every command.
+        CollectionAssert.AreEquivalent(new[] { "release", "release.md" }, Of((await fixture.Run(["plan", "list"])).Records, "alta.plan").Select(static record => Text(record, "id")).ToArray());
+        Assert.AreEqual("The release", Text(await fixture.One("alta.plan", ["plan", "show", "release"]), "title"));
+        Assert.AreEqual("The notes", Text(await fixture.One("alta.plan", ["plan", "show", "release.md"]), "title"));
+        Assert.AreEqual("release.md", Text(await fixture.One("alta.plan.changed", ["plan", "status", "release.md", "approved"]), "id"));
+        Assert.AreEqual((WorkPlanStatus.Draft, WorkPlanStatus.Approved), (fixture.Items.GetPlan(fixture.Project, "release")!.Status, fixture.Items.GetPlan(fixture.Project, "release.md")!.Status));
+        Assert.AreEqual("Fix the notes", Text(await fixture.One("alta.task", ["task", "show", "2026-11-08-fix.md"]), "title"));
+        Assert.AreEqual("2026-11-08-fix.md", Text(await fixture.One("alta.task.changed", ["task", "later", "2026-11-08-fix.md"]), "id"));
+        Assert.AreEqual((WorkTaskStatus.Pending, WorkTaskStatus.Later), (fixture.Items.GetTask(fixture.Project, "2026-11-08-fix")!.Status, fixture.Items.GetTask(fixture.Project, "2026-11-08-fix.md")!.Status));
+
+        // Removed by its id: the other one stays, and its file name names it again.
+        Assert.AreEqual("release.md", Text(await fixture.One("alta.plan.removed", ["plan", "remove", "release.md"]), "id"));
+        Assert.IsTrue(File.Exists(Path.Combine(plans, "release.md")));
+        Assert.IsFalse(File.Exists(Path.Combine(plans, "release.md.md")));
+        Assert.AreEqual("The release", Text(await fixture.One("alta.plan", ["plan", "show", "release.md"]), "title"));
+        Assert.AreEqual("release", Text(await fixture.One("alta.plan", ["plan", "show", ".alta/plans/release.md"]), "id"));
+        Assert.AreEqual("2026-11-08-fix.md", Text(await fixture.One("alta.task.changed", ["task", "remove", "2026-11-08-fix.md"]), "id"));
+        Assert.AreEqual("Fix", Text(await fixture.One("alta.task", ["task", "show", ".alta/tasks/2026-11-08-fix.md"]), "title"));
+        Assert.AreEqual(AltaExitCodes.NotFound, (await fixture.Run(["plan", "show", "missing.md"])).Code);
+    }
+
+    [TestMethod]
     public async Task ThePhone_ReachesTheTasksAndThePlansOfTheProjectsOfItsSpacesAlone()
     {
         await using var fixture = await Fixture.CreateAsync();

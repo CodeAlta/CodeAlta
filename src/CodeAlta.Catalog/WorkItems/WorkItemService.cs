@@ -124,20 +124,24 @@ public sealed partial class WorkItemService
     }
 
     /// <summary>
-    /// Finds the tasks a reference names: the task of that id, else the tasks whose short id it is. Two checkouts of a
-    /// project can each write a task with the same short id, which then names both.
+    /// Finds the tasks a reference names: the task of that id, else the one whose file has that name
+    /// (<see cref="WorkItemFiles.IdsOf"/>), else the tasks whose short id it is. Two checkouts of a project can each
+    /// write a task with the same short id, which then names both.
     /// </summary>
     /// <param name="project">The project.</param>
-    /// <param name="reference">The id of a task, or its short id (<see cref="WorkItemFiles.ShortIdOf"/>).</param>
+    /// <param name="reference">The id of a task, the name of its file, or its short id (<see cref="WorkItemFiles.ShortIdOf"/>).</param>
     /// <returns>The tasks it names: none, one, or several when a short id is shared.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     public IReadOnlyList<WorkTask> FindTasks(ProjectDescriptor project, string reference)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(reference);
-        if (GetTask(project, reference) is { } task)
+        foreach (var id in WorkItemFiles.IdsOf(reference))
         {
-            return [task];
+            if (GetTask(project, id) is { } task)
+            {
+                return [task];
+            }
         }
 
         var shortId = reference.Trim().ToLowerInvariant();
@@ -359,6 +363,30 @@ public sealed partial class WorkItemService
         return PlanPath(project, id, workingDirectory) is { } path && WorkItemFiles.ReadHead(path, plan: true) is { } text
             ? WorkItemFiles.ParsePlan(path, text)
             : null;
+    }
+
+    /// <summary>
+    /// Finds the plan a reference names: the plan of that id, else the one whose file has that name
+    /// (<see cref="WorkItemFiles.IdsOf"/>).
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <param name="reference">The id of a plan, or the name of its file.</param>
+    /// <param name="workingDirectory">The folder a session works in, as for <see cref="GetPlan"/>.</param>
+    /// <returns>The plan, or null when the reference names none.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> or <paramref name="reference"/> is null.</exception>
+    public WorkPlan? FindPlan(ProjectDescriptor project, string reference, string? workingDirectory = null)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(reference);
+        foreach (var id in WorkItemFiles.IdsOf(reference))
+        {
+            if (GetPlan(project, id, workingDirectory) is { } plan)
+            {
+                return plan;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

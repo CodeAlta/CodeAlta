@@ -111,6 +111,24 @@ public static partial class WorkItemFiles
         return true;
     }
 
+    /// <summary>
+    /// Gets the ids a reference to an item may name, the one to try first: the id as written, then, for the name of a
+    /// file, that name without its <c>.md</c>. An item whose id itself ends with <c>.md</c> (the file <c>x.md.md</c>) is so
+    /// named by its id, before <c>x</c> is tried.
+    /// </summary>
+    /// <param name="reference">The id of an item or the name of its file, as a person or an agent writes it.</param>
+    /// <returns>One or two candidates; none for a blank reference. They are not checked: <see cref="IsValidId"/> does, which refuses a path.</returns>
+    public static IReadOnlyList<string> IdsOf(string? reference)
+    {
+        var name = reference?.Trim() ?? string.Empty;
+        if (name.Length == 0)
+        {
+            return [];
+        }
+
+        return name.Length > 3 && name.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? [name, name[..^3]] : [name];
+    }
+
     /// <summary>Whether a text is written as a short id: <see cref="ShortIdLength"/> characters of the ones a short id is made of.</summary>
     /// <param name="text">The text.</param>
     /// <returns>True for a text such as <c>p53b</c>.</returns>

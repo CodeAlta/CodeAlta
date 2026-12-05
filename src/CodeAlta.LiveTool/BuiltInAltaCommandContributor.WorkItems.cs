@@ -349,7 +349,6 @@ internal sealed partial class BuiltInAltaCommandContributor
             return exitCode;
         }
 
-        itemId = StripExtension(itemId);
         if (kind == WorkItemKinds.Task)
         {
             if (FindTask(context, items, project, itemId, command, out var notFound) is not { } task)
@@ -362,7 +361,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         var worktree = CallerWorktree(context, project);
-        if (items.GetPlan(project, itemId, worktree) is not { } plan || items.ReadMarkdown(project, kind, itemId, MaximumWorkItemMarkdown, worktree) is not { } text)
+        if (FindPlan(items, project, itemId, worktree) is not { } plan || items.ReadMarkdown(project, kind, plan.Id, MaximumWorkItemMarkdown, worktree) is not { } text)
         {
             return WorkItemNotFound(context, kind, itemId);
         }
@@ -490,7 +489,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             return exitCode;
         }
 
-        if (FindTask(context, items, project, StripExtension(taskId), command, out var notFound) is not { } task)
+        if (FindTask(context, items, project, taskId, command, out var notFound) is not { } task)
         {
             return notFound;
         }
@@ -567,12 +566,13 @@ internal sealed partial class BuiltInAltaCommandContributor
             return exitCode;
         }
 
-        planId = StripExtension(planId);
         var worktree = CallerWorktree(context, project);
-        if (items.GetPlan(project, planId, worktree) is null)
+        if (FindPlan(items, project, planId, worktree) is not { } named)
         {
             return WorkItemNotFound(context, WorkItemKinds.Plan, planId);
         }
+
+        planId = named.Id;
 
         if (!items.SetPlanStatus(project, planId, next, worktree))
         {
@@ -639,11 +639,12 @@ internal sealed partial class BuiltInAltaCommandContributor
             return exitCode;
         }
 
-        planId = StripExtension(planId);
-        if (items.GetPlan(project, planId) is not { } plan)
+        if (FindPlan(items, project, planId) is not { } plan)
         {
             return WorkItemNotFound(context, WorkItemKinds.Plan, planId);
         }
+
+        planId = plan.Id;
 
         if (!items.RemovePlan(project, planId))
         {
@@ -688,7 +689,6 @@ internal sealed partial class BuiltInAltaCommandContributor
             return exitCode;
         }
 
-        itemId = StripExtension(itemId);
         if (kind == WorkItemKinds.Task)
         {
             if (FindTask(context, items, project, itemId, command, out var notFound) is not { } task)
@@ -718,6 +718,11 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         // A plan is the one of the checkout the session works in when that checkout has it, as `alta plan show` reads it there.
+        if (kind == WorkItemKinds.Plan && FindPlan(items, project, itemId, session.WorktreeDirectory) is { } plan)
+        {
+            itemId = plan.Id;
+        }
+
         if (items.GetHandover(project, kind, itemId, session.WorktreeDirectory) is not { } handover)
         {
             return WorkItemNotFound(context, kind, itemId);
@@ -762,10 +767,17 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static int MobileProjectRefused(AltaCommandContext context)
         => Unsupported(context, "space.notAssignedToMobile", "The Mobile plugin reaches the tasks and the plans of the projects of its assigned spaces alone. Nothing was changed.");
 
+    // What a command is given for an item is its id, the name of its file or the path of that file (`.alta/tasks/<id>.md`): the
+    // last part is what the work items know it by, and they say which item it names.
+    private static string ItemName(string reference) => Path.GetFileName(reference);
+
+    private static WorkPlan? FindPlan(WorkItemService items, ProjectDescriptor project, string reference, string? workingDirectory = null)
+        => items.FindPlan(project, ItemName(reference), workingDirectory);
+
     // The task a reference names: by its id, or by its short id when one task has it.
     private static WorkTask? FindTask(AltaCommandContext context, WorkItemService items, ProjectDescriptor project, string reference, string command, out int exitCode)
     {
-        var found = items.FindTasks(project, reference);
+        var found = items.FindTasks(project, ItemName(reference));
         if (found.Count == 1)
         {
             exitCode = AltaExitCodes.Success;
@@ -780,8 +792,6 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private static int WorkItemNotFound(AltaCommandContext context, string kind, string id)
         => NotFound(context, $"{kind}.notFound", $"The project has no {kind} '{id}'. List them with `alta {kind} list`.");
-
-    private static string StripExtension(string id) => id.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? Path.GetFileName(id[..^3]) : Path.GetFileName(id);
 
     // What a task is for the user: the session that does it makes a pending task one in progress.
     private static string TaskStatusName(WorkTask task, WorkItemLink? link)
