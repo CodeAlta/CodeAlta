@@ -128,6 +128,8 @@ export function startMobile(window: Window & typeof globalThis) {
   function showSignedOut(message = signedOutMessage) {
     if (signedOut) return;
     signedOut = true;
+    listSearch.dismiss();
+    $("search").hidden = true;
     stream.stop();
     link.state = "signed-out";
     showLink();
@@ -188,7 +190,7 @@ export function startMobile(window: Window & typeof globalThis) {
 
   // ---- The search of this computer's sessions (listSearch.ts), from the magnifier of the list ----
   // A message found opens its session with the find bar on the words, once its latest page is read.
-  let findOnOpen: { id: string; text: string } | null = null;
+  let findOnOpen: { id: string; text: string; contentId?: string | null } | null = null;
   const listSearch = createListSearch({
     window, home: $("home"),
     // The projects the list keeps to are this computer's when it shows this computer.
@@ -199,7 +201,10 @@ export function startMobile(window: Window & typeof globalThis) {
     },
     elsewhere: () => sessions.scope !== null && !isLocalMachine(sessions.scope),
     onList: () => { const hash = window.location.hash; return parseSessionHash(hash) === null && hash !== "#/new"; },
-    openMessage: (message, text) => { findOnOpen = { id: message.sessionId, text }; window.location.hash = sessionHash(message.sessionId); },
+    openMessage: (message, text) => {
+      findOnOpen = { id: message.sessionId, text, contentId: message.contentId };
+      window.location.hash = sessionHash(message.sessionId);
+    },
     openArchived: session => { sessions.applySession(session); window.location.hash = sessionHash(session.id); },
     failure: error => error instanceof SignedOutError ? null : failureText(error, host),
   });
@@ -841,7 +846,7 @@ export function startMobile(window: Window & typeof globalThis) {
     } catch (error) {
       if (detail.id !== id || error instanceof SignedOutError || followMoved(id, error)) return;
       detailNote.textContent = error instanceof ApiError && error.status === 404
-        ? "This session is not on this phone: it was archived, or it is in a space the Mobile plugin is not in."
+        ? "This session is not on this phone: it may have been deleted or moved to another space."
         : `Could not read the session: ${failureText(error, host)}`;
     }
   }
@@ -850,7 +855,9 @@ export function startMobile(window: Window & typeof globalThis) {
     sessionFind.bar.dismiss();
     showWholeTitle(false);
     detail.id = id;
-    detail.generation++;
+    const generation = ++detail.generation;
+    const find = findOnOpen?.id === id ? findOnOpen : null;
+    findOnOpen = null;
     detail.since = 0;
     detail.replace = true;
     detail.events = [];
@@ -878,12 +885,13 @@ export function startMobile(window: Window & typeof globalThis) {
     readAsks(id);
     if (!sessions.listed(id) || !sessions.view(id)?.title) void readSessionAlone(id);
     void readDetail().then(() => {
-      if (detail.id !== id) return;
+      if (detail.id !== id || detail.generation !== generation) return;
       toBottom();
-      if (findOnOpen?.id !== id) return;
-      const { text } = findOnOpen;
-      findOnOpen = null;
-      void sessionFind.find(text);
+      if (!find || sessionFind.bar.isOpen()) return;
+      void sessionFind.find(find.text, find.contentId ? () => {
+        const event = detail.events.find(event => event.contentId === find.contentId);
+        return event && detail.drawn.get(`m${event.seq}`)?.element;
+      } : undefined);
     });
   }
   function closeDetail() {
@@ -1960,7 +1968,7 @@ export function startMobile(window: Window & typeof globalThis) {
     heading.hidden = !session;
     $("detail-find").hidden = !session;
     plus.hidden = $("refresh").hidden = session;
-    $("search").hidden = page !== "home";
+    $("search").hidden = signedOut || page !== "home";
     showFilterButton();
     for (const item of Array.from(document.querySelectorAll<HTMLElement>("#bar-menu [data-in-session]"))) item.hidden = !session;
     // A machine that does not archive from the phone leaves the command out, as an archived session does.

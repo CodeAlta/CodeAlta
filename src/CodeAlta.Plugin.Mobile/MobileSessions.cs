@@ -174,6 +174,12 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
         var assigned = Spaces;
         // A session written before sessions had a space is in every space of its project.
         if (!VisibleSpace(status, assigned)) return null;
+        if (assigned.Count > 0 && MobileAlta.Text(status, "spaceId") is null)
+        {
+            // The status has only the recorded space, not the membership of a legacy session. Ask the same question as the list.
+            var listed = await SearchListAsync(assigned, 1, 64 * 1024, [sessionId], cancellationToken).ConfigureAwait(false);
+            if (!listed.OfType("alta.session.item").Any(item => MobileAlta.Text(item, "sessionId") == sessionId)) return null;
+        }
         // Only a status says what an idle session suggests (a list does not): each read of one gives it to the live state,
         // which pushes it to the phone as it does a suggestion it saw told. Opening a session reads its status.
         live.Adopt(sessionId, MobileAlta.Text(status, "projectId"), MobileAlta.Text(status, "promptSuggestion"));
@@ -186,6 +192,18 @@ internal sealed class MobileSessions(IPluginAltaService alta, IPluginSpaceServic
     private bool VisibleSpace(JsonObject item, IReadOnlyList<string> assigned)
         => assigned.Count == 0 || (MobileAlta.Text(item, "spaceId") is { } space
             ? assigned.Contains(space, StringComparer.OrdinalIgnoreCase) : !strictSpaces);
+
+    /// <summary>Reads all states in the given spaces. An id selection is read from the current catalogue, not a cached listing.</summary>
+    internal Task<MobileAltaResult> SearchListAsync(IReadOnlyList<string> assigned, int limit, int maximumBytes, IReadOnlyCollection<string>? ids,
+        CancellationToken cancellationToken)
+    {
+        List<string> args = ["session", "list", "--state", "all"];
+        foreach (var space in assigned) args.AddRange(["--space", space]);
+        if (ids is not null)
+            foreach (var id in ids) args.AddRange(["--id", id]);
+        args.AddRange(["--limit", limit.ToString(CultureInfo.InvariantCulture)]);
+        return MobileAlta.RunLongAsync(alta, args, maximumBytes, cancellationToken);
+    }
 
     /// <summary>
     /// The timeline of a session after a sequence number, read with <c>alta session events</c> a page at a time, from the

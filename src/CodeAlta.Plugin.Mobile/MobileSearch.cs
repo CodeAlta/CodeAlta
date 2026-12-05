@@ -9,7 +9,7 @@ namespace CodeAlta.Plugin.Mobile;
 /// of the desktop ranks them (the whole title, its start, the start of a word, anywhere; the latest active first among as good
 /// matches), and the messages that the index of search finds with <c>alta search --kind message</c>, the index of the desktop's
 /// search and of the agents. Only the sessions the phone sees are given, those of the spaces of the plugin, the archived ones
-/// in a group of their own: the index searches every space for a caller without a session, so its hits are kept to them too.
+/// in a group of their own. Cached titles and index hits are candidates only; the session catalogue decides current access.
 /// </summary>
 internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessions)
 {
@@ -32,7 +32,7 @@ internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessi
     // `AltaExitCodes.ServiceUnavailable`: the application has no index.
     private const int Unavailable = 5;
 
-    // Each word typed searches again: the sessions are read once for a few seconds.
+    // The full listing is for ranking only. Before a reply, just the candidates are read again by id.
     private static readonly TimeSpan ListLife = TimeSpan.FromSeconds(10);
 
     private volatile Listed? _listed;
@@ -53,77 +53,102 @@ internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessi
         var projects = (projectIds ?? []).Where(MobileApi.IsId).Distinct(StringComparer.Ordinal).Take(MobileSessions.MaximumProjects).ToArray();
         if (text.Length < MinimumQuery || words.Length == 0) return Answer(text, [], [], [], false, null);
 
-        var listing = ListAsync(cancellationToken);
-        var finding = MobileAlta.RunAsync(alta, MessageSearch(text, projects), null, cancellationToken);
+        var assigned = sessions.Spaces.ToArray();
+        var listing = ListAsync(assigned, cancellationToken);
+        var finding = MobileAlta.RunAsync(alta, MessageSearch(projects, assigned), text, cancellationToken);
         var names = sessions.ProjectNamesAsync(cancellationToken);
         await Task.WhenAll(listing, finding, names).ConfigureAwait(false);
         var listed = await listing.ConfigureAwait(false);
         var found = await finding.ConfigureAwait(false);
         var projectNames = await names.ConfigureAwait(false);
 
-        // The sessions the phone sees, of the projects it keeps to, by their ids.
-        var visible = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        foreach (var item in listed.Items)
-        {
-            if (MobileAlta.Text(item, "sessionId") is not { } id || !sessions.IsVisible(item)) continue;
-            if (projects.Length > 0 && !projects.Contains(MobileAlta.Text(item, "projectId") ?? "", StringComparer.Ordinal)) continue;
-            visible.TryAdd(id, item);
-        }
-
-        var ranked = Rank(visible.Values, words, projectNames);
-        var titles = listed.Items.Where(static item => MobileAlta.Text(item, "sessionId") is not null)
-            .DistinctBy(static item => MobileAlta.Text(item, "sessionId"), StringComparer.Ordinal)
-            .ToDictionary(static item => MobileAlta.Text(item, "sessionId")!, static item => MobileAlta.Text(item, "title"), StringComparer.Ordinal);
-        var open = await sessions.DescribeAsync(ranked.Where(static item => !MobileSessions.IsArchived(item)).Take(MaximumSessions), titles, cancellationToken).ConfigureAwait(false);
-        var archived = await sessions.DescribeAsync(ranked.Where(MobileSessions.IsArchived).Take(MaximumArchived), titles, cancellationToken).ConfigureAwait(false);
-
+        bool InProject(JsonObject item) => projects.Length == 0 || projects.Contains(MobileAlta.Text(item, "projectId") ?? "", StringComparer.Ordinal);
+        var ranked = Rank(listed.Items.Where(item => InProject(item) && sessions.IsVisible(item)), words, projectNames);
+        var candidates = ranked.Where(static item => !MobileSessions.IsArchived(item)).Take(MaximumSessions)
+            .Concat(ranked.Where(MobileSessions.IsArchived).Take(MaximumArchived)).ToArray();
         var hits = found.OfType("alta.search.hit").ToArray();
+        // A move, deletion or archive takes effect even while the title cache or the index is stale.
+        // Include parents in the same check: a child may be visible without its parent's title being visible.
+        var ids = candidates.Select(static item => MobileAlta.Text(item, "sessionId"))
+            .Concat(candidates.Select(static item => MobileAlta.Text(item, "parentSessionId")))
+            .Concat(hits.Select(static hit => MobileAlta.Text(hit, "sessionId")))
+            .OfType<string>().Where(MobileApi.IsId).ToHashSet(StringComparer.Ordinal);
+        // Use the assignments as they are at the access check, not as they were when the candidates were collected.
+        var atCheck = sessions.Spaces.ToArray();
+        var checkedSessions = ids.Count == 0 ? new MobileAltaResult(0, null, [])
+            : await sessions.SearchListAsync(atCheck, ids.Count, MaximumListBytes, ids, cancellationToken).ConfigureAwait(false);
+        if (!sessions.Spaces.SequenceEqual(atCheck, StringComparer.Ordinal))
+            return Answer(text, [], [], [], false, "The spaces of the phone changed. Search again.");
+        var visible = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+        foreach (var item in checkedSessions.OfType("alta.session.item"))
+            if (MobileAlta.Text(item, "sessionId") is { } id && ids.Contains(id) && InProject(item) && sessions.IsVisible(item))
+                visible.TryAdd(id, item);
+
+        var titles = visible.ToDictionary(static entry => entry.Key, static entry => MobileAlta.Text(entry.Value, "title"), StringComparer.Ordinal);
+        var current = Rank(candidates.Select(static item => MobileAlta.Text(item, "sessionId")).OfType<string>().Distinct(StringComparer.Ordinal)
+            .Where(visible.ContainsKey).Select(id => visible[id]), words, projectNames);
+        var open = await sessions.DescribeAsync(current.Where(static item => !MobileSessions.IsArchived(item)).Take(MaximumSessions), titles, cancellationToken).ConfigureAwait(false);
+        var archived = await sessions.DescribeAsync(current.Where(MobileSessions.IsArchived).Take(MaximumArchived), titles, cancellationToken).ConfigureAwait(false);
+
         var messages = new List<JsonObject>();
         foreach (var hit in hits)
         {
             if (messages.Count == MaximumMessages) break;
             if (MobileAlta.Text(hit, "sessionId") is not { } id || !visible.TryGetValue(id, out var item) || MobileSessions.IsArchived(item)) continue;
             var projectId = MobileAlta.Text(item, "projectId");
+            var role = MobileAlta.Text(hit, "role");
             messages.Add(new JsonObject
             {
-                ["sessionId"] = id, ["title"] = MobileAlta.Text(item, "title") ?? MobileAlta.Text(hit, "title"),
+                ["sessionId"] = id, ["contentId"] = ContentId(hit, id), ["title"] = MobileAlta.Text(item, "title"),
                 ["project"] = projectId is not null && projectNames.TryGetValue(projectId, out var project) ? project : null,
-                // The words alta marks in bold, as the Markdown of the message may mark others: the phone marks the words typed itself.
-                ["snippet"] = (MobileAlta.Text(hit, "snippet") ?? "").Replace("**", "", StringComparison.Ordinal),
-                ["at"] = MobileAlta.Text(hit, "at"), ["role"] = MobileAlta.Text(hit, "role"),
+                ["snippet"] = Preview(hit, role),
+                ["at"] = MobileAlta.Text(hit, "at"), ["role"] = role,
             });
         }
 
-        // The index of a computer where search is off finds nothing, and says so only in its status.
-        var off = found.ExitCode == Unavailable || (hits.Length == 0 && found.Error is null && await IsOffAsync(cancellationToken).ConfigureAwait(false));
-        var error = listed.Error ?? (off ? null : found.Error);
+        // Node serves the phone but has no search command in its registry. In that case the first command token is unknown.
+        var off = found.ExitCode == Unavailable || (bool?)found.OfType("alta.search.summary").FirstOrDefault()?["enabled"] == false
+            || (found.Error?.Contains("`search`", StringComparison.Ordinal) == true
+                && found.Error.StartsWith("Unknown command or option", StringComparison.Ordinal));
+        var error = listed.Error ?? checkedSessions.Error ?? (off ? null : found.Error);
         return Answer(text, open, archived, messages, off, error);
     }
 
-    // The arguments of the search of messages. Its words are one argument, so that a word is never read as a form of the
-    // command (`show <ref>`, `load <ref>`) nor as an option; `status` and `reindex` alone are those forms, quoted they are words.
-    // The phone searches as its words are typed: the last one also matches the start of a word.
-    private static List<string> MessageSearch(string text, IReadOnlyList<string> projects)
+    // The phone searches literal words from stdin, with the last one a prefix. A partial query needs neither an
+    // embedding nor a scan of the vector index, and a meaning-only hit might have no words to find in the timeline.
+    private static List<string> MessageSearch(IReadOnlyList<string> projects, IReadOnlyList<string> spaces)
     {
-        var query = text is "status" or "reindex" || text.StartsWith('-') ? $"\"{text.Replace("\"", "", StringComparison.Ordinal)}\"" : text;
-        List<string> args = ["search", query, "--kind", "message", "--prefix", "--limit", AskedMessages.ToString(CultureInfo.InvariantCulture)];
-        // Several projects are one search of every project, whose hits are kept to them.
-        if (projects.Count == 1) args.AddRange(["--project", projects[0]]);
+        List<string> args = ["search", "--stdin", "--kind", "message", "--prefix", "--mode", "keyword", "--limit", AskedMessages.ToString(CultureInfo.InvariantCulture)];
+        foreach (var project in projects) args.AddRange(["--project", project]);
+        // The journal index records pre-space sessions as Default. Include that bucket here and check its actual
+        // project membership at the catalogue boundary below, just as a session opened by id does.
+        foreach (var space in spaces) args.AddRange(["--space", space]);
+        if (spaces.Count > 0 && !spaces.Contains("default", StringComparer.OrdinalIgnoreCase)) args.AddRange(["--space", "default"]);
         return args;
     }
 
-    private async Task<bool> IsOffAsync(CancellationToken cancellationToken)
+    private static string? ContentId(JsonObject hit, string sessionId)
     {
-        var status = await MobileAlta.RunAsync(alta, ["search", "status"], null, cancellationToken).ConfigureAwait(false);
-        return status.OfType("alta.search.status").FirstOrDefault() is { } record && record["enabled"] is JsonValue value && value.TryGetValue<bool>(out var enabled) && !enabled;
+        var prefix = $"msg:{sessionId}/";
+        return MobileAlta.Text(hit, "ref") is { } reference && reference.Length > prefix.Length && reference.StartsWith(prefix, StringComparison.Ordinal)
+            ? reference[prefix.Length..] : null;
     }
 
-    private async Task<Listed> ListAsync(CancellationToken cancellationToken)
+    private static string Preview(JsonObject hit, string? role)
     {
-        if (_listed is { } known && DateTimeOffset.UtcNow - known.ReadAt < ListLife) return known;
-        var result = await MobileAlta.RunLongAsync(alta, ["session", "list", "--state", "all", "--limit", ListedSessions.ToString(CultureInfo.InvariantCulture)],
-            MaximumListBytes, cancellationToken).ConfigureAwait(false);
-        var listed = new Listed(DateTimeOffset.UtcNow, [.. result.OfType("alta.session.item")], result.Error);
+        // The phone marks the typed words itself. The index flattens prompt text and can cut off the label of a saved
+        // attachment, so do not show previews with possible paths in that case. The timeline shows the actual attachment.
+        var text = (MobileAlta.Text(hit, "snippet") ?? "").Replace("**", "", StringComparison.Ordinal);
+        return role is "user" or "agent" && text.AsSpan().IndexOfAny('/', '\\') >= 0
+            && (text.StartsWith('…') || text.EndsWith('…') || text.Contains("Local image", StringComparison.Ordinal)
+                || text.Contains("Attached file (", StringComparison.Ordinal)) ? "" : text;
+    }
+
+    private async Task<Listed> ListAsync(string[] assigned, CancellationToken cancellationToken)
+    {
+        if (_listed is { } known && DateTimeOffset.UtcNow - known.ReadAt < ListLife && known.Spaces.SequenceEqual(assigned, StringComparer.Ordinal)) return known;
+        var result = await sessions.SearchListAsync(assigned, ListedSessions, MaximumListBytes, null, cancellationToken).ConfigureAwait(false);
+        var listed = new Listed(DateTimeOffset.UtcNow, assigned, [.. result.OfType("alta.session.item")], result.Error);
         // A list that failed is read again at the next search.
         if (result.Error is null) _listed = listed;
         return listed;
@@ -185,5 +210,5 @@ internal sealed class MobileSearch(IPluginAltaService alta, MobileSessions sessi
             ["searchOff"] = off, ["machine"] = Environment.MachineName, ["error"] = error,
         };
 
-    private sealed record Listed(DateTimeOffset ReadAt, IReadOnlyList<JsonObject> Items, string? Error);
+    private sealed record Listed(DateTimeOffset ReadAt, IReadOnlyList<string> Spaces, IReadOnlyList<JsonObject> Items, string? Error);
 }

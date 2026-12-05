@@ -16,7 +16,8 @@ test("the phone searches the sessions of the computer from the list, and a messa
   // Thirty turns: the words are in an answer of the third, pages before the latest one.
   for (let turn = 0; turn < 30; turn++) {
     events.push({ seq: ++seq, at: now, kind: "user.message", text: `Prompt ${turn}.`, activityId: null });
-    events.push({ seq: ++seq, at: now, kind: "assistant.message", text: turn === 2 ? "Found it: the parser of the header runs twice." : `Answer ${turn}.`, activityId: null });
+    const text = turn === 2 ? "Found it: the parser of the header runs twice." : turn === 28 ? "The parser also runs here." : `Answer ${turn}.`;
+    events.push({ seq: ++seq, at: now, kind: "assistant.message", text, activityId: null, contentId: `answer-${turn}` });
   }
   const phone = await openPhone(server => {
     server.state.sessions = [
@@ -26,7 +27,7 @@ test("the phone searches the sessions of the computer from the list, and a messa
     server.archived.set("old", session("old", "Old parser notes", "p1", 500));
     server.state.events.set("s3", events);
     server.state.messagesPerPage = 10;
-    server.state.searchMessages = [{ sessionId: "s3", title: "Site header", project: "site", snippet: "…Found it: the parser of the header runs twice.", at: now, role: "assistant" }];
+    server.state.searchMessages = [{ sessionId: "s3", contentId: "answer-2", title: "Site header", project: "site", snippet: "…Found it: the parser of the header runs twice.", at: now, role: "assistant" }];
   }, shots);
   const { server, evaluate, waitFor, click, shot } = phone;
   const bar = ".list-search";
@@ -52,7 +53,7 @@ test("the phone searches the sessions of the computer from the list, and a messa
     assert.equal(await evaluate(`document.querySelector("${bar}").getBoundingClientRect().top`), 0);
     assert.equal(await evaluate("history.state?.listSearch"), true, "an entry of its own in the history");
     await type("p");
-    await new Promise(resolve => setTimeout(resolve, 400));
+    await new Promise(resolve => setTimeout(resolve, 400)); // not a limit
     assert.equal(searches().length, 0);
     assert.equal(await hidden("#sessions"), false, "the list stays");
 
@@ -69,16 +70,19 @@ test("the phone searches the sessions of the computer from the list, and a messa
     assert.equal(await evaluate(`(() => { const tabs = getComputedStyle(document.querySelector(".search-tabs")); return tabs.position === "sticky" && Math.round(parseFloat(tabs.top) - document.querySelector("${bar}").getBoundingClientRect().bottom); })()`), 0, "the tabs stay right under the box while the results scroll");
     assert.ok(await evaluate<boolean>("document.documentElement.scrollWidth <= innerWidth"), "the results fit the phone");
     await shot("search-results.png");
+    // Measure real narrow-phone layout, including the phone's largest text setting and double-digit counts.
+    await phone.command("Emulation.setDeviceMetricsOverride", { width: 360, height: 844, deviceScaleFactor: 2, mobile: true });
     assert.equal(await evaluate(`(() => {
-      // As wide as on a phone 360 pixels wide, with counts of two digits: no name is cut.
       const tabs = document.querySelector(".search-tabs"), counts = [...tabs.querySelectorAll(".search-tab-count")], before = counts.map(count => count.textContent);
-      tabs.style.width = "336px";
+      const root = document.documentElement, font = root.getAttribute("data-font-step");
+      root.dataset.fontStep = "5";
       for (const count of counts) count.textContent = "30";
-      const cut = [...tabs.querySelectorAll(".search-tab > :first-child")].filter(name => name.scrollWidth > name.clientWidth).length;
-      tabs.style.width = "";
+      const cut = [...tabs.querySelectorAll(".search-tab > :first-child")].filter(name => name.scrollWidth > name.clientWidth || name.getBoundingClientRect().right > innerWidth).length;
+      if (font === null) root.removeAttribute("data-font-step"); else root.dataset.fontStep = font;
       counts.forEach((count, index) => { count.textContent = before[index]; });
       return cut;
     })()`), 0, "the names of the tabs fit a narrow phone");
+    await phone.command("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 
     // ---- The tab of the messages shows them alone, the words marked ----
     await click("#search-tab-messages");
@@ -92,7 +96,8 @@ test("the phone searches the sessions of the computer from the list, and a messa
     await click(".search-message");
     await waitFor(`location.hash === "#/session/s3"`, "the session of the message");
     await waitFor(`!document.querySelector(".session-find").hidden && document.querySelector(".session-find .find-bar-query").value === "parser"`, "the find bar on the words");
-    await waitFor(`/^1 of 1/.test(document.querySelector(".session-find .find-bar-count").textContent)`, "the words found in an older page", testLimit(20_000));
+    await waitFor(`CSS.highlights.get("find-in-page-current")?.values().next().value?.startContainer.parentElement.closest("li")?.textContent.includes("the parser of the header")`,
+      "the selected older message, not the newer message with the same word");
     assert.notEqual(await evaluate("document.activeElement?.className"), "find-bar-query", "no keyboard: the place is shown");
     assert.equal(await evaluate(`document.querySelector("${bar}").hidden`), true, "the search waits");
     await shot("search-opened.png");
@@ -153,6 +158,14 @@ test("the phone searches the sessions of the computer from the list, and a messa
     await type("nothing like it");
     await waitFor('document.querySelector(".search-note").textContent.includes("Nothing found.")', "nothing found");
     assert.equal(await evaluate('document.querySelector(".search-tabs").hidden'), true, "no tabs when nothing is found");
+    await type("parser");
+    await waitFor(results, "results just before sign-out");
+    server.state.cookies.clear();
+    server.state.keys.clear();
+    await type("parser speed");
+    await waitFor(`document.querySelector("${bar}").hidden && document.getElementById("note").textContent.includes("no longer connected")`,
+      "revocation closes search and shows the sign-in instructions");
+    assert.equal(await evaluate('document.getElementById("search").hidden'), true);
     assert.deepEqual(phone.failures, []);
   } finally { await phone.close(); }
 });

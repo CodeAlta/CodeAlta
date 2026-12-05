@@ -197,7 +197,7 @@ public sealed class SearchService
         var meaningState = settings.Semantic ? meaning?.State ?? SearchMeaningState.NotInstalled : SearchMeaningState.Off;
         if (!settings.Enabled || string.IsNullOrWhiteSpace(request.Query))
         {
-            return new SearchResponse { Hits = [], Mode = SearchMode.Keyword, Meaning = meaningState };
+            return new SearchResponse { Hits = [], Enabled = settings.Enabled, Mode = SearchMode.Keyword, Meaning = meaningState };
         }
 
         var scope = request.Scope with

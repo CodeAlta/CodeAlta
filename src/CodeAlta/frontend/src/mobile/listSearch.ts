@@ -380,6 +380,15 @@ export function createListSearch(options: Readonly<{
     if (!open) return;
     if (pushed && ownEntry()) { window.history.back(); return; }
     end();
+    unmarkEntry();
+  }
+  /** Clears the results and their history marker without navigating, such as when a phone is signed out. */
+  function dismiss() {
+    end();
+    input.value = "";
+    unmarkEntry();
+  }
+  function unmarkEntry() {
     if (ownEntry()) {
       const state = { ...(window.history.state as Record<string, unknown>) };
       delete state[historyKey];
@@ -403,6 +412,7 @@ export function createListSearch(options: Readonly<{
   return {
     open: start,
     close: leave,
+    dismiss,
     /** The page shown changed: the search hides while a session or the new-session form is shown, and shows again on the list. */
     pageShown(list: boolean) {
       if (!open) return;

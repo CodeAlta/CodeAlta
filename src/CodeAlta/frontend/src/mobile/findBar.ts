@@ -298,10 +298,26 @@ export function createFindBar(options: FindBarOptions) {
     close: leave,
     dismiss: end,
     isOpen: (): boolean => open,
+    /** Whether the text is still in the open bar, including typing that has not been searched yet. */
+    isLookingFor: (given: string): boolean => open && input.value === given,
     /** How many places the page holds of what is looked for. */
     count: (): number => ranges.length,
     /** Searches the page again, keeping the place shown. */
     refresh: () => { if (open) search(false); },
+    /** Shows a particular result, or the start of its message if the words are not in its rendered text. */
+    revealIn(node: HTMLElement) {
+      const index = ranges.findIndex(range => node.contains(range.startContainer));
+      shown = index;
+      markFound(marks, ranges, shown);
+      show();
+      if (index >= 0) {
+        reveal(ranges[shown]);
+      } else {
+        window.cancelAnimationFrame(revealing);
+        const band = options.seen(bar);
+        options.scroller().scrollTop += node.getBoundingClientRect().top - band.top;
+      }
+    },
     /** Shows again what the bar says of the page: whether it holds all of what can be searched. */
     changed: () => { if (open) show(); },
   };

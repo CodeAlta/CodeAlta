@@ -187,6 +187,8 @@ export type SessionPage = Readonly<{
 /** A message of a conversation that the index of search found: a prompt or a final answer. */
 export type SearchMessage = Readonly<{
   sessionId: string;
+  /** The timeline message to reveal, even if a more recent message contains the same words. */
+  contentId?: string | null;
   /** The title of its session. */
   title: string | null;
   project: string | null;
@@ -201,7 +203,7 @@ export type SearchPage = Readonly<{
   query: string;
   /** The sessions whose title, project or id holds every word, the best first. */
   sessions: readonly Session[];
-  /** The archived sessions found the same way, which the phone restores to open them. */
+  /** The archived sessions found the same way, which the phone opens to read without restoring them. */
   archived: readonly Session[];
   messages: readonly SearchMessage[];
   /** The index of search is off on this computer: only the titles were searched. */
@@ -245,6 +247,8 @@ export type WorkflowFacts = Readonly<{
  */
 export type TimelineEvent = Readonly<{
   seq: number; at: string | null; kind: string; text: string | null; activityId: string | null; attachments?: readonly EventAttachment[] | null;
+  /** The identity of a prompt or answer that can be found by the search index. */
+  contentId?: string | null;
   provenance?: string | null; sourceSessionId?: string | null; parentId?: string | null; images?: readonly EventImage[] | null; workflow?: WorkflowFacts | null;
   /** For a tool call: what it works on, on one line (its command, its file...). The rest is read when the phone opens it. */
   subject?: string | null;

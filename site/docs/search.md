@@ -154,6 +154,7 @@ alta search status
 - `--kind setting` finds the settings of CodeAlta by what they do; `next` reads one with `alta settings get`, and `alta settings open` shows it to you in Settings.
 - `--kind script` finds the [scripts of the library](sessions/code-mode.md#scripts-of-the-library) by their name, their description and when to use them.
 - `--prefix` also matches the start of a word with the last word, as the search box does while you type: `pars` finds `parser`.
+- Repeat `--project` or `--space` to search several projects or recorded space ids, without going outside the calling session's scope. Use `--stdin` to read only search text, not a command such as `status`.
 - An agent sees what its space and project can see, never what is excluded, and not its own session unless it asks with `--include-current`.
 - MCP tools are found once CodeAlta has listed them; search starts no server. `alta search reindex --kind mcp` lists every enabled server once.
 - `alta search load` gives the session the MCP tools it found, without the rest of their server, for the same turn and later. It is refused while you review the session's commands.

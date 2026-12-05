@@ -936,16 +936,24 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     private static Command CreateSessionListCommand(AltaCommandContext context)
     {
         string? project = null;
-        string? space = null;
+        var spaces = new List<string>();
         string? state = null;
         string? provider = null;
         var limit = 50;
         var includeMetrics = false;
         var includeArchived = false;
+        var ids = new HashSet<string>(StringComparer.Ordinal);
         var labels = new List<string>();
         var command = Leaf("list", "List recoverable/live sessions as JSONL.");
+        command.Add("id=", "Filter by exact session id; repeat for several. Missing ids are not listed.", value =>
+        {
+            if (!string.IsNullOrWhiteSpace(value)) ids.Add(value);
+        });
         command.Add("project=", "Filter by project id, slug, or path.", value => project = value);
-        command.Add("space=", "Filter by space: id, start of id, or name. The sessions listed in that space.", value => space = value);
+        command.Add("space=", "Filter by space: id, start of id, or name. Repeat to find sessions listed in any of those spaces.", value =>
+        {
+            if (!string.IsNullOrWhiteSpace(value)) spaces.Add(value);
+        });
         command.Add("state=", "Filter by running, idle, inactive, archived (only the archived sessions), or all.", value => state = ValidateState(value));
         command.Add("provider=", "Filter by provider id.", value => provider = value);
         command.Add("backend=", "Compatibility alias for --provider.", value => provider = value);
@@ -953,7 +961,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         command.Add("metrics", "Include compact session metrics for emitted rows. This reads stored session history.", value => includeMetrics = value is not null);
         command.Add("archived", "Include the archived sessions, which are left out otherwise.", value => includeArchived = value is not null);
         command.Add("label=", "List the sessions that have this label for sessions, or one under it: id, name, path, or start of id; several separated by commas.", value => AddLabelReferences(labels, value));
-        command.Add(async (_, _) => await HandleSessionListAsync(context, project, space, state, provider, limit, includeMetrics, includeArchived, labels).ConfigureAwait(false));
+        command.Add(async (_, _) => await HandleSessionListAsync(context, project, spaces, state, provider, limit, includeMetrics, includeArchived, labels, ids).ConfigureAwait(false));
         AddHelpText(command,
             "Examples: `alta session list --project CodeAlta --state all --limit 20`; add `--metrics` for compact duration/usage fields.",
             "Archived sessions are left out unless `--archived` (or `--state all`) is given; `--state archived` lists only them.",
@@ -2405,13 +2413,14 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     private static async ValueTask<int> HandleSessionListAsync(
         AltaCommandContext context,
         string? projectFilter,
-        string? spaceFilter,
+        IReadOnlyList<string> spaceFilters,
         string? stateFilter,
         string? providerFilter,
         int limit,
         bool includeMetrics,
         bool includeArchived = false,
-        IReadOnlyList<string>? labelFilter = null)
+        IReadOnlyList<string>? labelFilter = null,
+        IReadOnlySet<string>? ids = null)
     {
         if (limit <= 0)
         {
@@ -2424,7 +2433,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return labelExit;
         }
 
-        var infos = await LoadSessionInfosAsync(context, includeActivity: false).ConfigureAwait(false);
+        var selected = ids is { Count: > 0 } ? await TryResolveSessionInfosAsync(context, [.. ids], skipMissing: true, includeActivity: false).ConfigureAwait(false) : null;
+        var infos = selected ?? await LoadSessionInfosAsync(context, includeActivity: false).ConfigureAwait(false);
         if (infos is null)
         {
             return AltaExitCodes.ServiceUnavailable;
@@ -2446,17 +2456,19 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         }
 
         Func<AltaSessionInfo, bool> inSpace = static _ => true;
-        if (!string.IsNullOrWhiteSpace(spaceFilter))
+        if (spaceFilters.Count > 0)
         {
             if (!context.TryGetRequired<SpaceCatalog>(nameof(SpaceCatalog), out var spaceCatalog))
             {
                 return AltaExitCodes.ServiceUnavailable;
             }
 
-            var (space, exitCode) = await ResolveSpaceAsync(context, spaceCatalog, spaceFilter, "alta session list").ConfigureAwait(false);
-            if (space is null)
+            var spaceIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var spaceFilter in spaceFilters)
             {
-                return exitCode;
+                var (space, exitCode) = await ResolveSpaceAsync(context, spaceCatalog, spaceFilter, "alta session list").ConfigureAwait(false);
+                if (space is null) return exitCode;
+                spaceIds.Add(space.Id);
             }
 
             var spaces = await spaceCatalog.LoadAsync(context.CancellationToken).ConfigureAwait(false);
@@ -2464,7 +2476,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 .ToDictionary(static value => value.Id, StringComparer.OrdinalIgnoreCase);
             inSpace = info => SpaceCatalog.SessionSpaces(info.Session.SpaceId,
                 info.Session.Kind == SessionViewKind.GlobalSession || info.Session.ProjectRef is null ? null : projects.GetValueOrDefault(info.Session.ProjectRef), spaces)
-                .Contains(space.Id, StringComparer.Ordinal);
+                .Any(spaceIds.Contains);
         }
 
         includeArchived = includeArchived || string.Equals(stateFilter, "archived", StringComparison.OrdinalIgnoreCase)
@@ -2472,6 +2484,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         // The listing says whether a session is archived, not whether it runs: the runtime is asked that for the sessions
         // a state filter reads and for those written.
         IReadOnlyList<AltaSessionInfo> candidates = infos
+            .Where(info => ids is not { Count: > 0 } || ids.Contains(info.Session.SessionId))
             .Where(info => project is null || string.Equals(info.Session.ProjectRef, project.Id, StringComparison.OrdinalIgnoreCase))
             .Where(inSpace)
             .Where(info => string.IsNullOrWhiteSpace(providerFilter) || string.Equals(info.Session.ProviderId, providerFilter, StringComparison.OrdinalIgnoreCase))
@@ -5862,9 +5875,10 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
     // The infos of sessions read by their exact identifiers, as the listing gives them; null when the listing is needed:
     // a host that supplies its own query service, or an identifier the store does not find as it is written.
-    private static async Task<IReadOnlyList<AltaSessionInfo>?> TryResolveSessionInfosAsync(AltaCommandContext context, IReadOnlyList<string> sessionIds)
+    private static async Task<IReadOnlyList<AltaSessionInfo>?> TryResolveSessionInfosAsync(AltaCommandContext context, IReadOnlyList<string> sessionIds,
+        bool skipMissing = false, bool includeActivity = true)
         => context.Services.Get<IAltaSessionQueryService>() is null
-            ? await new AltaSessionQueryService().TryResolveAsync(context, sessionIds).ConfigureAwait(false)
+            ? await new AltaSessionQueryService().TryResolveAsync(context, sessionIds, skipMissing, includeActivity).ConfigureAwait(false)
             : null;
 
     private static AltaSessionInfo? FindSession(IReadOnlyList<AltaSessionInfo> infos, string sessionId)
@@ -7673,6 +7687,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     private static MappedEvent MapCompletedContent(AgentContentCompletedEvent content)
     {
         var metadata = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (content.Kind is AgentContentKind.User or AgentContentKind.Assistant) metadata["contentId"] = content.ContentId;
         if (content.Kind == AgentContentKind.User)
         {
             var images = PromptImageHistory.ReadImages(content.Details);

@@ -76,6 +76,46 @@ public sealed class AltaSearchCommandsTests
     }
 
     [TestMethod]
+    [DataRow("status")]
+    [DataRow("reindex")]
+    [DataRow("-relea")]
+    public async Task Stdin_IsSearchText_NotCommandSyntax(string text)
+    {
+        var (fixture, dispatcher) = await CreateAsync();
+        await using var _ = fixture;
+        var result = await dispatcher.InvokeAsync(["search", "--stdin", "--kind", "message", "--prefix", "--mode", "keyword"], stdin: text, caller: Mcp);
+        Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Stdout + result.Stderr);
+        var summary = Records(result).Last();
+        Assert.AreEqual("alta.search.summary", Type(summary));
+        Assert.AreEqual(text, summary.GetProperty("query").GetString());
+        Assert.IsTrue(summary.GetProperty("enabled").GetBoolean());
+    }
+
+    [TestMethod]
+    public async Task RepeatedProjectAndSpaceFilters_ApplyBeforeTheLimit()
+    {
+        await using var fixture = new SearchFixture();
+        var source = new SearchSourceState("messages", "1", null, null, 0, null, DateTimeOffset.UtcNow);
+        SearchDocument Message(string id, string? project, string space) => new($"msg:{id}/answer", SearchKind.Message, "Session",
+            "release notes", DateTimeOffset.UtcNow) { SessionId = id, ProjectId = project, SpaceId = space };
+        await fixture.Store.ApplyAsync(new SearchSourceUpdate(source,
+        [
+            Message("outside-space", "p1", "private"),
+            Message("outside-project", "p3", "work"),
+            Message("chat", null, "work"),
+            Message("first", "p1", "work"),
+            Message("second", "p2", "home"),
+        ]) { Complete = true });
+        var dispatcher = new AltaCommandDispatcher(new AltaCommandRegistry(), new AltaServiceCollection().Add(fixture.Service));
+
+        var result = await dispatcher.InvokeAsync(["search", "release", "--kind", "message", "--limit", "2",
+            "--project", "p1", "--project", "p2", "--space", "home", "--space", "work"], caller: Mcp);
+        Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Stdout + result.Stderr);
+        CollectionAssert.AreEquivalent(new[] { "first", "second" }, Records(result).Where(static record => Type(record) == "alta.search.hit")
+            .Select(static hit => hit.GetProperty("sessionId").GetString()).ToArray());
+    }
+
+    [TestMethod]
     public async Task ASetting_IsFound_AndItsNextCommandReadsIt()
     {
         var (fixture, dispatcher) = await CreateAsync();
@@ -228,7 +268,10 @@ public sealed class AltaSearchCommandsTests
     {
         var (fixture, dispatcher) = await CreateAsync(withSearch: false);
         await using var _ = fixture;
-        Assert.AreEqual(AltaExitCodes.Usage, (await dispatcher.InvokeAsync(["search", "anything"], caller: Mcp)).ExitCode);
+        var missing = await dispatcher.InvokeAsync(["search", "--stdin", "--kind", "message"], stdin: "anything", caller: Mcp);
+        Assert.AreEqual(AltaExitCodes.Usage, missing.ExitCode);
+        StringAssert.StartsWith(missing.Error, "Unknown command or option");
+        StringAssert.Contains(missing.Error, "`search`");
         Assert.DoesNotContain("search", (await dispatcher.InvokeAsync(["tool", "list"], caller: Mcp)).Stdout);
     }
 }

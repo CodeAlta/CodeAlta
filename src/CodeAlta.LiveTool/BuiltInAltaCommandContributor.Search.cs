@@ -28,15 +28,24 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static Command CreateSearchCommand(AltaCommandContext context)
     {
         var words = new List<string>();
-        string? kinds = null, project = null, session = null, since = null, until = null, role = null, mode = null, limit = null, around = null;
-        bool recent = false, prefix = false, includeCurrent = false, full = false;
+        var projects = new List<string>();
+        var spaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? kinds = null, session = null, since = null, until = null, role = null, mode = null, limit = null, around = null;
+        bool recent = false, prefix = false, includeCurrent = false, full = false, useStdin = false;
         var command = Leaf("search", "Search the conversations, plans, tasks, skills, tools, MCP servers, plugins and the user guide, by words and by meaning.");
         command.Add("<query>*", "What to look for: words, an identifier, an error, or a question in your own words. Quote a phrase. Or `show <ref>`, `load <ref>…`, `status`, `reindex`.", value =>
         {
             if (value is not null) words.Add(value);
         });
         command.Add("kind=", "Kinds, separated by commas: message, session, note, plan, task, skill, tool, mcp, plugin, command, doc, script, setting. Every kind when left out.", value => kinds = value);
-        command.Add("project=", "A project: its id, its name, its folder, or `.` for the project of this session. Every project of the space when left out.", value => project = value);
+        command.Add("project=", "A project: its id, name, folder, or `.` for the project of this session. Repeat to search several.", value =>
+        {
+            if (NormalizeOptionalText(value) is { } project) projects.Add(project);
+        });
+        command.Add("space=", "Narrow to a recorded space id. Repeat to search several.", value =>
+        {
+            if (NormalizeOptionalText(value) is { } space) spaces.Add(space);
+        });
         command.Add("session=", "One session only.", value => session = value);
         command.Add("since=", "The earliest time: `30d`, `12h`, `2w`, or a date such as `2026-10-01`.", value => since = value);
         command.Add("until=", "The latest time, in the same forms.", value => until = value);
@@ -45,17 +54,24 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("limit=", $"The most hits: {SearchDefaultLimit.ToString(CultureInfo.InvariantCulture)} when left out, {SearchMaximumLimit.ToString(CultureInfo.InvariantCulture)} at most.", value => limit = value);
         command.Add("recent", "Prefer the newest among hits as good.", _ => recent = true);
         command.Add("prefix", "The last word also matches the start of a word, as for a query being typed: `pars` finds `parser`.", _ => prefix = true);
+        command.Add("stdin", "Read the search text from stdin, not as a command or option.", _ => useStdin = true);
         command.Add("include-current", "Include the calling session, which is left out by default.", _ => includeCurrent = true);
         command.Add("context=", "With `show` of a message: the turns before and after it, 0 to 10.", value => around = value);
         command.Add("full", "With `show` of a message: every message of its turns, the steering and the messages between tool calls too.", _ => full = true);
         command.Add(async (_, _) =>
         {
+            if (useStdin)
+            {
+                if (words.Count != 0) return UsageError(context, "usage.unexpectedQuery", "Give the query as arguments or on stdin, not both.", "alta search");
+                var text = await context.Stdin.ReadToEndAsync(context.CancellationToken).ConfigureAwait(false);
+                return await HandleSearchAsync(context, text, kinds, projects, spaces, session, since, until, role, mode, limit, recent, prefix, includeCurrent).ConfigureAwait(false);
+            }
             if (words is ["status"]) return await HandleSearchStatusAsync(context).ConfigureAwait(false);
             if (words is ["reindex"]) return await HandleSearchReindexAsync(context, kinds).ConfigureAwait(false);
             if (words is ["show", var reference] && reference.Contains(':', StringComparison.Ordinal)) return await HandleSearchShowAsync(context, reference, around, full).ConfigureAwait(false);
             if (words.Count > 1 && words[0] == "load" && words.Skip(1).All(static word => word.Contains(':', StringComparison.Ordinal)))
                 return await HandleSearchLoadAsync(context, words.Skip(1).Distinct(StringComparer.Ordinal).ToArray()).ConfigureAwait(false);
-            return await HandleSearchAsync(context, string.Join(' ', words), kinds, project, session, since, until, role, mode, limit, recent, prefix, includeCurrent).ConfigureAwait(false);
+            return await HandleSearchAsync(context, string.Join(' ', words), kinds, projects, spaces, session, since, until, role, mode, limit, recent, prefix, includeCurrent).ConfigureAwait(false);
         });
         AddHelpText(
             command,
@@ -68,7 +84,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         return command;
     }
 
-    private static async Task<int> HandleSearchAsync(AltaCommandContext context, string query, string? kindsText, string? projectText, string? sessionText, string? sinceText,
+    private static async Task<int> HandleSearchAsync(AltaCommandContext context, string query, string? kindsText, IReadOnlyList<string> projects, IReadOnlySet<string> spaces, string? sessionText, string? sinceText,
         string? untilText, string? roleText, string? modeText, string? limitText, bool recent, bool prefix, bool includeCurrent)
     {
         const string CommandPath = "alta search";
@@ -92,11 +108,20 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (mode is null) return UsageError(context, "usage.invalidMode", "--mode is auto, keyword or meaning.", CommandPath);
 
         var scope = await SearchScopeAsync(context, kinds, includeCurrent).ConfigureAwait(false);
-        if (NormalizeOptionalText(projectText) is { } projectValue)
+        if (spaces.Count > 0) scope = scope with { Spaces = spaces };
+        if (projects.Count > 0)
         {
-            var projectId = await ResolveSearchProjectAsync(context, projectValue).ConfigureAwait(false);
-            if (projectId is null) return NotFound(context, "project.notFound", $"No project is '{projectValue}'. List them with `alta project list`.");
-            scope = scope with { ProjectId = projectId };
+            var catalogue = context.Services.Get<ProjectCatalog>() is { } catalog
+                ? await catalog.LoadAsync(context.CancellationToken).ConfigureAwait(false) : null;
+            var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var project in projects)
+            {
+                var projectId = ResolveSearchProject(project, catalogue, context.Caller.SourceProjectId);
+                if (projectId is null) return NotFound(context, "project.notFound", $"No project is '{project}'. List them with `alta project list`.");
+                selected.Add(projectId);
+            }
+            if (scope.Projects is { } allowed) selected.IntersectWith(allowed);
+            scope = scope with { ProjectId = selected.Count == 1 ? selected.Single() : null, Projects = selected, RequireProject = true };
         }
 
         if (NormalizeOptionalText(sessionText) is { } sessionValue) scope = scope with { SessionId = sessionValue, ExceptSessionId = null };
@@ -121,6 +146,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             ["version"] = 1,
             ["correlationId"] = context.CorrelationId,
             ["query"] = query,
+            ["enabled"] = response.Enabled,
             ["count"] = response.Hits.Count,
             ["truncated"] = response.Truncated,
             ["mode"] = response.Mode == SearchMode.Auto ? "words+meaning" : "words",
@@ -281,11 +307,10 @@ internal sealed partial class BuiltInAltaCommandContributor
         return scope;
     }
 
-    private static async Task<string?> ResolveSearchProjectAsync(AltaCommandContext context, string value)
+    private static string? ResolveSearchProject(string value, IReadOnlyList<ProjectDescriptor>? projects, string? callingProject)
     {
-        if (value == ".") return NormalizeOptionalText(context.Caller.SourceProjectId);
-        if (context.Services.Get<ProjectCatalog>() is not { } catalog) return value;
-        var projects = await catalog.LoadAsync(context.CancellationToken).ConfigureAwait(false);
+        if (value == ".") return NormalizeOptionalText(callingProject);
+        if (projects is null) return value;
         var full = Path.IsPathRooted(value) ? Path.GetFullPath(value) : null;
         return projects.FirstOrDefault(project => string.Equals(project.Id, value, StringComparison.OrdinalIgnoreCase)
             || string.Equals(project.Slug, value, StringComparison.OrdinalIgnoreCase)
