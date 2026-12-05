@@ -77,7 +77,7 @@ import { ActivityRail } from "./ActivityRail";
 import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, dockNodeName, draftNodeId, frontDockNodeIds, hasTransientDraft, paneNodeIds, revealBesideTab, sessionDraftNodeId, sessionNodeId, sessionTabPresentation, type SessionTabView } from "./sessionTabLayout";
 import { createReferencePopupLifetime } from "./referencePopup";
 import { SessionBrowser, type ArchivedSessionControls, type CheckedSessionControls } from "./SavedSessionBrowser";
-import { createRuntimeObservations, maximumRuntimeRows, runtimeTarget } from "./runtimeObservations";
+import { createRuntimeObservations, maximumRuntimeRows, runtimePollOrder, runtimeTarget } from "./runtimeObservations";
 import { archiveScopeCurrent, createProjectArchive, type ArchiveScope } from "./projectArchive";
 import { useProjectArchiveQuestion } from "./explorer/ProjectArchiveQuestion";
 import { createProjectDeletion, projectDeleteCurrent, type ProjectDeleteTarget } from "./projectDeletion";
@@ -3067,15 +3067,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const autoStatusRefresh = useRef<() => Promise<void> | undefined>(() => undefined);
   autoStatusRefresh.current = () => {
     if (!snapshot || document.visibilityState === "hidden") return;
-    const candidates = [...visibleSessions, ...[...openScopes.values()].flatMap(scope => listedSessions(scope.entries).map(row => row.session)),
-      ...snapshot.sessions.filter(row => tabs.open.some(tab => tab.sessionId === row.id)), ...snapshot.sessions];
-    const seen = new Set<string>();
-    const observed = candidates.flatMap(row => {
-      if (seen.has(row.id)) return [];
-      seen.add(row.id);
+    const observable = (rows: readonly (typeof snapshot.sessions)[number][]) => rows.flatMap(row => {
       const tab = selectedTab(snapshot, row.scopeKind === "project" ? row.projectId : null, row.id);
       return tab && runtimeTarget(snapshot, tab, status?.hostEpoch ?? undefined) ? [tab] : [];
     });
+    // After the sessions that run and the open tabs: the sessions listed in the selected scope and in the expanded ones, then the rest.
+    const observed = runtimePollOrder(runtimeObservations.getSnapshot(), observable(snapshot.sessions.filter(row => tabs.open.some(tab => tab.sessionId === row.id))),
+      observable([...visibleSessions, ...[...openScopes.values()].flatMap(scope => listedSessions(scope.entries).map(row => row.session)), ...snapshot.sessions]));
     return runtimeObservationControls().refresh(observed);
   };
   // What runs is observed per session, whatever is selected, listed or open: only another host makes the observations

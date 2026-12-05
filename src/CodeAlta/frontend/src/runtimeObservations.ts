@@ -53,6 +53,19 @@ export function runningCount(state: RuntimeObservationState, inScope: (projectId
   return count;
 }
 
+/**
+ * The order a poll reads sessions in, which is what its limit of rows cuts. First the sessions shown as working: only
+ * the poll ends the spinner of one that no panel watches, and it is lost if the poll leaves the session out. Then the
+ * sessions that have a tab, so that a run that started behind another tab is seen; then the others, as they are given.
+ */
+export function runtimePollOrder(state: RuntimeObservationState, open: readonly SessionTab[], others: readonly SessionTab[]): SessionTab[] {
+  const running = runningSessionKeys(state), all = [...open, ...others], seen = new Set<string>();
+  return [...all.filter(tab => running.has(tabKey(tab))), ...all].filter(tab => {
+    const key = tabKey(tab);
+    return !seen.has(key) && !!seen.add(key);
+  });
+}
+
 export function runtimeTarget(snapshot: WorkspaceSnapshot | undefined, tab: SessionTab, epoch: string | undefined): RuntimeTarget | null {
   if (!snapshot || !epoch || snapshot.sessions.filter(row => row.id === tab.sessionId).length !== 1) return null;
   const row = resolveSessionTab(snapshot, tab);
@@ -83,6 +96,8 @@ export function createRuntimeObservations(read: Read) {
   let generation = 0;
   let abort: AbortController | undefined;
   let fences = new Map<string, RuntimeObservation>();
+  // The rows of the refresh that is being read: it publishes them again after each answer.
+  let reading: Map<string, RuntimeObservation> | undefined;
   let state: RuntimeObservationState = { rows: new Map(), summary: "Not observed. Refresh explicitly; no polling.", live: new Map() };
   const listeners = new Set<() => void>();
   // The sessions that work: the same set is given again while it holds the same sessions, so what follows it
@@ -108,14 +123,22 @@ export function createRuntimeObservations(read: Read) {
     invalidate,
     /**
      * Records what the open panel of a session sees of its run, and how many tasks go on in the background;
-     * null when the panel stops watching.
+     * null when the panel stops watching. What it said last then stays as the observation of the session until a
+     * refresh reads it from the host: the observation of before would show a run that goes on behind another tab as idle.
      */
     setLive(tab: SessionTab, running: boolean | null, background = 0) {
       const key = tabKey(tab), current = state.live.get(key);
       if (running === null ? !current : current?.running === running && current.background === background) return;
       const live = new Map(state.live);
-      if (running === null) live.delete(key); else live.set(key, { running, background, projectId: tab.projectId });
-      publish(state.rows, state.summary, live);
+      if (running !== null) { live.set(key, { running, background, projectId: tab.projectId }); publish(state.rows, state.summary, live); return; }
+      live.delete(key);
+      const label = current!.running ? "Reported active run" : "Reported no active run";
+      // The report is as old as what was known of the session: after another host came, it says nothing of that host.
+      const kept: RuntimeObservation = { label, details: `${label}. Last report of the open session panel, not read from the host; the next refresh replaces it.`,
+        running: current!.running, background: current!.background, projectId: current!.projectId, ...(state.rows.get(key)?.stale ? { stale: true } : null) };
+      // A refresh that is being read keeps it too: the answer it may already hold for the session is older than the report.
+      reading?.set(key, kept);
+      publish(new Map(state.rows).set(key, kept), state.summary, live);
     },
     async refresh(targets: readonly RuntimeTarget[], omitted = 0) {
       const before = state.rows;
@@ -130,7 +153,8 @@ export function createRuntimeObservations(read: Read) {
       const rows = new Map<string, RuntimeObservation>(selected.map(target => { const key = tabKey(target.tab), known = before.get(key), prior = known?.stale ? undefined : known;
         return [key, { label: "Loading observation…", details: "Explicit read only; no permission implied.", running: prior?.running, background: prior?.background, projectId: prior?.projectId }]; }));
       const summary = (count: number) => `${count}/${selected.length} observed responses; ${missing} omitted/unverified (maximum 32 per refresh). Not atomic across actors; never a recentness or liveness report.`;
-      publish(rows, summary(0));
+      reading = rows;
+      publish(new Map(rows), summary(0));
       let completed = 0;
       // Sequential bounded unary reads; at most 32 × 64 KiB responses (2 MiB), no hidden attachments.
       // The 20-second batch budget is a canceled wait, not an actor-work cancellation guarantee.
@@ -160,6 +184,7 @@ export function createRuntimeObservations(read: Read) {
         }
       } finally {
         clearTimeout(deadline);
+        if (reading === rows) reading = undefined;
         if (version === generation && controller.signal.aborted) {
           for (const [key, row] of rows) if (row.label.startsWith("Loading")) rows.set(key, { label: "Unknown · canceled/omitted", details: "Batch time budget expired." });
           publish(new Map(rows), summary(completed));

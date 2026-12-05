@@ -44,3 +44,36 @@ test("the count of the sessions that run is beside the spinner, and the row of i
     assert.deepEqual(exceptions, []);
   });
 });
+
+// The pane of a session says that it runs while it is shown; behind another tab it says nothing, and the host is asked
+// from time to time. Here the host holds its answers: what the pane said last is all the window knows.
+test("the spinner of a session that runs stays when its tab goes behind another one, until the host says the run ended", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
+  await withSessionWindow({ settingsFixtureOwned: "true" }, async ({ command, evaluate, until, shown, press, session, title, exceptions }) => {
+    const running = (id: string) => `!!${session(id)}.closest('.session-row').querySelector('.session-running')`;
+    const frames = `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))`;
+    await until(`!!${session("two")} && ${session("one")}.getAttribute('aria-pressed')==='true'`, "the selected project with session one open");
+    await press(session("one"), 2);
+    await press(session("two"), 2);
+    await shown(["one - Project", "two - Project*"], "two kept tabs");
+    await press(title("one - Project"));
+    await until(`${session("one")}.getAttribute('aria-pressed')==='true' && !!document.activeElement?.closest('#session-prompt')`, "session one in front, its prompt with the keyboard");
+
+    // A prompt is sent: the host of the test never answers, so the session runs from here on.
+    await command("Input.insertText", { text: "work for a while" });
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await until(`settingsShellFixture.sends.length === 1 && ${running("one")}`, "the prompt sent, the row of session one with its spinner");
+    assert.equal(await evaluate(running("two")), false);
+
+    await press(title("two - Project"));
+    await shown(["one - Project", "two - Project*"], "session two in front");
+    await evaluate(frames);
+    assert.equal(await evaluate(running("one")), true, "the session still runs behind the other tab");
+    assert.equal(await evaluate(`!!${title("one - Project")}.closest('.flexlayout__tab_button').querySelector('.session-running')`), true, "its tab says so too");
+
+    // The host answers that no session runs: the spinner goes with its answer.
+    await until(`(() => { settingsShellFixture.runtimeReads.forEach((_read, index) => settingsShellFixture.releaseRuntime(index, 'absent')); return !${running("one")}; })()`,
+      "the answers of the host end the spinner");
+    assert.deepEqual(exceptions, []);
+  });
+});
