@@ -41,7 +41,7 @@ export type ArtifactShellApi = Readonly<{
   startNewArtifact(request?: StartNewArtifactRequest): void;
   openArtifactMode(request: OpenArtifactModeRequest): Promise<boolean>;
   openArtifactTab(request: Readonly<{ folder: string; title?: string | null; projectId?: string | null; beside?: boolean }>): void;
-  openArtifactFiles?(folder: string, title: string, projectId: string | null, entry?: string | null): void;
+  openArtifactFiles?(folder: string, title: string, projectId: string | null, entry?: string | null, line?: number | null): void;
   renameArtifact(folder: string, title: string, description?: string | null): Promise<ArtifactMutationResult>;
   deleteArtifact(folder: string, deleteFiles: boolean): Promise<ArtifactMutationResult>;
   cardPreview(folder: string): Promise<ArtifactCardPreview | null>;

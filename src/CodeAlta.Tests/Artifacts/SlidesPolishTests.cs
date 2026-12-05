@@ -579,6 +579,203 @@ public sealed class SlidesPolishTests
         }
     }
 
+    [TestMethod]
+    public async Task PptxExport_WithNotes_UsesDistinctNotesThemePartAndValidates()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-slides-notes-theme-");
+        try
+        {
+            var svc = CreateService();
+            var folder = await CreateDeckAsync(svc, root, """
+                ---
+                slides: 1
+                title: Notes Theme Test
+                ---
+
+                <!-- slide id="intro" layout="title" -->
+                # Hello World
+
+                ::: notes
+                Speaker note for slide 1.
+                :::
+                """);
+
+            var compiled = SlidesCompiler.Compile(folder, writeOutputs: false);
+            var writer = new CodeAlta.Plugin.Slides.Export.SlidesPptxPackageWriter();
+
+            // With notes enabled: notesMaster1 MUST reference its own distinct ppt/theme/theme2.xml (never theme1.xml).
+            var optsWithNotes = new CodeAlta.Plugin.Slides.Export.SlidesPptxOptions(IncludeNotes: true);
+            var deckWithNotes = CodeAlta.Plugin.Slides.Export.SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, [null], optsWithNotes);
+            using var msWithNotes = new MemoryStream();
+            await writer.WriteAsync(deckWithNotes, optsWithNotes, msWithNotes, CancellationToken.None);
+            msWithNotes.Position = 0;
+
+            using (var zip = new System.IO.Compression.ZipArchive(msWithNotes, System.IO.Compression.ZipArchiveMode.Read, leaveOpen: true))
+            {
+                Assert.IsNotNull(zip.GetEntry("ppt/theme/theme1.xml"));
+                Assert.IsNotNull(zip.GetEntry("ppt/theme/theme2.xml"));
+                Assert.IsNotNull(zip.GetEntry("ppt/notesMasters/notesMaster1.xml"));
+
+                using var relReader = new StreamReader(zip.GetEntry("ppt/notesMasters/_rels/notesMaster1.xml.rels")!.Open(), Utf8);
+                var notesMasterRels = relReader.ReadToEnd();
+                StringAssert.Contains(notesMasterRels, "../theme/theme2.xml");
+                Assert.IsFalse(notesMasterRels.Contains("../theme/theme1.xml", StringComparison.Ordinal), "notesMaster1 must never share theme1.xml with slideMaster1.");
+
+                using var ctReader = new StreamReader(zip.GetEntry("[Content_Types].xml")!.Open(), Utf8);
+                var ct = ctReader.ReadToEnd();
+                StringAssert.Contains(ct, "/ppt/theme/theme2.xml");
+            }
+
+            msWithNotes.Position = 0;
+            using (var doc = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(msWithNotes, isEditable: false))
+            {
+                var validator = new DocumentFormat.OpenXml.Validation.OpenXmlValidator(DocumentFormat.OpenXml.FileFormatVersions.Office2021);
+                var errors = validator.Validate(doc).ToList();
+                Assert.AreEqual(0, errors.Count, string.Join("\n", errors.Select(static e => $"{e.Path?.XPath}: {e.Description}")));
+            }
+
+            // Without notes: omit notesMaster1 and theme2.xml cleanly.
+            var optsNoNotes = new CodeAlta.Plugin.Slides.Export.SlidesPptxOptions(IncludeNotes: false);
+            var deckNoNotes = CodeAlta.Plugin.Slides.Export.SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, [null], optsNoNotes);
+            using var msNoNotes = new MemoryStream();
+            await writer.WriteAsync(deckNoNotes, optsNoNotes, msNoNotes, CancellationToken.None);
+            msNoNotes.Position = 0;
+            using (var zip = new System.IO.Compression.ZipArchive(msNoNotes, System.IO.Compression.ZipArchiveMode.Read, leaveOpen: true))
+            {
+                Assert.IsNull(zip.GetEntry("ppt/theme/theme2.xml"));
+                Assert.IsNull(zip.GetEntry("ppt/notesMasters/notesMaster1.xml"));
+            }
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [TestMethod]
+    public void PdfExport_InjectsPrintNormalizationAndDisablesEntryAnimations()
+    {
+        var baseCss = SlideThemes.BuildBaseCss(SlideThemes.Resolve("midnight-tech"), 1920, 1080);
+        StringAssert.Contains(baseCss, "[data-enter] { animation: none !important; opacity: 1 !important; transform: none !important; }");
+
+        var sampleHtml = Utf8.GetBytes("<!doctype html><html><body><div class=\"deck-slide\"><span class=\"grad\">Hi</span></div></body></html>");
+        var normalized = Utf8.GetString(CodeAlta.Plugin.Slides.Export.SlidesPdfExporter.InjectPdfPrintNormalizationHtml(sampleHtml));
+        StringAssert.Contains(normalized, "window.__codealtaPreparePrint");
+        StringAssert.Contains(normalized, "webkitBackgroundClip");
+        StringAssert.Contains(normalized, "padding-box");
+    }
+
+    [TestMethod]
+    public async Task GetAndSetSlideSource_EditsExactSpan_RejectsStaleHash_AndUndoesCleanly()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-slides-source-");
+        try
+        {
+            var svc = CreateService();
+            var folder = await CreateDeckAsync(svc, root, """
+                ---
+                slides: 1
+                title: Slice Edit
+                ---
+
+                <!-- slide id="intro" layout="title" -->
+                # Original Title
+
+                Subtitle line.
+
+                ---
+
+                <!-- slide id="second" layout="content" -->
+                # Second Slide
+
+                - Item A
+                """);
+
+            var deckPath = Path.Combine(folder, "deck.md");
+            var beforeBytes = File.ReadAllBytes(deckPath);
+
+            var got = await RunOpAsync(svc, folder, "get-slide-source", """{"slideId":"intro"}""");
+            var outObj = got.Output!.Value;
+            Assert.AreEqual("intro", outObj.GetProperty("slideId").GetString());
+            Assert.AreEqual("deck.md", outObj.GetProperty("sourceFile").GetString());
+            Assert.IsFalse(outObj.GetProperty("isIncluded").GetBoolean());
+            Assert.IsTrue(outObj.GetProperty("startLine").GetInt32() >= 6);
+            var sha = outObj.GetProperty("spanSha256").GetString()!;
+            var md = outObj.GetProperty("markdown").GetString()!;
+            StringAssert.Contains(md, "# Original Title");
+            Assert.IsFalse(md.Contains("# Second Slide", StringComparison.Ordinal));
+
+            // Missing expectedSpanSha256 must fail closed (never silently overwrite).
+            var missingHash = await Assert.ThrowsExactlyAsync<ArtifactOperationException>(async () =>
+                await RunOpAsync(svc, folder, "set-slide-source", """{"slideId":"intro","markdown":"<!-- slide id=\"intro\" -->\n# Bad"}"""));
+            Assert.AreEqual("slides.invalidInput", missingHash.Code);
+            CollectionAssert.AreEqual(beforeBytes, File.ReadAllBytes(deckPath));
+
+            // Stale expectedSpanSha256 is refused without modifying disk.
+            var stale = await Assert.ThrowsExactlyAsync<ArtifactOperationException>(async () =>
+                await RunOpAsync(svc, folder, "set-slide-source", """{"slideId":"intro","markdown":"<!-- slide id=\"intro\" -->\n# Bad","expectedSpanSha256":"0000"}"""));
+            Assert.AreEqual("conflict.spanChanged", stale.Code);
+            CollectionAssert.AreEqual(beforeBytes, File.ReadAllBytes(deckPath));
+
+            // Replacing the whole editor text with a bare heading (no trailing blank lines) must preserve separator padding and keep slide 2 intact.
+            var setInput = System.Text.Json.JsonSerializer.Serialize(new { slideId = "intro", markdown = "<!-- slide id=\"intro\" layout=\"title\" -->\n# Updated Title", expectedSpanSha256 = sha });
+            var applied = await RunOpAsync(svc, folder, "set-slide-source", setInput);
+            Assert.IsNotNull(applied.Undo);
+            CollectionAssert.Contains(applied.Changed.ToArray(), "deck.md");
+            var recompiled = SlidesCompiler.Compile(folder, writeOutputs: false);
+            Assert.AreEqual(2, recompiled.Ast.Segments.Count, "Saving a slide without trailing blank lines must never merge neighboring slides.");
+            Assert.AreEqual("Updated Title", recompiled.Scene.Slides[0].Title);
+            Assert.AreEqual("Second Slide", recompiled.Scene.Slides[1].Title);
+
+            // Undo restores byte-exact original deck.md.
+            await UndoAsync(svc, folder, applied);
+            CollectionAssert.AreEqual(beforeBytes, File.ReadAllBytes(deckPath));
+
+            // Included slide file with UTF-8 BOM, CRLF line endings, and non-ASCII text preserves BOM, CRLF, exact lines, and byte-exact undo.
+            Directory.CreateDirectory(Path.Combine(folder, "slides"));
+            var incPath = Path.Combine(folder, "slides", "intro.md");
+            byte[] incOriginalBytes = [0xEF, 0xBB, 0xBF, .. Utf8.GetBytes("<!-- slide id=\"ext\" layout=\"content\" -->\r\n# Café Résumé\r\n\r\n- Détail 1\r\n")];
+            File.WriteAllBytes(incPath, incOriginalBytes);
+            File.AppendAllText(deckPath, "\n\n---\n\n<!-- include src=\"slides/intro.md\" -->\n", Utf8);
+
+            var gotInc = await RunOpAsync(svc, folder, "get-slide-source", """{"slideId":"ext"}""");
+            var incOut = gotInc.Output!.Value;
+            Assert.AreEqual("slides/intro.md", incOut.GetProperty("sourceFile").GetString());
+            Assert.IsTrue(incOut.GetProperty("isIncluded").GetBoolean());
+            Assert.AreEqual(1, incOut.GetProperty("startLine").GetInt32());
+            Assert.AreEqual(4, incOut.GetProperty("endLine").GetInt32());
+            var incSha = incOut.GetProperty("spanSha256").GetString()!;
+            var incMd = incOut.GetProperty("markdown").GetString()!;
+            StringAssert.Contains(incMd, "Café Résumé");
+
+            var incSet = await RunOpAsync(svc, folder, "set-slide-source",
+                System.Text.Json.JsonSerializer.Serialize(new { slideId = "ext", markdown = incMd.Replace("Détail 1", "Détail 2", StringComparison.Ordinal), expectedSpanSha256 = incSha }));
+            CollectionAssert.Contains(incSet.Changed.ToArray(), "slides/intro.md");
+            var incAfterBytes = File.ReadAllBytes(incPath);
+            Assert.IsTrue(incAfterBytes.Length >= 3 && incAfterBytes[0] == 0xEF && incAfterBytes[1] == 0xBB && incAfterBytes[2] == 0xBF, "UTF-8 BOM must be preserved.");
+            StringAssert.Contains(Encoding.UTF8.GetString(incAfterBytes), "\r\n# Café Résumé\r\n");
+            StringAssert.Contains(Encoding.UTF8.GetString(incAfterBytes), "Détail 2");
+
+            await UndoAsync(svc, folder, incSet);
+            CollectionAssert.AreEqual(incOriginalBytes, File.ReadAllBytes(incPath));
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [TestMethod]
+    public void ArtifactSlidesPrompt_TargetsSlidesArtifactsAndInheritsArtifactWorkflow()
+    {
+        var promptPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "CodeAlta.Orchestration", "content", "prompts", "agents", "artifact-slides.prompt.md"));
+        Assert.IsTrue(File.Exists(promptPath), $"Expected built-in prompt at {promptPath}");
+        var text = File.ReadAllText(promptPath, Utf8);
+        StringAssert.Contains(text, "inherit: [artifact]");
+        StringAssert.Contains(text, "targets: [artifact/slides]");
+        StringAssert.Contains(text, "skills: [artifact-slides]");
+    }
+
     private static double Contrast(string hexA, string hexB)
     {
         var a = Luminance(hexA);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Callout, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, TextArea, Tooltip } from "@blueprintjs/core";
+import { Button, Callout, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, Tooltip } from "@blueprintjs/core";
 import { useAlta } from "../../pluginScript/PluginScript";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
 import { InspectorHeader, MenuSelect, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
@@ -68,6 +68,7 @@ type SlideInspectDetail = Readonly<{
   tone: string;
   mode: string;
   sourceFile: string;
+  startLine?: number | null;
   isIncluded: boolean;
   hasNotes: boolean;
   notesMarkdown: string;
@@ -176,11 +177,6 @@ export default function SlidesEditor() {
   const [data, setData] = useState<SlidesInspectPayload | null>(null);
   const [tab, setTab] = useState<"slide" | "element" | "motion" | "deck">("slide");
   const [selectedNodeId, setSelectedNodeId] = useState<string>("");
-  const [textDraft, setTextDraft] = useState("");
-  const [textDirty, setTextDirty] = useState(false);
-  const [textBaseHash, setTextBaseHash] = useState<string | null>(null);
-  const [textBaseStructureHash, setTextBaseStructureHash] = useState<string | null>(null);
-  const [textConflictIncoming, setTextConflictIncoming] = useState<string | null>(null);
   const [styleColor, setStyleColor] = useState("");
   const [styleBg, setStyleBg] = useState("");
   const [styleFontSize, setStyleFontSize] = useState("");
@@ -273,11 +269,6 @@ export default function SlidesEditor() {
   useEffect(() => {
     if (!activeNode) {
       activeDraftKeyRef.current = "";
-      setTextDraft("");
-      setTextDirty(false);
-      setTextBaseHash(null);
-      setTextBaseStructureHash(null);
-      setTextConflictIncoming(null);
       setFrameDraft(null);
       setFrameDirty(false);
       setFrameBaseHash(null);
@@ -293,11 +284,6 @@ export default function SlidesEditor() {
       setStyleBg("");
       setStyleFontSize("");
       setStyleAlign("");
-      setTextDraft(activeNode.markdown);
-      setTextDirty(false);
-      setTextBaseHash(activeNode.spanSha256);
-      setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
-      setTextConflictIncoming(null);
       setFrameDraft(activeNode.frame ?? null);
       setFrameDirty(false);
       setFrameBaseHash(activeNode.spanSha256);
@@ -307,17 +293,6 @@ export default function SlidesEditor() {
     }
 
     // Same node refreshed after an external/concurrent edit: preserve dirty drafts + original guards!
-    if (textDirty) {
-      if (textBaseHash && activeNode.spanSha256 !== textBaseHash && activeNode.markdown !== textDraft) {
-        setTextConflictIncoming(activeNode.markdown);
-      }
-    } else {
-      setTextDraft(activeNode.markdown);
-      setTextBaseHash(activeNode.spanSha256);
-      setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
-      setTextConflictIncoming(null);
-    }
-
     if (frameDirty) {
       if (frameBaseHash && activeNode.spanSha256 !== frameBaseHash && activeNode.frame) {
         setFrameConflictIncoming(activeNode.frame);
@@ -328,7 +303,7 @@ export default function SlidesEditor() {
       setFrameBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
       setFrameConflictIncoming(null);
     }
-  }, [activeDraftKey, activeNode?.spanSha256, activeNode?.markdown, activeNode?.frame, activeNode?.structuralGuardSha256]);
+  }, [activeDraftKey, activeNode?.spanSha256, activeNode?.frame, activeNode?.structuralGuardSha256]);
 
   const runOp = useCallback(async (op: string, input: Record<string, unknown>) => {
     setBusy(true);
@@ -426,8 +401,8 @@ export default function SlidesEditor() {
                   />
                 </PropertyRow>
                 <PropertyRow label="Source">
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%" }}>
-                    <Tag minimal>{slide.sourceFile}</Tag>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", flexWrap: "wrap" }}>
+                    <Tag minimal>{slide.sourceFile}{slide.startLine ? `:${slide.startLine}` : ""}</Tag>
                     <Tooltip content={slide.isIncluded ? "Move the slide back into deck.md" : `Move the slide to its own file, slides/${slide.id}.md`} placement="top">
                       <Button
                         size="small"
@@ -464,76 +439,31 @@ export default function SlidesEditor() {
                     disabled={busy}
                     value={activeNode?.id ?? ""}
                     options={nodes.map(n => ({ label: `${n.id} (${n.kind})`, value: n.id }))}
-                    onChange={next => setSelectedNodeId(next)}
+                    onChange={next => {
+                      setSelectedNodeId(next);
+                      if (slide) {
+                        void alta.rpc.invoke("artifact.select", { ids: [`board:${slide.id}`, next] }).catch(() => undefined);
+                      }
+                    }}
                   />
                 </PropertyRow>
 
-                {activeNode?.textEditable && (
+                {activeNode && (
                   <>
-                    {textConflictIncoming !== null && (
-                      <Callout intent="warning" style={{ marginBottom: 8 }}>
-                        <div style={{ fontSize: 12, marginBottom: 6 }}>
-                          <strong>Concurrent change detected.</strong> Your unsaved draft was preserved.
-                        </div>
-                        <div style={{ fontSize: 11, opacity: 0.85, marginBottom: 6, whiteSpace: "pre-wrap" }}>
-                          Incoming: {textConflictIncoming}
-                        </div>
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <Button size="small" onClick={() => {
-                            setTextDraft(activeNode.markdown);
-                            setTextDirty(false);
-                            setTextBaseHash(activeNode.spanSha256);
-                            setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
-                            setTextConflictIncoming(null);
-                          }}>Use incoming</Button>
-                          <Button size="small" intent="warning" onClick={() => {
-                            setTextBaseHash(activeNode.spanSha256);
-                            setTextBaseStructureHash(activeNode.structuralGuardSha256 ?? null);
-                            setTextConflictIncoming(null);
-                          }}>Keep my draft</Button>
-                        </div>
-                      </Callout>
+                    <PropertyRow label="Kind">
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <Tag minimal intent="primary">{activeNode.kind}</Tag>
+                        {activeNode.slotName && <Tag minimal>slot: {activeNode.slotName}</Tag>}
+                        {activeNode.frame && <Tag minimal>frame</Tag>}
+                      </div>
+                    </PropertyRow>
+                    {activeNode.markdown.trim() && (
+                      <PropertyRow label="Content">
+                        <span style={{ fontSize: 12, opacity: 0.8, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", display: "block", width: "100%" }} title="Edit content in the slide Markdown editor">
+                          {activeNode.markdown.replace(/<[^>]+>/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 80)}
+                        </span>
+                      </PropertyRow>
                     )}
-                    <TextArea
-                      fill
-                      rows={3}
-                      disabled={busy}
-                      value={textDraft}
-                      onChange={e => {
-                        setTextDraft(e.currentTarget.value);
-                        setTextDirty(true);
-                      }}
-                    />
-                    <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 6 }}>
-                      <Button
-                        size="small"
-                        intent="primary"
-                        disabled={busy || (!textDirty && textDraft === activeNode.markdown)}
-                        onClick={async () => {
-                          setBusy(true);
-                          setError(null);
-                          try {
-                            await alta.rpc.invoke("replace-text", {
-                              slideId: slide.id,
-                              nodeId: activeNode.id,
-                              beforeHash: textBaseHash ?? activeNode.spanSha256,
-                              structuralGuard: textBaseStructureHash ?? activeNode.structuralGuardSha256 ?? null,
-                              markdown: textDraft,
-                            });
-                            setTextDirty(false);
-                            setTextConflictIncoming(null);
-                            await refresh(slide.id);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : String(err));
-                            await refresh(slide.id);
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                      >
-                        Apply Text
-                      </Button>
-                    </div>
                   </>
                 )}
 

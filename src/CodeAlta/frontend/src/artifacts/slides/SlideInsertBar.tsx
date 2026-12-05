@@ -7,7 +7,10 @@ export type SlideInsertKind = "text" | "heading" | "image" | "shape" | "table" |
 export type SlideInsertBarProps = Readonly<{
   slideId: string;
   busy?: boolean;
+  editingMarkdown?: boolean;
   onInsert: (kind: SlideInsertKind) => void | Promise<void>;
+  onToggleMarkdown?: () => void;
+  onOpenFullMarkdown?: () => void;
   onComment?: () => void;
   onAskAi?: () => void;
 }>;
@@ -22,12 +25,15 @@ export const insertBarItems: readonly Readonly<{ kind: SlideInsertKind; label: s
 
 /**
  * Floating quick-insert bar docked at the bottom of the focused slide: icons only, each with its name as accessible
- * label and tooltip. One click adds a block to the slide, then the Elements tab of the inspector edits it.
+ * label and tooltip. One click adds a block to the slide, or toggles the slide's sliced Markdown editor.
  */
 export function SlideInsertBar({
   slideId,
   busy = false,
+  editingMarkdown = false,
   onInsert,
+  onToggleMarkdown,
+  onOpenFullMarkdown,
   onComment,
   onAskAi,
 }: SlideInsertBarProps) {
@@ -41,32 +47,67 @@ export function SlideInsertBar({
   return (
     <Card className="stage-floating-toolbar slides-insert-bar" elevation={2} role="toolbar" aria-label={`Insert on slide ${slideId}`}>
       <div className="slides-insert-group">
-        {insertBarItems.map(item => (
-          <Tooltip key={item.kind} content={item.hint} placement="top">
-            <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name={item.icon} size={15} />} aria-label={item.label} onClick={() => run(item.kind)} />
-          </Tooltip>
-        ))}
+        {!editingMarkdown && (
+          <>
+            {insertBarItems.map(item => (
+              <Tooltip key={item.kind} content={item.hint} placement="top">
+                <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name={item.icon} size={15} />} aria-label={item.label} onClick={() => run(item.kind)} />
+              </Tooltip>
+            ))}
 
-        <PopoverNext
-          isOpen={moreOpen}
-          onInteraction={setMoreOpen}
-          placement="top"
-          arrow={false}
-          content={
-            <Menu>
-              <MenuItem icon={<AppIcon name="edit" size={13} />} text="Heading" onClick={() => run("heading")} />
-              <MenuItem icon={<AppIcon name="notes" size={13} />} text="Callout frame" onClick={() => run("callout")} />
-              <MenuItem icon={<AppIcon name="usage" size={13} />} text="Data chart" onClick={() => run("chart")} />
-              <MenuItem icon={<AppIcon name="palette" size={13} />} text="SVG diagram" onClick={() => run("svg")} />
-              <MenuItem icon={<AppIcon name="play" size={13} />} text="Video" onClick={() => run("video")} />
-              <MenuItem icon={<AppIcon name="whatsNew" size={13} />} text="Animated background" onClick={() => run("shader")} />
-            </Menu>
-          }
-        >
-          <Tooltip content="More blocks" placement="top" disabled={moreOpen}>
-            <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name="plus" size={15} />} aria-label="More blocks" aria-haspopup="menu" />
-          </Tooltip>
-        </PopoverNext>
+            <PopoverNext
+              isOpen={moreOpen}
+              onInteraction={setMoreOpen}
+              placement="top"
+              arrow={false}
+              content={
+                <Menu>
+                  <MenuItem icon={<AppIcon name="edit" size={13} />} text="Heading" onClick={() => run("heading")} />
+                  <MenuItem icon={<AppIcon name="notes" size={13} />} text="Callout frame" onClick={() => run("callout")} />
+                  <MenuItem icon={<AppIcon name="usage" size={13} />} text="Data chart" onClick={() => run("chart")} />
+                  <MenuItem icon={<AppIcon name="palette" size={13} />} text="SVG diagram" onClick={() => run("svg")} />
+                  <MenuItem icon={<AppIcon name="play" size={13} />} text="Video" onClick={() => run("video")} />
+                  <MenuItem icon={<AppIcon name="whatsNew" size={13} />} text="Animated background" onClick={() => run("shader")} />
+                </Menu>
+              }
+            >
+              <Tooltip content="More blocks" placement="top" disabled={moreOpen}>
+                <Button size="small" variant="minimal" disabled={busy} icon={<AppIcon name="plus" size={15} />} aria-label="More blocks" aria-haspopup="menu" />
+              </Tooltip>
+            </PopoverNext>
+          </>
+        )}
+
+        {(onToggleMarkdown || onOpenFullMarkdown) && (
+          <>
+            {!editingMarkdown && <Divider />}
+            {onToggleMarkdown && (
+              <Tooltip content={editingMarkdown ? "Back to slide preview" : "Edit this slide's Markdown"} placement="top">
+                <Button
+                  size="small"
+                  variant="minimal"
+                  active={editingMarkdown}
+                  disabled={busy}
+                  icon={<AppIcon name={editingMarkdown ? "window" : "edit"} size={15} />}
+                  aria-label={editingMarkdown ? "Preview slide" : "Edit slide Markdown"}
+                  onClick={onToggleMarkdown}
+                />
+              </Tooltip>
+            )}
+            {onOpenFullMarkdown && (
+              <Tooltip content="Open at this slide's line in full deck.md" placement="top">
+                <Button
+                  size="small"
+                  variant="minimal"
+                  disabled={busy}
+                  icon={<AppIcon name="fileCode" size={15} />}
+                  aria-label="Open in deck.md"
+                  onClick={onOpenFullMarkdown}
+                />
+              </Tooltip>
+            )}
+          </>
+        )}
 
         {(onComment || onAskAi) && <Divider />}
 

@@ -8,7 +8,7 @@ export const slidesStageAdapter: StageHostAdapter = {
   supportsSpeakerNotes: true,
   supportsSlideInsertBar: true,
   supportsSlideSorter: true,
-  supportsInlineDocEdit: false,
+  supportsInlineDocEdit: true,
   bindActions(ctx: StageAdapterContext, editable: boolean): StageAdapterActions {
     if (!editable) return {};
 

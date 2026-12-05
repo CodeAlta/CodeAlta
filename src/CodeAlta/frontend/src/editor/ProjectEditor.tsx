@@ -445,14 +445,19 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
     setSelected(activePath);
   }, [activePath, side]);
 
-  // A place asked for in a file is gone to once the file is there, as text.
+  // A place asked for in a file is gone to once the file is there: in Rich Markdown when active, or in Monaco source.
   useEffect(() => {
     if (!pending || pending.path !== activePath || !shownDocument || shownDocument.phase === "loading") return;
     if (shownDocument.kind !== "text" || shownDocument.phase !== "ready") { setPending(null); return; }
+    if (showRichMarkdown && markdownEditor.current && pending.column == null && pending.length == null) {
+      const targetLine = pending.line;
+      const frame = requestAnimationFrame(() => { markdownEditor.current?.revealLine(targetLine); setPending(null); });
+      return () => cancelAnimationFrame(frame);
+    }
     if (mode !== "source") { setModes(current => new Map(current).set(pending.path, "source")); return; }
     const frame = requestAnimationFrame(() => { surface.current?.reveal(pending.line, pending.column, pending.length); setPending(null); });
     return () => cancelAnimationFrame(frame);
-  }, [pending, activePath, shownDocument?.phase, shownDocument?.kind, mode]);
+  }, [pending, activePath, shownDocument?.phase, shownDocument?.kind, mode, showRichMarkdown]);
 
   // The text takes the keyboard once it is there: a file asked for is still being read when it is asked for.
   const [focusAsked, setFocusAsked] = useState(0);

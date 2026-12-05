@@ -64,12 +64,16 @@ export type ArtboardCanvasProps = Readonly<{
   editingSaving?: boolean;
   editingLoading?: boolean;
   editingError?: string | null;
+  editingSourceLabel?: string | null;
+  onOpenFullSource?: () => void;
   artboardEditorRef?: Ref<MarkdownEditorHandle>;
   onStartEditBoard?: (artboard: BoardArtboard) => void;
   onChangeEditMarkdown?: (next: string) => void;
   onSaveEditBoard?: () => void;
   onDiscardEditBoard?: () => void;
   onExitEditBoard?: () => void;
+  /** Steps to the next (+1) or previous (-1) slide in Focus view on mousewheel navigation. */
+  onStepSlide?: (delta: 1 | -1) => void;
 }>;
 
 /** Returns true when a keyboard event originated inside an editable or text-entry control (including prompt editors and buttons for Space). */
@@ -130,12 +134,15 @@ export function ArtboardCanvas({
   editingSaving = false,
   editingLoading = false,
   editingError = null,
+  editingSourceLabel = null,
+  onOpenFullSource,
   artboardEditorRef,
   onStartEditBoard,
   onChangeEditMarkdown,
   onSaveEditBoard,
   onDiscardEditBoard,
   onExitEditBoard,
+  onStepSlide,
 }: ArtboardCanvasProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
@@ -183,6 +190,22 @@ export function ArtboardCanvas({
     () => selection.filter(s => s.startsWith("board:")).map(s => s.slice("board:".length)),
     [selection],
   );
+  const selectedNodeIds = useMemo(
+    () => selection.filter(s => !s.startsWith("board:")),
+    [selection],
+  );
+  const selectedNodeIdsRef = useRef(selectedNodeIds);
+  selectedNodeIdsRef.current = selectedNodeIds;
+  const onStepSlideRef = useRef(onStepSlide);
+  onStepSlideRef.current = onStepSlide;
+  const wheelStepRef = useRef({ lastAt: 0 });
+  const stepByWheel = useCallback((deltaY: number) => {
+    if (!onStepSlideRef.current || Math.abs(deltaY) < 4) return;
+    const now = performance.now();
+    if (now - wheelStepRef.current.lastAt < 240) return;
+    wheelStepRef.current.lastAt = now;
+    onStepSlideRef.current(deltaY > 0 ? 1 : -1);
+  }, []);
   const selectedBoardIdSet = useMemo(() => new Set(selectedBoardIds), [selectedBoardIds]);
   const selectedBoardId = selectedBoardIds[0] ?? null;
   const selectedPageBoards = useMemo(
@@ -374,6 +397,11 @@ export function ArtboardCanvas({
           onLoaded: () => {
             syncBridgeMarks(id, bridge);
             if (pointingRef.current) bridge.pickMode(true);
+            const targetBoardId = id === "__focused__" ? focusedBoardRef.current?.id : id;
+            const curNodes = selectedNodeIdsRef.current;
+            if (curNodes.length > 0 && (!selectedBoardId || targetBoardId === selectedBoardId)) {
+              bridge.select(curNodes);
+            }
           },
           onError: () => undefined,
           onFocus: () => undefined,
@@ -392,15 +420,23 @@ export function ArtboardCanvas({
                 ? [`board:${ownerBoardId}`, ...ids]
                 : ids;
               selectRef.current(next);
+            } else if (ownerBoardId) {
+              selectRef.current([`board:${ownerBoardId}`]);
             }
           },
           onStageWheel: wheel => {
-            const stageBox = stageRef.current?.getBoundingClientRect();
-            const frameBox = iframe.getBoundingClientRect();
-            if (!stageBox) return;
-            const sx = frameBox.left - stageBox.left + wheel.clientX * cameraRef.current.zoom;
-            const sy = frameBox.top - stageBox.top + wheel.clientY * cameraRef.current.zoom;
-            zoomAtStageRef.current(wheel.deltaY, sx, sy);
+            if (wheel.ctrlKey || wheel.metaKey) {
+              const stageBox = stageRef.current?.getBoundingClientRect();
+              const frameBox = iframe.getBoundingClientRect();
+              if (!stageBox) return;
+              const sx = frameBox.left - stageBox.left + wheel.clientX * cameraRef.current.zoom;
+              const sy = frameBox.top - stageBox.top + wheel.clientY * cameraRef.current.zoom;
+              zoomAtStageRef.current(wheel.deltaY, sx, sy);
+              return;
+            }
+            if (viewModeRef.current === "focused" && boardRef.current.railMode === "filmstrip") {
+              stepByWheel(wheel.deltaY);
+            }
           },
           onStageKey: key => { if (key.code === "Space") setSpacePanning(key.down); },
         });
@@ -430,6 +466,30 @@ export function ArtboardCanvas({
   useEffect(() => {
     for (const [id, bridge] of bridgeMapRef.current) syncBridgeMarks(id, bridge);
   }, [commenting, threads, viewMode, activePage, focusedBoard?.id, syncBridgeMarks]);
+
+  // Synchronize host-side element selection (e.g. picking a node in the right inspector) into the slide iframe overlay.
+  useEffect(() => {
+    for (const [id, bridge] of bridgeMapRef.current) {
+      const targetBoardId = id === "__focused__" ? focusedBoard?.id : id;
+      const matchesBoard = !selectedBoardId || targetBoardId === selectedBoardId;
+      bridge.select(matchesBoard ? selectedNodeIds : []);
+    }
+  }, [selectedNodeIds, selectedBoardId, focusedBoard?.id, viewMode]);
+
+  // Mousewheel over the focused slide area switches slides cleanly (PowerPoint behavior).
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || viewMode !== "focused" || board.railMode !== "filmstrip" || editingBoardId) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
+      if (event.target instanceof Element && event.target.closest(".stage-artboard-editor")) return;
+      if (Math.abs(event.deltaY) < 4) return;
+      event.preventDefault();
+      stepByWheel(event.deltaY);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [viewMode, board.railMode, editingBoardId, stepByWheel]);
 
   // Register live preview forwarder so Blueprint Inspector 60fps preview patches respect optional `targetBoardId` scoping!
   const focusedBoardIdRef = useRef<string | null>(null);
@@ -830,13 +890,25 @@ export function ArtboardCanvas({
           handleRef={artboardEditorRef}
           value={editingMarkdown}
           scale={fullBleed ? 1 : camera.zoom}
+          toc={board.kind === "slides" ? "hidden" : "auto"}
           autoFocus
           ariaLabel={`Markdown editor for ${artboard.title}`}
           onChange={next => onChangeEditMarkdown?.(next)}
           onSave={() => onSaveEditBoard?.()}
           trailingToolbar={
             <span className="stage-artboard-editor-actions">
-              {artboard.docPath && <code className="stage-artboard-editor-path">{artboard.docPath}</code>}
+              {(editingSourceLabel || artboard.docPath) && <code className="stage-artboard-editor-path">{editingSourceLabel || artboard.docPath}</code>}
+              {onOpenFullSource && (
+                <Button
+                  size="small"
+                  minimal
+                  disabled={editingSaving}
+                  icon={<AppIcon name="fileCode" size={12} />}
+                  text="Open full file"
+                  title="Jump to this slide's exact line in the full Markdown editor"
+                  onClick={onOpenFullSource}
+                />
+              )}
               {editingDirty && <Tag minimal intent="warning">Unsaved</Tag>}
               {editingDirty && onDiscardEditBoard && (
                 <Button

@@ -883,8 +883,10 @@
   background: transparent;
 }
 
-.stage-filmstrip-card:focus-visible {
+button.stage-filmstrip-card.stage-rail-board-btn:focus,
+button.stage-filmstrip-card.stage-rail-board-btn:focus-visible {
   outline: none;
+  box-shadow: none;
 }
 
 .stage-filmstrip-num {
@@ -912,12 +914,9 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--line));
 }
 
-.stage-filmstrip-card[data-selected] .stage-filmstrip-frame {
-  box-shadow: 0 0 0 2px var(--accent);
-}
-
+.stage-filmstrip-card[data-selected] .stage-filmstrip-frame,
 .stage-filmstrip-card:focus-visible .stage-filmstrip-frame {
-  box-shadow: 0 0 0 2px var(--accent), 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 .stage-filmstrip-thumb {

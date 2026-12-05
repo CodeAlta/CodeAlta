@@ -4049,7 +4049,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         const tab = artifactTab({ folder: request.folder, title: request.title, project: project ? { id: project.id, path: project.path } : null, beside: request.beside });
         openFileLatest.current(tab);
       },
-      openArtifactFiles: (folder, _title, projId, entry) => {
+      openArtifactFiles: (folder, _title, projId, entry, line) => {
         const projects = currentSnapshot.current?.projects ?? [];
         const norm = (value: string) => value.replace(/[\\/]+$/u, "").replace(/\\/gu, "/").toLowerCase();
         const targetFolder = norm(folder);
@@ -4067,7 +4067,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             filePath = null;
           }
         }
-        openEditorLatest.current({ id: existing.id, path: existing.path }, { path: filePath, line: null, column: null, explorer: true });
+        openEditorLatest.current({ id: existing.id, path: existing.path }, { path: filePath, line: line ?? null, column: null, explorer: true });
       },
       renameArtifact: async (folder, title, description) => {
         const reply = await artifactsApi.rename({ expectedEpoch: epoch, folder, title, description: description ?? null });

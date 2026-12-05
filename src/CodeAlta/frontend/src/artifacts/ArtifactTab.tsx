@@ -562,10 +562,13 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const [editingSaving, setEditingSaving] = useState(false);
   const [editingLoading, setEditingLoading] = useState(false);
   const [editingError, setEditingError] = useState<string | null>(null);
+  const [editingSlideMeta, setEditingSlideMeta] = useState<Readonly<{ sourceFile: string; startLine: number; spanSha256: string }> | null>(null);
   const editingLoadGenRef = useRef(0);
   const editingMarkdownRef = useRef("");
   const editingSavedMarkdownRef = useRef("");
   const editingBaseRevisionRef = useRef("");
+  const editingSlideMetaRef = useRef<Readonly<{ sourceFile: string; startLine: number; spanSha256: string }> | null>(null);
+  editingSlideMetaRef.current = editingSlideMeta;
   const pendingEditBoardIdRef = useRef<string | null>(null);
   const artboardEditorRef = useRef<MarkdownEditorHandle | null>(null);
   const stageViewModeRef = useRef(stageViewMode);
@@ -585,6 +588,7 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     setEditingSaving(false);
     setEditingLoading(false);
     setEditingError(null);
+    setEditingSlideMeta(null);
     setSelection([]);
     setLastFocusedBoardId(null);
     boardInitializedRef.current = null;
@@ -942,33 +946,57 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     const cur = editingStateRef.current;
     if (!cur.editingBoardId || !cur.editingLoaded || cur.editingSaving || !cur.board) return false;
     const artboard = cur.board.artboards.find(b => b.id === cur.editingBoardId);
-    if (!artboard?.docId || !artboard.docKind) return false;
+    if (!artboard) return false;
+    const isSlideEdit = cur.board.kind === "slides";
+    if (!isSlideEdit && (!artboard.docId || !artboard.docKind)) return false;
     const targetBoardId = cur.editingBoardId;
     const savingText = artboardEditorRef.current?.getValue() ?? editingMarkdownRef.current;
     const baseRev = editingBaseRevisionRef.current || revisionOf.current;
     setEditingSaving(true);
     setEditingError(null);
     try {
-      const op = artboard.docKind === "notes" ? "upsert-artboard" : "upsert-doc";
-      const input = artboard.docKind === "notes"
+      const slideMeta = editingSlideMetaRef.current;
+      const op = isSlideEdit ? "set-slide-source" : (artboard.docKind === "notes" ? "upsert-artboard" : "upsert-doc");
+      const input = isSlideEdit
         ? {
-            id: artboard.id,
-            page: artboard.page,
-            title: artboard.title,
-            kind: "notes",
-            width: artboard.width,
-            height: artboard.height,
-            ...(artboard.mode ? { mode: artboard.mode } : {}),
+            slideId: artboard.id,
             markdown: savingText,
+            expectedSpanSha256: slideMeta?.spanSha256 ?? null,
           }
-        : { id: artboard.docId, markdown: savingText };
+        : artboard.docKind === "notes"
+          ? {
+              id: artboard.id,
+              page: artboard.page,
+              title: artboard.title,
+              kind: "notes",
+              width: artboard.width,
+              height: artboard.height,
+              ...(artboard.mode ? { mode: artboard.mode } : {}),
+              markdown: savingText,
+            }
+          : { id: artboard.docId, markdown: savingText };
       const reply = await runHostOperation(op, input, baseRev, true);
       if (reply.status === "ok") {
         if (editingStateRef.current.editingBoardId === targetBoardId) {
           editingBaseRevisionRef.current = reply.revision || revisionOf.current;
           editingSavedMarkdownRef.current = savingText;
+          if (isSlideEdit && typeof reply.output === "string") {
+            try {
+              const out = JSON.parse(reply.output) as { spanSha256?: string; sourceFile?: string };
+              if (out.spanSha256) {
+                setEditingSlideMeta(prev => ({
+                  sourceFile: out.sourceFile ?? prev?.sourceFile ?? artboard.sourceFile ?? "deck.md",
+                  startLine: prev?.startLine ?? 1,
+                  spanSha256: out.spanSha256!,
+                }));
+              }
+            } catch { /* ignore */ }
+          }
           // Only mark clean if the user has not typed further edits while the save was in flight.
-          setEditingDirty(editingMarkdownRef.current !== savingText);
+          const typedDuringSave = editingMarkdownRef.current !== savingText;
+          setEditingDirty(typedDuringSave);
+          reloadLatest.current(true);
+          return !typedDuringSave;
         }
         reloadLatest.current(true);
         return true;
@@ -991,7 +1019,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   saveEditArtboardRef.current = saveEditArtboard;
 
   const startEditArtboard = async (artboard: BoardArtboard) => {
-    if (!artboard.docId || !artboard.docKind || !host || !viewShown.current) return;
+    const curBoard = editingStateRef.current.board;
+    const isSlideEdit = curBoard?.kind === "slides";
+    if (!isSlideEdit && (!artboard.docId || !artboard.docKind)) return;
+    if (!host || !viewShown.current) return;
     const cur = editingStateRef.current;
     if (cur.editingSaving) return;
     if (cur.editingBoardId && cur.editingBoardId !== artboard.id && cur.editingLoaded) {
@@ -1012,11 +1043,35 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     setEditingLoading(true);
     setEditingDirty(false);
     setEditingError(null);
-    if (stageViewModeRef.current === "grid") setStageViewMode("board");
+    setEditingSlideMeta(null);
+    if (stageViewModeRef.current === "grid") setStageViewMode(isSlideEdit ? "focused" : "board");
     setActiveBoardPage(artboard.page);
     setSelection([`board:${artboard.id}`]);
     try {
       const loadRev = revisionOf.current;
+      if (isSlideEdit) {
+        const reply = await runHostOperation("get-slide-source", { slideId: artboard.id }, loadRev, false);
+        if (gen !== editingLoadGenRef.current) return;
+        if (reply.status !== "ok" || typeof reply.output !== "string") {
+          setEditingError(reply.message || "Could not load slide Markdown.");
+          setEditingLoading(false);
+          return;
+        }
+        const parsed = JSON.parse(reply.output) as { markdown?: string; sourceFile?: string; startLine?: number; spanSha256?: string };
+        const md = parsed.markdown ?? "";
+        editingMarkdownRef.current = md;
+        editingSavedMarkdownRef.current = md;
+        editingBaseRevisionRef.current = reply.revision || loadRev;
+        setEditingSlideMeta({
+          sourceFile: parsed.sourceFile || artboard.sourceFile || "deck.md",
+          startLine: parsed.startLine ?? 1,
+          spanSha256: parsed.spanSha256 ?? "",
+        });
+        setEditingMarkdown(md);
+        setEditingLoaded(true);
+        setEditingDirty(false);
+        return;
+      }
       const reply = await runHostOperation("get-model", {}, loadRev, false);
       if (gen !== editingLoadGenRef.current) return;
       if (reply.status !== "ok" || typeof reply.output !== "string") {
@@ -1066,6 +1121,24 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     setEditingDirty(false);
     setEditingLoading(false);
     setEditingError(null);
+    setEditingSlideMeta(null);
+  };
+
+  const openSlideInFullEditor = async (artboard: BoardArtboard) => {
+    if (!shell?.openArtifactFiles || !view) return;
+    if (editingSlideMeta && editingBoardId === artboard.id) {
+      shell.openArtifactFiles(view.folder, name, view.projectId ?? null, editingSlideMeta.sourceFile, editingSlideMeta.startLine);
+      return;
+    }
+    try {
+      const reply = await runHostOperation("get-slide-source", { slideId: artboard.id }, revisionOf.current, false);
+      if (reply.status === "ok" && typeof reply.output === "string") {
+        const parsed = JSON.parse(reply.output) as { sourceFile?: string; startLine?: number };
+        shell.openArtifactFiles(view.folder, name, view.projectId ?? null, parsed.sourceFile || artboard.sourceFile || "deck.md", parsed.startLine ?? 1);
+        return;
+      }
+    } catch { /* fall through to default deck.md */ }
+    shell.openArtifactFiles(view.folder, name, view.projectId ?? null, artboard.sourceFile || "deck.md", 1);
   };
 
   const exitEditArtboard = async () => {
@@ -1075,6 +1148,8 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     if (cur.editingLoaded && (cur.editingDirty || editingMarkdownRef.current !== editingSavedMarkdownRef.current)) {
       const ok = await saveEditArtboardRef.current();
       if (!ok) return;
+      // Re-check live buffer after async save so keystrokes typed during save are never discarded.
+      if (editingMarkdownRef.current !== editingSavedMarkdownRef.current) return;
     }
     discardEditArtboard();
   };
@@ -1514,7 +1589,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         onClick={openChatBeside}><span className="artifact-edit-ai-label">{t("Edit with AI")}</span></Button>}
       {!plain && shell?.openArtifactFiles && !view?.fromOutside && <Button variant="minimal" size="small" disabled={!view}
         icon={<AppIcon name="code" size={15} />} aria-label={t("Open files in editor")} title={t("Open files in editor")}
-        onClick={() => shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page)} />}
+        onClick={() => {
+          if (board?.kind === "slides" && focusedBoard) void openSlideInFullEditor(focusedBoard);
+          else shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page);
+        }} />}
       {!plain && <Button variant="minimal" size="small" active={commenting} disabled={!view} icon={<AppIcon name="chat" size={16} />} title={t("Comment this artifact")}
         onClick={() => commenting ? closeComments() : openComments()}>{threads && openThreads(threads) > 0 ? openThreads(threads) : undefined}</Button>}
       {view?.editor && <Button variant="minimal" size="small" active={editing && !commenting && !tweaking} icon={<AppIcon name="edit" size={16} />} aria-label={t("Editor")} title={t("Editor")}
@@ -1567,7 +1645,10 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       {!plain && shell && <PopoverNext placement="bottom-end" arrow={false} content={<Menu>
         {!view?.fromOutside && <MenuItem icon={<AppIcon name="edit" size={14} />} text={t("Rename…")} onClick={() => setRenaming(true)} />}
         {shell.openArtifactFiles && <MenuItem icon={<AppIcon name="code" size={14} />} text={t("Open files in editor")}
-          onClick={() => shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page)} />}
+          onClick={() => {
+            if (board?.kind === "slides" && focusedBoard) void openSlideInFullEditor(focusedBoard);
+            else shell.openArtifactFiles?.(view?.folder ?? folder, name, view?.projectId ?? null, page);
+          }} />}
         <MenuDivider />
         <MenuItem icon={<AppIcon name="trash" size={14} />} intent="danger" text={t("Delete…")} onClick={() => setDeleting(true)} />
       </Menu>}>
@@ -1631,9 +1712,13 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
       ))}
     </div>}
     {exporting && view && host && <ArtifactExport key={view.token} leaving={leaving} inProject={!!view.projectId && !view.fromOutside} onClose={() => setExporting(false)}
-      onExport={(format, includeReview, options, expectedRevision) => host.export(view, format, includeReview, options, expectedRevision)}
+      onExport={(format, includeReview, options, expectedRevision, attemptId) => host.export(view, format, includeReview, options, expectedRevision, attemptId)}
       onPreviewExport={host.previewExport ? (format, includeReview, options) => host.previewExport!(view, format, includeReview, options) : undefined}
-      onPush={(place, includeReview) => host.push(view, place, includeReview)}
+      onExportProgress={host.exportProgress ? () => host.exportProgress!(view) : undefined}
+      onCancelExport={host.exportCancel ? attemptId => host.exportCancel!(view, attemptId) : undefined}
+      onRevealExport={host.exportReveal ? filePath => host.exportReveal!(view, filePath) : undefined}
+      onOpenExport={host.exportOpen ? filePath => host.exportOpen!(view, filePath) : undefined}
+      onPush={(place, includeReview, attemptId) => host.push(view, place, includeReview, attemptId)}
       onDecide={(exportId, allow) => host.exportDecide(view, exportId, allow)} onRevisions={() => host.revisions(view)} onChanged={readLeaving} />}
     {kept && (broken || !view) && <div className="artifact-strip artifact-link" role="alert">
       <AppIcon name="warning" size={16} />
@@ -1904,18 +1989,27 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
                 editingSaving={editingSaving}
                 editingLoading={editingLoading}
                 editingError={editingError}
+                editingSourceLabel={editingSlideMeta ? `${editingSlideMeta.sourceFile}:${editingSlideMeta.startLine}` : null}
+                onOpenFullSource={board.kind === "slides" && shell?.openArtifactFiles && focusedBoard ? () => { void openSlideInFullEditor(focusedBoard); } : undefined}
                 artboardEditorRef={artboardEditorRef}
                 onStartEditBoard={stageAdapter?.supportsInlineDocEdit && !view.fromOutside ? b => { void startEditArtboard(b); } : undefined}
                 onChangeEditMarkdown={next => { editingMarkdownRef.current = next; setEditingMarkdown(next); setEditingDirty(next !== editingSavedMarkdownRef.current); }}
                 onSaveEditBoard={() => { void saveEditArtboard(); }}
                 onDiscardEditBoard={discardEditArtboard}
                 onExitEditBoard={() => { void exitEditArtboard(); }}
+                onStepSlide={board.railMode === "filmstrip" ? delta => { deckKeysRef.current?.step(delta); } : undefined}
               />
               {stageAdapter?.supportsSlideInsertBar && stageViewMode === "focused" && focusedBoard && !view.fromOutside && boundCanvas.onInsertBlock && (
                 <SlideInsertBar
                   slideId={focusedBoard.id}
                   busy={busy}
+                  editingMarkdown={editingBoardId === focusedBoard.id}
                   onInsert={kind => boundCanvas.onInsertBlock?.(focusedBoard.id, kind)}
+                  onToggleMarkdown={() => {
+                    if (editingBoardId === focusedBoard.id) void exitEditArtboard();
+                    else void startEditArtboard(focusedBoard);
+                  }}
+                  onOpenFullMarkdown={shell?.openArtifactFiles ? () => { void openSlideInFullEditor(focusedBoard); } : undefined}
                   onComment={() => { if (!commenting) openComments(); }}
                   onAskAi={shell ? openChatBeside : undefined}
                 />

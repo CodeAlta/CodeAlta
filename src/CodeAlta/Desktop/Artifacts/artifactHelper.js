@@ -510,22 +510,81 @@
     else if (area && frame) showArea(area);
     else if (drawn && frame) showArea(drawn);
     placeThreadMarks();
+    placeSelectionMarks();
   };
   addEventListener("scroll", follow, { passive: true, capture: true });
   addEventListener("resize", follow, { passive: true });
 
   // The selection: the elements the markup names with `data-alta-id`. A click of the person on one selects it, a
-  // click elsewhere selects nothing, and the window can set it. The elements selected carry `data-alta-selected`, and
+  // click elsewhere selects nothing, and the window can set it. The elements selected carry `data-alta-selected`,
+  // a crisp visual selection box is drawn in the helper overlay (never clipped by overflow or display:contents), and
   // the page is told (`codealta:selection`, with the ids) so that it shows them its own way.
   const selectable = id => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(id);
   let selected = [];
+  const selectionBoxes = [];
+  const elementBounds = element => {
+    const rect = element.getBoundingClientRect();
+    if (rect.width >= 1 && rect.height >= 1) return rect;
+    // Containers with `display: contents` have an empty rect: compute the union rect of visible descendants.
+    let minL = Infinity, minT = Infinity, maxR = -Infinity, maxB = -Infinity;
+    for (const child of element.children) {
+      const r = child.getBoundingClientRect();
+      if (r.width < 1 && r.height < 1) continue;
+      if (r.left < minL) minL = r.left;
+      if (r.top < minT) minT = r.top;
+      if (r.right > maxR) maxR = r.right;
+      if (r.bottom > maxB) maxB = r.bottom;
+    }
+    if (!Number.isFinite(minL)) return null;
+    return { left: minL, top: minT, width: maxR - minL, height: maxB - minT };
+  };
+  const clearSelectionMarks = () => {
+    while (selectionBoxes.length > 0) selectionBoxes.pop().box.remove();
+    tidy();
+  };
+  const placeSelectionMarks = () => {
+    for (const entry of selectionBoxes) {
+      if (!entry.element.isConnected) { entry.box.style.display = "none"; continue; }
+      const rect = elementBounds(entry.element);
+      if (!rect || rect.width < 1 || rect.height < 1) { entry.box.style.display = "none"; continue; }
+      entry.box.style.display = "block";
+      entry.box.style.left = (rect.left - 2) + "px";
+      entry.box.style.top = (rect.top - 2) + "px";
+      entry.box.style.width = (rect.width + 4) + "px";
+      entry.box.style.height = (rect.height + 4) + "px";
+    }
+  };
+  const drawSelectionMarks = () => {
+    clearSelectionMarks();
+    if (selected.length === 0) return;
+    const root = layer();
+    if (!root) return;
+    for (const element of document.querySelectorAll("[data-alta-selected]")) {
+      const id = element.getAttribute("data-alta-id") || "";
+      const box = document.createElement("div");
+      box.style.cssText = "position:fixed;z-index:0;pointer-events:none;box-sizing:border-box;border:2px solid #38bdf8;border-radius:4px;background:rgba(56,189,248,0.08);box-shadow:0 0 0 1px rgba(15,23,42,0.45);margin:0;padding:0;";
+      if (id) {
+        const tag = document.createElement("span");
+        tag.textContent = id;
+        tag.style.cssText = "position:absolute;left:-2px;top:-20px;padding:1px 6px;border-radius:3px 3px 3px 0;background:#0284c7;color:#ffffff;font:600 10px/16px system-ui,-apple-system,sans-serif;white-space:nowrap;letter-spacing:0.01em;box-shadow:0 1px 3px rgba(0,0,0,0.35);";
+        box.append(tag);
+      }
+      root.append(box);
+      selectionBoxes.push({ element, box });
+    }
+    placeSelectionMarks();
+  };
   const select = (ids, tell) => {
     const next = [];
     for (const id of Array.isArray(ids) ? ids.slice(0, 32) : []) if (selectable(id) && !next.includes(id)) next.push(id);
-    if (next.length === selected.length && next.every((id, index) => id === selected[index])) return;
+    if (next.length === selected.length && next.every((id, index) => id === selected[index])) {
+      placeSelectionMarks();
+      return;
+    }
     selected = next;
     for (const element of document.querySelectorAll("[data-alta-selected]")) element.removeAttribute("data-alta-selected");
     for (const element of document.querySelectorAll("[data-alta-id]")) if (next.includes(element.getAttribute("data-alta-id"))) element.setAttribute("data-alta-selected", "");
+    drawSelectionMarks();
     window.dispatchEvent(new CustomEvent("codealta:selection", { detail: { ids: next.slice() } }));
     if (tell) notify("artifact/selection.changed", { ids: next });
   };
@@ -643,11 +702,32 @@
     scrollTimer = setTimeout(() => { scrollTimer = 0; notify("artifact/scroll", { x: Math.round(window.scrollX), y: Math.round(window.scrollY) }); }, 250);
   }, { passive: true });
 
-  // Forward Ctrl/Meta+wheel (zoom/pinch) and Space key transitions to the host spatial stage so Interact mode never traps camera navigation.
+  // Returns true when an ancestor element between target and root can actually scroll vertically in the wheel direction.
+  function hasScrollableAncestor(target, deltaY) {
+    let el = target instanceof Element ? target : null;
+    while (el && el !== document.documentElement && el !== document.body) {
+      const style = getComputedStyle(el);
+      const oy = style.overflowY;
+      if ((oy === "auto" || oy === "scroll" || oy === "overlay") && el.scrollHeight > el.clientHeight + 2) {
+        if (deltaY > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+        if (deltaY < 0 && el.scrollTop > 1) return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  // Forward trusted Ctrl/Meta+wheel (zoom/pinch) and plain wheel on fixed non-scrollable canvases (such as Slides) to the host stage.
   addEventListener("wheel", event => {
-    if (!(event.ctrlKey || event.metaKey)) return;
-    event.preventDefault();
-    notify("artifact/stage.wheel", { deltaY: event.deltaY, deltaX: event.deltaX, clientX: event.clientX, clientY: event.clientY, ctrlKey: event.ctrlKey, metaKey: event.metaKey });
+    if (!event.isTrusted) return;
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      notify("artifact/stage.wheel", { deltaY: event.deltaY, deltaX: event.deltaX, clientX: event.clientX, clientY: event.clientY, ctrlKey: event.ctrlKey, metaKey: event.metaKey });
+      return;
+    }
+    if (document.documentElement.scrollHeight <= window.innerHeight + 2 && Math.abs(event.deltaY) >= 4 && !hasScrollableAncestor(event.target, event.deltaY)) {
+      notify("artifact/stage.wheel", { deltaY: event.deltaY, deltaX: event.deltaX, clientX: event.clientX, clientY: event.clientY, ctrlKey: false, metaKey: false });
+    }
   }, { passive: false, capture: true });
   addEventListener("keydown", event => {
     if (event.code === "Space" && !event.repeat && !editable(document.activeElement)) {

@@ -53,6 +53,8 @@ public sealed partial class SlidesArtifactType : IArtifactType
     public IReadOnlyList<ArtifactOperation> Operations { get; } =
     [
         new() { Name = "get-deck", Description = "Returns the compiled slide scene, sections, layouts, notes presence, and diagnostics.", ReadOnly = true, Handler = GetDeckAsync },
+        new() { Name = "get-slide-source", Description = "Returns the exact Markdown source slice and 1-based line numbers for a single slide.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"}},"required":["slideId"],"additionalProperties":false}""", Handler = GetSlideSourceAsync },
+        new() { Name = "set-slide-source", Description = "Replaces a single slide's Markdown source span with SHA-256 guard and exact undo.", Staged = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"markdown":{"type":"string"},"expectedSpanSha256":{"type":["string","null"]}},"required":["slideId","markdown"],"additionalProperties":false}""", Handler = SetSlideSourceAsync },
         new() { Name = "inspect", Description = "Returns inspector metadata for the selected slide (or deck master) including available layouts and themes.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"selection":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}""", Handler = InspectAsync },
         new() { Name = "check-deck", Description = "Runs structural, syntax, unmapped-slot, and asset lint checks on the deck.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"measureOverflow":{"type":"boolean","description":"Measure rendered slide canvas overflow in headless Chromium (default true)."}},"additionalProperties":false}""", Handler = CheckDeckAsync },
         new() { Name = "render-previews", Description = "Renders compiled slides to PNG images and labeled grid contact-sheet PNGs in a temporary directory for visual verification without modifying the deck.", ReadOnly = true, InputSchema = """{"type":"object","properties":{"slides":{"type":"array","items":{"type":"string"},"description":"Optional subset of slide IDs to render (default: all slides)."},"contactSheet":{"type":"boolean","description":"Compose labeled grid contact sheets (default: true)."},"columns":{"type":"integer","minimum":1,"maximum":4,"description":"Columns per contact sheet (default: 3)."},"perSheet":{"type":"integer","minimum":1,"maximum":16,"description":"Slides per contact sheet (default: 9)."},"scale":{"type":"number","minimum":0.25,"maximum":1.0,"description":"Render scale relative to canvas size (default: 0.5 for 960x540 thumbnails; use 1.0 for full 1920x1080)."},"stillMs":{"type":"number","minimum":0,"maximum":60000,"description":"Optional animation/shader seek position in milliseconds."}},"additionalProperties":false}""", Handler = RenderPreviewsAsync },
@@ -268,6 +270,7 @@ public sealed partial class SlidesArtifactType : IArtifactType
                 ["tone"] = slide.Tone,
                 ["mode"] = slide.Mode,
                 ["sourceFile"] = slide.SourceFile,
+                ["startLine"] = seg is not null && compiled.Ast.SourceFiles.TryGetValue(seg.SourceFile, out var segSrcBytes) ? ComputeStartLine(segSrcBytes, seg.ContentSpan.ByteOffset, seg.ContentSpan.ByteLength) : 1,
                 ["isIncluded"] = slide.IsIncluded,
                 ["hasNotes"] = slide.HasNotes,
                 ["notesMarkdown"] = slide.NotesMarkdown ?? string.Empty,
@@ -1307,6 +1310,215 @@ public sealed partial class SlidesArtifactType : IArtifactType
         => input is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
             ? prop.GetString()
             : null;
+
+    private static ValueTask<ArtifactOperationResult> GetSlideSourceAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var slideId = GetString(context.Input, "slideId");
+        if (string.IsNullOrWhiteSpace(slideId))
+            throw new ArtifactOperationException("slides.invalidInput", "`slideId` is required.");
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: false);
+        var seg = compiled.Ast.Segments.FirstOrDefault(s => string.Equals(s.SlideId, slideId, StringComparison.Ordinal))
+            ?? throw new ArtifactOperationException("slides.notFound", $"Slide `{slideId}` was not found.");
+        if (!compiled.Ast.SourceFiles.TryGetValue(seg.SourceFile, out var sourceBytes))
+            throw new ArtifactOperationException("slides.notFound", $"Source file `{seg.SourceFile}` was not found.");
+
+        var (editOffset, editLength) = ComputeEditableSlideSpan(sourceBytes, seg.ContentSpan.ByteOffset, seg.ContentSpan.ByteLength);
+        var sliceBytes = sourceBytes.AsSpan(editOffset, editLength);
+        var markdown = Utf8.GetString(sliceBytes);
+        var startLine = CountLinesBefore(sourceBytes, editOffset);
+        var endLine = startLine + CountNewlines(sliceBytes);
+        var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sliceBytes));
+
+        var payload = new JsonObject
+        {
+            ["slideId"] = seg.SlideId,
+            ["sourceFile"] = seg.SourceFile,
+            ["isIncluded"] = seg.IsIncluded,
+            ["startLine"] = startLine,
+            ["endLine"] = endLine,
+            ["byteOffset"] = editOffset,
+            ["byteLength"] = editLength,
+            ["spanSha256"] = sha,
+            ["markdown"] = markdown,
+        };
+        using var doc = JsonDocument.Parse(payload.ToJsonString());
+        return new(new ArtifactOperationResult { Output = doc.RootElement.Clone() });
+    }
+
+    private static ValueTask<ArtifactOperationResult> SetSlideSourceAsync(ArtifactOperationContext context, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var slideId = GetString(context.Input, "slideId");
+        if (string.IsNullOrWhiteSpace(slideId))
+            throw new ArtifactOperationException("slides.invalidInput", "`slideId` is required.");
+        if (context.Input is not { ValueKind: JsonValueKind.Object } obj
+            || !obj.TryGetProperty("markdown", out var mdProp)
+            || mdProp.ValueKind != JsonValueKind.String)
+        {
+            throw new ArtifactOperationException("slides.invalidInput", "`markdown` string is required.");
+        }
+
+        var nextMarkdown = mdProp.GetString() ?? string.Empty;
+        var expectedSha = GetString(context.Input, "expectedSpanSha256");
+        if (string.IsNullOrWhiteSpace(expectedSha))
+            throw new ArtifactOperationException("slides.invalidInput", "`expectedSpanSha256` is required.");
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: false);
+        var seg = compiled.Ast.Segments.FirstOrDefault(s => string.Equals(s.SlideId, slideId, StringComparison.Ordinal))
+            ?? throw new ArtifactOperationException("slides.notFound", $"Slide `{slideId}` was not found.");
+        if (!compiled.Ast.SourceFiles.TryGetValue(seg.SourceFile, out var sourceBytes))
+            throw new ArtifactOperationException("slides.notFound", $"Source file `{seg.SourceFile}` was not found.");
+
+        var (editOffset, editLength) = ComputeEditableSlideSpan(sourceBytes, seg.ContentSpan.ByteOffset, seg.ContentSpan.ByteLength);
+        var oldSlice = sourceBytes.AsSpan(editOffset, editLength).ToArray();
+        var actualSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(oldSlice));
+        if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+            throw new ArtifactOperationException("conflict.spanChanged", "Slide source changed concurrently; reload before saving.");
+
+        // Preserve target file's own line ending (important for included CRLF/LF files that differ from deck.md).
+        var eol = DetectFileLineEnding(sourceBytes, compiled.Ast.DefaultLineEnding);
+        // Leading/trailing blank separator lines around `---` stay outside [editOffset, editOffset + editLength)
+        // so editing a slide cannot accidentally drop separator padding and merge neighboring slides.
+        var normalized = nextMarkdown
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("\r", "\n", StringComparison.Ordinal)
+            .Trim('\n');
+        if (string.IsNullOrWhiteSpace(normalized))
+            throw new ArtifactOperationException("slides.invalidInput", "Slide Markdown cannot be empty.");
+        if (eol == "\r\n")
+            normalized = normalized.Replace("\n", "\r\n", StringComparison.Ordinal);
+
+        var newSlice = Utf8.GetBytes(normalized);
+        if (oldSlice.AsSpan().SequenceEqual(newSlice))
+        {
+            var unchangedPayload = new JsonObject
+            {
+                ["slideId"] = seg.SlideId,
+                ["sourceFile"] = seg.SourceFile,
+                ["spanSha256"] = actualSha,
+                ["changed"] = false,
+            };
+            using var unchangedDoc = JsonDocument.Parse(unchangedPayload.ToJsonString());
+            return new(new ArtifactOperationResult { Output = unchangedDoc.RootElement.Clone() });
+        }
+
+        var updatedBytes = new byte[sourceBytes.Length - editLength + newSlice.Length];
+        Buffer.BlockCopy(sourceBytes, 0, updatedBytes, 0, editOffset);
+        Buffer.BlockCopy(newSlice, 0, updatedBytes, editOffset, newSlice.Length);
+        Buffer.BlockCopy(sourceBytes, editOffset + editLength, updatedBytes, editOffset + newSlice.Length, sourceBytes.Length - (editOffset + editLength));
+
+        var fullPath = ArtifactPath.Combine(context.Folder, seg.SourceFile);
+        var originalFileBytes = File.ReadAllBytes(fullPath);
+        File.WriteAllBytes(fullPath, updatedBytes);
+        SlidesCompileResult recompiled;
+        try
+        {
+            recompiled = SlidesCompiler.Compile(context.Folder, writeOutputs: false);
+            // Reject any edit that collapses/absorbs neighboring slides (e.g. an unclosed fence or malformed header).
+            if (recompiled.Ast.Segments.Count < compiled.Ast.Segments.Count)
+            {
+                File.WriteAllBytes(fullPath, originalFileBytes);
+                throw new ArtifactOperationException("slides.invalidInput", "Slide edit would merge or drop a neighboring slide (check for unclosed code/container fences).");
+            }
+            recompiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        }
+        catch (ArtifactOperationException)
+        {
+            throw;
+        }
+        catch
+        {
+            File.WriteAllBytes(fullPath, originalFileBytes);
+            throw;
+        }
+
+        var newSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(newSlice));
+
+        var inversePayload = new JsonObject
+        {
+            ["sourceFile"] = seg.SourceFile,
+            ["byteOffset"] = editOffset,
+            ["deleteLength"] = newSlice.Length,
+            ["expectedSpanSha256"] = newSha,
+            ["replacementBase64"] = Convert.ToBase64String(oldSlice),
+            ["label"] = $"Undo edit slide {seg.SlideId}",
+        };
+        using var undoDoc = JsonDocument.Parse(inversePayload.ToJsonString());
+        var undoOp = new ArtifactUndoOperation("patch-span", undoDoc.RootElement.Clone(), $"Undo edit slide {seg.SlideId}");
+
+        var outPayload = new JsonObject
+        {
+            ["slideId"] = seg.SlideId,
+            ["sourceFile"] = seg.SourceFile,
+            ["spanSha256"] = newSha,
+            ["changed"] = true,
+        };
+        using var outDoc = JsonDocument.Parse(outPayload.ToJsonString());
+        return new(new ArtifactOperationResult
+        {
+            Changed = [seg.SourceFile],
+            Output = outDoc.RootElement.Clone(),
+            Undo = undoOp,
+            Diagnostics = recompiled.Diagnostics,
+        });
+    }
+
+    /// <summary>
+    /// Computes the editable byte slice inside a slide's content span, keeping UTF-8 BOM and leading/trailing
+    /// blank separator newlines around `---` boundaries outside the editable region so saving never breaks deck splitting.
+    /// </summary>
+    private static (int Offset, int Length) ComputeEditableSlideSpan(byte[] sourceBytes, int byteOffset, int byteLength)
+    {
+        var start = Math.Clamp(byteOffset, 0, sourceBytes.Length);
+        var end = Math.Clamp(byteOffset + byteLength, start, sourceBytes.Length);
+        // Preserve leading UTF-8 BOM outside the editable slice (common in standalone included slide files).
+        if (start == 0 && end >= 3 && sourceBytes[0] == 0xEF && sourceBytes[1] == 0xBB && sourceBytes[2] == 0xBF)
+            start = 3;
+        while (start < end && (sourceBytes[start] == (byte)'\r' || sourceBytes[start] == (byte)'\n'))
+            start++;
+        while (end > start && (sourceBytes[end - 1] == (byte)'\r' || sourceBytes[end - 1] == (byte)'\n'))
+            end--;
+        return (start, end - start);
+    }
+
+    private static string DetectFileLineEnding(byte[] sourceBytes, string fallback)
+    {
+        for (var i = 0; i < sourceBytes.Length; i++)
+        {
+            if (sourceBytes[i] == (byte)'\n')
+                return i > 0 && sourceBytes[i - 1] == (byte)'\r' ? "\r\n" : "\n";
+        }
+        return fallback;
+    }
+
+    private static int CountLinesBefore(byte[] sourceBytes, int byteOffset)
+    {
+        var pos = Math.Clamp(byteOffset, 0, sourceBytes.Length);
+        var line = 1;
+        for (var i = 0; i < pos; i++)
+        {
+            if (sourceBytes[i] == (byte)'\n') line++;
+        }
+        return line;
+    }
+
+    private static int ComputeStartLine(byte[] sourceBytes, int byteOffset, int byteLength)
+    {
+        var (start, _) = ComputeEditableSlideSpan(sourceBytes, byteOffset, byteLength);
+        return CountLinesBefore(sourceBytes, start);
+    }
+
+    private static int CountNewlines(ReadOnlySpan<byte> slice)
+    {
+        var count = 0;
+        for (var i = 0; i < slice.Length; i++)
+        {
+            if (slice[i] == (byte)'\n') count++;
+        }
+        return count;
+    }
 
     private static bool? GetBool(JsonElement? input, string name)
         => input is { ValueKind: JsonValueKind.Object } obj && obj.TryGetProperty(name, out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False

@@ -297,7 +297,7 @@ test("StageHostAdapter decouples ArtifactTab from hardcoded typeId branches and 
   assert.equal(ds.supportsPresent, false);
   assert.equal(ds.supportsInlineDocEdit, true);
   assert.equal(slides.supportsPresent, true);
-  assert.equal(slides.supportsInlineDocEdit, false);
+  assert.equal(slides.supportsInlineDocEdit, true);
 
   const calls: Array<{ op: string; input: Record<string, unknown> }> = [];
   const selections: Array<readonly string[]> = [];
