@@ -444,14 +444,20 @@ public sealed partial class SessionRuntimeService
     // made now, since a sandbox grants a folder that exists as it starts.
     // The scratchpad files a session wrote before it was sandboxed, in the scratchpad of every session: its sandbox reads
     // them, and does not write them, so that it goes on in its own folder with what it wrote down before. They are known
-    // by the end of their name, the mark the Session Context gives the scratchpad file of the session.
+    // by the end of their name, the mark the Session Context gives the scratchpad file of the session: six characters
+    // of a hash of its id, which no file says more about. A fork is told the mark of the session it comes from, whose
+    // files are also those that session and its other forks write: a sandboxed fork reads none of them.
     private IReadOnlyList<string> EarlierScratchpadFiles(string sessionId)
     {
-        var named = _entries.TryGetValue(sessionId, out var attached) ? attached.ForkedFrom?.RootSessionId ?? sessionId : sessionId;
+        if (_entries.TryGetValue(sessionId, out var attached) && attached.ForkedFrom is not null)
+        {
+            return [];
+        }
+
         try
         {
             return Directory.Exists(ScratchpadRoot)
-                ? [.. Directory.EnumerateFiles(ScratchpadRoot, $"*-{SystemPrompts.SystemPromptBuilder.ScratchpadMark(named)}.md", SearchOption.TopDirectoryOnly)]
+                ? [.. Directory.EnumerateFiles(ScratchpadRoot, $"*-{SystemPrompts.SystemPromptBuilder.ScratchpadMark(sessionId)}.md", SearchOption.TopDirectoryOnly)]
                 : [];
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

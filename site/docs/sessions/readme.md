@@ -331,5 +331,5 @@ When you give an agent many instructions at once, such as a list of tasks, it fi
 
 - The file is the agent's own record: it is not part of your project and is never committed.
 - A developer instance (`--dev`) uses `~/.alta/dev/scratchpad/` instead.
-- A [sandboxed](sandbox.md) session writes it in a folder of its own, `~/.alta/scratchpad/sandbox/<session-id>/`. Of the rest of the scratchpad, it only reads the files it wrote itself before it was sandboxed.
+- A [sandboxed](sandbox.md) session writes it in a folder of its own, `~/.alta/scratchpad/sandbox/<session-id>/`. Of the rest of the scratchpad, it only reads the files named for it, those it wrote before it was sandboxed; a fork, which shares the file of the session it comes from, reads none.
 - Scratchpads are temporary: by default, CodeAlta removes at startup the files of the scratchpad not changed for a week. See [Storage](../workspace/settings.md#storage) for this cleanup and for the deletion of inactive sessions.

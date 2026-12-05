@@ -700,6 +700,28 @@ public sealed class SessionSandboxTests
             "neither the file of another session nor the scratchpad of every session is granted");
     }
 
+    // A fork is told the scratchpad file of the session it comes from, which that session and its other forks go on
+    // writing: the sandbox of a fork reads none of the files with that mark, nor a file with a mark of its own id.
+    [TestMethod]
+    public async Task ASandboxedFork_ReadsNoScratchpadFileOfTheSessionItComesFrom()
+    {
+        var backend = new InProcessBackend();
+        await using var f = await Fixture.CreateAsync(backend);
+        await f.CreateSessionAsync("s");
+        await f.CreateSessionAsync("fork", f.Project, forkOf: "s");
+        var root = Directory.CreateDirectory(f.Runtime.ScratchpadRoot).FullName;
+        static string Mark(string id) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id)), 0, 3);
+        File.WriteAllText(Path.Combine(root, $"2026-12-01-long-request-{Mark("s")}.md"), "of the session, written after the fork too");
+        File.WriteAllText(Path.Combine(root, $"2026-12-01-long-request-{Mark("fork")}.md"), "of nobody");
+        f.WriteConfig("[sandbox]\nall_sessions = \"workspace\"\n");
+
+        Assert.IsTrue((await f.RoutedTools("fork").CallAsync("list_dir", new { path = f.Project.ProjectPath })).Success);
+
+        var policy = backend.Starts.Single();
+        Assert.IsFalse(policy.ReadOnly.Concat(policy.ReadWrite).Any(path => path.StartsWith(root, StringComparison.OrdinalIgnoreCase) && !path.Contains("sandbox", StringComparison.OrdinalIgnoreCase)),
+            "no file of the scratchpad of every session is granted to a fork");
+    }
+
     // The folders a profile adds for writing are written by the file tools as by the commands: the worker of the sandbox
     // was told the folders of the session alone, and refused them to write_file while a command wrote them.
     [TestMethod]
@@ -1225,16 +1247,18 @@ public sealed class SessionSandboxTests
 
         public Task CreateSessionAsync(string id) => CreateSessionAsync(id, Project);
 
-        public async Task CreateSessionAsync(string id, ProjectDescriptor project)
+        public async Task CreateSessionAsync(string id, ProjectDescriptor project, string? forkOf = null)
         {
+            var origin = forkOf is null ? null : new CodeAlta.Agent.Runtime.AgentSessionForkOrigin { SessionId = forkOf, RootSessionId = forkOf, ForkedAt = CreatedAt, CountedFrom = CreatedAt };
             var session = new SessionViewDescriptor
             {
                 SessionId = id, Kind = SessionViewKind.ProjectSession, ProviderId = "codex", ProviderKey = "codex", ProjectRef = project.Id,
                 WorkingDirectory = project.ProjectPath, Title = id, Status = SessionViewStatus.Active, CreatedAt = CreatedAt, UpdatedAt = CreatedAt, LastActiveAt = CreatedAt,
+                ForkedFrom = origin,
             };
             await Journal.EnsureHeaderAsync(session);
             await Journal.CreateSessionStore().UpsertSessionAsync(new() { SessionId = id, ProviderId = new("codex"), ProviderKey = "codex", ProtocolFamily = "codex",
-                WorkingDirectory = project.ProjectPath, Title = id, CreatedAt = CreatedAt, UpdatedAt = CreatedAt });
+                WorkingDirectory = project.ProjectPath, Title = id, CreatedAt = CreatedAt, UpdatedAt = CreatedAt, ForkedFrom = origin });
             await Journal.AppendStateAsync(session, new SessionViewLocalState { ProviderKey = "codex" });
         }
 
