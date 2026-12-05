@@ -32,7 +32,7 @@ export const pluginUi = {
     if (request.commandId !== "welcome-command") throw new Error("Home invoked an unrelated plugin");
     queued.push({ kind: "open", pluginKey: landing.pluginKey, canvasId: landing.id, spaceId: request.spaceId, projectId: null, sessionId: null, key: null,
       focus: true, title: landing.title, icon: landing.icon, package: null, actions: null, html: null, instanceId: null, revision: null,
-      connection: null, frames: null, reason: null, script: null, scriptProblem: null, state: null, statusText: null, placement: null });
+      connection: null, frames: null, reason: null, script: null, scriptProblem: null, layout: null, state: null, statusText: null, placement: null });
     wake();
     return { status: "started" };
   },
@@ -48,7 +48,7 @@ export const canvases = {
   open: async (request: CanvasOpenRequest) => {
     fixture.opens.push(request);
     return { status: "ok", instanceId: "welcome-instance", title: "Welcome", statusText: null, html: "<p>Welcome fixture</p>", actions: false,
-      revision: 1, package: null, icon: "house", iconData: null, script: null, scriptProblem: null, input: null };
+      revision: 1, package: null, icon: "house", iconData: null, script: null, scriptProblem: null, input: null, layout: null };
   },
   visible: async () => ({ status: "ok" }),
   close: async () => ({ status: "ok" }),

@@ -53,6 +53,15 @@ export default function Dashboard() {
 - Export a **default React component** (preferred), or `mount(root, alta)` returning an optional cleanup function, synchronously or asynchronously. If both exist, the default component wins. The script is given alongside the C# view's HTML, never as a `<script>` inside that HTML.
 - A default component replaces the HTML; a mount function fills its fragment. Replacing that fragment ends the old mount and runs it again. A reload replaces either form; `alta.closed` aborts and cleanup runs. Clear timers, observers and subscriptions; do not keep instance state in module globals.
 - `useAlta()` works only inside the component tree CodeAlta renders for the script; a separately created React root does not inherit that context. There is no global `alta`. Call hooks from components/custom hooks, not `mount` or event handlers.
+- **Size of a canvas.** A canvas is a document: a column at most 1180 px wide, with margins, in a tab that scrolls. When its C# view has `Layout = PluginCanvasLayout.Fill`, the element that holds the component (the `root` of `mount`) has the width and height of the tab, without margins, in any pane, and the tab does not scroll. Fill it with `height: 100%`, or with `position: absolute; inset: 0`, and scroll inside what you draw:
+
+  ```js
+  export default function Scene() {
+      return html`<div style=${{ height: "100%", overflow: "auto" }}>…</div>`;
+  }
+  ```
+
+  Do not compute a height from `window.innerHeight`: a tab can be in a pane that does not reach the bottom of the window.
 - Hidden is not closed: pause work with `useVisible()`/`alta.visible`. Hooks handle RPC visibility; read `const visible = useVisible()` before early returns and pass `visible=${visible}` to a chart. Timeline scripts start when first shown. Landing cards have no script.
 
 ## Hooks and RPC

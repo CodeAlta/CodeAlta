@@ -37,8 +37,8 @@ const api: CanvasApi = {
     state.evicted = false;
     if (state.holdOpens) await new Promise<void>(resolve => state.held.push(resolve));
     return scenario.status === "ok"
-      ? { status: "ok", instanceId: "instance-1", title: scenario.title, statusText: scenario.statusText, html: scenario.html, actions: true, revision: scenario.revision, package: "plugin:global:board", icon: "list-checks", iconData: null, script: scenario.script, scriptProblem: scenario.scriptProblem, input: scenario.input }
-      : { status: scenario.status, instanceId: null, title: scenario.title, statusText: null, html: null, actions: false, revision: 0, package: "plugin:global:board", icon: "list-checks", iconData: null, script: null, scriptProblem: null, input: null };
+      ? { status: "ok", instanceId: "instance-1", title: scenario.title, statusText: scenario.statusText, html: scenario.html, actions: true, revision: scenario.revision, package: "plugin:global:board", icon: "list-checks", iconData: null, script: scenario.script, scriptProblem: scenario.scriptProblem, input: scenario.input, layout: null }
+      : { status: scenario.status, instanceId: null, title: scenario.title, statusText: null, html: null, actions: false, revision: 0, package: "plugin:global:board", icon: "list-checks", iconData: null, script: null, scriptProblem: null, input: null, layout: null };
   },
   visible: async request => { state.calls.push(`visible:${request.visible}`); return { status: state.evicted ? "unknown" : "ok" }; },
   close: async () => ({ status: "ok" }),

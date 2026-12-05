@@ -17,7 +17,7 @@ const state = { opens: 0, closes: 0, batches: [] as string[][], acks: [] as numb
 const waiting: ((result: IteratorResult<CanvasEvent>) => void)[] = [];
 const queued: CanvasEvent[] = [];
 const blank = { actions: null, canvasId: null, focus: false, html: null, icon: null, instanceId: "instance-1", key: null, package: null, pluginKey: null, projectId: null, revision: null,
-  script: null, scriptProblem: null, sessionId: null, spaceId: null, state: null, statusText: null, title: null, connection: null, frames: null, reason: null };
+  script: null, scriptProblem: null, layout: null, sessionId: null, spaceId: null, state: null, statusText: null, title: null, connection: null, frames: null, reason: null };
 const push = (event: Partial<CanvasEvent> & { kind: string }) => {
   const full = { ...blank, ...event } as CanvasEvent;
   const next = waiting.shift();
@@ -38,7 +38,7 @@ const pump = () => {
 
 const api: CanvasApi = {
   list: async () => ({ status: "ok", canvases: [] }),
-  open: async () => { state.opens++; return { status: "ok", instanceId: "instance-1", title: "Board", statusText: null, html: "<p>skeleton</p>", actions: false, revision: 1, package: "plugin:global:board", icon: "layers", iconData: null, script: (fixture.script), scriptProblem: null, input: null }; },
+  open: async () => { state.opens++; return { status: "ok", instanceId: "instance-1", title: "Board", statusText: null, html: "<p>skeleton</p>", actions: false, revision: 1, package: "plugin:global:board", icon: "layers", iconData: null, script: (fixture.script), scriptProblem: null, input: null, layout: fixture.layout }; },
   visible: async () => ({ status: "ok" }),
   close: async () => ({ status: "ok" }),
   closeSpace: async () => ({ status: "ok" }),
@@ -91,6 +91,8 @@ const tab: FileTab = canvasTab({ pluginKey: "builtin:board", canvasId: "board", 
 
 const fixture = {
   state, script: "/plugin/k/one/board.js" as string | null, push,
+  /** The layout the host gives the tab when it opens: `fill`, or null for a document. */
+  layout: null as string | null,
   /** Under StrictMode, as in the application: React then runs each effect of a new component twice. */
   render(options: { visible?: boolean } = {}) {
     flushSync(() => root.render(createElement(StrictMode, null, createElement(CanvasPanel, {

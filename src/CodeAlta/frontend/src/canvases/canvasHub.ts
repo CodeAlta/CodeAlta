@@ -33,7 +33,9 @@ export type CanvasOpenRequest = Readonly<{
 export type CanvasInstanceEvent =
   | Readonly<{ kind: "update"; revision: number; html: string | null; title: string | null; statusText: string | null; actions: boolean | null; state: string | null;
     /** The module that draws the tab after a reload of the plugin: empty for none, null when the event does not say. */
-    script: string | null; scriptProblem: string | null }>
+    script: string | null; scriptProblem: string | null;
+    /** How the tab lays out the content after a reload of the plugin: `fill`, empty for a document, null when the event does not say. */
+    layout: "fill" | "" | null }>
   | Readonly<{ kind: "state"; state: string }>
   | Readonly<{ kind: "closed" }>;
 
@@ -85,14 +87,15 @@ export function readInstanceEvent(event: CanvasEvent): { instanceId: string; eve
   return { instanceId, event: { kind: "update", revision: event.revision, html, title, statusText, actions: typeof event.actions === "boolean" ? event.actions : null,
     state: typeof event.state === "string" && event.state.length <= 64 ? event.state : null,
     script: typeof event.script === "string" && event.script.length <= 2048 ? event.script : null,
-    scriptProblem: typeof event.scriptProblem === "string" && event.scriptProblem.length <= 600 ? event.scriptProblem : null } };
+    scriptProblem: typeof event.scriptProblem === "string" && event.scriptProblem.length <= 600 ? event.scriptProblem : null,
+    layout: event.layout === "fill" || event.layout === "" ? event.layout : null } };
 }
 
 // What the second update says wins; what it does not say stays.
 function mergeUpdates(older: Extract<CanvasInstanceEvent, { kind: "update" }>, newer: Extract<CanvasInstanceEvent, { kind: "update" }>): Extract<CanvasInstanceEvent, { kind: "update" }> {
   return { kind: "update", revision: Math.max(older.revision, newer.revision), html: newer.html ?? older.html, title: newer.title ?? older.title,
     statusText: newer.statusText ?? older.statusText, actions: newer.actions ?? older.actions, state: newer.state ?? older.state,
-    script: newer.script ?? older.script, scriptProblem: newer.scriptProblem ?? older.scriptProblem };
+    script: newer.script ?? older.script, scriptProblem: newer.scriptProblem ?? older.scriptProblem, layout: newer.layout ?? older.layout };
 }
 
 /**
@@ -273,7 +276,7 @@ export function createCanvasHub(api: CanvasApi, timers: Timers = { set: (run, mi
     /** Opens the instance a tab shows. A host that cannot answer is `unavailable`. */
     async open(request: Readonly<{ pluginKey: string; canvasId: string; spaceId: string | null; projectId: string | null; sessionId: string | null; key: string | null; visible: boolean }>): Promise<CanvasOpenResponse> {
       const host = epoch;
-      if (!host) return { status: "unavailable", instanceId: null, title: null, statusText: null, html: null, actions: false, revision: 0, package: null, icon: null, iconData: null, script: null, scriptProblem: null, input: null };
+      if (!host) return { status: "unavailable", instanceId: null, title: null, statusText: null, html: null, actions: false, revision: 0, package: null, icon: null, iconData: null, script: null, scriptProblem: null, input: null, layout: null };
       // A window that restores many tabs at once asks more at a time than the host serves: a call the host turned away for that is made again.
       for (let attempt = 1; ; attempt++) {
         try {
@@ -289,7 +292,7 @@ export function createCanvasHub(api: CanvasApi, timers: Timers = { set: (run, mi
         }
       }
 
-      return { status: "unavailable", instanceId: null, title: null, statusText: null, html: null, actions: false, revision: 0, package: null, icon: null, iconData: null, script: null, scriptProblem: null, input: null };
+      return { status: "unavailable", instanceId: null, title: null, statusText: null, html: null, actions: false, revision: 0, package: null, icon: null, iconData: null, script: null, scriptProblem: null, input: null, layout: null };
     },
     /**
      * Says whether a tab shows an instance. The answer is the one of the host: `ok`, or `unknown` when it has no such instance any more (it closes

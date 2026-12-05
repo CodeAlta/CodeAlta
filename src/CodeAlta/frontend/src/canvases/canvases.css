@@ -1,6 +1,11 @@
 /* The tab of a canvas: the fragment of a plugin, or the placeholder that says why there is none. */
 .canvas-panel { height: 100%; min-width: 0; min-height: 0; overflow: auto; background: var(--bg); outline: none; }
 .canvas-panel > .canvas-html { box-sizing: border-box; max-width: 1180px; margin-inline: auto; padding: 18px 24px 28px; font-size: 13px; }
+/* A canvas that fills its tab (PluginCanvasLayout.Fill): its content has the whole width and height of the tab, whatever the pane it is in, and
+   anchors what it places itself. The tab does not scroll, by the wheel or by a focus: what is larger scrolls inside the content. A web view
+   without `clip` hides what is larger, which a focus could still scroll. */
+.canvas-panel[data-layout="fill"] { overflow: hidden; overflow: clip; }
+.canvas-panel[data-layout="fill"] > .canvas-html { position: relative; max-width: none; height: 100%; margin: 0; padding: 0; }
 .canvas-panel .canvas-html :is(h1, h2) { margin: 14px 0 8px; font-size: 18px; font-weight: 650; }
 .canvas-panel .canvas-html h3 { margin: 12px 0 6px; font-size: 14px; }
 

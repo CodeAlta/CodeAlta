@@ -34,6 +34,15 @@ public sealed class PluginCanvasContractTests
     }
 
     [TestMethod]
+    public void AView_IsADocumentUnlessItAsksForTheWholeTab()
+    {
+        Assert.AreEqual(PluginCanvasLayout.Document, new PluginCanvasView().Layout);
+        Assert.AreEqual(PluginCanvasLayout.Document, PluginCanvasView.Html("<p>a</p>").Layout);
+        Assert.AreEqual(PluginCanvasLayout.Document, PluginCanvasView.Rendered((_, _) => ValueTask.FromResult("<p>a</p>")).Layout);
+        Assert.AreEqual(PluginCanvasLayout.Fill, (PluginCanvasView.Html("<p>a</p>") with { Layout = PluginCanvasLayout.Fill }).Layout);
+    }
+
+    [TestMethod]
     public void ActionResults_SayWhatTheTabDoesNext()
     {
         Assert.IsNull(PluginCanvasActionResult.KeepOpen.Html);

@@ -24,17 +24,19 @@ type View = Readonly<{
   html: string; title: string | null; statusText: string | null; actions: boolean;
   /** The module of the plugin that draws the tab, its path on the origin of the application, or null for a fragment alone. */
   script: string | null; scriptProblem: string | null; input: string | null;
+  /** The content fills the tab (`PluginCanvasLayout.Fill`) instead of being laid out as a document. */
+  fill: boolean;
 }>;
 
 type Change =
   | Readonly<{ kind: "opening" }>
   | Readonly<{ kind: "opened"; instanceId: string; revision: number; html: string; title: string | null; statusText: string | null; actions: boolean;
-    script: string | null; scriptProblem: string | null; input: string | null }>
+    script: string | null; scriptProblem: string | null; input: string | null; fill: boolean }>
   | Readonly<{ kind: "refused"; phase: Exclude<Phase, "loading" | "ready"> }>
   | Readonly<{ kind: "event"; event: CanvasInstanceEvent }>
   | Readonly<{ kind: "html"; html: string; revision: number }>;
 
-const initial: View = { phase: "loading", instanceId: null, revision: 0, htmlRevision: 0, html: "", title: null, statusText: null, actions: false, script: null, scriptProblem: null, input: null };
+const initial: View = { phase: "loading", instanceId: null, revision: 0, htmlRevision: 0, html: "", title: null, statusText: null, actions: false, script: null, scriptProblem: null, input: null, fill: false };
 
 /** The phase that a refusal of the host leaves a tab in. */
 export function refusedPhase(status: string): Exclude<Phase, "loading" | "ready"> {
@@ -51,7 +53,7 @@ export function canvasView(view: View, change: Change): View {
   switch (change.kind) {
     case "opening": return view.phase === "ready" ? view : { ...initial, phase: "loading", title: view.title };
     case "opened": return { phase: "ready", instanceId: change.instanceId, revision: change.revision, htmlRevision: change.revision, html: change.html, title: change.title, statusText: change.statusText, actions: change.actions,
-      script: change.script, scriptProblem: change.scriptProblem, input: change.input };
+      script: change.script, scriptProblem: change.scriptProblem, input: change.input, fill: change.fill };
     case "refused": return { ...initial, phase: change.phase, title: view.title };
     case "html": return view.phase === "ready" && change.revision >= view.htmlRevision ? { ...view, html: change.html, htmlRevision: change.revision } : view;
     case "event": {
@@ -66,7 +68,8 @@ export function canvasView(view: View, change: Change): View {
       return { phase: "ready", instanceId: view.instanceId, revision: event.revision, htmlRevision: fragment ? event.revision : view.htmlRevision, html: fragment ? event.html : view.html,
         title: event.title ?? view.title, statusText: event.statusText === null ? view.statusText : event.statusText === "" ? null : event.statusText, actions: event.actions ?? view.actions,
         script: event.script === null ? view.script : event.script === "" ? null : event.script,
-        scriptProblem: event.scriptProblem === null ? view.scriptProblem : event.scriptProblem === "" ? null : event.scriptProblem, input: view.input };
+        scriptProblem: event.scriptProblem === null ? view.scriptProblem : event.scriptProblem === "" ? null : event.scriptProblem, input: view.input,
+        fill: event.layout === null ? view.fill : event.layout === "fill" };
     }
   }
 }
@@ -145,7 +148,7 @@ export function CanvasPanel({ tab, spaceId, hub, visible, active, onActivate, on
       opened = reply.instanceId;
       latest.current.onInstance?.(reply.instanceId);
       change({ kind: "opened", instanceId: reply.instanceId, revision: reply.revision, html: reply.html ?? "", title: reply.title, statusText: reply.statusText, actions: reply.actions,
-        script: reply.script ?? null, scriptProblem: reply.scriptProblem ?? null, input: reply.input ?? null });
+        script: reply.script ?? null, scriptProblem: reply.scriptProblem ?? null, input: reply.input ?? null, fill: reply.layout === "fill" });
       latest.current.onLook({ ...reply.title ? { title: reply.title } : {}, status: reply.statusText, ...reply.icon ? { icon: reply.icon } : {}, ...reply.package ? { plugin: reply.package } : {} });
       // The plugin closed the instance: its tab goes with it. A tab that is still there afterwards was asked for again by the plugin in the
       // same breath, so the window kept it: it asks for the instance the plugin has now. A tab that went away asks for nothing.
@@ -214,7 +217,9 @@ export function CanvasPanel({ tab, spaceId, hub, visible, active, onActivate, on
   // The Markdown of the canvas (its relative links, the data files of its charts) starts from the folder of its session, or of its project.
   const linkScope = useMemo(() => sessionId ? { sessionId } : projectId ? { projectId } : null, [projectId, sessionId]);
   const scriptInput = useMemo(() => { try { return view.input ? JSON.parse(view.input) as unknown : null; } catch { return null; } }, [view.input]);
-  return <div className="canvas-panel" data-phase={view.phase} data-visible={visible} data-active={active} tabIndex={-1} onFocusCapture={onActivate} onPointerDownCapture={onActivate}>
+  // A canvas that fills its tab gives its content the whole tab; the placeholders of a tab without content stay as they are.
+  return <div className="canvas-panel" data-phase={view.phase} data-layout={view.phase === "ready" && view.fill ? "fill" : undefined} data-visible={visible} data-active={active} tabIndex={-1}
+    onFocusCapture={onActivate} onPointerDownCapture={onActivate}>
     {view.phase === "ready"
       ? <ScopedMarkdown scope={linkScope}><PluginHtml className="canvas-html" html={drawn.html} pluginKey={pluginKey} pane={pane} onAction={view.actions ? onAction : undefined}
         script={{ path: drawn.script, problem: drawn.problem, visible, tab: scriptTab, load: loadScript, rpc, context: { canvasId, instanceId: view.instanceId, spaceId, key, input: scriptInput } }} /></ScopedMarkdown>

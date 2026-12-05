@@ -75,7 +75,7 @@ internal sealed class CanvasesService
 
         return new("ok", state.InstanceId, state.Title, state.StatusText, state.Html, state.Actions, state.Revision, declaration?.Package, declaration?.Canvas.Icon, IconData(declaration))
         {
-            Script = state.Script, ScriptProblem = state.ScriptProblem, Input = state.Input,
+            Script = state.Script, ScriptProblem = state.ScriptProblem, Input = state.Input, Layout = state.Layout,
         };
     }
 
@@ -278,6 +278,9 @@ internal sealed record CanvasOpenResponse(string Status, string? InstanceId, str
 
     /// <summary>The input the instance was opened with, as JSON, or null.</summary>
     public string? Input { get; init; }
+
+    /// <summary><c>fill</c> when the content fills the tab, without margins and without scrolling it; null for a document.</summary>
+    public string? Layout { get; init; }
 }
 
 /// <summary>Says whether a tab shows an instance.</summary>
@@ -396,6 +399,9 @@ internal sealed record CanvasEvent(string Kind)
 
     /// <summary>For a full <c>update</c>: why a script is not served, empty for none; null for no change.</summary>
     public string? ScriptProblem { get; init; }
+
+    /// <summary>For a full <c>update</c>: <c>fill</c> when the content fills the tab, empty for a document; null for no change.</summary>
+    public string? Layout { get; init; }
 
     /// <summary>For <c>update</c> and <c>state</c>: <c>ready</c>, <c>plugin_stopped</c>, <c>unknown_canvas</c> or <c>failed</c>; null for no change.</summary>
     public string? State { get; init; }

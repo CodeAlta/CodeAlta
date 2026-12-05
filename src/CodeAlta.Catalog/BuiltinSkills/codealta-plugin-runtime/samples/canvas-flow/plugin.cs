@@ -36,7 +36,8 @@ public sealed class CanvasFlowPlugin : PluginBase
                 canvas.Rpc.Handle<AddStep, FlowView>("flow.add", (request, _) => ValueTask.FromResult(_state.Add(request)));
                 canvas.Rpc.Handle<ResetFlow, FlowView>("flow.reset", (_, _) => ValueTask.FromResult(_state.Reset()));
 
-                var view = PluginCanvasView.Html("<p class=\"alta-muted\">Loading the pipeline…</p>") with { Script = PluginScript.File("ui/flow.js"), Title = "Pipeline" };
+                // The graph takes the whole tab, in any pane: ui/flow.js places its root at the four edges of it.
+                var view = PluginCanvasView.Html("<p class=\"alta-muted\">Loading the pipeline…</p>") with { Script = PluginScript.File("ui/flow.js"), Title = "Pipeline", Layout = PluginCanvasLayout.Fill };
                 return ValueTask.FromResult(view);
             },
             Closed = canvas =>

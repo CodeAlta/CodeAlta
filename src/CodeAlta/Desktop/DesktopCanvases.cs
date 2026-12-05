@@ -42,8 +42,9 @@ internal sealed record CanvasDeclaration(ActivePluginInstance Plugin, PluginCanv
 /// <param name="Script">The path of the module that draws the tab (<see cref="DesktopPluginModules.Prefix"/>), or null for a fragment alone.</param>
 /// <param name="ScriptProblem">Why a script the plugin asked for cannot be served, or null.</param>
 /// <param name="Input">The input the instance was opened with, as JSON, or null.</param>
+/// <param name="Layout"><c>fill</c> when the content fills the tab (<see cref="PluginCanvasLayout.Fill"/>), or null for a document.</param>
 internal sealed record CanvasInstanceState(string InstanceId, string Title, string? StatusText, string Html, bool Actions, int Revision,
-    string? Script = null, string? ScriptProblem = null, string? Input = null);
+    string? Script = null, string? ScriptProblem = null, string? Input = null, string? Layout = null);
 
 /// <summary>An instance that is open, with the identity that names it.</summary>
 /// <param name="InstanceId">The identifier of the instance.</param>
@@ -899,7 +900,11 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
 
     private static CanvasInstanceState Snapshot(Instance instance)
         => new(instance.Id, instance.Title, instance.StatusText, instance.Html, instance.View?.OnAction is not null, instance.Revision, instance.Script, instance.ScriptProblem,
-            instance.Input is { } input ? input.GetRawText() : null);
+            instance.Input is { } input ? input.GetRawText() : null, LayoutOf(instance));
+
+    // The layout its view asks for, as the page names it. A settings page is laid out by Settings, whatever its view asks.
+    private static string? LayoutOf(Instance instance)
+        => instance.View?.Layout == PluginCanvasLayout.Fill && instance.Canvas?.Placement != PluginCanvasPlacement.Settings ? "fill" : null;
 
     private void SetVisible(Instance instance, bool visible)
     {
@@ -969,6 +974,7 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
             {
                 InstanceId = instance.Id, Html = html, Title = instance.Title, StatusText = instance.StatusText ?? string.Empty, Actions = instance.View?.OnAction is not null,
                 Revision = instance.Revision, State = "ready", Script = instance.Script ?? string.Empty, ScriptProblem = instance.ScriptProblem ?? string.Empty,
+                Layout = LayoutOf(instance) ?? string.Empty,
             }
             : new CanvasEvent("update") { InstanceId = instance.Id, Html = html, Revision = instance.Revision });
     }
@@ -1557,6 +1563,6 @@ internal sealed class CanvasOutbox
         {
             Html = newer.Html ?? older.Html, Title = newer.Title ?? older.Title, StatusText = newer.StatusText ?? older.StatusText,
             Actions = newer.Actions ?? older.Actions, Revision = newer.Revision ?? older.Revision, State = newer.State ?? older.State,
-            Script = newer.Script ?? older.Script, ScriptProblem = newer.ScriptProblem ?? older.ScriptProblem,
+            Script = newer.Script ?? older.Script, ScriptProblem = newer.ScriptProblem ?? older.ScriptProblem, Layout = newer.Layout ?? older.Layout,
         };
 }

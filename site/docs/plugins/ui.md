@@ -320,6 +320,18 @@ A canvas is found without extra code:
   <figcaption class="small text-secondary mt-2">The Canvases page: one card for each canvas, with its scope and <strong>Open</strong>.</figcaption>
 </figure>
 
+A canvas is laid out as a document: a column of a readable width, in a tab that scrolls. A script that draws a view of its own (a scene, a map, a graph) asks for the whole tab:
+
+```csharp
+Open = (canvas, ct) => ValueTask.FromResult(new PluginCanvasView
+{
+    Script = PluginScript.File("ui/scene.js"),
+    Layout = PluginCanvasLayout.Fill,
+}),
+```
+
+The content then has the width and the height of the tab, without margins, also in a pane that does not reach the bottom of the window, and the tab does not scroll. Give the root of the script `height: 100%` and let it scroll what is larger. The title and the status stay on the tab, and the actions of the fragment work as in a document. A [settings page](#settings-page) keeps the layout of Settings. The `canvas-flow` sample fills its tab.
+
 Agents use `alta canvas`: `list` and `show` read the canvases and what each shows, `invoke` runs an action, and `open`, `focus` and `close` act on a tab. A tab belongs to a space: when an agent opens a canvas for another space, the tab goes there and the window stays where it is.
 
 ## Settings page

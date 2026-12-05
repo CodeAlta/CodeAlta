@@ -374,9 +374,9 @@ public sealed class CanvasesRpcTests
         // A fragment waits, then the plugin is reloaded: the page must hear of the new script.
         var outbox = new CanvasOutbox();
         outbox.Add(new CanvasEvent("update") { InstanceId = "a", Html = "<p>1</p>", Revision = 2 });
-        outbox.Add(new CanvasEvent("update") { InstanceId = "a", Html = "<p>2</p>", Revision = 3, State = "ready", Script = "/plugin/k/s2/main.js", ScriptProblem = "" });
+        outbox.Add(new CanvasEvent("update") { InstanceId = "a", Html = "<p>2</p>", Revision = 3, State = "ready", Script = "/plugin/k/s2/main.js", ScriptProblem = "", Layout = "fill" });
         // The other way round: the reload waits, then the new version pushes a fragment.
-        outbox.Add(new CanvasEvent("update") { InstanceId = "b", Html = "<p>1</p>", Revision = 2, State = "ready", Script = "", ScriptProblem = "The script of the canvas could not be found." });
+        outbox.Add(new CanvasEvent("update") { InstanceId = "b", Html = "<p>1</p>", Revision = 2, State = "ready", Script = "", ScriptProblem = "The script of the canvas could not be found.", Layout = "" });
         outbox.Add(new CanvasEvent("update") { InstanceId = "b", Html = "<p>2</p>", Revision = 3 });
         outbox.Complete();
 
@@ -385,6 +385,8 @@ public sealed class CanvasesRpcTests
         Assert.AreEqual(2, read.Length);
         Assert.AreEqual(("<p>2</p>", 3, "ready", "/plugin/k/s2/main.js", ""), (read[0].Html, read[0].Revision, read[0].State, read[0].Script, read[0].ScriptProblem));
         Assert.AreEqual(("<p>2</p>", 3, "ready", "", "The script of the canvas could not be found."), (read[1].Html, read[1].Revision, read[1].State, read[1].Script, read[1].ScriptProblem));
+        // So is the layout of its view: the one it has now, a document again included.
+        Assert.AreEqual(("fill", ""), (read[0].Layout, read[1].Layout));
     }
 
     [TestMethod]
@@ -725,6 +727,20 @@ public sealed class CanvasesRpcTests
     }
 
     [TestMethod]
+    public async Task Open_SaysWhenTheViewFillsItsTab_WhichASettingsPageNeverDoes()
+    {
+        await using var fixture = await Fixture.CreateAsync(watch: false);
+        Assert.AreEqual(PluginCanvasLayout.Document, PluginCanvasView.Html("<p>a</p>").Layout, "A view is a document unless it asks for the tab.");
+
+        Assert.AreEqual("fill", (await fixture.OpenAsync("scripted")).Layout);
+        Assert.AreEqual("fill", (await fixture.OpenAsync("scripted")).Layout, "A tab that is drawn again is told the same.");
+        Assert.IsNull((await fixture.OpenAsync("plain")).Layout);
+        // The settings page of a plugin is laid out by Settings, whatever its view asks for.
+        Assert.IsNull((await fixture.OpenAsync("prefs")).Layout);
+        Assert.IsNull((await fixture.OpenAsync("broken")).Layout);
+    }
+
+    [TestMethod]
     [TestCategory("RequiresDotNet10FileBuild")]
     public async Task ASourcePlugin_GivesAScriptThatIsAFileOfItsPackage_AndANewVersionOfTheFileIsANewAddress()
     {
@@ -776,6 +792,7 @@ public sealed class CanvasesRpcTests
             var opened = await service.OpenAsync(new(Epoch, key, "board", "work", null, null, null, true), default);
             Assert.AreEqual("ok", opened.Status);
             StringAssert.EndsWith(opened.Script, "/ui/board.js");
+            Assert.AreEqual("fill", opened.Layout);
             Assert.AreEqual("export default () => 'one';", Module(opened.Script));
             // A module of the package can import another one beside it.
             File.WriteAllText(Path.Combine(folder, "ui", "helper.js"), "export const x = 1;");
@@ -792,6 +809,7 @@ public sealed class CanvasesRpcTests
             Assert.AreNotEqual(opened.Script, update.Script);
             StringAssert.EndsWith(update.Script, "/ui/board.js");
             Assert.AreEqual(string.Empty, update.ScriptProblem);
+            Assert.AreEqual("fill", update.Layout, "The tab of a reloaded plugin is told the layout of its new view.");
             Assert.AreEqual("export default () => 'two';", Module(update.Script));
             Assert.AreEqual(update.Script, (await service.OpenAsync(new(Epoch, key, "board", "work", null, null, null, true), default)).Script);
 
@@ -824,7 +842,7 @@ public sealed class BoardsPlugin : PluginBase
         yield return new PluginCanvasContribution
         {
             Id = "board", Title = "Board",
-            Open = static (_, _) => ValueTask.FromResult(PluginCanvasView.Html("<p>skeleton</p>") with { Script = PluginScript.File("ui/board.js") }),
+            Open = static (_, _) => ValueTask.FromResult(PluginCanvasView.Html("<p>skeleton</p>") with { Script = PluginScript.File("ui/board.js"), Layout = PluginCanvasLayout.Fill }),
         };
     }
 }
@@ -1689,7 +1707,7 @@ public sealed class NotesPlugin : PluginBase
                 Open = (canvas, _) =>
                 {
                     Contexts[canvas.InstanceId] = canvas;
-                    return ValueTask.FromResult(PluginCanvasView.Html("<p>scripted</p>") with { ScriptSource = ScriptText });
+                    return ValueTask.FromResult(PluginCanvasView.Html("<p>scripted</p>") with { ScriptSource = ScriptText, Layout = PluginCanvasLayout.Fill });
                 },
             };
             yield return new PluginCanvasContribution
@@ -1741,7 +1759,7 @@ public sealed class NotesPlugin : PluginBase
                 {
                     Contexts[canvas.InstanceId] = canvas;
                     canvas.Rpc.Handle<JsonElement, JsonElement>("echo", (request, _) => ValueTask.FromResult(request));
-                    return ValueTask.FromResult(PluginCanvasView.Html("<p>prefs</p>") with { ScriptSource = ScriptText });
+                    return ValueTask.FromResult(PluginCanvasView.Html("<p>prefs</p>") with { ScriptSource = ScriptText, Layout = PluginCanvasLayout.Fill });
                 },
             };
         }

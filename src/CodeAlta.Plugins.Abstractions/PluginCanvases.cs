@@ -37,6 +37,25 @@ public enum PluginCanvasPlacement
     Settings,
 }
 
+/// <summary>
+/// Says how the tab of a canvas lays out what it shows.
+/// </summary>
+public enum PluginCanvasLayout
+{
+    /// <summary>The content is a document: a column of a readable width with margins, in a tab that scrolls.</summary>
+    Document,
+
+    /// <summary>
+    /// The content fills the tab: it has the whole width and height of the tab, without margins, whatever the size of the pane the tab is in,
+    /// and the tab does not scroll. It is for a script that draws a view of its own (a scene, a map, a graph): the element the script mounts
+    /// on, or that holds its component, has the size of the tab, so a root with <c>height: 100%</c>, or with <c>position: absolute</c> and
+    /// <c>inset: 0</c>, fills it, and what is larger scrolls inside the content. The title and the status stay on the tab, and the
+    /// actions of the fragment work as in a document. The settings page of a plugin (<see cref="PluginCanvasPlacement.Settings"/>) keeps the
+    /// layout of Settings.
+    /// </summary>
+    Fill,
+}
+
 /// <summary>Opens an instance of a canvas.</summary>
 /// <param name="canvas">The instance. It stays valid until it is closed, which also cancels <see cref="PluginCanvasContext.Closed"/>.</param>
 /// <param name="cancellationToken">A token cancelled when the instance is closed before it was shown.</param>
@@ -190,6 +209,9 @@ public sealed record PluginCanvasView
 
     /// <summary>Gets the status text shown beside the title (for example <c>3 of 8 done</c>), or <see langword="null"/> for none.</summary>
     public string? Status { get; init; }
+
+    /// <summary>Gets how the tab lays out the content: as a document (the default), or filling the tab.</summary>
+    public PluginCanvasLayout Layout { get; init; } = PluginCanvasLayout.Document;
 
     /// <summary>Creates a view of an HTML fragment.</summary>
     /// <param name="fragment">The HTML fragment.</param>
