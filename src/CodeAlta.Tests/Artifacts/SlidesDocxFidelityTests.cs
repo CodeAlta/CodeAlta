@@ -239,10 +239,15 @@ public sealed class SlidesDocxFidelityTests
             StringAssert.Contains(chart1Xml, "0F172A");
             Assert.IsNotNull(zip.GetEntry("word/embeddings/Microsoft_Excel_Worksheet1.xlsx"));
 
-            // Slide 4 lists (numbering.xml), indented code, object-fit cover srcRect.
+            // Slide 4 lists (numbering.xml), indented syntax-highlighted code, object-fit cover srcRect.
             var numberingXml = ReadZipEntry(zip, "word/numbering.xml");
             StringAssert.Contains(numberingXml, "w:val=\"3\"");
-            StringAssert.Contains(docXml, "    var indented = x + 2;");
+            var hasIndentedCodeLine = System.Xml.Linq.XDocument.Parse(docXml, System.Xml.Linq.LoadOptions.PreserveWhitespace)
+                .Descendants()
+                .Where(e => e.Name.LocalName == "p")
+                .Any(p => string.Concat(p.Descendants().Where(t => t.Name.LocalName == "t").Select(t => t.Value))
+                    .Contains("    var indented = x + 2;", StringComparison.Ordinal));
+            Assert.IsTrue(hasIndentedCodeLine, "Expected preserved 4-space indented C# line across syntax-highlighted runs.");
             StringAssert.Contains(docXml, "<a:srcRect ");
         }
 

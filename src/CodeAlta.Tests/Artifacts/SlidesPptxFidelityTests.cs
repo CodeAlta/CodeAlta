@@ -211,11 +211,16 @@ public sealed class SlidesPptxFidelityTests
         StringAssert.Contains(chart1Xml, "tickLblPos val=\"low\"");
         StringAssert.Contains(chart1Xml, "0F172A", "Light slide chart must use dark ink color, not white/default.");
 
-        // Slide 4: ordered list startAt="3", nested lvl="1", preserved indented code lines, and object-fit: cover <a:srcRect>.
+        // Slide 4: ordered list startAt="3", nested lvl="1", preserved indented syntax-highlighted code lines, and object-fit: cover <a:srcRect>.
         var s4Xml = ReadZipEntry(zip, "ppt/slides/slide4.xml");
         StringAssert.Contains(s4Xml, "startAt=\"3\"");
         StringAssert.Contains(s4Xml, "lvl=\"1\"");
-        StringAssert.Contains(s4Xml, "    var indented = x + 2;");
+        var hasIndentedCodeLine = System.Xml.Linq.XDocument.Parse(s4Xml, System.Xml.Linq.LoadOptions.PreserveWhitespace)
+            .Descendants()
+            .Where(e => e.Name.LocalName == "p")
+            .Any(p => string.Concat(p.Descendants().Where(t => t.Name.LocalName == "t").Select(t => t.Value))
+                .Contains("    var indented = x + 2;", StringComparison.Ordinal));
+        Assert.IsTrue(hasIndentedCodeLine, "Expected preserved 4-space indented C# line across syntax-highlighted runs.");
         StringAssert.Contains(s4Xml, "<a:srcRect ");
         StringAssert.Contains(s4Xml, "prst=\"roundRect\"");
     }
