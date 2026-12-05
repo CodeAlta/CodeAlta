@@ -204,6 +204,38 @@ export type ArtifactsApi = Readonly<{
   inputsUpdate?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   inputsDetach?(request: { expectedEpoch: string; token: string; slot: string; key?: string | null; expectedRevision?: string | null }): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   importAsset?(request: { expectedEpoch: string; token: string; sourcePath?: string | null; rights?: string; family?: string | null; weight?: string | null; license?: string | null; fileName?: string | null; contentBase64?: string | null }): Promise<Readonly<{ status: string; path?: string | null; revision?: string | null; error?: string | null }>>;
+  fontCatalog?(request: { expectedEpoch: string; token?: string | null; query?: string | null; category?: string | null; limit?: number | null; curatedOnly?: boolean }): Promise<Readonly<{
+    status: string;
+    fonts?: readonly ArtifactFontCatalogItem[] | null;
+    totalCount?: number;
+    source?: string | null;
+    offline?: boolean;
+    localFonts?: readonly string[] | null;
+  }>>;
+  fontPreview?(request: { expectedEpoch: string; fontId: string }): Promise<Readonly<{
+    status: string;
+    fontId?: string | null;
+    family?: string | null;
+    format?: string | null;
+    dataBase64?: string | null;
+    fromCache?: boolean;
+  }>>;
+  installFont?(request: { expectedEpoch: string; token: string; fontId: string; weights?: readonly number[] | null; styles?: readonly string[] | null; subsets?: readonly string[] | null }): Promise<Readonly<{
+    status: string;
+    fontId?: string | null;
+    family?: string | null;
+    category?: string | null;
+    stack?: string | null;
+    license?: string | null;
+    rights?: string | null;
+    files?: readonly string[] | null;
+    revision?: string | null;
+    stamp?: string | null;
+    localFonts?: readonly string[] | null;
+    synced?: boolean;
+    syncWarning?: string | null;
+    error?: string | null;
+  }>>;
   board?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{ status: string; boardJson?: string | null }>>;
   presentStart?(request: { expectedEpoch: string; token: string }): Promise<Readonly<{
     status: string; showId?: string | null; frozenRevision?: string | null; slideCount?: number | null; audienceUrl?: string | null; error?: string | null;
@@ -219,6 +251,57 @@ export type ArtifactPresentDisplay = Readonly<{
   id: string;
   name: string;
   isPrimary: boolean;
+}>;
+
+/** An open-source font family from the host's Fontsource catalog. */
+export type ArtifactFontCatalogItem = Readonly<{
+  id: string;
+  family: string;
+  category: string;
+  weights: readonly number[];
+  styles: readonly string[];
+  subsets: readonly string[];
+  defSubset: string;
+  variable: boolean;
+  license: string;
+  curated: boolean;
+}>;
+
+/** Result of searching/browsing the host font catalog. */
+export type ArtifactFontCatalogResult = Readonly<{
+  status: string;
+  fonts: readonly ArtifactFontCatalogItem[];
+  totalCount: number;
+  source: string;
+  offline: boolean;
+  localFonts: readonly string[];
+}>;
+
+/** Cached/fetched single-weight WOFF2 preview bytes for live picker rendering. */
+export type ArtifactFontPreviewResult = Readonly<{
+  fontId: string;
+  family: string;
+  format: string;
+  dataBase64: string;
+  fromCache: boolean;
+}>;
+
+/** Result of installing a remote font family into an artifact's `assets/fonts/`. */
+export type ArtifactFontInstallResult = Readonly<{
+  status: string;
+  fontId?: string | null;
+  family?: string | null;
+  category?: string | null;
+  stack?: string | null;
+  license?: string | null;
+  rights?: string | null;
+  files?: readonly string[] | null;
+  revision?: string | null;
+  stamp?: string | null;
+  localFonts?: readonly string[] | null;
+  synced?: boolean;
+  syncWarning?: string | null;
+  error?: string | null;
 }>;
 
 export type ArtifactPresentAudienceState = Readonly<{
@@ -298,7 +381,13 @@ export type ArtifactsHost = Readonly<{
   /** Atomically detaches an optional input slot. */
   inputsDetach?(view: ArtifactViewOpened, slot: string, key?: string | null, expectedRevision?: string | null): Promise<Readonly<{ status: string; revision?: string | null; error?: string | null }>>;
   /** Imports a local or dropped media asset into `assets/` with magic-byte checks, deduplication, and rights tracking. */
-  importAsset?(view: ArtifactViewOpened, request: Readonly<{ sourcePath?: string; fileName?: string; contentBase64?: string; rights?: string }>): Promise<Readonly<{ status: string; path: string | null; revision: string | null; error: string | null }>>;
+  importAsset?(view: ArtifactViewOpened, request: Readonly<{ sourcePath?: string; fileName?: string; contentBase64?: string; rights?: string; family?: string; weight?: string; license?: string }>): Promise<Readonly<{ status: string; path: string | null; revision: string | null; error: string | null }>>;
+  /** Searches/browses the open-source Fontsource font catalog (and lists fonts bundled in `view`). */
+  fontCatalog?(view: ArtifactViewOpened | null, request?: Readonly<{ query?: string; category?: string; limit?: number; curatedOnly?: boolean }>): Promise<ArtifactFontCatalogResult>;
+  /** Fetches a cached WOFF2 preview payload for one Fontsource font family. */
+  fontPreview?(fontId: string): Promise<ArtifactFontPreviewResult | null>;
+  /** Downloads and installs a Fontsource font family into `view`'s `assets/fonts/` and `assets/catalog.json`. */
+  installFont?(view: ArtifactViewOpened, fontId: string, options?: Readonly<{ weights?: readonly number[]; styles?: readonly string[]; subsets?: readonly string[] }>): Promise<ArtifactFontInstallResult>;
   /** Reads a bounded, link-safe `generated/board.json` via RPC without violating Desktop's connect-src CSP. */
   board?(view: ArtifactViewOpened): Promise<unknown | null>;
   /** Starts a frozen, allowlisted audience-only presentation snapshot (`/p/<showToken>/index.html`). */
@@ -600,9 +689,9 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
           token: view.token,
           sourcePath: request.sourcePath ?? null,
           rights: request.rights ?? "unknown",
-          family: null,
-          weight: null,
-          license: null,
+          family: request.family ?? null,
+          weight: request.weight ?? null,
+          license: request.license ?? null,
           fileName: request.fileName ?? null,
           contentBase64: request.contentBase64 ?? null,
         });
@@ -614,6 +703,60 @@ export function createArtifactsHost(api: ArtifactsApi, epoch: string, space: () 
         };
       } catch {
         return { status: "failed", path: null, revision: null, error: "Could not import asset." };
+      }
+    },
+    async fontCatalog(view, request) {
+      if (!api.fontCatalog) return { status: "unavailable", fonts: [], totalCount: 0, source: "none", offline: true, localFonts: [] };
+      try {
+        const reply = await api.fontCatalog({
+          expectedEpoch: epoch,
+          token: view?.token ?? null,
+          query: request?.query ?? null,
+          category: request?.category ?? null,
+          limit: request?.limit ?? 60,
+          curatedOnly: request?.curatedOnly ?? false,
+        });
+        return {
+          status: reply.status,
+          fonts: reply.fonts ?? [],
+          totalCount: reply.totalCount ?? (reply.fonts?.length ?? 0),
+          source: reply.source ?? "none",
+          offline: reply.offline === true,
+          localFonts: reply.localFonts ?? [],
+        };
+      } catch {
+        return { status: "failed", fonts: [], totalCount: 0, source: "none", offline: true, localFonts: [] };
+      }
+    },
+    async fontPreview(fontId) {
+      if (!api.fontPreview || !fontId) return null;
+      try {
+        const reply = await api.fontPreview({ expectedEpoch: epoch, fontId });
+        if (reply.status !== "ok" || !reply.dataBase64 || !reply.fontId) return null;
+        return {
+          fontId: reply.fontId,
+          family: reply.family ?? reply.fontId,
+          format: reply.format ?? "woff2",
+          dataBase64: reply.dataBase64,
+          fromCache: reply.fromCache === true,
+        };
+      } catch {
+        return null;
+      }
+    },
+    async installFont(view, fontId, options) {
+      if (!api.installFont) return { status: "unavailable", error: "Font installation is unavailable." };
+      try {
+        return await api.installFont({
+          expectedEpoch: epoch,
+          token: view.token,
+          fontId,
+          weights: options?.weights ?? null,
+          styles: options?.styles ?? null,
+          subsets: options?.subsets ?? null,
+        });
+      } catch {
+        return { status: "failed", error: "Could not install font." };
       }
     },
     async saveTweaks(view, values) {

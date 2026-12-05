@@ -1016,6 +1016,7 @@ public static partial class SlidesMarkdownParser
         var canvas = new DeckCanvasSize();
         var defaults = new DeckDefaults();
         var chrome = new DeckChrome();
+        DeckFonts? fonts = null;
         var layouts = new Dictionary<string, DeckLayoutVariant>(StringComparer.Ordinal);
         var unknown = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -1065,6 +1066,16 @@ public static partial class SlidesMarkdownParser
                             Number: string.Equals(TryReadString(chm, "number"), "true", StringComparison.OrdinalIgnoreCase));
                     }
                     break;
+                case "fonts":
+                    if (entry.Value is YamlMapping fm)
+                    {
+                        var disp = SanitizeFontStack(TryReadString(fm, "display"));
+                        var body = SanitizeFontStack(TryReadString(fm, "body"));
+                        var mono = SanitizeFontStack(TryReadString(fm, "mono"));
+                        if (disp is not null || body is not null || mono is not null)
+                            fonts = new DeckFonts(disp, body, mono);
+                    }
+                    break;
                 case "layouts":
                     if (entry.Value is YamlMapping lm)
                     {
@@ -1088,7 +1099,21 @@ public static partial class SlidesMarkdownParser
             }
         }
 
-        return new DeckFrontmatter(schemaVersion, title, lang, theme, canvas, defaults, chrome, layouts, unknown);
+        return new DeckFrontmatter(schemaVersion, title, lang, theme, canvas, defaults, chrome, layouts, unknown, fonts);
+    }
+
+    internal static string? SanitizeFontStack(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim();
+        if (trimmed.Length > 256) return null;
+        foreach (var ch in trimmed)
+        {
+            if (char.IsControl(ch) || ch is ';' or '{' or '}' or '<' or '>')
+                return null;
+        }
+
+        return trimmed;
     }
 
     private static bool ValidateYamlTree(YamlElement element, int depth, List<ArtifactProblem> diagnostics)

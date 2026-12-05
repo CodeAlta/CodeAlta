@@ -14,7 +14,8 @@ export {
   FontPicker, InspectorHeader, OutlineTree, PropertyList, PropertyPanel, PropertyRow, PropertySection, SchemaPropertyPanel,
   ScrubNumericInput, SegmentedProperty, SizeAxisInput, SliderProperty, SpacingBoxInput, TextStylePicker, TokenColorPicker,
   TokenMatrixTable, computeApcaLc, computeWcagRatio, evaluateNumericExpression, usePropertyGesture,
-  type AuthoredValue, type GestureConflictState, type InspectDescriptor, type InspectField, type InspectSection,
+  type AuthoredValue, type FontCatalogItem, type FontCatalogPage, type FontCategoryFilter, type FontInstallInfo,
+  type FontPickerHost, type GestureConflictState, type InspectDescriptor, type InspectField, type InspectSection,
   type InspectorTokenOption, type OutlineItem, type TokenMatrixRow,
 } from "../inspector";
 export {

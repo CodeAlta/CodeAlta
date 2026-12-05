@@ -459,31 +459,98 @@
 }
 
 .ca-font-popover {
-  width: 260px;
+  width: 312px;
   padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
+.ca-font-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ca-font-cat-pill {
+  border: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.28));
+  border-radius: 99px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 100ms ease, border-color 100ms ease, background 100ms ease;
+}
+
+.ca-font-cat-pill:hover {
+  opacity: 1;
+  background: var(--ca-hover-bg, rgba(128, 128, 128, 0.14));
+}
+
+.ca-font-cat-pill.is-active {
+  opacity: 1;
+  border-color: var(--bp6-intent-primary, #2d72d2);
+  background: color-mix(in srgb, var(--bp6-intent-primary, #2d72d2) 16%, transparent);
+  font-weight: 600;
+}
+
+.ca-font-error {
+  font-size: 11.5px;
+  color: var(--bp6-intent-danger, #cd4246);
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bp6-intent-danger, #cd4246) 12%, transparent);
+}
+
 .ca-font-list {
-  max-height: 200px;
+  max-height: 276px;
   overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
+.ca-font-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 4px 2px;
+}
+
+.ca-font-group-head .ca-font-group-label {
+  padding: 0;
+}
+
 .ca-font-group-label {
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  opacity: 0.6;
+  opacity: 0.62;
   padding: 4px 4px 2px;
 }
 
+.ca-font-inline-link {
+  border: 0;
+  background: transparent;
+  color: var(--bp6-intent-primary, #4c90f0);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.ca-font-inline-link:hover {
+  text-decoration: underline;
+}
+
 .ca-font-row,
-.ca-font-custom-btn {
+.ca-font-custom-btn,
+.ca-font-more-btn {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -491,17 +558,107 @@
   width: 100%;
   padding: 5px 6px;
   border: 0;
-  border-radius: 3px;
+  border-radius: 4px;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: left;
 }
 
-.ca-font-row:hover,
-.ca-font-custom-btn:hover {
+.ca-font-row:hover:not(:disabled),
+.ca-font-custom-btn:hover:not(:disabled),
+.ca-font-more-btn:hover:not(:disabled) {
   background: var(--ca-hover-bg, rgba(128, 128, 128, 0.16));
+}
+
+.ca-font-row.is-selected {
+  background: color-mix(in srgb, var(--bp6-intent-primary, #2d72d2) 15%, transparent);
+}
+
+.ca-font-row:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.ca-font-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.ca-font-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.ca-font-row-sub {
+  font-size: 10px;
+  opacity: 0.55;
+  white-space: nowrap;
+}
+
+.ca-font-row-tag {
+  font-size: 10px;
+  min-height: 16px;
+  padding: 0 5px;
+}
+
+.ca-font-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  opacity: 0.45;
+}
+
+.ca-font-row:hover .ca-font-row-icon,
+.ca-font-row-icon.is-bundled {
+  opacity: 0.95;
+}
+
+.ca-font-row-icon.is-bundled {
+  color: var(--bp6-intent-primary, #4c90f0);
+}
+
+.ca-font-more-btn {
+  justify-content: center;
+  font-size: 11.5px;
+  color: var(--bp6-intent-primary, #4c90f0);
+  margin-top: 2px;
+}
+
+.ca-font-empty {
+  font-size: 11.5px;
+  opacity: 0.62;
+  padding: 6px;
+  text-align: center;
+}
+
+.ca-font-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ca-border-subtle, rgba(128, 128, 128, 0.18));
+}
+
+.ca-font-footer:empty {
+  display: none;
+}
+
+.ca-font-custom-btn {
+  width: auto;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  font-size: 11.5px;
+  color: var(--bp6-intent-primary, #4c90f0);
 }
 
 .ca-text-style-picker {

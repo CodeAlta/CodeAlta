@@ -353,10 +353,16 @@ export default function DesignSystemEditor() {
     [currentTokens],
   );
 
-  const localFonts = useMemo(() =>
-    (model?.assets?.assets ?? []).filter(a => a.kind === "font" && a.family).map(a => a.family!),
-    [model],
-  );
+  const localFonts = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of model?.assets?.assets ?? []) {
+      if (a.kind === "font" && a.family?.trim()) {
+        const key = a.family.trim().toLowerCase();
+        if (!map.has(key)) map.set(key, a.family.trim());
+      }
+    }
+    return [...map.values()].sort((a, b) => a.localeCompare(b));
+  }, [model]);
 
   const matrixRows = useMemo<TokenMatrixRow[]>(() => {
     if (!model) return [];
@@ -989,6 +995,7 @@ export default function DesignSystemEditor() {
                           value={selectedToken.cssValue}
                           localFonts={localFonts}
                           onChange={ff => void runTokenCommit(selectedToken, ff)}
+                          onFontInstalled={() => void loadModel()}
                         />
                       </PropertyRow>
                     )}
@@ -1002,6 +1009,7 @@ export default function DesignSystemEditor() {
                           lineHeight={parsed.lineHeight}
                           localFonts={localFonts}
                           onChange={patch => void alta.rpc.invoke("set-typography-style", { name: selectedToken.path, mode, ...patch }).then(() => loadModel())}
+                          onFontInstalled={() => void loadModel()}
                         />
                       );
                     })()}
@@ -1133,7 +1141,7 @@ export default function DesignSystemEditor() {
                         value={newTypeName}
                         onValueChange={setNewTypeName}
                       />
-                      <FontPicker value={newTypeFamily} localFonts={localFonts} onChange={setNewTypeFamily} />
+                      <FontPicker value={newTypeFamily} localFonts={localFonts} onChange={setNewTypeFamily} onFontInstalled={() => void loadModel()} />
                       {newTypeKind === "typography" && (
                         <div className="ca-text-style-grid">
                           <ScrubNumericInput prefix="Sz" value={newTypeSize} unit="px" min={8} max={128} step={1} onCommit={setNewTypeSize} />
@@ -1151,7 +1159,7 @@ export default function DesignSystemEditor() {
 
                   {fontStackTokens.map(tok => (
                     <PropertyRow key={tok.path} label={tok.path.replace(/^font\./u, "")} hint={`${tok.path} · ${tok.cssValue}`}>
-                      <FontPicker value={tok.cssValue} localFonts={localFonts} onChange={ff => void runTokenCommit(tok, ff)} />
+                      <FontPicker value={tok.cssValue} localFonts={localFonts} onChange={ff => void runTokenCommit(tok, ff)} onFontInstalled={() => void loadModel()} />
                       <TokenNoteButton tokenPath={tok.path} note={tok.description} onSave={next => saveTokenNote(tok, next)} />
                     </PropertyRow>
                   ))}
@@ -1184,6 +1192,7 @@ export default function DesignSystemEditor() {
                               lineHeight={parsed.lineHeight}
                               localFonts={localFonts}
                               onChange={patch => void alta.rpc.invoke("set-typography-style", { name: tok.path, mode, ...patch }).then(() => loadModel())}
+                              onFontInstalled={() => void loadModel()}
                             />
                           </div>
                         )}

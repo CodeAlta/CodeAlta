@@ -69,7 +69,7 @@ public sealed partial class SlidesArtifactType : IArtifactType
         new() { Name = "split-deck", Description = "Extracts all inline slides into `slides/<id>.md` include files.", Staged = true, Handler = SplitDeckAsync },
         new() { Name = "merge-deck", Description = "Inlines all included `slides/*.md` files back into `deck.md`.", Staged = true, Handler = MergeDeckAsync },
         new() { Name = "set-notes", Description = "Updates or clears the top-level `::: notes` speaker notes block of a slide.", Staged = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"markdown":{"type":"string"}},"required":["slideId","markdown"],"additionalProperties":false}""", Handler = SetNotesAsync },
-        new() { Name = "update-master", Description = "Updates deck frontmatter title, theme, chrome (`header`, `footer`, `logo`, `number`), or defaults (`layout`, `transition`, `mode`).", Staged = true, InputSchema = """{"type":"object","properties":{"title":{"type":"string"},"theme":{"type":"string"},"header":{"type":["string","null"]},"footer":{"type":["string","null"]},"logo":{"type":["string","null"]},"number":{"type":"boolean"},"defaultLayout":{"type":"string"},"defaultTransition":{"type":"string"},"defaultMode":{"type":"string"}},"additionalProperties":false}""", Handler = UpdateMasterAsync },
+        new() { Name = "update-master", Description = "Updates deck frontmatter title, theme, chrome (`header`, `footer`, `logo`, `number`), defaults (`layout`, `transition`, `mode`), or deck fonts (`fontDisplay`, `fontBody`, `fontMono`).", Staged = true, InputSchema = """{"type":"object","properties":{"title":{"type":"string"},"theme":{"type":"string"},"header":{"type":["string","null"]},"footer":{"type":["string","null"]},"logo":{"type":["string","null"]},"number":{"type":"boolean"},"defaultLayout":{"type":"string"},"defaultTransition":{"type":"string"},"defaultMode":{"type":"string"},"fontDisplay":{"type":["string","null"]},"fontBody":{"type":["string","null"]},"fontMono":{"type":["string","null"]}},"additionalProperties":false}""", Handler = UpdateMasterAsync },
         new() { Name = "sync", Description = "Recompiles `deck.md` and included slides into `generated/` and `index.html`.", Staged = true, Handler = SyncAsync },
         // Slice 2 direct content, geometry, style, custom layout, and atomic batch operations.
         new() { Name = "replace-text", Description = "Replaces a node's inner Markdown text span after verifying `beforeHash` and optional `structuralGuard`.", Staged = true, HotApply = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"nodeId":{"type":"string"},"beforeHash":{"type":"string"},"structuralGuard":{"type":["string","null"]},"markdown":{"type":"string"},"text":{"type":"string"}},"required":["slideId","nodeId","beforeHash"],"additionalProperties":false}""", Handler = ReplaceTextAsync },
@@ -231,6 +231,12 @@ public sealed partial class SlidesArtifactType : IArtifactType
             ? scene.Slides.FirstOrDefault(s => string.Equals(s.Id, slideId, StringComparison.Ordinal))
             : scene.Slides.FirstOrDefault();
 
+        var resolvedTheme = SlideThemes.Resolve(scene.ThemeId);
+        var (effectiveDisplay, effectiveBody, effectiveMono) = SlidesThemeBinding.ResolveEffectiveFonts(
+            context.Folder,
+            resolvedTheme,
+            scene.Defaults.Mode,
+            compiled.Ast.Frontmatter.Fonts);
         var payload = new JsonObject
         {
             ["title"] = scene.Title,
@@ -252,6 +258,13 @@ public sealed partial class SlidesArtifactType : IArtifactType
             ["themeBound"] = SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, "inputs/theme/tokens.css", out _)
                 || SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, "inputs/theme/slides.css", out _),
             ["availableThemes"] = new JsonArray(SlideThemes.AllIds.Select(static id => (JsonNode)id).ToArray()),
+            ["fontDisplay"] = compiled.Ast.Frontmatter.Fonts?.Display,
+            ["fontBody"] = compiled.Ast.Frontmatter.Fonts?.Body,
+            ["fontMono"] = compiled.Ast.Frontmatter.Fonts?.Mono,
+            ["effectiveFontDisplay"] = effectiveDisplay,
+            ["effectiveFontBody"] = effectiveBody,
+            ["effectiveFontMono"] = effectiveMono,
+            ["localFonts"] = new JsonArray(ArtifactFontCss.ListFontFamilies(context.Folder).Select(static f => (JsonNode)f).ToArray()),
         };
 
         if (slide is not null)
@@ -931,7 +944,23 @@ public sealed partial class SlidesArtifactType : IArtifactType
             Transition: HasProperty(context.Input, "defaultTransition") ? (RequireOneOf("defaultTransition", GetString(context.Input, "defaultTransition"), SlideTransitions) ?? fm.Defaults.Transition) : fm.Defaults.Transition,
             Mode: HasProperty(context.Input, "defaultMode") ? (RequireOneOf("defaultMode", GetString(context.Input, "defaultMode"), SlideModes) ?? fm.Defaults.Mode) : fm.Defaults.Mode);
 
-        var updatedFm = fm with { Title = newTitle, Theme = newTheme, Chrome = newChrome, Defaults = newDefaults };
+        string? ReadFontUpdate(string key, string? current)
+        {
+            if (!HasProperty(context.Input, key)) return current;
+            var raw = GetString(context.Input, key);
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            return SlidesMarkdownParser.SanitizeFontStack(raw)
+                ?? throw new ArtifactOperationException("slides.invalidInput", $"`{key}` is not a valid CSS font-family stack.");
+        }
+
+        var fontDisplay = ReadFontUpdate("fontDisplay", fm.Fonts?.Display);
+        var fontBody = ReadFontUpdate("fontBody", fm.Fonts?.Body);
+        var fontMono = ReadFontUpdate("fontMono", fm.Fonts?.Mono);
+        var newFonts = fontDisplay is not null || fontBody is not null || fontMono is not null
+            ? new DeckFonts(fontDisplay, fontBody, fontMono)
+            : null;
+
+        var updatedFm = fm with { Title = newTitle, Theme = newTheme, Chrome = newChrome, Defaults = newDefaults, Fonts = newFonts };
         var eol = ast.DefaultLineEnding;
         var rootBytes = ast.SourceFiles[ast.RootFile];
         byte[] updatedRoot;
@@ -1203,6 +1232,14 @@ public sealed partial class SlidesArtifactType : IArtifactType
             if (updatedFm.Chrome.Number) parts.Add("number: true");
             UpsertTopKey("chrome", parts.Count == 0 ? null : $"chrome: {{ {string.Join(", ", parts)} }}");
         }
+        if (HasProperty(input, "fontDisplay") || HasProperty(input, "fontBody") || HasProperty(input, "fontMono"))
+        {
+            var fp = new List<string>();
+            if (!string.IsNullOrWhiteSpace(updatedFm.Fonts?.Display)) fp.Add($"display: {YamlQuote(updatedFm.Fonts.Display)}");
+            if (!string.IsNullOrWhiteSpace(updatedFm.Fonts?.Body)) fp.Add($"body: {YamlQuote(updatedFm.Fonts.Body)}");
+            if (!string.IsNullOrWhiteSpace(updatedFm.Fonts?.Mono)) fp.Add($"mono: {YamlQuote(updatedFm.Fonts.Mono)}");
+            UpsertTopKey("fonts", fp.Count == 0 ? null : $"fonts: {{ {string.Join(", ", fp)} }}");
+        }
 
         return string.Join(eol, lines) + (hadTrailingNewline ? eol : string.Empty);
     }
@@ -1225,6 +1262,15 @@ public sealed partial class SlidesArtifactType : IArtifactType
             if (!string.IsNullOrWhiteSpace(fm.Chrome.Logo)) parts.Add($"logo: {YamlQuote(fm.Chrome.Logo)}");
             if (fm.Chrome.Number) parts.Add("number: true");
             sb.Append("chrome: { ").Append(string.Join(", ", parts)).Append(" }").Append(eol);
+        }
+
+        if (fm.Fonts is not null && (!string.IsNullOrWhiteSpace(fm.Fonts.Display) || !string.IsNullOrWhiteSpace(fm.Fonts.Body) || !string.IsNullOrWhiteSpace(fm.Fonts.Mono)))
+        {
+            var fp = new List<string>();
+            if (!string.IsNullOrWhiteSpace(fm.Fonts.Display)) fp.Add($"display: {YamlQuote(fm.Fonts.Display)}");
+            if (!string.IsNullOrWhiteSpace(fm.Fonts.Body)) fp.Add($"body: {YamlQuote(fm.Fonts.Body)}");
+            if (!string.IsNullOrWhiteSpace(fm.Fonts.Mono)) fp.Add($"mono: {YamlQuote(fm.Fonts.Mono)}");
+            sb.Append("fonts: { ").Append(string.Join(", ", fp)).Append(" }").Append(eol);
         }
 
         if (fm.Layouts.Count > 0)

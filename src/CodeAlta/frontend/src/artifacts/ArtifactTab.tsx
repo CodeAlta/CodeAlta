@@ -1191,6 +1191,59 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         void exitEditArtboardRef.current();
       }
     },
+    fonts: {
+      catalog: req => host.fontCatalog ? host.fontCatalog(open.current, req) : Promise.resolve({ status: "unavailable", fonts: [], totalCount: 0, source: "none", offline: true, localFonts: [] }),
+      preview: fontId => host.fontPreview ? host.fontPreview(fontId) : Promise.resolve(null),
+      install: async (fontId, options) => {
+        const current = open.current;
+        if (!current || !host.installFont) return { status: "unavailable", error: "Font installation is unavailable." };
+        const prevRev = revisionOf.current;
+        const res = await host.installFont(current, fontId, options);
+        if (res.status === "ok") {
+          if (res.revision) {
+            revisionOf.current = res.revision;
+            // Installing a font only adds assets under assets/fonts/ + assets/catalog.json; preserve compatible undo history across this asset-only revision bump.
+            const topUndo = undoStackRef.current.at(-1);
+            if (topUndo && topUndo.expectedRevision === prevRev) {
+              undoStackRef.current = [...undoStackRef.current.slice(0, -1), { ...topUndo, expectedRevision: res.revision }];
+            }
+          }
+          reloadLatest.current(true);
+        }
+        return res;
+      },
+      importFile: onPickFile && host.importAsset ? async () => {
+        const current = open.current;
+        if (!current) return { status: "closed" };
+        const picked = await onPickFile({
+          title: "Import font file",
+          kind: "Web font",
+          extensions: ["woff2", "woff", "ttf", "otf"],
+        });
+        if (picked.status === "canceled") return { status: "canceled" };
+        if (picked.status !== "ok" || !picked.path) return { status: "failed", error: "Could not open the font file picker." };
+        const fileBase = picked.path.split(/[\\/]/u).pop()?.replace(/\.[^.]+$/u, "") ?? "Custom Font";
+        const inferredFamily = fileBase
+          .replace(/[-_]+(thin|extralight|light|regular|medium|semibold|bold|extrabold|black|italic|variable|\d{3})+$/giu, "")
+          .replace(/[-_]+/gu, " ")
+          .trim() || fileBase;
+        const prevRev = revisionOf.current;
+        const res = await host.importAsset!(current, { sourcePath: picked.path, family: inferredFamily, weight: "400", rights: "internal-only" });
+        if (res.status !== "ok" || !res.path) return { status: res.status, error: res.error ?? "Could not import font file." };
+        if (res.revision) revisionOf.current = res.revision;
+        // Trigger artifact type sync when supported so compiled CSS picks up the new @font-face immediately.
+        const synced = await runHostOperation("sync", null, revisionOf.current, true).catch(() => null);
+        if (synced?.status === "ok" && synced.revision) revisionOf.current = synced.revision;
+        if (revisionOf.current && revisionOf.current !== prevRev) {
+          const topUndo = undoStackRef.current.at(-1);
+          if (topUndo && topUndo.expectedRevision === prevRev) {
+            undoStackRef.current = [...undoStackRef.current.slice(0, -1), { ...topUndo, expectedRevision: revisionOf.current }];
+          }
+        }
+        reloadLatest.current(true);
+        return { status: "ok", path: res.path, family: inferredFamily, stack: `'${inferredFamily}', sans-serif`, revision: revisionOf.current };
+      } : undefined,
+    },
   }), [host, editorPath]);
   useEffect(() => { editorCalls?.changed(); }, [editorCalls, page, selection, lastFocusedBoardId, view, stageViewMode, activeBoardPage, undoCounts]);
   const point = (on: boolean) => {

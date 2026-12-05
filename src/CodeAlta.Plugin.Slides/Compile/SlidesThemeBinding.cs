@@ -104,10 +104,87 @@ public static partial class SlidesThemeBinding
     }
 
     /// <summary>
+    /// Resolves the effective CSS font stacks (Display, Body, Mono) matching render precedence:
+    /// deck frontmatter <c>fonts:</c> override → bound design system (<c>inputs/theme/tokens.json</c>) → standalone theme.
+    /// </summary>
+    public static (string Display, string Body, string Mono) ResolveEffectiveFonts(
+        string artifactFolder,
+        SlideThemeDefinition fallback,
+        string mode,
+        DeckFonts? deckFonts = null)
+    {
+        var display = fallback.FontDisplay;
+        var body = fallback.FontBody;
+        var mono = fallback.FontMono;
+
+        if (SlidesMarkdownParser.IsLinkFreeRelativePath(artifactFolder, "inputs/theme/tokens.json", out var tokensPath) && File.Exists(tokensPath))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllBytes(tokensPath));
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    JsonElement modeObj = default;
+                    if (doc.RootElement.TryGetProperty(mode, out var direct) && direct.ValueKind == JsonValueKind.Object)
+                        modeObj = direct;
+                    else if (doc.RootElement.TryGetProperty("light", out var lightObj) && lightObj.ValueKind == JsonValueKind.Object)
+                        modeObj = lightObj;
+                    else
+                    {
+                        foreach (var p in doc.RootElement.EnumerateObject())
+                        {
+                            if (p.Value.ValueKind == JsonValueKind.Object) { modeObj = p.Value; break; }
+                        }
+                    }
+
+                    if (modeObj.ValueKind == JsonValueKind.Object)
+                    {
+                        display = TryReadFontStack(modeObj, ["font.display", "font.heading", "typography.display"]) ?? display;
+                        body = TryReadFontStack(modeObj, ["font.body", "font.sans", "typography.body"]) ?? body;
+                        mono = TryReadFontStack(modeObj, ["font.mono", "font.code", "typography.code"]) ?? mono;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(deckFonts?.Display)) display = deckFonts.Display;
+        if (!string.IsNullOrWhiteSpace(deckFonts?.Body)) body = deckFonts.Body;
+        if (!string.IsNullOrWhiteSpace(deckFonts?.Mono)) mono = deckFonts.Mono;
+        return (display, body, mono);
+    }
+
+    private static string? TryReadFontStack(JsonElement modeObj, ReadOnlySpan<string> keys)
+    {
+        foreach (var key in keys)
+        {
+            if (modeObj.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.String)
+            {
+                var raw = val.GetString()?.Trim();
+                if (string.IsNullOrEmpty(raw)) continue;
+                // Handle composite CSS font shorthand (e.g. "700 44px/1.1 \"Newsreader\", serif") by extracting the family list.
+                var slash = raw.IndexOf('/', StringComparison.Ordinal);
+                if (slash > 0)
+                {
+                    var spaceAfterSlash = raw.IndexOf(' ', slash);
+                    if (spaceAfterSlash > slash && spaceAfterSlash + 1 < raw.Length)
+                        return raw[(spaceAfterSlash + 1)..].Trim();
+                }
+
+                return raw;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Resolves a PowerPoint <see cref="SlidesPptxThemePalette"/> from a bound <c>inputs/theme/tokens.json</c>
     /// (falling back to the standalone <see cref="SlideThemeDefinition"/>) so PPTX masters/themes match the bound look.
     /// </summary>
-    public static SlidesPptxThemePalette ResolvePptxThemePalette(string artifactFolder, SlideThemeDefinition fallback, string mode)
+    public static SlidesPptxThemePalette ResolvePptxThemePalette(string artifactFolder, SlideThemeDefinition fallback, string mode, DeckFonts? deckFonts = null)
     {
         var dark = string.Equals(mode, "dark", StringComparison.OrdinalIgnoreCase);
         var palette = fallback.PaletteFor(mode);
@@ -157,6 +234,11 @@ public static partial class SlidesThemeBinding
             {
             }
         }
+
+        if (!string.IsNullOrWhiteSpace(deckFonts?.Display) && FirstFontFamily(deckFonts.Display) is { } df)
+            majorFont = df;
+        if (!string.IsNullOrWhiteSpace(deckFonts?.Body) && FirstFontFamily(deckFonts.Body) is { } bf)
+            minorFont = bf;
 
         return new SlidesPptxThemePalette(
             Name: fallback.DisplayName,

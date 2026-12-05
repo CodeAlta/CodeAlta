@@ -53,6 +53,13 @@ export type ArtifactEditorTarget = Readonly<{
   redo?(): Promise<ArtifactOperated | null>;
   /** Updates host stage view mode, active page, or opens inline Markdown editing on an artboard. */
   setStage?(next: Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null; editBoardId?: string | null }>): void;
+  /** Shared host font catalog, preview, remote installer, and local font-file importer available to every artifact type editor. */
+  fonts?: Readonly<{
+    catalog(request?: Readonly<{ query?: string; category?: string; limit?: number; curatedOnly?: boolean }>): Promise<unknown>;
+    preview(fontId: string): Promise<unknown>;
+    install(fontId: string, options?: Readonly<{ weights?: readonly number[]; styles?: readonly string[]; subsets?: readonly string[] }>): Promise<unknown>;
+    importFile?(): Promise<unknown>;
+  }>;
 }>;
 
 /** The calls of the editor of a type, and how the tab tells it that the artifact or its selection changed. */
@@ -140,6 +147,30 @@ export function createArtifactEditorCalls(target: ArtifactEditorTarget): Artifac
       if (input && typeof input === "object") target.setStage?.(input as Readonly<{ viewMode?: "board" | "focused" | "grid"; activePage?: string | null; editBoardId?: string | null }>);
       changed();
       return target.state();
+    }
+    if (name === "artifact.fonts.catalog") {
+      if (!target.fonts) return { status: "unavailable", fonts: [], totalCount: 0, source: "none", offline: true, localFonts: [] };
+      const req = (input && typeof input === "object" ? input : undefined) as Readonly<{ query?: string; category?: string; limit?: number; curatedOnly?: boolean }> | undefined;
+      return target.fonts.catalog(req);
+    }
+    if (name === "artifact.fonts.preview") {
+      if (!target.fonts) return null;
+      const fontId = input && typeof input === "object" ? (input as { fontId?: unknown }).fontId : undefined;
+      return typeof fontId === "string" && fontId ? target.fonts.preview(fontId) : null;
+    }
+    if (name === "artifact.fonts.install") {
+      if (!target.fonts) throw new AltaError("rpc_unavailable", "Font installation is not available in this host.");
+      const req = (input && typeof input === "object" ? input : {}) as { fontId?: unknown; weights?: readonly number[]; styles?: readonly string[]; subsets?: readonly string[] };
+      if (typeof req.fontId !== "string" || !req.fontId.trim()) throw new AltaError("invalid_request", "A fontId is required.");
+      const result = await target.fonts.install(req.fontId.trim(), { weights: req.weights, styles: req.styles, subsets: req.subsets });
+      changed();
+      return result;
+    }
+    if (name === "artifact.fonts.importFile") {
+      if (!target.fonts?.importFile) return { status: "unavailable" };
+      const result = await target.fonts.importFile();
+      changed();
+      return result;
     }
     return runOperation(name, input);
   };

@@ -1599,6 +1599,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     }, artifactContexts, windows)
                     {
                         Projects = host.ProjectCatalog,
+                        Fonts = host.ArtifactFonts,
                         RunAlta = async (arguments, stdin, token) =>
                         {
                             var result = await altaCommands.InvokeAsync(arguments, stdin: stdin, caller: AltaCallerIdentity.Host, cancellationToken: token).ConfigureAwait(false);

@@ -36,6 +36,12 @@ public sealed record DeckLayoutVariant(
     string? Tone = null,
     string? Chrome = null);
 
+/// <summary>Optional deck-level font stack overrides declared in <c>deck.md</c> frontmatter under <c>fonts:</c>.</summary>
+public sealed record DeckFonts(
+    string? Display = null,
+    string? Body = null,
+    string? Mono = null);
+
 /// <summary>Parsed deck frontmatter from the start of <c>deck.md</c>.</summary>
 public sealed record DeckFrontmatter(
     int SlidesSchemaVersion,
@@ -46,7 +52,8 @@ public sealed record DeckFrontmatter(
     DeckDefaults Defaults,
     DeckChrome Chrome,
     IReadOnlyDictionary<string, DeckLayoutVariant> Layouts,
-    IReadOnlyDictionary<string, string> UnknownTopLevelKeys);
+    IReadOnlyDictionary<string, string> UnknownTopLevelKeys,
+    DeckFonts? Fonts = null);
 
 /// <summary>Attributes parsed from an optional per-slide header comment <c>&lt;!-- slide ... --&gt;</c>.</summary>
 public sealed record SlideHeaderAttrs(

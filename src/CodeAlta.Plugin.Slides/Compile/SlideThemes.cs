@@ -1,3 +1,5 @@
+using CodeAlta.Plugin.Slides.Markdown;
+
 namespace CodeAlta.Plugin.Slides.Compile;
 
 /// <summary>The seven paint roles of a deck theme in one mode (<c>light</c> or <c>dark</c>).</summary>
@@ -84,8 +86,11 @@ public static class SlideThemes
     /// then the roles a slide paints with (<c>--slide-*</c>), which its tone derives from that palette so every tone
     /// keeps readable text, code and table headers.
     /// </summary>
-    public static string BuildBaseCss(SlideThemeDefinition theme, int width, int height)
+    public static string BuildBaseCss(SlideThemeDefinition theme, int width, int height, DeckFonts? fonts = null)
     {
+        var fontDisplay = !string.IsNullOrWhiteSpace(fonts?.Display) ? fonts.Display : $"var(--ds-slide-font-display, {theme.FontDisplay})";
+        var fontBody = !string.IsNullOrWhiteSpace(fonts?.Body) ? fonts.Body : $"var(--ds-slide-font-body, {theme.FontBody})";
+        var fontMono = !string.IsNullOrWhiteSpace(fonts?.Mono) ? fonts.Mono : $"var(--ds-slide-font-mono, {theme.FontMono})";
         var css = $$"""
         @layer slide-base, ds-tokens, ds-slides, deck-theme, slide-overrides;
 
@@ -93,9 +98,9 @@ public static class SlideThemes
           :root {
             --slide-w: {{width}}px;
             --slide-h: {{height}}px;
-            --slide-font-display: var(--ds-slide-font-display, {{theme.FontDisplay}});
-            --slide-font-body: var(--ds-slide-font-body, {{theme.FontBody}});
-            --slide-font-mono: var(--ds-slide-font-mono, {{theme.FontMono}});
+            --slide-font-display: {{fontDisplay}};
+            --slide-font-body: {{fontBody}};
+            --slide-font-mono: {{fontMono}};
           }
           :root, [data-ds-mode="{{(string.Equals(theme.DefaultMode, "light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark")}}"] {
         {{PaletteDeclarations(theme.PaletteFor(theme.DefaultMode))}}

@@ -11,7 +11,7 @@ For a complete, production-grade reference deck covering custom GLSL shaders, Ma
 
 ## Canonical files
 
-- `deck.md` — sole owner of slide order: single YAML frontmatter (`slides: 1`, `title`, `theme`, `canvas`, `defaults`, `chrome`, `layouts`) followed by blank-line `---` separated slides or `<!-- include src="slides/<name>.md" -->` directives.
+- `deck.md` — sole owner of slide order: single YAML frontmatter (`slides: 1`, `title`, `theme`, `canvas`, `defaults`, `chrome`, `fonts`, `layouts`) followed by blank-line `---` separated slides or `<!-- include src="slides/<name>.md" -->` directives.
 - `slides/*.md` — optional extracted single-slide Markdown files (no numeric prefixes).
 - `deck.css` — optional scoped CSS overrides layered above standalone or bound Design System themes.
 - `assets/` — local portable images, SVGs, fonts, and media referenced with artifact-root-relative paths (`assets/...`).
@@ -22,6 +22,7 @@ For a complete, production-grade reference deck covering custom GLSL shaders, Ma
 - `theme` — one of `editorial-dark`, `swiss-paper`, `midnight-tech`, `warm-canvas`, `high-contrast`. Each has a dark and a light palette.
 - `defaults: { layout, transition, mode }` — `mode` is `dark` or `light`; a slide can override it.
 - `chrome: { header, footer, logo, number }` — shown on every slide unless the slide sets `chrome="hide"`.
+- `fonts: { display, body, mono }` — optional CSS font stack overrides for slide headings, body text, and code blocks (layered over the theme; update via `update-master` with `fontDisplay`, `fontBody`, `fontMono` or the Deck tab's FontPicker).
 - `layouts:` — named variants of a recipe: `hero-kpi: { recipe: two-column, tone: accent, chrome: hide }`. Every slide emits both `data-layout="<layout>"` and `data-recipe="<recipe>"` on `.slide-root` so `deck.css` can style custom layout variants directly (and the `default` slot uses CSS `grid-area: body`).
 
 ## Slide authoring grammar
@@ -56,7 +57,8 @@ Prefer typed operations over raw file rewrites so slide IDs, byte spans, and com
 - Direct editing: `replace-text`, `set-cell`, `insert-block`, `delete-nodes`, `set-frames`, `promote-to-frame`, `return-to-flow`, `set-node-style`, `set-motion`, `save-layout`, `apply-edits`
 - Split/merge & theme: `extract-slide`, `inline-slide`, `split-deck`, `merge-deck`, `detach-theme-keeping-look`
 - Spatial storyboard: `save-storyboard` (persists Board coordinates in `storyboard.yaml` without changing `deck.md` order), `apply-storyboard-order` (previews with `dryRun: true` or reorders `deck.md`)
-- Notes & master: `set-notes`, `update-master`, `sync`
+- Notes & master: `set-notes`, `update-master` (accepts `theme`, `header`, `footer`, `number`, `fontDisplay`, `fontBody`, `fontMono`), `sync`
+- **Web fonts (bundled offline):** browse 2,100+ open-source Fontsource / Google Fonts with `alta artifact font search [query] [--category sans-serif|serif|display|monospace|handwriting]` and bundle any family into the deck with `alta artifact font install <ref> <font-id> [--weights 400,600,700]` (writes `assets/fonts/*.woff2` + `assets/catalog.json`, recompiles `@font-face` into every slide and the offline `index.html`, and inlines `.woff2` data URIs on HTML export). Pass the returned `stack` to `update-master` (`{"fontDisplay": "..."}`, `{"fontBody": "..."}`, `{"fontMono": "..."}`). Use `alta artifact font list <ref>` to inspect bundled fonts.
 
 `set-slide`, `change-layout`, `insert-slide` and `update-master` refuse a layout, tone, mode, transition or theme that does not exist (`slides.invalidInput`, `slides.invalidLayout`) and list the valid ones.
 

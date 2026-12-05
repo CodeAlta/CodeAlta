@@ -148,6 +148,7 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
             .Add(host.SessionViewCatalog.TextFiles)
             .Add(host.ProjectCatalog)
             .Add(host.Artifacts)
+            .Add(host.ArtifactFonts)
             .Add(host.SpaceCatalog)
             .Add(host.SessionViewCatalog)
             .Add(host.RuntimeService)

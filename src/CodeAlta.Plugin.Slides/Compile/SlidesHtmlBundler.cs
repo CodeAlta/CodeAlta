@@ -42,7 +42,8 @@ public static partial class SlidesHtmlBundler
         string artifactFolder,
         string htmlRelativePath,
         string html,
-        long maxInlineBytes = DefaultMaximumInlineBytes)
+        long maxInlineBytes = DefaultMaximumInlineBytes,
+        bool redistributableFontsOnly = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(artifactFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(htmlRelativePath);
@@ -53,6 +54,16 @@ public static partial class SlidesHtmlBundler
         var doc = HtmlParser.ParseDocument(html);
         var problems = new List<ArtifactProblem>();
         var inlinedByRelPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? nonRedistributableFonts = null;
+        if (redistributableFontsOnly)
+        {
+            nonRedistributableFonts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var font in ArtifactFontCss.ReadCatalogFonts(fullFolder))
+            {
+                if (!string.Equals(font.Rights, "redistributable", StringComparison.OrdinalIgnoreCase))
+                    nonRedistributableFonts.Add(font.Path);
+            }
+        }
         long totalInlined = 0;
         var exceeded = false;
 
@@ -79,6 +90,16 @@ public static partial class SlidesHtmlBundler
             if (requireImageExt && !IsAllowedImageExtension(Path.GetExtension(resolvedRel)))
             {
                 problems.Add(new ArtifactProblem("slides.invalidShaderAsset", $"Shader asset `{resolvedRel}` must be an image file (.png, .jpg, .jpeg, .webp, .gif, .avif, .svg).", resolvedRel));
+                return "about:blank";
+            }
+
+            if (nonRedistributableFonts is not null && nonRedistributableFonts.Contains(resolvedRel))
+            {
+                problems.Add(new ArtifactProblem(
+                    "slides.omittedPrivateFont",
+                    $"Omitted non-redistributable font `{resolvedRel}` from offline HTML export.",
+                    resolvedRel,
+                    ArtifactProblemSeverity.Warning));
                 return "about:blank";
             }
 

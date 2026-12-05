@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Callout, InputGroup, NonIdealState, NumericInput, Spinner, Switch, Tab, Tabs, Tag, Tooltip } from "@blueprintjs/core";
+import { AppIcon } from "../../AppIcon";
 import { useAlta } from "../../pluginScript/PluginScript";
 import type { ArtifactEditorState } from "../artifactEditorCalls";
-import { InspectorHeader, MenuSelect, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
+import { FontPicker, InspectorHeader, MenuSelect, PropertyPanel, PropertyRow, PropertySection } from "../../inspector";
 
 type SlideNodeFrame = Readonly<{
   x: number;
@@ -92,6 +93,13 @@ type SlidesInspectPayload = Readonly<{
   availableThemes: readonly string[];
   /** Whether a design system gives the deck its theme (the built-in theme then only fills what it leaves). */
   themeBound?: boolean;
+  fontDisplay?: string | null;
+  fontBody?: string | null;
+  fontMono?: string | null;
+  effectiveFontDisplay?: string | null;
+  effectiveFontBody?: string | null;
+  effectiveFontMono?: string | null;
+  localFonts?: readonly string[];
   slide?: SlideInspectDetail | null;
 }>;
 
@@ -179,6 +187,7 @@ export default function SlidesEditor() {
   const [selectedNodeId, setSelectedNodeId] = useState<string>("");
   const [styleColor, setStyleColor] = useState("");
   const [styleBg, setStyleBg] = useState("");
+  const [styleFontFamily, setStyleFontFamily] = useState("");
   const [styleFontSize, setStyleFontSize] = useState("");
   const [styleAlign, setStyleAlign] = useState("");
   const [frameDraft, setFrameDraft] = useState<SlideNodeFrame | null>(null);
@@ -282,6 +291,7 @@ export default function SlidesEditor() {
     if (switchedNode) {
       setStyleColor("");
       setStyleBg("");
+      setStyleFontFamily("");
       setStyleFontSize("");
       setStyleAlign("");
       setFrameDraft(activeNode.frame ?? null);
@@ -602,6 +612,16 @@ export default function SlidesEditor() {
                   <PropertyRow label="Background">
                     <InputGroup size="small" placeholder="rgba(15,23,42,0.7)" value={styleBg} onValueChange={setStyleBg} />
                   </PropertyRow>
+                  <PropertyRow label="Font">
+                    <FontPicker
+                      key={activeDraftKey}
+                      value={styleFontFamily || data.fontBody || data.effectiveFontBody || "Inter, system-ui, sans-serif"}
+                      localFonts={data.localFonts ?? []}
+                      disabled={busy}
+                      onChange={next => setStyleFontFamily(next)}
+                      onFontInstalled={() => void refresh(selectedSlideId)}
+                    />
+                  </PropertyRow>
                   <PropertyRow label="Font size">
                     <InputGroup size="small" placeholder="32px" value={styleFontSize} onValueChange={setStyleFontSize} />
                   </PropertyRow>
@@ -609,13 +629,14 @@ export default function SlidesEditor() {
                     <MenuSelect value={styleAlign} options={[{ label: "Inherit", value: "" }, { label: "Left", value: "left" }, { label: "Center", value: "center" }, { label: "Right", value: "right" }]} onChange={next => setStyleAlign(next)} />
                   </PropertyRow>
                   <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 6 }}>
-                    <Button size="small" minimal disabled={busy} onClick={() => void runOp("set-node-style", { slideId: slide.id, nodeId: activeNode.id, styles: null })}>
+                    <Button size="small" minimal disabled={busy} onClick={() => { setStyleColor(""); setStyleBg(""); setStyleFontFamily(""); setStyleFontSize(""); setStyleAlign(""); void runOp("set-node-style", { slideId: slide.id, nodeId: activeNode.id, styles: null }); }}>
                       Reset
                     </Button>
                     <Button size="small" intent="primary" disabled={busy} onClick={() => {
                       const styles: Record<string, string> = {};
                       if (styleColor.trim()) styles.color = styleColor.trim();
                       if (styleBg.trim()) styles.background = styleBg.trim();
+                      if (styleFontFamily.trim()) styles["font-family"] = styleFontFamily.trim();
                       if (styleFontSize.trim()) styles["font-size"] = styleFontSize.trim();
                       if (styleAlign.trim()) styles["text-align"] = styleAlign.trim();
                       void runOp("set-node-style", { slideId: slide.id, nodeId: activeNode.id, styles });
@@ -795,6 +816,72 @@ export default function SlidesEditor() {
                     style={{ marginBottom: 0 }}
                     onChange={e => void runOp("update-master", { number: e.currentTarget.checked })}
                   />
+                </PropertyRow>
+              </PropertySection>
+
+              <PropertySection title="Typography" defaultOpen>
+                <PropertyRow label="Display" hint="Headings and slide titles">
+                  <FontPicker
+                    value={data.fontDisplay || data.effectiveFontDisplay || "Inter, system-ui, sans-serif"}
+                    localFonts={data.localFonts ?? []}
+                    disabled={busy}
+                    onChange={next => void runOp("update-master", { fontDisplay: next })}
+                    onFontInstalled={() => void refresh(selectedSlideId)}
+                  />
+                  {data.fontDisplay && (
+                    <Tooltip content="Reset Display font to theme default" placement="top">
+                      <Button
+                        size="small"
+                        variant="minimal"
+                        disabled={busy}
+                        icon={<AppIcon name="close" size={11} />}
+                        aria-label="Reset Display font"
+                        onClick={() => void runOp("update-master", { fontDisplay: "" })}
+                      />
+                    </Tooltip>
+                  )}
+                </PropertyRow>
+                <PropertyRow label="Body" hint="Paragraphs, bullets, and tables">
+                  <FontPicker
+                    value={data.fontBody || data.effectiveFontBody || "Inter, system-ui, sans-serif"}
+                    localFonts={data.localFonts ?? []}
+                    disabled={busy}
+                    onChange={next => void runOp("update-master", { fontBody: next })}
+                    onFontInstalled={() => void refresh(selectedSlideId)}
+                  />
+                  {data.fontBody && (
+                    <Tooltip content="Reset Body font to theme default" placement="top">
+                      <Button
+                        size="small"
+                        variant="minimal"
+                        disabled={busy}
+                        icon={<AppIcon name="close" size={11} />}
+                        aria-label="Reset Body font"
+                        onClick={() => void runOp("update-master", { fontBody: "" })}
+                      />
+                    </Tooltip>
+                  )}
+                </PropertyRow>
+                <PropertyRow label="Code" hint="Code blocks and inline code">
+                  <FontPicker
+                    value={data.fontMono || data.effectiveFontMono || "JetBrains Mono, monospace"}
+                    localFonts={data.localFonts ?? []}
+                    disabled={busy}
+                    onChange={next => void runOp("update-master", { fontMono: next })}
+                    onFontInstalled={() => void refresh(selectedSlideId)}
+                  />
+                  {data.fontMono && (
+                    <Tooltip content="Reset Code font to theme default" placement="top">
+                      <Button
+                        size="small"
+                        variant="minimal"
+                        disabled={busy}
+                        icon={<AppIcon name="close" size={11} />}
+                        aria-label="Reset Code font"
+                        onClick={() => void runOp("update-master", { fontMono: "" })}
+                      />
+                    </Tooltip>
+                  )}
                 </PropertyRow>
               </PropertySection>
 

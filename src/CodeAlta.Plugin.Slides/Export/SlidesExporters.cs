@@ -120,7 +120,7 @@ public sealed class SlidesPptxExporter : IArtifactExporter
         context.ReportProgress?.Invoke(new ArtifactExportProgress("Building PowerPoint deck…", visibleCount, Math.Max(1, visibleCount)));
         var standaloneTheme = SlideThemes.Resolve(compiled.Ast.Frontmatter.Theme);
         var themeMode = compiled.Ast.Frontmatter.Defaults.Mode ?? standaloneTheme.DefaultMode;
-        var pptxPalette = SlidesThemeBinding.ResolvePptxThemePalette(context.Folder, standaloneTheme, themeMode);
+        var pptxPalette = SlidesThemeBinding.ResolvePptxThemePalette(context.Folder, standaloneTheme, themeMode, compiled.Ast.Frontmatter.Fonts);
         var deckInput = SlidesPptxPackageWriter.MapFromAstAndMeasurements(compiled.Ast, measured, options, themePalette: pptxPalette);
         var writer = new SlidesPptxPackageWriter();
         var writerLosses = await writer.WriteAsync(deckInput, options, output, cancellationToken).ConfigureAwait(false);
@@ -498,12 +498,23 @@ public sealed class SlidesHtmlExporter : IArtifactExporter
         if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
             throw new InvalidDataException($"Cannot export offline HTML with fatal source errors: {compiled.Diagnostics[0].Message}");
 
-        var (bundled, problems, exceeded) = SlidesHtmlBundler.BundleHtml(context.Folder, ArtifactContent.IndexDocument);
+        var (exportHtml, fontProblems) = SlidesCompiler.BuildAudienceExportIndexHtml(context.Folder);
+        var (bundled, bundleProblems, exceeded) = SlidesHtmlBundler.BundleHtmlText(
+            context.Folder,
+            ArtifactContent.IndexDocument,
+            exportHtml,
+            redistributableFontsOnly: true);
         if (exceeded)
             throw new InvalidDataException("Deck media exceeds the 16 MiB single-HTML inline budget. Export as Offline Web Bundle (`slides-web-zip`) instead.");
 
         await output.WriteAsync(bundled, cancellationToken).ConfigureAwait(false);
-        return problems;
+        var combined = new List<ArtifactProblem>(bundleProblems);
+        foreach (var p in fontProblems)
+        {
+            if (p.Code == "slides.omittedPrivateFont" && !combined.Any(e => e.Code == p.Code && string.Equals(e.Path, p.Path, StringComparison.OrdinalIgnoreCase)))
+                combined.Add(p);
+        }
+        return combined;
     }
 }
 
@@ -540,12 +551,21 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
         if (SlidesCompiler.HasFatalCompileError(compiled.Diagnostics))
             throw new InvalidDataException($"Cannot export Offline Web Bundle with fatal source errors: {compiled.Diagnostics[0].Message}");
 
-        var indexPath = ArtifactPath.Combine(context.Folder, ArtifactContent.IndexDocument);
-        var indexText = File.ReadAllText(indexPath, Encoding.UTF8);
+        var (indexText, fontProblems) = SlidesCompiler.BuildAudienceExportIndexHtml(context.Folder);
         // Walk ONLY real DOM media attributes and <style> blocks (never code/prose strings).
         var referencedAssets = SlidesHtmlBundler.CollectReferencedAssets(indexText, string.Empty);
+        var nonRedistributableFonts = ArtifactFontCss.ReadCatalogFonts(context.Folder)
+            .Where(static f => !string.Equals(f.Rights, "redistributable", StringComparison.OrdinalIgnoreCase))
+            .Select(static f => f.Path)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var problems = new List<ArtifactProblem>();
+        foreach (var p in fontProblems)
+        {
+            if (p.Code == "slides.omittedPrivateFont")
+                problems.Add(p);
+        }
+
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
             var indexEntry = zip.CreateEntry("index.html", CompressionLevel.Optimal);
@@ -557,6 +577,18 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
 
             foreach (var rel in referencedAssets.OrderBy(static r => r, StringComparer.Ordinal))
             {
+                if (nonRedistributableFonts.Contains(rel))
+                {
+                    if (!problems.Any(e => e.Code == "slides.omittedPrivateFont" && string.Equals(e.Path, rel, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        problems.Add(new ArtifactProblem(
+                            "slides.omittedPrivateFont",
+                            $"Omitted non-redistributable font `{rel}` from Offline Web Bundle export.",
+                            rel,
+                            ArtifactProblemSeverity.Warning));
+                    }
+                    continue;
+                }
                 if (!SlidesMarkdownParser.IsLinkFreeRelativePath(context.Folder, rel, out var full))
                 {
                     var candidate = ArtifactPath.Combine(context.Folder, rel);

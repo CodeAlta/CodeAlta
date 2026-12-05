@@ -1972,6 +1972,63 @@ public sealed class ArtifactsRpcTests
         CollectionAssert.AreEqual(new[] { txtPath }, opened);
     }
 
+    [TestMethod]
+    public async Task ArtifactFontsRpc_CatalogPreviewAndInstall_WorkAcrossArtifactViews()
+    {
+        byte[] woff2 = [0x77, 0x4F, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44];
+        const string catalogJson = """
+            [
+              { "id": "fraunces", "family": "Fraunces", "category": "serif", "weights": [400, 700], "styles": ["normal"], "subsets": ["latin"], "defSubset": "latin", "variable": true, "license": "OFL-1.1" }
+            ]
+            """;
+
+        using var handler = new StubFontHttpHandler(url =>
+        {
+            if (url == "https://api.fontsource.org/v1/fonts")
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(catalogJson, System.Text.Encoding.UTF8, "application/json") };
+            if (url.StartsWith("https://cdn.jsdelivr.net/fontsource/fonts/fraunces@latest/", StringComparison.Ordinal))
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(woff2) };
+            return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        });
+        using var fonts = new ArtifactFontService(Path.Combine(_root, "font-cache"), handler);
+
+        var report = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "font-page"), "Font Page");
+        var catalog = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var artifacts = new ArtifactService(new ArtifactServiceOptions { Types = static () => [] });
+        var service = new ArtifactsService(artifacts, new ArtifactPlaces(new ProjectCatalog(catalog), catalog), _views, Epoch)
+        {
+            Fonts = fonts,
+        };
+        var view = (await service.OpenAsync(new(Epoch, report), CancellationToken.None)).View!;
+
+        var cat = await service.FontCatalogAsync(new(Epoch, view.Token, "frau", "serif", 20), CancellationToken.None);
+        Assert.AreEqual("ok", cat.Status);
+        Assert.AreEqual(1, cat.Fonts.Count);
+        Assert.AreEqual("fraunces", cat.Fonts[0].Id);
+
+        var preview = await service.FontPreviewAsync(new(Epoch, "fraunces"), CancellationToken.None);
+        Assert.AreEqual("ok", preview.Status);
+        Assert.AreEqual("Fraunces", preview.Family);
+        Assert.AreEqual(Convert.ToBase64String(woff2), preview.DataBase64);
+
+        var installed = await service.InstallFontAsync(new(Epoch, view.Token, "fraunces", [400, 700], ["normal"]), CancellationToken.None);
+        Assert.AreEqual("ok", installed.Status);
+        Assert.AreEqual("Fraunces", installed.Family);
+        Assert.AreEqual("Fraunces, Georgia, 'Times New Roman', serif", installed.Stack);
+        Assert.AreEqual(2, installed.Files!.Count);
+        CollectionAssert.AreEqual(new[] { "Fraunces" }, installed.LocalFonts!.ToArray());
+
+        // Stale epoch and invalid font id are rejected cleanly.
+        Assert.AreEqual("stale_epoch", (await service.FontCatalogAsync(new("wrong-epoch", view.Token, null, null, null), CancellationToken.None)).Status);
+        Assert.AreEqual("invalid", (await service.InstallFontAsync(new(Epoch, view.Token, "../bad", null, null), CancellationToken.None)).Status);
+    }
+
+    private sealed class StubFontHttpHandler(Func<string, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(responder(request.RequestUri!.ToString()));
+    }
+
     private sealed class TinyExporter : IArtifactExporter
     {
         public async ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)

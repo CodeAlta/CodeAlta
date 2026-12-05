@@ -4,8 +4,8 @@ import { createArtifactsHost, isOfView, targetOfView, type ArtifactsApi, type Ar
 
 // The requests a test does not look at answer that the host is not there.
 const silent = { status: "unavailable" };
-const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "push" | "revisions" | "exportDecide" | "saveTweaks" | "operate" | "invoke" | "download" | "capture" | "picture" | "comments" | "comment" | "reply" | "editComment" | "deleteComment" | "resolve" | "sendReview"> = {
-  saveTweaks: async () => silent, operate: async () => silent, invoke: async () => silent, download: async () => silent, capture: async () => silent, picture: async () => silent, formats: async () => silent, export: async () => silent, push: async () => silent, revisions: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, editComment: async () => silent, deleteComment: async () => silent, resolve: async () => silent, sendReview: async () => silent,
+const others: Pick<ArtifactsApi, "context" | "formats" | "export" | "push" | "revisions" | "exportDecide" | "saveTweaks" | "operate" | "invoke" | "download" | "capture" | "picture" | "comments" | "comment" | "reply" | "editComment" | "deleteComment" | "resolve" | "sendReview" | "fontCatalog" | "fontPreview" | "installFont"> = {
+  saveTweaks: async () => silent, operate: async () => silent, invoke: async () => silent, download: async () => silent, capture: async () => silent, picture: async () => silent, formats: async () => silent, export: async () => silent, push: async () => silent, revisions: async () => silent, exportDecide: async () => silent, context: async () => silent, comments: async () => silent, comment: async () => silent, reply: async () => silent, editComment: async () => silent, deleteComment: async () => silent, resolve: async () => silent, sendReview: async () => silent, fontCatalog: async () => silent, fontPreview: async () => silent, installFont: async () => silent,
 };
 
 const opened = (token: string): ArtifactViewOpened => ({
