@@ -470,7 +470,7 @@ Services.Settings.Changed += (_, change) => Logger.Info($"{change.Key} changed")
 Override `InitializeAsync`, `OnActivatedAsync`, `OnDeactivatingAsync` and `DisposeAsync` only when the plugin owns something to set up or release.
 
 - Start background work with `Tasks.Run(...)`, never an untracked `Task.Run`, so CodeAlta can cancel it on reload or unload. Set `PluginTaskOptions.SessionRetentionIndependent = true` only for work that never starts, resumes, queues or changes sessions; leave it false when unsure.
-- `Services.State` keeps the plugin's data as JSON across runs and reloads. `PluginStateScope.User` stores under `~/.alta/plugin-data/`, `PluginStateScope.Project` under `<project>/.alta/plugin-data/`:
+- `Services.State` keeps the plugin's data as JSON across runs and reloads. `PluginStateScope.User` stores under `~/.alta/plugin-data/`, and `PluginStateScope.Project` under `<project>/.alta/plugin-data/`. Use `PluginStateScope.Instance` for state that belongs only to the running instance, such as a port's tunnel identity. It uses `~/.alta/dev/plugin-data/` in the developer instance and the same folder as user state when the roots are the same:
 
   ```csharp
   var notes = await Services.State.ReadJsonAsync<List<string>>(PluginStateScope.User, "notes", cancellationToken) ?? [];

@@ -1,3 +1,4 @@
+import { formatLocale } from "../localization";
 /**
  * What turning search by meaning on takes, as the dialog says it before anything is downloaded: the download, the
  * disk of the vectors and the time of the first indexing. The speeds are those of a laptop with four threads, measured
@@ -31,6 +32,6 @@ export function durationParts(seconds: number): Readonly<{ unit: "seconds" | "mi
 
 /** A size as the page shows it. */
 export function kilobytesText(kilobytes: number, locale: string): string {
-  const format = (value: number, digits: number) => value.toLocaleString(locale, { maximumFractionDigits: digits });
+  const format = (value: number, digits: number) => value.toLocaleString(formatLocale(locale), { maximumFractionDigits: digits });
   return kilobytes >= 1024 * 1024 ? `${format(kilobytes / (1024 * 1024), 1)} GB` : kilobytes >= 1024 ? `${format(kilobytes / 1024, kilobytes >= 100 * 1024 ? 0 : 1)} MB` : `${format(kilobytes, 0)} KB`;
 }

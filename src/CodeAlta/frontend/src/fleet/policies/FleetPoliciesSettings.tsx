@@ -13,6 +13,7 @@ import { useShellLanguage } from "../../shellLanguage";
 import type { MessageKey } from "../../localization";
 import { serverProblem } from "../fleetServer";
 import { draftOf, minutesOf, ruleCount, ruleIsSet, rulesOf, sameDraft, stopReady, stopScopes, stopSentence, type RulesDraft } from "./policies";
+import { formatLocale } from "../../localization";
 
 export type FleetPoliciesApi = Pick<typeof fleetServer, "status" | "policy" | "preparePolicy" | "signPolicy">;
 type Problem = { key: MessageKey; detail?: string | null };
@@ -102,7 +103,7 @@ function KillSwitch({ context }: { context: Context }) {
   const { t, locale } = useShellLanguage();
   const { overview, linkId } = context;
   const stop = overview.stop;
-  const since = overview.signedAt ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(overview.signedAt)) : "";
+  const since = overview.signedAt ? new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(overview.signedAt)) : "";
   return <Card className={`appearance-settings fleet-policy-switch${stop ? " is-stopped" : ""}`} aria-labelledby={`switch-${linkId}`}>
     <div className="fleet-secrets-head">
       <h2 id={`switch-${linkId}`}>{t("Kill switch")}</h2>
@@ -311,7 +312,7 @@ function Versions({ context }: { context: Context }) {
     { id: "signer", label: "Signed by", icon: "user", options: options("signer", value => value || t("an owner")) },
     { id: "stop", label: "Kill switch", icon: "hand", options: options("stop", value => t(value === "stops" ? "Stops the work" : "The work goes on")) },
   ];
-  const format = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+  const format = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
   const columns: DataColumn<FleetPolicyVersionView>[] = [
     { id: "number", label: "Version", width: "8.5rem", sort: version => version.number, cell: version => <span className="fleet-policy-version-number">
       <strong>#{version.number}</strong>{version.number === overview.number && <Tag minimal round intent="primary">{t("In force")}</Tag>}</span> },

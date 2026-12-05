@@ -1,4 +1,5 @@
 import type { BucketInfo, Frequency } from "./types";
+import { formatLocale } from "../localization";
 
 // Numbers, durations, dates and costs as the user's locale writes them. Everything here is pure: `createFormatter` closes over a
 // locale, and nothing reads the clock or the page.
@@ -31,6 +32,8 @@ export type Formatter = Readonly<{
   dayLong(date: string): string;
   /** An instant in the user's local time, including the date, year and seconds. */
   dateTime(instant: string): string;
+  /** An hour of the day in the chart's time zone, without converting an instant. */
+  hour(hour: number): string;
   /** A range of days, the year written once when it is the same. */
   range(from: string, to: string): string;
   /** A value in the unit a result names: `count`, `ms`, `tokens`, `bytes`, `lines`, `cost`, `usd`, `AI credits`, `ratio`. */
@@ -51,21 +54,29 @@ const parts = (start: string) => {
 /** Creates the formatter of a locale. */
 export function createFormatter(locale: string, words: FormatterWords): Formatter {
   const safe = (() => { try { return Intl.NumberFormat.supportedLocalesOf([locale]).length > 0 ? locale : "en"; } catch { return "en"; } })();
-  const grouped = new Intl.NumberFormat(safe, { maximumFractionDigits: 0 });
-  const small = new Intl.NumberFormat(safe, { maximumFractionDigits: 2 });
-  const compactFormat = new Intl.NumberFormat(safe, { notation: "compact", maximumFractionDigits: 1 });
-  const oneDecimal = new Intl.NumberFormat(safe, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  const dayFormat = new Intl.DateTimeFormat(safe, { day: "numeric", month: "short", timeZone: "UTC" });
-  const dayLongFormat = new Intl.DateTimeFormat(safe, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-  const dateTimeFormat = new Intl.DateTimeFormat(safe, { dateStyle: "medium", timeStyle: "medium" });
-  const monthFormat = new Intl.DateTimeFormat(safe, { month: "short", timeZone: "UTC" });
-  const monthLongFormat = new Intl.DateTimeFormat(safe, { month: "short", year: "numeric", timeZone: "UTC" });
-  const usd = new Intl.NumberFormat(safe, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  const regional = formatLocale(safe);
+  const grouped = new Intl.NumberFormat(regional, { maximumFractionDigits: 0 });
+  const small = new Intl.NumberFormat(regional, { maximumFractionDigits: 2 });
+  const compactFormat = new Intl.NumberFormat(regional, { notation: "compact", maximumFractionDigits: 1 });
+  const oneDecimal = new Intl.NumberFormat(regional, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const dayFormat = new Intl.DateTimeFormat(regional, { day: "numeric", month: "short", timeZone: "UTC" });
+  const dayLongFormat = new Intl.DateTimeFormat(regional, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  const dateTimeFormat = new Intl.DateTimeFormat(regional, { dateStyle: "medium", timeStyle: "medium" });
+  const hourFormat = new Intl.DateTimeFormat(regional, { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+  const monthFormat = new Intl.DateTimeFormat(regional, { month: "short", timeZone: "UTC" });
+  const monthLongFormat = new Intl.DateTimeFormat(regional, { month: "short", year: "numeric", timeZone: "UTC" });
+  const usd = new Intl.NumberFormat(regional, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
   const pad = (value: number) => String(value).padStart(2, "0");
   const asDate = (date: string) => new Date(`${date.slice(0, 10)}T00:00:00Z`);
   const dayText = (date: string) => dayFormat.format(asDate(date));
   const dayLongText = (date: string) => dayLongFormat.format(asDate(date));
   const dateTime = (instant: string) => Number.isFinite(Date.parse(instant)) ? dateTimeFormat.format(new Date(instant)) : words.none;
+  // Buckets and heatmap columns already carry a wall-clock hour. UTC keeps that hour unchanged across time zones and DST.
+  const hour = (value: number) => hourFormat.format(Date.UTC(2000, 0, 1, value));
+  const bucketHour = (time: string) => {
+    const at = Date.parse(`2000-01-01T${time}:00Z`);
+    return Number.isFinite(at) ? hourFormat.format(at) : time;
+  };
 
   const number = (value: number) => !Number.isFinite(value) ? words.none : Math.abs(value) < 100 && !Number.isInteger(value) ? small.format(value) : grouped.format(value);
   const compact = (value: number) => !Number.isFinite(value) ? words.none : Math.abs(value) < 1000 ? small.format(Math.round(value * 10) / 10) : compactFormat.format(value);
@@ -80,7 +91,7 @@ export function createFormatter(locale: string, words: FormatterWords): Formatte
     if (minutes < 60) return `${minutes} min ${pad(seconds % 60)} s`;
     return `${grouped.format(Math.floor(minutes / 60))} h ${pad(minutes % 60)}`;
   };
-  const upToOneDecimal = new Intl.NumberFormat(safe, { maximumFractionDigits: 1 });
+  const upToOneDecimal = new Intl.NumberFormat(regional, { maximumFractionDigits: 1 });
   const durationMark = (milliseconds: number) => {
     if (!Number.isFinite(milliseconds)) return words.none;
     const ms = Math.max(0, milliseconds);
@@ -113,10 +124,10 @@ export function createFormatter(locale: string, words: FormatterWords): Formatte
     if (unit.toLowerCase() === "usd") return usd.format(value);
     return words.credits(Math.abs(value) < 100 ? small.format(value) : grouped.format(value));
   };
-  const usdWhole = new Intl.NumberFormat(safe, { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+  const usdWhole = new Intl.NumberFormat(regional, { style: "currency", currency: "USD", maximumFractionDigits: 0 });
   const costShort = (unit: string, value: number) => !Number.isFinite(value) ? words.none : unit.toLowerCase() === "usd" ? (Math.abs(value) >= 1000 ? usdWhole : usd).format(value) : (Math.abs(value) >= 10000 ? compact(value) : Math.abs(value) < 100 ? small.format(value) : grouped.format(value));
   const percent = (ratio: number, digits?: number) => !Number.isFinite(ratio) ? words.none
-    : new Intl.NumberFormat(safe, { style: "percent", maximumFractionDigits: digits ?? (Math.abs(ratio) >= 0.1 ? 0 : 1) }).format(ratio);
+    : new Intl.NumberFormat(regional, { style: "percent", maximumFractionDigits: digits ?? (Math.abs(ratio) >= 0.1 ? 0 : 1) }).format(ratio);
   const value = (unit: string, amount: number) => {
     switch (unit) {
       case "ms": return duration(amount);
@@ -140,7 +151,7 @@ export function createFormatter(locale: string, words: FormatterWords): Formatte
   const bucket = (info: BucketInfo, frequency: Frequency) => {
     const { date, time } = parts(info.start);
     switch (frequency) {
-      case "hour": return time;
+      case "hour": return bucketHour(time);
       case "day": case "week": return dayText(date);
       case "month": return monthFormat.format(asDate(date));
       case "year": return date.slice(0, 4);
@@ -149,7 +160,7 @@ export function createFormatter(locale: string, words: FormatterWords): Formatte
   const bucketLong = (info: BucketInfo, frequency: Frequency) => {
     const { date, time } = parts(info.start);
     switch (frequency) {
-      case "hour": return `${dayLongText(date)} ${time}`;
+      case "hour": return `${dayLongText(date)} ${bucketHour(time)}`;
       case "day": return dayLongText(date);
       case "week": return dayLongText(date);
       case "month": return monthLongFormat.format(asDate(date));
@@ -160,7 +171,7 @@ export function createFormatter(locale: string, words: FormatterWords): Formatte
     if (from === to) return dayLongText(from);
     return from.slice(0, 4) === to.slice(0, 4) ? `${dayText(from)} – ${dayLongText(to)}` : `${dayLongText(from)} – ${dayLongText(to)}`;
   };
-  return { locale: safe, number, compact, percent, duration, durationMark, bytes, cost, costShort, day: dayText, dayLong: dayLongText, dateTime, range, value, axis, bucket, bucketLong };
+  return { locale: safe, number, compact, percent, duration, durationMark, bytes, cost, costShort, day: dayText, dayLong: dayLongText, dateTime, hour, range, value, axis, bucket, bucketLong };
 }
 
 /** A text with its first letter in capitals, for a phrase that starts a sentence ("about 40 seconds left."). */

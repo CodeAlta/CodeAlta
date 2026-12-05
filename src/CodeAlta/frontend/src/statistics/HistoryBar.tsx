@@ -7,6 +7,7 @@ import { sentenceCase } from "./format";
 import { doneSummary, historyView, progressOf, readingSeconds, reachedDay, skippedToRetry, timeLeft } from "./history";
 import { useStatistics } from "./runtime";
 import type { StatisticsStatus } from "./types";
+import { formatLocale } from "../localization";
 
 // What the canvas says about the reading of the history: the choice the first time, the bar while it reads, the pause, the
 // stop, the sessions that could not be read, and the one notification when it is done. The words are short and calm.
@@ -40,7 +41,7 @@ export function FirstTimeCard({ status }: Readonly<{ status: StatisticsStatus }>
     <h2 id={titleId}>{t("Statistics of your sessions")}</h2>
     <p>{known && since
       ? status.sessionsTotal === 1 ? t("1 session since {date} can be read to build your statistics. It takes {time} and runs in the background.", { date: since, time: takes })
-        : t("{count} sessions since {date} can be read to build your statistics. It takes {time} and runs in the background.", { count: status.sessionsTotal.toLocaleString(locale), date: since, time: takes })
+        : t("{count} sessions since {date} can be read to build your statistics. It takes {time} and runs in the background.", { count: status.sessionsTotal.toLocaleString(formatLocale(locale)), date: since, time: takes })
       : t("Your sessions can be read to build your statistics. It runs in the background.")}</p>
     <div className="stats-first-actions">
       <Button intent="primary" disabled={disabled} onClick={() => void history.choose({ kind: "all" })}>{t("Read all the history")}</Button>
@@ -81,9 +82,9 @@ export function HistoryBar() {
       showToast({ intent: "success", icon: "tick-circle", timeout: 6000,
         message: summary.since
           ? summary.sessions === 1 ? t("Your statistics are ready: 1 session since {date}.", { date: fmt.dayLong(summary.since) })
-            : t("Your statistics are ready: {count} sessions since {date}.", { count: summary.sessions.toLocaleString(locale), date: fmt.dayLong(summary.since) })
+            : t("Your statistics are ready: {count} sessions since {date}.", { count: summary.sessions.toLocaleString(formatLocale(locale)), date: fmt.dayLong(summary.since) })
           : summary.sessions === 1 ? t("Your statistics are ready: 1 session.")
-            : t("Your statistics are ready: {count} sessions.", { count: summary.sessions.toLocaleString(locale) }) }, "statistics-ready");
+            : t("Your statistics are ready: {count} sessions.", { count: summary.sessions.toLocaleString(formatLocale(locale)) }) }, "statistics-ready");
     }
   }, [status, visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -99,16 +100,16 @@ export function HistoryBar() {
       <ProgressBar className="stats-progress" value={progressOf(status)} intent="primary" stripes={false} animate={false} aria-label={t("Reading the history")} />
       <div className="stats-history-line">
         <span>{reason === "facts-improved" ? <span role="status">{t("Statistics were improved in this version. The history is being read again; what you see stays until then.")}</span>
-          : reason === "catch-up" ? <span role="status">{left === 1 ? t("Catching up with 1 session…") : t("Catching up with {count} sessions…", { count: left.toLocaleString(locale) })}</span>
-          : <><span role="status">{reason === "extended" ? t("Reading more history") : t("Reading the history")}</span>: {t("{done} of {total} sessions", { done: status.sessionsDone.toLocaleString(locale), total: status.sessionsTotal.toLocaleString(locale) })}
+          : reason === "catch-up" ? <span role="status">{left === 1 ? t("Catching up with 1 session…") : t("Catching up with {count} sessions…", { count: left.toLocaleString(formatLocale(locale)) })}</span>
+          : <><span role="status">{reason === "extended" ? t("Reading more history") : t("Reading the history")}</span>: {t("{done} of {total} sessions", { done: status.sessionsDone.toLocaleString(formatLocale(locale)), total: status.sessionsTotal.toLocaleString(formatLocale(locale)) })}
             {reached && <>, {t("back to {date}", { date: fmt.day(reached) })}</>}.{timeLeft(status) && <> {sentenceCase(t("{time} left.", { time: duration(timeLeft(status)) }), locale)}</>}</>}</span>
         <Button size="small" icon={<AppIcon name="pause" size={13} />} disabled={history.busy} onClick={() => void history.pause()}>{t("Pause")}</Button>
       </div>
     </>}
     {view === "paused" && <div className="stats-history-line">
       <span role="status">{reached
-        ? left === 1 ? t("History paused at {date}. 1 session left.", { date: fmt.day(reached) }) : t("History paused at {date}. {count} sessions left.", { date: fmt.day(reached), count: left.toLocaleString(locale) })
-        : left === 1 ? t("History paused. 1 session left.") : t("History paused. {count} sessions left.", { count: left.toLocaleString(locale) })}</span>
+        ? left === 1 ? t("History paused at {date}. 1 session left.", { date: fmt.day(reached) }) : t("History paused at {date}. {count} sessions left.", { date: fmt.day(reached), count: left.toLocaleString(formatLocale(locale)) })
+        : left === 1 ? t("History paused. 1 session left.") : t("History paused. {count} sessions left.", { count: left.toLocaleString(formatLocale(locale)) })}</span>
       <span className="stats-history-buttons">
         <Button size="small" intent="primary" icon={<AppIcon name="play" size={13} />} disabled={history.busy} onClick={() => void history.resume()}>{t("Resume")}</Button>
         <Button size="small" variant="minimal" icon={<AppIcon name="stop" size={13} />} disabled={history.busy} onClick={() => void history.stopHere()}>{t("Stop here")}</Button>

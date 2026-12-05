@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Checkbox, Dialog, DialogBody, DialogFooter, Intent, ProgressBar, Tooltip } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { MenuSelect, type MenuSelectOption } from "../inspector/MenuSelect";
-import type { MessageKey } from "../localization";
+import { formatLocale, type MessageKey } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import type { ArtifactExportFinding, ArtifactExportFormat, ArtifactExportPlace, ArtifactExportPreviewResult, ArtifactExportProgress, ArtifactExportResult, ArtifactLeaving, ArtifactRevision, ArtifactRevisionsResult } from "./artifactHost";
 
@@ -332,7 +332,7 @@ export function ArtifactExport({ leaving, inProject, onExport, onPreviewExport, 
     setRevisions("loading");
     void onRevisions().then(setRevisions);
   };
-  const dated = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+  const dated = new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
   const decide = (allow: boolean) => {
     if (!waiting || busy) return;
     setBusy(true); setProblem(null); unanswered.current = null;

@@ -19,6 +19,7 @@ import type { RunProvider } from "../workItems/runsWith";
 import { automationProjects, machineRunProviders } from "../machines/machineProviderNames";
 import { useRemoteChoices } from "../machines/RunOnChip";
 import { showHeldStartToast } from "../fleet/FleetApprovals";
+import { formatLocale } from "../localization";
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -47,7 +48,7 @@ function Timeline({ upcoming, items, now, selected, onSelect }: {
 }) {
   const { t, locale } = useShellLanguage();
   const hour = (value: number) => {
-    try { return new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(new Date(value)); }
+    try { return new Intl.DateTimeFormat(formatLocale(locale), { hour: "2-digit", minute: "2-digit" }).format(new Date(value)); }
     catch { return ""; }
   };
   // A tick every four hours of the clock, the first one after now.

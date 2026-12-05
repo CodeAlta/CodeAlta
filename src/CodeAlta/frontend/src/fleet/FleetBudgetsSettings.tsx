@@ -10,6 +10,7 @@ import type { MessageKey } from "../localization";
 import { serverProblem } from "./fleetServer";
 import { budgetIntent, budgetScopeLabel, budgetScopeOptions, formatAmount, newNotifications, notificationIntent, notificationPhrase, parseLimit, usedShare,
   waitingHolds } from "./budgets";
+import { formatLocale } from "../localization";
 
 export type FleetBudgetsApi = Pick<typeof fleetServer, "status" | "budgets" | "setBudget" | "removeBudget" | "continueRun" | "stopRun" | "readNotification">;
 type Result = Promise<{ status: string; message?: string | null }>;
@@ -129,7 +130,7 @@ function BudgetRow({ budget, overview, busy, save, remove }: {
   const [removing, setRemoving] = useState(false);
   const scope = budgetScopeLabel(budget);
   const share = usedShare(budget);
-  const until = budget.periodEnd ? new Date(budget.periodEnd).toLocaleDateString(locale, { dateStyle: "medium" }) : null;
+  const until = budget.periodEnd ? new Date(budget.periodEnd).toLocaleDateString(formatLocale(locale), { dateStyle: "medium" }) : null;
   return <li className="secret-row fleet-budget-row" data-budget={budget.name} data-state={budget.state}>
     <span className="secret-name"><code title={budget.name}>{budget.name}</code>
       <span className="secret-reference">{t(scope.key, { name: scope.name ?? "" })}</span></span>
@@ -207,7 +208,7 @@ function BudgetForm({ overview, budget, busy, onSave, onCancel }: {
 /** One run that waits for a reached budget: the budget, what the run is, its machine; Continue anyway (confirmed beside it) or Stop. */
 export function HoldRow({ hold, busy, onContinue, onStop }: { hold: FleetBudgetHoldView; busy: boolean; onContinue: () => void; onStop: () => void }) {
   const { t, locale } = useShellLanguage();
-  const asked = new Date(hold.requestedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  const asked = new Date(hold.requestedAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
   return <li className="secret-row fleet-approval-row fleet-hold-row" data-hold={hold.id}>
     <span className="secret-name"><code title={hold.budgetName}>{hold.budgetName}</code>
       <span className="secret-reference" title={hold.runId}>{hold.title ?? hold.runId}</span></span>
@@ -228,7 +229,7 @@ export function HoldRow({ hold, busy, onContinue, onStop }: { hold: FleetBudgetH
 function NotificationRow({ notification, busy, onDismiss }: { notification: FleetNotificationView; busy: boolean; onDismiss: () => void }) {
   const { t, locale } = useShellLanguage();
   const phrase = notificationPhrase(notification);
-  const at = new Date(notification.createdAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  const at = new Date(notification.createdAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
   return <li className="secret-row fleet-notification-row" data-notification={notification.kind} data-problem={notification.problem ?? undefined}>
     <Tag minimal intent={notificationIntent(notification.severity)} icon={<AppIcon name={notification.kind === "health" ? "remote" : "usage"} size={12} />} />
     <span className="fleet-notification-text">{t(phrase.key, phrase.values)}</span>

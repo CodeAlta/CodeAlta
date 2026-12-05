@@ -25,6 +25,9 @@ test("token counts are shortened or grouped without losing Int64 precision", () 
   assert.equal(groupedTokens("9223372036854775807"), "9,223,372,036,854,775,807");
   assert.equal(groupedTokens("999"), "999");
   assert.equal(groupedTokens(null), "—");
+  assert.equal(compactTokens("1250", "de-DE"), "1,3k");
+  assert.equal(groupedTokens("9223372036854775807", "de-DE"), "9.223.372.036.854.775.807");
+  assert.equal(costText({ cost: "0.0614", costUnit: "AI credits" }, "de-DE"), "0,0614 AI credits");
 });
 
 test("occupancy needs a positive limit and is capped at 100%", () => {

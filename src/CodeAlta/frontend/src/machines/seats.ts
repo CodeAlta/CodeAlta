@@ -1,4 +1,5 @@
 import type { MessageKey } from "../localization";
+import { formatLocale } from "../localization";
 
 /** The highest limit of sessions at work at once a machine takes (`FleetMachineLimits.MaxSessions`). */
 export const maxSessionLimit = 256;
@@ -37,7 +38,7 @@ export function hasFreeSeat(load: MachineLoad): boolean {
  * time it joined the queue, in the locale given.
  */
 export function queuedSince(item: { readonly title: string | null; readonly kind: string; readonly queuedAt: string }, locale: string): { key: MessageKey; vars: Record<string, string | number> } {
-  const time = new Date(item.queuedAt).toLocaleString(locale, { timeStyle: "short" });
+  const time = new Date(item.queuedAt).toLocaleString(formatLocale(locale), { timeStyle: "short" });
   if (!item.title) return { key: "Queued at {time}", vars: { time } };
   return { key: item.kind === "automation" ? "Automation run, queued at {time}" : "Prompt, queued at {time}", vars: { time } };
 }

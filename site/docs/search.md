@@ -51,7 +51,7 @@ Press `Ctrl+F` (`Cmd+F` on macOS) in a session, from the prompt too, or run `/fi
 
 - Marks beside the scrollbar show where the matches are, the current one brighter. They are not buttons: dragging the scrollbar works as usual.
 - Going to a match stops following the end of the timeline; **Jump to latest visible** takes you back.
-- [Folded work](workspace/prompt.md#focused-timeline) that holds the text opens while you search and folds again afterwards.
+- The search covers the messages. Turn on the tool button in the box to search the reasoning and tool calls too: [folded work](workspace/prompt.md#focused-timeline) that holds the text then opens while you search and folds again afterwards.
 - Only loaded messages are searched. A `+` after the count says older ones are not loaded yet: the history button in the box loads them all and searches them too.
 - It finds what the timeline shows. The whole output of a tool call is in its window, and is not searched.
 

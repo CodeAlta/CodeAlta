@@ -1,4 +1,5 @@
 import type { MessageKey } from "../localization";
+import { formatLocale } from "../localization";
 
 /** The event of the window the shell's `secrets-pending` notice raises: the uses that wait for the user changed. */
 export const secretsPendingEvent = "codealta:secrets-pending";
@@ -85,7 +86,7 @@ export function withoutAnswer(use: PromptedUse, locale: string, several = false)
   const time = new Date(use.awaitedUntil);
   if (Number.isNaN(time.getTime())) return null;
   return { key: several ? "Without an answer by {time}, it starts without them." : "Without an answer by {time}, it starts without the secret.",
-    parameters: { time: time.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) } };
+    parameters: { time: time.toLocaleTimeString(formatLocale(locale), { hour: "2-digit", minute: "2-digit" }) } };
 }
 
 /** What the prompt says after Confirm…, from the status of the confirmation; null when it was confirmed. */

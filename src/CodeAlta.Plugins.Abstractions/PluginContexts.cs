@@ -54,6 +54,12 @@ public sealed record PluginHostInfo
     public bool IsBootstrapPhase { get; init; }
 
     /// <summary>
+    /// Gets a value indicating whether this is the developer instance (<c>--dev</c>), which runs beside the normal instance on the
+    /// same profile: a plugin that listens on a fixed port takes another one there.
+    /// </summary>
+    public bool IsDeveloper { get; init; }
+
+    /// <summary>
     /// Gets the CodeAlta application that hosts the plugin, or <see cref="PluginFrontends.None"/> for a host
     /// without a user interface.
     /// </summary>
