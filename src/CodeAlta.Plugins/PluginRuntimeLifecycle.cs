@@ -198,6 +198,9 @@ public sealed record PluginActivationOptions
     /// <summary>Gets host information exposed to plugins.</summary>
     public required PluginHostInfo HostInfo { get; init; }
 
+    /// <summary>Gets the instance's state root, or null if it is the user's data directory.</summary>
+    internal string? InstanceStateRoot { get; init; }
+
     /// <summary>Gets the host services exposed to plugins.</summary>
     public IPluginServices? Services { get; init; }
 
@@ -312,7 +315,9 @@ public sealed class PluginRuntimeActivator
             dependencies.Add(hostServices);
             // A host that keeps no plugin data of its own gives each plugin a folder in the CodeAlta home.
             var state = hostServices.State is NoopPluginStateStore && !string.IsNullOrWhiteSpace(options.HostInfo.UserDataDirectory)
-                ? new PluginFileStateStore(Path.Combine(options.HostInfo.UserDataDirectory, "plugin-data"), discoveredType.Descriptor.RuntimeKey, sourcePackage?.Root.ProjectPath, hostServices)
+                ? new PluginFileStateStore(Path.Combine(options.HostInfo.UserDataDirectory, "plugin-data"),
+                    discoveredType.Descriptor.RuntimeKey, sourcePackage?.Root.ProjectPath, hostServices,
+                    string.IsNullOrWhiteSpace(options.InstanceStateRoot) ? null : Path.Combine(options.InstanceStateRoot, "plugin-data"))
                 : null;
             if (state is not null) dependencies.Add(state);
             // The tables of this plugin: its key decides the prefix, so it finds them again after a restart.

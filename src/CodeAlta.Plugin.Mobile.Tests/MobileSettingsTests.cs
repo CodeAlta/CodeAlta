@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
 using CodeAlta.Plugins;
@@ -317,8 +318,72 @@ public sealed class MobileSettingsTests
         await WaitAsync(() => developer.Plugin.Settings().Provider.State == "serving", "Tailscale serves the port of the developer instance");
         Assert.AreEqual($"https://desk.tail1234.ts.net:{developerPort}", developer.Plugin.Settings().Address);
         Assert.AreEqual(developerPort, developer.Plugin.Status().Port, "the tab says the port it listens on");
+        var (page, _) = await developer.OpenAsync(MobilePlugin.SettingsCanvasId);
+        var refused = await page.InvokeAsync<MobileSettingsChange, MobileSettingsView>("mobile.settings.set", new MobileSettingsChange("tailscale", port, 5443));
+        Assert.IsNotNull(refused.Error, "applying different ports must not report success when the developer port is fixed");
         var saved = state.Read();
         Assert.AreEqual((port, httpsPort), (saved.Port, saved.HttpsPort), "the file the normal instance reads is left as it is");
+    }
+
+    [TestMethod]
+    public async Task ADeveloperInstance_KeepsPhoneAccessAndCookiesSeparateOnTheSameHost()
+    {
+        var (port, developerPort) = (FreePort.Next(), FreePort.Next());
+        var state = new MemoryState();
+        var cli = new FakeTailscaleCli(installed: false);
+        await using var normal = new Fixture(cli, state);
+        await normal.StartAsync(port, 4443);
+
+        using var phone = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var normalUrl = $"http://127.0.0.1:{port}";
+        var developerUrl = $"http://127.0.0.1:{developerPort}";
+        using var normalLogin = await phone.PostAsJsonAsync(normalUrl + "/api/login", new { token = await normal.Plugin.Access!.PairAsync(default) });
+        Assert.AreEqual(HttpStatusCode.OK, normalLogin.StatusCode);
+
+        await using var developer = new Fixture(cli, state, plugin: MobileFakes.Plugin(cli, developerPort: developerPort)) { IsDeveloper = true };
+        await developer.StartAsync(port, 4443, write: false);
+        Assert.AreEqual(0, developer.Plugin.Access!.PhoneCount, "developer access does not load normal phone keys");
+        using var beforePairing = await phone.GetAsync(developerUrl + "/api/sessions");
+        Assert.AreEqual(HttpStatusCode.Unauthorized, beforePairing.StatusCode, "signing in to the normal instance does not sign in to the developer instance");
+
+        using var developerLogin = await phone.PostAsJsonAsync(developerUrl + "/api/login", new { token = await developer.Plugin.Access!.PairAsync(default) });
+        Assert.AreEqual(HttpStatusCode.OK, developerLogin.StatusCode);
+        using var normalSessions = await phone.GetAsync(normalUrl + "/api/sessions");
+        Assert.AreEqual(HttpStatusCode.OK, normalSessions.StatusCode, "signing in on another port does not replace the first cookie");
+        using var developerSessions = await phone.GetAsync(developerUrl + "/api/sessions");
+        Assert.AreEqual(HttpStatusCode.OK, developerSessions.StatusCode);
+        Assert.AreNotEqual(await phone.GetStringAsync(normalUrl + "/api/push"), await phone.GetStringAsync(developerUrl + "/api/push"),
+            "each instance has its own push identity");
+
+        await normal.Plugin.Access.ResetAsync(default);
+        await developer.Plugin.Access.RenewAsync(default);
+        var saved = await state.ReadJsonAsync<MobileAccessFile>(PluginStateScope.User, MobileAccess.FileName);
+        Assert.IsNotNull(saved);
+        Assert.IsEmpty(saved.Phones, "a developer write must not bring back phones the normal instance signed out");
+        using var afterReset = await phone.GetAsync(developerUrl + "/api/sessions");
+        Assert.AreEqual(HttpStatusCode.OK, afterReset.StatusCode, "resetting the normal instance does not sign the developer instance out");
+    }
+
+    [TestMethod]
+    public async Task ADeveloperInstance_LeavesLegacySettingsForTheNormalInstanceToMigrate()
+    {
+        var (port, developerPort) = (FreePort.Next(), FreePort.Next());
+        var state = new MemoryState();
+        var legacy = new MobileSettings { Port = port, Token = MobileToken.Create() };
+        await state.WriteJsonAsync(PluginStateScope.User, "mobile.json", legacy);
+        var cli = new FakeTailscaleCli(installed: false);
+        await using var developer = new Fixture(cli, state, plugin: MobileFakes.Plugin(cli, developerPort: developerPort)) { IsDeveloper = true };
+        await developer.StartAsync(port, 4443, write: false);
+
+        Assert.IsTrue(legacy == state.Read(), "starting the developer instance does not change the normal instance's settings");
+        Assert.IsFalse(developer.Plugin.Access!.IsPhone(legacy.Token), "the normal instance's legacy credential is not adopted by the developer instance");
+        var (page, _) = await developer.OpenAsync(MobilePlugin.SettingsCanvasId);
+        await page.InvokeAsync<MobileSettingsChange, MobileSettingsView>("mobile.settings.set", new MobileSettingsChange(null, null, null, true));
+        Assert.IsTrue(legacy == state.Read(), "changing developer settings does not change the normal instance's settings");
+        await using var normal = new Fixture(cli, state);
+        await normal.StartAsync(port, 4443, write: false);
+        Assert.IsTrue(normal.Plugin.Access!.IsPhone(legacy.Token));
+        Assert.IsNull(state.Read().Token, "the normal instance migrates and removes its legacy token");
     }
 
     // What `tailscale serve status --json` says when the HTTPS port serves the server of the plugin on its local port.
@@ -425,12 +490,12 @@ public sealed class MobileSettingsTests
     /// <summary>The state of the plugin, kept as JSON in memory.</summary>
     internal sealed class MemoryState : IPluginStateStore
     {
-        private readonly ConcurrentDictionary<string, string> _files = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<(PluginStateScope Scope, string Name), string> _files = new();
         private int _writes;
 
         internal int Writes => Volatile.Read(ref _writes);
 
-        internal string? Text => _files.GetValueOrDefault("mobile.json");
+        internal string? Text => _files.GetValueOrDefault((PluginStateScope.User, "mobile.json"));
 
         /// <summary>Every file of the plugin, as JSON.</summary>
         internal string AllText => string.Join("\n", _files.Values);
@@ -440,18 +505,18 @@ public sealed class MobileSettingsTests
         public string GetDirectory(PluginStateScope scope) => Path.GetTempPath();
 
         public ValueTask<T?> ReadJsonAsync<T>(PluginStateScope scope, string name, CancellationToken cancellationToken = default)
-            => ValueTask.FromResult(_files.TryGetValue(name, out var text) ? JsonSerializer.Deserialize<T>(text) : default);
+            => ValueTask.FromResult(_files.TryGetValue((scope, name), out var text) ? JsonSerializer.Deserialize<T>(text) : default);
 
         public ValueTask WriteJsonAsync<T>(PluginStateScope scope, string name, T value, CancellationToken cancellationToken = default)
         {
-            _files[name] = JsonSerializer.Serialize(value);
+            _files[(scope, name)] = JsonSerializer.Serialize(value);
             Interlocked.Increment(ref _writes);
             return ValueTask.CompletedTask;
         }
 
         public ValueTask DeleteAsync(PluginStateScope scope, string name, CancellationToken cancellationToken = default)
         {
-            _files.TryRemove(name, out _);
+            _files.TryRemove((scope, name), out _);
             return ValueTask.CompletedTask;
         }
     }

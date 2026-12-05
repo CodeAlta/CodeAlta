@@ -171,9 +171,10 @@ Desktop keeps separate WebView data (tabs, drafts, theme and placement) in
 `~/.alta/AGENTS.md` alone and takes over the per-project provider/model preferences on its first
 run. Startup cleanup removes only the owning instance's scratchpad contents after safety checks.
 
-When enabled, Mobile serves the developer instance's phone page on port 2588 and uses the same
-port for Tailscale Serve. The normal instance keeps its saved port (2584 by default); starting
-the developer instance does not change the shared settings file's port.
+When enabled, Mobile uses port 2588 for the developer instance's phone page and for Tailscale
+Serve. The normal instance uses its saved port (2584 by default). The developer instance starts
+from the normal Mobile settings until you save its own. Pair its phones separately; its settings,
+phone access, push subscriptions and Dev Tunnel are kept under `~/.alta/dev/plugin-data/`.
 
 Use developer sessions, not the user's real sessions, for test prompts. Do not change shared
 settings, providers, prompts, skills or projects unless the task asks for it. For destructive

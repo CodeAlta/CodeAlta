@@ -33,9 +33,10 @@ internal sealed class MobileAccess
     private string? _pairingHash;
     private List<string> _phones;
 
-    private MobileAccess(IPluginStateStore state, MobileAccessFile? saved, TimeSpan? pairingLife, TimeProvider time)
+    private MobileAccess(IPluginStateStore state, MobileAccessFile? saved, TimeSpan? pairingLife, TimeProvider time, PluginStateScope scope)
     {
         _state = state;
+        StateScope = scope;
         _pairingLife = pairingLife;
         _time = time;
         // A token with a life does not outlive the run that made it.
@@ -67,6 +68,9 @@ internal sealed class MobileAccess
         get { lock (_gate) return _phones.Count; }
     }
 
+    /// <summary>Gets the storage scope for phone access and its push subscriptions.</summary>
+    internal PluginStateScope StateScope { get; }
+
     /// <summary>Reads the hashes the plugin kept.</summary>
     /// <param name="state">The state of the plugin.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -78,11 +82,12 @@ internal sealed class MobileAccess
     /// <param name="pairingLife">How long a pairing token signs a phone in, and one phone only; null for a standing token.</param>
     /// <param name="time">The clock; null for that of the system.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    internal static async Task<MobileAccess> LoadAsync(IPluginStateStore state, TimeSpan? pairingLife, TimeProvider? time, CancellationToken cancellationToken)
+    /// <param name="scope">The storage scope of the instance that owns these keys.</param>
+    internal static async Task<MobileAccess> LoadAsync(IPluginStateStore state, TimeSpan? pairingLife, TimeProvider? time, CancellationToken cancellationToken, PluginStateScope scope = PluginStateScope.User)
     {
         ArgumentNullException.ThrowIfNull(state);
-        return new(state, await state.ReadJsonAsync<MobileAccessFile>(PluginStateScope.User, FileName, cancellationToken).ConfigureAwait(false),
-            pairingLife, time ?? TimeProvider.System);
+        return new(state, await state.ReadJsonAsync<MobileAccessFile>(scope, FileName, cancellationToken).ConfigureAwait(false),
+            pairingLife, time ?? TimeProvider.System, scope);
     }
 
     /// <summary>
@@ -211,7 +216,7 @@ internal sealed class MobileAccess
         {
             MobileAccessFile file;
             lock (_gate) file = new() { Pairing = _pairingLife is null ? _pairingHash : null, Phones = [.. _phones] };
-            await _state.WriteJsonAsync(PluginStateScope.User, FileName, file, CancellationToken.None).ConfigureAwait(false);
+            await _state.WriteJsonAsync(StateScope, FileName, file, CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {

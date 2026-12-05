@@ -144,9 +144,12 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
     /// <summary>Gets the port a developer instance serves on, whatever the settings say; the tests give a free one.</summary>
     internal int DeveloperPort { get; init; } = DefaultDeveloperPort;
 
-    // A port of the settings as this instance serves it. The developer instance shares the settings file with the normal instance, which
-    // holds the saved ports: it serves its own port, and never writes it to the file.
+    // The developer instance always serves its own port, without changing either saved port.
     private int Served(int port) => Context.Host.IsDeveloper ? DeveloperPort : port;
+
+    // Only the normal instance writes the original files. The developer instance reads its settings as defaults,
+    // but never uses its phone credentials, subscriptions, or network publication state.
+    private PluginStateScope StateScope => Context.Host.IsDeveloper ? PluginStateScope.Instance : PluginStateScope.User;
 
     /// <summary>Gets what the plugin serves now.</summary>
     internal MobileState State => _state;
@@ -221,9 +224,13 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
     // their access through its hash, and the token leaves the file.
     private async Task<MobileSettings> ReadSettingsAsync(CancellationToken cancellationToken)
     {
-        var settings = await Services.State.ReadJsonAsync<MobileSettings>(PluginStateScope.User, SettingsName, cancellationToken).ConfigureAwait(false) ?? new MobileSettings();
-        var access = await MobileAccess.LoadAsync(Services.State, Context.Host.Frontend == PluginFrontends.Node ? NodePairingLife : null, null, cancellationToken).ConfigureAwait(false);
-        if (MobileToken.IsValid(settings.Token)) await access.AdoptAsync(settings.Token!, cancellationToken).ConfigureAwait(false);
+        var saved = await Services.State.ReadJsonAsync<MobileSettings>(StateScope, SettingsName, cancellationToken).ConfigureAwait(false);
+        var settings = saved ?? (Context.Host.IsDeveloper
+            ? await Services.State.ReadJsonAsync<MobileSettings>(PluginStateScope.User, SettingsName, cancellationToken).ConfigureAwait(false)
+            : null) ?? new MobileSettings();
+        var access = await MobileAccess.LoadAsync(Services.State, Context.Host.Frontend == PluginFrontends.Node ? NodePairingLife : null,
+            null, cancellationToken, StateScope).ConfigureAwait(false);
+        if (!Context.Host.IsDeveloper && MobileToken.IsValid(settings.Token)) await access.AdoptAsync(settings.Token!, cancellationToken).ConfigureAwait(false);
         _access = access;
         _push = await MobilePush.LoadAsync(Services.State, access, cancellationToken).ConfigureAwait(false);
         var valid = settings with
@@ -235,7 +242,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
             Mode = IsNetworkId(settings.Mode) ? settings.Mode : DefaultProvider,
             ShowOtherMachines = Context.Host.Frontend == PluginFrontends.Desktop && settings.ShowOtherMachines,
         };
-        if (valid != settings) await Services.State.WriteJsonAsync(PluginStateScope.User, SettingsName, valid, cancellationToken).ConfigureAwait(false);
+        if (saved is not null && valid != saved) await Services.State.WriteJsonAsync(StateScope, SettingsName, valid, cancellationToken).ConfigureAwait(false);
         return valid;
     }
 
@@ -264,7 +271,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         _machines = machines;
         var server = new MobileServer(new MobileServerOptions
         {
-            Port = port, Access = _access!, Hosts = () => _state.PublicHost is { } host ? [host] : [],
+            Port = port, Access = _access!, IsDeveloper = Context.Host.IsDeveloper, Hosts = () => _state.PublicHost is { } host ? [host] : [],
             Files = Services.AppFiles, Sessions = sessions, Api = api,
             Asks = asks, Permissions = permissions, Live = _live, Push = _push, Machines = machines, Logger = Logger,
         });
@@ -491,6 +498,10 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         {
             if (_stopped) return Settings() with { Error = "The plugin is stopped." };
             var old = _settings;
+            if (Context.Host.IsDeveloper && (request.Port is { } port && port != old.Port
+                || request.HttpsPort is { } httpsPort && httpsPort != old.HttpsPort))
+                return Settings() with { Error = $"The developer instance always uses port {DeveloperPort}." };
+
             var next = old with
             {
                 Mode = chosen.Id, Port = request.Port ?? old.Port, HttpsPort = request.HttpsPort ?? old.HttpsPort,
@@ -502,7 +513,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
                 // Only what the phones see changed: the page stays published where it is.
                 _settings = next;
                 _machines?.ReconcileScope();
-                await Services.State.WriteJsonAsync(PluginStateScope.User, SettingsName, _settings, CancellationToken.None).ConfigureAwait(false);
+                await Services.State.WriteJsonAsync(StateScope, SettingsName, _settings, CancellationToken.None).ConfigureAwait(false);
                 scopeOnly = true;
                 view = Settings();
             }
@@ -521,7 +532,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
 
                 _settings = next;
                 _machines?.ReconcileScope();
-                await Services.State.WriteJsonAsync(PluginStateScope.User, SettingsName, _settings, CancellationToken.None).ConfigureAwait(false);
+                await Services.State.WriteJsonAsync(StateScope, SettingsName, _settings, CancellationToken.None).ConfigureAwait(false);
                 Logger.Info($"Mobile: phones now connect through {chosen.Id}, to port {Served(next.Port)} of this computer.");
                 if (_server is null || Served(next.Port) != _listeningPort)
                 {
@@ -889,17 +900,17 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         public async Task<string?> ReadStateAsync(string key, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(key);
-            var values = await plugin.Services.State.ReadJsonAsync<Dictionary<string, string>>(PluginStateScope.User, NetworkStateName, cancellationToken).ConfigureAwait(false);
+            var values = await plugin.Services.State.ReadJsonAsync<Dictionary<string, string>>(plugin.StateScope, NetworkStateName, cancellationToken).ConfigureAwait(false);
             return values is not null && values.TryGetValue(Key(key), out var value) ? value : null;
         }
 
         public async Task WriteStateAsync(string key, string? value, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(key);
-            var values = await plugin.Services.State.ReadJsonAsync<Dictionary<string, string>>(PluginStateScope.User, NetworkStateName, cancellationToken).ConfigureAwait(false) ?? [];
+            var values = await plugin.Services.State.ReadJsonAsync<Dictionary<string, string>>(plugin.StateScope, NetworkStateName, cancellationToken).ConfigureAwait(false) ?? [];
             if (value is null) values.Remove(Key(key));
             else values[Key(key)] = value;
-            await plugin.Services.State.WriteJsonAsync(PluginStateScope.User, NetworkStateName, values, cancellationToken).ConfigureAwait(false);
+            await plugin.Services.State.WriteJsonAsync(plugin.StateScope, NetworkStateName, values, cancellationToken).ConfigureAwait(false);
         }
 
         // The values of each network apart: one never reads what another one kept.
