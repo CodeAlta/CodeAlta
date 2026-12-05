@@ -4,6 +4,7 @@ import type { WorkspaceDeleteSessionTreeRequest, WorkspaceDeleteSessionTreeRespo
 import type { MessageKey } from "../localization";
 import type { RemoteSessionDeletion } from "../machines/remoteSessionDeletion";
 import type { RenameTarget } from "../sessionRename";
+import { remoteDeletionMessage } from "../sessionDeletionMessages";
 
 type ReadInvoke = (request: WorkspaceSessionChildrenRequest, options: { timeoutMilliseconds: number }) => Promise<WorkspaceSessionChildrenResponse>;
 type DeleteInvoke = (request: WorkspaceDeleteSessionTreeRequest, options: { timeoutMilliseconds: number }) => Promise<WorkspaceDeleteSessionTreeResponse>;
@@ -79,6 +80,14 @@ export function treeDeletable(tree: SessionChildren): boolean {
  */
 export type SessionTreeDeletion = Readonly<{ kind: "deleted"; deleted: readonly string[]; kept: readonly string[] }>
   | Readonly<{ kind: "error"; code: string; deleted: readonly string[]; blocking: string | null; remote?: true }>;
+
+/** A refusal after a deletion must not be reported as if nothing happened. */
+export function sessionTreeFailureMessages(result: Extract<SessionTreeDeletion, { kind: "error" }>): readonly MessageKey[] {
+  const reason = result.remote ? remoteDeletionMessage(result.code) : sessionTreeMessage(result.code);
+  if (!result.deleted.length || result.code === "delete_partial") return [reason];
+  const partial = sessionTreeMessage("delete_partial");
+  return ["busy", "server_busy", "closed", "unconfigured"].includes(result.code) ? [partial] : [partial, reason];
+}
 
 /**
  * Deletes a session with the sessions below it, those the user saw: the host refuses when they changed, and when one

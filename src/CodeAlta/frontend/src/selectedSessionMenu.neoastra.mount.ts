@@ -1,8 +1,9 @@
 // Isolated bridge for the real App, including its plugin provider and selected-scope Explorer rows.
 // No native bridge, plugin runtime or user catalog is touched.
-import type { CanvasItem, PluginUiWindowButton, PluginUiButtonsRequest, PluginUiButtonsResponse, PluginUiInvokeRequest, WorkItemsRequest, WorkItemsListResponse, WorkspaceSnapshot } from "#neoastra";
+import type { CanvasItem, MachineDeleteSessionRequest, MachineDeleteSessionResult, PluginUiWindowButton, PluginUiButtonsRequest, PluginUiButtonsResponse,
+  PluginUiInvokeRequest, WorkItemsRequest, WorkItemsListResponse, WorkspaceSnapshot } from "#neoastra";
 import { workspace as baseWorkspace, workItems as baseWorkItems } from "./projectFocus.neoastra.mount";
-import { pluginUi as basePluginUi, canvases as baseCanvases } from "./demo-api";
+import { pluginUi as basePluginUi, canvases as baseCanvases, machines as baseMachines } from "./demo-api";
 export * from "./projectFocus.neoastra.mount";
 // The code editor of a project reads its files from the demo host.
 export { projectFiles, projectGit } from "./demo-api";
@@ -18,6 +19,7 @@ const board: CanvasItem = { pluginKey: "builtin:fixture", plugin: "Fixture", pac
 const state = {
   reads: [] as PluginUiButtonsRequest[], invoked: [] as PluginUiInvokeRequest[], hold: false,
   pending: [] as { request: PluginUiButtonsRequest; signal?: AbortSignal; resolve: (reply: PluginUiButtonsResponse) => void }[],
+  remoteDeletes: [] as MachineDeleteSessionRequest[],
 };
 Object.assign(window, { selectedMenuFixture: {
   state,
@@ -43,6 +45,13 @@ export const canvases = {
     if (!options.signal.aborted) await new Promise<void>(resolve => options.signal.addEventListener("abort", () => resolve(), { once: true }));
   })(),
 };
+export const machines = {
+  ...baseMachines,
+  deleteSession: async (request: MachineDeleteSessionRequest): Promise<MachineDeleteSessionResult> => {
+    state.remoteDeletes.push(request);
+    return { status: "session_missing", message: null };
+  },
+};
 // With `settingsFixtureWorkTodo` in the local storage, each project has a task to do: the Work items button has its dot.
 export const workItems = {
   ...baseWorkItems,
@@ -59,7 +68,9 @@ export const workspace = {
   ...baseWorkspace,
   snapshot: async (): Promise<WorkspaceSnapshot> => {
     const snapshot = await baseWorkspace.snapshot();
-    return { ...snapshot, sessions: [...snapshot.sessions, ...["chat-1", "chat-2"].map(id => ({ ...snapshot.sessions[0],
+    const title = localStorage.getItem("remoteFixtureTitle") ?? "Remote work";
+    const remote = { ...snapshot.sessions[0], id: "remote", title, fullTitle: title, machineId: "test-machine", machineName: "Test machine", remoteState: "idle" };
+    return { ...snapshot, sessions: [...snapshot.sessions, remote, ...["chat-1", "chat-2"].map(id => ({ ...snapshot.sessions[0],
       id, title: id, fullTitle: id, scopeKind: "global", projectId: null, workspacePath: "/fixture/global" }))] };
   },
 };

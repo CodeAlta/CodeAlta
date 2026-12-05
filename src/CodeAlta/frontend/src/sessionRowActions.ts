@@ -51,9 +51,11 @@ export function isSessionContextKey(key: string, shiftKey: boolean, composing: b
   return !composing && !editing && (key === "ContextMenu" || key === "F10" && shiftKey);
 }
 
-/** Whether a key pressed on the row of a session asks to delete it: Delete or Backspace (the delete key of a Mac) alone, pressed once. */
-export function isSessionDeleteKey(event: Readonly<{ key: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; repeat: boolean }>, composing: boolean) {
-  return (event.key === "Delete" || event.key === "Backspace") && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat && !composing;
+/** Delete or Backspace (the delete key of a Mac) alone, pressed once on a local session row. Remote deletion is menu-only. */
+export function isSessionDeleteKey(event: Readonly<{ key: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; repeat: boolean }>,
+  composing: boolean, session: Pick<WorkspaceSession, "machineId">) {
+  return !session.machineId && (event.key === "Delete" || event.key === "Backspace")
+    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat && !composing;
 }
 
 /**

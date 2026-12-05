@@ -184,6 +184,7 @@ import type { ProjectRowDrop } from "./explorer/ProjectRowActions";
 import { MoveSessionDialog } from "./MoveSessionDialog";
 import { useSessionMoveDialog } from "./explorer/SessionMoveDialog";
 import { confirmDeletedSession, createSessionDeletion, deleteSelectionCurrent, hostSessionPresence, sessionDeletionMessage, type DeletedTarget } from "./sessionDeletion";
+import { remoteDeletionMessage } from "./sessionDeletionMessages";
 import { OverflowTip } from "./OverflowTip";
 import { RenamePopover } from "./RenamePopover";
 import { createProjectRename, projectNameVisible, projectRenameMessage, projectRenameSelectionCurrent, type ProjectNameTarget } from "./projectRename";
@@ -368,7 +369,7 @@ import { SpaceDialog } from "./spaces/SpaceDialog";
 import { SpaceSettings } from "./spaces/SpaceSettings";
 import { useMoveToSpaceDialog, type SpaceMoveSource } from "./spaces/MoveToSpaceDialog";
 import { SessionChildrenDialog } from "./sessionChildren/SessionChildrenDialog";
-import { deleteRemoteSession, remoteDeletionMessage, remoteDeletionRecovery } from "./machines/remoteSessionDeletion";
+import { deleteRemoteSession, remoteDeletionRecovery } from "./machines/remoteSessionDeletion";
 import { deleteSessionTree, readSessionChildren, type SessionChildren, type SessionTreeDeletion } from "./sessionChildren/sessionChildren";
 import { moveSessionToSpace, spaceMoveMessage } from "./spaces/sessionSpaceMove";
 import { archivableDescendants, newRestoredNotices, sessionArchiveMessage, setSessionArchived } from "./sessionArchive/sessionArchive";
@@ -4829,7 +4830,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
 
   // A session of an open scope that is not the selected one. Opening it makes its scope the selected one; renaming
   // and deleting act on the selected session, so they open it first and start once it is the one selected.
-  const pendingSessionAction = useRef<{ projectId: string | null; sessionId: string; action: SessionAction; focusPrompt: boolean } | null>(null);
+  const pendingSessionAction = useRef<{ projectId: string | null; sessionId: string; action: SessionAction; focusPrompt: boolean; remote: boolean } | null>(null);
   // The Actions menu of a session asks its composer to show its Remote Control: the session is selected, and its
   // panel opens it when it sees the request.
   const [remoteControlAsk, setRemoteControlAsk] = useState<{ sessionId: string; request: RemoteControlOpenRequest } | null>(null);
@@ -4910,7 +4911,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   function openScopeSession(scope: string | null, session: WorkspaceSession, action: SessionAction, focusPrompt = false) {
     protectNavigation([session.id], () => {
-      pendingSessionAction.current = { projectId: scope, sessionId: session.id, action, focusPrompt };
+      pendingSessionAction.current = { projectId: scope, sessionId: session.id, action, focusPrompt, remote: !!session.machineId };
       selectProject(scope, session.id);
       if (action === "open") showArtifactOf(session);
     });
@@ -4921,7 +4922,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (!pending || pending.projectId !== projectId || pending.sessionId !== sessionId) return;
     // The row that was used is gone with the list of its scope: the same session is now in the list of the selected one.
     const button = sessionRail.current?.querySelector<HTMLButtonElement>('.session-row > button[aria-pressed="true"]');
-    if (!modalDialogOpen() && !pending.focusPrompt) button?.focus({ preventScroll: true });
+    if (!modalDialogOpen() && !pending.focusPrompt && !(pending.action === "delete" && pending.remote)) button?.focus({ preventScroll: true });
     button?.scrollIntoView({ block: "nearest" });
     if (pending.action === "open") { if (pending.focusPrompt) focusPromptSoon(); return; }
     if (pending.action === "remote-control") { askRemoteControl(pending.sessionId); return; }
@@ -6492,7 +6493,6 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       || !sessionActionAccess(session, { id: session.id, projectId: projectId, hostEpoch: epoch }, selectedSessionId.current, selectedScope.current,
         selectedProject, currentHostEpoch.current ?? null, owned, mutation?.capability.canMutate() ?? false,
         deletingBusy || renamingBusy || renamingPending.current, renameLocked || deleteLocked || !!uncertainRename.current).delete) return;
-    const index = sessionRows().findIndex(row => row.parentElement?.dataset.sessionId === session.id);
     const failed = (message: string) => {
       if (!asked) showToast({ message, intent: "danger", icon: "error", timeout: 8000 });
       else if (selectedSessionId.current === session.id) sessionDeleteQuestion.setError(message);
@@ -6513,7 +6513,6 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       const recovered = fresh && remoteDeletionRecovery(fresh, session);
       if (!recovered) return;
       if (selectedScope.current === recovered.projectId && selectedSessionId.current === session.id) setSessionId(recovered.sessionId);
-      if (index >= 0) setDeletedRow({ index });
     } finally { deletingPending.current = false; if (creationAlive.current) setDeletingBusy(false); }
   }
   async function deleteSessionRow(session: WorkspaceSession, asked: boolean, worktree: Readonly<{ name: string; path: string }> | null = null) {
@@ -7020,10 +7019,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onKeyDown={event => {
                   const editing = !!(event.target as HTMLElement).closest("input, textarea, select, [contenteditable='true']");
                   const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-                  // Delete, Backspace, F2 and the keys of Fork Session and Archive Session on a row do what the same entries
-                  // of its menu do, for its session; the row keeps F2 from Rename Project (data-rename-keys), as the lists of
-                  // files and terminals do, and the other keys from their commands (data-session-keys).
-                  if (isSessionDeleteKey(event, composing) && event.target === event.currentTarget.firstElementChild) {
+                  // Row shortcuts act on that session. The row keeps F2 from Rename Project (data-rename-keys) and the
+                  // other shortcuts from their commands (data-session-keys).
+                  if (isSessionDeleteKey(event, composing, session) && event.target === event.currentTarget.firstElementChild) {
                     event.preventDefault(); event.stopPropagation();
                     deleteSessionFromRow(session);
                     return;
@@ -7078,7 +7076,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                     ? [{ key: "space", label: t("Move to space…"), icon: "space" as const, disabled: !access.space, onSelect: () => runSessionMenuAction("space", session, menu) }] : []),
                   { key: "archive", label: archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0 ? t("Archive…") : t("Archive"), icon: "archive", endNode: <KeyGesture gesture={sessionRowGesture("archive")} />,
                     disabled: !access.archive || sessionArchiveBusy, onSelect: () => runSessionMenuAction("archive", session, menu) },
-                  { key: "delete", label: confirms.sessionDelete ? `${t("Delete")}…` : t("Delete"), icon: "trash", endNode: <KeyGesture gesture="Delete" />, danger: true, disabled: !access.delete, onSelect: () => runSessionMenuAction("delete", session, menu) },
+                  { key: "delete", label: confirms.sessionDelete ? `${t("Delete")}…` : t("Delete"), icon: "trash", danger: true,
+                    endNode: session.machineId ? undefined : <KeyGesture gesture="Delete" />, disabled: !access.delete, onSelect: () => runSessionMenuAction("delete", session, menu) },
                   ...sessionCanvasEntries(session, selectedProject),
                 ]} />}
               {renamingId === session.id && <RenamePopover key={session.id} label={t("Session title")} initialValue={session.title}

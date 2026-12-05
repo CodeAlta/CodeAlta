@@ -106,16 +106,19 @@ test("context keys do not steal composer typing/IME; menu arrows and Escape rest
   assert.equal(focused, 1);
 });
 
-test("Delete or Backspace alone, pressed once, asks to delete the session of a row", () => {
+test("Delete or Backspace is a shortcut for local session rows only, not remote menu deletion", () => {
   const key = { key: "Delete", altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false };
-  assert.equal(isSessionDeleteKey(key, false), true);
-  assert.equal(isSessionDeleteKey(key, true), false, "not while a text is being composed");
-  assert.equal(isSessionDeleteKey({ ...key, repeat: true }, false), false, "a key held down deletes one session, not the list");
+  assert.equal(isSessionDeleteKey(key, false, row), true);
+  assert.equal(isSessionDeleteKey(key, true, row), false, "not while a text is being composed");
+  assert.equal(isSessionDeleteKey({ ...key, repeat: true }, false, row), false, "a key held down deletes one session, not the list");
   for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey"] as const)
-    assert.equal(isSessionDeleteKey({ ...key, [modifier]: true }, false), false, modifier);
-  assert.equal(isSessionDeleteKey({ ...key, key: "Backspace" }, false), true, "the delete key of a Mac");
-  assert.equal(isSessionDeleteKey({ ...key, key: "Backspace", ctrlKey: true }, false), false, "not with a modifier");
-  for (const other of ["d", "Enter"]) assert.equal(isSessionDeleteKey({ ...key, key: other }, false), false, other);
+    assert.equal(isSessionDeleteKey({ ...key, [modifier]: true }, false, row), false, modifier);
+  assert.equal(isSessionDeleteKey({ ...key, key: "Backspace" }, false, row), true, "the delete key of a Mac");
+  assert.equal(isSessionDeleteKey({ ...key, key: "Backspace", ctrlKey: true }, false, row), false, "not with a modifier");
+  for (const other of ["d", "Enter"]) assert.equal(isSessionDeleteKey({ ...key, key: other }, false, row), false, other);
+  const remote = { ...row, machineId: "mac" };
+  assert.equal(access(remote).delete, true, "the menu still offers Delete");
+  for (const remoteKey of ["Delete", "Backspace"]) assert.equal(isSessionDeleteKey({ ...key, key: remoteKey }, false, remote), false, remoteKey);
 });
 
 test("F2 alone, and the keys of Fork Session and Archive Session, pressed once, rename, fork and archive the session of a row", () => {

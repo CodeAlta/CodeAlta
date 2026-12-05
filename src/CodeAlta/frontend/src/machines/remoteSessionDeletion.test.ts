@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { MachineDeleteSessionRequest, WorkspaceSession, WorkspaceSnapshot } from "#neoastra";
 import { translate } from "../localization";
-import { deleteRemoteSession, remoteDeletionMessage, remoteDeletionRecovery } from "./remoteSessionDeletion";
+import { remoteDeletionMessage } from "../sessionDeletionMessages";
+import { deleteRemoteSession, remoteDeletionRecovery } from "./remoteSessionDeletion";
 
 const epoch = "11111111-1111-4111-8111-111111111111";
 const row = (id: string, changes: Partial<WorkspaceSession> = {}): WorkspaceSession => ({
@@ -32,13 +33,15 @@ test("a session of a machine is deleted by that machine, named by its id and the
   assert.equal(requests.length, 1);
 });
 
-test("every refusal of a machine is told in words, in every language", () => {
-  for (const code of ["forbidden", "machine_offline", "unauthorized", "not_found", "node.stopping", "method_not_found", "run_active", "has_children", "session_missing", "busy", "delete_unconfirmed"]) {
+test("refusals are distinct from an unconfirmed outcome", () => {
+  const unconfirmed = remoteDeletionMessage("delete_unconfirmed");
+  for (const code of ["forbidden", "machine_offline", "unauthorized", "not_found", "node.stopping", "method_not_found", "run_active", "has_children", "session_missing",
+    "session.not_found", "queue_pending", "busy", "server_busy"]) {
     const key = remoteDeletionMessage(code);
-    for (const locale of ["en", "es", "fr", "de", "ja", "zh-CN"] as const) assert.ok(translate(locale, key).length > 0, `${code} in ${locale}`);
+    assert.notEqual(key, unconfirmed, code);
+    for (const locale of ["es", "fr", "de", "ja", "zh-CN"] as const) assert.notEqual(translate(locale, key), key, `${code} in ${locale}`);
   }
   assert.equal(remoteDeletionMessage("forbidden"), "This computer may not delete sessions on that machine.");
-  assert.notEqual(translate("fr", remoteDeletionMessage("forbidden")), translate("en", remoteDeletionMessage("forbidden")));
 });
 
 test("once a session of a machine is gone from the list, the first one left in its project is shown", () => {

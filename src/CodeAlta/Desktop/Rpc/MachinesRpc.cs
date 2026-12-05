@@ -279,8 +279,8 @@ internal sealed partial class MachinesService
             return new(result.Status, null);
         }
         catch (ObjectDisposedException) { return new(RemoteSessionHost.Describe(host.State), null); }
+        catch (Exception exception) when (exception is FleetConnectionClosedException or IOException or TimeoutException) { return new("delete_unconfirmed", null); }
         catch (FleetException exception) { return new(exception.Error.Code, exception.Error.Message); }
-        catch (Exception exception) when (exception is IOException or TimeoutException) { return new(RemoteSessionHost.MachineOfflineCode, exception.Message); }
     }
 
     /// <summary>Whether this computer receives sessions moved from its machines, and its name.</summary>

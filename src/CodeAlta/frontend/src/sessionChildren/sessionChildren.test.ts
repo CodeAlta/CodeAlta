@@ -3,7 +3,7 @@ import test from "node:test";
 import type { WorkspaceDeleteSessionTreeRequest, WorkspaceDeleteSessionTreeResponse, WorkspaceSession, WorkspaceSessionChildrenResponse } from "#neoastra";
 import { translate } from "../localization";
 import type { RemoteSessionDeletion } from "../machines/remoteSessionDeletion";
-import { deleteSessionTree, localDescendantCount, readSessionChildren, remoteChildren, sessionsAtWork, sessionTreeMessage, treeDeletable, treeSessions, type SessionChildren } from "./sessionChildren";
+import { deleteSessionTree, localDescendantCount, readSessionChildren, remoteChildren, sessionsAtWork, sessionTreeFailureMessages, sessionTreeMessage, treeDeletable, treeSessions, type SessionChildren } from "./sessionChildren";
 
 const epoch = "12345678-1234-1234-1234-123456789abc";
 // No session of another machine is below the trees of most tests: a call would be a failure of the test.
@@ -138,8 +138,12 @@ test("the sessions of other machines are deleted by their machines first, and a 
 
   // The deletion on this computer fails after the machines deleted theirs: what they deleted is told too.
   const failing = async (): Promise<WorkspaceDeleteSessionTreeResponse> => ({ status: "descendants_changed", hostEpoch: epoch, sessionId: "parent", deleted: [], blockingSessionId: null });
-  assert.deepEqual(await deleteSessionTree(failing, epoch, target, read.value, async () => ({ kind: "deleted" })),
+  const partial = await deleteSessionTree(failing, epoch, target, read.value, async () => ({ kind: "deleted" }));
+  assert.deepEqual(partial,
     { kind: "error", code: "descendants_changed", deleted: ["r1", "r2"], blocking: null });
+  if (partial.kind !== "error") throw new Error("expected a refusal after deleting remote children");
+  assert.deepEqual(sessionTreeFailureMessages(partial), [sessionTreeMessage("delete_partial"), sessionTreeMessage("descendants_changed")]);
+  assert.deepEqual(sessionTreeFailureMessages({ ...partial, code: "busy" }), [sessionTreeMessage("delete_partial")], "a busy local host does not undo remote deletions");
 });
 
 test("every refusal is told in the words of the window, in every language", () => {

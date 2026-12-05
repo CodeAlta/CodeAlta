@@ -17,22 +17,22 @@ export function useSessionDeleteQuestion({ railVisible, pending, alive, project,
   onDelete: (session: WorkspaceSession, remember: boolean, worktree: WorktreeToRemove | null) => void;
   t: ReturnType<typeof useShellLanguage>["t"];
 }) {
-  const [id, setId] = useState<string | null>(null);
+  const [asked, setAsked] = useState<WorkspaceSession | null>(null);
   const [error, setError] = useState("");
   const [removeWorktree, setRemoveWorktree] = useState(false);
   // Null sharing means the host is still checking sessions the window may not list.
   const [check, setCheck] = useState<{ id: string; shared: boolean | null } | null>(null);
-  const close = () => setId(null);
+  const close = () => setAsked(null);
   const worktreeOf = (session: WorkspaceSession) => !session.machineId && project && !project.archived
     ? deletedSessionWorktree(catalog.current?.sessions ?? [], session) : null;
 
   // When the Explorer goes, the question goes with its row, unless a deletion is in progress.
-  useEffect(() => { if (!railVisible && !pending.current) setId(null); }, [railVisible, pending]);
+  useEffect(() => { if (!railVisible && !pending.current) setAsked(null); }, [railVisible, pending]);
 
   function ask(session: WorkspaceSession) {
     setRemoveWorktree(false);
     setCheck(null);
-    setId(session.id);
+    setAsked(session);
     const worktree = worktreeOf(session);
     if (!worktree || worktree.shared || !project) return;
     setCheck({ id: session.id, shared: null });
@@ -43,8 +43,11 @@ export function useSessionDeleteQuestion({ railVisible, pending, alive, project,
       });
   }
 
-  function render(session: WorkspaceSession) {
-    if (id !== session.id) return null;
+  function render(row: WorkspaceSession) {
+    if (!asked || asked.id !== row.id || asked.machineId !== row.machineId || asked.createdAt !== row.createdAt) return null;
+    // A refreshed fleet listing may change the title while the question is open. Only the title that opened it was
+    // confirmed; let the node refuse it if it is now stale.
+    const session = asked.machineId ? asked : row;
     // A session that works in a worktree leaves it, with its branch: the question says where, and can remove it.
     const found = worktreeOf(session);
     const sharing = check?.id === session.id ? check.shared : undefined;
