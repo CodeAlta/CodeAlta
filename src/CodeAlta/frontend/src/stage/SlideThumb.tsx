@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { buildSlideThumbnailSvgDataUri } from "./SlideThumbnailCache";
 
 /** The most thumbnails that show the compiled slide at once; the others keep their placeholder until one leaves. */
-export const maximumLiveSlideThumbs = 36;
+export const maximumLiveSlideThumbs = 64;
 
 const liveThumbs = new Set<symbol>();
 const budgetFreed = new EventTarget();

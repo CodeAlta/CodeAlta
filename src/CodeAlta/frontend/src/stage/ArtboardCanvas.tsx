@@ -17,12 +17,22 @@ import {
   type DistributeAxis,
   type SnapGuide,
 } from "./boardLayout";
-import { boundsOfArtboards, isArtboardVisible, resolveFocusedArtboard, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "./boardModel";
+import {
+  boundsOfArtboards,
+  isArtboardVisible,
+  MAX_SLIDES_BOARD_LIVE_IFRAMES,
+  MAX_SLIDES_BOARD_PREVIEW_IFRAMES,
+  resolveFocusedArtboard,
+  selectSlidesBoardRenderTiers,
+  type BoardArtboard,
+  type BoardManifest,
+  type StageTool,
+  type StageViewMode,
+} from "./boardModel";
 import { buildSlideThumbnailSvgDataUri } from "./SlideThumbnailCache";
 import type { BoardOrderPreview } from "./stageAdapter";
 
-/** Hard cap on simultaneous live iframes mounted in Slides Board mode so 300-slide decks stay fast when zoomed out. */
-export const MAX_SLIDES_BOARD_LIVE_IFRAMES = 12;
+export { MAX_SLIDES_BOARD_LIVE_IFRAMES, MAX_SLIDES_BOARD_PREVIEW_IFRAMES };
 import { screenToWorld, useCanvasCamera } from "./useCanvasCamera";
 
 export type ArtboardCanvasProps = Readonly<{
@@ -976,31 +986,22 @@ export function ArtboardCanvas({
     }
   }, [boardOrderPreview, onConfirmApplyBoardOrder, applyingOrder]);
 
-  // Enforce a hard live-iframe budget in Slides Board mode so zooming out on a 300-slide deck never floods iframes.
-  const slidesBoardLiveIds = useMemo(() => {
+  // Two-tier iframe budgeting in Slides Board mode:
+  // - Live scripted iframes (capped at 12) for editing, dragging, selected, and zoomed-in/interactive slides.
+  // - Lightweight script-less static frames (capped at 64) for all other visible slides so zoomed-out boards
+  //   render every real slide instead of leaving cards on generic SVG skeletons, while 300-slide decks stay fast.
+  const slidesBoardTiers = useMemo(() => {
     if (board.kind !== "slides") return null;
-    const live = new Set<string>();
-    const add = (id: string | null | undefined) => {
-      if (id && live.size < MAX_SLIDES_BOARD_LIVE_IFRAMES) live.add(id);
-    };
-    add(editingBoardId);
-    if (dragging) for (const id of dragging.ids) add(id);
-    for (const id of selectedBoardIdSet) add(id);
-    const centerX = camera.x + (viewport.width / Math.max(0.05, camera.zoom)) / 2;
-    const centerY = camera.y + (viewport.height / Math.max(0.05, camera.zoom)) / 2;
-    const visible = pageBoards
-      .filter(b => !live.has(b.id) && isArtboardVisible(b, camera, viewport))
-      .sort((a, b) => {
-        const da = Math.hypot((a.x + a.width / 2) - centerX, (a.y + a.height / 2) - centerY);
-        const db = Math.hypot((b.x + b.width / 2) - centerX, (b.y + b.height / 2) - centerY);
-        return da - db;
-      });
-    for (const b of visible) {
-      if (live.size >= MAX_SLIDES_BOARD_LIVE_IFRAMES) break;
-      live.add(b.id);
-    }
-    return live;
-  }, [board.kind, editingBoardId, dragging, selectedBoardIdSet, pageBoards, camera, viewport]);
+    return selectSlidesBoardRenderTiers({
+      boards: pageBoards,
+      camera,
+      viewport,
+      editingBoardId,
+      draggingIds: dragging?.ids ?? null,
+      selectedIds: selectedBoardIdSet,
+      interactiveMode: pointing || tool === "interact",
+    });
+  }, [board.kind, editingBoardId, dragging, selectedBoardIdSet, pageBoards, camera, viewport, pointing, tool]);
 
   // Focused View: full-bleed standalone specimen (or active artboard) with zero overlay pill occlusion.
   if (viewMode === "focused") {
@@ -1084,7 +1085,8 @@ export function ArtboardCanvas({
           const isSelected = selectedBoardIdSet.has(b.id);
           const isEditingBoard = editingBoardId === b.id;
           const inViewport = isEditingBoard || isDraggingBoard || isArtboardVisible(b, camera, viewport);
-          const mounted = slidesBoardLiveIds ? slidesBoardLiveIds.has(b.id) : inViewport;
+          const mountedLive = slidesBoardTiers ? slidesBoardTiers.liveIds.has(b.id) : inViewport;
+          const mountedStaticPreview = slidesBoardTiers ? slidesBoardTiers.previewIds.has(b.id) : false;
           const boardCommentCount = commenting && threads
             ? threads.filter(th => th.status === "open" && th.page === b.file && !th.selector && th.kind !== "area").length
             : 0;
@@ -1162,9 +1164,9 @@ export function ArtboardCanvas({
               <div className="stage-artboard-body" style={{ width: w, height: h, borderRadius: b.radius }}>
                 {isEditingBoard ? (
                   renderInlineEditor(b, false)
-                ) : mounted ? (
+                ) : mountedLive ? (
                   <iframe
-                    key={`${viewToken}:${b.id}`}
+                    key={`${viewToken}:${b.id}:live`}
                     ref={getFrameRef(b.id)}
                     className="stage-artboard-frame"
                     src={`${viewPrefix}${b.file}`}
@@ -1173,6 +1175,14 @@ export function ArtboardCanvas({
                     allow=""
                     referrerPolicy="no-referrer"
                     style={{ width: w, height: h }}
+                  />
+                ) : mountedStaticPreview ? (
+                  <BoardStaticSlideFrame
+                    artboard={b}
+                    src={`${viewPrefix}${b.file}`}
+                    frameKey={`${viewToken}:${b.id}:${b.thumbnailKey ?? ""}`}
+                    width={w}
+                    height={h}
                   />
                 ) : board.kind === "slides" ? (
                   <img
@@ -1310,6 +1320,55 @@ export function ArtboardCanvas({
         onResetZoom={() => { userInteractedRef.current = true; resetZoom(viewport.width, viewport.height); }}
         onAutoArrange={onArtboardMove && pageBoards.length > 1 ? () => handleAutoArrange() : undefined}
         autoArrangeTooltip={selectedPageBoards.length >= 2 ? `Auto-arrange ${selectedPageBoards.length} selected artboards` : "Auto-arrange artboards on this page"}
+      />
+    </div>
+  );
+}
+
+/**
+ * Script-less static slide frame for Slides Board overview cards: renders the actual compiled slide HTML/CSS/SVG/images
+ * with `sandbox=""` (zero JS, zero WebGL contexts, zero bridge overhead) over its SVG placeholder until loaded.
+ */
+function BoardStaticSlideFrame({
+  artboard,
+  src,
+  frameKey,
+  width,
+  height,
+}: Readonly<{
+  artboard: BoardArtboard;
+  src: string;
+  frameKey: string;
+  width: number;
+  height: number;
+}>) {
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const placeholder = useMemo(
+    () => buildSlideThumbnailSvgDataUri({
+      title: artboard.title,
+      layout: artboard.layout,
+      skipped: artboard.skipped,
+      mode: artboard.mode,
+    }),
+    [artboard.title, artboard.layout, artboard.skipped, artboard.mode],
+  );
+  return (
+    <div
+      className="stage-board-static-slide"
+      data-loaded={loadedKey === frameKey || undefined}
+      style={{ width, height, backgroundImage: `url("${placeholder}")` }}
+    >
+      <iframe
+        key={frameKey}
+        className="stage-board-static-frame"
+        src={src}
+        title={artboard.title}
+        tabIndex={-1}
+        sandbox=""
+        allow=""
+        referrerPolicy="no-referrer"
+        style={{ width, height }}
+        onLoad={() => setLoadedKey(frameKey)}
       />
     </div>
   );

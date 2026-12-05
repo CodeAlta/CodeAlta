@@ -448,6 +448,27 @@
   color-scheme: light dark;
 }
 
+.stage-board-static-slide {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--panel-2);
+  background-size: cover;
+  background-position: center;
+}
+
+.stage-board-static-frame {
+  display: block;
+  border: 0;
+  pointer-events: none;
+  background: transparent;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.stage-board-static-slide[data-loaded] > .stage-board-static-frame {
+  opacity: 1;
+}
+
 .stage-artboard-culled {
   display: grid;
   place-items: center;

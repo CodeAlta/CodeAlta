@@ -262,3 +262,75 @@ export function resolveFocusedArtboard(
   }
   return board.artboards.find(b => b.id === board.coverArtboard) ?? board.artboards[0] ?? null;
 }
+
+/** Hard cap on simultaneous full scripted/interactive iframes in Slides Board mode. */
+export const MAX_SLIDES_BOARD_LIVE_IFRAMES = 12;
+
+/** Hard cap on simultaneous script-less static slide preview iframes in Slides Board mode. */
+export const MAX_SLIDES_BOARD_PREVIEW_IFRAMES = 64;
+
+/** Zoom level at or above which visible slides promote to full interactive iframes even without explicit selection. */
+export const SLIDES_BOARD_INTERACTIVE_ZOOM = 0.22;
+
+export type SlidesBoardRenderTiers = Readonly<{
+  /** Slides mounted with full scripted iframes (`sandbox={sandbox}`, ArtifactBridge, WebGL shaders). */
+  liveIds: ReadonlySet<string>;
+  /** Visible slides mounted with lightweight script-less static iframes (`sandbox=""`, zero JS/WebGL/bridge). */
+  previewIds: ReadonlySet<string>;
+}>;
+
+/**
+ * Partitions visible Slides Board artboards into two bounded rendering tiers so normal and large decks
+ * (e.g. 38–64 slides zoomed out to overview) render every visible slide cleanly as its real compiled HTML/CSS
+ * instead of stalling on generic SVG skeleton cards, while 100–300+ slide decks remain strictly bounded.
+ */
+export function selectSlidesBoardRenderTiers(params: Readonly<{
+  boards: readonly BoardArtboard[];
+  camera: Readonly<{ x: number; y: number; zoom: number }>;
+  viewport: Readonly<{ width: number; height: number }>;
+  editingBoardId?: string | null;
+  draggingIds?: ReadonlySet<string> | null;
+  selectedIds?: ReadonlySet<string> | null;
+  interactiveMode?: boolean;
+  maxLive?: number;
+  maxPreview?: number;
+}>): SlidesBoardRenderTiers {
+  const maxLive = Math.max(1, params.maxLive ?? MAX_SLIDES_BOARD_LIVE_IFRAMES);
+  const maxPreview = Math.max(0, params.maxPreview ?? MAX_SLIDES_BOARD_PREVIEW_IFRAMES);
+  const live = new Set<string>();
+  const addLive = (id: string | null | undefined) => {
+    if (id && live.size < maxLive) live.add(id);
+  };
+
+  addLive(params.editingBoardId);
+  if (params.draggingIds) {
+    for (const id of params.draggingIds) addLive(id);
+  }
+  if (params.selectedIds) {
+    for (const id of params.selectedIds) addLive(id);
+  }
+
+  const centerX = params.camera.x + (params.viewport.width / Math.max(0.05, params.camera.zoom)) / 2;
+  const centerY = params.camera.y + (params.viewport.height / Math.max(0.05, params.camera.zoom)) / 2;
+  const visible = params.boards
+    .filter(b => !live.has(b.id) && isArtboardVisible(b, params.camera, params.viewport))
+    .sort((a, b) => {
+      const da = Math.hypot((a.x + a.width / 2) - centerX, (a.y + a.height / 2) - centerY);
+      const db = Math.hypot((b.x + b.width / 2) - centerX, (b.y + b.height / 2) - centerY);
+      return da - db;
+    });
+
+  const promoteVisibleToLive = Boolean(params.interactiveMode) || params.camera.zoom >= SLIDES_BOARD_INTERACTIVE_ZOOM;
+  const preview = new Set<string>();
+  for (const b of visible) {
+    if (promoteVisibleToLive && live.size < maxLive) {
+      live.add(b.id);
+    } else if (preview.size < maxPreview) {
+      preview.add(b.id);
+    } else {
+      break;
+    }
+  }
+
+  return { liveIds: live, previewIds: preview };
+}

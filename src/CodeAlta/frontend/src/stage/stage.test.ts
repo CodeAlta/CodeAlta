@@ -394,3 +394,58 @@ test("SlideThumbnailCache enforces bounded LRU eviction, concurrency limit, and 
   const uri = buildSlideThumbnailSvgDataUri({ title: "Hello <World>", layout: "two-column", skipped: true, mode: "dark" });
   assert.ok(uri.startsWith("data:image/svg+xml;charset=utf-8,"));
 });
+
+test("selectSlidesBoardRenderTiers renders all 38 visible overview slides via static frames without flooding scripted iframes, and caps 300-slide decks", async () => {
+  const { MAX_SLIDES_BOARD_LIVE_IFRAMES, MAX_SLIDES_BOARD_PREVIEW_IFRAMES, selectSlidesBoardRenderTiers } = await import("./boardModel");
+  const makeBoards = (count: number): BoardArtboard[] => Array.from({ length: count }, (_, i) => ({
+    id: `s-${i + 1}`,
+    page: "deck",
+    title: `Slide ${i + 1}`,
+    file: `generated/slides/s-${i + 1}.html`,
+    x: (i % 4) * 2040,
+    y: Math.floor(i / 4) * 1260,
+    width: 1920,
+    height: 1080,
+    sizing: "fixed",
+    radius: 12,
+    layout: "content",
+    mode: "dark",
+  }));
+
+  // 38-slide deck zoomed out to 10% (like codealta-presentation in Board overview):
+  // Every single slide renders either live (selected) or as a real script-less static preview — ZERO stuck on placeholders!
+  const deck38 = makeBoards(38);
+  const overview = selectSlidesBoardRenderTiers({
+    boards: deck38,
+    camera: { x: -200, y: -200, zoom: 0.1 },
+    viewport: { width: 1200, height: 1400 },
+    selectedIds: new Set(["s-1"]),
+  });
+  assert.deepEqual([...overview.liveIds], ["s-1"]);
+  assert.equal(overview.previewIds.size, 37);
+  assert.equal(overview.liveIds.size + overview.previewIds.size, 38);
+
+  // Zoomed in (>= 22%) or interactive mode: up to 12 nearest visible slides promote to full live scripted iframes,
+  // and remaining visible slides stay rendered as static previews.
+  const zoomedIn = selectSlidesBoardRenderTiers({
+    boards: deck38,
+    camera: { x: 0, y: 0, zoom: 0.3 },
+    viewport: { width: 1200, height: 900 },
+    selectedIds: new Set(["s-1"]),
+  });
+  assert.ok(zoomedIn.liveIds.has("s-1"));
+  assert.ok(zoomedIn.liveIds.size <= MAX_SLIDES_BOARD_LIVE_IFRAMES);
+  assert.ok(zoomedIn.liveIds.size >= 4);
+
+  // 300-slide deck zoomed all the way out: strictly capped at live + MAX_SLIDES_BOARD_PREVIEW_IFRAMES (64)
+  // so WebView2 never mounts 300 iframes at once.
+  const deck300 = makeBoards(300);
+  const giant = selectSlidesBoardRenderTiers({
+    boards: deck300,
+    camera: { x: 0, y: 0, zoom: 0.05 },
+    viewport: { width: 1400, height: 1000 },
+    selectedIds: new Set(["s-1"]),
+  });
+  assert.equal(giant.liveIds.size, 1);
+  assert.equal(giant.previewIds.size, MAX_SLIDES_BOARD_PREVIEW_IFRAMES);
+});
