@@ -1,3 +1,5 @@
+import { formatLocale } from "../../localization";
+
 // What the catalog of artifacts reads: the records the commands of `alta artifact` write (one JSON object per line), as
 // the plugin passes them on. The canvas does nothing an agent cannot, and reads what an agent reads.
 
@@ -331,7 +333,7 @@ export function formatRelativeTime(iso: string | null | undefined, locale: strin
   const date = new Date(parsed);
   const sameYear = date.getFullYear() === new Date(now).getFullYear();
   try {
-    return new Intl.DateTimeFormat(locale || undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }).format(date);
+    return new Intl.DateTimeFormat(formatLocale(locale || undefined), sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" }).format(date);
   } catch {
     return date.toISOString().slice(0, 10);
   }
