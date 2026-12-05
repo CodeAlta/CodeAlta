@@ -89,6 +89,14 @@
         "LICENSE": "f618900fd0d64046963b29f40590cdd1e341a2f41449f99110d82fd81fea808c",
         "vega-lite.min.js": "83e215e84e308ee8688fa6503ba0f1cf8a3c05c0d61df2841a0b92bf86809e00"
       }
+    },
+    "pele@1": {
+      "version": "1.13.0",
+      "license": "MIT",
+      "files": {
+        "LICENSE": "311bccc30de6f7b9cbfb64232bb0c911ccb2191abe316550813ae25b2c7925b9",
+        "pele.min.js": "0b0a46c57a5a6971670c09f5ec4066705bd78505f90fd11adf6260325efa0910"
+      }
     }
   }
 }

@@ -1425,6 +1425,7 @@ public static class PageLayoutExtractor
 
             const visitInline = (node) => {
               if (node.nodeType === Node.ELEMENT_NODE) {
+                if (node.classList && node.classList.contains('katex-mathml')) return;
                 const cs = getComputedStyle(node);
                 if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.004) return;
                 if (node.tagName === 'BR') {
@@ -2088,6 +2089,7 @@ public static class PageLayoutExtractor
                 const w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
                 let tn;
                 while ((tn = w.nextNode())) {
+                  if (tn.parentElement && tn.parentElement.closest('.katex-mathml')) continue;
                   if ((tn.nodeValue || '').trim()) textNodes.push(tn);
                 }
               }

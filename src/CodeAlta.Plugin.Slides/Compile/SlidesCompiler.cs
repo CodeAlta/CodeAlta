@@ -459,10 +459,12 @@ public static class SlidesCompiler
         }
 
         var mdInput = node.Kind == SlideNodeKind.Heading ? $"# {node.MarkdownText}" : node.MarkdownText;
-        var rendered = Markdig.Markdown.ToHtml(mdInput, InlineRenderPipeline);
+        var protectedMd = SlidesRichContent.ProtectMathInMarkdown(mdInput, out var mathPlaceholders);
+        var rendered = Markdig.Markdown.ToHtml(protectedMd, InlineRenderPipeline);
         // Sanitize FIRST while author asset URLs are clean artifact-root-relative (`assets/...`),
-        // then rebase relative URLs to `assetPrefix` (`../../assets/...`) for generated/slides/*.html.
+        // then restore math/mermaid blocks and rebase relative URLs to `assetPrefix` (`../../assets/...`).
         var clean = ReplaceMissingAssets(SlideHtmlSanitizer.SanitizeFragment(rendered, allowExternalLinks: true), scope);
+        clean = SlidesRichContent.RestoreMathAndTransformRichBlocks(clean, mathPlaceholders);
         if (!string.IsNullOrEmpty(assetPrefix))
         {
             clean = RewriteRelativeAssetSrc(clean, assetPrefix);
@@ -538,14 +540,16 @@ public static class SlidesCompiler
         string? localFontsCss,
         string assetPrefix)
     {
+        var richFeatures = SlidesRichContent.DetectFeatures(bodyHtml);
         var baseCss = SlideThemes.BuildBaseCss(theme, fm.Canvas.Width, fm.Canvas.Height, fm.Fonts);
         var sb = new StringBuilder();
         sb.Append("<!doctype html>\n<html lang=\"").Append(Enc(fm.Lang ?? "en"))
           .Append("\" data-ds-mode=\"").Append(Enc(model.Mode)).Append("\">\n<head>\n")
           .Append("  <meta charset=\"utf-8\" />\n")
           .Append("  <meta name=\"viewport\" content=\"width=").Append(fm.Canvas.Width.ToString(CultureInfo.InvariantCulture)).Append(", initial-scale=1\" />\n")
-          .Append("  <title>").Append(Enc(model.Title)).Append("</title>\n")
-          .Append("  <style>\n").Append(baseCss).Append("\n");
+          .Append("  <title>").Append(Enc(model.Title)).Append("</title>\n");
+        SlidesRichContent.AppendHeadAssets(sb, richFeatures, assetPrefix + ArtifactContent.HostLibraryPrefix);
+        sb.Append("  <style>\n").Append(baseCss).Append("\n");
         if (!string.IsNullOrWhiteSpace(localFontsCss))
             sb.Append(SlideHtmlSanitizer.SanitizeStyleTagContent(localFontsCss)).Append('\n');
         if (!string.IsNullOrWhiteSpace(dsTokensCss))
@@ -583,6 +587,10 @@ public static class SlidesCompiler
         })();
         </script>
         """);
+        if (richFeatures.Any)
+        {
+            sb.Append(SlidesRichContent.BuildInlineRuntimeScript(richFeatures)).Append('\n');
+        }
         if (bodyHtml.Contains("slide-shader-bg", StringComparison.Ordinal))
         {
             sb.Append(SlidesShaderRuntime.BuildInlineRuntimeScript()).Append('\n');
@@ -600,14 +608,18 @@ public static class SlidesCompiler
         string? dsSlidesCss,
         string? localFontsCss)
     {
+        var richFeatures = default(SlidesRichFeatures);
+        foreach (var slide in visibleSlides)
+            richFeatures = richFeatures.Merge(SlidesRichContent.DetectFeatures(slide.BodyInnerHtml));
         var baseCss = SlideThemes.BuildBaseCss(theme, scene.CanvasWidth, scene.CanvasHeight, scene.Fonts);
         var sb = new StringBuilder();
         sb.Append("<!doctype html>\n<html lang=\"").Append(Enc(scene.Lang))
           .Append("\" data-ds-mode=\"").Append(Enc(scene.Defaults.Mode)).Append("\">\n<head>\n")
           .Append("  <meta charset=\"utf-8\" />\n")
           .Append("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n")
-          .Append("  <title>").Append(Enc(scene.Title)).Append("</title>\n")
-          .Append("  <style>\n").Append(baseCss).Append("\n");
+          .Append("  <title>").Append(Enc(scene.Title)).Append("</title>\n");
+        SlidesRichContent.AppendHeadAssets(sb, richFeatures, ArtifactContent.HostLibraryPrefix);
+        sb.Append("  <style>\n").Append(baseCss).Append("\n");
         if (!string.IsNullOrWhiteSpace(localFontsCss))
             sb.Append(SlideHtmlSanitizer.SanitizeStyleTagContent(localFontsCss)).Append('\n');
         if (!string.IsNullOrWhiteSpace(dsTokensCss))
@@ -934,6 +946,10 @@ public static class SlidesCompiler
           </script>
         """);
 
+        if (richFeatures.Any)
+        {
+            sb.Append('\n').Append(SlidesRichContent.BuildInlineRuntimeScript(richFeatures)).Append('\n');
+        }
         if (visibleSlides.Any(static s => s.BodyInnerHtml.Contains("slide-shader-bg", StringComparison.Ordinal)))
         {
             sb.Append('\n').Append(SlidesShaderRuntime.BuildInlineRuntimeScript()).Append('\n');

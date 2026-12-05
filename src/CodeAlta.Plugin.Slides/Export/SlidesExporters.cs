@@ -634,6 +634,15 @@ public sealed partial class SlidesWebZipExporter : IArtifactExporter
                 s.Write(indexBytes, 0, indexBytes.Length);
             }
 
+            var hostLibFiles = SlidesHtmlBundler.CollectReferencedHostLibraryFiles(indexText, string.Empty);
+            foreach (var (libRel, libDiskPath) in hostLibFiles.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            {
+                var libEntry = zip.CreateEntry(libRel, CompressionLevel.Optimal);
+                using var es = libEntry.Open();
+                using var fs = File.OpenRead(libDiskPath);
+                fs.CopyTo(es);
+            }
+
             foreach (var rel in referencedAssets.OrderBy(static r => r, StringComparer.Ordinal))
             {
                 if (nonRedistributableFonts.Contains(rel))

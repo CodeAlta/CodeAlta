@@ -168,6 +168,47 @@ public static partial class SlidesHtmlBundler
                 el.SetAttribute("data-shader-poster", InlineUrl(shaderPoster, requireImageExt: true));
         }
 
+        // Inline host-served vendor stylesheets and scripts (`_codealta/host/<lib>@<major>/...`) so offline HTML,
+        // PDF, PPTX, and DOCX render KaTeX, Pele Mermaid, and highlight.js cleanly with zero network access.
+        foreach (var linkEl in doc.QuerySelectorAll("link[rel=stylesheet][href]").ToArray())
+        {
+            var href = linkEl.GetAttribute("href");
+            if (href is null || !TryResolveHostLibraryFile(href, baseDirRel, out var hostRel, out var diskPath))
+                continue;
+            var cssText = File.ReadAllText(diskPath, Encoding.UTF8);
+            var cssDir = Path.GetDirectoryName(diskPath) ?? string.Empty;
+            cssText = CssUrlRegex().Replace(cssText, m =>
+            {
+                var rawFontUrl = m.Groups["url"].Value.Trim().Split('?', '#')[0];
+                if (rawFontUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase) || rawFontUrl.StartsWith('#'))
+                    return m.Value;
+                var candidate = Path.GetFullPath(Path.Combine(cssDir, rawFontUrl.Replace('/', Path.DirectorySeparatorChar)));
+                if (File.Exists(candidate) && candidate.StartsWith(Path.GetFullPath(cssDir), StringComparison.OrdinalIgnoreCase))
+                {
+                    var fontBytes = File.ReadAllBytes(candidate);
+                    var mime = MimeTypeForExtension(Path.GetExtension(candidate));
+                    return $"url(\"data:{mime};base64,{Convert.ToBase64String(fontBytes)}\")";
+                }
+                return m.Value;
+            });
+            var styleTag = doc.CreateElement("style");
+            styleTag.SetAttribute("data-host-lib", hostRel);
+            styleTag.TextContent = cssText.Replace("</style", "<\\/style", StringComparison.OrdinalIgnoreCase);
+            linkEl.Replace(styleTag);
+        }
+
+        foreach (var scriptEl in doc.QuerySelectorAll("script[src]").ToArray())
+        {
+            var src = scriptEl.GetAttribute("src");
+            if (src is null || !TryResolveHostLibraryFile(src, baseDirRel, out var hostRel, out var diskPath))
+                continue;
+            var jsText = File.ReadAllText(diskPath, Encoding.UTF8);
+            var inlineScript = doc.CreateElement("script");
+            inlineScript.SetAttribute("data-host-lib", hostRel);
+            inlineScript.TextContent = jsText.Replace("</script", "<\\/script", StringComparison.OrdinalIgnoreCase);
+            scriptEl.Replace(inlineScript);
+        }
+
         // Walk ONLY <style> blocks for CSS url(...) references (never prose text).
         foreach (var styleEl in doc.QuerySelectorAll("style"))
         {
@@ -215,6 +256,79 @@ public static partial class SlidesHtmlBundler
         }
 
         return refs;
+    }
+
+    /// <summary>
+    /// Collects host-served vendor library files (<c>_codealta/host/...</c>, including CSS font dependencies) referenced
+    /// by <paramref name="html"/> so offline Web ZIP bundles can package them beside <c>index.html</c>.
+    /// </summary>
+    public static Dictionary<string, string> CollectReferencedHostLibraryFiles(string html, string baseDirRel)
+    {
+        var doc = HtmlParser.ParseDocument(html);
+        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAdd(string? raw)
+        {
+            if (raw is null || !TryResolveHostLibraryFile(raw, baseDirRel, out var hostRel, out var diskPath))
+                return;
+            files[hostRel] = diskPath;
+            if (diskPath.EndsWith(".css", StringComparison.OrdinalIgnoreCase))
+            {
+                var cssText = File.ReadAllText(diskPath, Encoding.UTF8);
+                var cssDir = Path.GetDirectoryName(diskPath) ?? string.Empty;
+                var relDir = Path.GetDirectoryName(hostRel.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
+                foreach (Match m in CssUrlRegex().Matches(cssText))
+                {
+                    var rawFontUrl = m.Groups["url"].Value.Trim().Split('?', '#')[0];
+                    if (rawFontUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase) || rawFontUrl.StartsWith('#'))
+                        continue;
+                    var candidate = Path.GetFullPath(Path.Combine(cssDir, rawFontUrl.Replace('/', Path.DirectorySeparatorChar)));
+                    if (File.Exists(candidate) && candidate.StartsWith(Path.GetFullPath(cssDir), StringComparison.OrdinalIgnoreCase))
+                    {
+                        var fontRel = string.IsNullOrEmpty(relDir) ? rawFontUrl : $"{relDir}/{rawFontUrl}";
+                        files[fontRel] = candidate;
+                    }
+                }
+            }
+        }
+
+        foreach (var el in doc.QuerySelectorAll("link[rel=stylesheet][href], script[src]"))
+            TryAdd(el.GetAttribute("href") ?? el.GetAttribute("src"));
+
+        return files;
+    }
+
+    private static string? ResolveShippedVendorRoot()
+    {
+        var shipped = Path.Combine(AppContext.BaseDirectory, "content", "artifact-vendor");
+        if (File.Exists(Path.Combine(shipped, "manifest.json"))) return shipped;
+        // Fallback for unit-test hosts running out of src/CodeAlta.Tests/bin/... where content/artifact-vendor is not copied.
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "src", "CodeAlta", "frontend", "artifact-vendor");
+            if (File.Exists(Path.Combine(candidate, "manifest.json"))) return candidate;
+            var sibling = Path.Combine(dir.FullName, "CodeAlta", "frontend", "artifact-vendor");
+            if (File.Exists(Path.Combine(sibling, "manifest.json"))) return sibling;
+        }
+        return null;
+    }
+
+    private static bool TryResolveHostLibraryFile(string rawUrl, string baseDirRel, out string artifactRelPath, out string diskPath)
+    {
+        artifactRelPath = string.Empty;
+        diskPath = string.Empty;
+        var resolved = ResolveRelativeToArtifact(baseDirRel, rawUrl.Trim());
+        if (resolved is null || !resolved.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal))
+            return false;
+        var vendorRoot = ResolveShippedVendorRoot();
+        if (vendorRoot is null) return false;
+        var subPath = resolved[ArtifactContent.HostLibraryPrefix.Length..];
+        if (ArtifactContent.ResolveHostLibrary(subPath, vendorRoot) is not { } served || !File.Exists(served.FullPath))
+            return false;
+        artifactRelPath = resolved;
+        diskPath = served.FullPath;
+        return true;
     }
 
     internal static string? ResolveRelativeToArtifact(string baseDirRel, string relativeUrl)
