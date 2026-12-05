@@ -242,7 +242,7 @@ internal static class AgentJournalJoinedRecords
     }
 
     // Whether the bytes are an event of a journal, as every reader deserializes it.
-    private static bool IsEvent(ReadOnlySpan<byte> record)
+    internal static bool IsEvent(ReadOnlySpan<byte> record)
     {
         try
         {

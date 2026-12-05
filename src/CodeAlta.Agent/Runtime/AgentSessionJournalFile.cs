@@ -604,6 +604,7 @@ internal sealed class AgentSessionJournalFile
         var start = read >= 3 && block[0] == 0xef && block[1] == 0xbb && block[2] == 0xbf ? 3L : 0L;
         if (last != (byte)'\r')
         {
+            var final = last;
             // The last record starts after the last line end: a line feed, or a carriage return alone, which ends a
             // line for the readers of text (the serializer writes neither inside a record).
             last = 0;
@@ -631,12 +632,17 @@ internal sealed class AgentSessionJournalFile
 
             // A record is removed only once it is known to be cut: it is read whole to know. One too large to read is
             // given its line end unread: left cut inside the journal, it is an error for the page that holds it, and
-            // nothing is lost.
+            // nothing is lost. One larger than a timeline reads that ends with a byte no object ends with, and holds
+            // no zero a whole record could precede, is cut: it is removed without being held in memory.
             var whole = false;
             var carriageReturn = false;
             if (length - start > Array.MaxLength)
             {
                 whole = true;
+            }
+            else if (length - start > AgentJournalHistoryReader.TimelineRecordBytes && final is not ((byte)'}' or (byte)' ' or (byte)'\t' or 0)
+                && !await HoldsZeroAsync(stream, start, length, block, cancellationToken).ConfigureAwait(false))
+            {
             }
             else
             {
@@ -685,15 +691,48 @@ internal sealed class AgentSessionJournalFile
         return new(true, kept, kept < length ? length : null);
     }
 
+    // Whether the journal holds a zero from `start` to `end`, read block by block.
+    private static async Task<bool> HoldsZeroAsync(FileStream stream, long start, long end, byte[] block, CancellationToken cancellationToken)
+    {
+        stream.Position = start;
+        for (var position = start; position < end;)
+        {
+            var count = (int)Math.Min(block.Length, end - position);
+            await stream.ReadExactlyAsync(block.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+            if (block.AsSpan(0, count).IndexOf((byte)0) >= 0)
+            {
+                return true;
+            }
+
+            position += count;
+        }
+
+        return false;
+    }
+
     // Whether a last record without its line end is whole, and how many of its bytes are the record. Zeros can stand
     // for the line end alone, in place of bytes that were never written: the record before them is whole, and stays
     // (with the carriage return a journal written on Windows ends its lines with, when it was written). So it is when
-    // a later write that was cut too follows the zeros: the serializer writes no zero inside a record.
+    // a later write follows the zeros: the serializer writes no zero inside a record. A later write that was cut goes;
+    // one that is a whole event stays on the line with what precedes it, which gets its line end: the read that
+    // meets that line gives each record a line of its own (AgentJournalJoinedRecords).
     private static (bool Whole, int Size, bool CarriageReturn) ExamineLastRecord(ReadOnlySpan<byte> record)
     {
-        var body = record.IndexOf((byte)0) is >= 0 and var zero ? record[..zero] : record;
+        var zero = record.IndexOf((byte)0);
+        var body = zero >= 0 ? record[..zero] : record;
         var carriageReturn = body.Length < record.Length && body.Length > 0 && body[^1] == (byte)'\r';
-        return (body.Length > 0 && AgentJournalJoinedRecords.IsWholeRecord(carriageReturn ? body[..^1] : body), body.Length, carriageReturn);
+        var whole = body.Length > 0 && AgentJournalJoinedRecords.IsWholeRecord(carriageReturn ? body[..^1] : body);
+        if (zero >= 0 && (whole || body.Length == 0))
+        {
+            var written = record.TrimEnd((byte)0);
+            var later = written.Length > zero ? written[zero..].TrimStart((byte)0) : default;
+            if (later.Length > 0 && later.IndexOf((byte)0) < 0 && AgentJournalJoinedRecords.IsEvent(later))
+            {
+                return (true, written.Length, false);
+            }
+        }
+
+        return (whole, body.Length, carriageReturn);
     }
 
     // Under the journal gate, once a read met a record it cannot take: repairs the lines where a version before 5.0

@@ -174,6 +174,33 @@ public sealed class AgentSessionJournalFileTests
         Assert.AreEqual("{\"a\":1}\n{\"c\":3}" + Environment.NewLine, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
     }
 
+    // A write followed the zeros that stand for the line end of a whole record, and lost only its own line end: both
+    // records are whole. They stay, on one line that gets its line end, and the read that meets the line separates them.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Append_AfterTwoWholeRecordsWithZerosBetweenThem_KeepsBoth(bool afterAWholeRecord)
+    {
+        using var temp = TestTempDirectory.Create();
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        var path = Path.Combine(temp.Path, "journal.jsonl");
+        var first = afterAWholeRecord
+            ? new AgentContentCompletedEvent(new("p"), "s", DateTimeOffset.UnixEpoch, null, AgentContentKind.User, "c", null, "prompt").ToJson()
+            : string.Empty;
+        var second = new AgentContentCompletedEvent(new("p"), "s", DateTimeOffset.UnixEpoch, null, AgentContentKind.Assistant, "d", null, "answer").ToJson();
+        await File.WriteAllTextAsync(path, "{\"a\":1}\n" + first + "\0\0\0" + second + "\0\0", encoding).ConfigureAwait(false);
+        var file = new AgentSessionJournalFile();
+
+        await file.AppendLinesAsync(path, ["{\"c\":3}"], encoding, CancellationToken.None).ConfigureAwait(false);
+
+        var added = Environment.NewLine + "{\"c\":3}" + Environment.NewLine;
+        Assert.AreEqual("{\"a\":1}\n" + first + "\0\0\0" + second + added, await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+        Assert.IsTrue(await file.SeparateJoinedRecordsAsync(path, null, CancellationToken.None).ConfigureAwait(false));
+        var lines = (await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false)).Split('\n').Select(static line => line.Trim()).Where(static line => line.Length > 0).ToArray();
+        string[] expected = afterAWholeRecord ? ["{\"a\":1}", first, second, "{\"c\":3}"] : ["{\"a\":1}", second, "{\"c\":3}"];
+        CollectionAssert.AreEqual(expected, lines);
+    }
+
     // The end that is remembered as whole is the one that was looked at: a journal of another encoding, which is left
     // as it is, is appended to again and again without an error.
     [TestMethod]
