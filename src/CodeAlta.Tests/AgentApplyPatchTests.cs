@@ -675,6 +675,17 @@ public sealed class AgentApplyPatchTests
         CollectionAssert.AreEqual(
             (byte[])[0xEF, 0xBB, 0xBF, .. "alpha\r\ngamma\r\n"u8],
             File.ReadAllBytes(path));
+
+        // A file that had no mark gets none, as a file the patch adds; a file that is moved keeps the one it had.
+        File.WriteAllBytes(Path.Combine(temp.Path, "plain.txt"), [.. "alpha\nbeta\n"u8]);
+        var more = AgentApplyPatch.Apply(
+            Patch("*** Begin Patch", "*** Update File: plain.txt", "@@", "-beta", "+gamma", "*** Add File: added.txt", "+one",
+                "*** Update File: bom.txt", "*** Move to: moved.txt", "@@", "-gamma", "+delta", "*** End Patch"),
+            temp.Path);
+        Assert.IsTrue(more.Success, more.Error);
+        CollectionAssert.AreEqual((byte[])[.. "alpha\ngamma\n"u8], File.ReadAllBytes(Path.Combine(temp.Path, "plain.txt")));
+        Assert.AreEqual((byte)'o', File.ReadAllBytes(Path.Combine(temp.Path, "added.txt"))[0]);
+        CollectionAssert.AreEqual((byte[])[0xEF, 0xBB, 0xBF, .. "alpha\r\ndelta\r\n"u8], File.ReadAllBytes(Path.Combine(temp.Path, "moved.txt")));
     }
 
     [TestMethod]

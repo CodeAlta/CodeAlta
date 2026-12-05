@@ -2553,6 +2553,45 @@ public sealed class AgentToolsTests
     }
 
     [TestMethod]
+    public async Task WriteAndReplaceTools_KeepTheByteOrderMarkOfAFile_AndGiveNoneToAFileThatHadNone()
+    {
+        using var temp = TestTempDirectory.Create();
+        var tools = AgentBuiltInToolFactory.CreateDefaultTools(CreateOptions(temp.Path));
+        byte[] mark = [0xEF, 0xBB, 0xBF];
+
+        async Task<byte[]> RunAsync(string tool, string file, byte[]? existing, object arguments)
+        {
+            var path = Path.Combine(temp.Path, file);
+            if (existing is not null) await File.WriteAllBytesAsync(path, existing).ConfigureAwait(false);
+            var definition = tools.Single(candidate => candidate.Spec.Name == tool);
+            using var args = JsonDocument.Parse(JsonSerializer.Serialize(arguments));
+            var result = await definition.Handler(new AgentToolInvocation(ModelProviderIds.OpenAIResponses, "session-1", "tool-1", tool, args.RootElement.Clone()),
+                CancellationToken.None).ConfigureAwait(false);
+            Assert.IsTrue(result.Success, $"{tool} {file}: {result.Error}");
+            return await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+        }
+
+        // A replacement: the mark stays, once, before the text; a file without one gets none.
+        CollectionAssert.AreEqual((byte[])[.. mark, .. "int b = 1;\r\n// é\r\n"u8],
+            await RunAsync("replace_in_file", "mark.cs", [.. mark, .. "int a = 1;\r\n// é\r\n"u8], new { path = "mark.cs", old_string = "int a", new_string = "int b" }));
+        CollectionAssert.AreEqual((byte[])[.. "int b = 1;\n// é\n"u8],
+            await RunAsync("replace_in_file", "plain.cs", [.. "int a = 1;\n// é\n"u8], new { path = "plain.cs", old_string = "int a", new_string = "int b" }));
+        // The first line is found, and replaced, without the mark: it is no part of the text.
+        CollectionAssert.AreEqual((byte[])[.. mark, .. "second\n"u8],
+            await RunAsync("replace_in_file", "first.txt", [.. mark, .. "first\nsecond\n"u8], new { path = "first.txt", old_string = "first\n", new_string = "" }));
+
+        // A file written again whole: the mark it had, none for a file that had none, none for a new file.
+        CollectionAssert.AreEqual((byte[])[.. mark, .. "new é\n"u8], await RunAsync("write_file", "mark.txt", [.. mark, .. "old\n"u8], new { path = "mark.txt", content = "new é\n" }));
+        CollectionAssert.AreEqual((byte[])[.. "new é\n"u8], await RunAsync("write_file", "plain.txt", [.. "old\n"u8], new { path = "plain.txt", content = "new é\n" }));
+        CollectionAssert.AreEqual((byte[])[.. "new é\n"u8], await RunAsync("write_file", "created.txt", null, new { path = "created.txt", content = "new é\n" }));
+        CollectionAssert.AreEqual(mark, await RunAsync("write_file", "emptied.txt", [.. mark, .. "old\n"u8], new { path = "emptied.txt", content = "" }));
+        // The mark of another encoding says how the file is written: it is written again that way, with its mark.
+        var utf16 = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
+        CollectionAssert.AreEqual((byte[])[.. utf16.GetPreamble(), .. utf16.GetBytes("new é\n")],
+            await RunAsync("write_file", "wide.rc", [.. utf16.GetPreamble(), .. utf16.GetBytes("old\r\n")], new { path = "wide.rc", content = "new é\n" }));
+    }
+
+    [TestMethod]
     public async Task WriteFileTool_KeepsTheLineEndingsOfAnExistingFile()
     {
         using var temp = TestTempDirectory.Create();

@@ -1196,7 +1196,10 @@ public static partial class AgentBuiltInToolFactory
         }
 
         var kept = existed ? await LineEndingToKeepAsync(resolution.FullPath, content, cancellationToken).ConfigureAwait(false) : null;
-        await File.WriteAllTextAsync(resolution.FullPath, kept is null ? content : AgentLineEndings.With(content, kept), cancellationToken).ConfigureAwait(false);
+        // A file written again keeps the byte order mark it had; a new one, as one that had none, gets none.
+        var encoding = existed ? EncodingToKeep(resolution.FullPath) : AgentTextFile.Unmarked;
+        await File.WriteAllBytesAsync(resolution.FullPath, AgentTextFile.Encode(kept is null ? content : AgentLineEndings.With(content, kept), encoding), cancellationToken)
+            .ConfigureAwait(false);
         var verb = existed ? "Wrote" : "Created";
         return SuccessResult(kept is null
             ? $"{verb} {resolution.DisplayPath}"
@@ -1243,9 +1246,10 @@ public static partial class AgentBuiltInToolFactory
                 : "The 'old_string' value of every edit must not be empty.");
         }
 
-        var original = await File.ReadAllTextAsync(resolution.FullPath, cancellationToken).ConfigureAwait(false);
+        // Read with its byte order mark apart, which the file keeps when it is written again.
+        var file = await AgentTextFile.ReadAsync(resolution.FullPath, cancellationToken).ConfigureAwait(false);
         // The edits apply in their order, each to the text the edits before it left; one that fails changes nothing.
-        var updated = original;
+        var updated = file.Text;
         var replacedCount = 0;
         for (var index = 0; index < edits.Count; index++)
         {
@@ -1291,7 +1295,7 @@ public static partial class AgentBuiltInToolFactory
             return permission;
         }
 
-        await File.WriteAllTextAsync(resolution.FullPath, updated, cancellationToken).ConfigureAwait(false);
+        await File.WriteAllBytesAsync(resolution.FullPath, file.Encode(updated), cancellationToken).ConfigureAwait(false);
         return SuccessResult(edits.Count == 1
             ? $"Replaced {replacedCount} occurrence(s) in {resolution.DisplayPath}"
             : $"Made {edits.Count} edits, {replacedCount} occurrence(s), in {resolution.DisplayPath}");
@@ -1681,6 +1685,20 @@ public static partial class AgentBuiltInToolFactory
         }
 
         return updated.Append(text, from, text.Length - from).ToString();
+    }
+
+    // The encoding an existing file is written again with: the one its byte order mark says, or UTF-8 without a mark,
+    // also for a file whose start cannot be read (the write says what is wrong with it).
+    private static Encoding EncodingToKeep(string path)
+    {
+        try
+        {
+            return AgentTextFile.EncodingOfFile(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return AgentTextFile.Unmarked;
+        }
     }
 
     // How much of an existing file is read through to tell what it ends its lines with. A longer file is written as

@@ -210,7 +210,7 @@ internal static class AgentApplyPatch
             content.Append(line).Append(patchNewline);
         }
 
-        var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content.ToString());
+        var bytes = AgentTextFile.Encode(content.ToString(), AgentTextFile.Unmarked);
         changes.Add(new PlannedChange(addFile.Path, $"A {addFile.Path}", () =>
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -1172,11 +1172,12 @@ internal static class AgentApplyPatch
     /// </summary>
     private sealed class SourceFile
     {
-        private readonly bool _hasUtf8Bom;
+        // The encoding its byte order mark says, which writes the mark again; UTF-8 without a mark for a file that has none.
+        private readonly Encoding _encoding;
 
-        private SourceFile(bool hasUtf8Bom, List<SourceLine> lines, string preferredEnding)
+        private SourceFile(Encoding encoding, List<SourceLine> lines, string preferredEnding)
         {
-            _hasUtf8Bom = hasUtf8Bom;
+            _encoding = encoding;
             Lines = lines;
             PreferredEnding = preferredEnding;
         }
@@ -1187,14 +1188,11 @@ internal static class AgentApplyPatch
 
         public static SourceFile Read(string path)
         {
-            var bytes = File.ReadAllBytes(path);
-            var hasUtf8Bom = bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]);
-            var text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
-                .GetString(bytes, hasUtf8Bom ? 3 : 0, bytes.Length - (hasUtf8Bom ? 3 : 0));
-            return Parse(text, hasUtf8Bom);
+            var file = AgentTextFile.Read(path);
+            return Parse(file.Text, file.Encoding);
         }
 
-        private static SourceFile Parse(string text, bool hasUtf8Bom)
+        private static SourceFile Parse(string text, Encoding encoding)
         {
             var lines = new List<SourceLine>();
             string? preferredEnding = null;
@@ -1230,7 +1228,7 @@ internal static class AgentApplyPatch
                 lines.Add(new SourceLine(text[lineStart..], null));
             }
 
-            return new SourceFile(hasUtf8Bom, lines, preferredEnding ?? "\n");
+            return new SourceFile(encoding, lines, preferredEnding ?? "\n");
         }
 
         public byte[] ToBytes()
@@ -1242,8 +1240,7 @@ internal static class AgentApplyPatch
                 builder.Append(line.Text).Append(line.Ending ?? PreferredEnding);
             }
 
-            var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: _hasUtf8Bom);
-            return [.. encoding.GetPreamble(), .. encoding.GetBytes(builder.ToString())];
+            return AgentTextFile.Encode(builder.ToString(), _encoding);
         }
     }
 
