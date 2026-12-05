@@ -82,14 +82,16 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     return drop;
   }
   /**
-   * Keeps the press of a tab that the drag did not take from starting a move of the window. In a web view without
-   * `app-region` (WebKitGTK) the window is moved by the mouse press of a title-bar tab bar, which the desktop
-   * shell cancels: the compositor then keeps the release, and the close button and the selected tab never get
-   * their click. A press whose default is prevented has no mouse press, but its click still comes.
+   * Keeps a press in the tabs of a title-bar tab bar that the drag did not take from starting a move of the window.
+   * In a web view without `app-region` (WebKitGTK) the window is moved by the mouse press of a title-bar tab bar,
+   * which the desktop shell cancels: the compositor then keeps the release, and the close button and the selected
+   * tab never get their click. A press whose default is prevented has no mouse press, but its click still comes.
+   * The gaps between the tabs and beside them are kept too, as the stylesheet keeps them where `app-region` exists:
+   * a press that misses a tab by a pixel moves no window.
    */
-  function keepTabPress(event: PointerEvent<HTMLDivElement>) {
+  function keepTabBarPress(event: PointerEvent<HTMLDivElement>) {
     if (event.defaultPrevented || event.button !== 0 || cssSupportsAppRegion()) return;
-    if (!(event.target as HTMLElement).closest('[data-neoastra-drag-region] .flexlayout__tab_button')) return;
+    if (!(event.target as HTMLElement).closest('[data-neoastra-drag-region] .flexlayout__tabset_tabbar_inner')) return;
     event.preventDefault();
     pressOutsidePopovers(event);
   }
@@ -179,7 +181,7 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
     suppressClick.current = false;
     return suppressed;
   }
-  return { preview, down, keepTabPress, move, up, end, keyDown, click };
+  return { preview, down, keepTabBarPress, move, up, end, keyDown, click };
 }
 
 /** Whether the web view moves the window by the CSS `app-region` of its title bar, as Chromium does. */

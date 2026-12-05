@@ -7,9 +7,10 @@ import { testLimit } from "./testTime";
 // The window itself (main.tsx) over an isolated host, in a web view without the CSS `app-region` (WebKitGTK): the
 // desktop shell then moves the window on the mouse press of a title-bar drag region and cancels that press, and the
 // compositor keeps the release. A press on the close button of a tab, or on the tab in front, must not reach it, or
-// the tab is never closed nor shown.
+// the tab is never closed nor shown; nor must a press in the gaps of the tabs, which the window leaves to the bar
+// where the view has `app-region`.
 test("a press on a tab of the title bar is not a press of the window's drag region", { skip: !browserExecutable, timeout: testLimit(120_000) }, async () => {
-  await withSessionWindow({ settingsFixtureOwned: "true" }, async ({ evaluate, until, shown, press, session, title, exceptions }) => {
+  await withSessionWindow({ settingsFixtureOwned: "true" }, async ({ command, evaluate, until, shown, press, session, title, exceptions }) => {
     await until(`!!${session("two")} && ${session("one")}.getAttribute('aria-pressed')==='true'`, "the selected project with session one open");
     await press(session("two"), 2);
     await shown(["one - Project", "two - Project*"], "two tabs, the second in front");
@@ -37,6 +38,21 @@ test("a press on a tab of the title bar is not a press of the window's drag regi
     await press(title("one - Project"));
     await shown(["one - Project*", "two - Project"], "the first tab in front");
     assert.equal(await evaluate(`window.windowMoves`), 0, "a press on a tab behind does not move the window");
+    // The gaps of the tabs are the bar's too, as where the view has `app-region`: a press that misses a tab by a
+    // pixel, between two tabs or beside the first one, shows no other tab and does not move the window.
+    await press(`document.querySelector('.session-dock [data-neoastra-drag-region] .flexlayout__tabset_tab_divider')`);
+    assert.equal(await evaluate(`window.windowMoves`), 0, "a press between two tabs does not move the window");
+    const beside = await evaluate(`(() => {
+      const tab = document.querySelector('.session-dock [data-neoastra-drag-region] .flexlayout__tab_button').getBoundingClientRect();
+      const x = tab.left - 3, y = tab.top + tab.height / 2, under = document.elementFromPoint(x, y);
+      return { x, y, gap: !!under?.closest('.flexlayout__tabset_tabbar_inner') && !under.closest('.flexlayout__tab_button') };
+    })()`) as { x: number; y: number; gap: boolean };
+    assert.equal(beside.gap, true, "the point beside the first tab is in the tab bar, on no tab");
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: beside.x, y: beside.y });
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", x: beside.x, y: beside.y, button: "left", clickCount: 1 });
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: beside.x, y: beside.y, button: "left", clickCount: 1 });
+    assert.equal(await evaluate(`window.windowMoves`), 0, "a press beside the first tab does not move the window");
+    await shown(["one - Project*", "two - Project"], "the same tab in front after the presses in the gaps");
     // The close button of the tab in front closes it, and the one behind comes to the front.
     await press(closeButton("one - Project"));
     await shown(["two - Project*"], "the tab in front closed by its button");
