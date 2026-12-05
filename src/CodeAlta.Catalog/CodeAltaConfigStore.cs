@@ -624,7 +624,7 @@ public sealed partial class CodeAltaConfigStore
     {
         ArgumentNullException.ThrowIfNull(inheritedRoots);
         if (string.IsNullOrWhiteSpace(projectRoot)) return (new CodeAltaConfigDocument(), null, null);
-        var inherited = inheritedRoots.Where(static root => !string.IsNullOrWhiteSpace(root)).Select(GetProjectConfigPath).Where(File.Exists).ToList();
+        var inherited = inheritedRoots.Where(static root => !string.IsNullOrWhiteSpace(root)).Select(GetProjectConfigPath).Where(Present).ToList();
         var own = GetProjectConfigPath(projectRoot);
         if (inherited.Count == 0)
         {
@@ -641,11 +641,25 @@ public sealed partial class CodeAltaConfigStore
         }
 
         var merged = new TomlTable();
-        foreach (var path in Enumerable.Reverse(inherited).Where(File.Exists)) _ = ReadAndMerge(path);
+        foreach (var path in Enumerable.Reverse(inherited)) _ = ReadAndMerge(path);
         var inheritedDocument = onReadError is not null && merged.Count > 0 ? ParseLoadedContent(own, TomlSerializer.Serialize(merged)) : null;
-        var localDocument = File.Exists(own) ? ReadAndMerge(own) : null;
+        var localDocument = Present(own) ? ReadAndMerge(own) : null;
         var effective = merged.Count == 0 ? new CodeAltaConfigDocument() : ParseLoadedContent(own, TomlSerializer.Serialize(merged));
         return (effective, localDocument, inheritedDocument);
+
+        // A file whose presence cannot be established is reported as one that cannot be read, where errors are reported.
+        bool Present(string path)
+        {
+            try
+            {
+                return ConfigFileExists(path);
+            }
+            catch (Exception exception) when (onReadError is not null && exception is IOException or UnauthorizedAccessException)
+            {
+                onReadError(path, exception);
+                return false;
+            }
+        }
 
         CodeAltaConfigDocument? ReadAndMerge(string path)
         {
@@ -657,6 +671,11 @@ public sealed partial class CodeAltaConfigStore
                 var document = onReadError is not null ? ParseLoadedContent(path, text) : null;
                 MergeInherited(merged, new ConfigLayer($"'{path}'", path, text, IsFile: true).Parse());
                 return document;
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Removed since it was seen: an absent file says nothing.
+                return null;
             }
             catch (Exception exception) when (onReadError is not null && exception is InvalidDataException or IOException or UnauthorizedAccessException)
             {
@@ -1105,7 +1124,7 @@ public sealed partial class CodeAltaConfigStore
         var path = Path.Combine(projectRoot, ".alta", "config.toml");
         try
         {
-            return File.Exists(path) && ParseDocument(File.ReadAllText(path), path).Sandbox is not null;
+            return ConfigFileExists(path) && ParseDocument(File.ReadAllText(path), path).Sandbox is not null;
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
         {
@@ -1206,7 +1225,7 @@ public sealed partial class CodeAltaConfigStore
         var path = _options.ConfigPath;
         if (ChangesGlobalContent)
         {
-            return _config.IgnoreUserConfig || !File.Exists(path)
+            return _config.IgnoreUserConfig || !ConfigFileExists(path)
                 ? SpaceAssignments.Parse(LoadGlobalConfigContent())
                 : _assignments.Read(path, (source, content) =>
                 {
@@ -1215,7 +1234,7 @@ public sealed partial class CodeAltaConfigStore
                 });
         }
 
-        return File.Exists(path)
+        return ConfigFileExists(path)
             ? _assignments.Read(path, static (source, content) => SpaceAssignments.Parse(content, source))
             : SpaceAssignments.Empty;
     }
@@ -1908,8 +1927,18 @@ public sealed partial class CodeAltaConfigStore
     /// </summary>
     /// <param name="projectRoot">The folder of the project; null or empty for a session without a project.</param>
     /// <returns>True when the project turns it on, false when it says nothing, <see langword="null"/> when its file cannot be read.</returns>
-    public bool? ReadProjectPseudonymized(string? projectRoot)
+    public bool? ReadProjectPseudonymized(string? projectRoot) => ReadProjectPseudonymized(projectRoot, out _);
+
+    /// <summary>Reads whether a project's configuration makes its sessions confidential, and why it cannot be told.</summary>
+    /// <param name="projectRoot">The folder of the project; null or empty for a session without a project.</param>
+    /// <param name="unreadable">
+    /// What kept a configuration file from being read, with its path, when the answer is <see langword="null"/>;
+    /// otherwise <see langword="null"/>.
+    /// </param>
+    /// <returns>True when the project turns it on, false when it says nothing, <see langword="null"/> when a file cannot be read.</returns>
+    public bool? ReadProjectPseudonymized(string? projectRoot, out string? unreadable)
     {
+        unreadable = null;
         if (string.IsNullOrWhiteSpace(projectRoot)) return false;
         try
         {
@@ -1917,6 +1946,7 @@ public sealed partial class CodeAltaConfigStore
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            unreadable = exception.Message;
             return null;
         }
     }
@@ -2395,14 +2425,29 @@ public sealed partial class CodeAltaConfigStore
 
     // A document the caller owns: a copy of the one this store keeps for the file.
     private CodeAltaConfigDocument LoadOwnedDocument(string path)
-        => File.Exists(path)
+        => ConfigFileExists(path)
             ? CodeAltaConfigDocumentCopy.Copy(_documents.Read(path, ParseFile))
             : new CodeAltaConfigDocument();
 
     // The document of a file as it is now, shared by the reads of this store: what reads it never changes it and never
     // hands out a part of it that can be changed.
     private CodeAltaConfigDocument ReadSharedDocument(string path)
-        => File.Exists(path) ? _documents.Read(path, ParseFile) : new CodeAltaConfigDocument();
+        => ConfigFileExists(path) ? _documents.Read(path, ParseFile) : new CodeAltaConfigDocument();
+
+    // Whether a configuration file is there. Unlike File.Exists, a file whose presence cannot be established (access
+    // denied to it or to its folder, an error of the disk) is not taken for an absent one: the caller gets the error,
+    // which names the path. Only a file or a folder that is not there says "no configuration".
+    private static bool ConfigFileExists(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.Directory) == 0;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
 
     private CodeAltaConfigDocument ReadSharedProjectDocument(string? projectRoot)
         => string.IsNullOrWhiteSpace(projectRoot) ? new CodeAltaConfigDocument() : ReadSharedDocument(GetProjectConfigPath(projectRoot));

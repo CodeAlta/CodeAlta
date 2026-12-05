@@ -164,6 +164,44 @@ public sealed class ConfidentialSessionTests
     }
 
     [TestMethod]
+    public async Task ASessionOfAProjectWhoseConfigurationCannotBeReached_SendsNothing_AndIsToldTheFile()
+    {
+        await using var root = new HeadlessTestRoot();
+        var provider = new ScriptedTurnProvider();
+        var host = await root.CreateHostAsync(provider);
+        host.RuntimeService.ProviderBoundaryOf = _ => new ReplacingBoundary();
+        var options = HeadlessTestRoot.Options(provider, root.ProjectRoot);
+        var session = await host.RuntimeService.CreateProjectSessionAsync(host.CurrentProject, options, "Unreachable");
+        var config = Path.Combine(root.ProjectRoot, ".alta", "config.toml");
+        Directory.CreateDirectory(Path.GetDirectoryName(config)!);
+        File.WriteAllText(config, "[privacy]\npseudonymize = true\n");
+        // Kept apart from the first read of the file: the session is not known as confidential yet.
+        using var unreachable = CodeAlta.Tests.UnreachableFile.TryMake(config);
+        if (unreachable is null)
+        {
+            Assert.Inconclusive("This user reaches the file whatever its rights say.");
+            return;
+        }
+
+        Exception? failure = null;
+        try
+        {
+            await host.RuntimeService.SendAsync(session, options, new AgentSendOptions { Input = AgentInput.Text($"Le dossier de M. {Name}") }).WithinAsync(TestDeadlines.Hang);
+        }
+        catch (Exception exception) when (exception is not AssertFailedException)
+        {
+            failure = exception;
+        }
+
+        Assert.AreEqual(0, provider.Requests.Count, "Nothing reaches the provider while the project may be pseudonymized.");
+        Assert.IsTrue(await host.RuntimeService.IsConfidentialAsync(session, CancellationToken.None));
+        // The user is told which file, whose path the records of the session write with doubled separators.
+        // The first read of the configuration of the project stops the turn, before the one that asks for pseudonyms.
+        var told = (await ToldAsync(host, session, failure)).Replace(@"\\", @"\", StringComparison.Ordinal);
+        StringAssert.Contains(told, config);
+    }
+
+    [TestMethod]
     public async Task ASessionAConfidentialSessionCreated_IsConfidential_WhateverItsParent()
     {
         await using var root = new HeadlessTestRoot();

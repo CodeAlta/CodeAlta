@@ -26,6 +26,8 @@
   <ItemGroup>
     <!-- Resolves the temporary directory of the test process, which macOS places below a symbolic link. -->
     <Compile Include="..\CodeAlta.Tests\LinkFreeTempDirectory.cs" Link="LinkFreeTempDirectory.cs" />
+    <!-- A file a test makes unreachable, with the access rights of each system. -->
+    <Compile Include="..\CodeAlta.Tests\UnreachableFile.cs" Link="UnreachableFile.cs" />
   </ItemGroup>
 </Project>
 

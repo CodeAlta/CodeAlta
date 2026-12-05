@@ -17,9 +17,9 @@ public sealed partial class SessionRuntimeService
     internal const string SessionConfidentialPluginOffMessage =
         "This session stays confidential, as its project or the session it comes from was pseudonymized, and the Pseudonymizer plugin is off: turn it on in Settings > Plugins. Nothing was sent.";
 
-    /// <summary>What a session whose project configuration cannot be read tells the user: nothing was sent.</summary>
-    internal const string ProjectConfigurationUnreadableMessage =
-        "The configuration of the project of this session (.alta/config.toml) cannot be read, so CodeAlta cannot tell whether the project is pseudonymized: correct the file. Nothing was sent.";
+    /// <summary>What a session whose project configuration cannot be read tells the user, with what kept the file from being read: nothing was sent.</summary>
+    internal static string ProjectConfigurationUnreadableMessage(string? cause)
+        => $"A configuration of the project of this session (.alta/config.toml) cannot be read, so CodeAlta cannot tell whether the project is pseudonymized: correct the file or the access to it. {(cause is null ? string.Empty : cause.TrimEnd() + " ")}Nothing was sent.";
 
     /// <summary>What a confidential session that cannot record that it is tells the user: nothing was sent.</summary>
     internal const string ConfidentialNotRecordedMessage =
@@ -137,16 +137,20 @@ public sealed partial class SessionRuntimeService
 
         // Null when no session recorded it, no project asks for it and the configuration of a project cannot be read: the
         // session may be confidential, and is not made so for good by a file that cannot be read for a moment.
-        public bool? IsConfidential(CodeAltaConfigStore config)
+        public bool? IsConfidential(CodeAltaConfigStore config) => IsConfidential(config, out _);
+
+        // The same, with what kept a configuration file from being read when the answer is null.
+        public bool? IsConfidential(CodeAltaConfigStore config, out string? unreadable)
         {
+            unreadable = null;
             if (Recorded) return true;
             bool? confidential = false;
             foreach (var path in ProjectPaths)
             {
-                switch (config.ReadProjectPseudonymized(path))
+                switch (config.ReadProjectPseudonymized(path, out var cause))
                 {
-                    case true: return true;
-                    case null: confidential = null; break;
+                    case true: unreadable = null; return true;
+                    case null: confidential = null; unreadable ??= cause; break;
                 }
             }
 
@@ -170,10 +174,10 @@ public sealed partial class SessionRuntimeService
             ArgumentNullException.ThrowIfNull(request);
             if (!_confidential)
             {
-                switch (lineage.IsConfidential(owner._configStore))
+                switch (lineage.IsConfidential(owner._configStore, out var unreadable))
                 {
                     case false: return null;
-                    case null: throw new AgentProviderBoundaryException(ProjectConfigurationUnreadableMessage);
+                    case null: throw new AgentProviderBoundaryException(ProjectConfigurationUnreadableMessage(unreadable));
                 }
 
                 _confidential = true;
