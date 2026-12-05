@@ -91,6 +91,9 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await write("A range", "c3");
       assert.deepEqual(await threadOf("c3").then(thread => thread && [thread.side, thread.startLine, thread.endLine]), ["new", 47, 49]);
       await under("new", "c3", 49);
+      // Its editor is closed and the diff drawn again before the old side is clicked: a click made meanwhile misses its line.
+      await until(`!${composer}`);
+      await frames();
 
       // The same on the old side, upwards.
       await click(await glyph("old", 49));
@@ -258,6 +261,213 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await press("v");
       await until(`${f}.viewedAsked.length === 2 && !${panel}.querySelector(".changes-diff-header .review-viewed input").checked`, `${f}.viewedAsked`);
       assert.deepEqual(await value(`${f}.viewedAsked[1]`), { target: "changes", path: "a.txt", revision: null });
+    });
+
+    // What the tests of the comments being written share: the Changes tab in review mode over the played git host.
+    const panel = `document.querySelector(".changes-panel")`;
+    const diffOf = (path: string) => `${panel}.querySelector(".changes-diff")?.getAttribute("aria-label") === "${path}" && ${f}.shownText("new")?.first === "${path} line 1"`;
+    const row = (path: string) => `${panel}.querySelector('.changes-file[data-path="${path}"]')`;
+    // Whether the rows of a.txt and b.txt say that a comment is being written there.
+    const writing = `JSON.stringify(["a.txt", "b.txt"].map(path => !!${panel}.querySelector(\`.changes-file[data-path="\${path}"] .changes-row-writing\`)))`;
+    // The editors of new comments in the diff, as the name and the text of each, in the order of their names.
+    const boxes = `[...${panel}.querySelectorAll(".changes-diff .review-zone .review-editor textarea")]`;
+    const box = (label: string) => `${boxes}.find(box => box.getAttribute("aria-label") === "${label}")`;
+    const drawn = `JSON.stringify(${boxes}.map(box => [box.getAttribute("aria-label"), box.value]).sort())`;
+    const are = (...editors: [string, string][]) => until(`${drawn} === ${JSON.stringify(JSON.stringify(editors))}`, drawn);
+    const active = `[document.activeElement?.tagName, document.activeElement?.getAttribute("aria-label")]`;
+    const reviewPanel = async (...show: unknown[]) => {
+      await evaluate(`${f}.show(${["panel", ...show].map(item => JSON.stringify(item)).join(", ")})`);
+      await until(`!!${row("b.txt")} && ${diffOf("a.txt")}`, `${panel}?.textContent`, testLimit(10_000));
+      await clickOn(`${panel}.querySelector(".changes-review-toggle")`);
+      await until(`${panel}.dataset.review === "true"`);
+      await frames();
+    };
+    const select = async (path: string) => {
+      await clickOn(row(path));
+      await until(diffOf(path), `[${panel}.querySelector(".changes-diff")?.getAttribute("aria-label"), ${f}.shownText("new")]`, testLimit(10_000));
+      await frames();
+    };
+    const begin = async (line: number, label: string, text: string) => {
+      await click(await glyph("new", line));
+      await until(`!!${box(label)} && document.activeElement === ${box(label)}`, `[${drawn}, ${active}]`);
+      if (text) await type(text);
+    };
+    const threadWith = (body: string) => `${f}.server.threads.find(thread => thread.body === "${body}")`;
+    const placeOf = (body: string) => value<unknown[] | null>(`(thread => thread ? [thread.path, thread.side, thread.startLine, thread.endLine] : null)(${threadWith(body)})`);
+
+    // #498: the editor of a new comment was state of the view of one file, dropped with what it held when the diff was
+    // given another file.
+    await t.test("the Changes tab: a comment being written stays with its file while another file is shown, and the row of its file says so", async () => {
+      await reviewPanel();
+      await begin(51, "Comment on line 51 of a.txt", "Half a thought");
+      await until(`${writing} === "[true,false]"`, writing);
+
+      // Another file: its diff has no editor, and the row of the first one still says a comment is being written there.
+      await select("b.txt");
+      await are();
+      assert.equal(await value(writing), "[true,false]");
+      // A comment on the same line of this one starts empty.
+      await begin(51, "Comment on line 51 of b.txt", "");
+      await are(["Comment on line 51 of b.txt", ""]);
+      await type("On b too");
+      await until(`${writing} === "[true,true]"`, writing);
+
+      // Back: the comment is under its line with what was written, and leaves the keyboard where it is.
+      await select("a.txt");
+      await are(["Comment on line 51 of a.txt", "Half a thought"]);
+      await under("new", null, 51);
+      assert.equal(await value(`document.activeElement === ${box("Comment on line 51 of a.txt")}`), false, await value<string>(`JSON.stringify(${active})`));
+
+      // A Shift-click extends the comment that has the keyboard, with its text; a click on another line starts a second one.
+      await clickOn(box("Comment on line 51 of a.txt"));
+      await until(`document.activeElement === ${box("Comment on line 51 of a.txt")}`, active);
+      await click(await glyph("new", 52), shift);
+      await are(["Comment on lines 51 to 52 of a.txt", "Half a thought"]);
+      await until(`document.activeElement === ${box("Comment on lines 51 to 52 of a.txt")}`, active);
+      await begin(47, "Comment on line 47 of a.txt", "Another");
+      await are(["Comment on line 47 of a.txt", "Another"], ["Comment on lines 51 to 52 of a.txt", "Half a thought"]);
+      // Each is written on its own lines, and the other stays.
+      await key("Enter", ctrl);
+      await until(`!!${threadWith("Another")}`);
+      assert.deepEqual(await placeOf("Another"), ["a.txt", "new", 47, 47]);
+      await are(["Comment on lines 51 to 52 of a.txt", "Half a thought"]);
+      assert.equal(await value(writing), "[true,true]");
+      await clickOn(box("Comment on lines 51 to 52 of a.txt"));
+      await until(`document.activeElement === ${box("Comment on lines 51 to 52 of a.txt")}`, active);
+      await key("Enter", ctrl);
+      await until(`!!${threadWith("Half a thought")}`);
+      assert.deepEqual(await placeOf("Half a thought"), ["a.txt", "new", 51, 52]);
+      await are();
+      await until(`${writing} === "[false,true]"`, writing);
+    });
+
+    await t.test("the Changes tab: a comment on the whole file, the edit of a comment and a reply stay with their file too", async () => {
+      await reviewPanel();
+      const note = `${panel}.querySelector(".changes-diff > .review-notes .review-editor textarea")`;
+      const whole = `${panel}.querySelector('.changes-diff-header button[aria-label="Comment on the whole file"]')`;
+      await clickOn(whole);
+      await until(`!!${note} && document.activeElement === ${note}`, active);
+      await type("About the file");
+      await until(`${writing} === "[true,false]"`, writing);
+      // The comment on the whole file is of its file: the next one has none.
+      await select("b.txt");
+      assert.equal(await value(`!!${panel}.querySelector(".review-notes")`), false);
+      await select("a.txt");
+      await until(`${note}?.value === "About the file" && ${note}.getAttribute("aria-label") === "Comment on a.txt"`, `${note}?.value`);
+      assert.equal(await value(`document.activeElement === ${note}`), false, await value<string>(`JSON.stringify(${active})`));
+      // The button gives it the keyboard: there is one comment on the whole file at a time.
+      await clickOn(whole);
+      await until(`document.activeElement === ${note}`, active);
+      assert.equal(await value(`${panel}.querySelectorAll(".review-notes .review-editor").length`), 1);
+      await key("Enter", ctrl);
+      await until(`!!${threadWith("About the file")} && !${note}`);
+      assert.deepEqual(await placeOf("About the file"), ["a.txt", "new", 0, 0]);
+      await until(`${writing} === "[false,false]"`, writing);
+
+      // A draft being edited, and a comment sent to the agent being answered, both on a.txt.
+      const [edited, answered] = await value<string[]>(`[${f}.put({ path: "a.txt", side: "new", startLine: 51, endLine: 51, body: "First words" }),
+        ${f}.put({ path: "a.txt", side: "new", startLine: 53, endLine: 53, body: "Why?", state: "open" })]`);
+      const card = (id: string) => `${panel}.querySelector('.changes-diff .review-zone [data-thread-id="${id}"]')`;
+      const button = (id: string, text: string) => `[...${card(id)}.querySelectorAll("button")].find(button => button.textContent === "${text}")`;
+      await until(`!!${card(edited)}?.offsetParent && !!${card(answered)}?.offsetParent`);
+      await clickOn(button(edited, "Edit"));
+      await until(`document.activeElement === ${card(edited)}.querySelector("textarea") && document.activeElement.value === "First words"`, active);
+      await evaluate(`document.activeElement.select()`);
+      await type("First words, and more");
+      await until(`${writing} === "[true,false]"`, writing);
+      await clickOn(button(answered, "Reply"));
+      await until(`document.activeElement === ${card(answered)}.querySelector(".review-reply textarea")`, active);
+      await type("Because of the caller");
+
+      await select("b.txt");
+      assert.equal(await value(writing), "[true,false]");
+      await select("a.txt");
+      await until(`${card(edited)}?.querySelector(".review-editor textarea")?.value === "First words, and more" && ${card(answered)}?.querySelector(".review-reply textarea")?.value === "Because of the caller"`,
+        `[${card(edited)}?.textContent, ${card(answered)}?.textContent]`);
+      assert.equal(await value(`!!document.activeElement.closest(".review-thread")`), false, await value<string>(`JSON.stringify(${active})`));
+      // Saved or cancelled, they are no longer being written.
+      await clickOn(`${card(edited)}.querySelector(".review-editor textarea")`);
+      await key("Enter", ctrl);
+      await until(`${f}.server.threads.find(thread => thread.id === "${edited}").body === "First words, and more" && !${card(edited)}.querySelector("textarea")`);
+      assert.equal(await value(writing), "[true,false]", "the reply is still being written");
+      await clickOn(button(answered, "Cancel"));
+      await until(`!${card(answered)}.querySelector("textarea") && ${writing} === "[false,false]"`, writing);
+    });
+
+    await t.test("the Changes tab: a comment being written is not lost when its lines, or its file, leave the changes", async () => {
+      await reviewPanel();
+      await select("b.txt");
+      await begin(51, "Comment on line 51 of b.txt", "On a line that goes");
+      // The file is cut to twenty lines: the comment is drawn on the last one, and is written there.
+      await evaluate(`${f}.play({ cut: { "b.txt": 20 } })`);
+      await clickOn(`${panel}.querySelector(".changes-refresh")`);
+      await until(`${f}.shownText("new")?.lines === 21`, `${f}.shownText("new")`, testLimit(10_000));
+      await are(["Comment on line 20 of b.txt", "On a line that goes"]);
+      await under("new", null, 20);
+      assert.equal(await value(writing), "[false,true]");
+
+      // The file has no changes any more: the comment is with the comments on files without changes, where it is written.
+      await evaluate(`${f}.play({ files: ["a.txt"] })`);
+      await clickOn(`${panel}.querySelector(".changes-refresh")`);
+      await until(`!${row("b.txt")} && ${diffOf("a.txt")}`, `${panel}.querySelector(".changes-rows")?.textContent`, testLimit(10_000));
+      await clickOn(`[...${panel}.querySelectorAll(".changes-side-view")].find(tab => tab.textContent.startsWith("Comments"))`);
+      const kept = `${panel}.querySelector(".changes-comments-elsewhere .review-editor textarea")`;
+      await until(`${kept}?.value === "On a line that goes"`, `${panel}.querySelector(".changes-comments")?.textContent`);
+      assert.equal(await value(`${kept}.getAttribute("aria-label")`), "Comment on line 51 of b.txt");
+      await clickOn(kept);
+      await until(`document.activeElement === ${kept}`, active);
+      await key("Enter", ctrl);
+      await until(`!!${threadWith("On a line that goes")} && !${kept}`);
+      assert.deepEqual(await placeOf("On a line that goes"), ["b.txt", "new", 51, 51]);
+      await until(`!!${panel}.querySelector('.changes-comments-elsewhere [data-thread-id="' + ${threadWith("On a line that goes")}.id + '"]')`);
+    });
+
+    // What the issue reported: files that are new are shown whole, each in an editor of its own, and the comment being
+    // written went to the next file, emptied, on the same lines.
+    await t.test("the Changes tab: a comment being written on a new file stays there when another new file is shown", async () => {
+      await reviewPanel(true, { added: ["a.txt", "b.txt"] });
+      assert.equal(await value(`!!${panel}.querySelector(".changes-one-sided")`), true);
+      const single = `[...${panel}.querySelectorAll(".changes-one-sided .review-zone .review-editor textarea")].map(box => [box.getAttribute("aria-label"), box.value])`;
+      await click(await glyph("new", 5));
+      await until(`JSON.stringify(${single}) === '[["Comment on line 5 of a.txt",""]]' && document.activeElement?.tagName === "TEXTAREA"`, `[${single}, ${active}]`);
+      await type("On a new file");
+      await select("b.txt");
+      await until(`${single}.length === 0`, single);
+      assert.equal(await value(writing), "[true,false]");
+      await select("a.txt");
+      await until(`JSON.stringify(${single}) === '[["Comment on line 5 of a.txt","On a new file"]]'`, single);
+      await under("new", null, 5);
+    });
+
+    await t.test("the Changes tab, all files in one view: Comment on the whole file writes on the file of its header, and the comment is the same one file at a time", async () => {
+      // Without StrictMode, as the view of all files above.
+      await reviewPanel(false);
+      const view = (label: string) => `${panel}.querySelector('.changes-mode button[aria-label="${label}"]')`;
+      await clickOn(view("All files in one view"));
+      const section = (path: string) => `${panel}.querySelector('.changes-section[data-path="${path}"]')`;
+      await until(`["a.txt", "b.txt"].every(path => !!${panel}.querySelector(\`.changes-section[data-path="\${path}"] .monaco-diff-editor .view-line\`))`, "null", testLimit(10_000));
+      await frames();
+      // The first file is the selected one of the list.
+      assert.equal(await value(`${row("a.txt")}.getAttribute("aria-selected")`), "true");
+      const note = (path: string) => `${section(path)}.querySelector(".review-notes .review-editor textarea")`;
+      await clickOn(`${section("a.txt")}.querySelector('button[aria-label="Comment on the whole file"]')`);
+      await until(`!!${note("a.txt")} && document.activeElement === ${note("a.txt")}`, active);
+      assert.equal(await value(`${note("a.txt")}.getAttribute("aria-label")`), "Comment on a.txt");
+      await type("Seen in all files");
+      assert.equal(await value(`!!${note("b.txt")}`), false);
+      await until(`${writing} === "[true,false]"`, writing);
+      // So does the one of a file selected since: the panel asks the diff of that file, not one it does not show.
+      await clickOn(row("b.txt"));
+      await until(`${row("b.txt")}.getAttribute("aria-selected") === "true"`);
+      await frames();
+      await clickOn(`${section("b.txt")}.querySelector('button[aria-label="Comment on the whole file"]')`);
+      await until(`!!${note("b.txt")} && document.activeElement === ${note("b.txt")}`, active);
+      await clickOn(`[...${section("b.txt")}.querySelectorAll(".review-notes .review-editor button")].find(button => button.textContent === "Cancel")`);
+      await until(`!${note("b.txt")}`);
+      await clickOn(row("a.txt"));
+      await until(`${row("a.txt")}.getAttribute("aria-selected") === "true"`);
+      await clickOn(view("One file at a time"));
+      await until(`${panel}.querySelector(".changes-diff > .review-notes .review-editor textarea")?.value === "Seen in all files"`, `${panel}.querySelector(".changes-diff")?.textContent`, testLimit(10_000));
     });
 
     assert.deepEqual(page.errors, []);

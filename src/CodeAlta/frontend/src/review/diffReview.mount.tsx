@@ -12,6 +12,7 @@ import type { FileTab } from "../fileTabs";
 import { DiffEditor, type DiffEditorHandle, type DiffEditors, type DiffSide } from "../monaco/DiffEditor";
 import { monaco } from "../monaco/monacoEnvironment";
 import type { Worktree } from "../worktrees/worktrees";
+import { createReviewDrafts } from "./reviewDrafts";
 import { createReviewsHub, type ReviewsApi } from "./reviewsHub";
 import { createReviewServer } from "./reviewServer.mount";
 import type { ReviewThread } from "./reviewThreads";
@@ -69,14 +70,15 @@ function DiffFixture() {
   const actions = useReviewActions(hub, scope);
   state.threads = list.threads;
   const [register] = useState(() => (registered: string) => { state.calls.push(`register:${registered}`); return () => { }; });
+  const [drafts] = useState(createReviewDrafts);
   const value = useMemo<ChangesReviewValue>(() => ({
-    threads: list.threads, actions, blocked: null, viewed: new Set(), setViewed: null, wanted, register, commentFile: () => { },
+    threads: list.threads, actions, blocked: null, drafts, viewed: new Set(), setViewed: null, wanted, register, commentFile: () => { },
     // Written as the Changes tab writes it: through the hub, on the file of the diff.
     add: async (written, side, lines, body, suggestion) =>
       (await hub.add(scope, changes, { path: written, side, startLine: lines.startLine, endLine: lines.endLine, body, suggestion })).ok,
     shown: done => { state.calls.push(`shown:${done.thread.id}`); setWanted(current => current === done ? null : current); },
     sideBySide: () => { state.calls.push("sideBySide"); setLook(current => ({ ...current, sideBySide: true })); },
-  }), [list.threads, actions, wanted, register]);
+  }), [list.threads, actions, drafts, wanted, register]);
   return <ChangesReviewContext.Provider value={value}><DiffWithComments sideBySide={look.sideBySide} /></ChangesReviewContext.Provider>;
 }
 
@@ -118,8 +120,9 @@ function AllFixture() {
   const actions = useReviewActions(hub, scope);
   state.threads = list.threads;
   const [register] = useState(() => () => () => { });
-  const value = useMemo<ChangesReviewValue>(() => ({ threads: list.threads, actions, blocked: null, viewed: new Set(), setViewed: null, wanted: null, register,
-    commentFile: nothing, add: null, shown: nothing, sideBySide: null }), [list.threads, actions, register]);
+  const [drafts] = useState(createReviewDrafts);
+  const value = useMemo<ChangesReviewValue>(() => ({ threads: list.threads, actions, blocked: null, drafts, viewed: new Set(), setViewed: null, wanted: null, register,
+    commentFile: nothing, add: null, shown: nothing, sideBySide: null }), [list.threads, actions, drafts, register]);
   return <ChangesReviewContext.Provider value={value}>
     <div className="changes-diff-surface" style={{ width: 1100, height: 1000 }}>
       <AllChanges files={allFiles} scope="all" visible look={allLook} current="a.txt" reveal={null} collapsed={noFolds} truncated={false} read={readAll}
@@ -129,15 +132,25 @@ function AllFixture() {
 }
 
 // The Changes tab over a played git host: two changed files, a.txt and b.txt, with the texts of the single diff but
-// for their first line, which names them.
-const panelText = (text: string, file: string) => text.replace("line 1\n", `${file} line 1\n`);
-const panelFiles: readonly ChangedFile[] = ["a.txt", "b.txt"].map(name => ({ path: name, originalPath: null, status: "modified", insertions: 4, deletions: 8, binary: false, revision: `rev-${name}` }));
+// for their first line, which names them. The page can take a file out of the changes, cut it to its first lines (its
+// third line is then the one that changed) or make it a new file, with no old side: the host says so the next time it
+// is asked.
+type Played = { files: string[]; cut: Record<string, number>; added: string[] };
+const played = { files: ["a.txt", "b.txt"], cut: {}, added: [], version: 1 } as Played & { version: number };
+const revisionOf = (file: string) => played.cut[file] ? `rev-${file}-${played.cut[file]}` : `rev-${file}`;
+const panelText = (text: string, file: string, changed = false) => {
+  const named = text.replace("line 1\n", `${file} line 1\n`), cut = played.cut[file];
+  return cut ? named.split("\n").slice(0, cut).join("\n").replace("line 3", changed ? "line 3 changed" : "line 3") + "\n" : named;
+};
 const gitApi = {
-  changes: async (request: { comparison?: string }) => ({ status: "ok", projectId: "p", revision: "r1", root: "/repo", prefix: "", branch: "main", detached: false,
-    comparison: request.comparison ?? "head", baseReference: null, baseAhead: null, files: panelFiles, insertions: 8, deletions: 16, truncated: false }),
+  changes: async (request: { comparison?: string }) => ({ status: "ok", projectId: "p", revision: `r${played.version}`, root: "/repo", prefix: "", branch: "main", detached: false,
+    comparison: request.comparison ?? "head", baseReference: null, baseAhead: null, insertions: 8, deletions: 16, truncated: false,
+    files: played.files.map((name): ChangedFile => ({ path: name, originalPath: null, status: "modified", insertions: 4, deletions: 8, binary: false, revision: revisionOf(name) })) }),
   commits: async () => ({ status: "ok", projectId: "p", revision: "c", commits: [], more: false }),
-  file: async (request: { path: string }) => ({ status: "ok", projectId: "p", path: request.path, revision: `rev-${request.path}`, originalState: "text", modifiedState: "text",
-    original: panelText(original, request.path), modified: panelText(modified, request.path) }),
+  file: async (request: { path: string }) => played.added.includes(request.path)
+    ? { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "absent", modifiedState: "text", original: null, modified: panelText(modified, request.path, true) }
+    : { status: "ok", projectId: "p", path: request.path, revision: revisionOf(request.path), originalState: "text", modifiedState: "text",
+      original: panelText(original, request.path), modified: panelText(modified, request.path, true) },
 };
 const checkout: Worktree = { path: "/repo", name: "repo", branch: "main", head: "1234567", main: true, project: true, locked: false, missing: false, folder: "/repo", busy: false };
 const trees = {
@@ -155,15 +168,26 @@ function PanelFixture() {
 }
 
 const root = createRoot(document.getElementById("root")!);
-const editorOf = (side: DiffSide) => side === "old" ? state.editors!.original : state.editors!.modified;
+// The diff the page drives: the one of the diff fixture, or the one the Changes tab shows; for a file of the tab that
+// has one side only, the editor that shows it whole.
+const panelDiff = () => monaco.editor.getDiffEditors().find(editor => !!document.querySelector(".changes-diff")?.contains(editor.getContainerDomNode()));
+const panelSingle = () => monaco.editor.getEditors().find(editor => !!document.querySelector(".changes-one-sided")?.contains(editor.getDomNode()));
+const editorOf = (side: DiffSide): monaco.editor.ICodeEditor => {
+  const diff = state.mode === "panel" ? panelDiff() : state.editors!.diff;
+  return !diff ? panelSingle()! : side === "old" ? diff.getOriginalEditor() : diff.getModifiedEditor();
+};
 Object.assign(window, { diffReviewFixture: {
   state, server, hub, viewed, viewedAsked, reads, monaco, original, modified,
-  /** Shows one fixture, with no thread and nothing viewed; under StrictMode, as the application, unless `strict` is false. */
-  async show(mode: "diff" | "all" | "panel", strict = true) {
+  /**
+   * Shows one fixture, with no thread and nothing viewed; under StrictMode, as the application, unless `strict` is false.
+   * `play` is what the git host of the Changes tab says from the start.
+   */
+  async show(mode: "diff" | "all" | "panel", strict = true, play: Partial<Played> = {}) {
     flushSync(() => root.render(null));
     state.mode = null; state.editors = null; state.calls.splice(0); state.inline.splice(0); state.threads = [];
     server.threads.splice(0); server.asked.splice(0); viewed.splice(0); viewedAsked.splice(0);
     reads.open = false; reads.waiting.splice(0); reads.count = 0;
+    Object.assign(played, { files: ["a.txt", "b.txt"], cut: {}, added: [], version: 1 }, play);
     localStorage.clear();
     await hub.refresh();
     const shown = mode === "diff" ? <DiffFixture /> : mode === "all" ? <AllFixture /> : <PanelFixture />;
@@ -171,17 +195,24 @@ Object.assign(window, { diffReviewFixture: {
     state.mode = mode;
   },
   /** A thread written elsewhere (an agent, another window), on lines of a side of a file of the changes; its id. */
-  put(thread: { path?: string; side: DiffSide; startLine: number; endLine: number; body?: string }) {
-    server.put({ target: "changes", path: thread.path ?? path, side: thread.side, startLine: thread.startLine, endLine: thread.endLine, body: thread.body ?? "" });
+  put(thread: { path?: string; side: DiffSide; startLine: number; endLine: number; body?: string; state?: string }) {
+    server.put({ target: "changes", path: thread.path ?? path, side: thread.side, startLine: thread.startLine, endLine: thread.endLine, body: thread.body ?? "", state: thread.state ?? "draft" });
     return server.threads.at(-1)!.id;
   },
   /** Asks the diff to show a thread, as a click in the list of comments does. */
   want(id: string) { state.want(state.threads.find(thread => thread.id === id)!); },
   /** Lets the reads of the view of all files go. */
   release() { reads.open = true; for (const go of reads.waiting.splice(0)) go(); },
+  /** What the played git host says the next time it is asked: the changed files, and a file cut to its first lines. */
+  play(change: Partial<Played>) { Object.assign(played, change, { version: played.version + 1 }); },
+  /** The first line of the text a side shows and how many lines it has, or null while no editor shows one. */
+  shownText(side: DiffSide) {
+    const model = (state.mode === "panel" && !panelDiff() && !panelSingle() ? null : editorOf(side))?.getModel();
+    return model ? { first: model.getLineContent(1), lines: model.getLineCount() } : null;
+  },
   /** Whether the diff of the Changes tab shows a file and has compared its texts: a file switched before would log a comparison it lost. */
   compared(file: string) {
-    const diff = monaco.editor.getDiffEditors().find(editor => !!document.querySelector(".changes-diff")?.contains(editor.getContainerDomNode()));
+    const diff = panelDiff();
     const model = diff?.getModel();
     return !!model && model.modified.getLineContent(1) === `${file} line 1` && diff!.getLineChanges() !== null;
   },

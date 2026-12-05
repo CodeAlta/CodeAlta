@@ -44,6 +44,8 @@ In review mode:
 
 - Comment on the lines of each side of a diff. Inline, only new lines take comments; comments on old lines are listed above the diff, with **Show side by side**.
 - **Comment on the whole file**, in the header of a file, comments on the file itself.
+- A comment you are writing stays with its file while you look at other files, and so does an edit or a reply: a pencil on the row of the file says one is being written there. You can write several at once. They are kept as long as the tab is open.
+- If the file loses the lines of a comment you are writing, the comment goes to its last line. If the file has no changes any more, the comment is under **Comments**.
 - **Viewed**, in the same header, marks a file you have read; the review bar counts them (*3/7 files viewed*). A file that changes again loses the mark.
 - Beside the files, **Files** lists the changed files with their number of comments, and **Comments** lists every comment, including those on files that no longer have changes.
 

@@ -29,8 +29,9 @@ import { ReviewBar } from "../review/ReviewBar";
 import { ReviewCommentsList } from "../review/ReviewCommentsList";
 import { nextReviewThread, reviewChoiceAfterRequest, reviewKeyAction, reviewOrder, reviewTargetOfScope, threadCountsByFile, typingTarget, viewedFiles,
   type FileThreadCounts } from "../review/changesReview";
+import { createReviewDrafts, draftedFiles, useReviewDrafts, type ReviewDraft, type ReviewDrafts } from "../review/reviewDrafts";
 import { orderThreads, threadCounts, type ReviewFilter, type ReviewThread } from "../review/reviewThreads";
-import { ReviewThreadCard } from "../review/ReviewThreadCard";
+import { ReviewCommentEditor, ReviewThreadCard, threadLabel } from "../review/ReviewThreadCard";
 import { reviewSessions } from "../review/reviewSessions";
 import { reviewDeleter, reviewSubmitter, SubmitReviewButton } from "../review/SubmitReviewForm";
 import { ChangesReviewContext, FileCommentButton, useDiffComments, ViewedCheck, type ChangesReviewValue, type DiffCommentsEntry } from "../review/useDiffComments";
@@ -40,6 +41,7 @@ import { formatLocale } from "../localization";
 const autoRefreshMilliseconds = 5000;
 const ignore = () => { };
 const noThreads: readonly ReviewThread[] = Object.freeze([]);
+const noDrafts: readonly ReviewDraft[] = Object.freeze([]);
 const noPaths: ReadonlySet<string> = new Set();
 const modalOpen = () => !!modalDialogOpen();
 // A refusal that will not go away by asking again: the list it replaces is no longer shown.
@@ -57,10 +59,10 @@ const failures = {
 } as const;
 const failureText = (status: string) => (failures as Record<string, typeof failures[keyof typeof failures] | undefined>)[status] ?? "The changes could not be read.";
 
-const FileRow = memo(function FileRow({ row, selected, flat, onSelect, threads = null, viewed = false }: {
+const FileRow = memo(function FileRow({ row, selected, flat, onSelect, threads = null, writing = false, viewed = false }: {
   row: Extract<ChangeRow, { kind: "file" }>; selected: boolean; flat: boolean; onSelect: (path: string) => void;
-  /** In review mode: the comments of the file that are not resolved, and whether it was viewed at its revision. */
-  threads?: FileThreadCounts | null; viewed?: boolean;
+  /** In review mode: the comments of the file that are not resolved, whether one is being written, and whether it was viewed at its revision. */
+  threads?: FileThreadCounts | null; writing?: boolean; viewed?: boolean;
 }) {
   const { t } = useShellLanguage();
   const look = fileAppearance(row.file.path, false);
@@ -72,6 +74,7 @@ const FileRow = memo(function FileRow({ row, selected, flat, onSelect, threads =
     <span className="changes-row-name"><strong>{row.name}</strong>{flat && row.folder && <small>{row.folder}</small>}</span>
     {threads && threads.active > 0 && <span className="changes-row-threads" data-drafts={threads.drafts > 0 || undefined}
       title={t(threads.active === 1 ? "{count} comment" : "{count} comments", { count: threads.active })}><AppIcon name="chat" size={11} />{threads.active}</span>}
+    {writing && <span className="changes-row-writing" title={t("A comment is being written")} aria-label={t("A comment is being written")}><AppIcon name="edit" size={12} /></span>}
     {viewed && <span className="changes-row-viewed" title={t("Viewed")} aria-label={t("Viewed")}><AppIcon name="check" size={12} /></span>}
     <Counts insertions={row.file.insertions} deletions={row.file.deletions} />
     <span className="changes-status" aria-label={t(changeLabel(row.file.status))}>{changeLetter(row.file.status)}</span>
@@ -352,6 +355,17 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   const reviewThreads = reviewing ? reviewList.threads : noThreads;
   const fileThreads = useMemo(() => threadCountsByFile(reviewThreads), [reviewThreads]);
   const viewed = useMemo(() => reviewing && list ? viewedFiles(reviewList.viewed, reviewTarget, list.files) : noPaths, [reviewing, list, reviewList.viewed, reviewTarget]);
+  // The comments being written, by what is reviewed (a checkout, and its uncommitted changes or its branch): they stay
+  // while another file, comparison or checkout is shown, for as long as the tab.
+  const draftStores = useRef(new Map<string, ReviewDrafts>());
+  const drafts = useMemo(() => {
+    const key = JSON.stringify([checkout, reviewTarget?.kind ?? null]);
+    let store = draftStores.current.get(key);
+    if (!store) draftStores.current.set(key, store = createReviewDrafts());
+    return store;
+  }, [checkout, reviewTarget]);
+  const written = useReviewDrafts(reviewing ? drafts : null);
+  const drafted = useMemo(() => draftedFiles(written, reviewThreads), [written, reviewThreads]);
   const [sideView, setSideView] = useState<"files" | "comments">("files");
   const [commentsFilter, setCommentsFilter] = useState<ReviewFilter>("active");
   const [wanted, setWanted] = useState<Readonly<{ thread: ReviewThread }> | null>(null);
@@ -363,7 +377,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
     return () => { if (entries.current.get(path) === entry) entries.current.delete(path); };
   }, []);
   const reviewValue = useMemo<ChangesReviewValue | null>(() => !reviewing || !reviews || !reviewScope || !reviewTarget ? null : {
-    threads: reviewThreads, actions: reviewActions, blocked: reviewList.readOnly, viewed, wanted, register,
+    threads: reviewThreads, actions: reviewActions, blocked: reviewList.readOnly, drafts, viewed, wanted, register,
     add: reviewList.readOnly ? null : async (path, side, lines, body, suggestion) => {
       const done = await reviews.add(reviewScope, reviewTarget, { path, side, startLine: lines.startLine, endLine: lines.endLine, body, suggestion });
       if (!done.ok && done.message) showToast({ message: done.message, intent: "warning", icon: "warning-sign", timeout: 6000 });
@@ -375,7 +389,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
     sideBySide: () => update({ sideBySide: true }),
     commentFile: path => entries.current.get(path)?.commentFile(),
     bringIntoView: element => allFiles.current?.show(element),
-  }, [reviewing, reviews, reviewScope, reviewTarget, reviewThreads, reviewActions, reviewList.readOnly, viewed, wanted, register, update]);
+  }, [reviewing, reviews, reviewScope, reviewTarget, reviewThreads, reviewActions, reviewList.readOnly, drafts, viewed, wanted, register, update]);
 
   const select = useRef((path: string) => { setSelected(path); setReveal({ path }); });
   const follow = useRef((path: string) => setSelected(path));
@@ -521,7 +535,8 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   const shownCompared = !all && compared && (!current || current.value === compared) ? compared : null;
   const fileComments = useDiffComments({ editors: shownCompared && !oneSided ? diffEditors : null, inline: diffInline || !preferences.sideBySide,
     single: shownCompared && oneSided ? { editor: singleEditor, side: shownCompared.modifiedState === "absent" ? "old" : "new" } : null,
-    path: shownCompared?.path ?? file?.path ?? "", unfold: (side, line) => diff.current?.reveal(side, line), review: reviewValue });
+    // Where all the files are shown, each has its own comments: this one draws none, and is not the one the panel asks.
+    path: shownCompared?.path ?? file?.path ?? "", unfold: (side, line) => diff.current?.reveal(side, line), review: all ? null : reviewValue });
   const folders = layout === "tree" ? visibleRows.filter(row => row.kind === "folder") : [];
   const allCollapsed = folders.length > 0 && folders.every(row => row.kind === "folder" && row.collapsed);
 
@@ -624,11 +639,21 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
   // The threads of files the diff no longer shows (the agent reverted or renamed them): their cards are here, where they
   // are answered and resolved.
   const elsewhere = reviewing && list ? reviewList.threads.filter(thread => thread.state !== "resolved" && !list.files.some(changed => changed.path === thread.path)) : noThreads;
+  // So are the comments being written on such a file: its diff is gone, not what was typed.
+  const add = reviewValue?.add ?? null;
+  const writtenElsewhere = add && list ? written.filter(draft => draft.kind === "new" && !list.files.some(changed => changed.path === draft.path)) : noDrafts;
   const commentsView = <div className="changes-comments">
     <ReviewCommentsList threads={reviewList.threads} filter={commentsFilter} onFilter={setCommentsFilter} onReveal={revealThread} selected={wanted?.thread.id ?? null} />
-    {elsewhere.length > 0 && <section className="changes-comments-elsewhere" aria-label={t("Comments on files without changes")}>
+    {(elsewhere.length > 0 || writtenElsewhere.length > 0) && <section className="changes-comments-elsewhere" aria-label={t("Comments on files without changes")}>
       <h4>{t("Comments on files without changes")}</h4>
-      {orderThreads(elsewhere).map(thread => <ReviewThreadCard key={thread.id} thread={thread} actions={reviewActions} />)}
+      {add && writtenElsewhere.map(draft => {
+        const lines = { startLine: draft.startLine, endLine: draft.endLine }, kept = drafts.text(draft.id);
+        return <ReviewCommentEditor key={draft.id} label={threadLabel(t, lines, draft.path)} lines={lines} old={draft.side === "old" && draft.startLine > 0} original="" suggestButton={false}
+          autoFocus={false} initialBody={kept.body} initialSuggestion={kept.suggestion} onDraft={(body, suggestion) => drafts.write(draft.id, { body, suggestion })}
+          onCancel={() => drafts.remove(draft.id)}
+          onSave={async (body, suggestion) => { const done = await add(draft.path, draft.side, lines, body, suggestion); if (done) drafts.remove(draft.id); return done; }} />;
+      })}
+      {orderThreads(elsewhere).map(thread => <ReviewThreadCard key={thread.id} thread={thread} actions={reviewActions} drafts={drafts} />)}
     </section>}
   </div>;
 
@@ -702,7 +727,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
           <div ref={rows} className="changes-rows" role="listbox" tabIndex={0} aria-label={t("Changed files")} onKeyDown={listKeyDown}>
             {visibleRows.map(row => row.kind === "folder" ? <FolderRow key={row.key} row={row} onToggle={toggle.current} />
               : <FileRow key={row.key} row={row} flat={layout === "list"} selected={row.file.path === selected} onSelect={select.current}
-                threads={reviewing ? fileThreads.get(row.file.path) ?? null : null} viewed={viewed.has(row.file.path)} />)}
+                threads={reviewing ? fileThreads.get(row.file.path) ?? null : null} writing={drafted.has(row.file.path)} viewed={viewed.has(row.file.path)} />)}
             {!visibleRows.length && <p className="changes-no-match">{t("No file matches the filter.")}</p>}
             {list.truncated && <p className="changes-no-match">{t("More files changed than this list shows.")}</p>}
           </div></>}

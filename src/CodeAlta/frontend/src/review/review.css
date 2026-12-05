@@ -190,6 +190,7 @@
 .changes-row-threads { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 0 5px; border-radius: 9px; background: color-mix(in srgb, var(--review-accent) 18%, transparent);
   color: var(--text); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .changes-row-threads[data-drafts] { background: color-mix(in srgb, var(--review-draft) 24%, transparent); }
+.changes-row-writing { flex: none; display: inline-flex; color: var(--review-draft); }
 .changes-row-viewed { flex: none; display: inline-flex; color: var(--green); }
 .review-viewed.bp6-control { flex: none; margin: 0 4px 0 0; font-size: 12px; }
 .review-notes { flex: none; display: grid; gap: 6px; max-height: 40%; overflow: auto; padding: 6px 12px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--review-accent) 4%, var(--panel)); }

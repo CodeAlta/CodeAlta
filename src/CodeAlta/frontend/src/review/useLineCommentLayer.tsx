@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { createPortal } from "react-dom";
 import { monaco } from "../monaco/monacoEnvironment";
 import { useShellLanguage } from "../shellLanguage";
+import { createReviewDrafts, draftLines, useReviewDrafts, type ReviewDraft, type ReviewDrafts } from "./reviewDrafts";
 import { lastCommentableLine, neighbourThread, orderThreads, type ReviewSide, type ReviewThread } from "./reviewThreads";
 import { ReviewCommentEditor, ReviewThreadCard, threadLabel, type ReviewThreadActions } from "./ReviewThreadCard";
 
@@ -26,6 +27,8 @@ export type LineCommentLayerOptions = Readonly<{
   keys?: boolean;
   /** A key changes when the editor is given another model: the zones of the old one are gone with it. */
   modelKey?: string | number | null;
+  /** The comments being written, kept by a host that shows several files; the layer keeps its own otherwise. */
+  drafts?: ReviewDrafts | null;
 }>;
 
 export type LineCommentLayer = Readonly<{
@@ -42,7 +45,9 @@ export type LineCommentLayer = Readonly<{
 }>;
 
 type Zone = { id: string | null; zone: monaco.editor.IViewZone; view: number };
-const composerKey = "\u0000composer";
+// The zone of the editor of a draft: no thread has such an id.
+const composerKey = (draft: ReviewDraft) => `\u0000composer:${draft.id}`;
+const noComposers: readonly ReviewDraft[] = [];
 const lastLine = (model: monaco.editor.ITextModel | null, line: number) => Math.min(Math.max(line, 1), model?.getLineCount() ?? 1);
 // The last line a new comment can take: not the empty line an editor shows after a final line break.
 const lastCommentable = (model: monaco.editor.ITextModel) => lastCommentableLine(model.getLineCount(), model.getLineContent(model.getLineCount()) === "");
@@ -53,22 +58,35 @@ const lastCommentable = (model: monaco.editor.ITextModel) => lastCommentableLine
  * the caret or the lines of the selection. Each thread is a card under its last line, in a view zone whose content
  * is a React portal; the lines it is about are marked. The zones are drawn again from the threads each time they,
  * the text or the model change: nothing is kept in Monaco between two readings of the store.
+ *
+ * A comment being written is a draft of `drafts`, drawn like a card under its lines: it stays when the editor is given
+ * another file, and comes back with its text when its file shows again. In a text that got shorter it is drawn on the
+ * last lines the text still has.
  */
-export function useLineCommentLayer({ editor, path, side = "new", threads, actions, onAdd, blocked = null, keys = false, modelKey = null }: LineCommentLayerOptions): LineCommentLayer {
+export function useLineCommentLayer({ editor, path, side = "new", threads, actions, onAdd, blocked = null, keys = false, modelKey = null, drafts: given = null }: LineCommentLayerOptions): LineCommentLayer {
   const { t } = useShellLanguage();
-  const [composer, setComposer] = useState<Lines | null>(null);
+  const [own] = useState(createReviewDrafts);
+  const drafts = given ?? own;
+  const written = useReviewDrafts(drafts);
+  // The new comments being written on lines of this file and side. None shows while no comment can be added.
+  const able = !!onAdd && !blocked;
+  const composers = useMemo(() => path === null || !able ? noComposers
+    : written.filter(draft => draft.kind === "new" && draft.path === path && draft.side === side && draft.startLine > 0), [written, path, side, able]);
   // The model the zones were drawn for, bumped when Monaco replaces the view (another model) or the text (a flush).
   const [view, setView] = useState(0);
   const nodes = useRef(new Map<string, HTMLDivElement>());
   const zones = useRef(new Map<string, Zone>());
   const heights = useRef(new Map<string, number>());
   const cards = useRef(new Map<string, HTMLElement>());
-  const composerBox = useRef<HTMLTextAreaElement | null>(null);
-  const wantFocus = useRef(false);
+  const boxes = useRef(new Map<string, HTMLTextAreaElement>());
+  // The draft whose editor takes the keyboard once it is drawn, and what Shift extends: the draft whose editor had the
+  // keyboard last, or the last line clicked. Both are of the text the editor shows: another text starts without them.
+  const wantFocus = useRef<string | null>(null);
+  const extended = useRef<string | null>(null);
   const anchor = useRef<number | null>(null);
   const placed = useMemo(() => path === null ? [] : orderThreads(threads.filter(thread => thread.path === path && thread.side === side)), [threads, path, side]);
-  const latest = useRef({ placed, composer, onAdd, blocked, keys, path });
-  latest.current = { placed, composer, onAdd, blocked, keys, path };
+  const latest = useRef({ placed, composers, onAdd, blocked, keys, path, drafts });
+  latest.current = { placed, composers, onAdd, blocked, keys, path, drafts };
 
   function nodeFor(key: string): HTMLDivElement {
     let node = nodes.current.get(key);
@@ -82,16 +100,33 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
     return node;
   }
 
+  const ordered = (from: number, to: number, model: monaco.editor.ITextModel) => draftLines({ startLine: Math.min(from, to), endLine: Math.max(from, to) }, lastCommentable(model));
+  // Opens the editor of a comment on lines, or gives the keyboard to the one already written there.
   function open(lines: Lines) {
-    const current = latest.current;
-    if (!current.onAdd || current.blocked || !editor?.getModel()) return;
-    const model = editor.getModel()!;
-    const limit = lastCommentable(model), clamp = (line: number) => Math.min(Math.max(line, 1), limit);
-    const next = { startLine: clamp(Math.min(lines.startLine, lines.endLine)), endLine: clamp(Math.max(lines.startLine, lines.endLine)) };
+    const current = latest.current, model = editor?.getModel();
+    if (!current.onAdd || current.blocked || current.path === null || !model) return;
+    const next = ordered(lines.startLine, lines.endLine, model);
     anchor.current = next.startLine;
-    wantFocus.current = true;
-    setComposer(next);
-    focusSoon(() => composerBox.current, next.endLine);
+    show(current.drafts.start({ path: current.path, side, ...next }).id, next.endLine);
+  }
+  // Shift extends the comment written last, or the last line clicked, to a line; false when there is neither.
+  function extend(line: number): boolean {
+    const current = latest.current, model = editor?.getModel();
+    const draft = current.composers.find(value => value.id === extended.current) ?? null;
+    const from = draft?.startLine ?? anchor.current;
+    if (from === null || !model) return false;
+    if (!draft) { open({ startLine: from, endLine: line }); return true; }
+    const next = ordered(from, line, model);
+    anchor.current = next.startLine;
+    current.drafts.move(draft.id, next);
+    show(draft.id, next.endLine);
+    return true;
+  }
+  function show(id: string, line: number) {
+    extended.current = id;
+    // An editor that is not drawn yet takes the keyboard once it is; one that is takes it now.
+    wantFocus.current = boxes.current.has(id) ? null : id;
+    focusSoon(() => boxes.current.get(id) ?? null, line);
   }
   // A new card is in the page once the editor has laid out its zone, a frame or two later.
   function focusSoon(find: () => HTMLElement | null, line: number, attempts = 12, reveal = true) {
@@ -127,8 +162,8 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
     const next = neighbourThread(latest.current.placed, focused ? { id: focused } : { path: latest.current.path ?? "", line }, direction);
     return next ? reveal(next.id) : false;
   }
-  const commands = useRef({ open, step, selectionLines });
-  commands.current = { open, step, selectionLines };
+  const commands = useRef({ open, extend, step, selectionLines });
+  commands.current = { open, extend, step, selectionLines };
 
   // The pointer and the keys of the editor.
   useEffect(() => {
@@ -157,9 +192,7 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
       const line = glyphLine(event);
       if (line === null || !event.event.leftButton || !able()) return;
       event.event.preventDefault();
-      // Shift extends the comment being written, or the last line clicked, to this line.
-      const from = event.event.shiftKey ? latest.current.composer?.startLine ?? anchor.current : null;
-      if (from !== null && from !== undefined) { commands.current.open({ startLine: from, endLine: line }); return; }
+      if (event.event.shiftKey && commands.current.extend(line)) return;
       drag = { from: line, to: line };
       mark({ startLine: line, endLine: line });
       window.addEventListener("pointerup", finish, true);
@@ -188,7 +221,7 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
       event.preventDefault(); event.stopPropagation();
     });
     // Another model is another view: its zones are gone. A text read again leaves the zones where they were drawn.
-    const modelChanged = editor.onDidChangeModel(() => { zones.current.clear(); hover = []; range = []; drag = null; setComposer(null); setView(value => value + 1); });
+    const modelChanged = editor.onDidChangeModel(() => { zones.current.clear(); hover = []; range = []; drag = null; extended.current = null; anchor.current = null; setView(value => value + 1); });
     const flushed = editor.onDidChangeModelContent(event => { if (event.isFlush) setView(value => value + 1); });
     // A card is as wide as the text area, and stays in it when the text scrolls sideways.
     const fit = () => {
@@ -214,10 +247,11 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
   useLayoutEffect(() => {
     if (lastModel.current === modelKey) return;
     lastModel.current = modelKey;
-    zones.current.clear();
-    setComposer(null);
+    zones.current.clear(); extended.current = null; anchor.current = null;
     setView(value => value + 1);
   }, [modelKey]);
+  // An editor opened and left empty goes with the view of its file.
+  useEffect(() => { if (path !== null) return () => drafts.prune(path); }, [drafts, path]);
 
   // The zones and the marks of the threads, drawn from the threads. An editor that goes takes its zones and marks with it.
   const marks = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
@@ -236,7 +270,7 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
     const wanted = new Map<string, number>();
     if (model) {
       for (const thread of placed) wanted.set(thread.id, lastLine(model, thread.endLine));
-      if (composer) wanted.set(composerKey, lastLine(model, composer.endLine));
+      for (const draft of composers) wanted.set(composerKey(draft), draftLines(draft, lastCommentable(model)).endLine);
     }
     let refocus: HTMLElement | null = null;
     editor.changeViewZones(accessor => {
@@ -261,10 +295,10 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
       }
     });
     for (const key of [...nodes.current.keys()]) if (!wanted.has(key)) { nodes.current.delete(key); heights.current.delete(key); }
-    // The editor of a comment that was just opened or moved (a new one: its key names its lines) takes the keyboard, once
-    // Monaco shows its zone, a frame later.
-    if (wantFocus.current && composerBox.current) { wantFocus.current = false; refocus = composerBox.current; }
-    if (refocus) { const target = refocus; focusSoon(() => target.isConnected ? target : null, lastLine(model, wanted.get(composerKey) ?? 1), 12, false); }
+    // The editor of a comment that was just opened or moved takes the keyboard, once Monaco shows its zone, a frame later.
+    const opened = wantFocus.current === null ? null : boxes.current.get(wantFocus.current) ?? null;
+    if (opened) { wantFocus.current = null; refocus = opened; }
+    if (refocus) { const target = refocus; focusSoon(() => target.isConnected ? target : null, 1, 12, false); }
     // The cards are read by screen readers: Monaco hides its zones from them.
     const layer = editor.getDomNode()?.querySelector(".view-zones");
     if (layer?.getAttribute("aria-hidden")) { layer.removeAttribute("aria-hidden"); layer.removeAttribute("role"); }
@@ -274,11 +308,10 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
       ...placed.map(thread => ({ range: new monaco.Range(lastLine(model, thread.startLine), 1, lastLine(model, thread.endLine), 1),
         options: { isWholeLine: true, className: `review-line-commented${thread.state === "draft" ? " review-line-draft" : ""}`, glyphMarginClassName: "review-glyph-thread",
           stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges } })),
-      ...composer ? [{ range: new monaco.Range(lastLine(model, composer.startLine), 1, lastLine(model, composer.endLine), 1),
-        options: { isWholeLine: true, className: "review-line-range", glyphMarginClassName: "review-glyph-range" } }] : [],
+      ...composers.map(draft => { const lines = draftLines(draft, lastCommentable(model)); return { range: new monaco.Range(lines.startLine, 1, lines.endLine, 1),
+        options: { isWholeLine: true, className: "review-line-range", glyphMarginClassName: "review-glyph-range" } }; }),
     ] : []);
-  }, [editor, placed, composer, view]);
-  useEffect(() => { if (blocked) setComposer(null); }, [blocked]);
+  }, [editor, placed, composers, view]);
 
   function sized(key: string, height: number) {
     heights.current.set(key, height);
@@ -294,22 +327,26 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
     {placed.map(thread => {
       const node = nodeFor(thread.id);
       return createPortal(<Measured onHeight={height => sized(thread.id, height)}>
-        <ReviewThreadCard thread={thread} actions={actions} cardRef={card => { if (card) cards.current.set(thread.id, card); else cards.current.delete(thread.id); }}
+        <ReviewThreadCard thread={thread} actions={actions} drafts={drafts} cardRef={card => { if (card) cards.current.set(thread.id, card); else cards.current.delete(thread.id); }}
           original={model ? lineText(model, thread) : undefined} onLeave={() => backToLine(thread.endLine)} />
       </Measured>, node, thread.id);
     })}
-    {composer && onAdd && createPortal(<Measured onHeight={height => sized(composerKey, height)}>
-      <ReviewCommentEditor key={`${composer.startLine}-${composer.endLine}`} label={threadLabel(t, composer, path)} lines={composer} editorRef={composerBox}
-        original={model ? lineText(model, composer) : ""}
-        onCancel={() => { const line = composer.startLine; setComposer(null); backToLine(line); }}
-        onSave={async (body, suggestion) => {
-          const done = await onAdd(composer, body, suggestion);
-          if (done) { const line = composer.endLine; setComposer(null); backToLine(line + 1); }
-          return done;
-        }} />
-    </Measured>, nodeFor(composerKey), composerKey)}
+    {onAdd && composers.map(draft => {
+      const key = composerKey(draft), lines = model ? draftLines(draft, lastCommentable(model)) : draft, kept = drafts.text(draft.id);
+      return createPortal(<Measured onHeight={height => sized(key, height)} onFocus={() => { extended.current = draft.id; }}>
+        <ReviewCommentEditor label={threadLabel(t, lines, path)} lines={lines} autoFocus={false} original={model ? lineText(model, lines) : ""}
+          editorRef={box => { if (box) boxes.current.set(draft.id, box); else boxes.current.delete(draft.id); }}
+          initialBody={kept.body} initialSuggestion={kept.suggestion} onDraft={(body, suggestion) => drafts.write(draft.id, { body, suggestion })}
+          onCancel={() => { drafts.remove(draft.id); backToLine(lines.startLine); }}
+          onSave={async (body, suggestion) => {
+            const done = await onAdd(lines, body, suggestion);
+            if (done) { drafts.remove(draft.id); backToLine(lines.endLine + 1); }
+            return done;
+          }} />
+      </Measured>, nodeFor(key), key);
+    })}
   </>;
-  return { portals, comment: lines => { const chosen = lines ?? selectionLines(); if (chosen) open(chosen); }, reveal, step, composing: composer !== null };
+  return { portals, comment: lines => { const chosen = lines ?? selectionLines(); if (chosen) open(chosen); }, reveal, step, composing: composers.length > 0 };
 }
 
 const lineText = (model: monaco.editor.ITextModel, lines: Lines) => {
@@ -318,7 +355,7 @@ const lineText = (model: monaco.editor.ITextModel, lines: Lines) => {
 };
 
 /** Reports the height of what it holds as it changes, for the zone around it to follow. */
-function Measured({ onHeight, children }: { onHeight: (height: number) => void; children: ReactNode }) {
+function Measured({ onHeight, onFocus, children }: { onHeight: (height: number) => void; onFocus?: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const report = useRef(onHeight); report.current = onHeight;
   useLayoutEffect(() => {
@@ -331,5 +368,5 @@ function Measured({ onHeight, children }: { onHeight: (height: number) => void; 
     measure();
     return () => observer.disconnect();
   }, []);
-  return <div className="review-zone-content" ref={box}>{children}</div>;
+  return <div className="review-zone-content" ref={box} onFocus={onFocus}>{children}</div>;
 }

@@ -4,6 +4,7 @@ import { AppIcon } from "../AppIcon";
 import { MarkdownContent } from "../MarkdownContent";
 import { useShellLanguage } from "../shellLanguage";
 import type { MessageKey } from "../localization";
+import type { ReviewDrafts } from "./reviewDrafts";
 import { suggestionDiff, threadChip, wholeFile, type ReviewChip, type ReviewThread } from "./reviewThreads";
 import { formatLocale } from "../localization";
 
@@ -61,11 +62,16 @@ export type ReviewEditorControls = Readonly<{ suggest: () => void; save: (sugges
 /**
  * The editor of a comment: its text and, after **Suggest**, the text it proposes in place of its lines, prefilled
  * with those lines. `Ctrl+Enter` saves, `Esc` cancels. `actions` adds buttons to its header (Suggest edit, Delete block).
+ * `onDraft` is told what is written as it is typed, for a host that shows the editor again with it (`initialBody`,
+ * `initialSuggestion`) after its view went.
  */
-export function ReviewCommentEditor({ label, lines, original, initialBody = "", initialSuggestion = null, submitText, actions, suggestButton = true, onSave, onCancel, editorRef }: {
+export function ReviewCommentEditor({ label, lines, old = false, original, initialBody = "", initialSuggestion = null, submitText, actions, suggestButton = true, autoFocus = true,
+  onSave, onCancel, onDraft, editorRef }: {
   /** What a screen reader says of the editor. */
   label: string;
   lines: Lines;
+  /** The lines are of the old side of a diff. */
+  old?: boolean;
   /** The text of the lines, as it is now: the start of a suggestion. */
   original: string;
   initialBody?: string;
@@ -74,14 +80,18 @@ export function ReviewCommentEditor({ label, lines, original, initialBody = "", 
   actions?: (controls: ReviewEditorControls) => ReactNode;
   /** Whether the footer has **Suggest** (the header's actions may offer it instead). */
   suggestButton?: boolean;
+  /** Whether the editor takes the keyboard when it shows: not one that comes back with its file. */
+  autoFocus?: boolean;
   /** Saves the comment; false keeps the editor open, with what the user wrote. */
   onSave: (body: string, suggestion: string | null) => Promise<boolean>;
   onCancel: () => void;
+  onDraft?: (body: string, suggestion: string | null) => void;
   editorRef?: Ref<HTMLTextAreaElement>;
 }) {
   const { t } = useShellLanguage();
   const [body, setBody] = useState(initialBody);
   const [suggestion, setSuggestion] = useState<string | null>(initialSuggestion);
+  const write = (nextBody: string, nextSuggestion: string | null) => { setBody(nextBody); setSuggestion(nextSuggestion); onDraft?.(nextBody, nextSuggestion); };
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const alive = useRef(true);
@@ -97,20 +107,20 @@ export function ReviewCommentEditor({ label, lines, original, initialBody = "", 
     if (!done) setFailed(true);
   }
   const keys = (event: ReactKeyboardEvent) => editorKey(event, () => void save(), onCancel);
-  const suggest = () => { if (suggestion === null) setSuggestion(original); requestAnimationFrame(() => suggestionBox.current?.focus()); };
+  const suggest = () => { if (suggestion === null) write(body, original); requestAnimationFrame(() => suggestionBox.current?.focus()); };
   return <div className="review-editor" role="group" aria-label={label} onKeyDown={keys}>
     <header className="review-card-head">
-      <AppIcon name="user" size={13} /><strong>{t("You")}</strong><span>{linesLabel(t, lines)}</span>
+      <AppIcon name="user" size={13} /><strong>{t("You")}</strong><span>{linesLabel(t, lines)}{old ? ` (${t("old")})` : ""}</span>
       <span className="review-card-actions">{actions?.({ suggest, save: chosen => void save(chosen), saving })}</span>
     </header>
-    <TextArea fill autoResize inputRef={editorRef} autoFocus maxLength={maximumReviewText} value={body} disabled={saving} aria-label={label}
-      placeholder={t("Leave a comment… Ctrl+Enter saves · Esc cancels")} onChange={event => setBody(event.target.value)} />
+    <TextArea fill autoResize inputRef={editorRef} autoFocus={autoFocus} maxLength={maximumReviewText} value={body} disabled={saving} aria-label={label}
+      placeholder={t("Leave a comment… Ctrl+Enter saves · Esc cancels")} onChange={event => write(event.target.value, suggestion)} />
     {suggestion !== null && <div className="review-editor-suggestion">
       <span className="review-editor-suggestion-head"><AppIcon name="edit" size={12} />{t("Suggested text")}
         <Button size="small" variant="minimal" icon={<AppIcon name="close" size={12} />} aria-label={t("Remove the suggestion")} title={t("Remove the suggestion")}
-          disabled={saving} onClick={() => setSuggestion(null)} /></span>
+          disabled={saving} onClick={() => write(body, null)} /></span>
       <TextArea fill autoResize inputRef={suggestionBox} className="review-editor-code" maxLength={maximumReviewText} value={suggestion} disabled={saving}
-        aria-label={t("Suggested text")} spellCheck={false} onChange={event => setSuggestion(event.target.value)} />
+        aria-label={t("Suggested text")} spellCheck={false} onChange={event => write(body, event.target.value)} />
     </div>}
     {failed && <p className="review-card-error" role="alert">{t("The comment could not be saved.")}</p>}
     <footer className="review-editor-footer">
@@ -127,9 +137,10 @@ export function ReviewCommentEditor({ label, lines, original, initialBody = "", 
  * A thread of a review: the comment of the user, its suggestion as a small diff, and the replies, with what can be
  * done with it in its state. A draft can be edited and deleted; a thread sent to the agent can be answered and
  * resolved; a resolved one opened again. The card takes the keyboard (it is focusable, and named for screen readers),
- * and `Esc` gives it back to the line it is about.
+ * and `Esc` gives it back to the line it is about. With `drafts`, an edit or a reply being written is kept while the
+ * card is not shown, and the card comes back with it.
  */
-export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, readOnly = false }: {
+export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, readOnly = false, drafts = null }: {
   thread: ReviewThread;
   /** The text of the thread's lines as they are now, for a suggestion; the anchor when it is outdated. */
   original?: string;
@@ -140,10 +151,19 @@ export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, 
   cardRef?: Ref<HTMLElement>;
   /** The review cannot be changed now (a request being answered, a file being edited). */
   readOnly?: boolean;
+  drafts?: ReviewDrafts | null;
 }) {
   const { t, locale } = useShellLanguage();
-  const [mode, setMode] = useState<"view" | "edit" | "reply" | "delete">("view");
-  const [reply, setReply] = useState("");
+  const canEdit = thread.state === "draft" || thread.state === "open", canReply = thread.state === "open" || thread.state === "addressed";
+  // What was being written on the thread when its card last showed, where the thread still takes it.
+  const [kept] = useState(() => {
+    const draft = drafts?.onThread(thread.id) ?? null;
+    return draft && (draft.kind === "edit" ? canEdit : canReply) ? draft : null;
+  });
+  const [mode, setMode] = useState<"view" | "edit" | "reply" | "delete">(kept?.kind ?? "view");
+  const [reply, setReply] = useState(kept?.kind === "reply" ? kept.body : "");
+  // An editor the user asks for takes the keyboard; one that comes back with its card does not.
+  const [asked, setAsked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const alive = useRef(true);
@@ -159,6 +179,13 @@ export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, 
     setBusy(false);
     if (!done) setFailed(true); else if (after) setMode(after);
   }
+  const edited = mode === "edit" ? drafts?.onThread(thread.id) ?? null : null;
+  const writeReply = (body: string) => { setReply(body); drafts?.writeOnThread(thread, "reply", { body, suggestion: null }); };
+  const sendReply = () => {
+    if (reply.trim()) void act(async () => { const done = await actions!.reply(thread.id, reply); if (done) drafts?.endOnThread(thread.id); if (done && alive.current) setReply(""); return done; });
+  };
+  // A reply that is cancelled stays in the card, as before, but is no longer one being written.
+  const leaveReply = () => { drafts?.endOnThread(thread.id); setMode("view"); };
   const at = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }); };
   return <article className="review-thread" data-state={thread.state} data-chip={chip} tabIndex={0} ref={cardRef} data-thread-id={thread.id}
     aria-label={`${threadLabel(t, lines, thread.path)} · ${t(chipLabels[chip])}`}
@@ -166,9 +193,16 @@ export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, 
       if (event.defaultPrevented || event.target !== event.currentTarget) return;
       if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && onLeave) { event.preventDefault(); event.stopPropagation(); onLeave(); }
     }}>
-    {mode === "edit" && actions ? <ReviewCommentEditor label={threadLabel(t, lines, thread.path)} lines={lines} original={before} initialBody={thread.body}
-      initialSuggestion={thread.suggestion} submitText={t("Save")} onCancel={() => setMode("view")}
-      onSave={async (body, suggestion) => { const done = await actions.update(thread.id, body, suggestion); if (done && alive.current) setMode("view"); return done; }} />
+    {mode === "edit" && actions ? <ReviewCommentEditor label={threadLabel(t, lines, thread.path)} lines={lines} original={before} autoFocus={asked}
+      initialBody={edited?.kind === "edit" ? edited.body : thread.body} initialSuggestion={edited?.kind === "edit" ? edited.suggestion : thread.suggestion} submitText={t("Save")}
+      onDraft={(body, suggestion) => drafts?.writeOnThread(thread, "edit", { body, suggestion })}
+      onCancel={() => { drafts?.endOnThread(thread.id); setMode("view"); }}
+      onSave={async (body, suggestion) => {
+        const done = await actions.update(thread.id, body, suggestion);
+        if (done) drafts?.endOnThread(thread.id);
+        if (done && alive.current) setMode("view");
+        return done;
+      }} />
     : <>
       <header className="review-card-head">
         <AppIcon name="user" size={13} /><strong>{t("You")}</strong><span>{linesLabel(t, lines)}{thread.side === "old" && thread.target !== "file" ? ` (${t("old")})` : ""}</span>
@@ -178,10 +212,13 @@ export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, 
             <Button size="small" intent="danger" disabled={!able} onClick={() => void act(() => actions.remove(thread.id), null)}>{t("Delete")}</Button>
             <Button size="small" variant="minimal" disabled={busy} onClick={() => setMode("view")}>{t("Keep")}</Button>
           </> : <>
-            {(thread.state === "draft" || thread.state === "open") && <Button size="small" variant="minimal" disabled={!able} onClick={() => setMode("edit")}>{t("Edit")}</Button>}
+            {canEdit && <Button size="small" variant="minimal" disabled={!able} onClick={() => {
+              drafts?.writeOnThread(thread, "edit", { body: thread.body, suggestion: thread.suggestion });
+              setAsked(true); setMode("edit");
+            }}>{t("Edit")}</Button>}
             {thread.state === "draft" && <Button size="small" variant="minimal" disabled={!able} onClick={() => setMode("delete")}>{t("Delete")}</Button>}
-            {(thread.state === "open" || thread.state === "addressed") && <Button size="small" variant="minimal" disabled={!able} onClick={() => setMode("reply")}>{t("Reply")}</Button>}
-            {(thread.state === "open" || thread.state === "addressed") && <Button size="small" variant="minimal" icon={<AppIcon name="check" size={12} />} disabled={!able}
+            {canReply && <Button size="small" variant="minimal" disabled={!able} onClick={() => { writeReply(reply); setAsked(true); setMode("reply"); }}>{t("Reply")}</Button>}
+            {canReply && <Button size="small" variant="minimal" icon={<AppIcon name="check" size={12} />} disabled={!able}
               onClick={() => void act(() => actions.resolve(thread.id, true))}>{t("Resolve")}</Button>}
             {thread.state === "resolved" && <Button size="small" variant="minimal" icon={<AppIcon name="restore" size={12} />} disabled={!able}
               onClick={() => void act(() => actions.resolve(thread.id, false))}>{t("Reopen")}</Button>}
@@ -196,15 +233,12 @@ export function ReviewThreadCard({ thread, original, actions, onLeave, cardRef, 
           <strong>{t(item.author === "agent" ? "Agent" : "You")}</strong><span title={item.at}>{at(item.at)}</span></header>
         <div className="review-card-body"><MarkdownContent source={item.body} /></div>
       </li>)}</ol>}
-      {mode === "reply" && actions && <div className="review-reply" onKeyDown={event => editorKey(event, () => {
-        if (reply.trim()) void act(async () => { const done = await actions.reply(thread.id, reply); if (done && alive.current) setReply(""); return done; });
-      }, () => setMode("view"))}>
-        <TextArea fill autoResize autoFocus maxLength={maximumReviewText} value={reply} disabled={busy} aria-label={t("Reply")}
-          placeholder={t("Reply… Ctrl+Enter sends · Esc cancels")} onChange={event => setReply(event.target.value)} />
+      {mode === "reply" && actions && <div className="review-reply" onKeyDown={event => editorKey(event, sendReply, leaveReply)}>
+        <TextArea fill autoResize autoFocus={asked} maxLength={maximumReviewText} value={reply} disabled={busy} aria-label={t("Reply")}
+          placeholder={t("Reply… Ctrl+Enter sends · Esc cancels")} onChange={event => writeReply(event.target.value)} />
         <footer className="review-editor-footer"><span className="review-editor-spacer" />
-          <Button size="small" variant="minimal" disabled={busy} onClick={() => setMode("view")}>{t("Cancel")}</Button>
-          <Button size="small" intent="primary" loading={busy} disabled={!reply.trim()} title="Ctrl+Enter"
-            onClick={() => void act(async () => { const done = await actions.reply(thread.id, reply); if (done && alive.current) setReply(""); return done; })}>{t("Reply")}</Button>
+          <Button size="small" variant="minimal" disabled={busy} onClick={leaveReply}>{t("Cancel")}</Button>
+          <Button size="small" intent="primary" loading={busy} disabled={!reply.trim()} title="Ctrl+Enter" onClick={sendReply}>{t("Reply")}</Button>
         </footer>
       </div>}
       {failed && <p className="review-card-error" role="alert">{t("The review could not be changed.")}</p>}

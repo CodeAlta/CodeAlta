@@ -72,15 +72,18 @@ test("line comments are written, edited and deleted in the view zones of the cod
       await under("c2", 12);
     });
 
-    // A composer moved to other lines (a Shift-click, or a click on another line while one is open) has a new text box,
-    // which takes the keyboard as it mounts: its zone is laid out under the new last line, never taken out of the page.
-    await t.test("a composer moved by a Shift-click keeps the keyboard", async () => {
+    // A comment extended to other lines by a Shift-click is the same one: its zone goes under the new last line with
+    // what was written, and its text box has the keyboard again.
+    await t.test("a comment extended by a Shift-click keeps its text and the keyboard", async () => {
       try {
         await click(await glyph(15));
         await until(composerFocused, focusShown);
+        await type("Kept");
         await click(await glyph(17), shift);
         await until(`${composer}?.getAttribute("aria-label") === "Comment on lines 15 to 17 of file.md"`);
         await until(composerFocused, focusShown, testLimit(2000));
+        assert.equal(await value(`${composer}.value`), "Kept");
+        await under(null, 17);
       } finally {
         await clickOn(`[...document.querySelectorAll("#editor .review-zone .review-editor button")].find(button => button.textContent === "Cancel")`);
         await until(`!document.querySelector("#editor .review-zone .review-editor")`);
@@ -156,6 +159,23 @@ test("line comments are written, edited and deleted in the view zones of the cod
       assert.deepEqual(await value(`${f}.server.threads.map(thread => [thread.id, thread.startLine, thread.endLine])`), [["c1", 8, 8]]);
       // The commented line is marked where it is now.
       await until(`[...document.querySelectorAll("#editor .review-glyph-thread")].some(node => Math.round(node.getBoundingClientRect().top) === ${f}.lineTop(8))`);
+    });
+
+    await t.test("a comment being written stays when the text is read again, on the last line of a text that got shorter", async () => {
+      await click(await glyph(30));
+      await until(composerFocused, focusShown);
+      await type("On a line that goes");
+      // Twelve lines are left.
+      await evaluate(`${f}.setText(${f}.server.text.split("\\n").slice(0, 12).join("\\n"))`);
+      await until(`${f}.state.editor.getModel().getLineCount() === 12`);
+      await until(`${composer}?.getAttribute("aria-label") === "Comment on line 12 of file.md" && ${composer}.value === "On a line that goes"`,
+        `[${composer}?.getAttribute("aria-label"), ${composer}?.value]`);
+      await under(null, 12);
+      await clickOn(composer);
+      await until(composerFocused, focusShown);
+      await key("Enter", ctrl);
+      await until(`!document.querySelector("#editor .review-zone .review-editor")`);
+      assert.deepEqual((await added()).at(-1), { call: "add", path: "docs/file.md", startLine: 12, endLine: 12, body: "On a line that goes", suggestion: null });
     });
 
     await t.test("a card alone: its chip, its replies, its suggestion and its name", async () => {

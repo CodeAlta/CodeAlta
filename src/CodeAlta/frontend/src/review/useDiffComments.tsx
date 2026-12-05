@@ -1,9 +1,10 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { Button, Checkbox } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import type { DiffEditors, DiffSide } from "../monaco/DiffEditor";
 import type { monaco } from "../monaco/monacoEnvironment";
 import { useShellLanguage } from "../shellLanguage";
+import { useReviewDrafts, type ReviewDraft, type ReviewDrafts } from "./reviewDrafts";
 import { orderThreads, threadsOnLines, wholeFile, type ReviewThread } from "./reviewThreads";
 import { ReviewCommentEditor, ReviewThreadCard, threadLabel, type ReviewThreadActions } from "./ReviewThreadCard";
 import { useLineCommentLayer } from "./useLineCommentLayer";
@@ -31,6 +32,8 @@ export type ChangesReviewValue = Readonly<{
   add: ((path: string, side: DiffSide, lines: Lines, body: string, suggestion: string | null) => Promise<boolean>) | null;
   /** Why no comment can be written now (a read-only review), or null. */
   blocked: string | null;
+  /** The comments being written, which stay while their file is not shown. */
+  drafts: ReviewDrafts;
   /** The files viewed at the revision they have now, and what marks a file viewed or not. */
   viewed: ReadonlySet<string>;
   setViewed: ((path: string, revision: string, viewed: boolean) => void) | null;
@@ -55,6 +58,7 @@ export const ChangesReviewContext = createContext<ChangesReviewValue | null>(nul
  * Monaco gives removed lines no line of their own), or on the one side of a file that is new or gone, and the notes
  * above the diff for what no line holds: comments on the whole file, and those of the old side while the diff is in
  * one column. An outdated thread is drawn on the lines the host found for it. `unfold` shows a line of a side, unfolding a hidden region, before its thread is shown.
+ * The comments being written are drafts of the review: they are drawn where a thread on their lines would be.
  */
 export function useDiffComments({ editors, single = null, inline, path, unfold, review: given }: {
   /** The two editors of the diff; null while it has none or for a file shown alone. */
@@ -70,8 +74,13 @@ export function useDiffComments({ editors, single = null, inline, path, unfold, 
   const { t } = useShellLanguage();
   const provided = useContext(ChangesReviewContext);
   const review = given !== undefined ? given : provided;
-  const [composingFile, setComposingFile] = useState(false);
+  const drafts = review?.drafts ?? null;
+  const written = useReviewDrafts(drafts);
   const notesRoot = useRef<HTMLDivElement | null>(null);
+  const fileBox = useRef<HTMLTextAreaElement | null>(null);
+  // The draft the user just opened in the notes: its editor takes the keyboard, one that comes back with its file does not.
+  const opened = useRef<string | null>(null);
+  useEffect(() => { opened.current = null; });
   const threads = review?.threads ?? noThreads;
   const oldEditor = single ? single.side === "old" ? single.editor : null : inline ? null : editors?.original ?? null;
   const newEditor = single ? single.side === "new" ? single.editor : null : editors?.modified ?? null;
@@ -80,17 +89,23 @@ export function useDiffComments({ editors, single = null, inline, path, unfold, 
   const add = review?.add ?? null;
   const blocked = review?.blocked ?? null;
   const oldLayer = useLineCommentLayer({ editor: review ? oldEditor : null, path, side: "old", threads: oldThreads, actions: review?.actions ?? null,
-    onAdd: add && ((lines, body, suggestion) => add(path, "old", lines, body, suggestion)), blocked });
+    onAdd: add && ((lines, body, suggestion) => add(path, "old", lines, body, suggestion)), blocked, drafts });
   const newLayer = useLineCommentLayer({ editor: review ? newEditor : null, path, side: "new", threads: newThreads, actions: review?.actions ?? null,
-    onAdd: add && ((lines, body, suggestion) => add(path, "new", lines, body, suggestion)), blocked });
+    onAdd: add && ((lines, body, suggestion) => add(path, "new", lines, body, suggestion)), blocked, drafts });
   // What no line of the diff holds: the whole file, the old side in one column (or of a file shown alone that has only its new side).
   const apart = useMemo(() => orderThreads(threads).filter(thread => thread.path === path && thread.state !== "resolved"
     && (wholeFile(thread) || thread.side === "old" && !oldEditor || thread.side === "new" && !newEditor && !!single)), [threads, path, oldEditor, newEditor, single]);
   const hiddenOld = apart.filter(thread => thread.side === "old" && !wholeFile(thread));
+  // The new comments being written that no line of the diff holds, as for the threads. One left empty goes with the
+  // view of its file: the layers drop it.
+  const composers = useMemo(() => !add || blocked ? noDrafts : written.filter(draft => draft.kind === "new" && draft.path === path
+    && (wholeFile(draft) || draft.side === "old" && !oldEditor || draft.side === "new" && !newEditor && !!single)), [written, path, add, blocked, oldEditor, newEditor, single]);
+  // A comment on the whole file is on the side the file exists on: the old one for a file that is gone.
+  const fileSide: DiffSide = single?.side ?? "new";
 
   // The panel reaches the file through its entry while its diff is on screen.
-  const latest = useRef({ oldEditor, newEditor, oldLayer, newLayer });
-  latest.current = { oldEditor, newEditor, oldLayer, newLayer };
+  const latest = useRef({ oldEditor, newEditor, oldLayer, newLayer, drafts, composers, fileSide });
+  latest.current = { oldEditor, newEditor, oldLayer, newLayer, drafts, composers, fileSide };
   useEffect(() => {
     if (!review) return;
     return review.register(path, {
@@ -101,7 +116,12 @@ export function useDiffComments({ editors, single = null, inline, path, unfold, 
         if (left && always) { leftLayer.comment(); return true; }
         return false;
       },
-      commentFile: () => setComposingFile(true),
+      commentFile: () => {
+        const { drafts: store, composers: shown, fileSide: side } = latest.current;
+        const known = shown.find(wholeFile);
+        if (known) fileBox.current?.focus();
+        else if (store) opened.current = store.start({ path, side, startLine: 0, endLine: 0 }).id;
+      },
       focused: () => !!latest.current.oldEditor?.hasWidgetFocus() || !!latest.current.newEditor?.hasWidgetFocus() || !!notesRoot.current?.contains(document.activeElement),
     });
   }, [review?.register, path]);
@@ -136,24 +156,27 @@ export function useDiffComments({ editors, single = null, inline, path, unfold, 
   });
 
   const actions = review?.actions ?? null;
-  // A comment on the whole file is on the side the file exists on: the old one for a file that is gone.
-  const fileSide: DiffSide = single?.side ?? "new";
-  const notes = review && (apart.length > 0 || composingFile) ? <div className="review-notes" ref={notesRoot}>
-    {composingFile && add && <ReviewCommentEditor label={threadLabel(t, { startLine: 0, endLine: 0 }, path)} lines={{ startLine: 0, endLine: 0 }} original=""
-      onCancel={() => setComposingFile(false)}
-      onSave={async (body, suggestion) => { const done = await add(path, fileSide, { startLine: 0, endLine: 0 }, body, suggestion); if (done) setComposingFile(false); return done; }} />}
-    {apart.filter(thread => !hiddenOld.includes(thread)).map(thread => <ReviewThreadCard key={thread.id} thread={thread} actions={actions} />)}
+  const notes = review && (apart.length > 0 || composers.length > 0) ? <div className="review-notes" ref={notesRoot}>
+    {add && drafts && composers.map(draft => {
+      const whole = wholeFile(draft), side = whole ? fileSide : draft.side, lines = { startLine: draft.startLine, endLine: draft.endLine }, kept = drafts.text(draft.id);
+      return <ReviewCommentEditor key={draft.id} label={threadLabel(t, lines, path)} lines={lines} old={!whole && side === "old"} original="" suggestButton={false}
+        autoFocus={opened.current === draft.id} editorRef={whole ? fileBox : undefined} initialBody={kept.body} initialSuggestion={kept.suggestion}
+        onDraft={(body, suggestion) => drafts.write(draft.id, { body, suggestion })} onCancel={() => drafts.remove(draft.id)}
+        onSave={async (body, suggestion) => { const done = await add(path, side, lines, body, suggestion); if (done) drafts.remove(draft.id); return done; }} />;
+    })}
+    {apart.filter(thread => !hiddenOld.includes(thread)).map(thread => <ReviewThreadCard key={thread.id} thread={thread} actions={actions} drafts={drafts} />)}
     {hiddenOld.length > 0 && <section className="review-notes-old" aria-label={t("Comments on the old side")}>
       <header><AppIcon name="columns" size={13} /><span>{t(hiddenOld.length === 1 ? "{count} comment on the old side, not drawn in one column" : "{count} comments on the old side, not drawn in one column",
         { count: hiddenOld.length })}</span>
         {review.sideBySide && !single && <Button size="small" variant="minimal" onClick={review.sideBySide}>{t("Show side by side")}</Button>}</header>
-      {hiddenOld.map(thread => <ReviewThreadCard key={thread.id} thread={thread} actions={actions} />)}
+      {hiddenOld.map(thread => <ReviewThreadCard key={thread.id} thread={thread} actions={actions} drafts={drafts} />)}
     </section>}
   </div> : null;
   return { portals: <>{oldLayer.portals}{newLayer.portals}</>, notes, drawn: !!review };
 }
 
 const noThreads: readonly ReviewThread[] = [];
+const noDrafts: readonly ReviewDraft[] = [];
 
 /** The **Viewed** check of a file under review: the revision it was viewed at clears it when the file changes. */
 export function ViewedCheck({ path, revision }: { path: string; revision: string }) {

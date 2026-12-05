@@ -16,6 +16,7 @@ export const reviewMessages = {
   "Last round": ["Última ronda", "Dernier tour", "Letzte Runde", "直近のラウンド", "最近一轮"],
   "Review": ["Revisión", "Revue", "Review", "レビュー", "审阅"],
   "Viewed": ["Visto", "Vu", "Angesehen", "確認済み", "已查看"],
+  "A comment is being written": ["Se está escribiendo un comentario", "Un commentaire est en cours de rédaction", "Ein Kommentar wird geschrieben", "コメントを書きかけです", "正在撰写评论"],
   "Comments on files without changes": ["Comentarios en archivos sin cambios", "Commentaires sur des fichiers sans modification", "Kommentare zu Dateien ohne Änderungen", "変更のないファイルへのコメント", "无更改文件上的评论"],
   "Changes waiting for your review": ["Cambios a la espera de tu revisión", "Modifications en attente de votre revue", "Änderungen warten auf dein Review", "レビュー待ちの変更があります", "有更改等待你审阅"],
   "Review the uncommitted changes of the session": ["Revisar los cambios sin confirmar de la sesión", "Revoir les modifications non validées de la session", "Die nicht committeten Änderungen der Sitzung prüfen", "セッションのコミットされていない変更をレビュー", "审阅会话中未提交的更改"],
