@@ -18,6 +18,7 @@ With **Review before commit** on, agents wait for your approval before they comm
 - **On the source of a file**: click **+** in the margin of a line, or drag over a range. In a diff, both the old and the new lines take comments.
 - **Suggest**, in the comment editor, starts a suggestion with the text of the lines: edit it into the text you want, and the agent receives it exactly.
 - `Ctrl+Enter` saves a comment and `Esc` cancels it.
+- A comment you are writing stays with its file: show another file, and it is there with its text when you come back, as long as the tab is open. So does an edit or a reply. You can write several comments at once.
 
 A comment is a **draft** until you submit the review, and drafts survive a restart. A comment follows its lines when the file changes. When its lines themselves change, it stays on the lines that took their place and is marked **outdated** until the agent answers it.
 
@@ -44,8 +45,7 @@ In review mode:
 
 - Comment on the lines of each side of a diff. Inline, only new lines take comments; comments on old lines are listed above the diff, with **Show side by side**.
 - **Comment on the whole file**, in the header of a file, comments on the file itself.
-- A comment you are writing stays with its file while you look at other files, and so does an edit or a reply: a pencil on the row of the file says one is being written there. You can write several at once. They are kept as long as the tab is open.
-- If the file loses the lines of a comment you are writing, the comment goes to its last line. If the file has no changes any more, the comment is under **Comments**.
+- A pencil on the row of a file says a comment is being written there. If the file loses the lines of that comment, the comment goes to its last line; if the file has no changes any more, the comment is under **Comments**.
 - **Viewed**, in the same header, marks a file you have read; the review bar counts them (*3/7 files viewed*). A file that changes again loses the mark.
 - Beside the files, **Files** lists the changed files with their number of comments, and **Comments** lists every comment, including those on files that no longer have changes.
 

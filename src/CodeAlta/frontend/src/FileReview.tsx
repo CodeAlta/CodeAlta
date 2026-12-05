@@ -18,6 +18,7 @@ import { reviewDeleter } from "./review/SubmitReviewForm";
 import { ReviewThreadCard } from "./review/ReviewThreadCard";
 import { textLines, threadsOnLines, wholeFile, type ReviewThread } from "./review/reviewThreads";
 import type { ReviewScope, ReviewsHub } from "./review/reviewsHub";
+import { createReviewDrafts } from "./review/reviewDrafts";
 import { useLineCommentLayer } from "./review/useLineCommentLayer";
 import { useMarkdownBlockComments } from "./review/useMarkdownBlockComments";
 import { useReviewActions, useReviewList, useReviewsHub } from "./review/useReviews";
@@ -131,8 +132,10 @@ export function FileReview({ epoch, scope, path, disabled = false, handle, onLea
     return done.ok;
   }
   const onAdd = hub && scope ? add : null;
-  const lineLayer = useLineCommentLayer({ editor: reading ? null : editor, path, threads: drawn, actions, onAdd, blocked, keys: !editable, modelKey: generation });
-  const blockLayer = useMarkdownBlockComments({ container: reading ? document : null, source: state.content, path, threads: drawn, actions, onAdd, blocked });
+  // A comment being written is the same one on the blocks of the rendered file and on the lines of its text.
+  const [drafts] = useState(createReviewDrafts);
+  const lineLayer = useLineCommentLayer({ editor: reading ? null : editor, path, threads: drawn, actions, onAdd, blocked, keys: !editable, modelKey: generation, drafts });
+  const blockLayer = useMarkdownBlockComments({ container: reading ? document : null, source: state.content, path, threads: drawn, actions, onAdd, blocked, drafts });
 
   // The keys of the source: Ctrl+S saves, Ctrl+K comments the line of the caret, Ctrl+N and Ctrl+P go from thread to
   // thread, Escape goes back. Handled on this instance: a command binding is shared by every editor on the page.

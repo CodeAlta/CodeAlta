@@ -44,6 +44,7 @@ import { ReviewBar } from "../review/ReviewBar";
 import { isPlanPath, threadCounts, threadsOnLines, type ReviewThread } from "../review/reviewThreads";
 import type { ReviewSessionChoice } from "../review/reviewSessions";
 import { reviewDeleter, reviewSubmitter, SubmitReviewButton } from "../review/SubmitReviewForm";
+import { createReviewDrafts } from "../review/reviewDrafts";
 import { useLineCommentLayer } from "../review/useLineCommentLayer";
 import { useMarkdownBlockComments } from "../review/useMarkdownBlockComments";
 import { useReviewActions, useReviewList, useReviewsHub } from "../review/useReviews";
@@ -402,11 +403,14 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
     return done.ok;
   }
   const reviewAdd = reviewScope ? addReview : null;
+  // The comments being written on the files of the editor: each stays with its file while another one is shown, and is
+  // the same one on the blocks of a preview and on the lines of the text.
+  const [reviewDrafts] = useState(createReviewDrafts);
   const lineLayer = useLineCommentLayer({ editor: showSurface && reviewPath !== null ? surfaceEditor : null, path: reviewPath, threads: reviewThreads, actions: reviewActions,
-    onAdd: reviewAdd, blocked: reviewBlocked });
+    onAdd: reviewAdd, blocked: reviewBlocked, drafts: reviewDrafts });
   const previewSource = previewText && previewText.path === activePath ? previewText.text : shownDocument?.text ?? "";
   const blockLayer = useMarkdownBlockComments({ container: reviewPath !== null && mode === "preview" && previewKind === "markdown" ? markdownBox : null, source: previewSource,
-    path: reviewPath ?? "", threads: reviewThreads, actions: reviewActions, onAdd: reviewAdd, blocked: reviewBlocked });
+    path: reviewPath ?? "", threads: reviewThreads, actions: reviewActions, onAdd: reviewAdd, blocked: reviewBlocked, drafts: reviewDrafts });
   // Ctrl+F in the preview of a Markdown file finds in it; in the text, the text editor finds.
   const previewFind = useFindInPage({ page: () => markdownBox, available: textReady && mode === "preview" && previewKind === "markdown" && !!markdownBox });
   function revealReview(thread: ReviewThread) {

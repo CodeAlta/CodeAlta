@@ -55,16 +55,18 @@ test("a Markdown file is reviewed block by block, and a review request is answer
     await t.test("a Shift-click on another block's + makes a range that covers both, and its card follows the table of its last line", async () => {
       await hover("9-9");
       await click(await inside(add));
-      await until(`${composer}?.getAttribute("aria-label") === "Comment on line 9 of plan.md"`);
+      await until(`${composer}?.getAttribute("aria-label") === "Comment on line 9 of plan.md" && document.activeElement === ${composer}`);
+      await type("The list");
       await hover("14-14");
       await click(await inside(add), shift);
       await until(`${composer}?.getAttribute("aria-label") === "Comment on lines 9 to 14 of plan.md"`, `${composer}?.getAttribute("aria-label")`);
       // Every block of the range is marked; the composer goes after the table.
       assert.deepEqual(await value(`[...document.querySelectorAll("#file [data-review-range]")].map(node => node.getAttribute("data-source-lines"))`), ["9-9", "10-10", "12-12", "14-14"]);
       assert.equal(await value(`${composer}.closest(".review-block-host").previousElementSibling.tagName`), "TABLE");
-      // The composer of the range keeps the keyboard.
+      // The comment extended to the range keeps the keyboard and what was written.
       await until(`document.activeElement === ${composer}`);
-      await type("The list and the table");
+      assert.equal(await value(`${composer}.value`), "The list");
+      await type(" and the table");
       await key("Enter", ctrl);
       await until(`!!document.querySelector('#file [data-thread-id="c2"]')`);
       assert.deepEqual((await added()).at(-1), { call: "add", path: "plan.md", startLine: 9, endLine: 14, body: "The list and the table", suggestion: null });

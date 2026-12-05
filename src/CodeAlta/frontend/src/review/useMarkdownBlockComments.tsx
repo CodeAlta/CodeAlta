@@ -4,6 +4,7 @@ import { Button } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { sourceBlocks, sourceLinesAttribute } from "../markdownSourceLines";
 import { useShellLanguage } from "../shellLanguage";
+import { createReviewDrafts, useReviewDrafts, type ReviewDraft, type ReviewDrafts } from "./reviewDrafts";
 import { blockCommented, blockRange, neighbourThread, orderThreads, placementBlock, textLines, type ReviewThread, type SourceBlock } from "./reviewThreads";
 import { ReviewCommentEditor, ReviewThreadCard, threadLabel, type ReviewThreadActions } from "./ReviewThreadCard";
 
@@ -28,6 +29,8 @@ export type MarkdownBlockCommentsOptions = Readonly<{
   onAdd: ((lines: Lines, body: string, suggestion: string | null) => Promise<boolean>) | null;
   /** Why a comment cannot be added now; null when it can. */
   blocked?: string | null;
+  /** The comments being written, which a host shares with the lines of the same file; the layer keeps its own otherwise. */
+  drafts?: ReviewDrafts | null;
 }>;
 
 export type MarkdownBlockComments = Readonly<{
@@ -42,7 +45,9 @@ export type MarkdownBlockComments = Readonly<{
   composing: boolean;
 }>;
 
-const composerKey = "\u0000composer";
+// The host of the editor of a draft: no thread has such an id.
+const composerKey = (draft: ReviewDraft) => `\u0000composer:${draft.id}`;
+const noComposers: readonly ReviewDraft[] = [];
 const editable = (target: EventTarget | null) => target instanceof HTMLElement && !!target.closest("input, textarea, select, [contenteditable=''], [contenteditable='true']");
 
 /** The blocks of the document, without those of the cards drawn into it. */
@@ -62,20 +67,29 @@ function cardPlace(element: HTMLElement): HTMLElement {
  * the block to change) and **Delete block** (a suggestion with no text). A commented block has a colored bar in
  * the gutter, and each thread is a card after the block that holds its last line. The document is rendered again
  * often (a file read again, a diagram drawn): the cards are kept in nodes of their own, put back after their
- * blocks each time the rendered elements change.
+ * blocks each time the rendered elements change. A comment being written is a draft of `drafts`: it stays when
+ * the container shows another file, and comes back with its text when its file shows again.
  */
-export function useMarkdownBlockComments({ container, source, path, threads, actions, onAdd, blocked = null }: MarkdownBlockCommentsOptions): MarkdownBlockComments {
+export function useMarkdownBlockComments({ container, source, path, threads, actions, onAdd, blocked = null, drafts: given = null }: MarkdownBlockCommentsOptions): MarkdownBlockComments {
   const { t } = useShellLanguage();
-  const [composer, setComposer] = useState<Lines | null>(null);
+  const [own] = useState(createReviewDrafts);
+  const drafts = given ?? own;
+  const written = useReviewDrafts(drafts);
+  // The new comments being written on blocks of this file. None shows while no comment can be added.
+  const canAdd = !!onAdd && !blocked;
+  const composers = useMemo(() => !canAdd ? noComposers : written.filter(draft => draft.kind === "new" && draft.path === path && draft.side === "new" && draft.startLine > 0),
+    [written, path, canAdd]);
   const [hovered, setHovered] = useState<Readonly<{ lines: SourceBlock; top: number; height: number }> | null>(null);
   const [bars, setBars] = useState<readonly Readonly<{ key: string; top: number; height: number; kind: "draft" | "thread" | "range" }>[]>([]);
   const hosts = useRef(new Map<string, HTMLDivElement>());
   const cards = useRef(new Map<string, HTMLElement>());
-  const composerBox = useRef<HTMLTextAreaElement | null>(null);
+  const boxes = useRef(new Map<string, HTMLTextAreaElement>());
+  // What Shift extends: the draft whose editor had the keyboard last, or the last block clicked. Both are of the file shown.
+  const extended = useRef<string | null>(null);
   const anchor = useRef<SourceBlock | null>(null);
   const placed = useMemo(() => orderThreads(threads.filter(thread => thread.path === path && thread.side === "new" && thread.startLine > 0)), [threads, path]);
-  const latest = useRef({ placed, composer, onAdd, blocked, hovered, source });
-  latest.current = { placed, composer, onAdd, blocked, hovered, source };
+  const latest = useRef({ placed, composers, onAdd, blocked, hovered, source });
+  latest.current = { placed, composers, onAdd, blocked, hovered, source };
   const able = () => !!latest.current.onAdd && !latest.current.blocked;
 
   function hostFor(key: string): HTMLDivElement {
@@ -96,7 +110,7 @@ export function useMarkdownBlockComments({ container, source, path, threads, act
     watchDocument.current();
     const blocks = documentBlocks(document);
     const items: { key: string; lines: Lines }[] = latest.current.placed.map(thread => ({ key: thread.id, lines: thread }));
-    if (latest.current.composer) items.push({ key: composerKey, lines: latest.current.composer });
+    for (const draft of latest.current.composers) items.push({ key: composerKey(draft), lines: draft });
     const groups = new Map<HTMLElement, HTMLDivElement[]>();
     for (const item of items) {
       const index = placementBlock(blocks, item.lines);
@@ -123,12 +137,12 @@ export function useMarkdownBlockComments({ container, source, path, threads, act
     };
     const next = [
       ...latest.current.placed.map(thread => { const at = span(thread); return at && { key: thread.id, kind: thread.state === "draft" ? "draft" as const : "thread" as const, ...at }; }),
-      ...latest.current.composer ? [(() => { const at = span(latest.current.composer!); return at && { key: composerKey, kind: "range" as const, ...at }; })()] : [],
+      ...latest.current.composers.map(draft => { const at = span(draft); return at && { key: composerKey(draft), kind: "range" as const, ...at }; }),
     ].filter((bar): bar is NonNullable<typeof bar> => !!bar);
     setBars(current => JSON.stringify(current) === JSON.stringify(next) ? current : next);
     // The blocks being commented are shown as one.
     for (const block of blocks) {
-      const inRange = !!latest.current.composer && blockCommented(block, latest.current.composer);
+      const inRange = latest.current.composers.some(draft => blockCommented(block, draft));
       if (inRange !== block.element.hasAttribute("data-review-range")) block.element.toggleAttribute("data-review-range", inRange);
     }
   }
@@ -162,24 +176,27 @@ export function useMarkdownBlockComments({ container, source, path, threads, act
     return () => { observer.disconnect(); sized.disconnect(); cancelAnimationFrame(frame); watchDocument.current = () => { }; };
   }, [container]);
   // The editor of a new comment takes the keyboard as soon as its node is after its block.
-  const wantFocus = useRef(false);
+  const wantFocus = useRef<string | null>(null);
   useLayoutEffect(() => {
     place();
-    const box = composerBox.current;
-    if (!wantFocus.current || !box?.isConnected) return;
-    wantFocus.current = false;
+    const box = wantFocus.current === null ? null : boxes.current.get(wantFocus.current);
+    if (!box?.isConnected) return;
+    wantFocus.current = null;
     box.scrollIntoView({ block: "nearest" });
     box.focus({ preventScroll: true });
   });
-  useEffect(() => { if (blocked) setComposer(null); }, [blocked]);
+  // An editor opened and left empty goes with the view of its file, and so does what Shift extends.
+  useEffect(() => () => { drafts.prune(path); extended.current = null; anchor.current = null; }, [drafts, path]);
   useEffect(() => () => { for (const host of hosts.current.values()) host.remove(); hosts.current.clear(); }, []);
 
+  // Opens the editor of a comment on lines, or gives the keyboard to the one already written there.
   function open(lines: Lines) {
     if (!able()) return;
-    const next = { startLine: Math.min(lines.startLine, lines.endLine), endLine: Math.max(lines.startLine, lines.endLine) };
-    wantFocus.current = true;
-    setComposer(next);
-    focusSoon(() => composerBox.current);
+    show(drafts.start({ path, side: "new", startLine: Math.min(lines.startLine, lines.endLine), endLine: Math.max(lines.startLine, lines.endLine) }).id);
+  }
+  function show(id: string) {
+    extended.current = id; wantFocus.current = id;
+    focusSoon(() => boxes.current.get(id) ?? null);
   }
   function focusSoon(find: () => HTMLElement | null, attempts = 12) {
     const element = find();
@@ -196,10 +213,13 @@ export function useMarkdownBlockComments({ container, source, path, threads, act
     target.focus({ preventScroll: false });
   }
   function clicked(lines: SourceBlock, extend: boolean) {
-    const from = extend ? (latest.current.composer ? { start: latest.current.composer.startLine, end: latest.current.composer.endLine } : anchor.current) : null;
+    // Shift extends the comment written last, with its text, or the last block clicked.
+    const draft = extend ? latest.current.composers.find(value => value.id === extended.current) ?? null : null;
+    const from = extend ? (draft ? { start: draft.startLine, end: draft.endLine } : anchor.current) : null;
     const range = from ? blockRange(from, lines) : lines;
     anchor.current = from ?? lines;
-    open({ startLine: range.start, endLine: range.end });
+    if (draft && able()) { drafts.move(draft.id, { startLine: range.start, endLine: range.end }); show(draft.id); }
+    else open({ startLine: range.start, endLine: range.end });
   }
   // The blocks of the selection of the page, when it is in the document.
   function selectedLines(): Lines | null {
@@ -266,7 +286,6 @@ export function useMarkdownBlockComments({ container, source, path, threads, act
     return () => { container.removeEventListener("pointermove", moved); container.removeEventListener("pointerleave", left); container.removeEventListener("keydown", typed); };
   }, [container]);
 
-  const canAdd = !!onAdd && !blocked;
   const gutter = container ? <div className="review-block-gutter" aria-hidden={!canAdd || !hovered}>
     {bars.map(bar => <span key={bar.key} className="review-block-bar" data-kind={bar.kind} style={{ top: bar.top, height: bar.height }} />)}
     {hovered && canAdd && <Button className="review-block-add" size="small" variant="minimal" style={{ top: hovered.top }}
@@ -276,23 +295,25 @@ export function useMarkdownBlockComments({ container, source, path, threads, act
     {hovered && !canAdd && blocked && <span className="review-block-blocked" style={{ top: hovered.top }} title={blocked}><AppIcon name="info" size={12} /></span>}
   </div> : null;
   const portals = !container ? null : <>
-    {placed.map(thread => createPortal(<ReviewThreadCard thread={thread} actions={actions} original={textLines(source, thread.startLine, thread.endLine)}
+    {placed.map(thread => createPortal(<ReviewThreadCard thread={thread} actions={actions} drafts={drafts} original={textLines(source, thread.startLine, thread.endLine)}
       cardRef={card => { if (card) cards.current.set(thread.id, card); else cards.current.delete(thread.id); }} onLeave={() => backToBlock(thread.endLine)} />,
       hostFor(thread.id), thread.id))}
-    {composer && onAdd && createPortal(<ReviewCommentEditor key={`${composer.startLine}-${composer.endLine}`} label={threadLabel(t, composer, path)} lines={composer}
-      editorRef={composerBox} original={textLines(source, composer.startLine, composer.endLine)} suggestButton={false}
+    {onAdd && composers.map(draft => { const key = composerKey(draft), kept = drafts.text(draft.id); return createPortal(<div onFocus={() => { extended.current = draft.id; }}><ReviewCommentEditor
+      label={threadLabel(t, draft, path)} lines={draft} autoFocus={false} editorRef={box => { if (box) boxes.current.set(draft.id, box); else boxes.current.delete(draft.id); }}
+      original={textLines(source, draft.startLine, draft.endLine)} suggestButton={false}
+      initialBody={kept.body} initialSuggestion={kept.suggestion} onDraft={(body, suggestion) => drafts.write(draft.id, { body, suggestion })}
       actions={controls => <>
         <Button size="small" variant="minimal" icon={<AppIcon name="edit" size={12} />} disabled={controls.saving} onClick={controls.suggest}>{t("Suggest edit")}</Button>
         <Button size="small" variant="minimal" icon={<AppIcon name="trash" size={12} />} disabled={controls.saving} title={t("Suggest deleting these lines")}
           onClick={() => controls.save("")}>{t("Delete block")}</Button>
       </>}
-      onCancel={() => { const line = composer.startLine; setComposer(null); backToBlock(line); }}
+      onCancel={() => { drafts.remove(draft.id); backToBlock(draft.startLine); }}
       onSave={async (body, suggestion) => {
-        const done = await onAdd(composer, body, suggestion);
-        if (done) { const line = composer.endLine; setComposer(null); requestAnimationFrame(() => backToBlock(line)); }
+        const done = await onAdd({ startLine: draft.startLine, endLine: draft.endLine }, body, suggestion);
+        if (done) { drafts.remove(draft.id); requestAnimationFrame(() => backToBlock(draft.endLine)); }
         return done;
-      }} />, hostFor(composerKey), composerKey)}
+      }} /></div>, hostFor(key), key); })}
   </>;
   return { gutter, portals, comment: lines => { const chosen = lines ?? selectedLines() ?? (hovered ? { startLine: hovered.lines.start, endLine: hovered.lines.end } : null); if (chosen) open(chosen); },
-    reveal, step, composing: composer !== null };
+    reveal, step, composing: composers.length > 0 };
 }
