@@ -113,14 +113,44 @@ public sealed class OfficeImoDocumentExporter : IArtifactExporter
         using var none = new HttpClient(new NoNetwork());
         // The profile of the library for a page nobody vouches for (an image only when the page holds it as data, no
         // linked style sheet, bounds on what it reads and decodes), with a client that reaches nothing and no folder to read from.
+        // Parse with HighFidelityPrint so @media print rules apply (e.g. showing all slides in a deck with page breaks
+        // and hiding screen-only HUD overlays) and editable-layout projection runs in paged mode instead of exceeding
+        // continuous image surface dimensions on long multi-page documents.
+        var parseOptions = HtmlConversionDocumentOptions.UntrustedDefaults;
+        parseOptions.Profile = HtmlConversionProfile.HighFidelityPrint;
+        var parsed = HtmlConversionDocument.Parse(page.Html, parseOptions);
         var options = HtmlWordExportOptions.UntrustedDefaults;
         options.HttpClient = none;
         cancellationToken.ThrowIfCancellationRequested();
-        using var word = HtmlConversionDocument.Parse(page.Html, null).ToWord(options, out OfficeConversionReport report);
-        cancellationToken.ThrowIfCancellationRequested();
-        word.Save(target);
+        WordDocument word;
+        OfficeConversionReport report;
+        try
+        {
+            word = parsed.ToWord(options, out report, cancellationToken);
+        }
+        catch (InvalidOperationException ex) when (options.ImportEditableLayoutRegions && IsLayoutProjectionLimitFailure(ex))
+        {
+            // A page whose positioned/paged layout still exceeds the layout engine's surface or page-count bounds
+            // converts cleanly in semantic document flow when editable layout projection is disabled.
+            var fallback = HtmlWordExportOptions.UntrustedDefaults;
+            fallback.HttpClient = none;
+            fallback.ImportEditableLayoutRegions = false;
+            word = parsed.ToWord(fallback, out report, cancellationToken);
+            losses.Add(new("export.docx.layout-simplified",
+                "Positioned or floating CSS layout exceeded Word layout projection bounds and was converted in semantic document flow."));
+        }
+
+        using (word)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            word.Save(target);
+        }
         Report(report, folder, losses);
     }
+
+    private static bool IsLayoutProjectionLimitFailure(InvalidOperationException exception)
+        => exception.Message.Contains("maximum image surface dimensions", StringComparison.OrdinalIgnoreCase)
+           || exception.Message.Contains("maximum page count", StringComparison.OrdinalIgnoreCase);
 
     // What the document does not keep, one line per kind of loss, the gravest first. A message of the converter names
     // no folder of this computer.
