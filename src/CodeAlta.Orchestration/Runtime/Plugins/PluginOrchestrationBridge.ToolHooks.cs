@@ -89,9 +89,22 @@ public sealed partial class PluginOrchestrationBridge
         // A plugin that pseudonymizes runs, and only the space of the session keeps it from this one: turning it on would
         // change nothing, giving it the space does. It is not asked for a boundary: it says itself that it gives some.
         var elsewhere = _adapter.GetApplicableActivePlugins(running, options with { SpaceId = null })
-            .FirstOrDefault(active => active.Instance is { GivesProviderBoundaries: true } && !applicable.Contains(active));
+            .FirstOrDefault(active => !applicable.Contains(active) && GivesBoundaries(active));
         return elsewhere is null ? null : throw new AgentProviderBoundaryException(
             $"This session is confidential, and the {elsewhere.Descriptor.DisplayName ?? elsewhere.Descriptor.TypeName} plugin is limited to other spaces: give it the space of this session in Settings > Plugins. Nothing was sent.");
+    }
+
+    // A plugin whose answer fails is not named: the session is told that no plugin pseudonymizes, and sends nothing.
+    private static bool GivesBoundaries(ActivePluginInstance active)
+    {
+        try
+        {
+            return active.Instance is { GivesProviderBoundaries: true };
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return false;
+        }
     }
 
     private sealed class PluginToolInterceptor(PluginOrchestrationBridge bridge, SessionToolHookScope scope) : AgentToolInterceptor

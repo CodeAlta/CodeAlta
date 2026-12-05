@@ -11,11 +11,11 @@ public sealed partial class SessionRuntimeService
         "The project of this session is pseudonymized and the Pseudonymizer plugin is off: turn it on in Settings > Plugins. Nothing was sent.";
 
     /// <summary>
-    /// What a session that is confidential while its project is not pseudonymized (it sent pseudonyms once, or comes from
+    /// What a session that is confidential while its project is not pseudonymized (its project was once, or it comes from
     /// a session that is confidential) tells the user when no plugin pseudonymizes: nothing was sent.
     /// </summary>
     internal const string SessionConfidentialPluginOffMessage =
-        "This session stays confidential, as it or the session it comes from was pseudonymized, and the Pseudonymizer plugin is off: turn it on in Settings > Plugins. Nothing was sent.";
+        "This session stays confidential, as its project or the session it comes from was pseudonymized, and the Pseudonymizer plugin is off: turn it on in Settings > Plugins. Nothing was sent.";
 
     /// <summary>What a session whose project configuration cannot be read tells the user: nothing was sent.</summary>
     internal const string ProjectConfigurationUnreadableMessage =

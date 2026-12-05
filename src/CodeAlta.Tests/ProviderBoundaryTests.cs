@@ -181,7 +181,7 @@ public sealed class ProviderBoundaryTests
     public async Task APluginLimitedToOtherSpaces_IsNamed_WhenASessionOfAnotherSpaceAsksForItsBoundary()
     {
         using var temp = TestTempDirectory.Create();
-        foreach (var type in new[] { typeof(BoundaryPlugin), typeof(RefusingPlugin) })
+        foreach (var type in new[] { typeof(BoundaryPlugin), typeof(RefusingPlugin), typeof(UnsurePlugin) })
         {
             var registry = new PluginContributionRegistry();
             var active = await ActivateAsync(type, registry, temp.Path);
@@ -202,7 +202,8 @@ public sealed class ProviderBoundaryTests
             }
             else
             {
-                // A plugin that does not say that it gives boundaries is not named: no plugin pseudonymizes, as far as the host knows.
+                // A plugin that does not say that it gives boundaries, or fails to say it, is not named: no plugin
+                // pseudonymizes, as far as the host knows.
                 Assert.IsNull(bridge.GetProviderBoundary(Session("home")));
             }
 
@@ -365,6 +366,13 @@ public sealed class ProviderBoundaryTests
         public const string Message = "The model of this project is not downloaded yet: download it from the status line. Nothing was sent.";
 
         public override IAgentProviderBoundary? GetProviderBoundary(PluginProviderBoundaryContext context) => throw new AgentProviderBoundaryException(Message);
+    }
+
+    // A plugin that fails where it says whether it gives boundaries.
+    [Plugin("unsure-fixture", DisplayName = "Unsure fixture")]
+    public sealed class UnsurePlugin : PluginBase
+    {
+        public override bool GivesProviderBoundaries => throw new InvalidOperationException("A fault of the plugin.");
     }
 
     // A plugin that fails where it should give a boundary.
