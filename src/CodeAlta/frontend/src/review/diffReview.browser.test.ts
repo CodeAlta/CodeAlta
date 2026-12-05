@@ -503,6 +503,25 @@ test("the review of the changes is written and shown in the diffs of the Changes
       assert.equal(await value(writing), "[true,false]");
     });
 
+    // The comments on the lines of such a file were drawn nowhere: only the Comments list had them.
+    await t.test("the Changes tab: a file with no text to compare any more shows the comments on its lines above it", async () => {
+      await reviewPanel();
+      const [onNew, onOld, whole] = await value<string[]>(`[${f}.put({ path: "a.txt", side: "new", startLine: 51, endLine: 51, body: "On a new line" }),
+        ${f}.put({ path: "a.txt", side: "old", startLine: 60, endLine: 61, body: "On old lines" }), ${f}.put({ path: "a.txt", side: "new", startLine: 0, endLine: 0, body: "On the file" })]`);
+      await until(`!!${panel}.querySelector('.changes-diff .review-zone [data-thread-id="${onNew}"]')?.offsetParent`);
+      await evaluate(`${f}.play({ binary: ["a.txt"] })`);
+      await clickOn(`${panel}.querySelector(".changes-refresh")`);
+      const notes = `[...${panel}.querySelectorAll(".changes-diff > .review-notes [data-thread-id]")].map(card => [card.dataset.threadId, card.querySelector(".review-card-head span").textContent])`;
+      // The whole file first, then by line; the old lines are named as such, with no column to go and see them in.
+      await until(`JSON.stringify(${notes}) === ${JSON.stringify(JSON.stringify([[whole, "whole file"], [onNew, "line 51"], [onOld, "lines 60–61 (old)"]]))}`, `[${notes}, ${panel}.querySelector(".changes-diff")?.textContent]`, testLimit(10_000));
+      assert.equal(await value(`!!${panel}.querySelector(".review-notes-old")`), false);
+      assert.match(await value<string>(`${panel}.querySelector(".changes-diff .changes-empty")?.textContent ?? ""`), /Binary file/);
+      // A comment of the list is shown there.
+      await clickOn(`[...${panel}.querySelectorAll(".changes-side-view")].find(tab => tab.textContent.startsWith("Comments"))`);
+      await clickOn(`${panel}.querySelector('.changes-comments [data-thread-row="${onOld}"]')`);
+      await until(`document.activeElement?.dataset?.threadId === "${onOld}" && !!document.activeElement.closest(".changes-diff > .review-notes")`, active);
+    });
+
     await t.test("the Changes tab: a comment being written in a region the diff folds away shows when its file is shown again", async () => {
       await reviewPanel();
       // Line 200 of a.txt is folded away: a comment of the list unfolds it, and another one is started on the line after.

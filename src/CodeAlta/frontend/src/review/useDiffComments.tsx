@@ -56,8 +56,9 @@ export const ChangesReviewContext = createContext<ChangesReviewValue | null>(nul
 /**
  * The comments of one file of a diff: a line layer on each side (the old side only side by side, since in one column
  * Monaco gives removed lines no line of their own), or on the one side of a file that is new or gone, and the notes
- * above the diff for what no line holds: comments on the whole file, and those of the old side while the diff is in
- * one column. An outdated thread is drawn on the lines the host found for it. `unfold` shows a line of a side, unfolding a hidden region, before its thread is shown.
+ * above the diff for what no line holds: comments on the whole file, those of the old side while the diff is in one
+ * column, and every comment of a file that has no text to draw (`unshown`). An outdated thread is drawn on the lines the
+ * host found for it. `unfold` shows a line of a side, unfolding a hidden region, before its thread is shown.
  * The comments being written are drafts of the review: they are drawn where a thread on their lines would be.
  */
 export function useDiffComments({ editors, single = null, inline, path, unshown = false, unfold, review: given }: {
@@ -67,7 +68,7 @@ export function useDiffComments({ editors, single = null, inline, path, unshown 
   single?: Readonly<{ editor: monaco.editor.ICodeEditor | null; side: DiffSide }> | null;
   inline: boolean;
   path: string;
-  /** The file is read and has no text to draw (binary, too large, unreadable): what is being written on its lines is in the notes. */
+  /** The file is read and has no text to draw (binary, too large, unreadable): the comments on its lines, written or being written, are in the notes. */
   unshown?: boolean;
   unfold?: ((side: DiffSide, line: number) => void) | null;
   /** The review, for a host that provides the context itself; the context's otherwise. */
@@ -94,14 +95,17 @@ export function useDiffComments({ editors, single = null, inline, path, unshown 
     onAdd: add && ((lines, body, suggestion) => add(path, "old", lines, body, suggestion)), blocked, drafts });
   const newLayer = useLineCommentLayer({ editor: review ? newEditor : null, path, side: "new", threads: newThreads, actions: review?.actions ?? null,
     onAdd: add && ((lines, body, suggestion) => add(path, "new", lines, body, suggestion)), blocked, drafts });
-  // What no line of the diff holds: the whole file, the old side in one column (or of a file shown alone that has only its new side).
-  const apart = useMemo(() => orderThreads(threads).filter(thread => thread.path === path && thread.state !== "resolved"
-    && (wholeFile(thread) || thread.side === "old" && !oldEditor || thread.side === "new" && !newEditor && !!single)), [threads, path, oldEditor, newEditor, single]);
-  const hiddenOld = apart.filter(thread => thread.side === "old" && !wholeFile(thread));
+  // What no line of the diff holds: the whole file, a file that has no text to draw, the old side in one column (or of a
+  // file shown alone that has only its new side).
+  const noLine = useMemo(() => (place: Readonly<{ side: DiffSide; startLine: number; endLine: number }>) => wholeFile(place) || unshown
+    || place.side === "old" && !oldEditor || place.side === "new" && !newEditor && !!single, [unshown, oldEditor, newEditor, single]);
+  const apart = useMemo(() => orderThreads(threads).filter(thread => thread.path === path && thread.state !== "resolved" && noLine(thread)), [threads, path, noLine]);
+  // The threads of the old side that two columns would draw: a file without a text has no column to show.
+  const hiddenOld = unshown ? noThreads : apart.filter(thread => thread.side === "old" && !wholeFile(thread));
   // The new comments being written that no line of the diff holds, as for the threads. One left empty goes with the
   // view of its file: the layers drop it.
-  const composers = useMemo(() => !add || blocked ? noDrafts : written.filter(draft => draft.kind === "new" && draft.path === path
-    && (wholeFile(draft) || unshown || draft.side === "old" && !oldEditor || draft.side === "new" && !newEditor && !!single)), [written, path, add, blocked, unshown, oldEditor, newEditor, single]);
+  const composers = useMemo(() => !add || blocked ? noDrafts : written.filter(draft => draft.kind === "new" && draft.path === path && noLine(draft)),
+    [written, path, add, blocked, noLine]);
   // A comment on the whole file is on the side the file exists on: the old one for a file that is gone.
   const fileSide: DiffSide = single?.side ?? "new";
 
