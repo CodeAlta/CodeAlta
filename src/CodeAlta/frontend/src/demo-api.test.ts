@@ -95,15 +95,26 @@ test("browser demo answers the model tiers as a host where none is set, and keep
   }
 
   // A space that saves tiers has its own, until it uses the global ones again; the fallback and Adaptive are kept too.
-  const fallback = { enabled: true, onQuota: true, onUnavailable: false, resume: false, maxResumes: 5 };
+  const global = (await globalConfig.modelTiers({ expectedEpoch: "epoch", spaceId: null, sessionId: null })).fallback!;
   const tiers = [{ tier: "quick", targets: [{ providerKey: "codex", modelId: "gpt-6.1", reasoning: ["Low"] }], choice: null }];
-  const own = await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: "work", useGlobal: false, tiers, fallback });
-  assert.deepEqual([own.status, own.source, own.tiers[0].targets[0].modelId, own.fallback?.enabled], ["ok", "space", "gpt-6.1", true]);
-  assert.equal((await globalConfig.modelTiers({ expectedEpoch: "epoch", spaceId: null, sessionId: null })).tiers.every(list => list.targets.length === 0), true, "the global tiers are not the space's");
-  assert.equal((await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: "work", useGlobal: true, tiers: [], fallback })).source, "global");
+  const read = (spaceId: string | null) => globalConfig.modelTiers({ expectedEpoch: "epoch", spaceId, sessionId: null });
+  const own = await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: "work", useGlobal: false, tiers, fallback: global });
+  assert.deepEqual([own.status, own.source, own.tiers[0].targets[0].modelId, own.fallback?.enabled], ["ok", "space", "gpt-6.1", false]);
+  assert.equal((await read(null)).tiers.every(list => list.targets.length === 0), true, "the global tiers are not the space's");
+  // As on the host, the space follows the global fallback until it saves one that differs, which is then its own.
+  await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: null, useGlobal: false, tiers: (await read(null)).tiers, fallback: { ...global, enabled: true } });
+  assert.equal((await read("work")).fallback?.enabled, true, "the fallback of the space follows the global one");
+  await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: "work", useGlobal: false, tiers, fallback: { ...global, enabled: true, resume: true } });
+  await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: null, useGlobal: false, tiers: (await read(null)).tiers, fallback: global });
+  assert.deepEqual([(await read("work")).fallback?.enabled, (await read("work")).fallback?.resume, (await read(null)).fallback?.enabled], [true, true, false]);
+  assert.equal((await globalConfig.saveModelTiers({ expectedEpoch: "epoch", spaceId: "work", useGlobal: true, tiers: [], fallback: global })).source, "global");
+  // Adaptive is ready once it has a level.
   const adaptive = { level: "medium", levels: [{ level: "medium", model: tiers[0].targets[0], critics: [], choice: null, criticNames: null }] };
-  assert.deepEqual((await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive })).adaptive, adaptive);
-  assert.equal((await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive: null })).adaptive, null);
+  const set = await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive });
+  assert.deepEqual([set.adaptive, set.adaptiveReady], [adaptive, true]);
+  assert.equal((await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive: { level: "medium", levels: [] } })).adaptiveReady, false);
+  const off = await globalConfig.saveAdaptive({ expectedEpoch: "epoch", adaptive: null });
+  assert.deepEqual([off.adaptive, off.adaptiveReady], [null, false]);
 });
 
 test("a listing keeps the entries that are color schemes", () => {

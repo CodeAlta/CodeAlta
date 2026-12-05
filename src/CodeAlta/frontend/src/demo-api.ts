@@ -360,23 +360,34 @@ const demoAttribution = Object.freeze({ status: "unavailable", coAuthor: true, c
 
 // The demo keeps the model tiers in memory, as a host where none is set yet: Settings > Models, the page of a space and
 // the composers read them, and what they save is kept until the page loads again.
-type DemoTiers = Pick<GlobalConfigSaveModelTiersRequest, "tiers" | "fallback">;
-const demoTiers = new Map<string, DemoTiers>([["", { tiers: ["complex", "standard", "quick"].map(tier => ({ tier, targets: [], choice: null })),
-  fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 } }]]);
+type DemoFallback = GlobalConfigSaveModelTiersRequest["fallback"];
+// The fallback of a space is null while it follows the global one.
+type DemoTiers = Readonly<{ tiers: GlobalConfigSaveModelTiersRequest["tiers"]; fallback: DemoFallback | null }>;
+let demoGlobalTiers: Readonly<{ tiers: GlobalConfigSaveModelTiersRequest["tiers"]; fallback: DemoFallback }> = {
+  tiers: ["complex", "standard", "quick"].map(tier => ({ tier, targets: [], choice: null })),
+  fallback: { enabled: false, onQuota: true, onUnavailable: true, resume: false, maxResumes: 5 } };
+const demoSpaceTiers = new Map<string, DemoTiers>();
 let demoAdaptive: AdaptiveSetting | null = null;
-// The tiers of a space are its own once it saved some; the global ones otherwise, as for a session.
+// The tiers of a space are its own once it saved some, the global ones otherwise. The demo does not know the space of a
+// session: a session reads the global ones. Adaptive is ready once it has a level, whatever its providers.
 function demoTierReply(spaceId: string | null): GlobalConfigModelTiersResponse {
-  const own = spaceId ? demoTiers.get(spaceId) : undefined;
-  return { status: "ok", message: null, source: own ? "space" : "global", spaceId, pending: false, ...(own ?? demoTiers.get("")!),
-    adaptive: demoAdaptive, adaptiveReady: false, adaptiveProposal: null };
+  const own = spaceId ? demoSpaceTiers.get(spaceId) : undefined;
+  return { status: "ok", message: null, source: own ? "space" : "global", spaceId, pending: false,
+    tiers: (own ?? demoGlobalTiers).tiers, fallback: own?.fallback ?? demoGlobalTiers.fallback,
+    adaptive: demoAdaptive, adaptiveReady: (demoAdaptive?.levels.length ?? 0) > 0, adaptiveProposal: null };
 }
 
 // The demo has no host configuration file: the editor reports itself unavailable.
 export const globalConfig = Object.freeze({
   modelTiers: async (request: GlobalConfigModelTiersRequest) => demoTierReply(request.spaceId),
   saveModelTiers: async (request: GlobalConfigSaveModelTiersRequest) => {
-    if (request.spaceId && request.useGlobal) demoTiers.delete(request.spaceId);
-    else demoTiers.set(request.spaceId ?? "", { tiers: request.tiers, fallback: request.fallback });
+    if (!request.spaceId) demoGlobalTiers = { tiers: request.tiers, fallback: request.fallback };
+    else if (request.useGlobal) demoSpaceTiers.delete(request.spaceId);
+    else {
+      // As the host: the fallback of a space stays the global one until it is saved different from it.
+      const own = demoSpaceTiers.get(request.spaceId)?.fallback != null || JSON.stringify(request.fallback) !== JSON.stringify(demoGlobalTiers.fallback);
+      demoSpaceTiers.set(request.spaceId, { tiers: request.tiers, fallback: own ? request.fallback : null });
+    }
     return demoTierReply(request.spaceId);
   },
   saveAdaptive: async (request: GlobalConfigSaveAdaptiveRequest) => { demoAdaptive = request.adaptive; return demoTierReply(null); },
