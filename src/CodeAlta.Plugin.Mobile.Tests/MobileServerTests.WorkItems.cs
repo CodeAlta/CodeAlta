@@ -97,6 +97,18 @@ public sealed partial class MobileServerTests
 
         Assert.AreEqual(1, fixture.Alta.CallsOf("session create").Length);
         Assert.AreEqual(1, fixture.Alta.CallsOf("task give").Length);
+
+        // The item was released since (Back to Inbox on the computer) and can be started again: the first request, made once
+        // more, still gives it to nobody a second time, and answers its session. A new request starts it anew.
+        given = false;
+        fixture.Client.DefaultRequestHeaders.Add("X-Alta-Request-Id", "3c113744-8e75-491c-a87c-e22b228cc987");
+        using var replayed = await fixture.PostAsync($"/api/work/p1/task/{Task}/start", new JsonObject { ["tier"] = "standard" });
+        Assert.AreEqual("new-1", (string?)JsonNode.Parse(await replayed.Content.ReadAsStringAsync())!["id"]);
+        Assert.AreEqual((1, 1), (fixture.Alta.CallsOf("session create").Length, fixture.Alta.CallsOf("task give").Length));
+        fixture.Client.DefaultRequestHeaders.Remove("X-Alta-Request-Id");
+        using var anew = await fixture.PostAsync($"/api/work/p1/task/{Task}/start", new JsonObject { ["tier"] = "standard" });
+        Assert.AreEqual(HttpStatusCode.OK, anew.StatusCode);
+        Assert.AreEqual((2, 2), (fixture.Alta.CallsOf("session create").Length, fixture.Alta.CallsOf("task give").Length));
     }
 
     [TestMethod]

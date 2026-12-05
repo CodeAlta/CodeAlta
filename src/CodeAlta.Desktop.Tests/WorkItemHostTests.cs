@@ -405,15 +405,50 @@ public sealed class WorkItemHostTests
         Assert.AreEqual(("ok", "new-session"), (started.Status, started.SessionId));
         Assert.AreEqual(("pending", "new-session"), ((await RowAsync(inTab)).Status, (await RowAsync(inTab)).Runner));
 
-        // Do it in this session: the same, for the session that shows it.
-        var given = await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", here, "start_here", SessionId: "session-of-the-user"), default);
-        Assert.AreEqual("ok", given.Status);
+        // Do it in this session: the page gets the prompt and sends it, and the session may refuse it, so only the session is
+        // recorded. A refusal releases it, and the task is where it was.
+        Assert.AreEqual("ok", (await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", here, "start_here", SessionId: "session-of-the-user"), default)).Status);
+        Assert.AreEqual(("later", "session-of-the-user"), ((await RowAsync(here)).Status, (await RowAsync(here)).Runner));
+        Assert.AreEqual("ok", (await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", here, "release"), default)).Status);
+        Assert.AreEqual(("later", (string?)null), ((await RowAsync(here)).Status, (await RowAsync(here)).Runner), "a refused prompt leaves the task in the backlog");
+        // Taken, the page says that the work started: the same as in a new session.
+        Assert.AreEqual("ok", (await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", here, "start_here", SessionId: "session-of-the-user"), default)).Status);
+        Assert.AreEqual("invalid_request", (await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", here, "started"), default)).Status);
+        Assert.AreEqual("ok", (await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", here, "started", SessionId: "session-of-the-user"), default)).Status);
         Assert.AreEqual(("pending", "session-of-the-user"), ((await RowAsync(here)).Status, (await RowAsync(here)).Runner));
 
         // A start that was refused starts nothing: the task stays where it was.
         starter.Problem = "No model provider is enabled.";
         Assert.AreEqual("refused", (await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", refused, "start_session"), default)).Status);
         Assert.AreEqual(("later", (string?)null), ((await RowAsync(refused)).Status, (await RowAsync(refused)).Runner));
+
+        // A task whose file cannot be written still says that it is set aside: its session has it, and the user is told, since
+        // it is then still offered to start.
+        var stuck = Later("Cannot be written");
+        var file = fixture.Items.GetTask(fixture.Project, stuck)!.Path;
+        var folder = Path.GetDirectoryName(file)!;
+        var mode = OperatingSystem.IsWindows() ? default : File.GetUnixFileMode(folder);
+        if (OperatingSystem.IsWindows()) File.SetAttributes(file, FileAttributes.ReadOnly);
+        else File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            // Where nothing keeps the file from being replaced (an administrator), there is nothing to check.
+            if (!fixture.Items.SetTaskStatus(fixture.Project, stuck, WorkTaskStatus.Later) || fixture.Items.SetTaskStatus(fixture.Project, stuck, WorkTaskStatus.Pending))
+            {
+                Assert.Inconclusive("The file of the task could be written although it was protected.");
+            }
+
+            starter.Problem = null;
+            var told = await rpc.ActAsync(new(Epoch, fixture.Project.Id, "task", stuck, "start_session"), default);
+            Assert.AreEqual(("refused", "new-session"), (told.Status, told.SessionId));
+            StringAssert.Contains(told.Message, "could not be written");
+            Assert.AreEqual(("later", "new-session"), ((await RowAsync(stuck)).Status, (await RowAsync(stuck)).Runner));
+        }
+        finally
+        {
+            if (OperatingSystem.IsWindows()) File.SetAttributes(file, FileAttributes.Normal);
+            else File.SetUnixFileMode(folder, mode);
+        }
 
         // A plan keeps the status its file says: its session alone says that it is carried out.
         starter.Problem = null;
@@ -664,6 +699,22 @@ public sealed class WorkItemHostTests
         Assert.AreEqual(AltaExitCodes.Success, listed, text);
         CollectionAssert.AreEqual(new[] { mine }, Of(records, "alta.task").Select(static record => Text(record, "id")).ToArray());
         Assert.AreEqual(AltaExitCodes.Success, (await fixture.Run(["task", "later", mine, "--project", fixture.Project.Id], caller: phone)).Code);
+
+        // By the id of its list alone, at any time after: what an agent writes in its place (a short id, the name or the path
+        // of the file, another case) names nothing for the phone, which would act on whatever such a reference names by then.
+        foreach (var reference in (string[])[mine[^4..], mine + ".md", $".alta/tasks/{mine}.md", mine.ToUpperInvariant()])
+        {
+            Assert.AreEqual(AltaExitCodes.NotFound, (await fixture.Run(["task", "show", reference, "--project", fixture.Project.Id], caller: phone)).Code, reference);
+            Assert.AreEqual(AltaExitCodes.NotFound, (await fixture.Run(["task", "dismiss", reference, "--project", fixture.Project.Id], caller: phone)).Code, reference);
+        }
+
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(WorkItemFiles.PlansDirectory(fixture.Project.ProjectPath)).FullName, "release.md"), "---\ntitle: The release\nstatus: draft\n---\n# The release\n");
+        Assert.AreEqual(AltaExitCodes.Success, (await fixture.Run(["plan", "show", "release", "--project", fixture.Project.Id], caller: phone)).Code);
+        Assert.AreEqual(AltaExitCodes.NotFound, (await fixture.Run(["plan", "status", "release.md", "done", "--project", fixture.Project.Id], caller: phone)).Code);
+        Assert.AreEqual(WorkPlanStatus.Draft, fixture.Items.GetPlan(fixture.Project, "release")!.Status);
+        Assert.IsNotNull(fixture.Items.GetTask(fixture.Project, mine));
+        // An agent of the project still names the task as it likes.
+        Assert.AreEqual(mine, Text(await fixture.One("alta.task", ["task", "show", mine[^4..]]), "id"));
 
         // A project of no space of the plugin: every command says so, whatever it would do, and nothing changes.
         foreach (var command in (string[][])[["task", "list"], ["task", "show", theirs], ["task", "dismiss", theirs], ["task", "give", theirs, "--session", "s"], ["plan", "list"], ["plan", "status", "x", "done"]])

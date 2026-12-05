@@ -41,12 +41,13 @@ public static class CheckoutPaths
             for (var current = Path.TrimEndingDirectorySeparator(path); Path.GetDirectoryName(current) is { } parent; current = parent)
             {
                 var name = Path.GetFileName(current);
-                if (!name.Any(char.IsLetter) || !Path.Exists(current)) continue;
+                // A name is written in another case only when a letter of it has two: `项目` says nothing of the volume.
+                var other = string.Concat(name.Select(static character => char.IsUpper(character) ? char.ToLowerInvariant(character) : char.ToUpperInvariant(character)));
+                if (string.Equals(other, name, StringComparison.Ordinal) || !Path.Exists(current)) continue;
                 // Two entries side by side whose names differ only in case: the volume tells them apart.
                 var names = Directory.EnumerateFileSystemEntries(parent, name, new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive, AttributesToSkip = 0 })
                     .Select(Path.GetFileName).ToArray();
                 if (names.Length != 1) return StringComparer.Ordinal;
-                var other = string.Concat(name.Select(static character => char.IsUpper(character) ? char.ToLowerInvariant(character) : char.ToUpperInvariant(character)));
                 return Path.Exists(Path.Combine(parent, other)) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             }
         }
@@ -56,6 +57,24 @@ public static class CheckoutPaths
         }
 
         return StringComparer.Ordinal;
+    }
+
+    /// <summary>
+    /// Gets whether two full paths name the same folder, as they are written: the same names, or names that differ by their
+    /// case only on a volume that does not tell case apart (<see cref="ComparerOf"/>). <c>/work/Repo</c> is another folder
+    /// than <c>/work/repo</c> on Linux, and the same one on Windows.
+    /// </summary>
+    /// <param name="path">A full path.</param>
+    /// <param name="other">Another full path.</param>
+    /// <returns>True for one folder. Links are not followed: <see cref="Physical"/> does that.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static bool Same(string path, string other)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(other);
+        var (left, right) = (Path.TrimEndingDirectorySeparator(path), Path.TrimEndingDirectorySeparator(other));
+        return string.Equals(left, right, StringComparison.Ordinal)
+            || string.Equals(left, right, StringComparison.OrdinalIgnoreCase) && ReferenceEquals(ComparerOf(left), StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Gets whether a path is a folder or inside it, both full and physical, compared with <paramref name="comparer"/>.</summary>

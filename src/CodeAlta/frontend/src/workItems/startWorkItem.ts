@@ -44,7 +44,11 @@ export async function startWorkItem(host: WorkStartHost, item: WorkItem, start: 
   }
   const busy = host.composer("state", session.id).state?.busy ?? false;
   const accepted = await awaitComposerAdmission(() => host.composer(busy ? "enqueue" : "send", session.id, prepared.prompt, prepared.agentPromptId));
-  if (accepted === true) return true;
+  if (accepted === true) {
+    // The session took the prompt: the work started, as in a new session, and a task that was set aside waits again.
+    await host.hub.act(item, "started", { sessionId: session.id });
+    return true;
+  }
   if (accepted === null) {
     host.refuse("The prompt may have been sent. Check the session before trying again.", null);
     return false;

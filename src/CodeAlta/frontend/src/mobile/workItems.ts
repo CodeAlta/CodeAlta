@@ -124,10 +124,10 @@ export function workItemLink(href: string | null | undefined): Readonly<{ kind: 
 export function linksProjectItem(link: Readonly<{ folder: string }>, session: Readonly<{ worktree?: string | null }>, projectPath: string | null | undefined): boolean {
   if (link.folder === "") return !session.worktree;
   if (!projectPath) return false;
+  // The folder as the computer writes it, whatever its separators. Its case counts: the page cannot ask the disk whether two
+  // spellings are one folder, and a link that is not known to be the item opens as a file.
   const plain = (path: string) => path.replace(/\\/gu, "/").replace(/\/+$/u, "");
-  const [linked, project] = [plain(link.folder), plain(projectPath)];
-  // A path of Windows names a folder whatever its case.
-  return /^[a-z]:\//iu.test(project) ? linked.toLowerCase() === project.toLowerCase() : linked === project;
+  return plain(link.folder) === plain(projectPath);
 }
 
 /** The day an item was created, as a card says it: the day and the month, with the year when it is not this one. */

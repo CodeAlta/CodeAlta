@@ -75,8 +75,9 @@ test("only a file in the folder of the project is the item of the project: one o
   assert.equal(linksProjectItem(link(".alta/plans/x.md"), { worktree: null }, "C:\\code\\parser"), true);
   assert.equal(linksProjectItem(link(".alta/plans/x.md"), {}, null), true);
   assert.equal(linksProjectItem(link(".alta/plans/x.md"), { worktree: "rosy-kingfisher" }, "C:\\code\\parser"), false);
-  // A whole path: the folder of the project itself, however its separators and its case are written on Windows.
-  assert.equal(linksProjectItem(link("c:/code/Parser/.alta/tasks/x.md"), { worktree: "rosy-kingfisher" }, "C:\\code\\parser\\"), true);
+  // A whole path: the folder of the project itself, however its separators are written. Another case may be another folder.
+  assert.equal(linksProjectItem(link("C:/code/parser/.alta/tasks/x.md"), { worktree: "rosy-kingfisher" }, "C:\\code\\parser\\"), true);
+  assert.equal(linksProjectItem(link("c:/code/Parser/.alta/tasks/x.md"), {}, "C:\\code\\parser"), false);
   assert.equal(linksProjectItem(link("/home/me/parser/.alta/tasks/x.md"), {}, "/home/me/parser"), true);
   assert.equal(linksProjectItem(link("/home/me/Parser/.alta/tasks/x.md"), {}, "/home/me/parser"), false);
   // The same id in another project, in a worktree, or when the folder of the project is not known.

@@ -1793,6 +1793,7 @@ export function startMobile(window: Window & typeof globalThis) {
       newNote.textContent = "";
       taskNames.delete(route.projectId);
       if (created.sendError) pendingNotes.set(key, `Created, but the ${route.kind} was not given to it: ${created.sendError}`);
+      else if (created.warning) pendingNotes.set(key, created.warning);
       scheduleListRead(0);
       window.location.hash = sessionHash(key);
     } catch (error) {

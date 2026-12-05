@@ -88,7 +88,7 @@ internal sealed partial class MobileApi
         var result = await MobileAlta.RunAsync(alta, command, null, CancellationToken.None).ConfigureAwait(false);
         if (result.Error is not null) return new JsonObject { ["ok"] = false, ["error"] = result.Error };
         // A task that is done or dismissed, and a plan that is done, are deleted unless the settings keep them.
-        var after = await ReadWorkItemAsync(shown.Project.Id, kind, itemId, cancellationToken, same: true).ConfigureAwait(false);
+        var after = await ReadWorkItemAsync(shown.Project.Id, kind, itemId, cancellationToken).ConfigureAwait(false);
         return new JsonObject
         {
             ["ok"] = true, ["error"] = null,
@@ -105,7 +105,7 @@ internal sealed partial class MobileApi
     internal async Task<JsonObject?> StartWorkItemAsync(string projectId, string kind, string id, JsonObject body, CancellationToken cancellationToken)
     {
         if (UnknownTier(body)) return Error("Unknown tier.");
-        // The item as alta names it: one start of an item is one, whatever the phone named it by.
+        // The item, in its project as the phone sees it: what one start of it is told apart by.
         if (await ReadWorkItemAsync(projectId, kind, id, cancellationToken).ConfigureAwait(false) is not { } named) return null;
         var itemId = MobileAlta.Text(named.Record, "id")!;
         var start = $"{named.Project.Id}\n{kind}\n{itemId}";
@@ -116,7 +116,7 @@ internal sealed partial class MobileApi
         {
             // Read again, now that no other start runs: one that just ended gave the item to its session. Everything is checked
             // before the session is created, so that a refusal leaves no empty session behind.
-            if (await ReadWorkItemAsync(named.Project.Id, kind, itemId, cancellationToken, same: true).ConfigureAwait(false) is not { } shown) return null;
+            if (await ReadWorkItemAsync(named.Project.Id, kind, itemId, cancellationToken).ConfigureAwait(false) is not { } shown) return null;
             var item = await DescribeWorkItemAsync(shown.Project, kind, shown.Record, cancellationToken).ConfigureAwait(false);
             if ((string?)item["stage"] is "running") return Error("A session already carries it out.");
             if ((string?)item["stage"] is "closed") return Error("It is closed: reopen it first.");
@@ -136,7 +136,9 @@ internal sealed partial class MobileApi
             }, (_workStarts, start), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             var given = await WithinPatienceAsync(give).ConfigureAwait(false);
             if (given is null) return new JsonObject { ["id"] = sessionId, ["pending"] = true, ["error"] = null };
-            return new JsonObject { ["id"] = sessionId, ["sendError"] = given.Error, ["error"] = null };
+            // The session has the item, and alta may say that the file of the item could not be written.
+            var warning = MobileAlta.Text(given.OfType($"alta.{kind}.given").FirstOrDefault(), "warning");
+            return new JsonObject { ["id"] = sessionId, ["sendError"] = given.Error, ["warning"] = warning, ["error"] = null };
         }
         finally
         {
@@ -146,17 +148,16 @@ internal sealed partial class MobileApi
     }
 
     // An item of a project the phone sees, as `show` gives it; null for a project of another space, or one that has no such item.
-    // `same` reads an item again by its own id, to see what became of it: once its file is gone, what that id would name as a
-    // reference (another item, by the name of its file) is not the item, and nothing is answered.
-    private async Task<(MobileProject Project, JsonObject Record)?> ReadWorkItemAsync(string projectId, string kind, string id, CancellationToken cancellationToken, bool same = false)
+    // The phone names an item by the id its list gave: alta answers it with that item or with none (it resolves no reference
+    // for the phone), and an answer for another id is not the item.
+    private async Task<(MobileProject Project, JsonObject Record)?> ReadWorkItemAsync(string projectId, string kind, string id, CancellationToken cancellationToken)
     {
         if (kind is not ("task" or "plan") || !IsWorkItemId(id) || !IsId(projectId)) return null;
         var (projects, _) = await ReadProjectsAsync(cancellationToken).ConfigureAwait(false);
         if (projects.FirstOrDefault(known => string.Equals(known.Id, projectId, StringComparison.OrdinalIgnoreCase)) is not { } project) return null;
         var result = await MobileAlta.RunLongAsync(alta, [kind, "show", id, "--project", project.Id], MaximumWorkItemBytes, cancellationToken).ConfigureAwait(false);
         var record = result.OfType("alta." + kind).FirstOrDefault();
-        // The id of the record is the one of the item from here on: a task is also named by its short id.
-        return record is not null && MobileAlta.Text(record, "id") is { } shown && IsWorkItemId(shown) && (!same || string.Equals(shown, id, StringComparison.Ordinal))
+        return record is not null && string.Equals(MobileAlta.Text(record, "id"), id, StringComparison.Ordinal)
             && string.Equals(MobileAlta.Text(record, "projectId"), project.Id, StringComparison.OrdinalIgnoreCase) ? (project, record) : null;
     }
 

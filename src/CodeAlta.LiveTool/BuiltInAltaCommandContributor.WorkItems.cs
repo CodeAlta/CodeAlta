@@ -361,7 +361,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         var worktree = CallerWorktree(context, project);
-        if (FindPlan(items, project, itemId, worktree) is not { } plan || items.ReadMarkdown(project, kind, plan.Id, MaximumWorkItemMarkdown, worktree) is not { } text)
+        if (FindPlan(context, items, project, itemId, worktree) is not { } plan || items.ReadMarkdown(project, kind, plan.Id, MaximumWorkItemMarkdown, worktree) is not { } text)
         {
             return WorkItemNotFound(context, kind, itemId);
         }
@@ -561,7 +561,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         var worktree = CallerWorktree(context, project);
-        if (FindPlan(items, project, planId, worktree) is not { } named)
+        if (FindPlan(context, items, project, planId, worktree) is not { } named)
         {
             return WorkItemNotFound(context, WorkItemKinds.Plan, planId);
         }
@@ -633,7 +633,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             return exitCode;
         }
 
-        if (FindPlan(items, project, planId) is not { } plan)
+        if (FindPlan(context, items, project, planId) is not { } plan)
         {
             return WorkItemNotFound(context, WorkItemKinds.Plan, planId);
         }
@@ -712,7 +712,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         // A plan is the one of the checkout the session works in when that checkout has it, as `alta plan show` reads it there.
-        if (kind == WorkItemKinds.Plan && FindPlan(items, project, itemId, session.WorktreeDirectory) is { } plan)
+        if (kind == WorkItemKinds.Plan && FindPlan(context, items, project, itemId, session.WorktreeDirectory) is { } plan)
         {
             itemId = plan.Id;
         }
@@ -730,11 +730,9 @@ internal sealed partial class BuiltInAltaCommandContributor
             return sent;
         }
 
-        // The prompt is with the session: whether or not the file of a task that was set aside could be written, it does the item.
-        if (!items.StartWork(project, kind, itemId, session.SessionId))
-        {
-            items.SetRunner(project.Id, kind, itemId, session.SessionId);
-        }
+        // The prompt is with the session, which is recorded whatever happens next. A task that was set aside and whose file
+        // cannot be written still says so: the answer tells, since it is then still offered to start.
+        var started = items.StartWork(project, kind, itemId, session.SessionId);
 
         // A session nobody named is named for what it does, as the one the Work items tab creates: once it took the item, never
         // when the send was refused. The item is given whether or not the provider of the session lets it be named now.
@@ -759,6 +757,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             projectId = project.Id,
             project = project.Slug,
             sessionId = session.SessionId,
+            warning = started ? null : $"The session has the {kind}, but the file of the {kind} could not be written: it still says where it was before, and can be started again by mistake.",
         });
         return AltaExitCodes.Success;
     }
@@ -770,13 +769,18 @@ internal sealed partial class BuiltInAltaCommandContributor
     // last part is what the work items know it by, and they say which item it names.
     private static string ItemName(string reference) => Path.GetFileName(reference);
 
-    private static WorkPlan? FindPlan(WorkItemService items, ProjectDescriptor project, string reference, string? workingDirectory = null)
-        => items.FindPlan(project, ItemName(reference), workingDirectory);
+    // The phone names an item by the id its list gave, at any time after: it is that item or none, never what the id would name
+    // as a reference once its file is gone (another item, by the name of its file or by its short id).
+    private static WorkPlan? FindPlan(AltaCommandContext context, WorkItemService items, ProjectDescriptor project, string reference, string? workingDirectory = null)
+        => IsMobileCaller(context) ? items.GetPlan(project, reference, workingDirectory) is { } plan && string.Equals(plan.Id, reference, StringComparison.Ordinal) ? plan : null
+            : items.FindPlan(project, ItemName(reference), workingDirectory);
 
     // The task a reference names: by its id, or by its short id when one task has it.
     private static WorkTask? FindTask(AltaCommandContext context, WorkItemService items, ProjectDescriptor project, string reference, string command, out int exitCode)
     {
-        var found = items.FindTasks(project, ItemName(reference));
+        var found = IsMobileCaller(context)
+            ? items.GetTask(project, reference) is { } named && string.Equals(named.Id, reference, StringComparison.Ordinal) ? [named] : []
+            : items.FindTasks(project, ItemName(reference));
         if (found.Count == 1)
         {
             exitCode = AltaExitCodes.Success;

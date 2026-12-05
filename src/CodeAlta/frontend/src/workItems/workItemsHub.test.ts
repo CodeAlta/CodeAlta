@@ -183,6 +183,7 @@ test("work starts in a new session, or through the composer of the session that 
 
   assert.equal(await startWorkItem(window(false), item, "here", { id: "s1", workingDirectory: "C:/app" }), true);
   assert.deepEqual(composer.splice(0), ["state:s1::", "send:s1:Do it.:"], "an idle session is sent the prompt");
+  assert.deepEqual(server.acted.slice(-2), ["start_here:one:s1", "started:one:s1"], "once the session took the prompt, the work started");
   assert.equal(await startWorkItem(window(true), plan, "here", { id: "s1", workingDirectory: "C:/app" }), true);
   assert.deepEqual(composer.splice(0), ["state:s1::", "enqueue:s1:Do it.:default"], "a busy one queues it; a plan goes to the default agent");
 
@@ -217,6 +218,7 @@ test("work start waits for admission and never releases uncertain work", async (
     if (outcome === "throw") reject(Error("lost response")); else resolve(outcome);
     assert.equal(await running, outcome === true);
     assert.equal(server.acted.some(action => action.startsWith("release:")), outcome === false);
+    assert.equal(server.acted.some(action => action.startsWith("started:")), outcome === true, "the work started only when the session took the prompt");
     if (outcome === null || outcome === "throw") assert.match(notices.at(-1) ?? "", /may have been sent.*Check the session/);
   }
 });

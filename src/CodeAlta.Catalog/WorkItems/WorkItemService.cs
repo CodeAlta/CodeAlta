@@ -566,20 +566,19 @@ public sealed partial class WorkItemService
     /// <param name="id">The id of the item.</param>
     /// <param name="sessionId">The session that carries the item out.</param>
     /// <param name="acknowledge">Whether the user has seen it start, as for <see cref="SetRunner(string, string, string, string?, bool)"/>.</param>
-    /// <returns>False when the status of the task could not be written: no session is recorded.</returns>
+    /// <returns>
+    /// False when the file of a task that was set aside or closed could not be written. The session is recorded all the same,
+    /// since it has the item; the task still says where it was, and the caller says so.
+    /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="sessionId"/> is blank, or the item is not a task or a plan of a project.</exception>
     public bool StartWork(ProjectDescriptor project, string kind, string id, string sessionId, bool acknowledge = true)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        if (kind == WorkItemKinds.Task && GetTask(project, id) is { Status: not WorkTaskStatus.Pending } && !SetTaskStatus(project, id, WorkTaskStatus.Pending))
-        {
-            return false;
-        }
-
+        var waits = kind != WorkItemKinds.Task || GetTask(project, id) is not { Status: not WorkTaskStatus.Pending } || SetTaskStatus(project, id, WorkTaskStatus.Pending);
         SetRunner(project.Id, kind, id, sessionId, acknowledge);
-        return true;
+        return waits;
     }
 
     /// <summary>Records the session that carries an item out.</summary>
@@ -658,8 +657,10 @@ public sealed partial class WorkItemService
         return true;
     }
 
+    // The file of a task, as its folder names it when it is there.
     private static string? TaskPath(ProjectDescriptor project, string id)
-        => WorkItemFiles.IsValidId(id) && Path.Combine(WorkItemFiles.TasksDirectory(project.ProjectPath), id + ".md") is var path
+        => WorkItemFiles.IsValidId(id) && WorkItemFiles.TasksDirectory(project.ProjectPath) is var directory
+           && (ItemFile(directory, id) ?? Path.Combine(directory, id + ".md")) is var path
            && !WorkItemFiles.IsLinked(project.ProjectPath, path)
             ? path
             : null;
@@ -673,15 +674,28 @@ public sealed partial class WorkItemService
         }
     }
 
-    // Whether the folder a session works in is the folder of the project itself, not another checkout of it. Two names that
-    // differ by more than their case are two folders everywhere; when only the case differs, the volume says whether it
-    // tells them apart, as for the other checkouts of the catalog (CheckoutPaths): `/work/Repo` is a worktree of `/work/repo`
-    // on Linux, and the same folder on Windows.
-    private static bool IsProjectFolder(string workingDirectory, string projectPath)
+    // The file of an item as its folder names it; null when the folder has none. On a volume that does not tell case apart,
+    // `FIX` reads the file `fix.md`: the item is `fix`, the id its list gives and the one its session is recorded under.
+    private static string? ItemFile(string directory, string id)
     {
-        var (folder, home) = (Path.TrimEndingDirectorySeparator(workingDirectory), Path.TrimEndingDirectorySeparator(projectPath));
-        return string.Equals(folder, home, StringComparison.Ordinal)
-            || string.Equals(folder, home, StringComparison.OrdinalIgnoreCase) && ReferenceEquals(CheckoutPaths.ComparerOf(home), StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (!Directory.Exists(directory))
+            {
+                return null;
+            }
+
+            // The pattern is the name itself: an id has no wildcard. The file of that very name first, where the folder has two.
+            var name = id + ".md";
+            return Directory.EnumerateFiles(directory, name)
+                .Where(found => string.Equals(Path.GetFileName(found), name, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(found => string.Equals(Path.GetFileName(found), name, StringComparison.Ordinal))
+                .FirstOrDefault();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private static string? PlanPath(ProjectDescriptor project, string id, string? workingDirectory)
@@ -691,17 +705,15 @@ public sealed partial class WorkItemService
             return null;
         }
 
-        if (!string.IsNullOrWhiteSpace(workingDirectory) && !IsProjectFolder(workingDirectory, project.ProjectPath))
+        // The folder a session works in, unless it is the folder of the project itself: `/work/Repo` is a worktree of
+        // `/work/repo` on Linux, and the same folder on Windows, as for the other checkouts of the catalog.
+        if (!string.IsNullOrWhiteSpace(workingDirectory) && !CheckoutPaths.Same(workingDirectory, project.ProjectPath)
+            && ItemFile(WorkItemFiles.PlansDirectory(workingDirectory), id) is { } local)
         {
-            var local = Path.Combine(WorkItemFiles.PlansDirectory(workingDirectory), id + ".md");
-            if (File.Exists(local))
-            {
-                return WorkItemFiles.IsLinked(workingDirectory, local) ? null : local;
-            }
+            return WorkItemFiles.IsLinked(workingDirectory, local) ? null : local;
         }
 
-        var path = Path.Combine(WorkItemFiles.PlansDirectory(project.ProjectPath), id + ".md");
-        return File.Exists(path) && !WorkItemFiles.IsLinked(project.ProjectPath, path) ? path : null;
+        return ItemFile(WorkItemFiles.PlansDirectory(project.ProjectPath), id) is { } path && !WorkItemFiles.IsLinked(project.ProjectPath, path) ? path : null;
     }
 
     // The newest first: the names start with the day.

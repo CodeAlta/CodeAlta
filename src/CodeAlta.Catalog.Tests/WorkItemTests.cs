@@ -461,6 +461,48 @@ public sealed class WorkItemTests
     }
 
     [TestMethod]
+    public void TwoFolders_AreOneWhenTheirNamesAreTheSame_OrDifferByCaseWhereTheVolumeDoesNotTellItApart()
+    {
+        using var root = new TempRoot();
+        var work = Directory.CreateDirectory(Path.Combine(root.Path, "work")).FullName;
+        // A name without a letter that has two cases says nothing of the volume: the folder above it does.
+        var lower = Directory.CreateDirectory(Path.Combine(work, "repo", "项目")).FullName;
+        var upper = Directory.CreateDirectory(Path.Combine(work, "Repo", "项目")).FullName;
+        var apart = Directory.GetDirectories(work).Length == 2;
+
+        Assert.IsTrue(CodeAlta.Catalog.Storage.CheckoutPaths.Same(lower, lower + Path.DirectorySeparatorChar));
+        Assert.AreEqual(!apart, CodeAlta.Catalog.Storage.CheckoutPaths.Same(upper, lower), "two folders where the volume tells `Repo` from `repo`");
+        Assert.AreEqual(!apart, CodeAlta.Catalog.Storage.CheckoutPaths.Same(Path.Combine(work, "Repo"), Path.Combine(work, "repo")));
+        Assert.IsFalse(CodeAlta.Catalog.Storage.CheckoutPaths.Same(lower, work));
+    }
+
+    [TestMethod]
+    public async Task AnItemNamedInAnotherCase_IsTheItemOfItsFile_UnderTheIdItsListGives()
+    {
+        using var root = new TempRoot();
+        var (items, project) = await root.CreateAsync();
+        var id = items.CreateTask(project, new WorkTaskDraft("Fix the parser", null, null, "Body."), "session").Task!.Id;
+        var plans = Directory.CreateDirectory(Path.Combine(project.ProjectPath, ".alta", "plans")).FullName;
+        File.WriteAllText(Path.Combine(plans, "release.md"), "---\ntitle: The release\nstatus: approved\n---\n# The release\n");
+
+        // Windows reads the file under any spelling of its name, Linux does not: the disk says which.
+        if (File.Exists(Path.Combine(plans, "RELEASE.md")))
+        {
+            // One file, so one item and one id: what is recorded for it (its session) is recorded once, whatever named it.
+            Assert.AreEqual(id, items.GetTask(project, id.ToUpperInvariant())!.Id);
+            Assert.AreEqual("release", items.GetPlan(project, "RELEASE")!.Id);
+            Assert.IsTrue(items.SetTaskStatus(project, id.ToUpperInvariant(), WorkTaskStatus.Later));
+            Assert.AreEqual(WorkTaskStatus.Later, items.GetTask(project, id)!.Status);
+            Assert.AreEqual(1, Directory.GetFiles(Path.GetDirectoryName(items.GetTask(project, id)!.Path)!).Length);
+        }
+        else
+        {
+            Assert.IsNull(items.GetTask(project, id.ToUpperInvariant()));
+            Assert.IsNull(items.GetPlan(project, "RELEASE"));
+        }
+    }
+
+    [TestMethod]
     public async Task Plan_OfASessionInAWorktree_IsTheCopyOfThatWorktree()
     {
         using var root = new TempRoot();

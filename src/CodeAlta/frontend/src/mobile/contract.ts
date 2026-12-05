@@ -332,7 +332,7 @@ export type NewSessionRequest = Readonly<{
 }>;
 
 /** What `POST /api/sessions` answers; `machineId` says where the session was started when it was not this computer. */
-export type NewSessionResult = Readonly<{ id: string; machineId?: string | null; pending?: boolean; sendError?: string | null; error?: string | null }>;
+export type NewSessionResult = Readonly<{ id: string; machineId?: string | null; pending?: boolean; sendError?: string | null; warning?: string | null; error?: string | null }>;
 
 /** What the commands of a session answer. */
 export type ActionResult = Readonly<{

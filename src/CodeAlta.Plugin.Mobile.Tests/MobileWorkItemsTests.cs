@@ -76,11 +76,13 @@ public sealed class MobileWorkItemsTests
         var plan = await api.WorkItemAsync("p1", "plan", "big", default);
         Assert.AreEqual(("draft", "todo", true), ((string?)plan!["item"]!["status"], (string?)plan["item"]!["stage"], (bool)plan["truncated"]!));
 
-        // alta says which item a reference names (a task by its short id too): what the phone does next is done to that id.
-        alta.Answer("task show p53b --project p1", Task(Parser, "p1")).Answer($"task later {Parser}", (_, _) => FakeAlta.Transcript(0));
-        Assert.AreEqual(Parser, (string?)(await api.WorkItemAsync("p1", "task", "p53b", default))!["item"]!["id"]);
-        await api.ActOnWorkItemAsync("p1", "task", "p53b", new JsonObject { ["action"] = "later" }, default);
-        CollectionAssert.AreEqual(new[] { "task", "later", Parser, "--project", "p1" }, alta.CallsOf("task later").Single());
+        // The phone names an item by its id: an answer for another id (what a short id or the name of a file names, for an
+        // agent) is not the item, and nothing is done to it.
+        alta.Answer("task show p53b --project p1", Task(Parser, "p1")).Answer("plan show release.md --project p1", Plan("release", "p1", "approved"));
+        Assert.IsNull(await api.WorkItemAsync("p1", "task", "p53b", default));
+        Assert.IsNull(await api.ActOnWorkItemAsync("p1", "task", "p53b", new JsonObject { ["action"] = "dismiss" }, default));
+        Assert.IsNull(await api.StartWorkItemAsync("p1", "plan", "release.md", new JsonObject(), default));
+        Assert.AreEqual(0, alta.CallsOf("task dismiss").Length + alta.CallsOf("session create").Length);
 
         Assert.IsNull(await api.WorkItemAsync("hidden", "task", Parser, default), "a project of another space");
         Assert.IsNull(await api.WorkItemAsync("p1", "task", "missing", default), "no such task");
@@ -161,6 +163,11 @@ public sealed class MobileWorkItemsTests
         Assert.AreEqual(("new-1", "The project has no task."), ((string?)refused!["id"], (string?)refused["sendError"]));
         CollectionAssert.AreEqual(new[] { "session", "create", "--project", "p1", "--space", "personal", "--tier", "quick" }, alta.CallsOf("session create").Last());
 
+        // The session has the item, but its file could not be written: what alta says of it is passed on.
+        alta.Answer("task give", new JsonObject { ["type"] = "alta.task.given", ["id"] = Parser, ["sessionId"] = "new-1", ["warning"] = "The file could not be written." });
+        var warned = await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default);
+        Assert.AreEqual(("new-1", null, "The file could not be written."), ((string?)warned!["id"], (string?)warned["sendError"], (string?)warned["warning"]));
+
         // Everything is checked before a session is created.
         var created = alta.CallsOf("session create").Length;
         Assert.AreEqual("Unknown tier.", (string?)(await api.StartWorkItemAsync("p1", "task", Parser, new JsonObject { ["tier"] = "huge" }, default))!["error"]);
@@ -181,7 +188,6 @@ public sealed class MobileWorkItemsTests
         var giving = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var alta = Alta()
             .Answer($"task show {Parser} --project p1", (_, _) => FakeAlta.Transcript(0, Task(Parser, "p1", status: given ? "in-progress" : "pending", session: given ? "new-1" : null)))
-            .Answer("task show p53b --project p1", (_, _) => FakeAlta.Transcript(0, Task(Parser, "p1", status: given ? "in-progress" : "pending", session: given ? "new-1" : null)))
             .Answer("session status new-1", FakeAlta.Status("new-1", "p1", "personal"))
             // The session takes its time to be created, then the item to be given to it.
             .Answer("session create", (_, _) => { creating.TrySetResult(); return created.Task; })
@@ -192,9 +198,8 @@ public sealed class MobileWorkItemsTests
 
         var first = api.StartWorkItemAsync("p1", "task", Parser, new JsonObject(), default);
         await creating.Task.WithinAsync(TestTime.Seconds(20));
-        // While its session is created: another start is told so at once, by whatever names the item.
+        // While its session is created: another start is told so at once.
         Assert.AreEqual("It is being started.", await RefusalAsync(Parser));
-        Assert.AreEqual("It is being started.", await RefusalAsync("p53b"));
         created.SetResult(FakeAlta.Transcript(0, new JsonObject { ["type"] = "alta.session.created", ["sessionId"] = "new-1" }));
 
         // The phone stops waiting for the item to be given, and the start goes on: the item stays being started.

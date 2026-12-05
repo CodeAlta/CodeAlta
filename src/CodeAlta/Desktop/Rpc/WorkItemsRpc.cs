@@ -120,7 +120,8 @@ internal sealed class WorkItemsService
     /// <see cref="WorkItemActionRequest.Value"/>) is for plans; <c>remove</c> deletes the file of either;
     /// <c>acknowledge</c> puts a card away; <c>release</c> forgets the session that carries the item out.
     /// <c>start_worktree</c> and <c>start_session</c> create a session and send it the item;
-    /// <c>start_here</c> answers the prompt for the session named by the request, which then carries it out.
+    /// <c>start_here</c> answers the prompt for the session named by the request, which the page sends; <c>started</c> says
+    /// that the session took it, and then carries the item out.
     /// </remarks>
     [NeoRpcMethod("act", TimeoutMilliseconds = 600_000)]
     public async Task<WorkItemActionResponse> ActAsync(WorkItemActionRequest request, CancellationToken cancellationToken)
@@ -178,10 +179,15 @@ internal sealed class WorkItemsService
                 if (request.SessionId is null) return new("invalid_request");
                 if (_items.GetHandover(project, request.Kind, request.Id) is not { } handover) return new("not_found");
                 var prompt = handover.Prompt(request.WorkingDirectory is { Length: > 0 } folder && Path.IsPathFullyQualified(folder) ? folder : project.ProjectPath);
-                if (!_items.StartWork(project, request.Kind, request.Id, request.SessionId)) return new("write_failed");
+                // The page sends the prompt, and the session may still refuse it: only the session is recorded here, which the
+                // page releases then. Once the session took it, the page says that the work started (`started`).
+                _items.SetRunner(project.Id, request.Kind, request.Id, request.SessionId);
                 // A plan is carried out by the default agent, whatever the session was planning with.
                 return new("ok") { SessionId = request.SessionId, Prompt = prompt, AgentPromptId = task ? null : "default" };
             }
+            case "started":
+                // The session took the prompt of `start_here`: the work started, as in a session created for it.
+                return request.SessionId is null ? new("invalid_request") : Done(_items.StartWork(project, request.Kind, request.Id, request.SessionId));
             default: return new("invalid_request");
         }
 

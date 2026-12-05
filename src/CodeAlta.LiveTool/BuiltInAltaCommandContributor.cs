@@ -625,7 +625,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
             var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(working));
             var home = Path.TrimEndingDirectorySeparator(Path.GetFullPath(project.ProjectPath));
-            return !string.Equals(folder, home, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+            // Another folder than the one of the project, as their volume compares names.
+            return !CodeAlta.Catalog.Storage.CheckoutPaths.Same(folder, home)
                 && GitWorktreeService.SameRepository(home, folder)
                 ? folder
                 : null;
