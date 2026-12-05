@@ -28,6 +28,12 @@ test("a press on a tab of the title bar is not a press of the window's drag regi
         event.preventDefault(); window.windowMoves++;
       });
     })()`);
+    // The pointer pressed and released at a point of the page, where no element is to be aimed at.
+    const pressAt = async ({ x, y }: Readonly<{ x: number; y: number }>) => {
+      await command("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      await command("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+      await command("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+    };
     const closeButton = (text: string) => `${title(text)}.closest('.flexlayout__tab_button').querySelector('.flexlayout__tab_button_trailing')`;
 
     // The tab in front is pressed: it has nothing to select, and its press is not the window's.
@@ -48,9 +54,7 @@ test("a press on a tab of the title bar is not a press of the window's drag regi
       return { x, y, gap: !!under?.closest('.flexlayout__tabset_tabbar_inner') && !under.closest('.flexlayout__tab_button') };
     })()`) as { x: number; y: number; gap: boolean };
     assert.equal(beside.gap, true, "the point beside the first tab is in the tab bar, on no tab");
-    await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: beside.x, y: beside.y });
-    await command("Input.dispatchMouseEvent", { type: "mousePressed", x: beside.x, y: beside.y, button: "left", clickCount: 1 });
-    await command("Input.dispatchMouseEvent", { type: "mouseReleased", x: beside.x, y: beside.y, button: "left", clickCount: 1 });
+    await pressAt(beside);
     assert.equal(await evaluate(`window.windowMoves`), 0, "a press beside the first tab does not move the window");
     await shown(["one - Project*", "two - Project"], "the same tab in front after the presses in the gaps");
     // The close button of the tab in front closes it, and the one behind comes to the front.
@@ -58,13 +62,14 @@ test("a press on a tab of the title bar is not a press of the window's drag regi
     await shown(["two - Project*"], "the tab in front closed by its button");
     assert.equal(await evaluate(`window.windowMoves`), 0, "a press on a close button does not move the window");
 
-    // The empty space of the bar is still the window's.
-    await evaluate(`(() => {
+    // The empty space of the bar is still the window's: the same press there reaches the shell.
+    const empty = await evaluate(`(() => {
       const bar = document.querySelector('.session-dock [data-neoastra-drag-region]'), tab = bar.querySelector('.flexlayout__tab_button').getBoundingClientRect(), box = bar.getBoundingClientRect();
       const x = Math.min(box.right - 4, tab.right + 200), y = tab.top + tab.height / 2;
-      const under = document.elementFromPoint(x, y);
-      under.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }));
-    })()`);
+      return { x, y, bar: document.elementFromPoint(x, y) === bar };
+    })()`) as { x: number; y: number; bar: boolean };
+    assert.equal(empty.bar, true, "the point past the tabs is on the bar itself");
+    await pressAt(empty);
     assert.equal(await evaluate(`window.windowMoves`), 1, "a press on the empty space of the bar moves the window");
     assert.deepEqual(exceptions, []);
   });
