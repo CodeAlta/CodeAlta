@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using CodeAlta.Agent.Runtime.Tools;
 using Microsoft.Mxc.Sdk.V1;
 
 namespace CodeAlta.Sandbox.Mxc;
@@ -76,11 +78,31 @@ public sealed class MxcSandboxBackend : ISandboxBackend
             var process = OperatingSystem.IsLinux()
                 ? await _linuxSpawner.RunAsync(() => MxcContainer.Spawn(request), static late => late.Dispose(), cancellationToken).ConfigureAwait(false)
                 : await MxcContainer.SpawnAsync(request, cancellationToken: cancellationToken).ConfigureAwait(false);
-            return new MxcSandboxProcess(process, holds);
+            return new MxcSandboxProcess(process, holds, TryJoinCrashJob(process));
         }
         catch (MxcException exception)
         {
             throw new SandboxUnavailableException($"The sandbox did not start: {exception.Message}", exception);
+        }
+    }
+
+    // On Windows, a program of the container that crashes would wait in a crash dialog on the desktop of the user, which
+    // the container does not keep it from: mxc starts it with the error mode of this application, and the shells of the
+    // sandbox reset the one their programs inherit. The program joins a job whose limit ends a process at an unhandled
+    // exception, with its code, and so does everything it starts (see ShellProcessJob). It starts its own programs only
+    // once CodeAlta wrote to it, after this. Null elsewhere, and where the program cannot join: it then runs as before.
+    private static IDisposable? TryJoinCrashJob(MxcProcess process)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            using var started = Process.GetProcessById((int)process.Id);
+            return ShellProcessJob.TryJoin(started);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Already gone, or its handle is refused.
+            return null;
         }
     }
 

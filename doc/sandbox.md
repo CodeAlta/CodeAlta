@@ -91,6 +91,12 @@ Bubblewrap on Linux. Invariants:
 - **No telemetry.** No request enables it. On Windows, mxc collects its Required diagnostic data whatever a request
   says (its `docs/telemetry.md`); the privacy page of the site says so.
 - **The UI stays enabled** (a disabled one stops tools at start); the clipboard stays closed.
+- **A crash shows no dialog on Windows.** The container does not keep Windows from showing the crash dialog of one of
+  its programs on the desktop of the user, where it waits for an answer while the command of the agent never ends.
+  mxc starts the program with the error mode of CodeAlta, which is left as it is, and a shell such as Windows
+  PowerShell resets the one its programs inherit. So the first program of a container joins a job whose limit ends a
+  process at an unhandled exception, with the code of the exception (`ShellProcessJob`), and everything it starts is
+  in that job. The shell of a command outside a sandbox joins such a job too.
 
 ## The worker and the routing
 

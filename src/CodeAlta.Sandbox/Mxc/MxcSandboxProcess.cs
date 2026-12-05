@@ -7,12 +7,18 @@ internal sealed class MxcSandboxProcess : ISandboxProcess
 {
     private readonly MxcProcess _process;
     private readonly ProtectedEntryHolds _holds;
+    private readonly IDisposable? _crashJob;
     private int _disposed;
 
-    public MxcSandboxProcess(MxcProcess process, ProtectedEntryHolds holds)
+    /// <summary>Wraps a program of a container.</summary>
+    /// <param name="process">The program.</param>
+    /// <param name="holds">The protected entries held while the container runs.</param>
+    /// <param name="crashJob">The job that ends its programs when they crash, on Windows; closed with the program, which leaves them running.</param>
+    public MxcSandboxProcess(MxcProcess process, ProtectedEntryHolds holds, IDisposable? crashJob = null)
     {
         _process = process;
         _holds = holds;
+        _crashJob = crashJob;
         Id = (int)process.Id;
         StandardInput = process.StandardInput ?? Stream.Null;
         StandardOutput = process.StandardOutput ?? Stream.Null;
@@ -66,6 +72,7 @@ internal sealed class MxcSandboxProcess : ISandboxProcess
         }
 
         _process.Dispose();
+        _crashJob?.Dispose();
         // Released with the container, whose programs end with it: never while one of them could still replace an entry.
         _holds.Dispose();
         return ValueTask.CompletedTask;

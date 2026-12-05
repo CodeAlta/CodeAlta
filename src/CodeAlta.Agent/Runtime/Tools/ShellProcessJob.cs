@@ -10,6 +10,11 @@ namespace CodeAlta.Agent.Runtime.Tools;
 /// those; terminating the job ends them all.
 /// </summary>
 /// <remarks>
+/// A process of the job that crashes (an unhandled exception, an access violation) ends at once with the code of its
+/// exception: Windows shows no crash dialog for it and starts no debugger, which would wait for an answer on the desktop
+/// of the user while the command of an agent never ends. The limit of the job says so for every process in it, also
+/// behind a shell that resets the error mode its programs inherit, as Windows PowerShell does. The first program of a
+/// sandbox joins such a job for that alone (<c>MxcSandboxBackend</c>).
 /// Closing the job leaves its processes running: a command may start a program meant to outlive it. A process that
 /// started before the shell joined the job is not in it; the shell starts in a fraction of a second, long before it runs
 /// the command. macOS and Linux have none: the shell shares the process group of the application, and
@@ -35,6 +40,9 @@ internal sealed class ShellProcessJob : IDisposable
         {
             var handle = CreateJobObject(0, 0);
             if (handle == 0) return null;
+            // A job that cannot take the limit still holds the tree of the command, as before.
+            var limits = new ExtendedLimitInformation { LimitFlags = DieOnUnhandledException };
+            _ = SetInformationJobObject(handle, ExtendedLimitInformationClass, ref limits, (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<ExtendedLimitInformation>());
             if (AssignProcessToJobObject(handle, process.Handle) == 0)
             {
                 CloseHandle(handle);
@@ -64,8 +72,40 @@ internal sealed class ShellProcessJob : IDisposable
         if (handle != 0) CloseHandle(handle);
     }
 
+    // JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, set with JobObjectExtendedLimitInformation.
+    private const uint DieOnUnhandledException = 0x400;
+    private const int ExtendedLimitInformationClass = 9;
+
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, of which only the limit flags are set.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimitInformation
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public nuint MinimumWorkingSetSize;
+        public nuint MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public nuint Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+        public nuint ProcessMemoryLimit;
+        public nuint JobMemoryLimit;
+        public nuint PeakProcessMemoryUsed;
+        public nuint PeakJobMemoryUsed;
+    }
+
     [DllImport("kernel32.dll", ExactSpelling = true, EntryPoint = "CreateJobObjectW")]
     private static extern nint CreateJobObject(nint attributes, nint name);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern int SetInformationJobObject(nint job, int informationClass, ref ExtendedLimitInformation information, uint length);
 
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern int AssignProcessToJobObject(nint job, nint process);

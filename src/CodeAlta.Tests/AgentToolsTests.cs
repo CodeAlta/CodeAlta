@@ -782,6 +782,54 @@ public sealed class AgentToolsTests
         StringAssert.Contains(output, "exit_code: 7");
     }
 
+    // A program of a command that crashes ends with the code of its exception: the job of the command says so for every
+    // process in it, so that Windows shows no crash dialog and starts no debugger, which would wait for an answer on the
+    // desktop while the command never ends (#558). Also behind cmd and Windows PowerShell, which reset the error mode
+    // their programs inherit.
+    [TestMethod]
+    public async Task ShellCommandTool_OnWindows_EndsAProgramThatCrashesWithTheCodeOfItsException()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var temp = TestTempDirectory.Create();
+        var tool = AgentBuiltInToolFactory.CreateDefaultTools(CreateOptions(temp.Path)).Single(static tool => tool.Spec.Name == "shell_command");
+        async Task<string> RunAsync(string script)
+        {
+            var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+            var command = $"cmd /c powershell -NoProfile -EncodedCommand {encoded}; \"exit=$LASTEXITCODE\"";
+            var result = await tool.Handler(
+                    new AgentToolInvocation(ModelProviderIds.OpenAIResponses, "session-1", "tool-1", tool.Spec.Name, JsonSerializer.SerializeToElement(new { command })),
+                    CancellationToken.None)
+                .WithinAsync(TestTime.Minutes(1)).ConfigureAwait(false);
+            return (result.Error ?? string.Empty) + string.Concat(result.Items.OfType<AgentToolResultItem.Text>().Select(static item => item.Value));
+        }
+
+        // The limit of the job a program of the command is in, read before anything crashes: JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION.
+        var limits = await RunAsync("""
+            $job = Add-Type -PassThru -Name JobLimits -Namespace CodeAltaTests -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool QueryInformationJobObject(IntPtr job, int infoClass, byte[] info, int length, IntPtr returned);'
+            $info = New-Object byte[] 144
+            [void]$job::QueryInformationJobObject([IntPtr]::Zero, 9, $info, $info.Length, [IntPtr]::Zero)
+            'limits={0}' -f [BitConverter]::ToUInt32($info, 16)
+            """).ConfigureAwait(false);
+        var match = System.Text.RegularExpressions.Regex.Match(limits, @"limits=(\d+)");
+        Assert.IsTrue(match.Success, limits);
+        Assert.AreEqual(0x400u, uint.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) & 0x400u, limits);
+
+        // An exception nothing handles, on a thread of a .NET program (PowerShell 7, started by Windows PowerShell): 0xE0434352.
+        if (!(Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator).Any(static folder => File.Exists(Path.Combine(folder.Trim('"'), "pwsh.exe"))))
+        {
+            Assert.Inconclusive("PowerShell 7 is the program this test crashes.");
+        }
+
+        var crash = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(
+            "[System.Threading.Thread]::new([System.Threading.ThreadStart]{ throw 'crash' }).Start(); Start-Sleep -Seconds 60"));
+        var crashed = await RunAsync($"& pwsh -NoProfile -EncodedCommand {crash}; exit $LASTEXITCODE").ConfigureAwait(false);
+        StringAssert.Contains(crashed, "exit=-532462766");
+    }
+
     [TestMethod]
     public async Task ShellCommandTool_StreamsProgressWhileCommandRuns()
     {

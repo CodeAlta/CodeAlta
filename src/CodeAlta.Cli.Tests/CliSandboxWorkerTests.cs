@@ -312,6 +312,70 @@ public sealed class CliSandboxWorkerTests
         }
     }
 
+    // A program of a sandboxed command that crashes ends with the code of its exception: the container does not keep
+    // Windows from showing its crash dialog on the desktop of the user, where it would wait for an answer while the
+    // command never ends (#558). The job of the container says so for every process in it, a command and a background
+    // command alike, also behind cmd and Windows PowerShell, which reset the error mode their programs inherit.
+    [TestMethod]
+    public async Task TheWorkerInAContainer_OnWindows_EndsAProgramThatCrashesWithTheCodeOfItsException()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("The crash dialogs of Windows.");
+        var backend = new MxcSandboxBackend();
+        if (backend.GetAvailability() is { IsAvailable: false } availability) Assert.Inconclusive(availability.Reason ?? "No sandbox on this computer.");
+        var root = Directory.CreateDirectory(Path.Combine(SandboxHostDiscovery.DefaultDataRoot(), "tests", "crash-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+        var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+        try
+        {
+            var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve(SandboxProfiles.Strict, []), new SandboxSessionFolders { WorkingDirectory = project },
+                SandboxHostDiscovery.Current(Path.Combine(root, "data"), []), [], "test");
+            var executable = Path.Combine(AppContext.BaseDirectory, "altacli.exe");
+            await using var worker = await SandboxWorkerClient.StartAsync(backend, policy, $"\"{executable}\" {SandboxWorker.Option}", null,
+                new SandboxWorkerInit("session-1", "test", project, [project], null, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), false), CancellationToken.None)
+                .WithinAsync(Deadline);
+            var host = new SandboxToolHost((_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)), null);
+            static string Through(string script)
+                => $"cmd /c powershell -NoProfile -EncodedCommand {Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script))}; \"exit=$LASTEXITCODE\"";
+
+            // The limit of the job a program is in, read before anything crashes: JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION.
+            var limits = Through("""
+                $job = Add-Type -PassThru -Name JobLimits -Namespace CodeAltaTests -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool QueryInformationJobObject(IntPtr job, int infoClass, byte[] info, int length, IntPtr returned);'
+                $info = New-Object byte[] 144
+                [void]$job::QueryInformationJobObject([IntPtr]::Zero, 9, $info, $info.Length, [IntPtr]::Zero)
+                'limits={0}' -f [BitConverter]::ToUInt32($info, 16)
+                """);
+            static void AssertDiesOnUnhandledException(string output)
+            {
+                var match = System.Text.RegularExpressions.Regex.Match(output, @"limits=(\d+)");
+                Assert.IsTrue(match.Success, output);
+                Assert.AreEqual(0x400u, uint.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) & 0x400u, output);
+            }
+
+            AssertDiesOnUnhandledException(Text(await worker.InvokeAsync(Call("shell_command", new { command = limits }), host, CancellationToken.None).WithinAsync(Deadline)));
+            var background = new System.Text.StringBuilder();
+            var job = worker.StartProcess(limits, project, text => { lock (background) background.Append(text); });
+            await job.Completion.WithinAsync(Deadline);
+            lock (background) AssertDiesOnUnhandledException(background.ToString());
+
+            // An exception nothing handles, on a thread of a .NET program (PowerShell 7, started by Windows PowerShell): 0xE0434352.
+            if (!OnPath("pwsh.exe")) Assert.Inconclusive("PowerShell 7 is the program this test crashes.");
+            var crash = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(
+                "[System.Threading.Thread]::new([System.Threading.ThreadStart]{ throw 'crash' }).Start(); Start-Sleep -Seconds 60"));
+            var crashed = await worker.InvokeAsync(Call("shell_command", new { command = Through($"& pwsh -NoProfile -EncodedCommand {crash}; exit $LASTEXITCODE") }), host, CancellationToken.None)
+                .WithinAsync(Deadline);
+            Assert.Contains("exit=-532462766", Text(crashed));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
     private static bool OnPath(string program)
         => (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Any(folder => File.Exists(Path.Combine(folder, program)));
 
