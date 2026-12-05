@@ -137,22 +137,28 @@ journal last or the session index read it to its end at the stamp it has now: a 
 journal. So a cut record can still be followed by a write, when zeros took its place under a length the index had
 recorded, as it was by every write of a version before 5.0: the line then holds the cut record and a whole one. The
 read that meets such a line overwrites the cut record with line feeds and spaces, so that no byte moves, and reads
-again. Any other malformed record that has its line end is an error for the readers of pages, and a writer of notes
-refuses to append after one.
+again. Any other malformed record that has its line end is an error for the readers of pages (the last one is left
+out when only its JSON is malformed), and a writer of notes refuses to append after one.
 
 What follows from it:
 
 - **An offset stays good.** No byte moves, so a row or a bookmark read before a repair still names its record. The
-  start of a repaired line names a blank record, never an event. A page asked with a cursor of before the repair is
-  answered `history_changed`, and its reader asks again.
+  start of a repaired line names what the line started with: a blank record in place of a cut one, never an event,
+  or the whole record that only lacked its line end. The index took a cut record for the prompt of its turn when it
+  was one: that turn then has no prompt to bookmark. A page asked with a cursor of before the repair is answered
+  `history_changed`, as after any write: the window reads its newest page again, and says so for an older page, which
+  the user asks again.
 - **A read can write a journal**, also the journal of a session another process runs: only complete lines inside it,
   never the bytes an append writes.
-- **Only the store that repairs forgets its index row.** The index of another process continues from where it was, and
-  the search and statistics followers that already passed the line had passed over it as malformed: the recovered
-  record is missing from them.
+- **The repair forgets the index row of the journal in the index database of the store that repairs.** The
+  processes that share that database index the journal again; an index in another database continues from where it
+  was. The search and statistics followers that already passed the line had passed over it as malformed: the
+  recovered record is missing from them.
 - **The end of a journal is read differently by its readers until a write settles it.** A last record that has its
-  line feed and is malformed is left out by the pages. A whole last record without its line feed is listed by the
-  pages and by the reader of the whole history, not by the index. One too large for a page is left out unread by the
+  line feed and whose JSON is malformed is left out by the pages; one that holds zeros or bytes that are not UTF-8
+  is an error for them (`unsupported_format`), unless it is a line the repair separates. A whole last record without
+  its line feed is listed by the pages and by the reader of the whole history, not by the index. One without its
+  line feed that is too large for a page is left out, scanned for its line end and not decoded, by the
   forward and reverse pages, and read by the timeline, up to 8 MiB; a larger one is too large for all of them.
 - **Outside Windows a second process can open a journal for writing.** A write checks the length again before it
   removes a record, which narrows that race and does not close it: a session is run by one process at a time (its
