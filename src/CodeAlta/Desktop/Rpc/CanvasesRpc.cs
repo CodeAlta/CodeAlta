@@ -403,6 +403,9 @@ internal sealed record CanvasEvent(string Kind)
     /// <summary>For a full <c>update</c>: <c>fill</c> when the content fills the tab, empty for a document; null for no change.</summary>
     public string? Layout { get; init; }
 
+    /// <summary>For a full <c>update</c>: the input the instance was opened with, as JSON; null for none, or for no change.</summary>
+    public string? Input { get; init; }
+
     /// <summary>For <c>update</c> and <c>state</c>: <c>ready</c>, <c>plugin_stopped</c>, <c>unknown_canvas</c> or <c>failed</c>; null for no change.</summary>
     public string? State { get; init; }
 

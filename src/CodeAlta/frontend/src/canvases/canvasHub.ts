@@ -35,7 +35,9 @@ export type CanvasInstanceEvent =
     /** The module that draws the tab after a reload of the plugin: empty for none, null when the event does not say. */
     script: string | null; scriptProblem: string | null;
     /** How the tab lays out the content after a reload of the plugin: `fill`, empty for a document, null when the event does not say. */
-    layout: "fill" | "" | null }>
+    layout: "fill" | "" | null;
+    /** The input the instance was opened with, as JSON, when the host says the instance whole; null when the event does not say, or there is none. */
+    input: string | null }>
   | Readonly<{ kind: "state"; state: string }>
   | Readonly<{ kind: "closed" }>;
 
@@ -88,14 +90,15 @@ export function readInstanceEvent(event: CanvasEvent): { instanceId: string; eve
     state: typeof event.state === "string" && event.state.length <= 64 ? event.state : null,
     script: typeof event.script === "string" && event.script.length <= 2048 ? event.script : null,
     scriptProblem: typeof event.scriptProblem === "string" && event.scriptProblem.length <= 600 ? event.scriptProblem : null,
-    layout: event.layout === "fill" || event.layout === "" ? event.layout : null } };
+    layout: event.layout === "fill" || event.layout === "" ? event.layout : null,
+    input: typeof event.input === "string" && event.input.length <= 64 * 1024 ? event.input : null } };
 }
 
 // What the second update says wins; what it does not say stays.
 function mergeUpdates(older: Extract<CanvasInstanceEvent, { kind: "update" }>, newer: Extract<CanvasInstanceEvent, { kind: "update" }>): Extract<CanvasInstanceEvent, { kind: "update" }> {
   return { kind: "update", revision: Math.max(older.revision, newer.revision), html: newer.html ?? older.html, title: newer.title ?? older.title,
     statusText: newer.statusText ?? older.statusText, actions: newer.actions ?? older.actions, state: newer.state ?? older.state,
-    script: newer.script ?? older.script, scriptProblem: newer.scriptProblem ?? older.scriptProblem, layout: newer.layout ?? older.layout };
+    script: newer.script ?? older.script, scriptProblem: newer.scriptProblem ?? older.scriptProblem, layout: newer.layout ?? older.layout, input: newer.input ?? older.input };
 }
 
 /**
@@ -330,6 +333,8 @@ export function createCanvasHub(api: CanvasApi, timers: Timers = { set: (run, mi
       async function watch() {
         try {
           const events = await api.watch({ expectedEpoch: hostEpoch }, { signal: abort.signal });
+          // A watch that was ended while it started is not the one of the page any more: the connections are those of the watch made after it.
+          if (abort.signal.aborted) return;
           // Connected: read what plugins declare, and let the tabs that wait ask again.
           endRpc("watch_started");
           void list();
@@ -352,8 +357,10 @@ export function createCanvasHub(api: CanvasApi, timers: Timers = { set: (run, mi
             }
           }
         } catch { /* The channel ended: watch again below, unless the window is going away. */ }
+        // A watch that was ended has said so already (below), and the connections of now are not its own.
+        if (abort.signal.aborted) return;
         endRpc("watch_ended");
-        if (!abort.signal.aborted) timer = timers.set(() => void watch(), reconnectMilliseconds);
+        timer = timers.set(() => void watch(), reconnectMilliseconds);
       }
       void watch();
       return () => {

@@ -68,7 +68,7 @@ export function canvasView(view: View, change: Change): View {
       return { phase: "ready", instanceId: view.instanceId, revision: event.revision, htmlRevision: fragment ? event.revision : view.htmlRevision, html: fragment ? event.html : view.html,
         title: event.title ?? view.title, statusText: event.statusText === null ? view.statusText : event.statusText === "" ? null : event.statusText, actions: event.actions ?? view.actions,
         script: event.script === null ? view.script : event.script === "" ? null : event.script,
-        scriptProblem: event.scriptProblem === null ? view.scriptProblem : event.scriptProblem === "" ? null : event.scriptProblem, input: view.input,
+        scriptProblem: event.scriptProblem === null ? view.scriptProblem : event.scriptProblem === "" ? null : event.scriptProblem, input: event.input ?? view.input,
         fill: event.layout === null ? view.fill : event.layout === "fill" };
     }
   }

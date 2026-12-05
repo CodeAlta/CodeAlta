@@ -32,7 +32,7 @@ export const pluginUi = {
     if (request.commandId !== "welcome-command") throw new Error("Home invoked an unrelated plugin");
     queued.push({ kind: "open", pluginKey: landing.pluginKey, canvasId: landing.id, spaceId: request.spaceId, projectId: null, sessionId: null, key: null,
       focus: true, title: landing.title, icon: landing.icon, package: null, actions: null, html: null, instanceId: null, revision: null,
-      connection: null, frames: null, reason: null, script: null, scriptProblem: null, layout: null, state: null, statusText: null, placement: null });
+      connection: null, frames: null, reason: null, script: null, scriptProblem: null, layout: null, input: null, state: null, statusText: null, placement: null });
     wake();
     return { status: "started" };
   },

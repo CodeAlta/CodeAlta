@@ -6,7 +6,7 @@ import { createCanvasHub, readClosedInstance, readInstanceEvent, readOpenRequest
 import { createCanvasPluginControl, readPluginFolder, type CanvasPluginApi } from "./canvasPlugin";
 
 const event = (kind: string, fields: Partial<CanvasEvent> = {}): CanvasEvent => ({ kind, actions: null, canvasId: null, focus: false, html: null, icon: null, instanceId: null, key: null,
-  package: null, pluginKey: null, projectId: null, revision: null, connection: null, frames: null, reason: null, script: null, scriptProblem: null, layout: null, sessionId: null, spaceId: null, state: null, statusText: null, title: null, placement: null, ...fields });
+  package: null, pluginKey: null, projectId: null, revision: null, connection: null, frames: null, reason: null, script: null, scriptProblem: null, layout: null, input: null, sessionId: null, spaceId: null, state: null, statusText: null, title: null, placement: null, ...fields });
 const wait = (milliseconds = 10) => new Promise(resolve => setTimeout(resolve, milliseconds)); // not a limit: a pause
 
 /** A host the test plays: the events it sends on its channel, and what the page asked of it. */
@@ -70,7 +70,7 @@ test("an event about an instance is read for what it says, and an oversized or m
   assert.deepEqual(readInstanceEvent(event("closed", { instanceId: "i" })), { instanceId: "i", event: { kind: "closed" } });
   assert.deepEqual(readInstanceEvent(event("state", { instanceId: "i", state: "plugin_stopped" })), { instanceId: "i", event: { kind: "state", state: "plugin_stopped" } });
   assert.deepEqual(readInstanceEvent(event("update", { instanceId: "i", revision: 3, html: "<p>x</p>", statusText: "" })),
-    { instanceId: "i", event: { kind: "update", revision: 3, html: "<p>x</p>", title: null, statusText: "", actions: null, state: null, script: null, scriptProblem: null, layout: null } });
+    { instanceId: "i", event: { kind: "update", revision: 3, html: "<p>x</p>", title: null, statusText: "", actions: null, state: null, script: null, scriptProblem: null, layout: null, input: null } });
   // The script of a reloaded plugin travels with the update: its path, or the empty text that says there is none now.
   const reloaded = readInstanceEvent(event("update", { instanceId: "i", revision: 4, script: "/plugin/k/s/ui/board.js", scriptProblem: "" }))!.event as { script: string | null; scriptProblem: string | null };
   assert.deepEqual([reloaded.script, reloaded.scriptProblem], ["/plugin/k/s/ui/board.js", ""]);
@@ -90,7 +90,7 @@ test("the layout of a tab follows the view of its plugin: a document, or the who
   const open = (fill: boolean) => canvasView(canvasView(blank, { kind: "opening" }),
     { kind: "opened", instanceId: "i", revision: 1, html: "<p>a</p>", title: "Scene", statusText: null, actions: false, script: "/plugin/k/one/ui/scene.js", scriptProblem: null, input: null, fill });
   const update = (fields: Partial<Extract<CanvasInstanceEvent, { kind: "update" }>>): CanvasInstanceEvent =>
-    ({ kind: "update", revision: 2, html: null, title: null, statusText: null, actions: null, state: null, script: null, scriptProblem: null, layout: null, ...fields });
+    ({ kind: "update", revision: 2, html: null, title: null, statusText: null, actions: null, state: null, script: null, scriptProblem: null, layout: null, input: null, ...fields });
   assert.equal(open(false).fill, false);
   const filled = open(true);
   assert.equal(filled.fill, true);
@@ -111,7 +111,7 @@ test("a tab that is told again what its instance shows, when the page watches ag
   // What the host says when a watch starts: the instance whole, at the revision it has. It may be the one the tab already has, or a newer one
   // the page never heard of (the plugin was reloaded, or pushed, while no page watched).
   const whole = (revision: number, fields: Partial<Extract<CanvasInstanceEvent, { kind: "update" }>> = {}): CanvasInstanceEvent =>
-    ({ kind: "update", revision, html: "<p>old</p>", title: "Scene", statusText: "1 of 2", actions: false, state: "ready", script: "/plugin/k/one/ui/scene.js", scriptProblem: "", layout: "", ...fields });
+    ({ kind: "update", revision, html: "<p>old</p>", title: "Scene", statusText: "1 of 2", actions: false, state: "ready", script: "/plugin/k/one/ui/scene.js", scriptProblem: "", layout: "", input: null, ...fields });
   assert.deepEqual(canvasView(opened, { kind: "event", event: whole(4) }), opened, "what the tab already shows changes nothing of it");
   const missed = canvasView(opened, { kind: "event", event: whole(6, { html: "<p>new</p>", statusText: "", script: "/plugin/k/two/ui/scene.js", layout: "fill" }) });
   assert.deepEqual([missed.html, missed.statusText, missed.script, missed.fill, missed.revision, missed.htmlRevision], ["<p>new</p>", null, "/plugin/k/two/ui/scene.js", true, 6, 6]);
@@ -119,6 +119,12 @@ test("a tab that is told again what its instance shows, when the page watches ag
   const stopped = canvasView(opened, { kind: "event", event: { kind: "state", state: "plugin_stopped" } });
   assert.equal(stopped.phase, "stopped");
   assert.deepEqual([canvasView(stopped, { kind: "event", event: whole(6) }).phase, canvasView(stopped, { kind: "event", event: whole(6) }).html], ["ready", "<p>old</p>"]);
+  // The placeholder let go of the input the open call gave: what the host says whole brings it back, and an update without it keeps it.
+  const given = canvasView({ ...opened, input: "{\"board\":1}" }, { kind: "event", event: { kind: "state", state: "plugin_stopped" } });
+  assert.equal(given.input, null);
+  const back = canvasView(given, { kind: "event", event: whole(6, { input: "{\"board\":1}" }) });
+  assert.equal(back.input, "{\"board\":1}");
+  assert.equal(canvasView(back, { kind: "event", event: whole(7) }).input, "{\"board\":1}");
 });
 
 test("the script of a tab follows its plugin: set when it opens, replaced when the plugin is reloaded, and held back by the tab until it is shown", () => {
@@ -126,7 +132,7 @@ test("the script of a tab follows its plugin: set when it opens, replaced when t
     { kind: "opened", instanceId: "i", revision: 1, html: "<p>a</p>", title: "Board", statusText: null, actions: false, script: "/plugin/k/one/ui/board.js", scriptProblem: null, input: "{\"a\":1}", fill: false });
   assert.deepEqual([opened.script, opened.scriptProblem, opened.input], ["/plugin/k/one/ui/board.js", null, "{\"a\":1}"]);
   const update = (fields: Partial<Extract<CanvasInstanceEvent, { kind: "update" }>>): CanvasInstanceEvent =>
-    ({ kind: "update", revision: 2, html: null, title: null, statusText: null, actions: null, state: null, script: null, scriptProblem: null, layout: null, ...fields });
+    ({ kind: "update", revision: 2, html: null, title: null, statusText: null, actions: null, state: null, script: null, scriptProblem: null, layout: null, input: null, ...fields });
   assert.equal(canvasView(opened, { kind: "event", event: update({ html: "<p>b</p>" }) }).script, "/plugin/k/one/ui/board.js", "a push of the fragment keeps the script");
   const reloaded = canvasView(opened, { kind: "event", event: update({ revision: 3, script: "/plugin/k/two/ui/board.js", scriptProblem: "" }) });
   assert.equal(reloaded.script, "/plugin/k/two/ui/board.js");
@@ -140,7 +146,7 @@ test("a tab follows what the plugin sends: its content, its title and status, an
     { kind: "opened", instanceId: "i", revision: 2, html: "<p>a</p>", title: "Board", statusText: null, actions: true, script: null, scriptProblem: null, input: null, fill: false });
   assert.deepEqual(opened, { phase: "ready", instanceId: "i", revision: 2, htmlRevision: 2, html: "<p>a</p>", title: "Board", statusText: null, actions: true, script: null, scriptProblem: null, input: null, fill: false });
   const update = (fields: Partial<Extract<CanvasInstanceEvent, { kind: "update" }>>): CanvasInstanceEvent =>
-    ({ kind: "update", revision: 3, html: null, title: null, statusText: null, actions: null, state: null, script: null, scriptProblem: null, layout: null, ...fields });
+    ({ kind: "update", revision: 3, html: null, title: null, statusText: null, actions: null, state: null, script: null, scriptProblem: null, layout: null, input: null, ...fields });
   // Only what the event says changes; an event that is not newer is dropped.
   const pushed = canvasView(opened, { kind: "event", event: update({ html: "<p>b</p>", statusText: "3 of 8" }) });
   assert.deepEqual(pushed, { ...opened, revision: 3, htmlRevision: 3, html: "<p>b</p>", statusText: "3 of 8" });
@@ -215,7 +221,7 @@ test("what a plugin sent to an instance before its tab listened is given to the 
 
   const received: CanvasInstanceEvent[] = [];
   const detach = hub.attach("i", 1, value => received.push(value));
-  assert.deepEqual(received, [{ kind: "update", revision: 3, html: "<p>2</p>", title: "Renamed", statusText: "3 of 8", actions: null, state: null, script: null, scriptProblem: null, layout: null }], "the two updates are one");
+  assert.deepEqual(received, [{ kind: "update", revision: 3, html: "<p>2</p>", title: "Renamed", statusText: "3 of 8", actions: null, state: null, script: null, scriptProblem: null, layout: null, input: null }], "the two updates are one");
   // Then what comes goes to the listener.
   played.push(event("update", { instanceId: "i", revision: 4, html: "<p>4</p>" }));
   await wait(20);
@@ -569,6 +575,26 @@ test("what a tab can do about a plugin that does not run comes from the plugins 
   const project = createCanvasPluginControl(api, "epoch", "plugin:project:p1:notes")!;
   await project.rebuild();
   assert.deepEqual(reloads.at(-1), { expectedEpoch: "epoch", projectId: "p1", scope: "Project", id: "notes" });
+});
+
+test("a watch that was ended does not end the connections of the watch made after it", async () => {
+  const fake = host();
+  const hub = createCanvasHub(fake.api, timers());
+  const heard: string[] = [];
+  hub.rpc.listen("i1", { frames: () => { /* None in this test. */ }, closed: (_connection, reason) => heard.push(reason) });
+
+  // A page in development: it watches, ends its watch before the host answered, and watches again.
+  hub.connect("epoch")();
+  const second = hub.connect("epoch");
+  await wait();
+  assert.deepEqual(heard, ["watch_ended", "watch_started"], "the first watch says nothing once it was ended");
+
+  // And one that had started: its channel ends after the next watch was made.
+  second();
+  const third = hub.connect("epoch");
+  await wait();
+  assert.deepEqual(heard, ["watch_ended", "watch_started", "watch_ended", "watch_started"]);
+  third();
 });
 
 test("the frames of a connection reach the listener of their instance in order, and every connection ends when the watch does", async () => {

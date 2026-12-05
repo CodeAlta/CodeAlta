@@ -990,6 +990,8 @@ internal sealed class DesktopCanvases : IPluginCanvasRuntimeService, ICanvasRpcC
                 InstanceId = instance.Id, Html = html, Title = instance.Title, StatusText = instance.StatusText ?? string.Empty, Actions = instance.View?.OnAction is not null,
                 Revision = instance.Revision, State = "ready", Script = instance.Script ?? string.Empty, ScriptProblem = instance.ScriptProblem ?? string.Empty,
                 Layout = LayoutOf(instance) ?? string.Empty,
+                // With the input: a tab that showed a placeholder let go of the one its open call gave it.
+                Input = instance.Input is { } input ? input.GetRawText() : null,
             }
             : new CanvasEvent("update") { InstanceId = instance.Id, Html = html, Revision = instance.Revision });
     }
@@ -1579,5 +1581,6 @@ internal sealed class CanvasOutbox
             Html = newer.Html ?? older.Html, Title = newer.Title ?? older.Title, StatusText = newer.StatusText ?? older.StatusText,
             Actions = newer.Actions ?? older.Actions, Revision = newer.Revision ?? older.Revision, State = newer.State ?? older.State,
             Script = newer.Script ?? older.Script, ScriptProblem = newer.ScriptProblem ?? older.ScriptProblem, Layout = newer.Layout ?? older.Layout,
+            Input = newer.Input ?? older.Input,
         };
 }
