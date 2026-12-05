@@ -311,21 +311,18 @@ public static class ArtifactDocumentExportEngine
             else if (m is not null)
             {
                 OpenXmlPptxWriter.MapMeasuredElements(page.Id, null, m, nodes, losses);
+                if (m.OverflowBottomPx > 4 || m.OverflowRightPx > 4)
+                {
+                    losses.Add(new ArtifactProblem(
+                        "export.canvasOverflow",
+                        $"Page `{page.Id}` content overflows the {canvasPages.Size.WidthPx}×{canvasPages.Size.HeightPx} canvas (bottom +{Math.Round(m.OverflowBottomPx)}px, right +{Math.Round(m.OverflowRightPx)}px).",
+                        null,
+                        ArtifactProblemSeverity.Warning));
+                }
             }
             else
             {
-                losses.Add(new ArtifactProblem(
-                    "export.browserFallback",
-                    $"Page `{page.Id}` exported with plain text fallback because no local Chromium browser was available."));
-                var plainText = ExtractPlainText(page.BundledHtml);
-                nodes.Add(new CanvasNodeInput(
-                    Name: page.Id,
-                    Kind: CanvasNodeKind.ShapeText,
-                    X: 96,
-                    Y: 96,
-                    Width: Math.Max(200, canvasPages.Size.WidthPx - 192),
-                    Height: Math.Max(120, canvasPages.Size.HeightPx - 192),
-                    Paragraphs: [new CanvasParagraph([new CanvasTextRun(plainText, FontSizePx: 28, ColorHex: "0F172A")])]));
+                throw new InvalidDataException($"No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer: fixed-canvas {formatLabel} export requires one so CSS-hidden content is never disclosed.");
             }
 
             slides.Add(new CanvasSlideInput(
@@ -487,34 +484,41 @@ public static class ArtifactDocumentExportEngine
           .Append(".alta-export-page:last-child { page-break-after: auto; break-after: auto; }")
           .Append("</style>");
 
-        var bodies = new List<string>(pages.Count);
+        var pageSections = new List<(string? ClassAttr, string? StyleAttr, string InnerHtml)>(pages.Count);
         for (var i = 0; i < pages.Count; i++)
         {
             var doc = parser.ParseDocument(Utf8.GetString(pages[i].BundledHtml.Span));
-            if (i == 0)
+            var pageIdx = i.ToString(CultureInfo.InvariantCulture);
+            foreach (var style in doc.QuerySelectorAll("head style"))
             {
-                foreach (var style in doc.QuerySelectorAll("head style"))
-                    sb.Append("<style>").Append(style.TextContent).Append("</style>");
+                var css = style.TextContent;
+                if (string.IsNullOrWhiteSpace(css)) continue;
+                var escapedCss = css.Replace("</style", "<\\/style", StringComparison.OrdinalIgnoreCase);
+                // Keep @font-face / @keyframes / @property / @media rules intact while scoping page-specific rules
+                // with CSS nesting under `[data-export-page="i"]` so each page preserves its own palette/layout.
+                sb.Append("<style>[data-export-page=\"").Append(pageIdx).Append("\"] {\n")
+                  .Append(escapedCss)
+                  .Append("\n}</style>");
             }
-            bodies.Add(doc.Body?.InnerHtml ?? string.Empty);
+
+            var body = doc.Body;
+            pageSections.Add((body?.GetAttribute("class"), body?.GetAttribute("style"), body?.InnerHtml ?? string.Empty));
         }
 
         sb.Append("</head><body>");
-        foreach (var body in bodies)
+        for (var i = 0; i < pageSections.Count; i++)
         {
-            sb.Append("<section class=\"alta-export-page\">").Append(body).Append("</section>");
+            var (bodyClass, bodyStyle, innerHtml) = pageSections[i];
+            sb.Append("<section class=\"alta-export-page");
+            if (!string.IsNullOrWhiteSpace(bodyClass))
+                sb.Append(' ').Append(System.Net.WebUtility.HtmlEncode(bodyClass));
+            sb.Append("\" data-export-page=\"").Append(i.ToString(CultureInfo.InvariantCulture)).Append('"');
+            if (!string.IsNullOrWhiteSpace(bodyStyle))
+                sb.Append(" style=\"").Append(System.Net.WebUtility.HtmlEncode(bodyStyle)).Append('"');
+            sb.Append('>').Append(innerHtml).Append("</section>");
         }
         sb.Append("</body></html>");
         return Utf8.GetBytes(sb.ToString());
-    }
-
-    private static string ExtractPlainText(ReadOnlyMemory<byte> htmlBytes)
-    {
-        var parser = new HtmlParser();
-        var doc = parser.ParseDocument(Utf8.GetString(htmlBytes.Span));
-        foreach (var el in doc.QuerySelectorAll("script, style").ToList()) el.Remove();
-        var text = doc.Body?.TextContent ?? string.Empty;
-        return string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
     private static CanvasExportProfile ParseProfile(string? explicitProfile, JsonElement? rawOptions)

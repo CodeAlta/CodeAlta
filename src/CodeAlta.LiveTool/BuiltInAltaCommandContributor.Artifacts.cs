@@ -2869,9 +2869,9 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         var exitCode = code switch
         {
-            "view.notOpen" or "view.actionNotFound" => AltaExitCodes.NotFound,
+            "view.notOpen" or "view.actionNotFound" or "view.closed" => AltaExitCodes.NotFound,
             "view.timeout" => AltaExitCodes.TimeoutOrCancellation,
-            "view.busy" => AltaExitCodes.Failure,
+            "view.busy" or "view.outputTooLarge" => AltaExitCodes.Failure,
             "view.otherSpace" => AltaExitCodes.PolicyDenied,
             "view.invalidInput" => AltaExitCodes.Usage,
             _ => AltaExitCodes.ServiceUnavailable,
@@ -2887,15 +2887,27 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (liveViews is null) return WriteLiveViewError(context, "view.unavailable", "No interactive artifact views are available in this host.", CommandPath);
 
         string? filterRoot = null;
-        if (!all && !string.IsNullOrWhiteSpace(projectRef))
+        if (!all)
         {
-            if (context.Services.Get<ProjectCatalog>() is not { } catalog
-                || await ResolveProjectAsync(catalog, projectRef, context, includeArchived: true).ConfigureAwait(false) is not { } project)
+            if (!string.IsNullOrWhiteSpace(projectRef))
             {
-                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "project.notFound", AltaExitCodes.NotFound, $"Project '{projectRef}' was not found.", CommandPath);
-                return AltaExitCodes.NotFound;
+                if (context.Services.Get<ProjectCatalog>() is not { } catalog
+                    || await ResolveProjectAsync(catalog, projectRef, context, includeArchived: true).ConfigureAwait(false) is not { } project)
+                {
+                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "project.notFound", AltaExitCodes.NotFound, $"Project '{projectRef}' was not found.", CommandPath);
+                    return AltaExitCodes.NotFound;
+                }
+                filterRoot = Path.GetFullPath(project.ProjectPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             }
-            filterRoot = Path.GetFullPath(project.ProjectPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            else
+            {
+                var caller = await ArtifactCallerAsync(context).ConfigureAwait(false);
+                if (caller.Project is { } currentProject)
+                {
+                    var rootPath = caller.CheckoutRoot ?? currentProject.ProjectPath;
+                    filterRoot = Path.GetFullPath(rootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                }
+            }
         }
 
         var views = await liveViews.ListAsync(context.Caller.SourceSessionId, context.CancellationToken).ConfigureAwait(false);

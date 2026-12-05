@@ -29,18 +29,22 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
 
     private sealed class PendingRequest
     {
-        public required string Token { get; init; }
+        public required string Token { get; set; }
+        public required string Kind { get; init; }
         public TaskCompletionSource<ArtifactLiveViewActionResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private readonly Lock _viewsGate = new();
     private readonly Dictionary<string, TrackedView> _byToken = new(StringComparer.Ordinal);
-    private readonly List<(string CopyKey, TaskCompletionSource<ArtifactLiveViewState> Waiter)> _openWaiters = [];
+    private readonly List<(string CopyKey, string? CallerSpace, TaskCompletionSource<ArtifactLiveViewState> Waiter)> _openWaiters = [];
     private readonly ConcurrentDictionary<string, PendingRequest> _pending = new(StringComparer.Ordinal);
     private long _sequence;
 
     /// <summary>Gets or sets an optional resolver returning the active space id of a calling session (or null for default/unscoped).</summary>
-    internal Func<string?, string?>? CallerSpaceOf { get; set; }
+    internal Func<string?, CancellationToken, ValueTask<string?>>? CallerSpaceOf { get; set; }
+
+    /// <summary>Gets or sets an optional liveness probe against <see cref="DesktopArtifactViews"/> so closed/evicted views are pruned.</summary>
+    internal Func<string, bool>? IsViewLive { get; set; }
 
     internal void RegisterView(DesktopArtifactView view, string? id, string? title, string? typeId, string? windowLabel)
     {
@@ -65,6 +69,46 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
         }
     }
 
+    /// <summary>
+    /// Atomically swaps a reloaded tab's tracked entry from <paramref name="oldToken"/> to <paramref name="newView"/>
+    /// without creating a <c>view.notOpen</c> gap or falsely completing in-flight actions as closed.
+    /// </summary>
+    internal void ReplaceView(string oldToken, DesktopArtifactView newView, string? id, string? title, string? typeId)
+    {
+        ArgumentNullException.ThrowIfNull(newView);
+        var copyKey = DesktopArtifactViews.CopyOf(newView.Folder);
+        lock (_viewsGate)
+        {
+            _byToken.Remove(oldToken, out var previous);
+            _byToken[newView.Token] = new TrackedView
+            {
+                Token = newView.Token,
+                Folder = newView.Folder,
+                CopyKey = copyKey,
+                Id = id ?? previous?.Id,
+                Title = title ?? previous?.Title,
+                TypeId = typeId ?? previous?.TypeId,
+                WindowLabel = previous?.WindowLabel,
+                SpaceId = newView.Space,
+                FromOutside = newView.FromOutside,
+                Active = previous?.Active ?? true,
+                Presenting = previous?.Presenting ?? false,
+                StateJson = previous?.StateJson,
+                RegisteredActions = previous?.RegisteredActions ?? [],
+                HasReportedState = previous?.HasReportedState ?? false,
+                Sequence = ++_sequence,
+            };
+        }
+
+        foreach (var pair in _pending)
+        {
+            if (string.Equals(pair.Value.Token, oldToken, StringComparison.Ordinal))
+            {
+                pair.Value.Token = newView.Token;
+            }
+        }
+    }
+
     internal void ReportViewState(
         string token,
         string? windowLabel,
@@ -82,7 +126,8 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
             if (!string.IsNullOrWhiteSpace(windowLabel)) entry.WindowLabel = windowLabel;
             if (active is { } a) entry.Active = a;
             if (presenting is { } p) entry.Presenting = p;
-            if (stateJson is not null) entry.StateJson = TruncateUtf8(stateJson, IAltaArtifactLiveViews.MaximumPayloadBytes);
+            if (stateJson is not null && Encoding.UTF8.GetByteCount(stateJson) <= IAltaArtifactLiveViews.MaximumPayloadBytes)
+                entry.StateJson = stateJson;
             if (registeredActions is not null) entry.RegisteredActions = [.. registeredActions.Where(static n => !string.IsNullOrWhiteSpace(n)).Take(64)];
             entry.HasReportedState = true;
             entry.Sequence = ++_sequence;
@@ -92,7 +137,8 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
                 snapshot = ToState(entry);
                 for (var i = _openWaiters.Count - 1; i >= 0; i--)
                 {
-                    if (DesktopArtifactViews.CopyNames.Equals(_openWaiters[i].CopyKey, entry.CopyKey))
+                    if (DesktopArtifactViews.CopyNames.Equals(_openWaiters[i].CopyKey, entry.CopyKey)
+                        && SpacesCompatible(_openWaiters[i].CallerSpace, entry.SpaceId))
                     {
                         satisfied ??= [];
                         satisfied.Add(_openWaiters[i].Waiter);
@@ -120,55 +166,73 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
         {
             if (string.Equals(pair.Value.Token, token, StringComparison.Ordinal) && _pending.TryRemove(pair.Key, out var pending))
             {
-                pending.Completion.TrySetResult(new ArtifactLiveViewActionResult("ok", OutputJson: """{"closed":true}"""));
+                var outcome = string.Equals(pending.Kind, "close", StringComparison.Ordinal)
+                    ? new ArtifactLiveViewActionResult("ok", OutputJson: """{"closed":true}""")
+                    : new ArtifactLiveViewActionResult("error", "view.closed", "The artifact tab closed before the action completed.");
+                pending.Completion.TrySetResult(outcome);
             }
         }
     }
 
     internal bool CompleteRequest(
         string requestId,
+        string? token,
         string status,
         string? errorCode,
         string? errorMessage,
         string? outputJson,
         string? stateJson)
     {
-        if (string.IsNullOrWhiteSpace(requestId) || !_pending.TryRemove(requestId, out var pending))
+        if (string.IsNullOrWhiteSpace(requestId) || !_pending.TryGetValue(requestId, out var existing))
+            return false;
+        if (!string.IsNullOrEmpty(token) && !string.Equals(token, existing.Token, StringComparison.Ordinal))
+            return false;
+        if (!_pending.TryRemove(requestId, out var pending))
             return false;
 
-        var cappedOutput = outputJson is null ? null : TruncateUtf8(outputJson, IAltaArtifactLiveViews.MaximumPayloadBytes);
-        var cappedState = stateJson is null ? null : TruncateUtf8(stateJson, IAltaArtifactLiveViews.MaximumPayloadBytes);
-        if (cappedState is not null)
+        string? validState = null;
+        if (stateJson is not null && Encoding.UTF8.GetByteCount(stateJson) <= IAltaArtifactLiveViews.MaximumPayloadBytes)
         {
+            validState = stateJson;
             lock (_viewsGate)
             {
                 if (_byToken.TryGetValue(pending.Token, out var entry))
                 {
-                    entry.StateJson = cappedState;
+                    entry.StateJson = validState;
                     entry.HasReportedState = true;
                     entry.Sequence = ++_sequence;
                 }
             }
         }
 
+        if (outputJson is not null && Encoding.UTF8.GetByteCount(outputJson) > IAltaArtifactLiveViews.MaximumPayloadBytes)
+        {
+            pending.Completion.TrySetResult(new ArtifactLiveViewActionResult(
+                "error",
+                ErrorCode: "view.outputTooLarge",
+                ErrorMessage: $"Live view action output exceeded the {IAltaArtifactLiveViews.MaximumPayloadBytes / 1024} KiB payload limit.",
+                StateJson: validState));
+            return true;
+        }
+
         pending.Completion.TrySetResult(new ArtifactLiveViewActionResult(
             string.IsNullOrWhiteSpace(status) ? "error" : status,
             ErrorCode: errorCode,
             ErrorMessage: errorMessage,
-            OutputJson: cappedOutput,
-            StateJson: cappedState));
+            OutputJson: outputJson,
+            StateJson: validState));
         return true;
     }
 
     /// <inheritdoc />
-    public ValueTask<IReadOnlyList<ArtifactLiveViewInfo>> ListAsync(string? callerSessionId, CancellationToken cancellationToken)
+    public async ValueTask<IReadOnlyList<ArtifactLiveViewInfo>> ListAsync(string? callerSessionId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var callerSpace = CallerSpaceOf?.Invoke(callerSessionId);
-        List<ArtifactLiveViewInfo> items;
+        var callerSpace = await ResolveCallerSpaceAsync(callerSessionId, cancellationToken).ConfigureAwait(false);
         lock (_viewsGate)
         {
-            items = _byToken.Values
+            PruneDeadLocked();
+            return _byToken.Values
                 .Where(v => SpacesCompatible(callerSpace, v.SpaceId))
                 .OrderByDescending(static v => v.Active)
                 .ThenByDescending(static v => v.Sequence)
@@ -184,14 +248,13 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
                     v.SpaceId))
                 .ToList();
         }
-        return ValueTask.FromResult<IReadOnlyList<ArtifactLiveViewInfo>>(items);
     }
 
     /// <inheritdoc />
     public async ValueTask<ArtifactLiveViewState?> GetStateAsync(string folder, string? callerSessionId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        var entry = FindBestView(folder, callerSessionId, out var otherSpace);
+        var (entry, otherSpace) = await FindBestViewAsync(folder, callerSessionId, cancellationToken).ConfigureAwait(false);
         if (entry is null || otherSpace) return null;
 
         // Query the live tab for fresh state when possible; fall back to cached state if busy or unresponsive.
@@ -212,16 +275,17 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         var copyKey = DesktopArtifactViews.CopyOf(folder);
-        var callerSpace = CallerSpaceOf?.Invoke(callerSessionId);
+        var callerSpace = await ResolveCallerSpaceAsync(callerSessionId, cancellationToken).ConfigureAwait(false);
         TaskCompletionSource<ArtifactLiveViewState>? waiter = null;
 
         lock (_viewsGate)
         {
+            PruneDeadLocked();
             var existing = FindBestLocked(copyKey, callerSpace, out _);
             if (existing is not null && existing.HasReportedState)
                 return ToState(existing);
             waiter = new TaskCompletionSource<ArtifactLiveViewState>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _openWaiters.Add((copyKey, waiter));
+            _openWaiters.Add((copyKey, callerSpace, waiter));
         }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -235,10 +299,17 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
         {
             lock (_viewsGate)
             {
-                _openWaiters.RemoveAll(w => ReferenceEquals(w.Waiter, waiter));
+                PruneDeadLocked();
                 // If the view opened even without reporting a state update yet, return its basic metadata.
                 var fallback = FindBestLocked(copyKey, callerSpace, out _);
                 return fallback is not null ? ToState(fallback) : null;
+            }
+        }
+        finally
+        {
+            lock (_viewsGate)
+            {
+                _openWaiters.RemoveAll(w => ReferenceEquals(w.Waiter, waiter));
             }
         }
     }
@@ -255,7 +326,7 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentException.ThrowIfNullOrEmpty(action);
 
-        var entry = FindBestView(folder, callerSessionId, out var otherSpace);
+        var (entry, otherSpace) = await FindBestViewAsync(folder, callerSessionId, cancellationToken).ConfigureAwait(false);
         if (otherSpace)
         {
             return new ArtifactLiveViewActionResult("error", "view.otherSpace", "This artifact tab is open in another space.");
@@ -276,7 +347,7 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
         }
 
         var requestId = Guid.NewGuid().ToString("N");
-        var pending = new PendingRequest { Token = entry.Token };
+        var pending = new PendingRequest { Token = entry.Token, Kind = "action" };
         _pending[requestId] = pending;
         try
         {
@@ -319,14 +390,14 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
     public async ValueTask<ArtifactLiveViewActionResult> CloseAsync(string folder, TimeSpan timeout, string? callerSessionId, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        var entry = FindBestView(folder, callerSessionId, out var otherSpace);
+        var (entry, otherSpace) = await FindBestViewAsync(folder, callerSessionId, cancellationToken).ConfigureAwait(false);
         if (otherSpace)
             return new ArtifactLiveViewActionResult("error", "view.otherSpace", "This artifact tab is open in another space.");
         if (entry is null)
             return new ArtifactLiveViewActionResult("error", "view.notOpen", $"No open tab is currently showing '{folder}'.");
 
         var requestId = Guid.NewGuid().ToString("N");
-        var pending = new PendingRequest { Token = entry.Token };
+        var pending = new PendingRequest { Token = entry.Token, Kind = "close" };
         _pending[requestId] = pending;
         try
         {
@@ -360,14 +431,39 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
         }
     }
 
-    private TrackedView? FindBestView(string folder, string? callerSessionId, out bool otherSpace)
+    private ValueTask<string?> ResolveCallerSpaceAsync(string? callerSessionId, CancellationToken cancellationToken)
+        => CallerSpaceOf is { } resolver
+            ? resolver(callerSessionId, cancellationToken)
+            : ValueTask.FromResult<string?>(null);
+
+    private async ValueTask<(TrackedView? Entry, bool OtherSpace)> FindBestViewAsync(string folder, string? callerSessionId, CancellationToken cancellationToken)
     {
         var copyKey = DesktopArtifactViews.CopyOf(folder);
-        var callerSpace = CallerSpaceOf?.Invoke(callerSessionId);
+        var callerSpace = await ResolveCallerSpaceAsync(callerSessionId, cancellationToken).ConfigureAwait(false);
         lock (_viewsGate)
         {
-            return FindBestLocked(copyKey, callerSpace, out otherSpace);
+            PruneDeadLocked();
+            var entry = FindBestLocked(copyKey, callerSpace, out var otherSpace);
+            return (entry, otherSpace);
         }
+    }
+
+    private void PruneDeadLocked()
+    {
+        var probe = IsViewLive;
+        if (probe is null || _byToken.Count == 0) return;
+        List<string>? dead = null;
+        foreach (var token in _byToken.Keys)
+        {
+            if (!probe(token))
+            {
+                dead ??= [];
+                dead.Add(token);
+            }
+        }
+        if (dead is null) return;
+        foreach (var token in dead)
+            _byToken.Remove(token);
     }
 
     private TrackedView? FindBestLocked(string copyKey, string? callerSpace, out bool otherSpace)
@@ -404,21 +500,4 @@ internal sealed partial class DesktopArtifactTabs : IAltaArtifactLiveViews
         entry.FromOutside,
         entry.StateJson,
         entry.RegisteredActions);
-
-    private static string TruncateUtf8(string text, int maxBytes)
-    {
-        if (Encoding.UTF8.GetByteCount(text) <= maxBytes) return text;
-        // Trim cleanly on character boundaries so JSON truncation never splits surrogate pairs.
-        var sb = new StringBuilder(Math.Min(text.Length, maxBytes));
-        var bytes = 0;
-        for (var i = 0; i < text.Length; i++)
-        {
-            var ch = text[i];
-            var needed = Encoding.UTF8.GetByteCount(new ReadOnlySpan<char>(in ch));
-            if (bytes + needed > maxBytes) break;
-            sb.Append(ch);
-            bytes += needed;
-        }
-        return sb.ToString();
-    }
 }

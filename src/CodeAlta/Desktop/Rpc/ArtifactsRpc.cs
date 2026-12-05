@@ -156,11 +156,13 @@ internal sealed partial class ArtifactsService
         // The view before is gone, with what waited on it and what it showed beside a session: the tab says it again for the new one.
         // (The view closes first: what starts on it after that finds it closed, and what started before is ended.)
         _contexts?.ForgetView(view.Token);
-        _tabs?.UnregisterView(view.Token);
         _editors.TryRemove(view.Token, out _);
         _views.Close(view.Token);
         EndExport(view.Token);
-        return await ShowAsync(view.Document is { } document ? Path.Combine(view.Folder, document) : view.Folder, view.Space, cancellationToken).ConfigureAwait(false);
+        var reopened = await ShowAsync(view.Document is { } document ? Path.Combine(view.Folder, document) : view.Folder, view.Space, cancellationToken, replacingToken: view.Token).ConfigureAwait(false);
+        if (!string.Equals(reopened.Status, "ok", StringComparison.Ordinal))
+            _tabs?.UnregisterView(view.Token);
+        return reopened;
     }
 
     /// <summary>
@@ -297,7 +299,7 @@ internal sealed partial class ArtifactsService
         ArgumentNullException.ThrowIfNull(request);
         if (_tabs is null) return new("unavailable");
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch");
-        var matched = _tabs.CompleteRequest(request.RequestId, request.Status, request.ErrorCode, request.ErrorMessage, request.OutputJson, request.StateJson);
+        var matched = _tabs.CompleteRequest(request.RequestId, request.Token, request.Status, request.ErrorCode, request.ErrorMessage, request.OutputJson, request.StateJson);
         return new(matched ? "ok" : "expired");
     }
 
@@ -327,7 +329,7 @@ internal sealed partial class ArtifactsService
     // The engine as the space of a view has it: what the plugins bring for its artifact is what they bring there.
     private ArtifactService Of(DesktopArtifactView view) => _artifacts!.InSpace(view.Space);
 
-    private async Task<ArtifactViewResponse> ShowAsync(string folder, string? space, CancellationToken cancellationToken)
+    private async Task<ArtifactViewResponse> ShowAsync(string folder, string? space, CancellationToken cancellationToken, string? replacingToken = null)
     {
         try
         {
@@ -376,7 +378,10 @@ internal sealed partial class ArtifactsService
                 ? new ArtifactViewAsks(covered.Hash!, covered.CanBeTrusted, covered.PluginFiles, covered.Packages, covered.Network, covered.Downloads, covered.Sessions,
                     [.. covered.Problems.Take(8).Select(static problem => problem.Message)])
                 : null;
-            _tabs?.RegisterView(view, manifest.Id, manifest.Card?.Title, manifest.Type, windowLabel: null);
+            if (replacingToken is not null)
+                _tabs?.ReplaceView(replacingToken, view, manifest.Id, manifest.Card?.Title, manifest.Type);
+            else
+                _tabs?.RegisterView(view, manifest.Id, manifest.Card?.Title, manifest.Type, windowLabel: null);
             return new("ok", new ArtifactViewOpened(view.Token, view.UrlOf(manifest.Entry ?? ArtifactContent.IndexDocument), view.Prefix, place.Folder, manifest.Id, manifest.Card?.Title,
                 manifest.Card?.Description, manifest.Type, artifact.Revision, ArtifactTrustNames.Of(trust.State),
                 trust.Subject is { } judged && judged.PluginFiles.Contains(ArtifactTrust.EntryOf(manifest), StringComparer.Ordinal), place.Scope, place.Repository?.Id, network,

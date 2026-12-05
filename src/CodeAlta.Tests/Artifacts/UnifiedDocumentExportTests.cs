@@ -202,6 +202,105 @@ public sealed class UnifiedDocumentExportTests
         StringAssert.StartsWith(Encoding.ASCII.GetString(File.ReadAllBytes(pdfOut), 0, 5), "%PDF-");
     }
 
+    [TestMethod]
+    public async Task ResolvedCanvasDocx_SkipsHiddenSlideTextAndMediaByDefault()
+    {
+        const string SkippedText = "SKIPPED_CANVAS_DOCX_SECRET_4419";
+        // Tiny valid 1x1 PNG
+        var pngBytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        var deck = new CodeAlta.Artifacts.Export.CanvasDeckInput(
+            Title: "Canvas Privacy",
+            CanvasWidthPx: 1920,
+            CanvasHeightPx: 1080,
+            Theme: new CodeAlta.Artifacts.Export.CanvasThemePalette(),
+            MasterFooter: null,
+            ShowSlideNumbers: false,
+            Layouts: [],
+            Slides:
+            [
+                new CodeAlta.Artifacts.Export.CanvasSlideInput(
+                    SlideId: "s1",
+                    LayoutId: "content",
+                    Skipped: false,
+                    BackgroundHex: "FFFFFF",
+                    Nodes:
+                    [
+                        new CodeAlta.Artifacts.Export.CanvasNodeInput(
+                            Name: "title-1",
+                            Kind: CodeAlta.Artifacts.Export.CanvasNodeKind.ShapeText,
+                            X: 80, Y: 80, Width: 600, Height: 80,
+                            Paragraphs: [new CodeAlta.Artifacts.Export.CanvasParagraph([new CodeAlta.Artifacts.Export.CanvasTextRun("Visible Page 1")])]),
+                    ]),
+                new CodeAlta.Artifacts.Export.CanvasSlideInput(
+                    SlideId: "s2",
+                    LayoutId: "content",
+                    Skipped: true,
+                    BackgroundHex: "FFFFFF",
+                    Nodes:
+                    [
+                        new CodeAlta.Artifacts.Export.CanvasNodeInput(
+                            Name: "secret-text",
+                            Kind: CodeAlta.Artifacts.Export.CanvasNodeKind.ShapeText,
+                            X: 80, Y: 80, Width: 600, Height: 80,
+                            Paragraphs: [new CodeAlta.Artifacts.Export.CanvasParagraph([new CodeAlta.Artifacts.Export.CanvasTextRun(SkippedText)])]),
+                        new CodeAlta.Artifacts.Export.CanvasNodeInput(
+                            Name: "secret-img",
+                            Kind: CodeAlta.Artifacts.Export.CanvasNodeKind.Picture,
+                            X: 80, Y: 200, Width: 200, Height: 200,
+                            Image: new CodeAlta.Artifacts.Export.CanvasImageInput(pngBytes, SvgBytes: null, AltText: "secret", NaturalWidth: 1, NaturalHeight: 1)),
+                    ]),
+            ],
+            PreflightLosses: [],
+            Lang: "en-US");
+
+        using var ms = new MemoryStream();
+        await new CodeAlta.Artifacts.Export.OpenXmlDocxWriter().WriteAsync(deck, new CodeAlta.Artifacts.Export.CanvasDocxOptions(IncludeSkipped: false), ms, CancellationToken.None);
+        ms.Position = 0;
+        using var zip = new ZipArchive(ms, ZipArchiveMode.Read);
+        Assert.AreEqual(0, zip.Entries.Count(e => e.FullName.StartsWith("word/media/", StringComparison.Ordinal)), "Skipped slide media must not be embedded in DOCX.");
+        var docXml = new StreamReader(zip.GetEntry("word/document.xml")!.Open(), Utf8).ReadToEnd();
+        StringAssert.Contains(docXml, "Visible Page 1");
+        Assert.IsFalse(docXml.Contains(SkippedText, StringComparison.Ordinal), "Skipped slide text must not be embedded in DOCX.");
+    }
+
+    [TestMethod]
+    public void DeclinedGlobalDocumentSourceExporter_DoesNotShadowProjectScopedFallback()
+    {
+        var projectDir = Directory.CreateDirectory(Path.Combine(_root, "proj-fallback")).FullName;
+        var customType = new FakeBoardArtifactType(omitPptx: true);
+        var projectPptx = new ArtifactExporterContribution
+        {
+            Id = "pptx",
+            DisplayName = "Project Custom PPTX",
+            Description = "Fallback project exporter when generic pptx declines.",
+            FileExtension = ".pptx",
+            MediaType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            Types = [customType.Contribution.Id],
+            Handler = new NoOpExporter(),
+        };
+
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = () => [new(customType.Contribution, "acme.boards")],
+            Exporters = () =>
+            [
+                .. new ArtifactsPlugin().GetArtifactExporters().Select(static e => new ArtifactExporterRegistration(e, ArtifactsPlugin.Id)),
+                new ArtifactExporterRegistration(projectPptx, "proj.pptx", ProjectPath: projectDir),
+            ],
+        });
+
+        var exporters = service.GetExporters(projectPath: projectDir, typeId: customType.Contribution.Id);
+        var pptx = exporters.SingleOrDefault(e => e.Contribution.Id == "pptx");
+        Assert.IsNotNull(pptx, "Project-scoped pptx exporter must remain visible when global BindDocumentSource declines.");
+        Assert.AreEqual("proj.pptx", pptx.PluginId);
+    }
+
+    private sealed class NoOpExporter : IArtifactExporter
+    {
+        public ValueTask<IReadOnlyList<ArtifactProblem>> ExportAsync(ArtifactExportContext context, Stream output, CancellationToken cancellationToken)
+            => ValueTask.FromResult<IReadOnlyList<ArtifactProblem>>([]);
+    }
+
     private sealed class FakeBoardArtifactType : IArtifactType, IArtifactDocumentSource
     {
         private readonly bool _omitPptx;

@@ -1122,7 +1122,14 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     new CodeAlta.Orchestration.Runtime.SystemPrompts.FileSystemPromptContentLocator().GetRoots(new()).ShippedUserGuideRoot);
                 var documentationView = new DesktopDocumentationView { Router = (tab, session) => windows.Route(tab, null, session) };
                 // `alta artifact open`: the tab of an artifact, in the window of the session that asks.
-                var artifactTabs = new Artifacts.DesktopArtifactTabs { Router = (tab, session) => windows.Route(tab, null, session) };
+                var artifactTabs = new Artifacts.DesktopArtifactTabs
+                {
+                    Router = (tab, session) => windows.Route(tab, null, session),
+                    CallerSpaceOf = async (sessionId, token) => sessionId is null
+                        ? null
+                        : await host.RuntimeService.GetSessionSpaceIdAsync(sessionId, token).ConfigureAwait(false),
+                    IsViewLive = token => artifactViews.Find(token) is not null,
+                };
                 // The local search of the window: the sessions of this instance, the guide, the skills, the tools and the plugins.
                 // Its indexer waits a little before its first pass, so it does not slow the start.
                 search = Search.DesktopSearch.Start(host, searchRelay, DesktopPlugins.CreateJournalCatalog(host.CatalogOptions), documentation,

@@ -1581,13 +1581,41 @@ public sealed partial class ArtifactService
     /// <returns>The formats, one per id: for an id two plugins bring, the first one, a format every project uses before one of the project.</returns>
     public IReadOnlyList<ArtifactExporterRegistration> GetExporters(string? projectPath, string? typeId = null)
     {
+        var documentSource = typeId is not null
+            ? GetTypes(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == typeId)?.Contribution.Handler as IArtifactDocumentSource
+            : null;
+
         var exporters = new List<ArtifactExporterRegistration>();
         var indexById = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var exporter in _options.Exporters().OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1))
+        foreach (var rawExporter in _options.Exporters().OrderBy(static exporter => exporter.ProjectPath is null ? 0 : 1))
         {
-            if (exporter.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, exporter.ProjectPath))) continue;
-            if (!Offered(exporter.PluginId, exporter.ProjectPath)) continue;
-            if (typeId is not null && exporter.Contribution.Types is { Count: > 0 } types && !types.Contains(typeId, StringComparer.Ordinal)) continue;
+            if (rawExporter.ProjectPath is not null && (projectPath is null || !IsWithin(projectPath, rawExporter.ProjectPath))) continue;
+            if (!Offered(rawExporter.PluginId, rawExporter.ProjectPath)) continue;
+            if (typeId is not null && rawExporter.Contribution.Types is { Count: > 0 } types && !types.Contains(typeId, StringComparer.Ordinal)) continue;
+
+            // Bind generic shared document exporters (docx/pptx/pdf) before selecting the winning exporter per id so
+            // a global generic exporter that declines this IArtifactDocumentSource never shadows a valid fallback
+            // (for example a project-scoped exporter for the same format id).
+            var exporter = rawExporter;
+            if (documentSource is not null
+                && exporter.Contribution.Types is null or { Count: 0 }
+                && exporter.Contribution.BindDocumentSource is { } binder)
+            {
+                var bound = binder(documentSource);
+                if (bound is null) continue;
+                var orig = exporter.Contribution;
+                exporter = exporter with
+                {
+                    Contribution = bound with
+                    {
+                        Id = orig.Id,
+                        FileExtension = orig.FileExtension,
+                        MediaType = orig.MediaType,
+                        BindDocumentSource = null,
+                    },
+                };
+            }
+
             if (!indexById.TryGetValue(exporter.Contribution.Id, out var existingIndex))
             {
                 indexById[exporter.Contribution.Id] = exporters.Count;
@@ -1603,37 +1631,6 @@ public sealed partial class ArtifactService
             if (sameScope && existingGeneric && candidateSpecific)
             {
                 exporters[existingIndex] = exporter;
-            }
-        }
-
-        // Bind generic shared document exporters (docx/pptx/pdf) to the registered artifact type when it implements
-        // IArtifactDocumentSource. Preserves winning format id, extension, media type, and registration order;
-        // explicit type-specific exporters (Types.Count > 0) already took precedence above and stay untouched.
-        if (typeId is not null
-            && GetTypes(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == typeId)?.Contribution.Handler is IArtifactDocumentSource documentSource)
-        {
-            for (var i = exporters.Count - 1; i >= 0; i--)
-            {
-                var current = exporters[i];
-                var contrib = current.Contribution;
-                if (contrib.Types is { Count: > 0 } || contrib.BindDocumentSource is null) continue;
-                var bound = contrib.BindDocumentSource(documentSource);
-                if (bound is null)
-                {
-                    exporters.RemoveAt(i);
-                    continue;
-                }
-
-                exporters[i] = current with
-                {
-                    Contribution = bound with
-                    {
-                        Id = contrib.Id,
-                        FileExtension = contrib.FileExtension,
-                        MediaType = contrib.MediaType,
-                        BindDocumentSource = null,
-                    },
-                };
             }
         }
 

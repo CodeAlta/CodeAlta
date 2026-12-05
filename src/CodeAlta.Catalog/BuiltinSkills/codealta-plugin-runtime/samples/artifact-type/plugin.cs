@@ -12,6 +12,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
 {
     internal const string TypeId = "acme.checklist";
     internal static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
+    internal static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly ChecklistArtifactType TypeHandler = new();
 
     public override IEnumerable<ArtifactTypeContribution> GetArtifactTypes()
@@ -41,7 +42,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
     {
         yield return new ArtifactExporterContribution
         {
-            Id = "csv",
+            Id = "acme.csv",
             DisplayName = "CSV checklist",
             Description = "Exports checklist items as UTF-8 CSV.",
             FileExtension = ".csv",
@@ -58,12 +59,12 @@ public sealed class AcmeChecklistPlugin : PluginBase
     {
         var path = Path.Combine(folder, "items.json");
         if (!File.Exists(path)) return [];
-        return JsonSerializer.Deserialize<List<ChecklistItem>>(File.ReadAllText(path, Utf8)) ?? [];
+        return JsonSerializer.Deserialize<List<ChecklistItem>>(File.ReadAllText(path, Utf8), JsonOptions) ?? [];
     }
 
     internal static void WriteItemsAndHtml(string folder, string title, IReadOnlyList<ChecklistItem> items)
     {
-        File.WriteAllText(Path.Combine(folder, "items.json"), JsonSerializer.Serialize(items, new JsonSerializerOptions { WriteIndented = true }), Utf8);
+        File.WriteAllText(Path.Combine(folder, "items.json"), JsonSerializer.Serialize(items, JsonOptions), Utf8);
         File.WriteAllText(Path.Combine(folder, "index.html"), RenderHtml(title, items), Utf8);
     }
 
@@ -144,7 +145,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
             return ValueTask.FromResult(context.Manifest with { Entry = "index.html" });
         }
 
-        public ValueTask<IReadOnlyList<ArtifactProblem>> ValidateAsync(ArtifactCheckContext context, CancellationToken cancellationToken)
+        public ValueTask<IReadOnlyList<ArtifactProblem>> ValidateAsync(ArtifactTypeContext context, CancellationToken cancellationToken)
         {
             var problems = new List<ArtifactProblem>();
             if (!File.Exists(Path.Combine(context.Folder, "items.json")))
@@ -152,7 +153,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
             return ValueTask.FromResult<IReadOnlyList<ArtifactProblem>>(problems);
         }
 
-        public ValueTask<string?> DescribeAsync(ArtifactDescribeContext context, CancellationToken cancellationToken)
+        public ValueTask<string?> DescribeAsync(ArtifactTypeContext context, CancellationToken cancellationToken)
         {
             var items = ReadItems(context.Folder);
             var done = items.Count(static i => i.Done);
@@ -184,7 +185,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
         private static ValueTask<ArtifactOperationResult> ListItemsAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
         {
             var items = ReadItems(context.Folder);
-            return ValueTask.FromResult(new ArtifactOperationResult { Output = JsonSerializer.SerializeToElement(new { items }) });
+            return ValueTask.FromResult(new ArtifactOperationResult { Output = JsonSerializer.SerializeToElement(new { items }, JsonOptions) });
         }
 
         private static ValueTask<ArtifactOperationResult> AddItemAsync(ArtifactOperationContext context, CancellationToken cancellationToken)
@@ -202,8 +203,8 @@ public sealed class AcmeChecklistPlugin : PluginBase
             return ValueTask.FromResult(new ArtifactOperationResult
             {
                 Changed = ["items.json", "index.html"],
-                Output = JsonSerializer.SerializeToElement(new { id, count = items.Count }),
-                Undo = new ArtifactOperationUndo("remove-item", JsonSerializer.Serialize(new { id }), $"Add '{title}'"),
+                Output = JsonSerializer.SerializeToElement(new { id, count = items.Count }, JsonOptions),
+                Undo = new ArtifactUndoOperation("remove-item", JsonSerializer.SerializeToElement(new { id }, JsonOptions), $"Add '{title}'"),
             });
         }
 
@@ -219,7 +220,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
             return ValueTask.FromResult(new ArtifactOperationResult
             {
                 Changed = ["items.json", "index.html"],
-                Output = JsonSerializer.SerializeToElement(new { removed = id, count = items.Count }),
+                Output = JsonSerializer.SerializeToElement(new { removed = id, count = items.Count }, JsonOptions),
             });
         }
     }
@@ -232,7 +233,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
                 || !obj.TryGetProperty("includeDone", out var prop)
                 || prop.ValueKind != JsonValueKind.False;
 
-            context.ReportProgress?.Invoke(new ArtifactExportProgress("Writing CSV rows…", 0.5));
+            context.ReportProgress?.Invoke(new ArtifactExportProgress("Writing CSV rows…", 1, 2));
             var items = ReadItems(context.Folder);
             var losses = new List<ArtifactProblem>();
             var sb = new StringBuilder("id,title,done\n");
@@ -247,7 +248,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
             }
             var bytes = Utf8.GetBytes(sb.ToString());
             output.Write(bytes, 0, bytes.Length);
-            context.ReportProgress?.Invoke(new ArtifactExportProgress("Done", 1.0));
+            context.ReportProgress?.Invoke(new ArtifactExportProgress("Done", 2, 2));
             return ValueTask.FromResult<IReadOnlyList<ArtifactProblem>>(losses);
         }
     }

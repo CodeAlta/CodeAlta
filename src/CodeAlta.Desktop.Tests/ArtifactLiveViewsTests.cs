@@ -65,11 +65,15 @@ public sealed class ArtifactLiveViewsTests
         CollectionAssert.Contains(openedState.RegisteredActions.ToArray(), "slides.inspector");
 
         // ListAsync returns both open views in space-a; caller in space-b sees none and gets view.otherSpace.
-        tabs.CallerSpaceOf = s => s == "s-other" ? "space-b" : "space-a";
+        tabs.CallerSpaceOf = (s, _) => ValueTask.FromResult<string?>(s == "s-other" ? "space-b" : "space-a");
         Assert.AreEqual(2, (await tabs.ListAsync("s-main", CancellationToken.None)).Count);
         Assert.AreEqual(0, (await tabs.ListAsync("s-other", CancellationToken.None)).Count);
         var otherSpaceRes = await tabs.InvokeAsync(folder, "view.state", null, TimeSpan.FromSeconds(2), "s-other", CancellationToken.None);
         Assert.AreEqual("view.otherSpace", otherSpaceRes.ErrorCode);
+
+        // WaitUntilOpenAsync in space-b must NOT be satisfied by a state report from a space-a view of the same folder.
+        var wrongSpaceWait = await tabs.WaitUntilOpenAsync(folder, TimeSpan.FromMilliseconds(120), "s-other", CancellationToken.None);
+        Assert.IsNull(wrongSpaceWait);
 
         // FromOutside view blocks type actions while allowing built-in view.* actions.
         var blockedOutside = await tabs.InvokeAsync(outsideFolder, "present.start", null, TimeSpan.FromSeconds(2), "s-main", CancellationToken.None);
@@ -82,13 +86,13 @@ public sealed class ArtifactLiveViewsTests
             events.Add(evt);
             if (evt.Kind == "action" && evt.RequestId is not null)
             {
-                tabs.CompleteRequest(evt.RequestId, "ok", null, null,
+                tabs.CompleteRequest(evt.RequestId, evt.Token, "ok", null, null,
                     outputJson: """{"slideId":"s2","index":1,"step":0,"presenting":true}""",
                     stateJson: """{"presenting":true,"stage":{"activeSlideId":"s2"}}""");
             }
             else if (evt.Kind == "close" && evt.RequestId is not null)
             {
-                tabs.CompleteRequest(evt.RequestId, "ok", null, null, outputJson: """{"closed":true}""", stateJson: null);
+                tabs.CompleteRequest(evt.RequestId, evt.Token, "ok", null, null, outputJson: """{"closed":true}""", stateJson: null);
                 tabs.UnregisterView(evt.Token!);
             }
         });
@@ -128,13 +132,13 @@ public sealed class ArtifactLiveViewsTests
         {
             if (evt.Kind == "action" && evt.RequestId is not null)
             {
-                tabs.CompleteRequest(evt.RequestId, "ok", null, null,
+                tabs.CompleteRequest(evt.RequestId, evt.Token, "ok", null, null,
                     outputJson: evt.Action == "view.state" ? """{"panel":"none"}""" : """{"action":"done"}""",
                     stateJson: """{"panel":"editor","presenting":true}""");
             }
             else if (evt.Kind == "close" && evt.RequestId is not null)
             {
-                tabs.CompleteRequest(evt.RequestId, "ok", null, null, """{"closed":true}""", null);
+                tabs.CompleteRequest(evt.RequestId, evt.Token, "ok", null, null, """{"closed":true}""", null);
                 tabs.UnregisterView(evt.Token!);
             }
         });
@@ -184,5 +188,57 @@ public sealed class ArtifactLiveViewsTests
         var closeRes = await dispatcher.InvokeAsync(["artifact", "view", "close", deckFolder], cwd: projectDir, caller: AltaCallerIdentity.Host);
         Assert.AreEqual(0, closeRes.ExitCode, closeRes.Stderr);
         StringAssert.Contains(closeRes.Stdout, "alta.artifact.view.closed");
+    }
+
+    [TestMethod]
+    public async Task DesktopArtifactTabs_ReloadPruneOutputLimitAndAbortOnClose_AreHandledCleanly()
+    {
+        var views = new DesktopArtifactViews(static () => Secret);
+        var tabs = new DesktopArtifactTabs { IsViewLive = token => views.Find(token) is not null };
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "reload-deck")).FullName;
+
+        var v1 = views.Open(folder, [], ofProject: true, shownHash: null, fromOutside: false, revision: "r1", space: null);
+        tabs.RegisterView(v1, "r", "Reload Deck", SlidesArtifactType.TypeId, "main");
+
+        // 1. Atomic ReplaceView during reload keeps the view open and re-points in-flight actions.
+        var v2 = views.Open(folder, [], ofProject: true, shownHash: null, fromOutside: false, revision: "r2", space: null);
+        views.Close(v1.Token);
+        tabs.ReplaceView(v1.Token, v2, "r", "Reload Deck", SlidesArtifactType.TypeId);
+        Assert.AreEqual(1, (await tabs.ListAsync(null, CancellationToken.None)).Count);
+
+        // 2. Oversized action output fails with view.outputTooLarge instead of corrupting JSON.
+        using (tabs.Watch("main", evt =>
+        {
+            if (evt.Kind == "action" && evt.RequestId is not null)
+            {
+                // Wrong token must be rejected.
+                Assert.IsFalse(tabs.CompleteRequest(evt.RequestId, "wrong-token", "ok", null, null, """{"x":1}""", null));
+                tabs.CompleteRequest(evt.RequestId, evt.Token, "ok", null, null, "\"" + new string('a', 70_000) + "\"", null);
+            }
+        }))
+        {
+            var bigRes = await tabs.InvokeAsync(folder, "view.state", null, TimeSpan.FromSeconds(3), null, CancellationToken.None);
+            Assert.AreEqual("error", bigRes.Status);
+            Assert.AreEqual("view.outputTooLarge", bigRes.ErrorCode);
+        }
+
+        // 3. Closing a tab while an action is in flight fails the action with view.closed (never ok {"closed":true}).
+        using (tabs.Watch("main", evt =>
+        {
+            if (evt.Kind == "action" && evt.Token is not null)
+                tabs.UnregisterView(evt.Token);
+        }))
+        {
+            var closedDuringAction = await tabs.InvokeAsync(folder, "present.next", null, TimeSpan.FromSeconds(3), null, CancellationToken.None);
+            Assert.AreEqual("error", closedDuringAction.Status);
+            Assert.AreEqual("view.closed", closedDuringAction.ErrorCode);
+        }
+
+        // 4. Ghost tabs closed directly in DesktopArtifactViews (e.g. CloseFolder on trust revoke) are pruned automatically.
+        var v3 = views.Open(folder, [], ofProject: true, shownHash: null, fromOutside: false, revision: "r3", space: null);
+        tabs.RegisterView(v3, "r", "Reload Deck", SlidesArtifactType.TypeId, "main");
+        Assert.AreEqual(1, (await tabs.ListAsync(null, CancellationToken.None)).Count);
+        views.CloseFolder(folder);
+        Assert.AreEqual(0, (await tabs.ListAsync(null, CancellationToken.None)).Count);
     }
 }

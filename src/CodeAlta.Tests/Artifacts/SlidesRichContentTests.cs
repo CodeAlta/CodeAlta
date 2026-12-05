@@ -64,6 +64,15 @@ public sealed class SlidesRichContentTests
         StringAssert.Contains(protectedMd, "$12M to $18M");
         StringAssert.Contains(protectedMd, "`$HOME`");
         StringAssert.Contains(protectedMd, "\"$100 + $200\"");
+
+        // Math inside an HTML attribute (e.g. Markdown link title) must NOT inject markup or leak placeholder tokens.
+        var linkMd = "See [docs](https://example.com \"Cost $x^2$\") and $y_1$.";
+        var protectedLink = SlidesRichContent.ProtectMathInMarkdown(linkMd, out var linkPlaceholders);
+        var renderedLinkHtml = Markdig.Markdown.ToHtml(protectedLink);
+        var restoredLink = SlidesRichContent.RestoreMathAndTransformRichBlocks(renderedLinkHtml, linkPlaceholders);
+        StringAssert.Contains(restoredLink, "title=\"Cost $x^2$\"");
+        StringAssert.Contains(restoredLink, "<span class=\"slide-math-inline\" data-math-display=\"0\">y_1</span>");
+        Assert.IsFalse(restoredLink.Contains("ALTAMATH", StringComparison.Ordinal));
     }
 
     [TestMethod]
@@ -141,7 +150,20 @@ public sealed class SlidesRichContentTests
         StringAssert.Contains(richHtml, "slide-mermaid");
         StringAssert.Contains(richHtml, "language-csharp");
 
-        // 2. Offline HTML & Web ZIP bundle host libraries cleanly.
+        // 2. Offline HTML & Web ZIP bundle host libraries cleanly with zero disallowed-asset problems.
+        var (_, bundleProblems, _) = SlidesHtmlBundler.BundleHtml(folder, "generated/slides/rich-slide.html");
+        Assert.IsFalse(bundleProblems.Any(p => p.Code == "slides.disallowedAsset"),
+            "KaTeX/host-vendored stylesheets must not emit slides.disallowedAsset warnings: " + string.Join("; ", bundleProblems.Select(p => p.Message)));
+
+        // Verify Pele actually renders a real <svg class="pele slide-mermaid-svg"> in Chromium (not the <pre> fallback).
+        var (richSlideBytes, _, _) = SlidesHtmlBundler.BundleHtml(folder, "generated/slides/rich-slide.html");
+        var uncapturedHtml = Utf8.GetString(richSlideBytes).Replace("class=\"slide-mermaid\" data-layout-capture=\"island\"", "class=\"slide-mermaid\"", StringComparison.Ordinal);
+        var measured = await PageLayoutExtractor.ExtractAsync(Utf8.GetBytes(uncapturedHtml), new PageLayoutExtractOptions { ViewportWidth = 1920, ViewportHeight = 1080 }, CancellationToken.None);
+        Assert.IsTrue(measured.Elements.Any(n => string.Equals(n.TagName, "svg", StringComparison.OrdinalIgnoreCase) && (n.InlineSvgMarkup?.Contains("slide-mermaid-svg", StringComparison.Ordinal) ?? false)),
+            "Expected Pele to render a real <svg class=\"pele slide-mermaid-svg\"> in Chromium.");
+        Assert.IsFalse(measured.Elements.Any(n => (n.Paragraphs?.Any(p => p.Runs.Any(r => r.Text.Contains("flowchart LR", StringComparison.Ordinal))) ?? false)),
+            "Mermaid source fallback text must not remain after Pele renders.");
+
         var htmlOut = Path.Combine(_root, "deck.html");
         var zipOut = Path.Combine(_root, "deck.zip");
         await service.ExportAsync(folder, "html", htmlOut, false, null, null, null, CancellationToken.None);

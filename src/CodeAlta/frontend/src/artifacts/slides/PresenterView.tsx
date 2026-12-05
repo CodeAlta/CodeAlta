@@ -139,6 +139,7 @@ export function PresenterView({
   });
 
   useEffect(() => {
+    frameReadyRef.current = false;
     setAckState({
       slideId: slides[0]?.id ?? "",
       index: 0,
@@ -223,6 +224,13 @@ export function PresenterView({
         // The pointer moves over the slide, which is another document: the player says so.
         wakeHud();
       } else if (data.type === "codealta.slides.present.state") {
+        if (!frameReadyRef.current) {
+          frameReadyRef.current = true;
+          if (frameReadyWaitersRef.current.length > 0) {
+            const readyWaiters = frameReadyWaitersRef.current.splice(0, frameReadyWaitersRef.current.length);
+            for (const fn of readyWaiters) fn();
+          }
+        }
         applyAcknowledgedState(data as Partial<ArtifactPresentAudienceState>);
       }
     };
@@ -287,6 +295,35 @@ export function PresenterView({
   const ackWaitersRef = useRef<Array<(state: ArtifactPresentAudienceState) => void>>([]);
   const ackStateRef = useRef(ackState);
   ackStateRef.current = ackState;
+  const frameReadyRef = useRef(false);
+  const frameReadyWaitersRef = useRef<Array<() => void>>([]);
+  const audienceWindowOpenRef = useRef(audienceWindowOpen);
+  audienceWindowOpenRef.current = audienceWindowOpen;
+  const timerRunningRef = useRef(timerRunning);
+  timerRunningRef.current = timerRunning;
+  const elapsedSecRef = useRef(elapsedSec);
+  elapsedSecRef.current = elapsedSec;
+  const selectedDisplayIdRef = useRef(selectedDisplayId);
+  selectedDisplayIdRef.current = selectedDisplayId;
+  const slidesCountRef = useRef(slides.length);
+  slidesCountRef.current = slides.length;
+
+  const waitForFrameReady = useCallback((timeoutMs = 2000): Promise<void> => {
+    if (frameReadyRef.current || audienceWindowOpenRef.current) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(timer);
+        frameReadyWaitersRef.current = frameReadyWaitersRef.current.filter(fn => fn !== finish);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, timeoutMs);
+      frameReadyWaitersRef.current.push(finish);
+    });
+  }, []);
+
   const openDualWindow = useCallback(async (displayId: string | null): Promise<Readonly<{ ok: boolean; displayId?: string | null; error?: string }>> => {
     if (!onOpenAudienceWindow) return { ok: false, error: "Dual-window speaker view is unavailable in this host." };
     if (openingWindow) return { ok: false, error: "Audience window is already opening." };
@@ -294,8 +331,12 @@ export function PresenterView({
     setAudienceWindowError(null);
     try {
       const res = await onOpenAudienceWindow(show.showId, show.audienceUrl, title, displayId);
-      if (res.ok) setAudienceWindowOpen(true);
-      else setAudienceWindowError(res.error || "The audience window could not be opened.");
+      if (res.ok) {
+        audienceWindowOpenRef.current = true;
+        setAudienceWindowOpen(true);
+      } else {
+        setAudienceWindowError(res.error || "The audience window could not be opened.");
+      }
       return res;
     } catch {
       setAudienceWindowError("The audience window could not be opened.");
@@ -305,16 +346,23 @@ export function PresenterView({
     }
   }, [onOpenAudienceWindow, openingWindow, show.showId, show.audienceUrl, title]);
 
+  const openDualWindowRef = useRef(openDualWindow);
+  openDualWindowRef.current = openDualWindow;
+
   const sendCommandWithAck = useCallback(async (payload: Record<string, unknown>): Promise<ArtifactPresentAudienceState> => {
-    if (audienceWindowOpen && onAudienceCommand) {
+    if (audienceWindowOpenRef.current && onAudienceCommand) {
       const next = await onAudienceCommand(show.showId, payload);
       if (!next) {
+        audienceWindowOpenRef.current = false;
         setAudienceWindowOpen(false);
         onExit();
         return ackStateRef.current;
       }
       applyAcknowledgedState(next);
       return next;
+    }
+    if (!frameReadyRef.current) {
+      await waitForFrameReady(2000);
     }
     const wait = new Promise<ArtifactPresentAudienceState>(resolve => {
       const timer = window.setTimeout(() => {
@@ -333,7 +381,7 @@ export function PresenterView({
       return ackStateRef.current;
     }
     return await wait;
-  }, [audienceWindowOpen, onAudienceCommand, show.showId, onExit, applyAcknowledgedState]);
+  }, [onAudienceCommand, show.showId, onExit, applyAcknowledgedState, waitForFrameReady]);
 
   useEffect(() => {
     if (!controllerRef) return;
@@ -343,33 +391,36 @@ export function PresenterView({
         showId: show.showId,
         slideId: ackStateRef.current.slideId,
         index: ackStateRef.current.index,
-        slideCount: Math.max(slides.length, ackStateRef.current.slideCount),
+        slideCount: Math.max(slidesCountRef.current, ackStateRef.current.slideCount),
         step: ackStateRef.current.step,
         maxStep: ackStateRef.current.maxStep,
         blackout: ackStateRef.current.blackout,
         paused: ackStateRef.current.paused,
-        speaker: audienceWindowOpen,
-        timerRunning,
-        elapsedSec,
+        speaker: audienceWindowOpenRef.current,
+        timerRunning: timerRunningRef.current,
+        elapsedSec: elapsedSecRef.current,
       }),
-      openSpeaker: displayId => openDualWindow(displayId ?? (selectedDisplayId || null)),
+      openSpeaker: displayId => openDualWindowRef.current(displayId ?? (selectedDisplayIdRef.current || null)),
       setTimer: action => {
         if (action === "pause") {
+          timerRunningRef.current = false;
           setTimerRunning(false);
-          return { timerRunning: false, elapsedSec };
+          return { timerRunning: false, elapsedSec: elapsedSecRef.current };
         }
         if (action === "resume") {
+          timerRunningRef.current = true;
           setTimerRunning(true);
-          return { timerRunning: true, elapsedSec };
+          return { timerRunning: true, elapsedSec: elapsedSecRef.current };
         }
+        elapsedSecRef.current = 0;
         setElapsedSec(0);
-        return { timerRunning, elapsedSec: 0 };
+        return { timerRunning: timerRunningRef.current, elapsedSec: 0 };
       },
     };
     return () => {
       if (controllerRef) controllerRef.current = null;
     };
-  }, [controllerRef, sendCommandWithAck, show.showId, slides.length, audienceWindowOpen, timerRunning, elapsedSec, openDualWindow, selectedDisplayId]);
+  }, [controllerRef, sendCommandWithAck, show.showId]);
 
   const foundIdx = slides.findIndex(s => s.id === ackState.slideId);
   const activeIdx = foundIdx >= 0 ? foundIdx : Math.max(0, Math.min(slides.length - 1, ackState.index));

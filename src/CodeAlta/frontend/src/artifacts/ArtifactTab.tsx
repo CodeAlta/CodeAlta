@@ -1768,11 +1768,11 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
         }
         if (action === "view.undo") {
           const undone = await undoRef.current();
-          return ok(undone ?? { status: "empty" });
+          return ok(undone ? { status: undone.status, revision: undone.revision ?? null } : { status: "empty", revision: null });
         }
         if (action === "view.redo") {
           const redone = await redoRef.current();
-          return ok(redone ?? { status: "empty" });
+          return ok(redone ? { status: redone.status, revision: redone.revision ?? null } : { status: "empty", revision: null });
         }
 
         // Copies from outside only allow built-in `view.*` actions.
@@ -1780,94 +1780,96 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
           throw new ArtifactViewActionError("view.unavailable", "Type actions are disabled for copies from outside a project.");
         }
 
-        // 2. Slides & Present built-in stage actions.
-        if (action === "slides.goto") {
-          const target = resolveSlideTarget(input.slide);
-          if (!target) throw new ArtifactViewActionError("view.invalidInput", "Could not resolve target slide.");
-          setSelection([`board:${target.id}`]);
-          setLastFocusedBoardId(target.id);
-          return ok({ slideId: target.id, index: target.index });
-        }
-        if (action === "slides.notes") {
-          if (typeof input.open !== "boolean") throw new ArtifactViewActionError("view.invalidInput", "open must be a boolean.");
-          setNotesOpenRequest(prev => ({ open: input.open as boolean, seq: (prev?.seq ?? 0) + 1 }));
-          return ok({ open: input.open });
-        }
-        if (action === "present.displays") {
-          const displays = host?.presentDisplays ? await host.presentDisplays() : [];
-          return ok({ displays });
-        }
-        if (action === "present.start") {
-          if (!s.presentShow) {
-            await s.startPresent();
-          }
-          const ctrl = await waitForPresenter(2500);
-          if (!ctrl) throw new ArtifactViewActionError("view.unavailable", "Presentation could not start.");
-          if (input.from !== undefined) {
-            const target = resolveSlideTarget(input.from);
-            if (target) await ctrl.sendCommand({ cmd: "jump", slideId: target.id, index: target.index, step: 0 });
-          }
-          if (input.speaker === true) {
-            const opened = await ctrl.openSpeaker(typeof input.display === "string" ? input.display : null);
-            if (!opened.ok) throw new ArtifactViewActionError("view.unavailable", opened.error || "Could not open speaker audience window.");
-          }
-          return ok(ctrl.getState());
-        }
-        if (action === "present.stop") {
-          if (!s.presentShow) return ok({ stopped: false, presenting: false });
-          s.stopPresent();
-          return ok({ stopped: true, presenting: false });
-        }
-        if (action === "present.restart") {
-          s.stopPresent();
-          await s.startPresent();
-          const ctrl = await waitForPresenter(2500);
-          return ok(ctrl?.getState() ?? { restarted: true });
-        }
-        if (action.startsWith("present.")) {
-          const ctrl = presenterControllerRef.current;
-          if (!ctrl) {
-            throw new ArtifactViewActionError("view.unavailable", "No presentation is currently running. Start one first with `present.start`.");
-          }
-          if (action === "present.state") return ok(ctrl.getState());
-          if (action === "present.next") {
-            await ctrl.sendCommand({ cmd: "next" });
-            return ok(ctrl.getState());
-          }
-          if (action === "present.previous") {
-            await ctrl.sendCommand({ cmd: "prev" });
-            return ok(ctrl.getState());
-          }
-          if (action === "present.goto") {
+        // 2. Slides & Present built-in stage actions (scoped strictly to the built-in `slides` type).
+        if (s.view?.typeId === "slides") {
+          if (action === "slides.goto") {
             const target = resolveSlideTarget(input.slide);
             if (!target) throw new ArtifactViewActionError("view.invalidInput", "Could not resolve target slide.");
-            const step = typeof input.step === "number" && Number.isInteger(input.step) && input.step >= 0 ? input.step : 0;
-            await ctrl.sendCommand({ cmd: "jump", slideId: target.id, index: target.index, step });
-            return ok(ctrl.getState());
+            setSelection([`board:${target.id}`]);
+            setLastFocusedBoardId(target.id);
+            return ok({ slideId: target.id, index: target.index });
           }
-          if (action === "present.blackout") {
-            const current = ctrl.getState();
-            const on = typeof input.on === "boolean" ? input.on : !current.blackout;
-            await ctrl.sendCommand({ cmd: "blackout", on });
-            return ok(ctrl.getState());
+          if (action === "slides.notes") {
+            if (typeof input.open !== "boolean") throw new ArtifactViewActionError("view.invalidInput", "open must be a boolean.");
+            setNotesOpenRequest(prev => ({ open: input.open as boolean, seq: (prev?.seq ?? 0) + 1 }));
+            return ok({ open: input.open });
           }
-          if (action === "present.pause") {
-            const current = ctrl.getState();
-            const paused = typeof input.paused === "boolean" ? input.paused : !current.paused;
-            await ctrl.sendCommand({ cmd: "pauseMotion", paused });
-            return ok(ctrl.getState());
+          if (action === "present.displays") {
+            const displays = host?.presentDisplays ? await host.presentDisplays() : [];
+            return ok({ displays });
           }
-          if (action === "present.speaker") {
-            const opened = await ctrl.openSpeaker(typeof input.display === "string" ? input.display : null);
-            if (!opened.ok) throw new ArtifactViewActionError("view.unavailable", opened.error || "Could not open speaker audience window.");
-            return ok(ctrl.getState());
-          }
-          if (action === "present.timer") {
-            if (input.action !== "pause" && input.action !== "resume" && input.action !== "reset") {
-              throw new ArtifactViewActionError("view.invalidInput", "action must be 'pause', 'resume', or 'reset'.");
+          if (action === "present.start") {
+            if (!s.presentShow) {
+              await s.startPresent();
             }
-            const timerState = ctrl.setTimer(input.action);
-            return ok({ ...ctrl.getState(), ...timerState });
+            const ctrl = await waitForPresenter(2500);
+            if (!ctrl) throw new ArtifactViewActionError("view.unavailable", "Presentation could not start.");
+            if (input.from !== undefined) {
+              const target = resolveSlideTarget(input.from);
+              if (target) await ctrl.sendCommand({ cmd: "jump", slideId: target.id, index: target.index, step: 0 });
+            }
+            if (input.speaker === true) {
+              const opened = await ctrl.openSpeaker(typeof input.display === "string" ? input.display : null);
+              if (!opened.ok) throw new ArtifactViewActionError("view.unavailable", opened.error || "Could not open speaker audience window.");
+            }
+            return ok(ctrl.getState());
+          }
+          if (action === "present.stop") {
+            if (!s.presentShow) return ok({ stopped: false, presenting: false });
+            s.stopPresent();
+            return ok({ stopped: true, presenting: false });
+          }
+          if (action === "present.restart") {
+            s.stopPresent();
+            await s.startPresent();
+            const ctrl = await waitForPresenter(2500);
+            return ok(ctrl?.getState() ?? { restarted: true });
+          }
+          if (action.startsWith("present.")) {
+            const ctrl = presenterControllerRef.current;
+            if (!ctrl) {
+              throw new ArtifactViewActionError("view.unavailable", "No presentation is currently running. Start one first with `present.start`.");
+            }
+            if (action === "present.state") return ok(ctrl.getState());
+            if (action === "present.next") {
+              await ctrl.sendCommand({ cmd: "next" });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.previous") {
+              await ctrl.sendCommand({ cmd: "prev" });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.goto") {
+              const target = resolveSlideTarget(input.slide);
+              if (!target) throw new ArtifactViewActionError("view.invalidInput", "Could not resolve target slide.");
+              const step = typeof input.step === "number" && Number.isInteger(input.step) && input.step >= 0 ? input.step : 0;
+              await ctrl.sendCommand({ cmd: "jump", slideId: target.id, index: target.index, step });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.blackout") {
+              const current = ctrl.getState();
+              const on = typeof input.on === "boolean" ? input.on : !current.blackout;
+              await ctrl.sendCommand({ cmd: "blackout", on });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.pause") {
+              const current = ctrl.getState();
+              const paused = typeof input.paused === "boolean" ? input.paused : !current.paused;
+              await ctrl.sendCommand({ cmd: "pauseMotion", paused });
+              return ok(ctrl.getState());
+            }
+            if (action === "present.speaker") {
+              const opened = await ctrl.openSpeaker(typeof input.display === "string" ? input.display : null);
+              if (!opened.ok) throw new ArtifactViewActionError("view.unavailable", opened.error || "Could not open speaker audience window.");
+              return ok(ctrl.getState());
+            }
+            if (action === "present.timer") {
+              if (input.action !== "pause" && input.action !== "resume" && input.action !== "reset") {
+                throw new ArtifactViewActionError("view.invalidInput", "action must be 'pause', 'resume', or 'reset'.");
+              }
+              const timerState = ctrl.setTimer(input.action);
+              return ok({ ...ctrl.getState(), ...timerState });
+            }
           }
         }
 
@@ -1879,8 +1881,13 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
             throw new ArtifactViewActionError("view.unavailable", `Editor script did not mount a handler for '${action}' within 2 seconds.`);
           }
         }
-        const out = await actionRegistry.invoke(action, input);
-        return ok(out);
+        try {
+          const out = await actionRegistry.invoke(action, input);
+          return ok(out);
+        } catch (err) {
+          if (err instanceof ArtifactViewActionError) throw err;
+          throw new ArtifactViewActionError("view.invalidInput", err instanceof Error ? err.message : String(err));
+        }
       },
     });
   }, [view, host, actionRegistry, buildLiveViewState]);

@@ -28,6 +28,7 @@ public sealed class PluginRuntimeSampleTests
         "canvas-plot",
         "landing-card",
         "automation-trigger",
+        "artifact-type",
     ];
 
     [TestMethod]

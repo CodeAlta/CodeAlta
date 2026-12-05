@@ -30,14 +30,18 @@ export default function ChecklistEditor() {
       if (active && res?.output?.items) setItems(res.output.items);
     };
     void load();
-    const stop = alta.rpc.subscribe("artifact.state", next => {
+    let unsubscribe = null;
+    void alta.rpc.subscribe("artifact.state", next => {
       if (!active) return;
       setState(next);
       void alta.rpc.invoke("artifact.operate", { operation: "list-items", expectedRevision: next.revision })
         .then(res => { if (active && res?.output?.items) setItems(res.output.items); })
         .catch(() => undefined);
+    }).then(stop => {
+      if (!active) stop();
+      else unsubscribe = stop;
     });
-    return () => { active = false; stop(); };
+    return () => { active = false; unsubscribe?.(); };
   }, [alta]);
 
   const addItem = async () => {

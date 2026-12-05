@@ -102,9 +102,21 @@ internal static partial class ArtifactFlowHtmlHelper
         var doc = parser.ParseDocument(html);
         var baseDir = Path.GetDirectoryName(entry.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
 
-        string? TryInlineAsset(string? rawRef, bool asDataUri, out string? resolvedRel)
+        var vendorRoot = ResolveShippedVendorRoot();
+
+        ArtifactServedFile? ResolveServed(string rel)
+        {
+            if (rel.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal))
+                return ArtifactContent.ResolveHostLibrary(rel[ArtifactContent.HostLibraryPrefix.Length..], vendorRoot);
+            if (rel.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal))
+                return ArtifactContent.ResolveLibrary(folder, rel[ArtifactContent.LibraryPrefix.Length..], vendorRoot);
+            return ArtifactPath.IsSafe(rel) ? ArtifactContent.Resolve(folder, rel) : null;
+        }
+
+        string? TryInlineAsset(string? rawRef, bool asDataUri, out string? resolvedRel, out string? resolvedDiskPath)
         {
             resolvedRel = null;
+            resolvedDiskPath = null;
             if (string.IsNullOrWhiteSpace(rawRef)) return null;
             var trimmed = rawRef.Trim();
             if (trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
@@ -130,11 +142,12 @@ internal static partial class ArtifactFlowHtmlHelper
             var rel = string.IsNullOrEmpty(baseDir) ? clean : $"{baseDir}/{clean}";
             rel = NormalizeRelativePath(rel);
             resolvedRel = rel;
-            if (rel is null || !ArtifactPath.IsSafe(rel) || ArtifactContent.Resolve(folder, rel) is not { } fullPath || ArtifactContent.Read(folder, fullPath) is not { } data)
+            if (rel is null || ResolveServed(rel) is not { } served || ArtifactContent.Read(folder, served) is not { } data)
             {
                 problems.Add(new ArtifactProblem("export.missing", $"Referenced asset `{trimmed}` was not found inside the artifact.", trimmed));
                 return null;
             }
+            resolvedDiskPath = served.FullPath;
 
             if (usedBytes + data.Length > MaximumAssetBytes)
             {
@@ -155,11 +168,11 @@ internal static partial class ArtifactFlowHtmlHelper
         {
             cancellationToken.ThrowIfCancellationRequested();
             var href = link.GetAttribute("href");
-            var cssText = TryInlineAsset(href, asDataUri: false, out var cssRel);
+            var cssText = TryInlineAsset(href, asDataUri: false, out var cssRel, out var cssDiskPath);
             if (cssText is null) continue;
-            var rewritten = RewriteCssUrls(folder, cssRel ?? entry, cssText, ref usedBytes, problems);
+            var rewritten = RewriteCssUrls(folder, cssRel ?? entry, cssDiskPath, vendorRoot, cssText, ref usedBytes, problems);
             var style = doc.CreateElement("style");
-            style.TextContent = rewritten;
+            style.TextContent = rewritten.Replace("</style", "<\\/style", StringComparison.OrdinalIgnoreCase);
             link.Parent?.ReplaceChild(style, link);
         }
 
@@ -168,7 +181,7 @@ internal static partial class ArtifactFlowHtmlHelper
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!string.IsNullOrEmpty(style.TextContent))
-                style.TextContent = RewriteCssUrls(folder, entry, style.TextContent, ref usedBytes, problems);
+                style.TextContent = RewriteCssUrls(folder, entry, cssDiskPath: null, vendorRoot, style.TextContent, ref usedBytes, problems);
         }
 
         // Inline <script src="...">
@@ -176,10 +189,10 @@ internal static partial class ArtifactFlowHtmlHelper
         {
             cancellationToken.ThrowIfCancellationRequested();
             var src = script.GetAttribute("src");
-            var jsText = TryInlineAsset(src, asDataUri: false, out _);
+            var jsText = TryInlineAsset(src, asDataUri: false, out _, out _);
             if (jsText is null) continue;
             script.RemoveAttribute("src");
-            script.TextContent = jsText;
+            script.TextContent = jsText.Replace("</script", "<\\/script", StringComparison.OrdinalIgnoreCase);
         }
 
         // Inline <img src="...">
@@ -187,7 +200,7 @@ internal static partial class ArtifactFlowHtmlHelper
         {
             cancellationToken.ThrowIfCancellationRequested();
             var src = img.GetAttribute("src");
-            var dataUri = TryInlineAsset(src, asDataUri: true, out _);
+            var dataUri = TryInlineAsset(src, asDataUri: true, out _, out _);
             if (dataUri is not null)
                 img.SetAttribute("src", dataUri);
         }
@@ -196,9 +209,10 @@ internal static partial class ArtifactFlowHtmlHelper
         return (Utf8.GetBytes(serialized), problems);
     }
 
-    private static string RewriteCssUrls(string folder, string cssRelativePath, string css, ref long usedBytes, List<ArtifactProblem> problems)
+    private static string RewriteCssUrls(string folder, string cssRelativePath, string? cssDiskPath, string? vendorRoot, string css, ref long usedBytes, List<ArtifactProblem> problems)
     {
         var baseDir = Path.GetDirectoryName(cssRelativePath.Replace('\\', '/'))?.Replace('\\', '/') ?? string.Empty;
+        var cssDiskDir = cssDiskPath is not null ? Path.GetDirectoryName(cssDiskPath) : null;
         var localUsed = usedBytes;
         var rewritten = CssUrlRegex().Replace(css, match =>
         {
@@ -216,7 +230,24 @@ internal static partial class ArtifactFlowHtmlHelper
             var q = clean.IndexOfAny(['?', '#']);
             if (q >= 0) clean = clean[..q];
             var rel = NormalizeRelativePath(string.IsNullOrEmpty(baseDir) ? clean : $"{baseDir}/{clean}");
-            if (rel is null || !ArtifactPath.IsSafe(rel) || ArtifactContent.Resolve(folder, rel) is not { } fullPath || ArtifactContent.Read(folder, fullPath) is not { } data)
+            byte[]? data = null;
+            if (rel is not null)
+            {
+                var served = rel.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal)
+                    ? ArtifactContent.ResolveHostLibrary(rel[ArtifactContent.HostLibraryPrefix.Length..], vendorRoot)
+                    : rel.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal)
+                        ? ArtifactContent.ResolveLibrary(folder, rel[ArtifactContent.LibraryPrefix.Length..], vendorRoot)
+                        : ArtifactPath.IsSafe(rel) ? ArtifactContent.Resolve(folder, rel) : null;
+                if (served is not null)
+                    data = ArtifactContent.Read(folder, served);
+            }
+            if (data is null && cssDiskDir is not null)
+            {
+                var candidate = Path.GetFullPath(Path.Combine(cssDiskDir, clean.Replace('/', Path.DirectorySeparatorChar)));
+                if (File.Exists(candidate) && candidate.StartsWith(Path.GetFullPath(cssDiskDir), StringComparison.OrdinalIgnoreCase))
+                    data = File.ReadAllBytes(candidate);
+            }
+            if (data is null)
                 return match.Value;
 
             if (localUsed + data.Length > MaximumAssetBytes)
@@ -226,10 +257,24 @@ internal static partial class ArtifactFlowHtmlHelper
             }
 
             localUsed += data.Length;
-            return $"url(\"data:{GetMimeType(rel)};base64,{Convert.ToBase64String(data)}\")";
+            return $"url(\"data:{GetMimeType(rel ?? clean)};base64,{Convert.ToBase64String(data)}\")";
         });
         usedBytes = localUsed;
         return rewritten;
+    }
+
+    private static string? ResolveShippedVendorRoot()
+    {
+        var beside = Path.Combine(AppContext.BaseDirectory, "content", "artifact-vendor");
+        if (File.Exists(Path.Combine(beside, "manifest.json"))) return beside;
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "src", "CodeAlta", "frontend", "artifact-vendor");
+            if (File.Exists(Path.Combine(candidate, "manifest.json"))) return candidate;
+            var sibling = Path.Combine(dir.FullName, "CodeAlta", "frontend", "artifact-vendor");
+            if (File.Exists(Path.Combine(sibling, "manifest.json"))) return sibling;
+        }
+        return null;
     }
 
     private static string? NormalizeRelativePath(string raw)

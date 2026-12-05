@@ -242,17 +242,18 @@ public sealed class OpenXmlDocxWriter
         var pageCount = 0;
         var lang = NormalizeLanguageTag(deck.Lang);
 
-        if (deck.Slides.Count == 0)
+        var visibleSlides = deck.Slides.Where(s => options.IncludeSkipped || !s.Skipped).ToList();
+        if (visibleSlides.Count == 0)
         {
             WriteMinimalAnchorParagraph(w, pageBreakBefore: false, static _ => { });
             pageCount = 1;
         }
         else
         {
-            for (var slideIndex = 0; slideIndex < deck.Slides.Count; slideIndex++)
+            for (var slideIndex = 0; slideIndex < visibleSlides.Count; slideIndex++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var slide = deck.Slides[slideIndex];
+                var slide = visibleSlides[slideIndex];
                 var isFirstPage = pageCount == 0;
                 pageCount++;
 

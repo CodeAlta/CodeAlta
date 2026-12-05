@@ -189,7 +189,9 @@ public static partial class SlidesHtmlBundler
                     var mime = MimeTypeForExtension(Path.GetExtension(candidate));
                     return $"url(\"data:{mime};base64,{Convert.ToBase64String(fontBytes)}\")";
                 }
-                return m.Value;
+                // Drop unshipped legacy font fallbacks (e.g. KaTeX .woff/.ttf beside shipped .woff2) so no
+                // unresolved relative URLs survive in self-contained offline HTML or Strict exports.
+                return "url(\"data:application/octet-stream;base64,\")";
             });
             var styleTag = doc.CreateElement("style");
             styleTag.SetAttribute("data-host-lib", hostRel);
@@ -210,7 +212,7 @@ public static partial class SlidesHtmlBundler
         }
 
         // Walk ONLY <style> blocks for CSS url(...) references (never prose text).
-        foreach (var styleEl in doc.QuerySelectorAll("style"))
+        foreach (var styleEl in doc.QuerySelectorAll("style:not([data-host-lib])"))
         {
             var css = styleEl.TextContent;
             if (!string.IsNullOrWhiteSpace(css))

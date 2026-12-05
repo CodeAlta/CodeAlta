@@ -1,7 +1,10 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using AngleSharp.Dom;
+using AngleSharp.Html.Parser;
 
 namespace CodeAlta.Plugin.Slides.Compile;
 
@@ -37,6 +40,7 @@ public static partial class SlidesRichContent
             return markdown;
 
         var sb = new StringBuilder(markdown.Length);
+        var nonce = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
         var len = markdown.Length;
         var i = 0;
         var atLineStart = true;
@@ -129,7 +133,7 @@ public static partial class SlidesRichContent
 
                     if (valid)
                     {
-                        var token = $"ALTAMATHPH{placeholders.Count.ToString(CultureInfo.InvariantCulture)}Z";
+                        var token = $"ALTAMATH{nonce}P{placeholders.Count.ToString(CultureInfo.InvariantCulture)}Z";
                         placeholders.Add(new MathPlaceholder(token, formula.Trim(), isDisplay));
                         sb.Append(token);
                         i = end + markLen;
@@ -178,29 +182,123 @@ public static partial class SlidesRichContent
             });
         }
 
-        // 3. Restore inline/display math placeholders extracted before Markdig ran.
+        // 3. Restore inline/display math placeholders strictly inside DOM text nodes (never HTML attributes or
+        //    <code>/<pre>/<script>/<style> elements) so link titles and literal code spans remain untouched.
         if (placeholders.Count > 0)
         {
-            for (var i = 0; i < placeholders.Count; i++)
-            {
-                var ph = placeholders[i];
-                var encoded = WebUtility.HtmlEncode(ph.Formula);
-                if (ph.IsDisplay)
-                {
-                    var blockHtml = $"<div class=\"slide-math-display\" data-math-display=\"1\" data-layout-capture=\"island\">{encoded}</div>";
-                    // Unwrap standalone `<p>TOKEN</p>` so the block <div> does not nest inside <p>.
-                    html = html.Replace($"<p>{ph.Token}</p>", blockHtml, StringComparison.Ordinal);
-                    html = html.Replace(ph.Token, blockHtml, StringComparison.Ordinal);
-                }
-                else
-                {
-                    var inlineHtml = $"<span class=\"slide-math-inline\" data-math-display=\"0\">{encoded}</span>";
-                    html = html.Replace(ph.Token, inlineHtml, StringComparison.Ordinal);
-                }
-            }
+            html = RestoreMathInDomTextNodes(html, placeholders);
         }
 
         return html;
+    }
+
+    private static readonly HtmlParser MathHtmlParser = new();
+
+    private static string RestoreMathInDomTextNodes(string html, IReadOnlyList<MathPlaceholder> placeholders)
+    {
+        var doc = MathHtmlParser.ParseDocument("<body>" + html + "</body>");
+        var body = doc.Body;
+        if (body is null) return html;
+
+        var byToken = new Dictionary<string, MathPlaceholder>(placeholders.Count, StringComparer.Ordinal);
+        foreach (var ph in placeholders) byToken[ph.Token] = ph;
+
+        var textNodes = new List<IText>();
+        CollectRestorableTextNodes(body, textNodes);
+
+        foreach (var textNode in textNodes)
+        {
+            var value = textNode.Data;
+            if (string.IsNullOrEmpty(value) || !value.Contains("ALTAMATH", StringComparison.Ordinal))
+                continue;
+
+            var matches = new List<(int Index, MathPlaceholder Placeholder)>();
+            foreach (var ph in placeholders)
+            {
+                var pos = 0;
+                while ((pos = value.IndexOf(ph.Token, pos, StringComparison.Ordinal)) >= 0)
+                {
+                    matches.Add((pos, ph));
+                    pos += ph.Token.Length;
+                }
+            }
+            if (matches.Count == 0) continue;
+            matches.Sort(static (a, b) => a.Index.CompareTo(b.Index));
+
+            // If this display placeholder is the sole content of a standalone <p>, unwrap the <p> to avoid invalid <p><div>.
+            if (matches.Count == 1
+                && matches[0].Placeholder.IsDisplay
+                && textNode.ParentElement is { TagName: "P" } para
+                && para.ChildNodes.Length == 1
+                && string.Equals(value.Trim(), matches[0].Placeholder.Token, StringComparison.Ordinal))
+            {
+                var div = doc.CreateElement("div");
+                div.ClassName = "slide-math-display";
+                div.SetAttribute("data-math-display", "1");
+                div.SetAttribute("data-layout-capture", "island");
+                div.TextContent = matches[0].Placeholder.Formula;
+                para.Parent?.ReplaceChild(div, para);
+                continue;
+            }
+
+            var parent = textNode.Parent;
+            if (parent is null) continue;
+            var cursor = 0;
+            foreach (var (idx, ph) in matches)
+            {
+                if (idx < cursor) continue;
+                if (idx > cursor)
+                    parent.InsertBefore(doc.CreateTextNode(value[cursor..idx]), textNode);
+
+                var mathEl = doc.CreateElement(ph.IsDisplay ? "div" : "span");
+                mathEl.ClassName = ph.IsDisplay ? "slide-math-display" : "slide-math-inline";
+                mathEl.SetAttribute("data-math-display", ph.IsDisplay ? "1" : "0");
+                if (ph.IsDisplay) mathEl.SetAttribute("data-layout-capture", "island");
+                mathEl.TextContent = ph.Formula;
+                parent.InsertBefore(mathEl, textNode);
+                cursor = idx + ph.Token.Length;
+            }
+            if (cursor < value.Length)
+                parent.InsertBefore(doc.CreateTextNode(value[cursor..]), textNode);
+            parent.RemoveChild(textNode);
+        }
+
+        // Restore any placeholders that landed inside HTML attributes (e.g. Markdown link title="$x$") back to their
+        // original `$...$` / `$$...$$` source so random placeholder tokens never leak into rendered attributes.
+        foreach (var el in body.QuerySelectorAll("*"))
+        {
+            foreach (var attr in el.Attributes.ToArray())
+            {
+                if (!attr.Value.Contains("ALTAMATH", StringComparison.Ordinal)) continue;
+                var restored = attr.Value;
+                foreach (var ph in placeholders)
+                {
+                    var delim = ph.IsDisplay ? "$$" : "$";
+                    restored = restored.Replace(ph.Token, delim + ph.Formula + delim, StringComparison.Ordinal);
+                }
+                el.SetAttribute(attr.Name, restored);
+            }
+        }
+
+        return body.InnerHtml;
+    }
+
+    private static void CollectRestorableTextNodes(INode root, List<IText> results)
+    {
+        foreach (var child in root.ChildNodes)
+        {
+            if (child is IText text)
+            {
+                results.Add(text);
+                continue;
+            }
+            if (child is IElement el)
+            {
+                var tag = el.TagName;
+                if (tag is "CODE" or "PRE" or "SCRIPT" or "STYLE") continue;
+                CollectRestorableTextNodes(el, results);
+            }
+        }
     }
 
     /// <summary>Inspects rendered slide/deck HTML to determine which vendor libraries are required.</summary>
@@ -285,8 +383,11 @@ public static partial class SlidesRichContent
                   const src = (srcEl.textContent || '').trim();
                   if (!src) continue;
                   try {
-                    const svgText = pele.render(src);
-                    if (typeof svgText === 'string' && svgText.trim().startsWith('<svg')) {
+                    const rendered = pele.render(src, { links: false, images: false });
+                    const svgText = typeof rendered === 'string'
+                      ? rendered
+                      : (rendered && typeof rendered.svg === 'string' ? rendered.svg : '');
+                    if (svgText && svgText.trim().startsWith('<svg')) {
                       const parsed = parser.parseFromString(svgText, 'image/svg+xml');
                       const svg = parsed.documentElement;
                       if (svg && svg.tagName.toLowerCase() === 'svg' && !parsed.querySelector('parsererror')) {
