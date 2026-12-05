@@ -184,8 +184,40 @@ public sealed class MobileSessionsTests
         Assert.IsNull(await api.PromptAsync("theirs", new JsonObject { ["text"] = "Hello" }, default));
         Assert.IsNull(await api.AbortAsync("theirs", default));
         Assert.IsNull(await api.ArchiveAsync("theirs", default));
+        Assert.IsNull(await api.RenameAsync("theirs", new JsonObject { ["title"] = "Mine now" }, default));
+        Assert.IsNull(await api.DeleteAsync("theirs", default));
         Assert.IsNull(await sessions.FindAsync("--help", default), "An option is no session id.");
-        Assert.AreEqual(0, alta.CallsOf("session send").Length + alta.CallsOf("session abort").Length + alta.CallsOf("session archive").Length);
+        Assert.AreEqual(0, alta.CallsOf("session send").Length + alta.CallsOf("session abort").Length + alta.CallsOf("session archive").Length
+            + alta.CallsOf("session title").Length + alta.CallsOf("session delete").Length);
+    }
+
+    [TestMethod]
+    public async Task Rename_NamesTheSession_WithATitleThatIsNoOption()
+    {
+        var alta = new FakeAlta().Answer("session status a", FakeAlta.Status("a", "p1", "personal"));
+        var api = new MobileApi(alta, new MobileSessions(alta, new FakeSpaces("personal"), new MobileLive()));
+
+        var result = await api.RenameAsync("a", new JsonObject { ["title"] = "  --help me  " }, default);
+
+        Assert.IsTrue((bool)result!["ok"]!);
+        CollectionAssert.AreEqual(new[] { "session", "title", "a", "--set=--help me" }, alta.CallsOf("session title").Single(), "One argument, trimmed.");
+        Assert.IsNotNull((await api.RenameAsync("a", new JsonObject { ["title"] = "   " }, default))!["error"], "A blank title is refused before any command.");
+        Assert.AreEqual(1, alta.CallsOf("session title").Length);
+    }
+
+    [TestMethod]
+    public async Task Delete_RemovesTheSessionWithTheOnesBelowIt_AndSaysWhyItCannot()
+    {
+        var alta = new FakeAlta().Answer("session status a", FakeAlta.Status("a", "p1", "personal"));
+        var api = new MobileApi(alta, new MobileSessions(alta, new FakeSpaces("personal"), new MobileLive()));
+
+        Assert.IsTrue((bool)(await api.DeleteAsync("a", default))!["ok"]!);
+        CollectionAssert.AreEqual(new[] { "session", "delete", "a", "--with-children" }, alta.CallsOf("session delete").Single());
+
+        alta.Answer("session delete a", (_, _) => FakeAlta.Transcript(1, new JsonObject { ["type"] = "alta.error", ["message"] = "Session 'a' is at work." }));
+        var refused = await api.DeleteAsync("a", default);
+        Assert.IsFalse((bool)refused!["ok"]!);
+        Assert.AreEqual("Session 'a' is at work.", (string?)refused["error"]);
     }
 
     [TestMethod]

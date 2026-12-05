@@ -421,10 +421,26 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
     /// <summary>Restores an archived session, which the list shows again.</summary>
     internal Task<JsonObject?> RestoreAsync(string id, CancellationToken cancellationToken) => SessionCommandAsync("restore", id, cancellationToken);
 
-    private async Task<JsonObject?> SessionCommandAsync(string command, string id, CancellationToken cancellationToken)
+    /// <summary>Names a session, as the desktop's Rename does: the title stays until somebody changes it.</summary>
+    internal async Task<JsonObject?> RenameAsync(string id, JsonObject body, CancellationToken cancellationToken)
+    {
+        if (MobileAlta.Text(body, "title")?.Trim() is not { } title) return Error("A title is needed.");
+        // As one argument with its value, so that a title that starts with a dash is no option.
+        return await SessionCommandAsync("title", id, cancellationToken, $"--set={title}").ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Deletes a session, the sessions below it and their history for good, as the desktop's Delete does. The phone lists only
+    /// some of the sessions below one, so it never deletes a session and leaves them. A session that works, or one below it, is
+    /// refused with the reason.
+    /// </summary>
+    internal Task<JsonObject?> DeleteAsync(string id, CancellationToken cancellationToken)
+        => SessionCommandAsync("delete", id, cancellationToken, "--with-children");
+
+    private async Task<JsonObject?> SessionCommandAsync(string command, string id, CancellationToken cancellationToken, params string[] options)
     {
         if (await sessions.FindAsync(id, cancellationToken).ConfigureAwait(false) is null) return null;
-        var result = await MobileAlta.RunAsync(alta, ["session", command, id], null, CancellationToken.None).ConfigureAwait(false);
+        var result = await MobileAlta.RunAsync(alta, ["session", command, id, .. options], null, CancellationToken.None).ConfigureAwait(false);
         return new JsonObject { ["ok"] = result.Error is null, ["error"] = result.Error };
     }
 

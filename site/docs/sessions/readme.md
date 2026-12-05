@@ -189,6 +189,8 @@ Archive a session you are done with for now but may come back to. In CodeAlta De
 
 Agents use `alta session archive <id>` and `alta session restore <id>` (with `--with-children` for the sessions below), for sessions of their own space only. `alta session list` shows archived sessions only with `--archived`. CodeAlta TUI does not list archived sessions.
 
+`alta session delete <id>` deletes a session for good, on your request: with `--with-children` it deletes the sessions below it too, and without it a session that has some is refused. It follows the rules of **Delete** in the window: only idle sessions, and an agent never deletes the session it runs in. It is not available in CodeAlta TUI.
+
 ### Archive policies
 
 An archive policy archives sessions by itself: those of some [labels](../labels.md#labels-of-sessions), or the runs of some [automations](../automations.md), once they have been inactive for some days, or beyond the most recent ones. For example, a weekly cleanup of the audits and the pull request reviews:

@@ -105,6 +105,46 @@ public sealed class WorkspaceSessionChildrenTests
     }
 
     [TestMethod]
+    public async Task DeletingASessionById_FindsItsScopeAndTitle_AndNeedsItsChildrenToGoWithIt()
+    {
+        var f = await CreateAsync();
+        try
+        {
+            await using var host = f.Host;
+            var marker = Path.Combine(f.ProjectPath, "keep.txt");
+            await File.WriteAllTextAsync(marker, "source files stay");
+            ISessionDeletion deletion = host.Commands;
+            var rpc = new WorkspaceService(host, Epoch);
+
+            Assert.AreEqual("session_missing", (await deletion.DeleteSessionAsync("no-such-session", withChildren: true)).Status);
+            var refused = await deletion.DeleteSessionAsync(f.Parent.SessionId, withChildren: false);
+            Assert.AreEqual("has_children", refused.Status, "A session is not deleted and its children left.");
+            Assert.IsEmpty(refused.Deleted);
+            Assert.AreEqual(4, (await rpc.SessionChildrenAsync(new(Epoch, f.Parent.SessionId), CancellationToken.None)).TotalCount, "Nothing was deleted.");
+
+            // A session of a project, with a session below it in another project and one in a chat: all of it goes, the children first.
+            var tree = await deletion.DeleteSessionAsync(f.ProjectChild.SessionId, withChildren: true);
+            Assert.AreEqual("ok", tree.Status);
+            Assert.AreEqual(f.ProjectChild.SessionId, tree.Deleted[^1]);
+            CollectionAssert.AreEquivalent(new[] { f.ProjectGrandchild.SessionId, f.ChatGrandchild.SessionId, f.ProjectChild.SessionId }, tree.Deleted.ToArray());
+            Assert.AreEqual(1, (await rpc.SessionChildrenAsync(new(Epoch, f.Parent.SessionId), CancellationToken.None)).TotalCount, "Only the chat below the parent stays.");
+
+            // A session with none needs no flag; a chat is found by its id as a project session is.
+            Assert.AreEqual("ok", (await deletion.DeleteSessionAsync(f.ChatChild.SessionId, withChildren: false)).Status);
+            Assert.AreEqual("ok", (await deletion.DeleteSessionAsync(f.Unrelated.SessionId, withChildren: false)).Status);
+            Assert.AreEqual("session_missing", (await deletion.DeleteSessionAsync(f.Unrelated.SessionId, withChildren: false)).Status, "Once it is gone.");
+            Assert.AreEqual("ok", (await rpc.SessionChildrenAsync(new(Epoch, f.UnrelatedChat.SessionId), CancellationToken.None)).Status, "A session beside them stays.");
+            Assert.AreEqual("source files stay", await File.ReadAllTextAsync(marker), "The files of a project are never touched.");
+            await rpc.CloseSessionsAsync();
+            await rpc.CloseImportsAsync();
+        }
+        finally
+        {
+            Directory.Delete(f.Root, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public async Task ChildSessionsAcrossProjectsChatsAndSpaces_AreShownAsATree_AndDeletedTogetherOnlyAsConfirmed()
     {
         var f = await CreateAsync();

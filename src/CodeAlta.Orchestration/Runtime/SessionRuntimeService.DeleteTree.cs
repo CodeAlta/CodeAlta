@@ -16,6 +16,9 @@ public sealed record OwnedSessionTreeDeletion(string Status, IReadOnlyList<strin
     internal static OwnedSessionTreeDeletion Refused(string status, string? blockingSessionId = null) => new(status, [], blockingSessionId);
 }
 
+/// <summary>A session as a deletion confirms it: where it is listed, its listed title and the sessions below it.</summary>
+internal sealed record SessionDeletionTarget(string? ProjectId, string WorkspacePath, string Title, IReadOnlyList<string> Descendants);
+
 public sealed partial class SessionRuntimeService
 {
     // The command owner excludes new owned sends and queues while this runs; each session of the tree is claimed, as
@@ -38,6 +41,21 @@ public sealed partial class SessionRuntimeService
             }
 
             return atWork;
+        }, CancellationToken.None);
+
+    // What the tree deletion asks of its caller (scope, title, descendants), read from the rows for a caller that names
+    // only the id of the session. Null for a session that is not listed. Nothing is claimed: the deletion checks it all again.
+    internal Task<SessionDeletionTarget?> ReadSessionDeletionTargetAsync(string sessionId)
+        => AdmitAsync<SessionDeletionTarget?>(async () =>
+        {
+            var all = await ListSessionRowsAsync(_sessionViewCatalog.JournalStore.CreateSessionStore()).ConfigureAwait(false);
+            if (all.FirstOrDefault(metadata => string.Equals(metadata.SessionId, sessionId, StringComparison.OrdinalIgnoreCase)) is not { } root
+                || root.WorkspacePath is not { Length: > 0 } workspacePath)
+                return null;
+            var projects = await _projectCatalog.LoadAsync(CancellationToken.None).ConfigureAwait(false);
+            if (TryCreateRecoverableSession(root, projects) is not { } session) return null;
+            var descendants = SessionLineage.Descendants(root.SessionId, all).Select(static descendant => descendant.Session.SessionId).ToArray();
+            return new SessionDeletionTarget(session.ProjectRef, workspacePath, ListedTitle(root, session.Kind, ProjectOf(session, projects)), descendants);
         }, CancellationToken.None);
 
     private async Task<OwnedSessionTreeDeletion> DeleteOwnedCatalogSessionTreeBodyAsync(string sessionId, string? projectId, string workspacePath,

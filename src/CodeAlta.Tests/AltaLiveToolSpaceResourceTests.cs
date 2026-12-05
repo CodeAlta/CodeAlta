@@ -561,6 +561,44 @@ public sealed partial class AltaLiveToolTests
         Assert.AreNotEqual(SessionViewStatus.Archived, (await fixture.Runtime.ResolveOwnedSessionAsync(Id(other), CancellationToken.None).ConfigureAwait(false))!.Status);
     }
 
+    [TestMethod]
+    public async Task SessionDelete_RemovesTheSessionForGood_NeedsItsChildrenToGoWithIt_AndAnAgentDeletesOnlyInItsOwnSpace()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var business = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "business").ConfigureAwait(false);
+        var personal = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+        var personalAgent = Agent(personal);
+        var parent = await fixture.CreateAsync(personalAgent, "--global").ConfigureAwait(false);
+        var child = await fixture.CreateAsync(Agent(parent), "--global").ConfigureAwait(false);
+        var alone = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+
+        // An agent deletes neither the session it runs in, nor one of another space.
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(personal)], caller: personalAgent).ConfigureAwait(false), "session.running");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(business)], caller: personalAgent).ConfigureAwait(false), "space.notOwnSpace");
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(personal), "--with-children"], caller: Agent(child)).ConfigureAwait(false), "session.running");
+
+        // A session with sessions below it is not deleted alone: they would be left with no parent.
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(parent)], caller: personalAgent).ConfigureAwait(false), "session.hasChildren");
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(child), CancellationToken.None).ConfigureAwait(false));
+
+        var tree = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(parent), "--with-children"], caller: personalAgent).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, tree.ExitCode, tree.Stdout + tree.Stderr);
+        using (var record = JsonDocument.Parse(tree.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last()))
+        {
+            Assert.AreEqual("alta.session.deleted", record.RootElement.GetProperty("type").GetString());
+            CollectionAssert.AreEqual(new[] { Id(child), Id(parent) }, record.RootElement.GetProperty("deleted").EnumerateArray().Select(static item => item.GetString()).ToArray());
+        }
+
+        var gone = await fixture.Dispatcher.InvokeAsync(["session", "info", Id(child)], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreNotEqual(AltaExitCodes.Success, gone.ExitCode, "Its history is deleted.");
+        var single = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(alone)], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, single.ExitCode, single.Stdout + single.Stderr);
+        var again = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(alone)], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.NotFound, again.ExitCode, again.Stdout + again.Stderr);
+        StringAssert.Contains(again.Stdout + again.Stderr, "session.notFound");
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(business), CancellationToken.None).ConfigureAwait(false), "A session beside them stays.");
+    }
+
     private static string Id(JsonElement created) => created.GetProperty("sessionId").GetString()!;
 
     private static AltaCallerIdentity Agent(JsonElement created) => new() { Kind = "agent", SourceSessionId = Id(created) };
@@ -639,10 +677,16 @@ public sealed partial class AltaLiveToolTests
             var runtime = CreateRuntime(options, registry);
             var view = new ShownSpaceView { ShownSpaceId = "personal" };
             var services = new AltaServiceCollection();
-            if (withOwner) services.Add(new OwnedSessionCommandService(runtime, projectCatalog, options, 8, () => true));
+            if (withOwner)
+            {
+                var owner = new OwnedSessionCommandService(runtime, projectCatalog, options, 8, () => true);
+                services.Add(owner).Add<ISessionDeletion>(owner);
+            }
             var runs = withLibrary ? new CodeAlta.Orchestration.Runtime.Scripts.CodeModeRunRegistry(null) : null;
             if (withLibrary) services.Add(new CodeAlta.Orchestration.Runtime.Scripts.CodeModeScriptLibrary(options)).Add(runs!);
             if (settings is not null) services.Add<IAltaSettings>(settings);
+            // The host lists the sessions for the commands that need them (`--with-children`); without it, no command may.
+            if (!withOwner) services.Add<IAltaSessionQueryService>(new ThrowingSessionQueryService());
             var dispatcher = CreateDispatcher(services
                 .Add(options)
                 .Add(projectCatalog)
@@ -651,8 +695,7 @@ public sealed partial class AltaLiveToolTests
                 .Add(new SessionViewCatalog(options))
                 .Add(runtime)
                 .Add(new Catalog.Skills.SkillCatalog())
-                .Add<IReadOnlyList<ModelProviderDescriptor>>(descriptors)
-                .Add<IAltaSessionQueryService>(new ThrowingSessionQueryService()));
+                .Add<IReadOnlyList<ModelProviderDescriptor>>(descriptors));
             return new SpaceResourceFixture(root, options, spaces, runtime, dispatcher, view, runs);
         }
 
