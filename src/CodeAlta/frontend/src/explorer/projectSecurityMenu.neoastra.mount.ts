@@ -31,7 +31,7 @@ export const settings = {
   watch: async (_request: unknown, options?: { signal?: AbortSignal }) => (async function* (): AsyncGenerator<SettingsEvent> {
     while (!options?.signal?.aborted) {
       await new Promise<void>(resolve => { state.changed = resolve; options?.signal?.addEventListener("abort", () => resolve(), { once: true }); });
-      if (!options?.signal?.aborted) yield { kind: "catalog", id: null, expires: null, origin: null, page: null, previous: null, projectId: null, requestId: null, sessionId: null, value: null, who: null };
+      if (!options?.signal?.aborted) yield { kind: "catalog", change: null, id: null, expires: null, origin: null, page: null, previous: null, projectId: null, requestId: null, sessionId: null, value: null, who: null };
     }
   })(),
 };
