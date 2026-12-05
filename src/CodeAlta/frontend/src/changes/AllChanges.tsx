@@ -31,8 +31,10 @@ type DiffLook = Pick<ChangesPreferences, "sideBySide" | "wrap" | "ignoreWhitespa
 /** The external editor, and what opens a file of the changes in it, by the path the code editor opens. */
 export type ExternalFileOpener = Readonly<{ editor: ExternalEditorInfo; open: (path: string) => void }>;
 
-const Section = memo(function Section({ file, scope, near, visible, collapsed, viewport, look, openable, external, read, onToggle, onOpenFile, onStale, onResized }: {
+const Section = memo(function Section({ file, scope, current, near, visible, collapsed, viewport, look, openable, external, read, onToggle, onOpenFile, onStale, onResized }: {
   file: ChangedFile; scope: string;
+  /** The file is the selected one of the list: the one the keys of a review act on. */
+  current: boolean;
   /** The section is in the view or close to it: its diff is read and shown. */
   near: boolean; visible: boolean; collapsed: boolean;
   /** The height the view shows at once, in pixels. */
@@ -111,7 +113,7 @@ const Section = memo(function Section({ file, scope, near, visible, collapsed, v
       <Counts insertions={file.insertions} deletions={file.deletions} />
       <ChangeBar insertions={file.insertions} deletions={file.deletions} />
       <span className="changes-spacer" />
-      {review && <><ViewedCheck path={file.path} revision={file.revision} /><FileCommentButton path={file.path} /></>}
+      {review && <><ViewedCheck path={file.path} revision={file.revision} selected={current} /><FileCommentButton path={file.path} /></>}
       <Button variant="minimal" size="small" icon={<AppIcon name="code" size={14} />} disabled={openable === null}
         aria-label={t("Open file")} title={t("Open file")} onClick={() => { if (openable !== null) onOpenFile(openable); }} />
       {external && <Button variant="minimal" size="small" icon={<ExternalEditorIcon id={external.editor.id} size={14} />} disabled={openable === null}
@@ -282,7 +284,7 @@ export function AllChanges({ files, scope, visible, look, current, reveal, colla
   }, []);
 
   return <div ref={scroller} className="changes-all" role="region" tabIndex={0} aria-label={t("Changes")}>
-    {files.map(file => <Section key={file.path} file={file} scope={scope} near={near.has(file.path)} visible={visible} collapsed={collapsed.has(file.path)}
+    {files.map(file => <Section key={file.path} file={file} scope={scope} current={file.path === current} near={near.has(file.path)} visible={visible} collapsed={collapsed.has(file.path)}
       viewport={viewport} look={look} openable={openable(file)} external={external} read={queued} onToggle={onToggle} onOpenFile={onOpenFile} onStale={onStale} onResized={resized} />)}
     {truncated && <p className="changes-no-match">{t("More files changed than this list shows.")}</p>}
   </div>;

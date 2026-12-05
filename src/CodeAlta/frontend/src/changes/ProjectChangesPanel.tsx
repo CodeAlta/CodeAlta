@@ -775,7 +775,7 @@ export function ProjectChangesPanel({ tab, projectName, epoch, visible, active, 
               <Button variant="minimal" size="small" icon={<AppIcon name="arrowDown" size={14} />} disabled={changes.count === 0}
                 aria-label={t("Next change")} title={`${t("Next change")} (Alt+↓)`} onClick={() => diff.current?.go("next")} />
             </span>}
-            {reviewing && <><ViewedCheck path={file.path} revision={file.revision} /><FileCommentButton path={file.path} /></>}
+            {reviewing && <><ViewedCheck path={file.path} revision={file.revision} selected /><FileCommentButton path={file.path} /></>}
             {viewChoice}{!oneSided && sideChoice}
             <Button variant="minimal" size="small" icon={<AppIcon name="code" size={14} />} disabled={openable === null}
               aria-label={t("Open file")} title={t("Open file")} onClick={() => { if (openable !== null) open.current(openable); }} />

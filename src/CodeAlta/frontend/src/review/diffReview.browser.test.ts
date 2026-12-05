@@ -617,6 +617,40 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await until(`${panel}.querySelector(".changes-diff > .review-notes .review-editor textarea")?.value === "Seen in all files"`, `${panel}.querySelector(".changes-diff")?.textContent`, testLimit(10_000));
     });
 
+    // Every header of the view of all files said "Viewed (v)", though v marks the selected file only.
+    await t.test("the Changes tab: the Viewed check of a header names v only on the file the key marks", async () => {
+      // Without StrictMode, as the view of all files above.
+      await reviewPanel(false);
+      // What the pointer on the check of a header is told: the title of what is under it, or of what holds that.
+      const hint = (header: string) => `(box => {
+        let node = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        if (!node || !${header}.contains(node)) return "not under the pointer";
+        while (node && !node.title) node = node.parentElement;
+        return node?.title ?? null;
+      })(${header}.querySelector(".review-viewed .bp6-control-indicator").getBoundingClientRect())`;
+      // One file at a time: the header is the one of the selected file.
+      assert.equal(await value(hint(`${panel}.querySelector(".changes-diff-header")`)), "Viewed (v)");
+
+      await clickOn(`${panel}.querySelector('.changes-mode button[aria-label="All files in one view"]')`);
+      const header = (path: string) => `${panel}.querySelector('.changes-section[data-path="${path}"] .changes-section-header')`;
+      await until(`["a.txt", "b.txt"].every(path => !!${panel}.querySelector(\`.changes-section[data-path="\${path}"] .monaco-diff-editor .view-line\`))`, "null", testLimit(10_000));
+      await frames();
+      const hints = `JSON.stringify([${hint(header("a.txt"))}, ${hint(header("b.txt"))}])`;
+      // a.txt is selected: v marks it, and only its header says so.
+      await until(`${row("a.txt")}.getAttribute("aria-selected") === "true" && ${hints} === '["Viewed (v)",null]'`, hints);
+      // The keyboard in the view (the button that chose it went with the header of the one file).
+      await evaluate(`${panel}.querySelector(".changes-all").focus()`);
+      await press("v");
+      await until(`${f}.viewedAsked.length === 1`, `${f}.viewedAsked`);
+      assert.deepEqual(await value(`${f}.viewedAsked`), [{ target: "changes", path: "a.txt", revision: "rev-a.txt" }]);
+      // b.txt selected: the hint goes with the key.
+      await clickOn(row("b.txt"));
+      await until(`${row("b.txt")}.getAttribute("aria-selected") === "true" && JSON.parse(${hints})[1] === "Viewed (v)"`, hints);
+      await press("v");
+      await until(`${f}.viewedAsked.length === 2`, `${f}.viewedAsked`);
+      assert.deepEqual(await value(`${f}.viewedAsked[1]`), { target: "changes", path: "b.txt", revision: "rev-b.txt" });
+    });
+
     assert.deepEqual(page.errors, []);
   } finally {
     await page.close();

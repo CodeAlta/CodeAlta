@@ -191,15 +191,18 @@ const noDrafts: readonly ReviewDraft[] = [];
  * The **Viewed** check of a file under review: the revision it was viewed at clears it when the file changes. On the
  * `row` of the file in a list it is the box alone, for the pointer: a click on it is not one on the row, and the box
  * never keeps the keyboard, which goes to the list (its keys act on the selected file, which `v` marks). A review that
- * cannot be changed still shows there which files were viewed.
+ * cannot be changed still shows there which files were viewed. In the header of a file, `selected` says that the file
+ * is the one `v` marks: only its check names the key.
  */
-export function ViewedCheck({ path, revision, row = false }: { path: string; revision: string; row?: boolean }) {
+export function ViewedCheck({ path, revision, row = false, selected = false }: { path: string; revision: string; row?: boolean; selected?: boolean }) {
   const { t } = useShellLanguage();
   const review = useContext(ChangesReviewContext);
   const viewed = !!review?.viewed.has(path);
   if (!review || !review.setViewed && !(row && viewed)) return null;
   const change = () => review.setViewed?.(path, revision, !viewed);
-  if (!row) return <Checkbox className="review-viewed" checked={viewed} label={t("Viewed")} title={`${t("Viewed")} (v)`} onChange={change} />;
+  // The hint is on what the pointer is over: Blueprint gives the attributes of a check box to its input, which is under its label.
+  if (!row) return <span className="review-viewed-header" title={selected ? `${t("Viewed")} (v)` : undefined}>
+    <Checkbox className="review-viewed" checked={viewed} label={t("Viewed")} onChange={change} /></span>;
   return <span className="changes-row-viewed" data-viewed={viewed || undefined} title={t("Viewed")} onClick={event => event.stopPropagation()}>
     <Checkbox className="review-viewed" checked={viewed} disabled={!review.setViewed} aria-label={t("Viewed")} tabIndex={-1} onChange={change}
       onFocus={event => event.currentTarget.closest<HTMLElement>('[role="listbox"]')?.focus()} />

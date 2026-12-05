@@ -203,6 +203,7 @@
 .changes-row-viewed .review-viewed .bp6-control-indicator { margin: 0 0 0 -16px; }
 .changes-file[data-viewed] :is(.changes-row-name strong, .changes-counts b, .changes-counts em, .changes-status) { color: var(--muted); }
 .changes-file[data-viewed] > .file-tab-icon { opacity: .6; }
+.review-viewed-header { flex: none; display: inline-flex; }
 .review-viewed.bp6-control { flex: none; margin: 0 4px 0 0; font-size: 12px; }
 .review-notes { flex: none; display: grid; gap: 6px; max-height: 40%; overflow: auto; padding: 6px 12px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--review-accent) 4%, var(--panel)); }
 .changes-section > .review-notes { max-height: none; }
