@@ -81,7 +81,7 @@ internal static partial class AgentJournalHistoryReader
             var end = position + length + (terminated ? 1 : 0);
             if (!TryDecode(buffer.AsSpan(position, length), out var text))
             {
-                if (terminated) throw Failure("unsupported_format");
+                if (terminated) throw Failure("unsupported_format", start + position);
                 tailOmitted = true;
                 position = end;
                 break;
@@ -96,7 +96,7 @@ internal static partial class AgentJournalHistoryReader
                 }
                 catch (Exception error) when (error is JsonException or NotSupportedException)
                 {
-                    if (start + end != stamp.Length) throw Failure("corrupt_record");
+                    if (start + end != stamp.Length) throw Failure("corrupt_record", start + position);
                     tailOmitted = true;
                     position = end;
                     break;
@@ -176,7 +176,7 @@ internal static partial class AgentJournalHistoryReader
             if (length > RecordBytes) throw Failure("record_too_large");
             if (!TryDecode(buffer.AsSpan(position, length), out var text))
             {
-                if (terminated) throw Failure("unsupported_format");
+                if (terminated) throw Failure("unsupported_format", start + position);
                 tailOmitted = true;
                 continue;
             }
@@ -185,7 +185,7 @@ internal static partial class AgentJournalHistoryReader
             try { value = JsonSerializer.Deserialize(text, AgentJsonSerializerContext.Default.AgentEvent) ?? throw new JsonException("Null journal event."); }
             catch (Exception error) when (error is JsonException or NotSupportedException)
             {
-                if (start + recordEnd != stamp.Length) throw Failure("corrupt_record");
+                if (start + recordEnd != stamp.Length) throw Failure("corrupt_record", start + position);
                 tailOmitted = true;
                 continue;
             }
@@ -228,5 +228,5 @@ internal static partial class AgentJournalHistoryReader
         return count;
     }
 
-    private static AgentSessionHistoryException Failure(string code) => new(code);
+    private static AgentSessionHistoryException Failure(string code, long? recordOffset = null) => new(code) { RecordOffset = recordOffset };
 }

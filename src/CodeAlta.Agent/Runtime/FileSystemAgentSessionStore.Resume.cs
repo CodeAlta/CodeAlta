@@ -104,7 +104,7 @@ public sealed partial class FileSystemAgentSessionStore
             return [];
         }
 
-        return await _journalFile.WithPathLockAsync(path, async () =>
+        return await _journalFile.WithPathLockAsync(path, () => ReadSeparatingJoinedRecordsAsync(path, gated: true, async () =>
         {
             var history = new List<AgentEvent>();
             await using var file = await OpenReadStreamAsync(path, cancellationToken).ConfigureAwait(false);
@@ -121,7 +121,7 @@ public sealed partial class FileSystemAgentSessionStore
             }
 
             return (IReadOnlyList<AgentEvent>)history;
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     // Keeps in memory the metadata (summary, state, space) of a journal as its row in the projection cache holds it, as a

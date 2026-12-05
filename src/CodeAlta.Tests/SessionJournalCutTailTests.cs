@@ -90,6 +90,69 @@ public sealed class SessionJournalCutTailTests
         CollectionAssert.AreEqual(whole, await File.ReadAllBytesAsync(fixture.JournalPath).ConfigureAwait(false));
     }
 
+    // A version before 5.0 appended after the cut record without removing it: the first record it wrote is on the line
+    // of the cut one, and no reader took that line. The first read that meets it gives the record a line of its own.
+    [TestMethod]
+    [DynamicData(nameof(CutRecords))]
+    public async Task SessionAnEarlierVersionResumedAfterACut_IsRepairedByTheReadThatMeetsTheJoinedRecord(byte[] cut)
+    {
+        var firstReads = new (string Name, Func<FileSystemAgentSessionStore, AgentSessionSummary, Task> Read)[]
+        {
+            ("the page of the timeline", static (store, _) => store.ReadTimelinePageAsync(Source, null, CancellationToken.None)),
+            ("the forward page", static (store, _) => store.ReadHistoryPageAsync(Source, null, CancellationToken.None)),
+            ("the whole history", static (store, _) => store.ReadEventsAsync(Source)),
+            ("the notes", static (store, _) => store.ReadLatestNotesAsync(Source)),
+            ("an append of notes", static (store, session) => store.AppendNotesAsync(Notes(session, "second"), () => Task.CompletedTask)),
+        };
+        foreach (var (name, firstRead) in firstReads)
+        {
+            using var temp = TestTempDirectory.Create();
+            var fixture = new Fixture(temp.Path);
+            var store = fixture.CreateStore();
+            var session = await CreateSessionAsync(fixture, store).ConfigureAwait(false);
+            await AppendTurnAsync(store, session, "run-1").ConfigureAwait(false);
+            await store.AppendNotesAsync(Notes(session, "first"), () => Task.CompletedTask).ConfigureAwait(false);
+            var whole = await ReadAsync(fixture.CreateStore()).ConfigureAwait(false);
+            // The cut record, then what the earlier version appended: the prompt of the next run on the same line.
+            var time = DateTimeOffset.UtcNow;
+            AgentEvent[] resumed =
+            [
+                new AgentContentCompletedEvent(session.ProviderId, Source, time, new AgentRunId("run-2"), AgentContentKind.User, "user:run-2", null, "Prompt of run-2"),
+                .. RunEvents(session, "run-2", time),
+            ];
+            var wholeLength = (int)new FileInfo(fixture.JournalPath).Length;
+            await using (var journal = new FileStream(fixture.JournalPath, FileMode.Append, FileAccess.Write))
+            {
+                await journal.WriteAsync(cut).ConfigureAwait(false);
+                await journal.WriteAsync(System.Text.Encoding.UTF8.GetBytes(string.Concat(resumed.Select(static value => value.ToJson() + Environment.NewLine)))).ConfigureAwait(false);
+            }
+
+            var damaged = await File.ReadAllBytesAsync(fixture.JournalPath).ConfigureAwait(false);
+
+            var restarted = fixture.CreateStore();
+            await firstRead(restarted, session).ConfigureAwait(false);
+
+            var appended = name == "an append of notes" ? 1 : 0;
+            var after = await ReadAsync(fixture.CreateStore()).ConfigureAwait(false);
+            // No byte of the journal moved: spaces and a line feed stand where the cut record was.
+            var repaired = await File.ReadAllBytesAsync(fixture.JournalPath).ConfigureAwait(false);
+            Assert.AreEqual(appended == 0, repaired.Length == damaged.Length, name);
+            CollectionAssert.AreEqual(damaged[..wholeLength], repaired[..wholeLength], name);
+            Assert.IsTrue(repaired.AsSpan(wholeLength, cut.Length - 1).IndexOfAnyExcept((byte)' ') < 0, name);
+            Assert.AreEqual((byte)'\n', repaired[wholeLength + cut.Length - 1], name);
+            CollectionAssert.AreEqual(damaged[(wholeLength + cut.Length)..], repaired[(wholeLength + cut.Length)..damaged.Length], name);
+            Assert.IsFalse(after.TailOmitted, name);
+            Assert.AreEqual(whole.Events + resumed.Length + appended, after.Events, name);
+            Assert.AreEqual(whole.Timeline + resumed.Length + appended, after.Timeline, name);
+            CollectionAssert.AreEqual(new[] { "Prompt of run-1", "Prompt of run-2" }, after.Turns.Select(static turn => turn.PromptPreview).ToArray(), name);
+            Assert.AreEqual(2, after.Usage.Length, name);
+            Assert.AreEqual(appended == 1 ? "second" : "first", after.Notes, name);
+            // The index is what a read of the whole journal finds, and a strict read takes every record.
+            AssertSame(await ReadAsync(new FileSystemAgentSessionStore(fixture.Layout)).ConfigureAwait(false), after);
+            Assert.AreEqual(after.Events, (await new FileSystemAgentSessionStore(fixture.Layout).ReadTransferSnapshotAsync(Source, CancellationToken.None).ConfigureAwait(false)).History.Count, name);
+        }
+    }
+
     private sealed record Reads(bool TailOmitted, int Timeline, int TailPage, int ForwardPage, int Events, AgentSessionTurn[] Turns, long EndOffset,
         long HistoryCount, string[] Usage, string? Notes);
 
@@ -170,7 +233,16 @@ public sealed class SessionJournalCutTailTests
             ProviderSessionId = "resp-" + run,
             UpdatedAt = time,
         }).ConfigureAwait(false);
-        await store.AppendEventsAsync(session.ProtocolFamily, session.ProviderKey, id,
+        await store.AppendEventsAsync(session.ProtocolFamily, session.ProviderKey, id, RunEvents(session, run, time)).ConfigureAwait(false);
+    }
+
+    // What a run writes after its prompt: a tool with its usage, the answer and the end.
+    private static AgentEvent[] RunEvents(AgentSessionSummary session, string run, DateTimeOffset time)
+    {
+        var provider = session.ProviderId;
+        var id = session.SessionId;
+        var runId = new AgentRunId(run);
+        return
         [
             new AgentActivityEvent(provider, id, time, runId, AgentActivityKind.ToolCall, AgentActivityPhase.Started, $"{run}-tool", null, "read_file", null),
             new AgentSessionUpdateEvent(provider, id, time, runId, AgentSessionUpdateKind.UsageUpdated, "usage", Usage: new AgentSessionUsage(
@@ -178,7 +250,7 @@ public sealed class SessionJournalCutTailTests
                 Scope: AgentUsageScope.CurrentWindow, Source: AgentUsageSource.ProviderUsage, UpdatedAt: time)),
             new AgentContentCompletedEvent(provider, id, time, runId, AgentContentKind.Assistant, $"assistant:{run}", null, "Answer to " + run + " — café 日本"),
             new AgentSessionUpdateEvent(provider, id, time, runId, AgentSessionUpdateKind.Idle, null),
-        ]).ConfigureAwait(false);
+        ];
     }
 
     private sealed class Fixture

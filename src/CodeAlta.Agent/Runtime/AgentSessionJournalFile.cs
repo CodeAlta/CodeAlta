@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Text;
-using System.Text.Json;
 using CodeAlta.Core.IO;
 
 namespace CodeAlta.Agent.Runtime;
@@ -10,12 +9,16 @@ internal sealed class AgentSessionJournalFile
     private const int SharingViolation = 32;
     private const int LockViolation = 33;
     private static readonly TimeSpan FileRetryDelay = TimeSpan.FromMilliseconds(10);
+    // How long a read waits for a journal it could repair: a read does not wait for a writer as an append does.
+    private static readonly TimeSpan SeparationRetryTime = TimeSpan.FromSeconds(1);
     // One lock per journal, forgotten once no writer holds or waits for it.
     private readonly FilePathLocks _pathLocks = new();
     private readonly ConcurrentDictionary<string, NotesScanState> _notesScans = new(StringComparer.Ordinal);
     // The stamp each journal had when this instance last wrote it or looked at its end: a journal that still has it
     // ends with a line end, and its end is not looked at again.
     private readonly ConcurrentDictionary<string, JournalStamp> _wholeEnds = new(StringComparer.Ordinal);
+    // The stamp each journal had when it was read whole for records to separate, and held none.
+    private readonly ConcurrentDictionary<string, JournalStamp> _nothingJoined = new(StringComparer.Ordinal);
 
     public async Task AppendLinesAsync(
         string path,
@@ -450,15 +453,35 @@ internal sealed class AgentSessionJournalFile
             return stamp;
         }
 
-        await RetryFileOperationAsync(
+        // Read as any reader reads it: a journal that ends with its line feed, as nearly all do, is not opened for writing.
+        var endsWithLineFeed = await RetryFileOperationAsync(
                 async () =>
                 {
-                    // Opened as an append is: no other writer meanwhile, and readers go on.
-                    await using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, bufferSize: 4096, useAsync: true);
-                    await EndWithWholeRecordAsync(stream, cancellationToken).ConfigureAwait(false);
+                    await using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1, useAsync: true);
+                    if (stream.Length == 0)
+                    {
+                        return true;
+                    }
+
+                    var last = new byte[1];
+                    stream.Position = stream.Length - 1;
+                    return await stream.ReadAtLeastAsync(last, 1, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false) == 1 && last[0] == (byte)'\n';
                 },
                 cancellationToken)
             .ConfigureAwait(false);
+        if (!endsWithLineFeed)
+        {
+            await RetryFileOperationAsync(
+                    async () =>
+                    {
+                        // Opened as an append is: no other writer meanwhile, and readers go on.
+                        await using var stream = new FileStream(info.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, bufferSize: 4096, useAsync: true);
+                        await EndWithWholeRecordAsync(stream, cancellationToken).ConfigureAwait(false);
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         return EndsWhole(path);
     }
 
@@ -536,7 +559,7 @@ internal sealed class AgentSessionJournalFile
                 var record = new byte[length - start];
                 stream.Position = start;
                 await stream.ReadExactlyAsync(record, cancellationToken).ConfigureAwait(false);
-                whole = IsWholeRecord(record);
+                whole = AgentJournalJoinedRecords.IsWholeRecord(record);
             }
 
             // Begun, the change is not cancelled halfway.
@@ -563,18 +586,52 @@ internal sealed class AgentSessionJournalFile
         await stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
-    // Whether the bytes are one JSON object and nothing else, as the serializer writes a record.
-    private static bool IsWholeRecord(ReadOnlySpan<byte> record)
+    // Under the journal gate, once a read met a record it cannot take: repairs the lines where a version before 5.0
+    // wrote a record after a cut one (see AgentJournalJoinedRecords), the line at `offset` or, without one, every line
+    // of the journal. True when a line was repaired: the journal is then read again. A journal read whole with nothing
+    // to repair is not read whole again while it keeps its stamp.
+    internal async Task<bool> SeparateJoinedRecordsAsync(string path, long? offset, CancellationToken cancellationToken)
     {
-        try
-        {
-            var reader = new Utf8JsonReader(record);
-            return reader.Read() && reader.TokenType == JsonTokenType.StartObject && reader.TrySkip() && !reader.Read();
-        }
-        catch (JsonException)
+        var fullPath = Path.GetFullPath(path);
+        if (offset is null && JournalStamp.Read(fullPath) is { } stamp && _nothingJoined.TryGetValue(fullPath, out var known) && known == stamp)
         {
             return false;
         }
+
+        int separated;
+        try
+        {
+            separated = await RetryFileOperationAsync(
+                    async () =>
+                    {
+                        // Opened as an append is: no other writer meanwhile, and readers go on.
+                        await using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, bufferSize: 4096, useAsync: true);
+                        return await AgentJournalJoinedRecords.SeparateAsync(stream, offset, cancellationToken).ConfigureAwait(false);
+                    },
+                    SeparationRetryTime,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A journal that cannot be written now (read-only, held by another writer) stays as it is: the read fails as it did.
+            return false;
+        }
+
+        if (separated > 0)
+        {
+            // The records of the journal changed in place: nothing remembered of it holds.
+            _notesScans.TryRemove(fullPath, out _);
+            _wholeEnds.TryRemove(fullPath, out _);
+            return true;
+        }
+
+        if (offset is null && JournalStamp.Read(fullPath) is { } unchanged)
+        {
+            _nothingJoined[fullPath] = unchanged;
+        }
+
+        return false;
     }
 
     // Returns the bytes it wrote.

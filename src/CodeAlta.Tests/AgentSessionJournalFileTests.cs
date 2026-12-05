@@ -169,6 +169,51 @@ public sealed class AgentSessionJournalFileTests
     }
 
     [TestMethod]
+    public async Task SeparateJoinedRecords_GivesTheWholeRecordALineOfItsOwn_AndLeavesEveryOtherLine()
+    {
+        using var temp = TestTempDirectory.Create();
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        // A record that holds objects with a type of their own, and text that looks like the start of a record.
+        const string Whole = "{\"$type\":\"raw\",\"raw\":{\"parts\":[{\"$type\":\"text\",\"value\":\"é {\\\"$type\\\":\\\"x\\\"}\"}]},\"sessionId\":\"s\"}";
+        const string Cut = "{\"$type\":\"raw\",\"raw\":{\"parts\":[{\"$type\":\"text\",\"value\":\"a\"},{\"$type\":\"te";
+        var zeros = new string('\0', 300);
+        string[] lines =
+        [
+            Whole + "\n",
+            Cut + Whole + "\r\n",
+            "{broken\n",
+            zeros + Whole + "\n",
+            "no record {\"$type\":\"x\" ends this line\n",
+            Cut,
+        ];
+        string[] separated =
+        [
+            lines[0],
+            new string(' ', Cut.Length - 1) + "\n" + Whole + "\r\n",
+            lines[2],
+            new string(' ', zeros.Length - 1) + "\n" + Whole + "\n",
+            lines[4],
+            lines[5],
+        ];
+        var path = Path.Combine(temp.Path, "journal.jsonl");
+        await File.WriteAllTextAsync(path, string.Concat(lines), encoding).ConfigureAwait(false);
+        var file = new AgentSessionJournalFile();
+
+        // One line, by its start: a read of a page met it there.
+        var ofZeros = encoding.GetByteCount(string.Concat(lines.Take(3)));
+        Assert.IsFalse(await file.SeparateJoinedRecordsAsync(path, ofZeros + 1, CancellationToken.None).ConfigureAwait(false), "Not the start of a line.");
+        Assert.IsFalse(await file.SeparateJoinedRecordsAsync(path, 0, CancellationToken.None).ConfigureAwait(false), "A whole record.");
+        Assert.IsTrue(await file.SeparateJoinedRecordsAsync(path, ofZeros, CancellationToken.None).ConfigureAwait(false));
+        Assert.AreEqual(string.Concat([.. lines.Take(3), separated[3], .. lines.Skip(4)]), await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+
+        // Every line: a read of the whole journal met one somewhere.
+        Assert.IsTrue(await file.SeparateJoinedRecordsAsync(path, null, CancellationToken.None).ConfigureAwait(false));
+        Assert.AreEqual(string.Concat(separated), await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+        Assert.IsFalse(await file.SeparateJoinedRecordsAsync(path, null, CancellationToken.None).ConfigureAwait(false), "Nothing is left to repair.");
+        Assert.AreEqual(string.Concat(separated), await File.ReadAllTextAsync(path, encoding).ConfigureAwait(false));
+    }
+
+    [TestMethod]
     public async Task Append_LeavesTheEndOfAJournalOfAnotherEncodingAsItIs()
     {
         using var temp = TestTempDirectory.Create();

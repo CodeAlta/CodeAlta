@@ -54,4 +54,10 @@ public sealed class AgentSessionHistoryException : IOException
 
     /// <summary>Gets the failure code, such as invalid_cursor, history_changed, unsupported_format or record_too_large.</summary>
     public string Code { get; }
+
+    /// <summary>
+    /// Gets the starting byte offset of the record that could not be read, for <c>unsupported_format</c> and
+    /// <c>corrupt_record</c>; null when the failure is not one of a record.
+    /// </summary>
+    public long? RecordOffset { get; init; }
 }

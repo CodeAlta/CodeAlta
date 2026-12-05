@@ -60,7 +60,7 @@ internal static partial class AgentJournalHistoryReader
             var omitted = false;
             if (!TryDecode(bytes.AsSpan(0, bytes.Length - (terminated ? 1 : 0)), out var text))
             {
-                if (terminated) throw Failure("unsupported_format");
+                if (terminated) throw Failure("unsupported_format", start);
                 omitted = true;
             }
             else if (!string.IsNullOrWhiteSpace(text))
@@ -68,7 +68,7 @@ internal static partial class AgentJournalHistoryReader
                 try { value = JsonSerializer.Deserialize(text, AgentJsonSerializerContext.Default.AgentEvent) ?? throw new JsonException(); }
                 catch (Exception parseError) when (parseError is JsonException or NotSupportedException)
                 {
-                    if (end != stamp.Length) throw Failure("corrupt_record");
+                    if (end != stamp.Length) throw Failure("corrupt_record", start);
                     omitted = true;
                 }
             }

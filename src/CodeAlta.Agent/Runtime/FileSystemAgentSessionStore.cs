@@ -580,15 +580,57 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         return await AgentJournalHistoryReader.OpenContainedAsync(_layout.SessionsRootPath, path, (containedPath, token) =>
             _journalFile.WithPathLockAsync(containedPath, async () =>
             {
-                await using var stream = await OpenHistoryReadStreamAsync(containedPath, token).ConfigureAwait(false);
                 AgentJournalHistoryReader.Stamp Stamp()
                 {
                     var stamp = GetFileStamp(containedPath);
                     return stamp is null ? throw new AgentSessionHistoryException("history_changed")
                         : new AgentJournalHistoryReader.Stamp(stamp.Value.Length, stamp.Value.LastWriteTimeUtc.Ticks);
                 }
-                return await read(stream, Stamp, token).ConfigureAwait(false);
+
+                // A record that cannot be read may be one an earlier version wrote after a cut record, on its line: it
+                // is given a line of its own, and the journal is read again. A page holds a few such lines at most.
+                for (var separated = 0; ; separated++)
+                {
+                    try
+                    {
+                        await using var stream = await OpenHistoryReadStreamAsync(containedPath, token).ConfigureAwait(false);
+                        return await read(stream, Stamp, token).ConfigureAwait(false);
+                    }
+                    catch (AgentSessionHistoryException error) when (error.RecordOffset is not null && separated < MaximumSeparationsPerRead)
+                    {
+                        if (!await _journalFile.SeparateJoinedRecordsAsync(containedPath, error.RecordOffset, token).ConfigureAwait(false))
+                        {
+                            throw;
+                        }
+                    }
+                }
             }, token), cancellationToken).ConfigureAwait(false);
+    }
+
+    // How many lines one read of the history repairs before it gives its failure.
+    private const int MaximumSeparationsPerRead = 8;
+
+    // Reads a journal whole, and once more when the read met a record that cannot be read and the journal held lines
+    // where an earlier version wrote a record after a cut one: they are repaired first. `gated` says that the caller
+    // holds the journal gate.
+    private async Task<T> ReadSeparatingJoinedRecordsAsync<T>(string path, bool gated, Func<Task<T>> read, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await read().ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            var separated = gated
+                ? await _journalFile.SeparateJoinedRecordsAsync(path, null, cancellationToken).ConfigureAwait(false)
+                : await _journalFile.WithPathLockAsync(path, () => _journalFile.SeparateJoinedRecordsAsync(path, null, cancellationToken), cancellationToken).ConfigureAwait(false);
+            if (!separated)
+            {
+                throw;
+            }
+        }
+
+        return await read().ConfigureAwait(false);
     }
 
     // Disable managed read-ahead so the stream requests respect the page-plus-probe byte budget.
@@ -697,7 +739,10 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         return await AgentJournalHistoryReader.OpenContainedAsync(_layout.SessionsRootPath, path, ReadLatestNotesAtPathAsync, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<AgentNotesEvent?> ReadLatestNotesAtPathAsync(string path, CancellationToken cancellationToken)
+    private Task<AgentNotesEvent?> ReadLatestNotesAtPathAsync(string path, CancellationToken cancellationToken)
+        => ReadSeparatingJoinedRecordsAsync(path, gated: false, () => ReadLatestNotesOfJournalAsync(path, cancellationToken), cancellationToken);
+
+    private async Task<AgentNotesEvent?> ReadLatestNotesOfJournalAsync(string path, CancellationToken cancellationToken)
     {
         if (JournalIndex is { } index)
         {
@@ -766,6 +811,16 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         ArgumentNullException.ThrowIfNull(committed);
         cancellationToken.ThrowIfCancellationRequested();
         var path = await GetExistingSessionFilePathAsync(notes.SessionId, cancellationToken).ConfigureAwait(false);
+        // A refusal of the existing records comes before any byte is written: the append is tried again once they are repaired.
+        await ReadSeparatingJoinedRecordsAsync(path, gated: false, async () =>
+        {
+            await AppendNotesToJournalAsync(path, notes, committed, cancellationToken).ConfigureAwait(false);
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task AppendNotesToJournalAsync(string path, AgentNotesEvent notes, Func<Task> committed, CancellationToken cancellationToken)
+    {
         if (JournalIndex is { } index)
         {
             await AppendIndexedNotesAsync(index, path, notes, committed, cancellationToken).ConfigureAwait(false);
@@ -1082,7 +1137,8 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
             await _journalFile.EndWithWholeRecordAsync(path, cancellationToken).ConfigureAwait(false);
             var before = GetFileStamp(path) ?? throw new KeyNotFoundException("The original transfer journal does not exist.");
             // Unlike display/history reads, transfer must reject a malformed final record.
-            var projection = await ProjectSessionFileWithHistoryAsync(path, cancellationToken, strict: true).ConfigureAwait(false);
+            var projection = await ReadSeparatingJoinedRecordsAsync(path, gated: true,
+                () => ProjectSessionFileWithHistoryAsync(path, cancellationToken, strict: true), cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (GetFileStamp(path) != before)
                 throw new InvalidOperationException("The journal changed during transfer preparation.");
@@ -1142,7 +1198,7 @@ public sealed partial class FileSystemAgentSessionStore : IAgentSessionJournalSt
         return await _journalFile.WithPathLockAsync(
                 sessionFile,
                 () => includeHistory
-                    ? ProjectSessionFileWithHistoryAsync(sessionFile, cancellationToken)
+                    ? ReadSeparatingJoinedRecordsAsync(sessionFile, gated: true, () => ProjectSessionFileWithHistoryAsync(sessionFile, cancellationToken), cancellationToken)
                     : ProjectSessionMetadataFileAsync(sessionFile, cancellationToken),
                 cancellationToken)
             .ConfigureAwait(false);
