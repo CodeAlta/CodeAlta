@@ -55,7 +55,8 @@ export function ActivityRail({ label, moreLabel, first, items, last }: {
   }, [count]);
   const inline = items.slice(0, shown), folded = items.slice(shown);
   // The rail is as wide as its buttons, as the room before them moves the window: the box around it is the room it has.
-  return <div ref={room} className="activity-rail-room"><nav ref={nav} className="activity-rail" aria-label={label}>
+  // The rail itself does not, the gaps between its buttons included: a press that misses a button by a pixel moves no window.
+  return <div ref={room} className="activity-rail-room"><nav ref={nav} className="activity-rail" aria-label={label} data-neoastra-no-drag>
     {first}
     {inline.map(item => <Button key={item.key} data-rail-item variant="minimal" size="small" icon={<AppIcon name={item.icon} size={16} />} className={item.className}
       disabled={item.disabled} active={item.active} aria-label={item.label} title={item.title} onClick={item.onClick}>

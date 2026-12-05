@@ -41,7 +41,7 @@ const plugins: PluginButtonsHost = {
 };
 
 createRoot(document.getElementById("root")!).render(<StrictMode><PluginButtonsContext.Provider value={plugins}><div className="ide-shell" style={{ height: "100%" }}>
-  <div className="window-brand" data-neoastra-drag-region="true"><div className="activity-rail-room"><nav className="activity-rail" aria-label="Workspace navigation">
+  <div className="window-brand" data-neoastra-drag-region="true"><div className="activity-rail-room"><nav className="activity-rail" aria-label="Workspace navigation" data-neoastra-no-drag="true">
     <PluginButtons place="Rail" context={{ projectId: null, sessionId: null }} />
   </nav></div></div>
   <div className="region-tabs" data-neoastra-drag-region="true" style={{ display: "flex", height: 36, padding: "0 8px", alignItems: "flex-end" }}>
