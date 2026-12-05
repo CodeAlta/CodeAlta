@@ -87,19 +87,34 @@ test("Ctrl+F in a session finds in its timeline: every match marked and counted,
     await page.until(`!${strip}`, "nothing found marks nothing along the scrollbar");
 
     // The work between the messages is not searched, and nothing opens, until the reader asks for it.
-    const workToggle = `${bar}.querySelector('button[aria-label="Search in reasoning and tool calls"]')`;
-    assert.equal(await page.evaluate(`document.querySelector('.timeline-activity').dataset.expanded`), "false");
+    const workToggle = 'button[aria-label="Search in reasoning and tool calls"]';
+    const activity = "document.querySelector('.timeline-activity')";
+    const expanded = `${activity}.dataset.expanded`;
+    assert.equal(await page.evaluate(expanded), "false");
     await typed(page, "foldedword");
     await page.until(`${count}.startsWith('0 of 0')`, "folded work is not searched");
-    assert.equal(await page.evaluate(`document.querySelector('.timeline-activity').dataset.expanded`), "false", "Nothing opens.");
-    assert.equal(await page.evaluate(`${workToggle}.getAttribute('aria-pressed')`), "false");
+    assert.equal(await page.evaluate(expanded), "false", "Nothing opens.");
+    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(workToggle)}).getAttribute('aria-pressed')`), "false");
 
-    // Asked for, a word in folded work opens the fold while it is looked for, and it folds again after.
-    await page.evaluate(`${workToggle}.click()`);
-    await page.until(`${count} === '1 of 1+' && document.querySelector('.timeline-activity').dataset.expanded === 'true'`, "the fold opened and its place counted");
+    // Asked for, a word in folded work opens the fold until the option is turned off.
+    await page.click(workToggle);
+    assert.equal(await page.evaluate(`document.activeElement === ${input}`), true, "The query keeps the keyboard after a click.");
+    await page.until(`${count} === '1 of 1+' && ${expanded} === 'true'`, "the fold opened and its place counted");
     await page.until(currentSeen, "the place in the fold in view");
+    await page.click(workToggle);
+    await page.until(`${count} === '0 of 0+' && ${expanded} === 'false'`, "the search-opened fold closes again");
+
+    // Turning the option off excludes even work the reader opened by hand, without closing their fold.
+    const toggleActivity = `${activity}.querySelector('.timeline-activity-line').click()`;
+    await page.evaluate(toggleActivity);
+    await page.until(`${expanded} === 'true'`, "the fold opened by hand");
+    await page.click(workToggle);
+    await page.until(`${count} === '1 of 1+'`, "the open work is searched while the option is on");
+    await page.click(workToggle);
+    await page.until(`${count} === '0 of 0+' && ${marks} === 0 && ${expanded} === 'true'`, "the open work is no longer searched");
+    await page.evaluate(toggleActivity);
     await typed(page, "needle");
-    await page.until(`${count}.endsWith('of 2+') && document.querySelector('.timeline-activity').dataset.expanded === 'false'`, "it folds again");
+    await page.until(`${count}.endsWith('of 2+') && ${expanded} === 'false'`, "back to the matches in the messages");
 
     // Loading all the messages searches them too, and the count no longer says more may be there.
     await page.evaluate(`${bar}.querySelector('button[aria-label="Load all messages"]').click()`);

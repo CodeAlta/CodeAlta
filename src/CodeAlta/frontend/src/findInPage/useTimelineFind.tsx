@@ -37,7 +37,7 @@ export function useTimelineFind(timeline: Pick<ReturnType<typeof useTimelinePosi
     endFirst: true, refreshDelay: 200, partial: older !== "none",
     extra: <>
       <Button variant="minimal" size="small" className="find-in-page-option" icon={<AppIcon name="tool" size={15} />} active={inWork} aria-pressed={inWork}
-        aria-label={work} title={work} onClick={() => setInWork(current => !current)} />
+        aria-label={work} title={work} onMouseDown={event => event.preventDefault()} onClick={() => setInWork(current => !current)} />
       {older === "loading" ? <span className="session-find-loading" role="status" title={loading}><ActivitySpinner size={13} label={loading} /></span>
         : older === "more" ? <Button variant="minimal" size="small" icon={<AppIcon name="history" size={15} />} aria-label={t("Load all messages")} title={missing} onClick={() => loadAll.current?.()} />
         : null}

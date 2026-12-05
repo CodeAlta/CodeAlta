@@ -82,11 +82,13 @@ test("the phone finds in the timeline of a session and in a file it shows, with 
     assert.equal(await countOf(bar), "2 of 2+");
     assert.notEqual(await evaluate("document.activeElement?.className"), "find-bar-query", "the keyboard stays closed");
 
-    // ---- The work between the messages is not searched, and nothing opens, until the menu turns it on ----
+    // ---- Even the visible headline is not searched, and nothing opens, until the menu turns it on ----
     assert.equal(await openActivities(), 0);
-    await type(bar, "haystack");
-    await waitFor(`document.querySelector("${bar} .find-bar-count").textContent === "0 of 0+"`, "the thought is not searched");
+    assert.ok(await evaluate(`[...document.querySelectorAll("#timeline .act-headline")].some(e => e.textContent.includes("rest of the files"))`));
+    await type(bar, "rest of the files");
+    await waitFor(`document.querySelector("${bar} .find-bar-count").textContent === "0 of 0+"`, "the visible thought headline is not searched");
     assert.equal(await openActivities(), 0, "nothing opens");
+    await type(bar, "haystack");
     await click(`${bar} .find-bar-options`);
     await click(`${bar} .find-bar-toggle[data-option=extra]`);
     await evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`);
