@@ -531,6 +531,19 @@ test("a settings page says where its files are, and opens, copies and shows them
       await act(`${fixture}.mcp.holdTest = false; ${fixture}.mcp.pendingTests.splice(0).forEach(resolve => resolve()); ${fixture}.setProjectId("p")`);
       await until(`${detail}.querySelector('#mcp-key')?.value === 'docs' && ${tools}.length === 2`);
 
+      // The authorization of an HTTP server waits for the browser. The same server of another project is another one: the
+      // authorization is ended with the page of its project, and does not go on in the page of the other.
+      const running = `${detail}.querySelector('.provider-account-running')`;
+      await act(`${list}[3].click()`);
+      await until(`${detail}.querySelector('#mcp-key')?.value === 'copilot' && !!${detail}.querySelector('.mcp-authorization-group')`);
+      await act(`[...${detail}.querySelectorAll('.mcp-authorization-group button')].find(value => value.textContent === 'Authorize').click()`);
+      await until(`${running}?.textContent.includes('https://auth.example.test/authorize?state=1')`, "the authorization shows the address to open");
+      assert.deepEqual(await evaluate(calls("mcp.login")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", key: "copilot", origin: "Copilot" }]);
+      await act(`${fixture}.setProjectId("q")`);
+      await until(`${fixture}.mcp.loginSignals.at(-1).aborted && ${running} === null`, "an authorization does not go on in the page of another project");
+      await act(`${fixture}.setProjectId("p")`);
+      await until(`${detail}.querySelector('#mcp-key')?.value === 'copilot' && ${running} === null`);
+
       // An overridden definition has no tools of its own: they are those of the definition in use.
       await act(`${list}[2].click()`);
       await until(`${detail}.querySelector('.settings-editor-note') !== null`);

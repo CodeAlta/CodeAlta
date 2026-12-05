@@ -188,7 +188,7 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
                 <NameValueRows rows={form.headers} disabled={busy} addLabel="Add header" namePlaceholder="Authorization" onChange={headers => edit({ headers })} /></FormGroup>
               {original?.transport === "Http" && <FormGroup label={t("Authorization")} className="settings-editor-wide mcp-authorization-group"
                 helperText={t("Sign in to this server in your browser. The tokens stay on this computer, outside the server definition.")}>
-                <McpServerAuthorization key={mcpServerId(original)} epoch={epoch} projectId={projectId} server={original} api={api}
+                <McpServerAuthorization key={`${epoch}:${projectId}:${mcpServerId(original)}`} epoch={epoch} projectId={projectId} server={original} api={api}
                   blocked={authorizationBlocked(original, dirty)} onChanged={reload} /></FormGroup>}
             </>}
             {original && !original.shadowed && <FormGroup label={t("Tools")} className="settings-editor-wide mcp-tools-group">

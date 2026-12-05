@@ -7,7 +7,8 @@
 // that could not read those of the servers. `?prompts` shows the list of the Agent prompts page alone.
 // `?mcp` shows built-in MCP servers and servers from CodeAlta and other tools, including definitions of the same name: the
 // first has the tools its server listed, one of them turned off, one that only the policy names and one that
-// `allowed_tools` leaves out; the second was never listed, until its test lists two tools.
+// `allowed_tools` leaves out; the second was never listed, until its test lists two tools; the fourth is an HTTP server,
+// whose authorization waits for the browser until the page ends it.
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CardList } from "@blueprintjs/core";
@@ -93,9 +94,11 @@ const mcpState = {
       mcpTool("local", "gone", { alias: null, title: null, enabled: false, listed: false })] },
     mcpServer("docs", "Project", "Common", ".mcp.json"),
     mcpServer("docs", "Project", "Copilot", ".github/mcp.json", true),
-    mcpServer("copilot", "Global", "Copilot", "~/.copilot/mcp-config.json"),
+    { ...mcpServer("copilot", "Global", "Copilot", "~/.copilot/mcp-config.json"), transport: "Http", command: null, url: "https://example.test/mcp" },
     mcpServer("safari", "Global", "Common", null),
   ] as McpServerEntry[],
+  /** Whether the page ended each authorization it asked for, in order. */
+  loginSignals: [] as AbortSignal[],
 };
 const mcpChange = (request: { key: string | null; scope: string | null; origin: string | null }, change: (server: McpServerEntry) => McpServerEntry) => {
   mcpState.servers = mcpState.servers.map(server => server.key === request.key && server.scope === request.scope && server.origin === (request.origin ?? "CodeAlta") ? change(server) : server);
@@ -111,6 +114,16 @@ const mcpApi = {
       .filter(tool => tool.name !== request.tool || tool.listed || !request.enabled).map(tool => tool.name === request.tool ? { ...tool, enabled: request.enabled } : tool) }));
     return { status: mcpState.toolStatus, message: null };
   }),
+  // An authorization that shows its address and waits for the browser, which never comes: only the page ends it.
+  login: async (request, options) => {
+    state.calls.push({ method: "mcp.login", request });
+    const signal = options?.signal ?? new AbortController().signal;
+    mcpState.loginSignals.push(signal);
+    return (async function* () {
+      yield { kind: "prompt", url: "https://auth.example.test/authorize?state=1", tools: 0, detail: null, code: null, expiresAt: null };
+      await new Promise<void>(resolve => { if (signal.aborted) resolve(); else signal.addEventListener("abort", () => resolve(), { once: true }); });
+    })();
+  },
   test: async (request, options) => {
     state.calls.push({ method: "mcp.test", request });
     const signal = options?.signal ?? new AbortController().signal;

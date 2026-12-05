@@ -15,7 +15,7 @@ type Api = Pick<typeof McpServersClient, "login" | "logout">;
  * Browser authorization (OAuth) of a saved HTTP MCP server: whether tokens are stored, a button that starts the
  * authorization, and one that removes the tokens. While an authorization runs, the page shows the address the
  * host opened in the browser and how long the host still waits for the browser to come back. Mount it with a key
- * per server, so that leaving a server cancels its authorization.
+ * per server of a project and a host, so that leaving a server cancels its authorization.
  */
 export function McpServerAuthorization({ epoch, projectId, server, api, blocked, onChanged }: {
   epoch: string | null; projectId: string | null; server: Pick<McpServerEntry, "key" | "scope" | "origin" | "authorized" | "authorizationExpiresAt">; api: Api;
