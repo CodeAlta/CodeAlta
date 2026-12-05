@@ -932,9 +932,35 @@ public sealed class McpManagementService
     /// <exception cref="ArgumentException">Thrown when <paramref name="serverKey" /> or <paramref name="skillUri" /> is empty, or project scope has no project directory.</exception>
     /// <exception cref="IOException">Thrown when the policy file cannot be written.</exception>
     /// <exception cref="UnauthorizedAccessException">Thrown when the policy file cannot be written.</exception>
+    public Task<McpManagementMutationResult> SetSkillEnabledAsync(
+        string serverKey,
+        string skillUri,
+        bool enabled,
+        McpManagementScope? scope = null,
+        McpManagementRequest? request = null,
+        CancellationToken cancellationToken = default)
+        => SetSkillEnabledAsync(serverKey, skillUri, skillName: null, enabled, scope, request, cancellationToken);
+
+    /// <summary>
+    /// Turns a skill of a server on or off in the selected policy scope, as the overload without a name does, and also when
+    /// <c>disabled_skills</c> names the skill by its name, as a person may write it: turning the skill on removes that entry
+    /// too, which offers again every skill of the server with that name.
+    /// </summary>
+    /// <param name="serverKey">The server key.</param>
+    /// <param name="skillUri">The URI of the <c>SKILL.md</c> of the skill.</param>
+    /// <param name="skillName">The name of the skill, or <see langword="null" /> when it is not known.</param>
+    /// <param name="enabled">Whether the skill should be offered.</param>
+    /// <param name="scope">The policy scope to write, or <see langword="null" /> for the project one when there is a project.</param>
+    /// <param name="request">Optional path request used to resolve scope paths.</param>
+    /// <param name="cancellationToken">A token that cancels the write.</param>
+    /// <returns>The mutation result.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="serverKey" /> or <paramref name="skillUri" /> is empty, or project scope has no project directory.</exception>
+    /// <exception cref="IOException">Thrown when the policy file cannot be written.</exception>
+    /// <exception cref="UnauthorizedAccessException">Thrown when the policy file cannot be written.</exception>
     public async Task<McpManagementMutationResult> SetSkillEnabledAsync(
         string serverKey,
         string skillUri,
+        string? skillName,
         bool enabled,
         McpManagementScope? scope = null,
         McpManagementRequest? request = null,
@@ -957,7 +983,7 @@ public sealed class McpManagementService
         try
         {
             var inherited = InheritedList(targetScope, request, serverKey.Trim(), static policy => policy.DisabledSkills);
-            result = await _policyWriter.SetSkillEnabledAsync(path, MapScope(targetScope), serverKey.Trim(), skillUri.Trim(), enabled, inherited, cancellationToken).ConfigureAwait(false);
+            result = await _policyWriter.SetSkillEnabledAsync(path, MapScope(targetScope), serverKey.Trim(), skillUri.Trim(), skillName, enabled, inherited, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

@@ -208,6 +208,35 @@ public sealed partial class McpRuntimeServiceTests
     }
 
     [TestMethod]
+    public async Task SkillPolicy_ASkillDisabledByItsName_IsTurnedOnByItsSwitch_InItsFileAndFromAProject()
+    {
+        using var project = TempDirectory.Create();
+        var userPolicy = Path.Combine(Directory.CreateDirectory(Path.Combine(_home.Path, ".alta")).FullName, "config.toml");
+        // As a person writes it: the name, not the URI Settings writes.
+        File.WriteAllText(userPolicy, "[plugins.mcp.servers.tiny]\ndisabled_skills = [\"pdf-processing\", \"skill://acme/billing/refunds/SKILL.md\"]\n");
+        var projectPolicy = McpPolicyWriter.GetProjectPolicyPath(project.Path);
+        var service = new McpManagementService(_home.Path);
+        var request = new McpManagementRequest { ProjectDirectory = project.Path, UserHomeDirectory = _home.Path };
+        const string Uri = "skill://pdf-processing/SKILL.md";
+        bool Disabled() => new McpPolicyLoader().Load(userPolicy, projectPolicy).IsSkillDisabled("tiny", Uri, "pdf-processing");
+
+        // Off already, by its name: the switch adds nothing.
+        Assert.IsFalse((await service.SetSkillEnabledAsync("tiny", Uri, "pdf-processing", enabled: false, McpManagementScope.Global, request)).Changed);
+
+        // From the project: its list starts from the one of the user, without the name.
+        Assert.IsTrue((await service.SetSkillEnabledAsync("tiny", Uri, "pdf-processing", enabled: true, McpManagementScope.Project, request)).Changed);
+        Assert.IsFalse(Disabled());
+        StringAssert.Contains(File.ReadAllText(projectPolicy), "disabled_skills = [\"skill://acme/billing/refunds/SKILL.md\"]");
+
+        // In the file of the user: the name goes, the other entry stays.
+        File.Delete(projectPolicy);
+        Assert.IsTrue(Disabled());
+        Assert.IsTrue((await service.SetSkillEnabledAsync("tiny", Uri, "pdf-processing", enabled: true, McpManagementScope.Global, request)).Changed);
+        Assert.IsFalse(Disabled());
+        StringAssert.Contains(File.ReadAllText(userPolicy), "disabled_skills = [\"skill://acme/billing/refunds/SKILL.md\"]");
+    }
+
+    [TestMethod]
     public async Task SkillPolicy_DisabledSkillsAreWrittenReadAndRemoved()
     {
         using var project = TempDirectory.Create();

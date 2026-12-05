@@ -75,14 +75,15 @@ internal sealed partial class SkillsService
         if (_projects is null || _management is null) return new("unavailable", 0, null);
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", 0, null);
         if (!TryScope(request.Scope, out var projectScope)) return new("invalid", 0, ScopeRule);
-        if (!ValidMcpSkill(request.Server, request.Uri)) return new("invalid", 0, "A server and the URI of a skill are required.");
+        if (!ValidMcpSkill(request.Server, request.Uri) || request.Name is { } name && (name.Length is 0 or > MaximumNameLength || name.Any(char.IsControl)))
+            return new("invalid", 0, "A server and the URI of a skill are required.");
         var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return new(project.Status, 0, null);
         if (projectScope && project.Root is null) return new("invalid", 0, ProjectRequired);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var result = await new McpManagementService().SetSkillEnabledAsync(request.Server!, request.Uri!, request.Enabled,
+            var result = await new McpManagementService().SetSkillEnabledAsync(request.Server!, request.Uri!, request.Name, request.Enabled,
                 projectScope ? McpManagementScope.Project : McpManagementScope.Global,
                 new McpManagementRequest { ProjectDirectory = project.Root, Home = McpHome, ProbeWritability = false }, CancellationToken.None).ConfigureAwait(false);
             return new("ok", result.Changed ? 1 : 0, null);
@@ -202,7 +203,11 @@ internal sealed record SkillsMcpField(string Name, string Value, bool Ignored);
 internal sealed record SkillsMcpSkillRequest(string? ExpectedEpoch, string? ProjectId, string? Server, string? Uri);
 
 /// <summary>Turns a skill of an MCP server on or off in the Global or Project policy.</summary>
-internal sealed record SkillsMcpSetEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Server, string? Uri, bool Enabled);
+internal sealed record SkillsMcpSetEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Server, string? Uri, bool Enabled)
+{
+    /// <summary>The name of the skill, which <c>disabled_skills</c> may hold instead of its URI; null when the page does not know it.</summary>
+    public string? Name { get; init; }
+}
 
 /// <summary>The <c>SKILL.md</c> of a skill of an MCP server, cut at 64 Ki characters; <c>Verified</c> when it was checked against its entry.</summary>
 internal sealed record SkillsMcpContentResponse(string Status, string? Content, bool Verified, bool Truncated, string? Message);

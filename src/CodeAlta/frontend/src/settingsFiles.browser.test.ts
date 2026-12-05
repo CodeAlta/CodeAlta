@@ -317,13 +317,13 @@ test("a settings page says where its files are, and opens, copies and shows them
     await act(`${mcpRow("refunds")}.querySelector('input').click()`);
     await until(`${calls("skills.setMcpEnabled")}.length === 1 && !${mcpRow("refunds")}.querySelector('input').checked`, "the switch writes and the list is read again");
     assert.deepEqual(await evaluate(calls("skills.setMcpEnabled")),
-      [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", server: "billing", uri: "skill://billing/refunds/SKILL.md", enabled: false }]);
+      [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", server: "billing", uri: "skill://billing/refunds/SKILL.md", name: "refunds", enabled: false }]);
     assert.deepEqual(await evaluate(calls("skills.setEnabled")), [], "a skill of a server is not switched by its name");
     await act("[...document.querySelectorAll('.settings-scope button')].find(value => value.textContent === 'Project: a-project').click()");
     await act(`${mcpRow("refunds")}.querySelector('input').click()`);
     await until(`${calls("skills.setMcpEnabled")}.length === 2 && ${mcpRow("refunds")}.querySelector('input').checked`);
     assert.deepEqual(await evaluate(`${calls("skills.setMcpEnabled")}.at(-1)`),
-      { expectedEpoch: "epoch", projectId: "p", scope: "Project", server: "billing", uri: "skill://billing/refunds/SKILL.md", enabled: true });
+      { expectedEpoch: "epoch", projectId: "p", scope: "Project", server: "billing", uri: "skill://billing/refunds/SKILL.md", name: "refunds", enabled: true });
 
     // Its details: the fields of its SKILL.md, allowed-tools marked ignored, its files with their sizes, and its approval.
     await act(`${mcpRow("refunds")}.querySelector('strong').click()`);

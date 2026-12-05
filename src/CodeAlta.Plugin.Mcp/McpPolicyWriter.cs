@@ -78,11 +78,14 @@ internal sealed class McpPolicyWriter
     }
 
     // Turns a skill of a server on or off: `disabled_skills` names it by its URI, which no other skill of the server has.
+    // A person may have written its name there instead (McpServerPolicyOptions.IsSkillDisabled): with the name of the skill,
+    // turning it on removes that entry too, and turning it off adds nothing to a list that already names it.
     public Task<McpPolicyMutationResult> SetSkillEnabledAsync(
         string path,
         McpConfigScope scope,
         string serverKey,
         string skillUri,
+        string? skillName,
         bool enabled,
         IReadOnlyList<string> inherited,
         CancellationToken cancellationToken = default)
@@ -94,7 +97,7 @@ internal sealed class McpPolicyWriter
         cancellationToken.ThrowIfCancellationRequested();
 
         var normalizedServer = serverKey.Trim();
-        var (changed, created, _) = SetListEntry(path, normalizedServer, DisabledSkillsKey, skillUri.Trim(), enabled, inherited);
+        var (changed, created, _) = SetListEntry(path, normalizedServer, DisabledSkillsKey, skillUri.Trim(), enabled, inherited, string.IsNullOrWhiteSpace(skillName) ? null : skillName.Trim());
         return Task.FromResult(new McpPolicyMutationResult
         {
             Path = path,
@@ -110,8 +113,9 @@ internal sealed class McpPolicyWriter
     // The list of a file replaces as a whole the one of the file it overlays (McpPolicyLoader), which is `inherited`:
     // a file without a list of its own starts from the inherited one, so that one more entry does not drop the others,
     // and a list that turns the last inherited entry back on is kept empty, which no list would not do.
+    // `alias` is another entry that turns the same thing off (the name of a skill, beside its URI).
     private static (bool Changed, bool Created, IReadOnlyList<string> List) SetListEntry(string path, string serverKey, string key, string entry, bool enabled,
-        IReadOnlyList<string> inherited)
+        IReadOnlyList<string> inherited, string? alias = null)
     {
         var created = false;
         IReadOnlyList<string> list = [];
@@ -123,9 +127,10 @@ internal sealed class McpPolicyWriter
                 existing!.TryGetValue(key, out var value) && value is TomlArray array
                 ? array.OfType<string>().ToArray()
                 : [.. inherited];
+            bool Names(string item) => string.Equals(item, entry, StringComparison.Ordinal) || alias is not null && string.Equals(item, alias, StringComparison.Ordinal);
             list = enabled
-                ? current.Where(item => !string.Equals(item, entry, StringComparison.Ordinal)).ToArray()
-                : current.Contains(entry, StringComparer.Ordinal) ? current : [.. current, entry];
+                ? current.Where(item => !Names(item)).ToArray()
+                : current.Any(Names) ? current : [.. current, entry];
             if (list.Count == current.Length)
             {
                 return content;
