@@ -97,8 +97,9 @@ export function reconcileSessionTabModel(model: Model, state: SessionTabView, la
   const terminalIds = new Set(openFiles.filter(isTerminalTab).map(fileNodeId));
   // The pane a new tab opens in: the active one, unless it holds nothing but terminals; then one that holds something else.
   const terminalsOnly = (pane: TabSetNode) => pane.getChildren().length > 0 && pane.getChildren().every(child => terminalIds.has(child.getId()));
-  // A pane holding only side tabs (terminals, artifacts, browsers or changes) stays theirs when a session or new-session prompt opens.
-  const sideOnly = (pane: TabSetNode) => pane.getChildren().length > 0
+  // The pane of the artifacts stays theirs when a session or new-session prompt opens, with the terminals, browsers and
+  // changes shown beside them; so does a pane of terminals. The changes in a pane of their own take a session kept from there.
+  const sideOnly = (pane: TabSetNode) => terminalsOnly(pane) || pane.getChildren().some(child => artifactIds.has(child.getId()))
     && pane.getChildren().every(child => terminalIds.has(child.getId()) || artifactIds.has(child.getId()) || browserIds.has(child.getId()) || changeIds.has(child.getId()));
   const home = () => {
     const active = model.getActiveTabset();

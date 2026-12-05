@@ -435,6 +435,17 @@ test("a changes tab opens in a pane on the right; the next one joins it and both
   assert.equal(model.getNodeById(pane.getId()), undefined);
 });
 
+test("a session opened while the changes have the keyboard joins them in their pane", () => {
+  const model = createSessionTabModel(), state = both();
+  const changes = changesTab({ id: "p", path: "/p" });
+  const files = openFileTab(emptyFileTabs(), changes);
+  reconcileSessionTabModel(model, state, label, files);
+  const pane = (model.getNodeById(fileNodeId(changes)) as TabNode).getParent() as TabSetNode;
+  assert.equal(model.getActiveTabset(), pane);
+  reconcileSessionTabModel(model, openSessionTab(state, tab("three"), "permanent"), label, activateFileTab(files, null));
+  assert.equal((model.getNodeById(sessionNodeId(tab("three"))) as TabNode).getParent(), pane, "Only the pane of the artifacts keeps sessions out.");
+});
+
 test("the browser of a session opens in a pane on the right of what is shown, and moves and closes like any tab", () => {
   const model = createSessionTabModel(), state = openSessionTab(both(), tab("one"));
   const named = (file: FileTab) => file.view === "browser" ? `Browser · ${file.sessionId}` : file.view;
@@ -1019,8 +1030,9 @@ test("clicking an artifact project while a session is open places its draft prom
   const changes = changesTab({ id: "p", path: "/p" });
   files = openFileTab(files, changes);
   reconcileSessionTabModel(model, { ...state, active: tab("one") }, label, files);
-  const changesNode = model.getNodeById(fileNodeId(changes)) as TabNode;
-  model.doAction(Actions.setActiveTabset(changesNode.getParent()!.getId()));
+  // The changes open in a pane of their own: they are moved beside the artifacts, which takes the keyboard there.
+  model.doAction(Actions.moveNode(fileNodeId(changes), artPaneId, DockLocation.CENTER, -1, true));
+  assert.equal(model.getActiveTabset()?.getId(), artPaneId);
   files = activateFileTab(files, null);
   reconcileSessionTabModel(model, { ...state, active: null }, label, files);
   assert.equal(model.getNodeById(sessionDraftNodeId)!.getParent()!.getId(), sessionPaneId, "draft prompt skips a focused side-only pane");
