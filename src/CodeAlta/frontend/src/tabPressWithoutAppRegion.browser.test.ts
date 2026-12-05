@@ -56,6 +56,21 @@ test("a press on a tab of the title bar is not a press of the window's drag regi
     assert.equal(beside.gap, true, "the point beside the first tab is in the tab bar, on no tab");
     await pressAt(beside);
     assert.equal(await evaluate(`window.windowMoves`), 0, "a press beside the first tab does not move the window");
+    // So is the space around the buttons that end the bar, while a press on one of them still opens its menu.
+    const around = await evaluate(`(() => {
+      const toolbar = document.querySelector('.session-dock [data-neoastra-drag-region] .flexlayout__tab_toolbar'), box = toolbar.getBoundingClientRect();
+      const x = box.left + 2, y = box.top + box.height / 2;
+      return { x, y, toolbar: document.elementFromPoint(x, y) === toolbar };
+    })()`) as { x: number; y: number; toolbar: boolean };
+    assert.equal(around.toolbar, true, "the point beside the buttons of the bar is on no button");
+    await pressAt(around);
+    assert.equal(await evaluate(`window.windowMoves`), 0, "a press beside the buttons of the bar does not move the window");
+    await press(`document.querySelector('.session-dock [data-neoastra-drag-region] .session-tab-more')`);
+    await until(`!!document.querySelector('.session-tab-popup')`, "the menu of the pane, opened by its button");
+    assert.equal(await evaluate(`window.windowMoves`), 0, "a press on a button of the bar does not move the window");
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await until(`!document.querySelector('.session-tab-popup')`, "the menu of the pane closed");
     await shown(["one - Project*", "two - Project"], "the same tab in front after the presses in the gaps");
     // The close button of the tab in front closes it, and the one behind comes to the front.
     await press(closeButton("one - Project"));

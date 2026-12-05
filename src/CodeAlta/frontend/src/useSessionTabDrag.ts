@@ -86,12 +86,15 @@ export function useSessionTabDrag(root: RefObject<HTMLDivElement | null>, model:
    * In a web view without `app-region` (WebKitGTK) the window is moved by the mouse press of a title-bar tab bar,
    * which the desktop shell cancels: the compositor then keeps the release, and the close button and the selected
    * tab never get their click. A press whose default is prevented has no mouse press, but its click still comes.
-   * The gaps between the tabs and beside them are kept too, as the stylesheet keeps them where `app-region` exists:
-   * a press that misses a tab by a pixel moves no window.
+   * The gaps between the tabs and beside them, and the space around the buttons that end the bar, are kept too, as
+   * the stylesheet keeps them where `app-region` exists: a press that misses a tab or a button by a pixel moves no
+   * window. The buttons themselves are no part of the shell's drag region, and keep their mouse press.
    */
   function keepTabBarPress(event: PointerEvent<HTMLDivElement>) {
     if (event.defaultPrevented || event.button !== 0 || cssSupportsAppRegion()) return;
-    if (!(event.target as HTMLElement).closest('[data-neoastra-drag-region] .flexlayout__tabset_tabbar_inner')) return;
+    const target = event.target as HTMLElement;
+    const kept = target.closest('[data-neoastra-drag-region] :is(.flexlayout__tabset_tabbar_inner, .flexlayout__tab_toolbar)');
+    if (!kept || kept.classList.contains("flexlayout__tab_toolbar") && target.closest("button")) return;
     event.preventDefault();
     pressOutsidePopovers(event);
   }
