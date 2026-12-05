@@ -208,7 +208,7 @@ export function ViewedCheck({ path, revision, row = false, selected = false }: {
   const change = () => review.setViewed?.(path, revision, !viewed);
   // The hint is on what the pointer is over: Blueprint gives the attributes of a check box to its input, which is under its label.
   if (!row) return <span className="review-viewed-header" title={selected ? `${t("Viewed")} (v)` : undefined}>
-    <Checkbox className="review-viewed" checked={viewed} label={t("Viewed")} onChange={change} /></span>;
+    <Checkbox className="review-viewed" checked={viewed} label={t("Viewed")} aria-keyshortcuts={selected ? "v" : undefined} onChange={change} /></span>;
   return <span className="changes-row-viewed" data-viewed={viewed || undefined} title={t("Viewed")} onClick={event => event.stopPropagation()}>
     <Checkbox className="review-viewed" checked={viewed} disabled={!review.setViewed} aria-label={t("Viewed")} tabIndex={-1} onChange={change}
       onFocus={event => event.currentTarget.closest<HTMLElement>('[role="listbox"]')?.focus()} />

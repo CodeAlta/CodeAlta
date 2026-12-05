@@ -683,7 +683,9 @@ test("the review of the changes is written and shown in the diffs of the Changes
       assert.deepEqual(await value(`${f}.viewedAsked`), [{ target: "changes", path: "a.txt", revision: "rev-a.txt" }]);
       // b.txt selected: the hint goes with the key.
       await clickOn(row("b.txt"));
-      await until(`${row("b.txt")}.getAttribute("aria-selected") === "true" && JSON.parse(${hints})[1] === "Viewed (v)"`, hints);
+      await until(`${row("b.txt")}.getAttribute("aria-selected") === "true" && ${hints} === '[null,"Viewed (v)"]'`, hints);
+      // A screen reader is told the key on the check it reaches with Tab, which the title of the label does not describe.
+      assert.deepEqual(await value(`["a.txt", "b.txt"].map(path => ${panel}.querySelector(\`.changes-section[data-path="\${path}"] .changes-section-header .review-viewed input\`).getAttribute("aria-keyshortcuts"))`), [null, "v"]);
       await press("v");
       await until(`${f}.viewedAsked.length === 2`, `${f}.viewedAsked`);
       assert.deepEqual(await value(`${f}.viewedAsked[1]`), { target: "changes", path: "b.txt", revision: "rev-b.txt" });
