@@ -657,6 +657,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                         new PluginRuntimeManagerOptions
                         {
                             GlobalRoot = globalRoot,
+                            StateRoot = catalogOptions.StateRoot,
                             SessionRetentionAdmission = retentionProtection,
                             ApplicationDatabase = applicationDatabase,
                             ProjectContext = new PluginProjectContext
@@ -667,6 +668,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                             },
                             SafeMode = options.PluginSafeMode,
                             IsHeadless = options.IsHeadless,
+                            IsDeveloper = options.IsDeveloper,
                             Frontend = options.PluginFrontend,
                             StartupFeedback = options.PluginStartupFeedback,
                             AuthoringProfile = options.PluginAuthoringProfile,

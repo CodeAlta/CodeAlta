@@ -496,6 +496,9 @@ public enum PluginStateScope
 
     /// <summary>Session-scoped plugin state.</summary>
     Session,
+
+    /// <summary>Plugin state under the instance's state root, shared with <see cref="User"/> only when the roots are the same.</summary>
+    Instance,
 }
 
 /// <summary>

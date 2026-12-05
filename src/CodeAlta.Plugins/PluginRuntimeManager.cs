@@ -26,6 +26,9 @@ public sealed record PluginRuntimeManagerOptions
     /// <summary>Gets a value indicating whether the host is running without an interactive UI.</summary>
     public bool IsHeadless { get; init; }
 
+    /// <summary>Gets a value indicating whether the host is the developer instance, which runs beside the normal one (see <see cref="PluginHostInfo.IsDeveloper"/>).</summary>
+    public bool IsDeveloper { get; init; }
+
     /// <summary>
     /// Gets the CodeAlta application of the host; the default is <see cref="PluginFrontends.None"/>, a host
     /// without a user interface.
@@ -54,8 +57,8 @@ public sealed record PluginRuntimeManagerOptions
     public ApplicationDatabase? ApplicationDatabase { get; init; }
 
     /// <summary>
-    /// Gets the state root of the instance (see <see cref="CatalogOptions.StateRoot"/>), used to open the application
-    /// database when <see cref="ApplicationDatabase"/> is not given. A host that has neither gives its plugins no database.
+    /// Gets the instance's <see cref="CatalogOptions.StateRoot"/> for instance-scoped plugin files and, when
+    /// <see cref="ApplicationDatabase"/> is not given, the database. A host that has neither gives its plugins no database.
     /// </summary>
     public string? StateRoot { get; init; }
 
@@ -343,7 +346,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
                     discovered,
                     sourcePackage: null,
                     loadContext: null,
-                    new PluginActivationOptions { HostInfo = hostInfo, Services = options.Services, SessionRetentionAdmission = options.SessionRetentionAdmission, ActivationGeneration = ++_activationGeneration, BuiltInFactory = builtIn.Factory, ApplicationDatabase = ApplicationDatabase, SpaceAssignments = ReadSpaceAssignments, Secrets = Secrets, InheritedProjectRoots = InheritedRootsOfFolder },
+                    new PluginActivationOptions { HostInfo = hostInfo, InstanceStateRoot = options.StateRoot, Services = options.Services, SessionRetentionAdmission = options.SessionRetentionAdmission, ActivationGeneration = ++_activationGeneration, BuiltInFactory = builtIn.Factory, ApplicationDatabase = ApplicationDatabase, SpaceAssignments = ReadSpaceAssignments, Secrets = Secrets, InheritedProjectRoots = InheritedRootsOfFolder },
                     cancellationToken)
                 .ConfigureAwait(false);
             if (activation.ActivePlugin is not null)
@@ -568,6 +571,7 @@ public sealed partial class PluginRuntimeManager : IAsyncDisposable
             UserDataDirectory = options.GlobalRoot,
             IsHeadless = options.IsHeadless,
             HasInteractiveUi = !options.IsHeadless,
+            IsDeveloper = options.IsDeveloper,
             Frontend = options.Frontend,
         };
 

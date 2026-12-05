@@ -179,3 +179,5 @@ With more than the Default space, the **Mobile** card of **Settings > Plugins** 
 - **Reset access**: disconnects every phone and makes a new code. Every phone has to scan it.
 
 **Apply** moves the page to the new ports at once: Tailscale stops serving the old port and publishes the new one, and phones scan the new QR code of the Mobile tab. A port is a number from 1024 to 65535.
+
+The developer instance (`--dev`) uses port 2588 instead of the saved ports. Pair phones with its own Mobile tab; its settings and **Reset access** do not affect the normal instance.
