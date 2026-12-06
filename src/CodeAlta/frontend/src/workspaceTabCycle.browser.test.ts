@@ -134,10 +134,13 @@ test("Ctrl+Tab goes through the tabs of the pane in front only", { skip: !browse
       .map(button => (button.textContent ?? '').trim() + (button.classList.contains('flexlayout__tab_button--selected') ? '*' : '')).join(' | '))`;
     const showing = (expected: string[], what: string) => until(`JSON.stringify(${panes})===${JSON.stringify(JSON.stringify(expected))}`, what);
     const entry = (text: string) => `[...document.querySelectorAll('.session-tab-popup [role="menuitem"]')].find(item => item.textContent.trim() === ${JSON.stringify(text)})`;
-    const tab = async (name: string) => {
+    const tab = async (name: string, id: string) => {
       await evaluate("document.querySelectorAll('.bp6-toast button').forEach(button => button.click())");
       await until("!document.querySelector('.bp6-toast')", "the notices closed");
       await press(title(name));
+      // Each pane keeps its selected tab even when it is not in front. Wait for the pane and its deferred prompt focus:
+      // moving the focus after Ctrl+Tab opens the switcher would cancel the gesture.
+      await until(`${session(id)}?.getAttribute('aria-pressed') === 'true' && !!document.activeElement?.closest('#session-prompt')`, `the keyboard in the prompt of ${name}`);
     };
     await until(`!!${session("two")} && ${session("one")}.getAttribute('aria-pressed')==='true'`, "the selected project with session one open");
     // The changes open in a pane of their own, and a chat kept from there joins them.
@@ -150,8 +153,8 @@ test("Ctrl+Tab goes through the tabs of the pane in front only", { skip: !browse
     await press(session("chat-1"), 2);
     await showing(["one - Project*", "Changes Project | chat-1 - Chat*"], "a chat in the pane of the changes");
     // The pane of session one was shown after the changes: the list of the pane in front still holds its own tabs only.
-    await tab("one - Project");
-    await tab("chat-1 - Chat");
+    await tab("one - Project", "one");
+    await tab("chat-1 - Chat", "chat-1");
     await showing(["one - Project*", "Changes Project | chat-1 - Chat*"], "the chat in front again");
     await holdTabs(command, until, 1);
     await showing(["one - Project*", "Changes Project* | chat-1 - Chat"], "Ctrl+Tab goes to the Changes tab of its pane, not to session one of the other");

@@ -81,17 +81,16 @@ test("a session whose provider works in the background is marked without being s
   assert.equal(sessionBackground(store.getSnapshot(), target.tab), 1);
   store.setLive(target.tab, false);
   assert.equal(sessionBackground(store.getSnapshot(), target.tab), 0);
-  // The panel stops watching: the polled row is what is known again, and it keeps its count while it reloads.
+  // The panel stops watching: its newer count wins over the older poll, even while the next poll is pending.
+  store.setLive(target.tab, false, 3);
   store.setLive(target.tab, null);
-  assert.equal(sessionBackground(store.getSnapshot(), target.tab), 2);
-  answer = reply([]);
+  assert.equal(sessionBackground(store.getSnapshot(), target.tab), 3);
+  answer = reply([task("b3")]);
   const reading = store.refresh([target]);
-  assert.equal(sessionBackground(store.getSnapshot(), target.tab), 2);
+  assert.equal(sessionBackground(store.getSnapshot(), target.tab), 3);
   await reading;
-  assert.equal(sessionBackground(store.getSnapshot(), target.tab), 0);
+  assert.equal(sessionBackground(store.getSnapshot(), target.tab), 1);
   // What is stale is not shown.
-  answer = reply([task("b1")]);
-  await store.refresh([target]);
   store.invalidate();
   assert.equal(sessionBackground(store.getSnapshot(), target.tab), 0);
 });
