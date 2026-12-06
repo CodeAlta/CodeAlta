@@ -65,7 +65,7 @@ internal sealed class DesktopSessionResources
 
         var prompts = runtime.ListOwnedPrompts(project, space, record.SessionKind).Select(static prompt => prompt.DisplayName);
 
-        var mcp = new McpManagementService().RefreshSnapshot(new McpManagementRequest { ProjectDirectory = project?.ProjectPath, Home = _home, ProbeWritability = false });
+        var mcp = new McpManagementService().RefreshSnapshot(new McpManagementRequest { ProjectDirectory = project?.ProjectPath, InheritedProjectDirectories = ProjectResourceRoots.Inherited(project), Home = _home, ProbeWritability = false });
         var servers = mcp.Policy.Enabled
             ? mcp.Servers.Where(server => server.State == McpManagementServerState.Configured && server.PolicyEnabled != false
                 && space.Allows(SpaceResourceKind.McpServer, server.Key)).Select(static server => server.Key)

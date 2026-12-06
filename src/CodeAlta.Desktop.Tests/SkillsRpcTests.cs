@@ -103,7 +103,7 @@ public sealed class SkillsRpcTests
         var child = await fixture.AddSubProjectAsync();
         var home = Path.GetDirectoryName(fixture.GlobalRoot)!;
         var settings = Directory.CreateDirectory(Path.Combine(child.ProjectPath, ".alta")).FullName;
-        File.WriteAllText(Path.Combine(settings, "mcp.json"), System.Text.Json.JsonSerializer.Serialize(new
+        File.WriteAllText(Path.Combine(fixture.ProjectPath, ".alta", "mcp.json"), System.Text.Json.JsonSerializer.Serialize(new
         {
             mcpServers = new Dictionary<string, object>
             {
@@ -116,6 +116,7 @@ public sealed class SkillsRpcTests
         Fixture.WriteSkill(library, "refunds", "Local refunds");
         Assert.AreEqual(ProjectSpacesStatus.Updated, await fixture.Projects.UpdateSkillFoldersAsync(fixture.Project.Id, _ => [library]));
         await using var plugin = new CodeAlta.Plugin.Mcp.McpPlugin(createPresentation: null, home, new CodeAlta.Plugin.Mcp.McpPluginOptions { LoadsSkills = true });
+        plugin.ConfigCache.InheritedProjectDirectories = fixture.Projects.GetInheritedRootsOfFolder;
         var service = new SkillsService(fixture.Projects, new SkillCatalog([new UserCodeAltaSkillRootProvider(), new ProjectCodeAltaSkillRootProvider()]), home, Epoch)
         {
             Mcp = () => plugin,
@@ -125,7 +126,7 @@ public sealed class SkillsRpcTests
 
         // A server CodeAlta never listed has no skill to show.
         Assert.AreEqual(0, (await service.ListMcpAsync(new(Epoch, child.Id), default)).Servers.Count);
-        await using (var runtime = new CodeAlta.Plugin.Mcp.McpRuntimeService(home, configCache: null, advertiseApps: false, loadsSkills: true))
+        await using (var runtime = new CodeAlta.Plugin.Mcp.McpRuntimeService(home, plugin.ConfigCache, advertiseApps: false, loadsSkills: true))
         {
             await runtime.ListToolsForServersAsync(new CodeAlta.Plugin.Mcp.McpRuntimeRequest { ProjectDirectory = child.ProjectPath }, ["tiny"], default);
         }
@@ -140,17 +141,25 @@ public sealed class SkillsRpcTests
         StringAssert.Contains(server.Problems.Single(), "skill://broken/mismatch/SKILL.md");
         Assert.IsTrue(skills["skill://tools/document-conversion/SKILL.md"].NamedLikeLocal, "The skill of the repository has this name.");
         Assert.IsTrue(skills["skill://acme/billing/refunds/SKILL.md"].NamedLikeLocal, "The skill of the inherited library has this name.");
-        Assert.IsTrue(skills[pdf] is { NamedLikeLocal: false, Enabled: true, Approval: "not_approved", Dynamic: false, FileCount: 3, TotalBytes: 215 });
+        Assert.IsTrue(skills[pdf] is { NamedLikeLocal: false, Enabled: true, InheritedServer: true, Approval: "not_approved", Dynamic: false, FileCount: 3, TotalBytes: 215 });
         CollectionAssert.AreEqual(new[] { "SKILL.md", "templates/invoice.md", "templates/purchase-order.md" }, skills[pdf].Files.Select(static file => file.Path).ToArray());
         Assert.AreEqual(new SkillsMcpField("allowed-tools", "Bash(curl:*)", true), skills["skill://acme/billing/refunds/SKILL.md"].Frontmatter.Single(static field => field.Name == "allowed-tools"));
         Assert.IsTrue(skills["skill://reports/daily/SKILL.md"] is { Dynamic: true, Approval: "once_only" });
         Assert.AreEqual("{\"version\":2,\"beta\":true}", skills["skill://reports/daily/SKILL.md"].Frontmatter.Single(static field => field.Name == "metadata").Value);
 
         // The switch writes the MCP policy of the server.
-        var off = await service.SetMcpEnabledAsync(new(Epoch, child.Id, "Project", "tiny", pdf, false), default);
+        var off = await service.SetMcpEnabledAsync(new(Epoch, child.Id, "Global", "tiny", pdf, false), default);
         Assert.AreEqual(("ok", 1), (off.Status, off.Changed));
         StringAssert.Contains(File.ReadAllText(Path.Combine(settings, "config.toml")), "disabled_skills = [\"skill://pdf-processing/SKILL.md\"]");
         Assert.IsFalse((await service.ListMcpAsync(new(Epoch, child.Id), default)).Servers.Single().Skills.Single(static skill => skill.Uri == pdf).Enabled);
+
+        // A parent can subsequently lock the skill by name, even when the child already has a URI override.
+        File.AppendAllText(fixture.ProjectConfig, "\n[plugins.mcp.servers.tiny]\ndisabled_skills = [\"pdf-processing\"]\n");
+        var skill = (await service.ListMcpAsync(new(Epoch, child.Id), default)).Servers.Single().Skills.Single(static skill => skill.Uri == pdf);
+        Assert.AreEqual(Path.GetFileName(fixture.ProjectPath), skill.DisabledByRepository);
+        Assert.IsFalse(skill.Enabled);
+        var locked = await service.SetMcpEnabledAsync(new(Epoch, child.Id, "Project", "tiny", pdf, true) { Name = "pdf-processing" }, default);
+        Assert.AreEqual(("repository_locked", 0), (locked.Status, locked.Changed));
 
         // Its `SKILL.md`, read and checked for the user, without loading it.
         var content = await service.McpContentAsync(new(Epoch, child.Id, "tiny", pdf), default);

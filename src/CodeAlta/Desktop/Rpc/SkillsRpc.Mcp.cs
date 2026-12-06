@@ -52,7 +52,7 @@ internal sealed partial class SkillsService
                     Bound(skill.Uri, MaximumMcpUriLength), skill.Enabled, local.Contains(skill.Name), ApprovalOf(skill.Approval), skill.Files is null,
                     skill.Files?.Count ?? 0, (int)Math.Min(int.MaxValue, skill.Files?.Sum(static file => file.Size) ?? 0),
                     [.. (skill.Files ?? []).Take(MaximumMcpFiles).Select(static file => new SkillsMcpFile(Bound(file.Path, MaximumPathLength), (int)Math.Min(int.MaxValue, file.Size)))],
-                    FieldsOf(skill.Frontmatter))).ToArray();
+                    FieldsOf(skill.Frontmatter), skill.InheritedServer, skill.DisabledByRepository)).ToArray();
                 remaining -= skills.Length;
                 entries.Add(new SkillsMcpServer(Bound(server.Server, MaximumNameLength), server.ListedAt.ToString("O", CultureInfo.InvariantCulture), skills,
                     [.. server.Problems.Take(MaximumMcpProblems).Select(Clean)]));
@@ -85,8 +85,12 @@ internal sealed partial class SkillsService
         {
             var result = await new McpManagementService().SetSkillEnabledAsync(request.Server!, request.Uri!, request.Name, request.Enabled,
                 projectScope ? McpManagementScope.Project : McpManagementScope.Global,
-                new McpManagementRequest { ProjectDirectory = project.Root, Home = McpHome, ProbeWritability = false }, CancellationToken.None).ConfigureAwait(false);
+                new McpManagementRequest { ProjectDirectory = project.Root, InheritedProjectDirectories = _projects.GetInheritedRootsOfFolder(project.Root), Home = McpHome, ProbeWritability = false }, CancellationToken.None).ConfigureAwait(false);
             return new("ok", result.Changed ? 1 : 0, null);
+        }
+        catch (McpRepositoryPolicyException)
+        {
+            return new("repository_locked", 0, null);
         }
         catch (InvalidDataException)
         {
@@ -191,7 +195,7 @@ internal sealed record SkillsMcpServer(string Server, string ListedAt, IReadOnly
 /// files) or <c>once_only</c> (its server generates its files); <c>NamedLikeLocal</c> says a local skill has its name.
 /// </summary>
 internal sealed record SkillsMcpEntry(string Server, string Name, string Description, string Uri, bool Enabled, bool NamedLikeLocal, string Approval,
-    bool Dynamic, int FileCount, int TotalBytes, IReadOnlyList<SkillsMcpFile> Files, IReadOnlyList<SkillsMcpField> Frontmatter);
+    bool Dynamic, int FileCount, int TotalBytes, IReadOnlyList<SkillsMcpFile> Files, IReadOnlyList<SkillsMcpField> Frontmatter, bool InheritedServer = false, string? DisabledByRepository = null);
 
 /// <summary>A file of a skill of an MCP server.</summary>
 internal sealed record SkillsMcpFile(string Path, int Size);

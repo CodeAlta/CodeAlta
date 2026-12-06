@@ -547,7 +547,7 @@ internal sealed class DesktopSearchSources
         void Add(string? projectDirectory, string? projectId)
         {
             McpManagementSnapshot snapshot;
-            try { snapshot = new McpManagementService().RefreshSnapshot(new McpManagementRequest { ProjectDirectory = projectDirectory, Home = _mcpHome, ProbeWritability = false }); }
+            try { snapshot = new McpManagementService().RefreshSnapshot(new McpManagementRequest { ProjectDirectory = projectDirectory, InheritedProjectDirectories = _host.ProjectCatalog.GetInheritedRootsOfFolder(projectDirectory), Home = _mcpHome, ProbeWritability = false }); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException) { return; }
             foreach (var server in snapshot.Servers)
             {

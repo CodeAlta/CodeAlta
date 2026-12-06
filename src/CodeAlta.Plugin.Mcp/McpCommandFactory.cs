@@ -781,7 +781,8 @@ internal static class McpCommandFactory
             try
             {
                 var result = await WriteAsync(options, () => new McpConfigWriter().RemoveServerAsync(target.Path, target.Scope, key, context.CancellationToken)).ConfigureAwait(false);
-                McpManagementService.ForgetSkillsOfRemovedServer(options.Home, ResolveProjectDirectory(context, options), key);
+                var project = ResolveProjectDirectory(context, options);
+                McpManagementService.ForgetSkillsOfRemovedServer(options.Home, project, key, options.ConfigCache?.InheritedFolders(project));
                 WriteRecord(context.Stdout, new
                 {
                     type = "alta.mcp.server.remove",
@@ -846,6 +847,8 @@ internal static class McpCommandFactory
 
             try
             {
+                if (enabled && target.Scope == McpConfigScope.Project && LoadPolicy(context, options).Servers.GetValueOrDefault(key)?.DisabledByRepository is { } repo)
+                    return WriteError(context, "repository_locked", $"Disabled by repository '{repo}'.");
                 var result = await WriteAsync(options, () => new McpPolicyWriter().SetServerEnabledAsync(target.Path, target.Scope, key, enabled, context.CancellationToken)).ConfigureAwait(false);
                 WriteRecord(context.Stdout, new
                 {
@@ -898,6 +901,7 @@ internal static class McpCommandFactory
         {
             Home = options.Home,
             ProjectDirectory = projectPath,
+            InheritedProjectDirectories = options.ConfigCache?.InheritedFolders(projectPath) ?? [],
             SessionServers = options.ConfigCache?.SessionServers ?? [],
         });
     }
@@ -1021,7 +1025,7 @@ internal static class McpCommandFactory
     internal static McpPolicyOptions LoadPolicy(PluginAltaCommandContext context, McpCommandFactoryOptions options)
     {
         var projectDirectory = ResolveProjectDirectory(context, options);
-        return (options.ConfigCache?.PolicyLoader ?? new McpPolicyLoader()).Load(McpPolicyWriter.GetGlobalPolicyPath(options.Home),
+        return options.ConfigCache?.LoadProjectPolicy(options.Home, projectDirectory) ?? new McpPolicyLoader().Load(McpPolicyWriter.GetGlobalPolicyPath(options.Home),
             projectDirectory is null ? null : McpPolicyWriter.GetProjectPolicyPath(projectDirectory));
     }
 

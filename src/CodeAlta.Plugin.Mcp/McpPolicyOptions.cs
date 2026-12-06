@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using Tomlyn;
 using Tomlyn.Model;
 using Tomlyn.Serialization;
@@ -69,6 +70,15 @@ internal sealed record McpServerPolicyOptions
     // The skills of the server the user turned off, by URI (what Settings writes) or by name (one a person may write).
     public IReadOnlyList<string> DisabledSkills { get; init; } = [];
 
+    public string? DisabledByRepository { get; init; }
+
+    public IReadOnlyDictionary<string, string> ToolLocks { get; init; } = ReadOnlyDictionary<string, string>.Empty;
+
+    public IReadOnlyDictionary<string, string> SkillLocks { get; init; } = ReadOnlyDictionary<string, string>.Empty;
+
+    public string? SkillLock(string uri, string? name)
+        => SkillLocks.GetValueOrDefault(uri) ?? (name is null ? null : SkillLocks.GetValueOrDefault(name));
+
     // Whether the policy turns a skill of the server off.
     public bool IsSkillDisabled(string uri, string name)
         => DisabledSkills.Contains(uri, StringComparer.Ordinal) || DisabledSkills.Contains(name, StringComparer.Ordinal);
@@ -99,13 +109,18 @@ internal sealed class McpPolicyLoader
 
     /// <summary>
     /// Loads the policy as <see cref="Load(string?, string?)"/> does, with the project files of the folders a sub-project
-    /// inherits its setup from read before its own: the farthest first, so that the nearer wins on a value.
+    /// inherits its setup from read before its own: the farthest first. A nearer value wins except for explicit server, tool and skill disables, which stay locked.
     /// </summary>
     public McpPolicyOptions Load(string? globalConfigPath, IReadOnlyList<string> inheritedConfigPaths, string? projectConfigPath)
     {
         ArgumentNullException.ThrowIfNull(inheritedConfigPaths);
         var policy = LoadCore(globalConfigPath, null, bounded: false);
-        for (var index = inheritedConfigPaths.Count - 1; index >= 0; index--) policy = ApplyFile(policy, inheritedConfigPaths[index], bounded: false, global: false);
+        for (var index = inheritedConfigPaths.Count - 1; index >= 0; index--)
+        {
+            var path = inheritedConfigPaths[index];
+            var repository = Directory.GetParent(path)?.Parent?.Name;
+            policy = ApplyFile(policy, path, bounded: false, global: false, repository);
+        }
         return ApplyFile(policy, projectConfigPath, bounded: false, global: false);
     }
 
@@ -119,17 +134,17 @@ internal sealed class McpPolicyLoader
         return policy;
     }
 
-    private static McpPolicyOptions ApplyFile(McpPolicyOptions policy, string? path, bool bounded, bool global)
+    private static McpPolicyOptions ApplyFile(McpPolicyOptions policy, string? path, bool bounded, bool global, string? repository = null)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
             return policy;
         }
 
-        return Apply(policy, bounded ? McpBoundedTextReader.Read(path) : File.ReadAllText(path), global);
+        return Apply(policy, bounded ? McpBoundedTextReader.Read(path) : File.ReadAllText(path), global, repository);
     }
 
-    private static McpPolicyOptions Apply(McpPolicyOptions policy, string? text, bool global)
+    private static McpPolicyOptions Apply(McpPolicyOptions policy, string? text, bool global, string? repository = null)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -156,7 +171,7 @@ internal sealed class McpPolicyLoader
             DirectToolThreshold = GetInt(mcp, "direct_tool_threshold") ?? policy.DirectToolThreshold,
             ConfigScopes = GetString(mcp, "config_scopes") ?? policy.ConfigScopes,
             PreferredWriteScope = GetString(mcp, "preferred_write_scope") ?? policy.PreferredWriteScope,
-            Servers = MergeServers(policy.Servers, mcp),
+            Servers = MergeServers(policy.Servers, mcp, repository),
             ServerSpaces = global ? ReadServerSpaces(mcp) : policy.ServerSpaces,
         };
         return policy;
@@ -189,7 +204,7 @@ internal sealed class McpPolicyLoader
         return result;
     }
 
-    private static IReadOnlyDictionary<string, McpServerPolicyOptions> MergeServers(IReadOnlyDictionary<string, McpServerPolicyOptions> current, TomlTable mcp)
+    private static IReadOnlyDictionary<string, McpServerPolicyOptions> MergeServers(IReadOnlyDictionary<string, McpServerPolicyOptions> current, TomlTable mcp, string? repository)
     {
         var result = new Dictionary<string, McpServerPolicyOptions>(current, StringComparer.Ordinal);
         if (!TryGetTable(mcp, "servers", out var servers))
@@ -206,15 +221,24 @@ internal sealed class McpPolicyLoader
 
             result.TryGetValue(key, out var existing);
             existing ??= new McpServerPolicyOptions();
+            var enabled = GetBool(table, "enabled");
+            var disabledBy = repository is not null && enabled == false ? repository : existing.DisabledByRepository;
+            var tools = GetStringArray(table, "disabled_tools");
+            var skills = GetStringArray(table, "disabled_skills");
+            var toolLocks = AddLocks(existing.ToolLocks, tools, repository);
+            var skillLocks = AddLocks(existing.SkillLocks, skills, repository);
             result[key] = existing with
             {
-                Enabled = GetBool(table, "enabled") ?? existing.Enabled,
+                Enabled = disabledBy is not null ? false : enabled ?? existing.Enabled,
+                DisabledByRepository = disabledBy,
                 Required = GetBool(table, "required") ?? existing.Required,
                 DirectExposure = GetString(table, "direct_exposure") ?? existing.DirectExposure,
                 DirectTools = GetStringArray(table, "direct_tools") ?? existing.DirectTools,
                 AllowedTools = GetStringArray(table, "allowed_tools") ?? existing.AllowedTools,
-                DisabledTools = GetStringArray(table, "disabled_tools") ?? existing.DisabledTools,
-                DisabledSkills = GetStringArray(table, "disabled_skills") ?? existing.DisabledSkills,
+                DisabledTools = WithLocks(tools ?? existing.DisabledTools, toolLocks),
+                DisabledSkills = WithLocks(skills ?? existing.DisabledSkills, skillLocks),
+                ToolLocks = toolLocks,
+                SkillLocks = skillLocks,
                 StartupTimeoutMs = GetInt(table, "startup_timeout_ms") ?? existing.StartupTimeoutMs,
                 ToolTimeoutMs = GetInt(table, "tool_timeout_ms") ?? existing.ToolTimeoutMs,
             };
@@ -222,6 +246,18 @@ internal sealed class McpPolicyLoader
 
         return result;
     }
+
+    // Lists normally replace those of the previous scope. Only explicit repository disables survive replacement.
+    private static IReadOnlyDictionary<string, string> AddLocks(IReadOnlyDictionary<string, string> previous, IReadOnlyList<string>? disabled, string? repository)
+    {
+        if (repository is null || disabled is not { Count: > 0 }) return previous;
+        var locks = new Dictionary<string, string>(previous, StringComparer.Ordinal);
+        foreach (var name in disabled) locks[name] = repository;
+        return locks;
+    }
+
+    private static IReadOnlyList<string> WithLocks(IReadOnlyList<string> values, IReadOnlyDictionary<string, string> locks)
+        => locks.Count == 0 ? values : [.. values.Union(locks.Keys, StringComparer.Ordinal)];
 
     private static bool TryGetTable(TomlTable table, string key, out TomlTable value)
     {

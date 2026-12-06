@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+
 namespace CodeAlta.Plugin.Mcp;
 
 /// <summary>
@@ -117,6 +119,9 @@ public enum McpManagementTestStatus
 /// </summary>
 public sealed record McpManagementRequest
 {
+    /// <summary>Gets the repository folders inherited by this project, nearest first, for hosts without the plugin cache.</summary>
+    public IReadOnlyList<string> InheritedProjectDirectories { get; init; } = [];
+
     /// <summary>Gets the project directory whose <c>.alta</c> configuration should be included.</summary>
     public string? ProjectDirectory { get; init; }
 
@@ -183,8 +188,11 @@ public sealed record McpManagementConfigSourceSnapshot
     /// <summary>Gets whose file this is.</summary>
     public McpManagementConfigOrigin Origin { get; init; }
 
-    /// <summary>Gets a value indicating whether the file belongs to another tool: CodeAlta reads it and never writes it.</summary>
-    public bool IsReadOnly => Origin != McpManagementConfigOrigin.CodeAlta;
+    /// <summary>Gets whether the file is inherited or belongs to another tool: it is never edited here.</summary>
+    public bool IsReadOnly => InheritedIndex is not null || Origin != McpManagementConfigOrigin.CodeAlta;
+
+    /// <summary>Gets the index of the inherited root, nearest first, or null for a non-inherited source.</summary>
+    public int? InheritedIndex { get; init; }
 }
 
 /// <summary>
@@ -292,11 +300,22 @@ public sealed record McpManagementServerSnapshot
     public McpManagementConfigOrigin SourceOrigin { get; init; }
 
     /// <summary>
-    /// Gets a value indicating whether the definition is in a file of another tool. It can be enabled, disabled,
-    /// tested and authorized, but not changed or removed: saving it writes a definition of the same key to a file
-    /// of CodeAlta, which then comes first.
+    /// Gets whether the definition is inherited or belongs to another tool. Its source file is never edited here;
+    /// enablement is kept separately in policy.
     /// </summary>
-    public bool IsReadOnly => SourceOrigin != McpManagementConfigOrigin.CodeAlta;
+    public bool IsReadOnly => InheritedFrom is not null || SourceOrigin != McpManagementConfigOrigin.CodeAlta;
+
+    /// <summary>Gets the repository folder name for an inherited definition.</summary>
+    public string? InheritedFrom { get; init; }
+
+    /// <summary>Gets the index of the inherited root, nearest first.</summary>
+    public int? InheritedIndex { get; init; }
+
+    /// <summary>Gets the repository that explicitly disabled this server.</summary>
+    public string? DisabledByRepository { get; init; }
+
+    /// <summary>Gets each explicitly disabled tool and the repository controlling it.</summary>
+    public IReadOnlyDictionary<string, string> ToolLocks { get; init; } = ReadOnlyDictionary<string, string>.Empty;
 
     /// <summary>Gets the path of the file whose definition is used instead of this one, for a shadowed row.</summary>
     public string? OverriddenByPath { get; init; }
@@ -686,8 +705,13 @@ public sealed class McpManagementService
     public Func<CodeAlta.Agent.Runtime.IBoundSecretSource?>? BoundSecrets { get; init; }
 
     // The runtime of a test or a sign-in: it starts the server as a session does, with the secrets a session gives it.
-    private McpRuntimeService CreateRuntime()
-        => new(_home, configCache: null, _advertiseApps, _loadsSkills) { SecretIssued = SecretIssued, BoundSecrets = BoundSecrets };
+    private McpRuntimeService CreateRuntime(McpManagementRequest request)
+    {
+        var cache = _configCache;
+        if (cache is null && request.InheritedProjectDirectories.Count > 0)
+            cache = new McpConfigCache { InheritedProjectDirectories = _ => request.InheritedProjectDirectories };
+        return new McpRuntimeService(_home, cache, _advertiseApps, _loadsSkills) { SecretIssued = SecretIssued, BoundSecrets = BoundSecrets };
+    }
 
     /// <summary>Gets the last refreshed snapshot, or <see langword="null" /> when none has been loaded.</summary>
     public McpManagementSnapshot? CachedSnapshot
@@ -711,19 +735,21 @@ public sealed class McpManagementService
         request ??= new McpManagementRequest();
         request = WithDefaultHome(request);
         var projectDirectory = NormalizeProjectDirectory(request.ProjectDirectory);
+        var inherited = InheritedFolders(request, projectDirectory);
         var configSnapshot = _discovery.Discover(new McpConfigPathOptions
         {
             ProjectDirectory = projectDirectory,
+            InheritedProjectDirectories = inherited,
             Home = request.Home,
             ProbeWritability = request.ProbeWritability,
             SessionServers = _configCache?.SessionServers ?? [],
         });
         var globalPolicyPath = McpPolicyWriter.GetGlobalPolicyPath(request.Home);
         var projectPolicyPath = projectDirectory is null ? null : McpPolicyWriter.GetProjectPolicyPath(projectDirectory);
-        var (policy, policyDiagnostic) = LoadPolicy(globalPolicyPath, projectPolicyPath);
+        var (policy, policyDiagnostic) = LoadPolicy(globalPolicyPath, inherited, projectPolicyPath);
         var sources = configSnapshot.Sources.Select(MapSource).ToArray();
         var externalSources = configSnapshot.ExternalSources.Select(MapSource).ToArray();
-        var servers = BuildServers(configSnapshot, policy, [.. sources, .. externalSources], request.Home);
+        var servers = BuildServers(configSnapshot, policy, [.. sources, .. externalSources], request.Home, inherited);
         var snapshot = new McpManagementSnapshot
         {
             ProjectDirectory = projectDirectory,
@@ -809,9 +835,9 @@ public sealed class McpManagementService
     }
 
     // The skills CodeAlta listed of a server the user removed are forgotten, once no other file defines it.
-    internal static void ForgetSkillsOfRemovedServer(McpHome home, string? projectDirectory, string serverKey)
+    internal static void ForgetSkillsOfRemovedServer(McpHome home, string? projectDirectory, string serverKey, IReadOnlyList<string>? inherited = null)
     {
-        var config = new McpConfigDiscovery().Discover(new McpConfigPathOptions { ProjectDirectory = projectDirectory, Home = home, ProbeWritability = false });
+        var config = new McpConfigDiscovery().Discover(new McpConfigPathOptions { ProjectDirectory = projectDirectory, Home = home, ProbeWritability = false, InheritedProjectDirectories = inherited ?? [] });
         if (config.EffectiveServers.Any(server => string.Equals(server.Definition.Key, serverKey, StringComparison.Ordinal))) return;
         new McpSkillListCache(McpSkillListCache.FolderOf(home)).Delete(serverKey);
     }
@@ -849,7 +875,7 @@ public sealed class McpManagementService
             _configCache?.Invalidate();
         }
 
-        ForgetSkillsOfRemovedServer(request.Home, projectDirectory, serverKey.Trim());
+        ForgetSkillsOfRemovedServer(request.Home, projectDirectory, serverKey.Trim(), InheritedFolders(request, projectDirectory));
         RefreshSnapshot(request with { ProjectDirectory = projectDirectory });
         return new McpManagementConfigMutationResult
         {
@@ -882,10 +908,7 @@ public sealed class McpManagementService
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
-        request ??= CachedSnapshot is null ? _lastRequest : new McpManagementRequest
-        {
-            ProjectDirectory = CachedSnapshot.ProjectDirectory,
-        };
+        request ??= _lastRequest;
         request = WithDefaultHome(request);
         var projectDirectory = NormalizeProjectDirectory(request.ProjectDirectory);
         var targetScope = scope ?? (projectDirectory is null ? McpManagementScope.Global : McpManagementScope.Project);
@@ -900,6 +923,8 @@ public sealed class McpManagementService
         McpPolicyMutationResult result;
         try
         {
+            if (enabled && targetScope == McpManagementScope.Project && InheritedFolders(request, projectDirectory).Count > 0)
+                McpRepositoryPolicyException.ThrowIfLocked(InheritedPolicy(targetScope, request, serverKey.Trim())?.DisabledByRepository);
             result = await _policyWriter.SetServerEnabledAsync(path, MapScope(targetScope), serverKey.Trim(), enabled, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -971,6 +996,10 @@ public sealed class McpManagementService
         request = WithDefaultHome(request ?? _lastRequest);
         var projectDirectory = NormalizeProjectDirectory(request.ProjectDirectory);
         var targetScope = scope ?? (projectDirectory is null ? McpManagementScope.Global : McpManagementScope.Project);
+        // A repository server belongs to this project context, even when the Skills page is editing global skills.
+        if (targetScope == McpManagementScope.Global && InheritedFolders(request, projectDirectory).Count > 0
+            && ResolveEffectiveServer(serverKey.Trim(), request)?.InheritedIndex is not null)
+            targetScope = McpManagementScope.Project;
         if (targetScope == McpManagementScope.Project && projectDirectory is null)
         {
             throw new ArgumentException("Project policy scope requires a project directory.", nameof(scope));
@@ -982,7 +1011,9 @@ public sealed class McpManagementService
         McpPolicyMutationResult result;
         try
         {
-            var inherited = InheritedList(targetScope, request, serverKey.Trim(), static policy => policy.DisabledSkills);
+            var parent = InheritedPolicy(targetScope, request, serverKey.Trim());
+            if (enabled) McpRepositoryPolicyException.ThrowIfLocked(parent?.SkillLock(skillUri.Trim(), skillName?.Trim()));
+            var inherited = parent?.DisabledSkills ?? [];
             result = await _policyWriter.SetSkillEnabledAsync(path, MapScope(targetScope), serverKey.Trim(), skillUri.Trim(), skillName, enabled, inherited, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -1024,10 +1055,7 @@ public sealed class McpManagementService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(serverKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
-        request ??= CachedSnapshot is null ? _lastRequest : new McpManagementRequest
-        {
-            ProjectDirectory = CachedSnapshot.ProjectDirectory,
-        };
+        request ??= _lastRequest;
         request = WithDefaultHome(request);
         var projectDirectory = NormalizeProjectDirectory(request.ProjectDirectory);
         var targetScope = scope ?? (projectDirectory is null ? McpManagementScope.Global : McpManagementScope.Project);
@@ -1042,7 +1070,9 @@ public sealed class McpManagementService
         var previousTools = GetCachedTools(serverKey.Trim());
         var previousStatus = GetCachedTestStatus(serverKey.Trim());
         var previousTestedAt = GetCachedTestedAt(serverKey.Trim());
-        var inherited = InheritedList(targetScope, request, serverKey.Trim(), static policy => policy.DisabledTools);
+        var parent = InheritedPolicy(targetScope, request, serverKey.Trim());
+        if (enabled) McpRepositoryPolicyException.ThrowIfLocked(parent?.ToolLocks.GetValueOrDefault(toolName.Trim()));
+        var inherited = parent?.DisabledTools ?? [];
         McpPolicyToolMutationResult result;
         try
         {
@@ -1099,7 +1129,7 @@ public sealed class McpManagementService
         McpManagementServerTestResult result;
         try
         {
-            await using var runtime = CreateRuntime();
+            await using var runtime = CreateRuntime(request);
             var runtimeResult = await runtime.TestServerAsync(
                 new McpRuntimeRequest
                 {
@@ -1209,7 +1239,7 @@ public sealed class McpManagementService
             };
         }
 
-        await using var runtime = CreateRuntime();
+        await using var runtime = CreateRuntime(request);
         var runtimeResult = await runtime.TestServerAsync(
             new McpRuntimeRequest
             {
@@ -1275,7 +1305,7 @@ public sealed class McpManagementService
             };
         }
 
-        await using var runtime = CreateRuntime();
+        await using var runtime = CreateRuntime(request);
         var runtimeResult = await runtime.TestServerAsync(
             new McpRuntimeRequest
             {
@@ -1320,17 +1350,18 @@ public sealed class McpManagementService
         return existed;
     }
 
-    // What a list of the policy of a server holds in the user's file, for a write in the file of a project: the list of the
-    // project replaces the one of the user as a whole, so a project file without a list of its own starts from that one.
-    // A user's file that cannot be read is not an empty list: the write is refused, or the list of the project would hide for
-    // good what that file turns off.
-    private IReadOnlyList<string> InheritedList(McpManagementScope scope, McpManagementRequest request, string serverKey, Func<McpServerPolicyOptions, IReadOnlyList<string>> list)
+    // A project list replaces the inherited list: seed its first write with the merged user and repository policy.
+    // If any of those files cannot be read, refuse the write rather than treating that policy as empty.
+    private McpServerPolicyOptions? InheritedPolicy(McpManagementScope scope, McpManagementRequest request, string serverKey)
     {
-        if (scope != McpManagementScope.Project) return [];
-        var (policy, diagnostic) = LoadPolicy(McpPolicyWriter.GetGlobalPolicyPath(request.Home), null);
-        if (diagnostic is not null) throw new InvalidDataException($"The MCP policy of the user cannot be read: {diagnostic}");
-        return policy.Servers.TryGetValue(serverKey, out var userPolicy) ? list(userPolicy) : [];
+        if (scope != McpManagementScope.Project) return null;
+        var (policy, diagnostic) = LoadPolicy(McpPolicyWriter.GetGlobalPolicyPath(request.Home), InheritedFolders(request, NormalizeProjectDirectory(request.ProjectDirectory)), null);
+        if (diagnostic is not null) throw new InvalidDataException($"The inherited MCP policy cannot be read: {diagnostic}");
+        return policy.Servers.GetValueOrDefault(serverKey);
     }
+
+    private IReadOnlyList<string> InheritedFolders(McpManagementRequest request, string? projectDirectory)
+        => projectDirectory is null ? [] : _configCache?.InheritedFolders(projectDirectory) ?? McpConfigDiscovery.InheritedFolders(request.InheritedProjectDirectories);
 
     private McpManagementRequest WithDefaultHome(McpManagementRequest request)
         => request.Home.IsDefault && !_home.IsDefault
@@ -1347,6 +1378,9 @@ public sealed class McpManagementService
         {
             ProjectDirectory = projectDirectory,
             Home = request.Home,
+            InheritedProjectDirectories = InheritedFolders(request, projectDirectory),
+            ProbeWritability = false,
+            BoundedRead = false,
             SessionServers = _configCache?.SessionServers ?? [],
         });
         return snapshot.EffectiveServers.FirstOrDefault(server => string.Equals(server.Definition.Key, serverKey, StringComparison.Ordinal));
@@ -1511,11 +1545,11 @@ public sealed class McpManagementService
             Diagnostic = tool.DisabledReason,
         };
 
-    private (McpPolicyOptions Policy, string? Diagnostic) LoadPolicy(string globalPolicyPath, string? projectPolicyPath)
+    private (McpPolicyOptions Policy, string? Diagnostic) LoadPolicy(string globalPolicyPath, IReadOnlyList<string> inherited, string? projectPolicyPath)
     {
         try
         {
-            return ((_configCache?.PolicyLoader ?? _policyLoader).Load(globalPolicyPath, projectPolicyPath), null);
+            return ((_configCache?.PolicyLoader ?? _policyLoader).Load(globalPolicyPath, [.. inherited.Select(McpPolicyWriter.GetProjectPolicyPath)], projectPolicyPath), null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or Tomlyn.TomlException)
         {
@@ -1527,7 +1561,8 @@ public sealed class McpManagementService
         McpConfigSnapshot configSnapshot,
         McpPolicyOptions policy,
         IReadOnlyList<McpManagementConfigSourceSnapshot> sources,
-        McpHome home)
+        McpHome home,
+        IReadOnlyList<string> inherited)
     {
         var rows = new List<McpManagementServerSnapshot>();
         foreach (var source in sources.Where(static source => !source.Exists || !source.IsValid))
@@ -1587,7 +1622,10 @@ public sealed class McpManagementService
             });
         }
 
-        return rows
+        var inheritedFiles = sources.Where(static source => source.InheritedIndex.HasValue)
+            .ToDictionary(static source => source.Path, static source => source.InheritedIndex!.Value, StringComparer.Ordinal);
+        return rows.Select(row => row.SourcePath is { } path && inheritedFiles.TryGetValue(path, out var index)
+                ? row with { InheritedIndex = index, InheritedFrom = new DirectoryInfo(inherited[index]).Name } : row)
             .OrderBy(static row => GetStateSort(row.State))
             .ThenBy(static row => row.Key, StringComparer.Ordinal)
             .ToArray();
@@ -1634,6 +1672,8 @@ public sealed class McpManagementService
             DirectTools = serverPolicy?.DirectTools ?? [],
             AllowedTools = serverPolicy?.AllowedTools ?? [],
             DisabledTools = serverPolicy?.DisabledTools ?? [],
+            DisabledByRepository = serverPolicy?.DisabledByRepository,
+            ToolLocks = serverPolicy?.ToolLocks ?? ReadOnlyDictionary<string, string>.Empty,
             StartupTimeoutMs = serverPolicy?.StartupTimeoutMs,
             ToolTimeoutMs = serverPolicy?.ToolTimeoutMs,
             Diagnostics = effective.OverridesGlobal ? [$"Project config overrides global definition at {effective.ShadowedGlobalDefinition?.SourcePath}."] : [],
@@ -1681,6 +1721,8 @@ public sealed class McpManagementService
             DirectTools = serverPolicy?.DirectTools ?? [],
             AllowedTools = serverPolicy?.AllowedTools ?? [],
             DisabledTools = serverPolicy?.DisabledTools ?? [],
+            DisabledByRepository = serverPolicy?.DisabledByRepository,
+            ToolLocks = serverPolicy?.ToolLocks ?? ReadOnlyDictionary<string, string>.Empty,
             Diagnostics = [byProject
                 ? "This global definition is ignored because a project server uses the same key."
                 : $"This definition is ignored because {winner.SourcePath} defines a server with the same key."],
@@ -1765,6 +1807,7 @@ public sealed class McpManagementService
         {
             Scope = MapScope(source.Scope),
             Origin = MapOrigin(source.Origin),
+            InheritedIndex = source.InheritedIndex,
             Path = source.Path,
             Exists = source.Exists,
             DirectoryExists = source.DirectoryExists,

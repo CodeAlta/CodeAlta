@@ -18,6 +18,7 @@ export function settingsFailure(status: string, message?: string | null): Settin
     case "read_failed": return { key: "The settings could not be read.", intent: "danger" };
     case "write_failed": return { key: "The change could not be written.", intent: "danger" };
     case "config_invalid": return { key: "The configuration file could not be parsed. Fix it in Configuration file first.", intent: "danger" };
+    case "repository_locked": return { key: "Disabled by repository", intent: "warning" };
     case "conflict": return { key: "The name is already used, or it changed on disk. Reload and try again.", intent: "warning" };
     case "not_found": return { key: "It no longer exists. Reload to see the current list.", intent: "warning" };
     case "invalid": return { key: "The values were not accepted.", intent: "danger", detail: message ?? null };

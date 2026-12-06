@@ -6,7 +6,7 @@ import { mcpServerEdit, mcpServerEnabledFailure, mcpServerForm, mcpServerFormDir
 const entry: McpServerEntry = { key: "files", scope: "Project", transport: "Stdio", enabled: true, command: "npx", arguments: ["-y", "server", "[redacted]"],
   argumentsRedacted: true, workingDirectory: null, url: null, urlRedacted: false, disabledTools: [], overridesGlobal: false, shadowed: false,
   environment: [{ name: "TOKEN", hasValue: true }, { name: "EMPTY", hasValue: false }], headers: [], authorized: false, authorizationExpiresAt: null,
-  origin: "CodeAlta", source: ".alta/mcp.json", tools: [], toolsListedAt: null, toolsOmitted: 0 };
+  inheritedFrom: null, disabledByRepository: null, origin: "CodeAlta", source: ".alta/mcp.json", tools: [], toolsListedAt: null, toolsOmitted: 0 };
 
 test("a failed settings call explains itself, success is silent", () => {
   assert.equal(settingsFailure("ok"), null);

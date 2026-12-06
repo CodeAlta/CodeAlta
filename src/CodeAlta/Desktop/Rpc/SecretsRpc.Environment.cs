@@ -202,7 +202,7 @@ internal sealed partial class SecretsService
                 IReadOnlyList<McpManagementServerSnapshot> servers;
                 try
                 {
-                    servers = mcp.RefreshSnapshot(new McpManagementRequest { ProjectDirectory = projectRoot, Home = McpHome!.Value, ProbeWritability = false }).Servers;
+                    servers = mcp.RefreshSnapshot(new McpManagementRequest { ProjectDirectory = projectRoot, InheritedProjectDirectories = Spaces!.Projects.GetInheritedRootsOfFolder(projectRoot), Home = McpHome!.Value, ProbeWritability = false }).Servers;
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
                 {
@@ -211,7 +211,7 @@ internal sealed partial class SecretsService
 
                 foreach (var server in servers)
                 {
-                    if (projectName is not null && server.SourceScope != McpManagementScope.Project) continue;
+                    if (projectName is not null && (server.SourceScope != McpManagementScope.Project || server.InheritedFrom is not null)) continue;
                     var texts = (server.EditableEnv ?? server.Env).Values.Concat((server.EditableHeaders ?? server.Headers).Values)
                         .Concat(server.EditableArgs ?? server.Args).Append(server.EditableUrl ?? server.Url ?? string.Empty);
                     Add(texts.SelectMany(SecretReferences.Find), new("mcp", projectName is null ? server.DisplayName : $"{server.DisplayName} ({projectName})"));

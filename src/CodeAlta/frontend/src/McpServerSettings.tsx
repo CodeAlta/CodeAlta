@@ -25,8 +25,9 @@ const unsupportedReasons: Record<string, MessageKey> = {
 };
 
 /** The source of a read-only definition: a built-in server, a Copilot file, or the name of another tool's file. */
-function SourceTag({ server }: { server: { origin: string; source: string | null } }) {
+function SourceTag({ server }: { server: { origin: string; source: string | null; inheritedFrom?: string | null } }) {
   const { t } = useShellLanguage();
+  if (server.inheritedFrom) return <Tag minimal round>{t("Inherited from {repo}", { repo: server.inheritedFrom })}</Tag>;
   return server.origin === "CodeAlta" ? null : server.origin === "Copilot" && server.source !== null
     ? <CopilotTag title={server.source} /> : <Tag minimal round>{server.source ?? t("Built-in")}</Tag>;
 }
@@ -35,13 +36,13 @@ function SourceTag({ server }: { server: { origin: string; source: string | null
  * Explains why a read-only definition has no Remove button. Only imported definitions have a file to edit.
  * The list switch changes policy; the form saves a separate definition to CodeAlta's file.
  */
-export function McpServerReadOnlyNote({ server, file, files, disabled }: { server: Pick<McpServerEntry, "source" | "shadowed">; file?: SettingsFileLocationEntry; files: SettingsFiles; disabled: boolean }) {
+export function McpServerReadOnlyNote({ server, file, files, disabled }: { server: Pick<McpServerEntry, "source" | "shadowed"> & { inheritedFrom?: string | null; disabledByRepository?: string | null }; file?: SettingsFileLocationEntry; files: SettingsFiles; disabled: boolean }) {
   const { t } = useShellLanguage();
   const target = file && { kind: file.kind, scope: file.scope, id: file.id };
-  const reason = t(server.source === null ? "This built-in server cannot be removed."
+  const reason = server.inheritedFrom ? t("This definition is read-only. Edit it in {repo}.", { repo: server.inheritedFrom }) : t(server.source === null ? "This built-in server cannot be removed."
     : "This server comes from another tool's file. CodeAlta does not change that file. To remove the server, delete its entry there.");
   const action = server.shadowed ? t("Another definition takes precedence, so this one has no effect.")
-    : t("To stop using it, turn off its {enabled} switch in the list.", { enabled: t("Enabled") });
+    : server.disabledByRepository ? t("Disabled by {repo}", { repo: server.disabledByRepository }) : t("To stop using it, turn off its {enabled} switch in the list.", { enabled: t("Enabled") });
   return <Callout compact className="settings-editor-note settings-editor-wide" icon={<AppIcon name="info" size={15} className="bp6-icon" />}><div className="settings-editor-note-body">
     <span>{reason} {action}</span>
     {file && target && <SettingsFileLocation path={file.path} label={<Tag minimal round>{server.source}</Tag>} missing={!file.exists} readOnly={file.readOnly} platform={files.platform}
@@ -90,7 +91,9 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
   const original = selected && selected !== added ? servers.find(server => mcpServerId(server) === selected) ?? null : null;
   // A read-only definition is not changed: saving writes a separate definition to the file of CodeAlta.
   const readOnly = !!original && mcpServerReadOnly(original);
-  const sourceFile = readOnly && original.source !== null
+  const inherited = !!original && !!original.inheritedFrom;
+  const definitionDisabled = busy || inherited;
+  const sourceFile = readOnly && !inherited && original.source !== null
     ? files.locations.find(location => location.kind === "mcp" && location.scope === original.scope && location.id === original.origin) : undefined;
   // The next listing follows a change of the tools of the selected server, which is not in the form: what is typed there stays.
   const keepForm = useRef(false);
@@ -116,7 +119,7 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
     setForm(mcpServerForm(server));
   }
   async function save() {
-    if (!form || problem || busy) return;
+    if (!form || problem || definitionDisabled) return;
     const wire = mcpServerEdit(form);
     // A save whose policy failed or is overridden (`policy_`) saved the definition: the page selects it too, not the form of a new server.
     let saved = false;
@@ -152,10 +155,11 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
             <span className="settings-editor-logo">{namedBrand(server.key) ? <BrandIcon name={namedBrand(server.key)!} size={20} /> : <AppIcon name="server" size={18} />}</span>
             <span className="settings-editor-name"><strong>{server.key}</strong>
               <small>{server.transport === "Http" ? server.url ?? "HTTP" : [server.command, ...server.arguments].filter(Boolean).join(" ")}</small></span>
-            <Switch checked={server.enabled} disabled={busy || mcpServerSwitchOfAnother(server, servers)} aria-label={t("Enabled")} onClick={event => event.stopPropagation()}
+            <Switch checked={server.enabled} disabled={busy || !!server.disabledByRepository || mcpServerSwitchOfAnother(server, servers)} aria-label={t("Enabled")} onClick={event => event.stopPropagation()}
               onChange={event => toggle(server, event.currentTarget.checked)} />
             <span className="settings-editor-tags"><Tag minimal round>{server.scope === "Project" ? t("Project") : t("Global")}</Tag>
               <SourceTag server={server} />
+              {server.disabledByRepository && <Tag minimal round>{t("Disabled by {repo}", { repo: server.disabledByRepository })}</Tag>}
               {server.shadowed && <Tag minimal round intent="warning">{t("Overridden")}</Tag>}
               {server.scope !== "Project" && <ResourceSpaceChip scope={spaceScope} kind="mcp" resourceKey={server.key} name={server.key} disabled={busy} />}</span>
           </Card>; })}
@@ -169,31 +173,32 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
           {servers.length === 0 && !listing.unsupported?.length && selected !== added && <Card><span className="bp6-text-muted">{t("No MCP servers are defined yet.")}</span></Card>}
         </CardList>
         {form && <Section className="settings-editor-form settings-split-detail" title={original ? original.key : t("New server")}
-          rightElement={<Switch checked={form.enabled} disabled={busy} label={t("Enabled")} alignIndicator="end" onChange={event => edit({ enabled: event.currentTarget.checked })} />}>
+          rightElement={<Switch checked={form.enabled} disabled={busy || !!original?.disabledByRepository || (inherited && original.shadowed)} label={t("Enabled")} alignIndicator="end"
+            onChange={event => inherited ? toggle(original, event.currentTarget.checked) : edit({ enabled: event.currentTarget.checked })} />}>
           <SectionCard className="settings-editor-fields">
             {original && readOnly && <McpServerReadOnlyNote server={original} file={sourceFile} files={files} disabled={busy} />}
             <FormGroup label={t("Name")} labelFor="mcp-key">
-              <InputGroup id="mcp-key" value={form.key} disabled={busy} maxLength={128} spellCheck={false} placeholder="my-server" onChange={event => edit({ key: event.target.value })} /></FormGroup>
+              <InputGroup id="mcp-key" value={form.key} disabled={definitionDisabled} maxLength={128} spellCheck={false} placeholder="my-server" onChange={event => edit({ key: event.target.value })} /></FormGroup>
             <FormGroup label={t("Connection")}>
-              <SegmentedControl size="small" disabled={busy} value={form.transport} onValueChange={value => edit({ transport: value as McpServerForm["transport"] })}
+              <SegmentedControl size="small" disabled={definitionDisabled} value={form.transport} onValueChange={value => edit({ transport: value as McpServerForm["transport"] })}
                 options={[{ label: t("Local command"), value: "Stdio" }, { label: "HTTP", value: "Http" }]} /></FormGroup>
-            {project && <FormGroup label={t("Stored in")} className="settings-editor-wide"><ScopeChoice value={form.scope} project={project} disabled={busy} onChange={scope => edit({ scope })} /></FormGroup>}
+            {project && <FormGroup label={t("Stored in")} className="settings-editor-wide"><ScopeChoice value={form.scope} project={project} disabled={definitionDisabled} onChange={scope => edit({ scope })} /></FormGroup>}
             {spaceScope && original && original.scope !== "Project" && <FormGroup label={t("Spaces")} className="settings-editor-wide">
-              <ResourceSpaceChip scope={spaceScope} kind="mcp" resourceKey={original.key} name={original.key} disabled={busy} /></FormGroup>}
+              <ResourceSpaceChip scope={spaceScope} kind="mcp" resourceKey={original.key} name={original.key} disabled={definitionDisabled} /></FormGroup>}
             {form.transport === "Stdio" ? <>
               <FormGroup label={t("Command")} labelFor="mcp-command">
-                <InputGroup id="mcp-command" value={form.command} disabled={busy} spellCheck={false} placeholder="npx" onChange={event => edit({ command: event.target.value })} /></FormGroup>
+                <InputGroup id="mcp-command" value={form.command} disabled={definitionDisabled} spellCheck={false} placeholder="npx" onChange={event => edit({ command: event.target.value })} /></FormGroup>
               <FormGroup label={t("Working directory")} labelFor="mcp-directory">
-                <InputGroup id="mcp-directory" value={form.workingDirectory} disabled={busy} spellCheck={false} onChange={event => edit({ workingDirectory: event.target.value })} /></FormGroup>
+                <InputGroup id="mcp-directory" value={form.workingDirectory} disabled={definitionDisabled} spellCheck={false} onChange={event => edit({ workingDirectory: event.target.value })} /></FormGroup>
               <FormGroup label={t("Arguments")} labelFor="mcp-arguments" helperText={t("One argument per line.")} className="settings-editor-wide">
-                <TextArea id="mcp-arguments" fill value={form.arguments} disabled={busy} spellCheck={false} rows={4} className="bp6-monospace-text" onChange={event => edit({ arguments: event.target.value })} /></FormGroup>
+                <TextArea id="mcp-arguments" fill value={form.arguments} disabled={definitionDisabled} spellCheck={false} rows={4} className="bp6-monospace-text" onChange={event => edit({ arguments: event.target.value })} /></FormGroup>
               <FormGroup label={t("Environment variables")} className="settings-editor-wide">
-                <NameValueRows rows={form.environment} disabled={busy} addLabel="Add variable" namePlaceholder="API_TOKEN" onChange={environment => edit({ environment })} /></FormGroup>
+                <NameValueRows rows={form.environment} disabled={definitionDisabled} addLabel="Add variable" namePlaceholder="API_TOKEN" onChange={environment => edit({ environment })} /></FormGroup>
             </> : <>
               <FormGroup label={t("Server URL")} labelFor="mcp-url" className="settings-editor-wide">
-                <InputGroup id="mcp-url" value={form.url} disabled={busy} spellCheck={false} placeholder="https://" onChange={event => edit({ url: event.target.value })} /></FormGroup>
+                <InputGroup id="mcp-url" value={form.url} disabled={definitionDisabled} spellCheck={false} placeholder="https://" onChange={event => edit({ url: event.target.value })} /></FormGroup>
               <FormGroup label={t("HTTP headers")} className="settings-editor-wide">
-                <NameValueRows rows={form.headers} disabled={busy} addLabel="Add header" namePlaceholder="Authorization" onChange={headers => edit({ headers })} /></FormGroup>
+                <NameValueRows rows={form.headers} disabled={definitionDisabled} addLabel="Add header" namePlaceholder="Authorization" onChange={headers => edit({ headers })} /></FormGroup>
               {original?.transport === "Http" && <FormGroup label={t("Authorization")} className="settings-editor-wide mcp-authorization-group"
                 helperText={t("Sign in to this server in your browser. The tokens stay on this computer, outside the server definition.")}>
                 <McpServerAuthorization key={`${epoch}:${projectId}:${mcpServerId(original)}`} epoch={epoch} projectId={projectId} server={original} api={api}
@@ -204,13 +209,13 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
                 blocked={mcpServerTestBlocked(original, dirty)} onToggle={(tool, enabled) => void toggleTool(original, tool, enabled)}
                 onListed={() => { keepForm.current = true; reload(); }} /></FormGroup>}
           </SectionCard>
-          <SectionCard className="settings-editor-footer settings-split-footer">
+          {!inherited && <SectionCard className="settings-editor-footer settings-split-footer">
             {problem && dirty && <span className="settings-editor-problem" role="alert">{t(problem)}</span>}
             <Button intent="primary" disabled={!dirty || !!problem || busy} onClick={() => void save()}>{t("Save")}</Button>
             <Button disabled={selected !== added && !dirty || busy} onClick={() => { if (selected !== added) { if (baseline) setForm(baseline); } else if (servers[0]) choose(servers[0]); else { setSelected(null); setForm(null); } }}>{t(selected === added ? "Cancel" : "Revert")}</Button>
             <span className="settings-editor-spacer" />
             {original && !readOnly && <RemoveButton text name={original.key} disabled={busy} onRemove={() => void remove()} />}
-          </SectionCard>
+          </SectionCard>}
         </Section>}
       </div></>}
   </SettingsPage>;

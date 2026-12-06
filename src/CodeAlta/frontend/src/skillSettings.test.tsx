@@ -170,7 +170,7 @@ test("a skill of the user shows its spaces beside its switch; a skill of a proje
 // The text of a translation as static markup writes it.
 const text = (...args: Parameters<typeof translate>) => translate(...args).replace(/&/g, "&amp;").replace(/'/g, "&#x27;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const mcpEntry = (server: string, name: string, change: Partial<SkillsMcpEntry> = {}): SkillsMcpEntry => ({ server, name, description: "What it is for.",
-  uri: `skill://${server}/${name}/SKILL.md`, enabled: true, namedLikeLocal: false, approval: "not_approved", dynamic: false, fileCount: 2, totalBytes: 3072,
+  uri: `skill://${server}/${name}/SKILL.md`, enabled: true, inheritedServer: false, disabledByRepository: null, namedLikeLocal: false, approval: "not_approved", dynamic: false, fileCount: 2, totalBytes: 3072,
   files: [{ path: "SKILL.md", size: 1024 }, { path: "scripts/run.ps1", size: 2048 }],
   frontmatter: [{ name: "name", value: name, ignored: false }, { name: "description", value: "What it is for.", ignored: false },
     { name: "license", value: "MIT", ignored: false }, { name: "allowed-tools", value: "Bash Read", ignored: true }], ...change });
@@ -180,7 +180,7 @@ const inLocale = (locale: typeof locales[number], element: Parameters<typeof ren
 test("the skills of the MCP servers are listed by server, each with the tag of its server, its mark and its switch, in every language", () => {
   const servers = [
     { server: "billing", listedAt: "2026-10-23T10:00:00Z", problems: [], skills: [mcpEntry("billing", "refunds"), mcpEntry("billing", "release-notes", { namedLikeLocal: true })] },
-    { server: "docs", listedAt: "2026-10-23T10:00:00Z", problems: ["The frontmatter of skill://docs/broken/SKILL.md has no name."], skills: [mcpEntry("docs", "search", { enabled: false })] }];
+    { server: "docs", listedAt: "2026-10-23T10:00:00Z", problems: ["The frontmatter of skill://docs/broken/SKILL.md has no name."], skills: [mcpEntry("docs", "search", { enabled: false, disabledByRepository: "shop" })] }];
   for (const locale of locales) {
     const html = inLocale(locale, createElement(McpSkillRows, { servers, selected: mcpSkillKey(servers[0].skills[1]), disabled: false, onSelect: never, onToggle: never }));
     assert.deepEqual([...html.matchAll(/<h3 class="settings-editor-group">([^<]*)<\/h3>/g)].map(match => match[1]),
@@ -196,6 +196,8 @@ test("the skills of the MCP servers are listed by server, each with the tag of i
       // Nothing of a skill of a server is edited or removed here.
       assert.ok(!rows[index].includes("<button"), rows[index]);
     }
+    assert.deepEqual(rows.map(row => /<input[^>]*disabled=""/.test(row)), [false, false, true]);
+    assert.ok(rows[2].includes(text(locale, "Disabled by {repo}", { repo: "shop" })));
     assert.deepEqual(rows.map(row => row.includes(text(locale, "Named like a local skill"))), [false, true, false]);
     assert.deepEqual(rows.map(row => row.includes('aria-current="true"')), [false, true, false]);
     assert.deepEqual(rows.map(row => /<input[^>]*checked=""/.test(row.slice(0, row.indexOf("</label>")))), [true, true, false]);

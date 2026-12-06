@@ -40,7 +40,7 @@ const manySkills = query.get("skills") === "many";
 const inheritedSkills = query.get("skills") === "inherited";
 const mcpSkills = query.get("skills") === "mcp", mcpFailed = query.get("skills") === "mcp-failed";
 const mcpSkill = (server: string, name: string, change: Partial<SkillsMcpEntry> = {}): SkillsMcpEntry => ({ server, name, description: `What ${name} of ${server} is for.`,
-  uri: `skill://${server}/${name}/SKILL.md`, enabled: true, namedLikeLocal: false, approval: "not_approved", dynamic: false, fileCount: 2, totalBytes: 3072,
+  uri: `skill://${server}/${name}/SKILL.md`, enabled: true, inheritedServer: false, disabledByRepository: null, namedLikeLocal: false, approval: "not_approved", dynamic: false, fileCount: 2, totalBytes: 3072,
   files: [{ path: "SKILL.md", size: 1024 }, { path: "scripts/a-script-with-a-rather-long-name-to-wrap.ps1", size: 2048 }],
   frontmatter: [{ name: "name", value: name, ignored: false }, { name: "description", value: `What ${name} is for.`, ignored: false },
     { name: "license", value: "MIT", ignored: false }, { name: "allowed-tools", value: "Bash(git:*) Read", ignored: true }], ...change });
@@ -77,12 +77,12 @@ const state = {
 };
 const called = <T,>(method: string, answer: (request: any) => T) => async (request: unknown): Promise<Awaited<T>> => { state.calls.push({ method, request }); return await answer(request); };
 const mcpServer = (key: string, scope: string, origin: string, source: string | null, shadowed = false): McpServerEntry => ({
-  key, scope, origin, source, shadowed, transport: "Stdio", command: key, arguments: [], argumentsRedacted: false,
+  key, scope, origin, source, shadowed, inheritedFrom: null, disabledByRepository: null, transport: "Stdio", command: key, arguments: [], argumentsRedacted: false,
   workingDirectory: null, url: null, urlRedacted: false, enabled: true, overridesGlobal: false, environment: [], headers: [],
   disabledTools: [], authorized: false, authorizationExpiresAt: null, tools: [], toolsListedAt: null, toolsOmitted: 0,
 });
 const mcpTool = (server: string, name: string, change: Partial<McpServerTool> = {}): McpServerTool =>
-  ({ name, alias: `mcp__${server}__${name}`, title: `The ${name} tool`, enabled: true, listed: true, excluded: false, ...change });
+  ({ name, alias: `mcp__${server}__${name}`, title: `The ${name} tool`, enabled: true, listed: true, excluded: false, disabledByRepository: null, ...change });
 // The servers as the host lists them now: a switch of a tool and a test change them, as the host would.
 const mcpState = {
   enabledStatus: "ok", toolStatus: "ok", testStatus: "ok", testDetail: null as string | null, holdTest: false, pendingTests: [] as (() => void)[],
@@ -96,6 +96,9 @@ const mcpState = {
     mcpServer("docs", "Project", "Copilot", ".github/mcp.json", true),
     { ...mcpServer("copilot", "Global", "Copilot", "~/.copilot/mcp-config.json"), transport: "Http", command: null, url: "https://example.test/mcp" },
     mcpServer("safari", "Global", "Common", null),
+    ...(query.has("repository") ? [{ ...mcpServer("shared", "Project", "Inherited:0:CodeAlta", ".alta/mcp.json"),
+      inheritedFrom: "shop", disabledByRepository: "shop", enabled: false,
+      tools: [mcpTool("shared", "write", { enabled: false, disabledByRepository: "shop" })] }] : []),
   ] as McpServerEntry[],
   /** Whether the page ended each authorization it asked for, in order. */
   loginSignals: [] as AbortSignal[],

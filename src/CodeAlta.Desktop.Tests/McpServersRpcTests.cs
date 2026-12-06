@@ -92,6 +92,37 @@ public sealed class McpServersRpcTests
     }
 
     [TestMethod]
+    public async Task SubProjectListsRepositoryDefinitionsAndWritesOnlyUnlockedProjectPolicy()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        Directory.CreateDirectory(Path.Combine(fixture.ProjectPath, "app"));
+        File.WriteAllText(ProjectManifest.PathOf(fixture.ProjectPath), "[projects.app]\npath = \"app\"\n");
+        var child = (await fixture.Projects.LoadAsync()).Single(project => project.DeclaredKey == "app");
+        File.WriteAllText(fixture.ProjectJson, """{"mcpServers":{"shared":{"command":"test"}}}""");
+        File.WriteAllText(fixture.ProjectPolicy, "[plugins.mcp.servers.shared]\ndisabled_tools = [\"write\"]");
+        var response = await fixture.Service.ListAsync(new(Epoch, child.Id), default);
+        var shared = response.Servers.Single(server => server.Key == "shared");
+        Assert.AreEqual(("Project", "project"), (shared.Scope, shared.InheritedFrom));
+        Assert.AreEqual("project", shared.Tools.Single(tool => tool.Name == "write").DisabledByRepository);
+        Assert.AreEqual("repository_locked", (await fixture.Service.SetToolEnabledAsync(new(Epoch, child.Id, "Project", "shared", "write", true, shared.Origin), default)).Status);
+        Assert.AreEqual("read_only", (await fixture.Service.SaveAsync(new(Epoch, child.Id, "Project", "shared", "Project", Stdio("renamed"), shared.Origin), default)).Status);
+        Assert.AreEqual("invalid", (await fixture.Service.RemoveAsync(new(Epoch, child.Id, "Project", "shared", shared.Origin), default)).Status);
+        Assert.AreEqual("ok", (await fixture.Service.SetEnabledAsync(new(Epoch, child.Id, "Project", "shared", false, shared.Origin), default)).Status);
+        Assert.IsFalse((await fixture.Service.ListAsync(new(Epoch, child.Id), default)).Servers.Single(server => server.Key == "shared").Enabled);
+        Assert.IsTrue((await fixture.Service.ListAsync(new(Epoch, fixture.Project.Id), default)).Servers.Single(server => server.Key == "shared").Enabled);
+        var localJson = Path.Combine(child.ProjectPath, ".alta", "mcp.json");
+        Assert.IsFalse(File.Exists(localJson));
+        // A local definition with the same key and file format still has its own identity.
+        File.WriteAllText(localJson, """{"mcpServers":{"shared":{"command":"local"}}}""");
+        var rows = (await fixture.Service.ListAsync(new(Epoch, child.Id), default)).Servers.Where(server => server.Key == "shared").ToArray();
+        Assert.HasCount(2, rows);
+        Assert.IsTrue(rows.Single(server => server.Origin == shared.Origin).Shadowed);
+        Assert.IsFalse(rows.Single(server => server.Origin == "CodeAlta").Shadowed);
+        Assert.AreEqual("invalid", (await fixture.Service.RemoveAsync(new(Epoch, child.Id, "Project", "shared", shared.Origin), default)).Status);
+        Assert.AreEqual("local", Server(localJson, "shared")["command"]!.ToString());
+    }
+
+    [TestMethod]
     public async Task Save_AddsAndUpdatesADefinition_KeepingStoredSecretsTheFormNeverReceived()
     {
         using var fixture = await Fixture.CreateAsync();

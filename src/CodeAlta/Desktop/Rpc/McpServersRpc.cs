@@ -172,8 +172,8 @@ internal sealed class McpServersService
             var unsupported = snapshot.Servers
                 .Where(static row => row is { State: McpManagementServerState.Unsupported, SourceScope: not null } && ValidKey(row.Key))
                 .OrderBy(static row => row.Key, StringComparer.OrdinalIgnoreCase).Take(MaximumServers)
-                .Select(static row => new McpUnsupportedServer(row.Key, row.SourceScope.ToString()!, row.SourceOrigin.ToString(),
-                    row.SourceName ?? string.Empty, row.UnsupportedReason ?? "invalid"))
+                .Select(static row => new McpUnsupportedServer(row.Key, row.SourceScope.ToString()!, OriginOf(row),
+                    row.SourceName ?? string.Empty, row.UnsupportedReason ?? "invalid", row.InheritedFrom))
                 .ToArray();
 
             return new("ok", request.ProjectId, servers, SourceState(snapshot, McpManagementScope.Global),
@@ -208,7 +208,7 @@ internal sealed class McpServersService
         var originalScope = scope;
         if (originalKey is not null && request.OriginalScope is not null && !TryScope(request.OriginalScope, out originalScope))
             return Invalid("The original scope must be Global or Project.");
-        var originalOrigin = McpManagementConfigOrigin.CodeAlta;
+        var originalOrigin = "CodeAlta";
         if (originalKey is not null && !TryOrigin(request.OriginalOrigin, out originalOrigin)) return Invalid(OriginRule);
         if (Validate(request.Server, out var transport) is { } refusal) return Invalid(refusal);
         var edit = request.Server!;
@@ -224,6 +224,7 @@ internal sealed class McpServersService
             if (SourceState(snapshot, scope) == "invalid") return new("config_invalid", null);
             var previous = originalKey is null ? null : Find(snapshot, originalKey, originalScope, originalOrigin);
             if (originalKey is not null && previous is null) return new("not_found", null);
+            if (previous?.InheritedFrom is not null) return new("read_only", null);
             // A definition of another tool stays in its file: the saved one is written to the file of CodeAlta and comes first.
             var replacedKey = previous is { IsReadOnly: false } ? originalKey : null;
             var key = edit.Key!.Trim();
@@ -252,6 +253,10 @@ internal sealed class McpServersService
             {
                 await _management.SetServerEnabledAsync(key, edit.Enabled, scope, paths, CancellationToken.None).ConfigureAwait(false);
                 return new(EnabledAs(key, edit.Enabled) ? "ok" : "policy_overridden", null);
+            }
+            catch (McpRepositoryPolicyException)
+            {
+                return new("repository_locked", null);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -611,7 +616,7 @@ internal sealed class McpServersService
         if (!TryOrigin(requestedOrigin, out var origin)) return Invalid(OriginRule);
         if (refusal is not null) return Invalid(refusal);
         // Enablement is policy of CodeAlta, for a server of any file; a definition is changed only in a file of CodeAlta.
-        if (!policy && origin != McpManagementConfigOrigin.CodeAlta) return Invalid("A server defined in a file of another tool is not removed here.");
+        if (!policy && origin != "CodeAlta") return Invalid("Only a server defined in this scope’s CodeAlta file can be removed here.");
         var project = await SettingsProjectScope.ResolveAsync(_projects, projectId, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return new(project.Status, null);
         if (project.Root is null && scope == McpManagementScope.Project) return Invalid("The project scope requires a project.");
@@ -624,6 +629,10 @@ internal sealed class McpServersService
             if (policy ? snapshot.Policy.Diagnostic is not null : SourceState(snapshot, scope) == "invalid") return new("config_invalid", null);
             if (Find(snapshot, requestedKey!, scope, origin) is null) return new("not_found", null);
             return new(await edit(requestedKey!, scope, paths).ConfigureAwait(false), null);
+        }
+        catch (McpRepositoryPolicyException)
+        {
+            return new("repository_locked", null);
         }
         catch (Exception exception) when (exception is JsonException or InvalidDataException)
         {
@@ -655,13 +664,13 @@ internal sealed class McpServersService
 
     // Synthetic sources, such as the built-in MCP servers, have no file to show.
     internal static IReadOnlyList<McpConfigFile> ConfigFiles(IEnumerable<McpManagementConfigSourceSnapshot> sources, bool includeProject)
-        => [.. sources.Where(source => HasConfigFile(source.Path) && (includeProject || source.Scope == McpManagementScope.Global))
+        => [.. sources.Where(source => source.InheritedIndex is null && HasConfigFile(source.Path) && (includeProject || source.Scope == McpManagementScope.Global))
             .Select(static source => new McpConfigFile(source.Scope.ToString(), source.Origin.ToString(), source.Path, source.Exists))];
 
     private static bool HasConfigFile(string? path) => path is not null && Path.IsPathFullyQualified(path);
 
     private McpManagementRequest Paths(string? projectRoot)
-        => new() { ProjectDirectory = projectRoot, Home = _home, ProbeWritability = false };
+        => new() { ProjectDirectory = projectRoot, InheritedProjectDirectories = _projects?.GetInheritedRootsOfFolder(projectRoot) ?? [], Home = _home, ProbeWritability = false };
 
     private static bool IsDefinition(McpManagementServerSnapshot row)
         => row is { SourceScope: not null, Transport: not null }
@@ -669,9 +678,13 @@ internal sealed class McpServersService
 
     // A definition is named by its key, its scope and whose file it is in: a file of CodeAlta unless another is given.
     private static McpManagementServerSnapshot? Find(McpManagementSnapshot snapshot, string key, McpManagementScope scope,
-        McpManagementConfigOrigin origin = McpManagementConfigOrigin.CodeAlta)
-        => snapshot.Servers.FirstOrDefault(row => IsDefinition(row) && row.SourceScope == scope && row.SourceOrigin == origin
+        string origin = "CodeAlta")
+        => snapshot.Servers.FirstOrDefault(row => IsDefinition(row) && row.SourceScope == scope && OriginOf(row) == origin
             && string.Equals(row.Key, key, StringComparison.Ordinal));
+
+    // The same scope, origin and key can occur in the child and in multiple inherited roots.
+    private static string OriginOf(McpManagementServerSnapshot row)
+        => row.InheritedIndex is { } index ? $"Inherited:{index}:{row.SourceOrigin}" : row.SourceOrigin.ToString();
 
     private static string SourceState(McpManagementSnapshot snapshot, McpManagementScope scope)
         => snapshot.Sources.FirstOrDefault(source => source.Scope == scope) switch
@@ -702,8 +715,8 @@ internal sealed class McpServersService
             Names(environment), Names(headers),
             row.DisabledTools.Where(static tool => tool.Length <= MaximumNameLength).Take(MaximumDisabledTools).ToArray(),
             row.OAuthTokenCached, row.OAuthTokenCached ? row.OAuthTokenExpiresAt : null,
-            row.SourceOrigin.ToString(), HasConfigFile(row.SourcePath) ? row.SourceName : null,
-            Tools(row, listed, out var omitted), listed?.ListedAt, omitted);
+            OriginOf(row), HasConfigFile(row.SourcePath) ? row.SourceName : null,
+            Tools(row, listed, out var omitted), listed?.ListedAt, omitted, row.InheritedFrom, row.DisabledByRepository);
     }
 
     // The tools of a server for its switches: the ones CodeAlta last listed, then the names the policy turns off that
@@ -724,14 +737,14 @@ internal sealed class McpServersService
             }
 
             tools.Add(new(tool.Name, Label(tool.Alias), Label(tool.Title), !row.DisabledTools.Contains(tool.Name, StringComparer.Ordinal), true,
-                row.AllowedTools.Count > 0 && !row.AllowedTools.Contains(tool.Name, StringComparer.Ordinal)));
+                row.AllowedTools.Count > 0 && !row.AllowedTools.Contains(tool.Name, StringComparer.Ordinal), row.ToolLocks.GetValueOrDefault(tool.Name)));
         }
 
         var unlisted = 0;
         foreach (var name in row.DisabledTools.Where(ValidTool))
         {
             if (!names.Add(name)) continue;
-            if (unlisted++ < MaximumDisabledTools) tools.Add(new(name, null, null, false, false, false));
+            if (unlisted++ < MaximumDisabledTools) tools.Add(new(name, null, null, false, false, false, row.ToolLocks.GetValueOrDefault(name)));
             else omitted++;
         }
 
@@ -843,20 +856,14 @@ internal sealed class McpServersService
         return scope == McpManagementScope.Project || string.Equals(value, "Global", StringComparison.OrdinalIgnoreCase);
     }
 
-    private const string OriginRule = "The source must be CodeAlta, Common, Copilot or Vscode.";
+    private const string OriginRule = "The source must identify a listed MCP definition.";
 
     // No origin names a file of CodeAlta.
-    private static bool TryOrigin(string? value, out McpManagementConfigOrigin origin)
+    private static bool TryOrigin(string? value, out string origin)
     {
-        (var known, origin) = value switch
-        {
-            null or "CodeAlta" => (true, McpManagementConfigOrigin.CodeAlta),
-            "Common" => (true, McpManagementConfigOrigin.Common),
-            "Copilot" => (true, McpManagementConfigOrigin.Copilot),
-            "Vscode" => (true, McpManagementConfigOrigin.Vscode),
-            _ => (false, McpManagementConfigOrigin.CodeAlta),
-        };
-        return known;
+        origin = value ?? "CodeAlta";
+        return origin is "CodeAlta" or "Common" or "Copilot" or "Vscode"
+            || origin.Length < 40 && origin.Split(':') is ["Inherited", var depth, "CodeAlta" or "Common"] && int.TryParse(depth, out var index) && index >= 0;
     }
 
     private static bool TryTransport(string? value, out McpManagementTransport transport)
@@ -934,7 +941,7 @@ internal sealed record McpServersListResponse(string Status, string? ProjectId, 
 /// <summary>
 /// One definition in one scope; redacted arguments or URL may be sent back unchanged to keep the stored value.
 /// <c>Authorized</c> says that tokens of a browser authorization are stored for an HTTP server.
-/// <c>Origin</c> says whose file it is in (<c>CodeAlta</c>, <c>Common</c>, <c>Copilot</c> or <c>Vscode</c>) and
+/// <c>Origin</c> identifies the file within its scope (prefixed with Inherited and the depth for a repository file), and
 /// <c>Source</c> is the short name of that file, or null for a built-in definition. Only a definition from
 /// CodeAlta's file can be changed or removed here. <c>Tools</c> are the tools of a definition in effect, as CodeAlta
 /// listed them at <c>ToolsListedAt</c> (null when it never did for the definition as it is now), with the names
@@ -944,20 +951,20 @@ internal sealed record McpServerEntry(string Key, string Scope, string Transport
     bool ArgumentsRedacted, string? WorkingDirectory, string? Url, bool UrlRedacted, bool Enabled, bool OverridesGlobal, bool Shadowed,
     IReadOnlyList<McpServerValueName> Environment, IReadOnlyList<McpServerValueName> Headers, IReadOnlyList<string> DisabledTools,
     bool Authorized, DateTimeOffset? AuthorizationExpiresAt, string Origin, string? Source,
-    IReadOnlyList<McpServerTool> Tools, DateTimeOffset? ToolsListedAt, int ToolsOmitted);
+    IReadOnlyList<McpServerTool> Tools, DateTimeOffset? ToolsListedAt, int ToolsOmitted, string? InheritedFrom = null, string? DisabledByRepository = null);
 
 /// <summary>
 /// One tool of a server. <c>Listed</c>: CodeAlta last listed it, and <c>Alias</c> is the name a session calls it by; a
 /// name that only <c>disabled_tools</c> holds is not listed and has no alias. <c>Enabled</c>: <c>disabled_tools</c>
 /// does not name it. <c>Excluded</c>: <c>allowed_tools</c> leaves it out, which the page does not change.
 /// </summary>
-internal sealed record McpServerTool(string Name, string? Alias, string? Title, bool Enabled, bool Listed, bool Excluded);
+internal sealed record McpServerTool(string Name, string? Alias, string? Title, bool Enabled, bool Listed, bool Excluded, string? DisabledByRepository = null);
 
 /// <summary>
 /// A server of a file of another tool that is left out. <c>Reason</c> is <c>input_variable</c>,
 /// <c>unknown_variable</c>, <c>environment_file</c> or <c>invalid</c>.
 /// </summary>
-internal sealed record McpUnsupportedServer(string Key, string Scope, string Origin, string Source, string Reason);
+internal sealed record McpUnsupportedServer(string Key, string Scope, string Origin, string Source, string Reason, string? InheritedFrom = null);
 internal sealed record McpServerValueName(string Name, bool HasValue);
 
 /// <summary>An environment variable or header to save; a null value keeps the stored value.</summary>

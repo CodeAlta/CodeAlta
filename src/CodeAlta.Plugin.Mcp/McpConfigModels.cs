@@ -86,6 +86,8 @@ internal sealed record McpServerDefinition
 
 internal sealed record McpConfigSource
 {
+    public int? InheritedIndex { get; init; }
+
     public required McpConfigScope Scope { get; init; }
 
     public required string Path { get; init; }
@@ -130,6 +132,8 @@ internal sealed record McpSkippedServer
 
 internal sealed record McpEffectiveServer
 {
+    public int? InheritedIndex { get; init; }
+
     public required McpServerDefinition Definition { get; init; }
 
     public bool OverridesGlobal { get; init; }

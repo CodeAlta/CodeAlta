@@ -387,6 +387,34 @@ public sealed partial class McpRuntimeServiceTests
         Assert.IsFalse(cache.LoadPolicy(null, own).Servers.ContainsKey("b"), "without its repository, only its own file");
     }
 
+    [TestMethod]
+    public void NestedRepositoryDisablesSurviveReplacementLists_AndKeepTheirOrigin()
+    {
+        using var outer = TempDirectory.Create();
+        var inner = Directory.CreateDirectory(Path.Combine(outer.Path, "services")).FullName;
+        var child = Directory.CreateDirectory(Path.Combine(inner, "api")).FullName;
+        static string WritePolicy(string root, string fields)
+        {
+            Directory.CreateDirectory(Path.Combine(root, ".alta"));
+            var path = McpPolicyWriter.GetProjectPolicyPath(root);
+            File.WriteAllText(path, "[plugins.mcp.servers.shared]\n" + fields);
+            return path;
+        }
+
+        var far = WritePolicy(outer.Path, "enabled = false\ndisabled_tools = [\"write\"]");
+        var near = WritePolicy(inner, "enabled = true\ndisabled_tools = [\"delete\"]\ndisabled_skills = [\"skill://s/SKILL.md\"]");
+        var own = WritePolicy(child, "enabled = true\ndisabled_tools = [\"update\"]\ndisabled_skills = []");
+        var policy = new McpConfigCache().LoadPolicy(null, [near, far], own).Servers["shared"];
+        Assert.AreEqual(false, policy.Enabled);
+        Assert.AreEqual(Path.GetFileName(outer.Path), policy.DisabledByRepository);
+        CollectionAssert.AreEquivalent(new[] { "update", "write", "delete" }, policy.DisabledTools.ToArray());
+        Assert.AreEqual(Path.GetFileName(outer.Path), policy.ToolLocks["write"]);
+        Assert.AreEqual("services", policy.ToolLocks["delete"]);
+        Assert.IsFalse(policy.ToolLocks.ContainsKey("update"));
+        Assert.IsTrue(policy.IsSkillDisabled("skill://s/SKILL.md", "s"));
+        Assert.AreEqual("services", policy.SkillLock("skill://s/SKILL.md", "s"));
+    }
+
     private static void WriteServers(string path, params string[] keys)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

@@ -258,7 +258,8 @@ export function McpSkillRows({ servers, selected, disabled, onSelect, onToggle }
           <span className="settings-editor-name"><strong>{skill.name}</strong><small>{skill.description}</small></span>
           <span className="settings-editor-tags"><Tag minimal round>{t("MCP · {server}", { server: skill.server })}</Tag>
             {skill.namedLikeLocal && <Tag minimal round intent="warning">{t("Named like a local skill")}</Tag>}
-            <Switch checked={skill.enabled} disabled={disabled} aria-label={t("Enable {name} from {server}", { name: skill.name, server: skill.server })}
+            {skill.disabledByRepository && <Tag minimal round>{t("Disabled by {repo}", { repo: skill.disabledByRepository })}</Tag>}
+            <Switch checked={skill.enabled} disabled={disabled || !!skill.disabledByRepository} aria-label={t("Enable {name} from {server}", { name: skill.name, server: skill.server })}
               onChange={event => onToggle(skill, event.currentTarget.checked)} /></span>
         </Card>; })}
     </Fragment>)}
@@ -408,7 +409,7 @@ export function SkillSettings({ epoch, project, space = null, onEdit, onOpenFile
   const mcpSkills = mcpServers.flatMap(server => server.skills);
   const selectedMcp = (selectedMcpKey === null ? undefined : mcpSkills.find(skill => mcpSkillKey(skill) === selectedMcpKey)) ?? (shown.length ? undefined : mcpSkills[0]);
   const toggleMcp = (skill: SkillsMcpEntry, enabled: boolean) => void mutate(() => api.setMcpEnabled(
-    { expectedEpoch: epoch, projectId, scope: writeScope, server: skill.server, uri: skill.uri, name: skill.name, enabled }, { timeoutMilliseconds: 30000 }));
+    { expectedEpoch: epoch, projectId, scope: skill.inheritedServer ? "Project" : writeScope, server: skill.server, uri: skill.uri, name: skill.name, enabled }, { timeoutMilliseconds: 30000 }));
   const forgetMcp = (skill: SkillsMcpEntry) => void mutate(() => api.forgetMcpApproval({ expectedEpoch: epoch, projectId, server: skill.server, uri: skill.uri }, { timeoutMilliseconds: 30000 }));
   // Reading the `SKILL.md` may start its server.
   const readMcp = (skill: SkillsMcpEntry, signal: AbortSignal) => api.mcpContent({ expectedEpoch: epoch, projectId, server: skill.server, uri: skill.uri }, { signal, timeoutMilliseconds: 120000 });

@@ -25,7 +25,14 @@ public sealed record McpServerSkills(string Server, DateTimeOffset ListedAt, IRe
 /// <param name="Enabled">Whether the user offers it to the sessions: the MCP policy of its server does not turn it off.</param>
 /// <param name="Approval">Whether the user allowed it from now on.</param>
 public sealed record McpSkillInfo(string Server, string Name, string Description, string Uri, JsonElement Frontmatter, IReadOnlyList<McpSkillFileInfo>? Files,
-    bool Enabled, McpSkillApprovalState Approval);
+    bool Enabled, McpSkillApprovalState Approval)
+{
+    /// <summary>Gets whether switches for this server write to the sub-project, never the global scope.</summary>
+    public bool InheritedServer { get; init; }
+
+    /// <summary>Gets the repository that explicitly disabled this skill, by URI or name.</summary>
+    public string? DisabledByRepository { get; init; }
+}
 
 /// <summary>A file of a skill of an MCP server.</summary>
 /// <param name="Path">Its path under the folder of the skill.</param>
@@ -79,15 +86,18 @@ public sealed partial class McpPlugin
         }
 
         var policy = LoadPolicy(projectDirectory);
-        var definitions = _configCache.Discover(projectDirectory, _home).EffectiveServers.ToDictionary(static server => server.Definition.Key, static server => server.Definition, StringComparer.Ordinal);
+        var definitions = _configCache.Discover(projectDirectory, _home).EffectiveServers.ToDictionary(static server => server.Definition.Key, StringComparer.Ordinal);
         return [.. lists.Select(list =>
         {
-            var fingerprint = definitions.TryGetValue(list.Server, out var definition) ? McpToolListCache.Fingerprint(definition) : list.Fingerprint;
+            var effective = definitions.GetValueOrDefault(list.Server);
+            var fingerprint = effective is null ? list.Fingerprint : McpToolListCache.Fingerprint(effective.Definition);
+            var serverPolicy = policy.Servers.GetValueOrDefault(list.Server);
             return new McpServerSkills(list.Server, list.ListedAt, [.. list.Skills.OrderBy(static skill => skill.Uri, StringComparer.Ordinal).Select(skill => new McpSkillInfo(
                 list.Server, skill.Name, skill.Description, skill.Uri, McpApps.AsElement(skill.Frontmatter)!.Value,
                 skill.Files?.Select(file => new McpSkillFileInfo(skill.RelativePathOf(file.Uri), file.Size)).ToArray(),
-                !policy.IsSkillDisabled(list.Server, skill.Uri, skill.Name),
-                ApprovalOf(list.Server, fingerprint, skill)))], list.Diagnostics);
+                serverPolicy?.IsSkillDisabled(skill.Uri, skill.Name) != true,
+                ApprovalOf(list.Server, fingerprint, skill))
+                { InheritedServer = effective?.InheritedIndex is not null, DisabledByRepository = serverPolicy?.SkillLock(skill.Uri, skill.Name) })], list.Diagnostics);
         })];
     }
 

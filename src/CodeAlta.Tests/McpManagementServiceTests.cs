@@ -97,6 +97,49 @@ public sealed class McpManagementServiceTests
     }
 
     [TestMethod]
+    public async Task SubProject_InheritsReadOnlyDefinitions_AndCannotUndoRepositoryPolicy()
+    {
+        using var repo = TempDirectory.Create();
+        using var child = TempDirectory.Create();
+        var parentConfig = Directory.CreateDirectory(Path.Combine(repo.Path, ".alta")).FullName;
+        var parentPolicy = Path.Combine(parentConfig, "config.toml");
+        File.WriteAllText(Path.Combine(parentConfig, "mcp.json"), """{"mcpServers":{"shared":{"command":"test"}}}""");
+        File.WriteAllText(parentPolicy, """
+            [plugins.mcp.servers.shared]
+            enabled = false
+            disabled_tools = ["danger"]
+            disabled_skills = ["unsafe"]
+            """);
+        var globalConfig = Directory.CreateDirectory(Path.Combine(_home.Path, ".alta")).FullName;
+        File.WriteAllText(Path.Combine(globalConfig, "config.toml"), "[plugins.mcp.servers.shared]\ndisabled_tools = [\"global\"]\n[plugins.mcp.servers.globalonly]\ndisabled_skills = [\"global-skill\"]");
+        var before = File.ReadAllText(parentPolicy);
+        var cache = new McpConfigCache { InheritedProjectDirectories = _ => [repo.Path] };
+        var service = new McpManagementService(_home.Path, cache);
+        var request = new McpManagementRequest { ProjectDirectory = child.Path };
+        var row = service.RefreshSnapshot(request).Servers.Single(server => server.Key == "shared");
+        Assert.IsTrue(row.IsReadOnly);
+        Assert.AreEqual(McpManagementServerState.Disabled, row.State);
+        await service.SetToolEnabledAsync("shared", "other", false);
+        await service.SetSkillEnabledAsync("shared", "skill://other/SKILL.md", false);
+        await service.SetSkillEnabledAsync("globalonly", "skill://other/SKILL.md", false);
+        var childPath = McpPolicyWriter.GetProjectPolicyPath(child.Path);
+        CollectionAssert.AreEquivalent(new[] { "global-skill", "skill://other/SKILL.md" }, new McpPolicyLoader().Load(null, childPath).Servers["globalonly"].DisabledSkills.ToArray());
+        var local = new McpPolicyLoader().Load(null, childPath).Servers["shared"];
+        CollectionAssert.AreEquivalent(new[] { "danger", "other" }, local.DisabledTools.ToArray());
+        CollectionAssert.AreEquivalent(new[] { "unsafe", "skill://other/SKILL.md" }, local.DisabledSkills.ToArray());
+
+        // Even a hand-written child policy cannot undo repository disables.
+        File.WriteAllText(childPath, "[plugins.mcp.servers.shared]\nenabled = true\ndisabled_tools = []\ndisabled_skills = []");
+        row = service.RefreshSnapshot(request).Servers.Single(server => server.Key == "shared");
+        Assert.AreEqual(false, row.PolicyEnabled);
+        CollectionAssert.Contains(row.DisabledTools.ToArray(), "danger");
+        await Assert.ThrowsExactlyAsync<McpRepositoryPolicyException>(() => service.SetServerEnabledAsync("shared", true));
+        await Assert.ThrowsExactlyAsync<McpRepositoryPolicyException>(() => service.SetToolEnabledAsync("shared", "danger", true));
+        await Assert.ThrowsExactlyAsync<McpRepositoryPolicyException>(() => service.SetSkillEnabledAsync("shared", "skill://x/SKILL.md", "unsafe", true));
+        Assert.AreEqual(before, File.ReadAllText(parentPolicy));
+    }
+
+    [TestMethod]
     public async Task ServersOfOtherTools_AreReadOnlyRows_ThatASaveOverridesInTheFileOfCodeAlta()
     {
         using var home = TempDirectory.Create();

@@ -70,8 +70,8 @@ export function McpServerTools({ epoch, projectId, server, api, busy, blocked, o
             {tool.alias && <code className="mcp-tool-alias">{tool.alias}</code>}
           </span>
           {!tool.listed && <Tag minimal round>{t("Not listed")}</Tag>}
-          {off && <Tag minimal round title={tool.excluded ? t("Turned off by the policy") : undefined}>{t("Turned off")}</Tag>}
-          <Switch checked={!off} disabled={busy || tool.excluded} aria-label={tool.name} onChange={event => onToggle(tool.name, event.currentTarget.checked)} />
+          {tool.disabledByRepository ? <Tag minimal round>{t("Disabled by {repo}", { repo: tool.disabledByRepository })}</Tag> : off && <Tag minimal round title={tool.excluded ? t("Turned off by the policy") : undefined}>{t("Turned off")}</Tag>}
+          <Switch checked={!off} disabled={busy || tool.excluded || !!tool.disabledByRepository} aria-label={tool.name} onChange={event => onToggle(tool.name, event.currentTarget.checked)} />
         </li>;
       })}
     </ul> : listed && <span className="bp6-text-muted">{t("The server lists no tools.")}</span>}

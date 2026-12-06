@@ -74,7 +74,7 @@ internal sealed class McpConfigCache
     {
         var project = string.IsNullOrWhiteSpace(projectDirectory) ? null : Path.GetFullPath(projectDirectory);
         // The folders a sub-project inherits from, as the host knows them: their servers come after its own.
-        IReadOnlyList<string> inherited = project is not null && InheritedProjectDirectories is { } inheritedOf ? McpConfigDiscovery.InheritedFolders(inheritedOf(project)) : [];
+        var inherited = InheritedFolders(project);
         var files = McpConfigDiscovery.GetSourceFiles(project, inherited, home);
         var stamps = new FileStamp[files.Count];
         var now = _time.GetUtcNow().UtcDateTime;
@@ -98,6 +98,13 @@ internal sealed class McpConfigCache
             });
         });
     }
+
+    internal IReadOnlyList<string> InheritedFolders(string? directory)
+        => directory is not null && InheritedProjectDirectories is { } inheritedOf ? McpConfigDiscovery.InheritedFolders(inheritedOf(directory)) : [];
+
+    internal McpPolicyOptions LoadProjectPolicy(McpHome home, string? directory)
+        => LoadPolicy(McpPolicyWriter.GetGlobalPolicyPath(home), [.. InheritedFolders(directory).Select(McpPolicyWriter.GetProjectPolicyPath)],
+            directory is null ? null : McpPolicyWriter.GetProjectPolicyPath(directory));
 
     /// <summary>Gets the servers given in memory for sessions, which every discovery has.</summary>
     public IReadOnlyList<McpServerDefinition> SessionServers => Volatile.Read(ref _sessionServers);

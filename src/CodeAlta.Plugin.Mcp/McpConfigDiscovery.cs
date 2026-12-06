@@ -4,7 +4,7 @@ namespace CodeAlta.Plugin.Mcp;
 
 // A file a discovery reads: one of CodeAlta (origin CodeAlta), which it writes, or one of another tool.
 // One of a folder the project inherits its setup from (Inherited) is read after those of the project and never written.
-internal readonly record struct McpConfigSourceFile(McpConfigScope Scope, McpConfigOrigin Origin, string Path, bool Inherited = false);
+internal readonly record struct McpConfigSourceFile(McpConfigScope Scope, McpConfigOrigin Origin, string Path, int? InheritedIndex = null);
 
 internal sealed class McpConfigDiscovery
 {
@@ -26,15 +26,15 @@ internal sealed class McpConfigDiscovery
         foreach (var file in GetSourceFiles(projectDirectory, inherited, home))
         {
             // A file of a folder the project inherits from comes after those of the project, and is never written.
-            if (file.Inherited)
+            if (file.InheritedIndex is { } inheritedIndex)
             {
                 if (file.Origin == McpConfigOrigin.CodeAlta)
                 {
-                    if (File.Exists(file.Path)) external.Add(ReadSource(file.Scope, file.Path, probeWritability: false, boundedRead: true) with { IsWritable = false });
+                    if (File.Exists(file.Path)) external.Add(ReadSource(file.Scope, file.Path, probeWritability: false, boundedRead: true) with { IsWritable = false, InheritedIndex = inheritedIndex });
                 }
                 else
                 {
-                    AddExternalSource(external, file.Scope, file.Origin, file.Path, context with { ProjectDirectory = Path.GetDirectoryName(file.Path) });
+                    AddExternalSource(external, file.Scope, file.Origin, file.Path, context with { ProjectDirectory = Path.GetDirectoryName(file.Path) }, inheritedIndex);
                 }
 
                 continue;
@@ -98,10 +98,11 @@ internal sealed class McpConfigDiscovery
     {
         var files = new List<McpConfigSourceFile>(GetOwnSourceFiles(projectDirectory, home));
         if (projectDirectory is null) return files;
-        foreach (var folder in inheritedDirectories)
+        for (var index = 0; index < inheritedDirectories.Count; index++)
         {
-            files.Add(new(McpConfigScope.Project, McpConfigOrigin.CodeAlta, Path.Combine(folder, ".alta", "mcp.json"), Inherited: true));
-            files.Add(new(McpConfigScope.Project, McpConfigOrigin.Common, Path.Combine(folder, ".mcp.json"), Inherited: true));
+            var folder = inheritedDirectories[index];
+            files.Add(new(McpConfigScope.Project, McpConfigOrigin.CodeAlta, Path.Combine(folder, ".alta", "mcp.json"), InheritedIndex: index));
+            files.Add(new(McpConfigScope.Project, McpConfigOrigin.Common, Path.Combine(folder, ".mcp.json"), InheritedIndex: index));
         }
 
         return files;
@@ -204,7 +205,7 @@ internal sealed class McpConfigDiscovery
 
     // A file of another tool is read where it is and never written. One that does not exist is not a source at all:
     // CodeAlta does not create it.
-    private static void AddExternalSource(List<McpConfigSource> sources, McpConfigScope scope, McpConfigOrigin origin, string path, McpExternalContext context)
+    private static void AddExternalSource(List<McpConfigSource> sources, McpConfigScope scope, McpConfigOrigin origin, string path, McpExternalContext context, int? inheritedIndex = null)
     {
         if (!File.Exists(path))
         {
@@ -219,6 +220,7 @@ internal sealed class McpConfigDiscovery
             {
                 Scope = scope,
                 Origin = origin,
+                InheritedIndex = inheritedIndex,
                 Path = path,
                 Exists = true,
                 DirectoryExists = true,
@@ -235,6 +237,7 @@ internal sealed class McpConfigDiscovery
             {
                 Scope = scope,
                 Origin = origin,
+                InheritedIndex = inheritedIndex,
                 Path = path,
                 Exists = true,
                 DirectoryExists = true,
@@ -261,7 +264,7 @@ internal sealed class McpConfigDiscovery
                 {
                     if (!byKey.TryGetValue(server.Key, out var winner))
                     {
-                        byKey[server.Key] = new McpEffectiveServer { Definition = server };
+                        byKey[server.Key] = new McpEffectiveServer { Definition = server, InheritedIndex = source.InheritedIndex };
                         continue;
                     }
 

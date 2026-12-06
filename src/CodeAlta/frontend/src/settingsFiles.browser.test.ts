@@ -454,6 +454,17 @@ test("a settings page says where its files are, and opens, copies and shows them
       assert.ok(await evaluate(`${note}.textContent.includes('cannot be removed') && !${note}.querySelector('code, button')`));
     });
 
+    await t.test("a repository definition is inline, read-only, and explains each locked switch", async () => {
+      await command("Page.navigate", { url: pathToFileURL(page).href + "?mcp&repository" });
+      const row = "[...document.querySelectorAll('.mcp-settings .settings-editor-list > .bp6-card')].find(card => card.querySelector('strong')?.textContent === 'shared')";
+      await until(`${row}?.textContent.includes('Inherited from shop')`);
+      assert.ok(await evaluate(`${row}.querySelector('input').disabled && ${row}.textContent.includes('Disabled by shop')`));
+      await act(`${row}.click()`);
+      await until("document.querySelector('#mcp-command')?.value === 'shared'");
+      assert.ok(await evaluate("document.querySelector('#mcp-command').disabled && !document.querySelector('.mcp-settings .settings-editor-footer')"));
+      assert.ok(await evaluate("document.querySelector('.mcp-tools-list li').textContent.includes('Disabled by shop') && document.querySelector('.mcp-tools-list input').disabled"));
+    });
+
     await t.test("the tools of an MCP server are listed with a switch each, and its test lists them", async () => {
       await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
       await command("Page.navigate", { url: pathToFileURL(page).href + "?mcp" });

@@ -568,8 +568,7 @@ public sealed partial class McpPlugin : PluginBase
     }
 
     private McpPolicyOptions LoadPolicy(string? projectPath)
-        => _configCache.LoadPolicy(McpPolicyWriter.GetGlobalPolicyPath(_home),
-            string.IsNullOrWhiteSpace(projectPath) ? null : McpPolicyWriter.GetProjectPolicyPath(projectPath));
+        => _configCache.LoadProjectPolicy(_home, string.IsNullOrWhiteSpace(projectPath) ? null : projectPath);
 
     internal static string ResolveActivationScopeKey(PluginOperationContext context, string? projectPath)
         => McpActivationState.ResolveScopeKey(
