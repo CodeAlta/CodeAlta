@@ -14,7 +14,7 @@ const machine = (id: string, extra: Partial<Machine> = {}): Machine => ({
   can: { view: true, drive: true, start: true }, features: id === "local" ? localFeatures : remoteBaseline, waiting: 0, ...extra,
 });
 // What CodeAlta Desktop offers the phone of its own sessions.
-const localFeatures = [...remoteBaseline, "attachments", "linked-files", "reviews", "takeover", "worktree-choice"];
+const localFeatures = [...remoteBaseline, "attachments", "linked-files", "reviews", "takeover", "worktree-choice", "work-items"];
 const session = (id: string, extra: Partial<Session> = {}): Session =>
   ({ id, title: id, projectId: "p1", project: "p1", summary: null, lastActivity: null, live: null, ...extra });
 
@@ -168,8 +168,12 @@ test("what a session of another machine offers is what its machine says, and its
 test("this computer offers what it says once it lists machines: a node leaves out what it does not do, an older CodeAlta does all it did", () => {
   const older = abilityOf("s1", null, [], now);
   assert.deepEqual(["attachments", "reviews", "worktree-choice", "anything"].map(older.offers), [true, true, true, true], "no list of machines: as before");
+  assert.equal(older.offers("work-items"), false, "without a machine list, the page must not assume the server has work-item routes");
+  const noFeatures = abilityOf("s1", null, [machine("local", { features: [] })], now);
+  assert.equal(noFeatures.offers("work-items"), false, "an empty list does not advertise work items either");
   const desktop = abilityOf("s1", null, [machine("local"), machine("m2")], now);
   assert.deepEqual(["attachments", "linked-files", "reviews", "takeover", "worktree-choice", "jobs.stop"].map(desktop.offers), [true, true, true, true, true, false]);
+  assert.equal(desktop.offers("work-items"), true);
   assert.deepEqual([desktop.local, desktop.canDrive, desktop.canStart, desktop.readOnly, desktop.outdated], [true, true, true, null, null]);
   // A node is the only machine of its page: it takes no review and no question, and always works in a worktree of its own.
   const node = abilityOf("s1", null, [machine("local", { features: ["sessions.read", "provider", "archive", "jobs", "permissions", "attachments"] })], now);

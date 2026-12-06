@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { browserExecutable } from "../browserTarget";
 import type { Options, TimelineEvent } from "./contract";
-import { session, workItem } from "./fixtureServer";
+import { fixtureMachines, session, workItem } from "./fixtureServer";
 import { openPhone } from "./phoneBrowser";
 import { testLimit } from "../testTime";
 
@@ -26,6 +26,7 @@ test("the phone lists the work items of the computer, opens one from the list, f
       text: `I proposed \`q9rh\`, and the plan is [ready](.alta/plans/${plan}.md). Not a task: \`zzzz\`. The notes are in [notes](docs/notes.md). Another project has [its own](../other/.alta/plans/${plan}.md).` },
   ];
   const phone = await openPhone(server => {
+    server.state.machines = fixtureMachines().filter(machine => machine.this);
     server.state.options = options;
     server.state.sessions = [session("s1", "Review the parser", "p1", 1), session("s2", "Site header", "p2", 3)];
     server.state.events.set("s1", events);

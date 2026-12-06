@@ -178,7 +178,7 @@ export type Ability = Readonly<{
   state: MachineState;
   canDrive: boolean;
   canStart: boolean;
-  /** Whether the machine offers a feature; this computer offers them all. */
+  /** Whether the machine offers a feature. */
   offers: (feature: string) => boolean;
   /** Why the session can only be read (offline, not driven by the person...), or null when it can be driven. */
   readOnly: string | null;
@@ -186,11 +186,14 @@ export type Ability = Readonly<{
   outdated: string | null;
 }>;
 
-const everything: Ability = { machineId: localMachineId, local: true, name: null, state: "online", canDrive: true, canStart: true, offers: () => true, readOnly: null, outdated: null };
+// Keep the legacy controls when the machine list is unavailable. Work items require an explicit advertisement:
+// a desktop serves their routes, a node does not.
+const localFallback: Ability = { machineId: localMachineId, local: true, name: null, state: "online", canDrive: true, canStart: true,
+  offers: feature => feature !== "work-items", readOnly: null, outdated: null };
 
 /**
- * What the phone may do with the session `key`: on this computer everything, or what it says it offers once it lists machines
- * (an older CodeAlta lists none). On another machine, what its entry of
+ * What the phone may do with the session `key`: on this computer what it says it offers, or the legacy controls if
+ * it lists no features. On another machine, what its entry of
  * `GET /api/machines` says (else what the session said of it), and the features a remote machine offers when it says none.
  */
 export function abilityOf(key: string | null | undefined, hints: MachineHints | null | undefined, machines: readonly Machine[], now: number): Ability {
@@ -198,9 +201,9 @@ export function abilityOf(key: string | null | undefined, hints: MachineHints | 
   if (isLocalMachine(machineId)) {
     // This computer says what it offers once it lists machines: a node takes no review and gives no choice of a worktree.
     const self = machines.find(machine => machine.this || machine.id === localMachineId);
-    if (!self?.features?.length) return everything;
+    if (!self?.features?.length) return localFallback;
     const drives = self.can?.drive !== false;
-    return { ...everything, canDrive: drives, canStart: self.can?.start !== false, offers: feature => self.features.includes(feature),
+    return { ...localFallback, canDrive: drives, canStart: self.can?.start !== false, offers: feature => self.features.includes(feature),
       readOnly: drives ? null : "You can read this session, not drive it." };
   }
   const entry = machines.find(machine => machine.id === machineId);
