@@ -10,7 +10,7 @@ namespace CodeAlta.Orchestration.Tests;
 public sealed class StartupScratchpadAdmissionTests
 {
     [TestMethod]
-    public async Task HostConstructionAndAllItsExecutionServicesWaitForCleanupTermination()
+    public async Task HostConstructionStartsCleanupInBackgroundAndDisposalCancelsAndJoinsIt()
     {
         RequireQualifiedPlatform();
         using var fixture = new Fixture();
@@ -18,7 +18,6 @@ public sealed class StartupScratchpadAdmissionTests
         var cleanup = new ScratchpadStartupCleanup(fixture.Profile, ownership);
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
-        using var cancellation = new CancellationTokenSource();
         using var observer = cleanup.Subscribe(snapshot =>
         {
             if (snapshot.State == ScratchpadCleanupState.Running)
@@ -28,7 +27,7 @@ public sealed class StartupScratchpadAdmissionTests
             }
         });
         var configuredProviders = false;
-        var creation = CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
         {
             GlobalRoot = fixture.Profile.GlobalRoot,
             StateRoot = fixture.Profile.StateRoot,
@@ -39,18 +38,67 @@ public sealed class StartupScratchpadAdmissionTests
             OwnsLogging = false,
             StartupScratchpadCleanup = cleanup,
             ConfigureModelProviders = _ => configuredProviders = true,
-        }, cancellation.Token);
+        });
+        Task? disposal = null;
         try
         {
+            Assert.IsTrue(configuredProviders, "Host construction must not block on background scratchpad cleanup.");
             Assert.IsTrue(entered.Wait(TestTime.Seconds(10)));
-            cancellation.Cancel();
-            Assert.IsFalse(creation.IsCompleted, "A canceled admission waiter must still join filesystem work.");
-            Assert.IsFalse(configuredProviders, "Not even provider construction may run before the barrier.");
+            Assert.AreEqual(ScratchpadCleanupState.Running, cleanup.Snapshot.State);
+            disposal = host.DisposeAsync().AsTask();
+            Assert.IsFalse(disposal.IsCompleted, "Host disposal must join the canceled background cleanup worker.");
+        }
+        finally
+        {
+            release.Set();
+            if (disposal is not null) await disposal;
+            else await host.DisposeAsync();
+        }
+        Assert.AreEqual(ScratchpadCleanupState.Canceled, cleanup.Snapshot.State);
+    }
+
+    [TestMethod]
+    public async Task HostCreationRollbackCancelsAndJoinsBackgroundCleanup()
+    {
+        RequireQualifiedPlatform();
+        using var fixture = new Fixture();
+        using var ownership = CodeAltaSingleInstanceGuard.Acquire(fixture.Profile.LockFilePath);
+        using var entered = new ManualResetEventSlim();
+        using var canceled = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var cleanup = new ScratchpadStartupCleanup(fixture.Profile, ownership)
+        {
+            WorkerStarted = token =>
+            {
+                using var registration = token.Register(() => canceled.Set());
+                entered.Set();
+                release.Wait(TestTime.Seconds(10));
+            },
+        };
+        var creation = CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = fixture.Profile.GlobalRoot,
+            StateRoot = fixture.Profile.StateRoot,
+            CurrentProjectPath = fixture.Project,
+            DiscoveryScope = new SessionDiscoveryScope(fixture.Home, fixture.Project),
+            BuiltInSkillRoot = fixture.Builtins,
+            StartPlugins = false,
+            OwnsLogging = false,
+            StartupScratchpadCleanup = cleanup,
+            ConfigureModelProviders = _ =>
+            {
+                Assert.IsTrue(entered.Wait(TestTime.Seconds(10)));
+                throw new InvalidOperationException("Simulated host startup failure");
+            },
+        });
+        try
+        {
+            Assert.IsTrue(canceled.Wait(TestTime.Seconds(10)), "Creation rollback must cancel the background cleanup worker.");
+            Assert.IsFalse(creation.IsCompleted, "Creation rollback must join the canceled background cleanup worker.");
             Assert.AreEqual(ScratchpadCleanupState.Running, cleanup.Snapshot.State);
         }
         finally { release.Set(); }
-        await Assert.ThrowsAsync<OperationCanceledException>(async () => await creation);
-        Assert.IsFalse(configuredProviders);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await creation);
         Assert.AreEqual(ScratchpadCleanupState.Canceled, cleanup.Snapshot.State);
     }
 
@@ -75,6 +123,8 @@ public sealed class StartupScratchpadAdmissionTests
             OwnsLogging = false,
             StartupScratchpadCleanup = cleanup,
         });
+        // Join the background worker started by host creation before asserting the settled snapshot.
+        await cleanup.RunAsync(true, true, CancellationToken.None);
         Assert.AreSame(cleanup, host.StartupScratchpadCleanup);
         Assert.IsNotNull(host.StartupScratchpadCleanup);
         Assert.AreEqual(ScratchpadCleanupState.Completed, host.StartupScratchpadCleanup.Snapshot.State);
@@ -113,6 +163,7 @@ public sealed class StartupScratchpadAdmissionTests
             StartupScratchpadCleanup = cleanup,
         }))
         {
+            await cleanup.RunAsync(true, true, CancellationToken.None);
             Assert.AreEqual(removed ? ScratchpadCleanupState.Completed : ScratchpadCleanupState.Skipped, cleanup.Snapshot.State);
             Assert.AreEqual(removed, !File.Exists(Path.Combine(scratchpad, "note.md")));
             if (reason is not null) CollectionAssert.Contains(cleanup.Snapshot.Reasons.ToArray(), reason);
@@ -151,6 +202,7 @@ public sealed class StartupScratchpadAdmissionTests
             StartupScratchpadCleanup = cleanup,
         }))
         {
+            await cleanup.RunAsync(true, true, CancellationToken.None);
             Assert.IsTrue(faultInjected);
             Assert.AreEqual(ScratchpadCleanupState.Skipped, cleanup.Snapshot.State);
             CollectionAssert.Contains(cleanup.Snapshot.Reasons.ToArray(), "unexpected-cleanup-failure");
@@ -162,6 +214,26 @@ public sealed class StartupScratchpadAdmissionTests
             CollectionAssert.AreEqual(config, File.ReadAllBytes(configPath));
         }
         CollectionAssert.AreEqual(config, File.ReadAllBytes(configPath));
+    }
+
+    [TestMethod]
+    public async Task DeferVaultRefresh_CompletesInitialRefreshInBackground()
+    {
+        using var fixture = new Fixture();
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = fixture.Profile.GlobalRoot,
+            StateRoot = fixture.Profile.StateRoot,
+            CurrentProjectPath = fixture.Project,
+            DiscoveryScope = new SessionDiscoveryScope(fixture.Home, fixture.Project),
+            BuiltInSkillRoot = fixture.Builtins,
+            StartPlugins = false,
+            OwnsLogging = false,
+            WaitForVaultProviders = true,
+            DeferVaultRefresh = true,
+        });
+        await host.InitialCredentialsRefresh;
+        Assert.IsNotNull(host.Credentials);
     }
 
     [TestMethod]

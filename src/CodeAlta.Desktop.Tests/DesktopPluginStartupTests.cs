@@ -11,27 +11,15 @@ namespace CodeAlta.Desktop.Tests;
 public sealed class DesktopPluginStartupTests
 {
     [TestMethod]
-    public void StartupStatus_ShowsScratchpadOnlyWhileTheActualWorkerRuns()
+    public void StartupStatus_ReflectsHostStepAndSerializesAsJson()
     {
         var status = new DesktopStartupStatus();
-        foreach (var state in Enum.GetValues<ScratchpadCleanupState>())
-        {
-            status.SetScratchpadCleanup(new(state, 3, 2, 0, [], null, null) { ProcessedFiles = 4, ProcessedDirectories = 2, RemovedBytes = 3L * 1024 * 1024 });
-            var expected = state == ScratchpadCleanupState.Running ? "Clearing scratchpad… 4 files and 2 folders processed, 3 MiB removed." : string.Empty;
-            Assert.AreEqual(expected, status.Shown);
-            using var json = System.Text.Json.JsonDocument.Parse(status.ToJson());
-            Assert.AreEqual(expected, json.RootElement.GetProperty("text").GetString());
-        }
+        Assert.AreEqual(string.Empty, status.Shown);
 
-        Assert.AreEqual("0 B", DesktopStartupStatus.Size(0));
-        Assert.AreEqual("512 B", DesktopStartupStatus.Size(512));
-        Assert.AreEqual("2 KiB", DesktopStartupStatus.Size(2048));
-        Assert.AreEqual("5 GiB", DesktopStartupStatus.Size(5L * 1024 * 1024 * 1024));
-
-        // A notification of the worker that comes after the next step does not erase it.
         status.Text = "Opening the database…";
-        status.SetScratchpadCleanup(new(ScratchpadCleanupState.Completed, 3, 2, 0, [], null, null));
         Assert.AreEqual("Opening the database…", status.Shown);
+        using var json = System.Text.Json.JsonDocument.Parse(status.ToJson());
+        Assert.AreEqual("Opening the database…", json.RootElement.GetProperty("text").GetString());
     }
 
     [TestMethod]

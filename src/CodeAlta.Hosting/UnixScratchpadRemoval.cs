@@ -26,8 +26,9 @@ namespace CodeAlta.Hosting;
 // Residual: nothing pins a pathname against a process of the same user, so a window between the
 // last check and the unlink always remains: the claim name or an ancestor directory could be
 // replaced or moved right then. Using it takes a process that mutates the scratchpad at that very
-// system call during startup. No CodeAlta component does: the sessions of this instance are not
-// admitted before the pass ends, and legacy developer builds are excluded by their lock.
+// system call during cleanup. Only entries older than the retention window are removed, so active
+// sessions creating or writing recent files are left untouched, and legacy developer builds are
+// excluded by their lock.
 [SupportedOSPlatform("macos")]
 [SupportedOSPlatform("linux")]
 internal static class UnixScratchpadRemoval

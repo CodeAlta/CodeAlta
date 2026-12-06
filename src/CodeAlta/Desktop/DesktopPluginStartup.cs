@@ -1,6 +1,4 @@
-using System.Globalization;
 using System.Text.Json;
-using CodeAlta.Catalog.Storage;
 using CodeAlta.Plugins;
 using NeoAstra;
 
@@ -8,7 +6,7 @@ namespace CodeAlta.Desktop;
 
 /// <summary>
 /// What the start-up screen says below its progress bar: the step of the start the application is at, with
-/// what it counts (the scratchpad cleanup, the plugins being built when source plugins changed).
+/// the plugins being built when source plugins changed.
 /// </summary>
 /// <remarks>
 /// The start-up screen reads this status as a file of the application (<see cref="DocumentPath"/>) a few times a
@@ -21,7 +19,6 @@ internal sealed class DesktopStartupStatus
 
     private readonly Lock _gate = new();
     private string _text = string.Empty;
-    private string _cleanup = string.Empty;
 
     /// <summary>Gets or sets the step of the start; empty for none.</summary>
     internal string Text
@@ -30,32 +27,8 @@ internal sealed class DesktopStartupStatus
         set { lock (_gate) _text = value ?? string.Empty; }
     }
 
-    /// <summary>The line the screen shows: the scratchpad cleanup while its worker runs, else the step.</summary>
-    internal string Shown
-    {
-        get { lock (_gate) return _cleanup.Length > 0 ? _cleanup : _text; }
-    }
-
-    /// <summary>Shows the actual cleanup worker; plugin preparation begins only after it settles.</summary>
-    /// <remarks>Kept apart from the step: a notification of the worker that comes late does not erase the step after it.</remarks>
-    internal void SetScratchpadCleanup(ScratchpadCleanupSnapshot snapshot)
-    {
-        var text = snapshot.State == ScratchpadCleanupState.Running
-            ? $"Clearing scratchpad… {snapshot.ProcessedFiles:N0} files and {snapshot.ProcessedDirectories:N0} folders processed, {Size(snapshot.RemovedBytes)} removed."
-            : string.Empty;
-        lock (_gate) _cleanup = text;
-    }
-
-    // A size as the Storage page writes it: bytes, then KiB, MiB, GiB and TiB.
-    internal static string Size(long bytes)
-    {
-        string[] units = ["KiB", "MiB", "GiB", "TiB"];
-        if (bytes < 1024) return string.Create(CultureInfo.CurrentCulture, $"{bytes:N0} B");
-        var value = bytes / 1024.0;
-        var unit = 0;
-        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
-        return string.Create(CultureInfo.CurrentCulture, $"{value:0.#} {units[unit]}");
-    }
+    /// <summary>The line the screen shows.</summary>
+    internal string Shown => Text;
 
     /// <summary>The status as the JSON document the start-up screen reads.</summary>
     internal byte[] ToJson()

@@ -18,6 +18,7 @@ public sealed class GitPlugin : PluginBase, IIssueTrackerSource
     private IReadOnlyList<KeyValuePair<GitCliTool, GitCliCommand>> _clis = [];
     private HttpClient? _httpClient;
     private GitIssueLookups? _lookups;
+    private CancellationTokenSource? _missingCliCts;
 
     /// <summary>Initializes a Git backend without prompt-editor presentation.</summary>
     public GitPlugin()
@@ -58,7 +59,7 @@ public sealed class GitPlugin : PluginBase, IIssueTrackerSource
     }
 
     /// <inheritdoc />
-    public override async ValueTask InitializeAsync(CancellationToken cancellationToken = default)
+    public override ValueTask InitializeAsync(CancellationToken cancellationToken = default)
     {
         _httpClient = _backend.CreateHttpClient();
         _lookups = new GitIssueLookups(_httpClient, _backend.LookupOptions, _backend.Credentials);
@@ -72,7 +73,13 @@ public sealed class GitPlugin : PluginBase, IIssueTrackerSource
         }
 
         _clis = clis;
-        await ReportMissingCliAsync(cancellationToken).ConfigureAwait(false);
+        if (_clis.Count < GitCliTool.All.Count)
+        {
+            var cts = new CancellationTokenSource();
+            _missingCliCts = cts;
+            _ = Task.Run(() => ReportMissingCliAsync(cts.Token), CancellationToken.None);
+        }
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>
@@ -168,6 +175,13 @@ public sealed class GitPlugin : PluginBase, IIssueTrackerSource
     /// <inheritdoc />
     public override ValueTask DisposeAsync()
     {
+        if (_missingCliCts is { } cts)
+        {
+            _missingCliCts = null;
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+            cts.Dispose();
+        }
         _lookups = null;
         _httpClient?.Dispose();
         _httpClient = null;

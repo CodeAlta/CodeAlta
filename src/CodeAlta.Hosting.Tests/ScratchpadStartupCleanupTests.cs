@@ -132,6 +132,63 @@ public sealed class ScratchpadStartupCleanupTests
     }
 
     [TestMethod]
+    public async Task WindowsRecentFilesAreSkippedWithoutOpeningAndNeverConflictWithOpenWriters()
+    {
+        RequireWindows();
+        using var fixture = new Fixture(false);
+        var old = DateTime.UtcNow - StorageSettings.ScratchpadMaxAge - TimeSpan.FromDays(1);
+        var oldPath = Path.Combine(fixture.Scratchpad, "old.md");
+        var recentPath = Path.Combine(fixture.Scratchpad, "active-session.md");
+        fixture.Write("scratchpad/old.md", "remove");
+        fixture.Write("scratchpad/active-session.md", "writing");
+        File.SetCreationTimeUtc(oldPath, old);
+        File.SetLastWriteTimeUtc(oldPath, old);
+
+        // Hold the recent file exclusively with FileShare.None as an active session writer might.
+        using var exclusiveWriter = new FileStream(recentPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var openedPaths = new List<string>();
+        var cleanup = new ScratchpadStartupCleanup(fixture.Profile, fixture.Guard)
+        {
+            BeforeEntryOpen = path => openedPaths.Add(Path.GetFileName(path)),
+        };
+        await cleanup.RunAsync(true, true, CancellationToken.None);
+
+        Assert.AreEqual(ScratchpadCleanupState.Completed, cleanup.Snapshot.State, string.Join(",", cleanup.Snapshot.Reasons));
+        Assert.AreEqual(0L, cleanup.Snapshot.SkippedEntries);
+        Assert.AreEqual(2L, cleanup.Snapshot.ProcessedFiles);
+        Assert.AreEqual(1L, cleanup.Snapshot.RemovedFiles);
+        Assert.IsFalse(File.Exists(oldPath));
+        Assert.IsTrue(File.Exists(recentPath));
+        CollectionAssert.AreEqual(new[] { "old.md" }, openedPaths, "Recent ordinary files must not be opened with CreateFile.");
+    }
+
+    [TestMethod]
+    public async Task WindowsBackgroundCleanupAllowsCreatingAndWritingFilesInScratchpad()
+    {
+        RequireWindows();
+        using var fixture = new Fixture(true);
+        fixture.Write("dev/scratchpad/old.md", "remove");
+        var wrote = false;
+        var cleanup = new ScratchpadStartupCleanup(fixture.Profile, fixture.Guard)
+        {
+            MaxAge = TimeSpan.Zero,
+            BeforeEntryDelete = _ =>
+            {
+                if (wrote) return;
+                // Creating and writing a new scratchpad file must succeed while background cleanup holds directory pins.
+                var livePath = Path.Combine(fixture.Scratchpad, "live-session.md");
+                File.WriteAllText(livePath, "fresh");
+                wrote = true;
+            },
+        };
+        await cleanup.RunAsync(true, true, CancellationToken.None);
+
+        Assert.IsTrue(wrote);
+        Assert.AreEqual(ScratchpadCleanupState.Completed, cleanup.Snapshot.State, string.Join(",", cleanup.Snapshot.Reasons));
+        Assert.AreEqual("fresh", File.ReadAllText(Path.Combine(fixture.Scratchpad, "live-session.md")));
+    }
+
+    [TestMethod]
     [DataRow(false, true, "disabled")]
     [DataRow(true, false, "invalid-configuration")]
     public async Task DisabledOrInvalidSettingNeverDeletes(bool enabled, bool valid, string reason)

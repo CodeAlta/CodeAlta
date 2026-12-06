@@ -305,6 +305,17 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
     }
 
     /// <summary>
+    /// Additional browser arguments for the main Windows WebView2 UI environment.
+    /// Edge WebView2's OneAuth WAM integration otherwise runs ~1,600 background account-tracking tasks across every
+    /// browser ThreadPool worker for several seconds during startup, starving navigation and font IPCs. CodeAlta's
+    /// main UI WebView serves local <c>app://codealta</c> documents and does not use Edge browser account SSO.
+    /// </summary>
+    internal static string? WindowsWebViewBrowserArguments(string? environmentOverride)
+        => string.IsNullOrWhiteSpace(environmentOverride)
+            ? "--enable-features=msLazyLoadOneAuthInWebView --disable-features=msForceOneAuthWAM,msOneAuthWAM,msLoadOneAuthInBackground"
+            : null;
+
+    /// <summary>
     /// Whether no model provider is enabled, which is how a new profile starts: the page then opens the
     /// provider settings, as the terminal application does. A configuration that cannot be read asks nothing.
     /// </summary>
@@ -550,6 +561,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             // is a white rectangle, whatever the theme.
             var startupClock = System.Diagnostics.Stopwatch.StartNew();
             void Mark(string step) => LogManager.GetLogger("CodeAlta.Desktop").Info($"Startup: {step} at {startupClock.ElapsedMilliseconds} ms");
+            // Warm DesktopJsonContext metadata in parallel while WebView2 and the host initialize.
+            var rpcWarmup = DesktopRpcWarmup.Start();
             var startedWindow = window;
             var catalog = new CatalogOptions { GlobalRoot = options.CatalogRoot, StateRoot = options.StateRoot ?? options.CatalogRoot };
             // The native libraries speech, search by meaning and the Pseudonymizer run on: one owner, so that one download serves them all.
@@ -564,7 +577,6 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             var privateNetworks = new CodeAlta.Plugins.PrivateNetworks.PrivateNetworkRegistry(
                 () => _hostCreation is { IsCompletedSuccessfully: true } created ? created.Result.PluginRuntime.ActivePlugins.Select(static plugin => (object?)plugin.Instance) : []);
             var startupStatus = _startupStatus = new DesktopStartupStatus();
-            using var scratchpadStartupStatus = startupScratchpadCleanup.Subscribe(startupStatus.SetScratchpadCleanup);
             var retentionProtection = DesktopSessionRetention.CreateProtection();
             var pluginUi = new DesktopPluginUi(retentionProtection);
             var pluginIdentities = new DesktopPluginIdentities();
@@ -592,18 +604,22 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             void StartHost()
             {
             var skillUsage = _skillUsage = new DesktopSkillUsage(() => _hostCreation is { IsCompletedSuccessfully: true } created ? created.Result : null);
-            _hostCreation = Task.Run(() =>
+            _hostCreation = Task.Run(async () =>
             {
-            // Read from its cache or the snapshot of the build. An instance on explicit roots is automation and stays
-            // off the network: it does not refresh it.
-            modelsDev = new CodeAlta.Agent.ModelCatalog.ModelsDevCatalogService(new CodeAlta.Agent.ModelCatalog.ModelsDevCatalogServiceOptions
+            // Read from its cache or the snapshot of the build in parallel with DB, project and plugin startup.
+            // An instance on explicit roots is automation and stays off the network: it does not refresh it.
+            var modelsDevTask = Task.Run(() =>
             {
-                CacheFilePath = Path.Combine(options.CatalogRoot, "cache", "model-catalog", "models_dev_db.json"),
+                var loaded = new CodeAlta.Agent.ModelCatalog.ModelsDevCatalogService(new CodeAlta.Agent.ModelCatalog.ModelsDevCatalogServiceOptions
+                {
+                    CacheFilePath = Path.Combine(options.CatalogRoot, "cache", "model-catalog", "models_dev_db.json"),
+                });
+                if (roots.Home is null) loaded.StartBackgroundRefresh();
+                return loaded;
             });
-            if (roots.Home is null) modelsDev.StartBackgroundRefresh();
-            // The models of the agents of plugins are described by it too.
-            pluginProviderTypes.ModelCatalog = modelsDev;
-            return CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+            try
+            {
+            var createdHost = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
             {
                 GlobalRoot = options.CatalogRoot, StateRoot = options.StateRoot, CurrentProjectPath = roots.Project,
                 StartupScratchpadCleanup = startupScratchpadCleanup,
@@ -637,6 +653,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 CredentialsDeveloperInstance = options.Developer,
                 // A provider whose key waits for a vault stays listed, and a session that uses it asks the vault to unlock.
                 WaitForVaultProviders = true,
+                // Read vaults asynchronously in the background: waiting providers activate via credentials.Changed as soon as ready.
+                DeferVaultRefresh = true,
                 // Windows Hello opens over the window of CodeAlta; Touch ID needs no window.
                 UserPresenceVerifier = CodeAlta.Credentials.SystemUserPresence.ForThisSystem(() => window is { IsClosed: false } shown && OperatingSystem.IsWindows()
                     ? shown.GetNativeHandle(NeoNativeHandleKind.Win32Hwnd).Value : 0),
@@ -677,8 +695,15 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 PluginServices = pluginAlta is null ? null : new DesktopPluginServices(pluginAlta, pluginUi, canvases, pluginIdentities, new DesktopPluginAppFiles(assets, manifest), pluginAsks, pluginPermissions, pluginSettingsStore,
                     privateNetworks, pluginMachines),
                 // With the provider types of the plugins, which start later: their providers wait for them, as the log says.
-                ConfigureModelProviders = registry => ConfiguredModelProviderRegistryBuilder.RegisterConfiguredProviders(
-                    registry, new CodeAltaConfigStore(catalog), options.CatalogRoot, modelsDev, pluginProviderTypes),
+                ConfigureModelProviders = registry =>
+                {
+                    var loadedCatalog = modelsDevTask.GetAwaiter().GetResult();
+                    modelsDev = loadedCatalog;
+                    // The models of the agents of plugins are described by it too.
+                    pluginProviderTypes.ModelCatalog = loadedCatalog;
+                    ConfiguredModelProviderRegistryBuilder.RegisterConfiguredProviders(
+                        registry, new CodeAltaConfigStore(catalog), options.CatalogRoot, loadedCatalog, pluginProviderTypes);
+                },
                 ConfigurePluginModelProviders = (registry, runtime) =>
                 {
                     pluginProviderTypes.Attach(runtime.GetModelProviderTypes);
@@ -689,7 +714,19 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 // (CODEALTA_DEV_COPILOT_MANAGED_SETTINGS), to check the window without an enterprise.
                 StartManagedPolicies = state => _copilotPolicies = CopilotManagedPolicySource.Start(state, options.CatalogRoot, new CodeAltaConfigStore(catalog),
                     options.Developer ? Environment.GetEnvironmentVariable("CODEALTA_DEV_COPILOT_MANAGED_SETTINGS") : null),
-            }, CancellationToken.None);
+            }, CancellationToken.None).ConfigureAwait(false);
+            modelsDev ??= await modelsDevTask.ConfigureAwait(false);
+            return createdHost;
+            }
+            catch
+            {
+                if (modelsDev is null)
+                {
+                    try { modelsDev = await modelsDevTask.ConfigureAwait(false); }
+                    catch { /* Host creation failure takes precedence. */ }
+                }
+                throw;
+            }
             });
             // The retained application flow reacts even while a native acquisition is awaiting.
             // No native callback awaits this work; a close during host creation waits its actual result.
@@ -735,6 +772,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
             var creatingEnvironment = application.CreateEnvironmentAsync(new NeoEnvironmentOptions
             {
                 UserDataRoot = Path.Combine(options.DataRoot, "webview"),
+                BrowserArguments = OperatingSystem.IsWindows()
+                    ? WindowsWebViewBrowserArguments(Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"))
+                    : null,
                 CustomSchemes =
                 [
                     NeoCustomScheme.Application("app", new DesktopStartupResources(new NeoManifestResourceProvider(assets, manifest), startupStatus, canvases?.Modules)),
@@ -1249,6 +1289,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 automations.Start();
                 placement.Start();
                 workspacePrepared.TrySetResult();
+                // Wait briefly for parallel JSON metadata warmup if still finishing so UI-thread RPC registration stays instant.
+                await rpcWarmup;
                 {
                     // Leave room for ordinary pasted images and their base64/JSON overhead.
                     // Owned-only host-wide inbound UTF-8 framing cap, not a per-image/response limit.
@@ -1378,12 +1420,16 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         // A secret kept in a vault that can be given now (a vault unlocked, a secret bound, a use confirmed)
                         // brings the providers that were left out for want of it.
                         credentials.Changed += (_, change) => _ = globalConfig.ApplySecretsChangedAsync(change.Names);
+                        // If the deferred initial vault refresh finished before this handler attached, apply any newly read secrets once.
+                        if (host.InitialCredentialsRefresh.IsCompleted) _ = globalConfig.ApplySecretsChangedAsync([]);
                         // A plugin that starts can bring the type of a provider: the vaults are read again.
                         host.PluginRuntime.Changed += (_, _) => _ = credentials.RefreshAsync();
-                        // The vaults that are locked are asked to unlock once, after the window is shown, in the normal instance only.
+                        // The vaults that are locked are asked to unlock once, after the window is shown and the initial read
+                        // settled, in the normal instance only.
                         _ = Task.Run(async () =>
                         {
                             await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                            await host.InitialCredentialsRefresh.ConfigureAwait(false);
                             try
                             {
                                 await credentials.UnlockAtStartAsync().ConfigureAwait(false);

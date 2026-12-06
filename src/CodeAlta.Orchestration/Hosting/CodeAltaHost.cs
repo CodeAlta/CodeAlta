@@ -30,6 +30,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
     private readonly Lazy<Task> _disposeTask;
     private readonly HostDisposalStage _earlyReadShutdown;
     private readonly HostDisposalStage _earlyCommandShutdown;
+    private CancellationTokenSource? _scratchpadCleanupCts;
+    private Task? _scratchpadCleanupTask;
+    private CancellationTokenSource? _credentialsRefreshCts;
 
     private CodeAltaHost(
         CatalogOptions catalogOptions,
@@ -574,6 +577,10 @@ public sealed class CodeAltaHost : IAsyncDisposable
         ApplicationDatabase? applicationDatabase = null;
         ApplicationDatabase? ownedApplicationDatabase = null;
         CodeAlta.Credentials.CredentialBroker? credentials = null;
+        CancellationTokenSource? scratchpadCleanupCts = null;
+        Task? scratchpadCleanupTask = null;
+        CancellationTokenSource? credentialsRefreshCts = null;
+        Task initialCredentialsRefresh = Task.CompletedTask;
 
         try
         {
@@ -600,9 +607,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 && (!string.Equals(startupScratchpadCleanup.StateRoot, catalogOptions.StateRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
                     || !string.Equals(startupScratchpadCleanup.GlobalRoot, globalRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
                 throw new ArgumentException("Startup scratchpad ownership must match the host roots.", nameof(options));
-            // No hub, actor, provider or runnable host has been constructed here yet. All execution routes
-            // (including resumed/autonomous work) inherit this barrier instead of each adding a waiter.
-            // Never use WaitAsync(token): cancellation cannot release admission while deletion runs.
+            // Startup scratchpad cleanup only removes entries older than StorageSettings.ScratchpadMaxAge, so it runs
+            // asynchronously in the background while the host starts. Disposal (or creation rollback) cancels and joins it.
+            cancellationToken.ThrowIfCancellationRequested();
             if (startupScratchpadCleanup is not null)
             {
                 var enabled = false;
@@ -619,7 +626,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
                     // No unreadable, malformed or semantically invalid policy authorizes deletion.
                     // The worker retains a bounded invalid-configuration result for late subscribers.
                 }
-                await startupScratchpadCleanup.RunAsync(enabled, configurationValid, cancellationToken).ConfigureAwait(false);
+                scratchpadCleanupCts = new CancellationTokenSource();
+                scratchpadCleanupTask = startupScratchpadCleanup.RunAsync(enabled, configurationValid, scratchpadCleanupCts.Token);
             }
             cancellationToken.ThrowIfCancellationRequested();
             options.StartupStep?.Invoke("Opening the database…");
@@ -752,16 +760,27 @@ public sealed class CodeAltaHost : IAsyncDisposable
             });
             if (credentials.Settings.Load(out _).Count > 0)
             {
-                options.StartupStep?.Invoke("Reading the vaults…");
-                using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                reading.CancelAfter(TimeSpan.FromSeconds(15));
-                try
+                if (options.DeferVaultRefresh)
                 {
-                    await credentials.RefreshAsync(reading.Token).ConfigureAwait(false);
+                    // Synchronize provider definitions right away so vault-backed providers register as waiting,
+                    // then read the vaults in the background without blocking startup.
+                    _ = credentials.ListProviders();
+                    credentialsRefreshCts = new CancellationTokenSource();
+                    initialCredentialsRefresh = RefreshCredentialsInBackgroundAsync(credentials, credentialsRefreshCts.Token);
                 }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                else
                 {
-                    // A vault that is slow is read later: what needs it says that it is not read yet.
+                    options.StartupStep?.Invoke("Reading the vaults…");
+                    using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    reading.CancelAfter(TimeSpan.FromSeconds(15));
+                    try
+                    {
+                        await credentials.RefreshAsync(reading.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        // A vault that is slow is read later: what needs it says that it is not read yet.
+                    }
                 }
             }
 
@@ -914,6 +933,10 @@ public sealed class CodeAltaHost : IAsyncDisposable
             // The policies of the organization kept from the last start apply before the first session attaches.
             host._managedPolicySources = options.StartManagedPolicies?.Invoke(runtimeService.ManagedPolicies);
             host.Credentials = credentials;
+            host.InitialCredentialsRefresh = initialCredentialsRefresh;
+            host._credentialsRefreshCts = credentialsRefreshCts;
+            host._scratchpadCleanupCts = scratchpadCleanupCts;
+            host._scratchpadCleanupTask = scratchpadCleanupTask;
             runtimeService.VaultCommands = new CodeAlta.Credentials.VaultCommandGuard(credentials);
             // The resumes after a limit that sessions waited for when the host last closed are armed again.
             host.Commands.Fallback.Time = options.TimeProvider ?? TimeProvider.System;
@@ -923,7 +946,24 @@ public sealed class CodeAltaHost : IAsyncDisposable
         }
         catch (Exception creationFailure)
         {
+            if (credentialsRefreshCts is not null)
+            {
+                try { credentialsRefreshCts.Cancel(); }
+                catch (ObjectDisposedException) { }
+                credentialsRefreshCts.Dispose();
+            }
             credentials?.Dispose();
+            if (scratchpadCleanupCts is not null)
+            {
+                try { scratchpadCleanupCts.Cancel(); }
+                catch (ObjectDisposedException) { }
+                if (scratchpadCleanupTask is not null)
+                {
+                    try { await scratchpadCleanupTask.ConfigureAwait(false); }
+                    catch (Exception) { }
+                }
+                scratchpadCleanupCts.Dispose();
+            }
             var acquisitions = new { Plugin = pluginRuntime ?? options.PrestartedPluginRuntime, Runtime = runtimeService,
                 Hub = agentHub, Providers = modelProviderRegistry, Options = options, OwnsPlugins = ownsPluginRuntime, OwnsLogging = ownsLogging };
             if (OwnedProviderEventForwarding.HasRetention(creationFailure))
@@ -1115,8 +1155,55 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// </summary>
     public CodeAlta.Credentials.CredentialBroker? Credentials { get; private set; }
 
+    /// <summary>
+    /// Gets the task that completes once the initial credential vault refresh finishes (already completed when vaults
+    /// were read synchronously or none are configured).
+    /// </summary>
+    public Task InitialCredentialsRefresh { get; private set; } = Task.CompletedTask;
+
+    private static Task RefreshCredentialsInBackgroundAsync(CodeAlta.Credentials.CredentialBroker credentials, CancellationToken cancellationToken)
+        => Task.Run(async () =>
+        {
+            using var reading = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            reading.CancelAfter(TimeSpan.FromSeconds(15));
+            try
+            {
+                await credentials.RefreshAsync(reading.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Timed out or host shutting down: slow vaults are read later when asked.
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                if (LogManager.IsInitialized)
+                    LogManager.GetLogger("CodeAlta.Credentials").Warn($"Initial vault refresh failed: {exception.Message}");
+            }
+        }, CancellationToken.None);
+
     private async ValueTask DisposeCommandsAndRuntimeAsync()
     {
+        // Stop any background startup scratchpad cleanup and join its worker so its handles and ownership hold unwind cleanly.
+        if (_scratchpadCleanupCts is { } scratchpadCts)
+        {
+            _scratchpadCleanupCts = null;
+            try { scratchpadCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+            if (_scratchpadCleanupTask is { } scratchpadTask)
+            {
+                _scratchpadCleanupTask = null;
+                try { await scratchpadTask.ConfigureAwait(false); }
+                catch (Exception) { }
+            }
+            scratchpadCts.Dispose();
+        }
+        if (_credentialsRefreshCts is { } credentialsCts)
+        {
+            _credentialsRefreshCts = null;
+            try { credentialsCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+            credentialsCts.Dispose();
+        }
         // The scripts stop first: their calls run on the sessions that close next.
         await CodeModeRuns.DisposeAsync().ConfigureAwait(false);
         if (_codeModeAgents.IsValueCreated) await _codeModeAgents.Value.DisposeAsync().ConfigureAwait(false);

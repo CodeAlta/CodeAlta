@@ -247,6 +247,27 @@ public sealed class DesktopStartupTests
         Assert.AreEqual($"CodeAlta could not start: The folder cannot be read. The log is in {logs}.", text);
     }
 
+    [TestMethod]
+    public void WindowsWebViewBrowserArguments_ProvidesOneAuthFlagsUnlessOverridden()
+    {
+        var defaults = DesktopApplication.WindowsWebViewBrowserArguments(null);
+        Assert.IsNotNull(defaults);
+        StringAssert.Contains(defaults, "--enable-features=msLazyLoadOneAuthInWebView");
+        StringAssert.Contains(defaults, "msForceOneAuthWAM");
+        StringAssert.Contains(defaults, "msLoadOneAuthInBackground");
+
+        Assert.AreEqual(defaults, DesktopApplication.WindowsWebViewBrowserArguments("   "));
+        Assert.IsNull(DesktopApplication.WindowsWebViewBrowserArguments("--remote-debugging-port=9222"));
+    }
+
+    [TestMethod]
+    public async Task DesktopRpcWarmup_WarmsMetadataConcurrentlyWithoutError()
+    {
+        await DesktopRpcWarmup.WarmCoreAsync();
+        var bootJson = JsonSerializer.Serialize(new BootStatus("owned-text-only", "CodeAlta", "1.0.0", true), DesktopJsonContext.Default.BootStatus);
+        StringAssert.Contains(bootJson, "CodeAlta");
+    }
+
     private static NeoDecisionAction Decide(Uri uri, bool mainFrame = true, bool userInitiated = false, NeoNavigationKind kind = NeoNavigationKind.NewDocument) =>
         DesktopApplication.DecideNavigation(new NeoNavigationRequest(uri, mainFrame, userInitiated) { Kind = kind }).Action;
 }

@@ -393,6 +393,13 @@ public sealed class CodeAltaHostOptions
     public bool WaitForVaultProviders { get; init; }
 
     /// <summary>
+    /// Gets whether the initial read of configured credential vaults runs in the background instead of blocking host creation.
+    /// Only for a host that sets <see cref="WaitForVaultProviders"/> and re-registers waiting providers when
+    /// <see cref="CodeAlta.Credentials.CredentialBroker.Changed"/> fires.
+    /// </summary>
+    public bool DeferVaultRefresh { get; init; }
+
+    /// <summary>
     /// Gets what makes the waiter of such providers over the credential broker of the host, for a host that words what they
     /// wait for or asks for a vault in its own way (the command line); null for the waiter of CodeAlta Desktop when
     /// <see cref="WaitForVaultProviders"/> is set, and for none otherwise. The same condition applies: the host registers the

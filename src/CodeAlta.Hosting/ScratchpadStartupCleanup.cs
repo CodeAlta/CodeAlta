@@ -4,7 +4,7 @@ using CodeAlta.Catalog.Storage;
 
 namespace CodeAlta.Hosting;
 
-/// <summary>Owns one background cleanup pass and the barrier preceding runnable host construction.</summary>
+/// <summary>Owns the instance's one background startup scratchpad cleanup pass.</summary>
 /// <remarks>
 /// Only trusted host composition supplies the profile and its acquired instance guard. Cancellation
 /// requests stop between filesystem operations, but every caller joins the original worker. There

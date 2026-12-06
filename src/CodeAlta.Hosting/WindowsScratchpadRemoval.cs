@@ -162,7 +162,11 @@ internal static class WindowsScratchpadRemoval
                 try
                 {
                     frame.Entries ??= new FileSystemEnumerable<ScratchpadEntry>(frame.Path,
-                        static (ref FileSystemEntry value) => new(value.ToFullPath(), value.IsDirectory),
+                        static (ref FileSystemEntry value) => new(
+                            value.ToFullPath(),
+                            value.IsDirectory,
+                            (value.Attributes & FileAttributes.ReparsePoint) != 0,
+                            Math.Max(value.CreationTimeUtc.ToFileTime(), value.LastWriteTimeUtc.ToFileTime())),
                         new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = false }).GetEnumerator();
                     if (frame.Entries.MoveNext()) entry = frame.Entries.Current;
                 }
@@ -194,22 +198,32 @@ internal static class WindowsScratchpadRemoval
                     continue;
                 }
 
-                SafeFileHandle? handle = null;
                 var discovered = entry.Value;
                 // Counts describe examined entries, even when opening a locked/linked entry fails.
                 // Deletion still relies exclusively on the pinned handle's attributes below.
                 if (discovered.IsDirectory) result.ProcessedDirectories++;
                 else result.ProcessedFiles++;
+                // Recent ordinary files are kept untouched: skipping CreateFile(DeleteAccess) avoids thousands of
+                // unnecessary opens/AV scans when nothing is old, and avoids sharing conflicts with live sessions.
+                if (!discovered.IsDirectory && !discovered.IsReparsePoint && discovered.LastChangedFileTime >= cutoff)
+                {
+                    frame.Keep = true;
+                    result.ReportProgress();
+                    continue;
+                }
+                SafeFileHandle? handle = null;
                 try
                 {
                     beforeOpen?.Invoke(discovered.Path);
-                    handle = Open(discovered.Path, delete: true);
+                    var keepDirectory = discovered.IsDirectory && !discovered.IsReparsePoint && discovered.LastChangedFileTime >= cutoff;
+                    handle = Open(discovered.Path, delete: !keepDirectory);
                     var attributes = Attributes(handle);
                     if ((attributes & ReparseAttribute) != 0) { result.Skip("linked-entry"); continue; }
                     // Read before any child goes: removing a child changes the time of its directory.
-                    var recent = LastChanged(handle) >= cutoff;
+                    var recent = keepDirectory || LastChanged(handle) >= cutoff;
                     if ((attributes & DirectoryAttribute) != 0)
                     {
+                        // Keep the directory handle pinned until its children finish; frame.Keep prevents deletion when recent.
                         frames.Push(new DirectoryFrame(discovered.Path, handle) { Keep = recent });
                         handle = null;
                     }
@@ -251,7 +265,7 @@ internal static class WindowsScratchpadRemoval
         public void Dispose() { try { Entries?.Dispose(); } finally { Handle?.Dispose(); } }
     }
 
-    private readonly record struct ScratchpadEntry(string Path, bool IsDirectory);
+    private readonly record struct ScratchpadEntry(string Path, bool IsDirectory, bool IsReparsePoint, long LastChangedFileTime);
 
     private static SafeFileHandle OpenDirectory(string path, CancellationToken cancellationToken)
     {
