@@ -73,6 +73,25 @@ A session lists its [sub-agents](../sessions/delegation.md#sub-agents) under it.
 
 **From Claude Code (N)**, at the end of a project, and **From Claude Code, no project (N)**, after the projects, list the Claude Code conversations started in VS Code or a terminal. Drag one onto a project to continue it there. See [Claude Code sessions](../sessions/claude-code.md).
 
+### Card view
+
+In CodeAlta Desktop, click the **Card view** button in the Explorer header to switch between the project tree and a compact, flattened feed of all sessions across every project and **Chats**, ordered with the most recent activity at the top. Active, waiting, unread, and selected cards stand out while idle cards dim, and running cards stay steady under the pointer until activity settles.
+
+- **Projects and labels at a glance:** top-level cards fold their project and [labels](../labels.md) into the card with an integrated colored strip along the left edge and compact pills. Sub-session cards stay quiet without labels or color strips.
+- **Provider and model icons:** each card shows the provider and model icons, a compact model name, and the reasoning effort.
+- **Collapsible sub-sessions:** sub-sessions start collapsed under a summary bar with status dots and active, waiting, or failed counts. Click the bar (or press `Right` / `Left` on the card) to expand or collapse nested sub-session cards; **Collapse all** closes them all.
+- **Quick new session:** click the **New session** button in the header to open a quick popup preselected to the current session's project (or switch to another project or **Chats**), or choose **New session in …** from any card's menu.
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-explorer-cards.webp" alt="CodeAlta Desktop Explorer in compact card view showing sessions across CodeAlta, markdig, SharpYaml, scriban and Chats with colored label strips, provider and model icons, and collapsed and expanded sub-sessions" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Card view flattens sessions across projects and Chats with integrated label color strips, provider and model icons, and collapsible sub-sessions.</figcaption>
+</figure>
+
+<figure class="alta-figure my-4" style="max-width: 34rem;">
+  <img src="{{site.basepath}}/img/alta-desktop-explorer-cards-new.webp" alt="The New session quick popup opened from the card-view header with the current project preselected" loading="lazy">
+  <figcaption class="small text-secondary mt-2">The quick New session popup opens beside the card view with the current project preselected.</figcaption>
+</figure>
+
 ## Search
 
 Press `Ctrl+P` to search and run any command. In CodeAlta Desktop, `Ctrl+P` or the search icon of the title bar searches:
