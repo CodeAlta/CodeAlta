@@ -4776,8 +4776,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       const plugin = resolved.command || resolved.chord ? null : resolvePluginKey(event, chorded, focus, pluginShortcuts.current.keys);
       if (plugin) { event.preventDefault(); event.stopPropagation(); pluginShortcuts.current.run(plugin.id); return; }
       if (!resolved.handled) return;
-      // A key whose command has nothing to act on now is the editor's: F3 goes to the next match of its search.
-      if (editing && resolved.command && !chorded && !commandAvailable(resolved.command)) return;
+      // A key whose command has nothing to act on now (or belongs to the focused editor, like Alt+= for equations) is the editor's.
+      if (editing && resolved.command && !chorded && (!commandAvailable(resolved.command) || resolved.command === "insertEquation")) return;
       event.preventDefault(); event.stopPropagation();
       if (resolved.command === "switchTabs") tabSwitcher.current?.step(event.shiftKey ? -1 : 1);
       else if (resolved.command) runCommand(resolved.command);

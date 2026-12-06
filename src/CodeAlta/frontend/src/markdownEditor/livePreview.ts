@@ -788,11 +788,11 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
           return false;
         }
 
-        // Backslash escape (`\*`) — never hide escapes inside display or inline math (`\,`, `\\`, `\{`)
+        // Backslash escape (`\*`) — never hide escapes inside display or inline math (`\,`, `\\`, `\{`, `\(`)
         if (name === "Escape" && nTo - nFrom === 2) {
           if (overlapsAny(nFrom, nTo, displayMathRanges)) return false;
           const escapeLine = doc.lineAt(nFrom);
-          if (escapeLine.text.includes("$")) {
+          if (escapeLine.text.includes("$") || escapeLine.text.includes("\\(") || escapeLine.text.includes("\\ce{") || escapeLine.text.includes("\\pu{")) {
             const lineMaths = findInlineMathInLine(escapeLine.text, escapeLine.from, excludedInline);
             if (lineMaths.some(m => nFrom >= m.from && nTo <= m.to)) return false;
           }
@@ -815,15 +815,17 @@ function buildLivePreviewDecorations(view: EditorView): DecorationSet {
       if (overlapsAny(line.from, line.to, fencedRanges) || overlapsAny(line.from, line.to, tableRanges)) continue;
       if (frontMatter && line.from >= frontMatter.from && line.to <= frontMatter.to) continue;
 
-      if (line.text.includes("$")) {
+      if (line.text.includes("$") || line.text.includes("\\(") || line.text.includes("\\ce{") || line.text.includes("\\pu{")) {
         const inlineMaths = findInlineMathInLine(line.text, line.from, excludedInline);
         const mathReady = Boolean(loadedMath());
         for (const m of inlineMaths) {
           const active = !readMode && isRangeActive(selection, m.from, m.to);
           if (active) {
-            addMark(entries, m.from, m.from + 1, "cm-md-syntax-muted");
-            addMark(entries, m.from + 1, m.to - 1, "cm-md-math-source");
-            addMark(entries, m.to - 1, m.to, "cm-md-syntax-muted");
+            const openLen = m.openLen ?? 1;
+            const closeLen = m.closeLen ?? 1;
+            if (openLen > 0) addMark(entries, m.from, m.from + openLen, "cm-md-syntax-muted");
+            addMark(entries, m.from + openLen, m.to - closeLen, "cm-md-math-source");
+            if (closeLen > 0) addMark(entries, m.to - closeLen, m.to, "cm-md-syntax-muted");
           } else {
             addReplace(entries, doc, m.from, m.to, new InlineMathWidget(m.formula, mathReady));
           }

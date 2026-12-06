@@ -1,13 +1,12 @@
 import { lazy, Suspense, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { EquationDraft } from "./EquationEditor";
-import { equationText, mathSpanAt, type MathSpan } from "./markdownMath";
+import { equationKey, equationText, mathSpanAt, type MathSpan } from "./markdownMath";
 import { monaco } from "./monaco/monacoEnvironment";
 
 // The equation editor and MathLive are loaded the first time an equation is written.
 const EquationEditor = lazy(() => import("./EquationEditor"));
 
-/** The key of the equation editor: Word's, Alt+=; on macOS Option+= types ≠, and Ctrl+Alt+= takes its place. */
-export const equationKey = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac") ? "Ctrl+Alt+=" : "Alt+=";
+export { equationKey };
 
 /** {@link equationKey} as a keybinding of Monaco. */
 export const equationKeybinding = () => (equationKey === "Alt+=" ? 0 : monaco.KeyMod.WinCtrl) | monaco.KeyMod.Alt | monaco.KeyCode.Equal;

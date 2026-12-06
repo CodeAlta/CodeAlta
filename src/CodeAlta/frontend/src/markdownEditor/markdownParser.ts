@@ -23,18 +23,22 @@ export type FrontMatterBlock = Readonly<{
   summary: string;
 }>;
 
-/** Parsed display math block (`$$ ... $$`). */
+/** Parsed display math block (`$$ ... $$`, `\[ ... \]`, or a LaTeX display environment). */
 export type MathBlockRange = Readonly<{
   from: number;
   to: number;
   formula: string;
+  open?: string;
+  close?: string;
 }>;
 
-/** Parsed inline math span (`$...$`). */
+/** Parsed inline math span (`$...$`, `\(...\)`, or bare `\ce{...}` / `\pu{...}`). */
 export type InlineMathRange = Readonly<{
   from: number;
   to: number;
   formula: string;
+  openLen?: number;
+  closeLen?: number;
 }>;
 
 /** Parsed footnote reference (`[^id]`). */
@@ -128,53 +132,100 @@ export function findFrontMatter(doc: Text): FrontMatterBlock | null {
   return null;
 }
 
+const DISPLAY_MATH_ENVIRONMENTS: ReadonlySet<string> = new Set([
+  "equation", "equation*", "align", "align*", "alignat", "alignat*",
+  "gather", "gather*", "multline", "multline*", "flalign", "flalign*", "CD",
+]);
+
 /**
- * Scans the document for `$$ ... $$` display math blocks (multi-line or single-line `$$formula$$`),
- * skipping any ranges inside `excluded` (such as fenced code blocks and front matter).
+ * Scans the document for display math blocks (`$$ ... $$`, `\[ ... \]`, and standalone LaTeX display environments
+ * such as `\begin{align}...\end{align}`), skipping any ranges inside `excluded` (fenced code blocks, front matter).
  */
 export function findDisplayMathBlocks(doc: Text, excluded: readonly SourceRange[]): MathBlockRange[] {
   const results: MathBlockRange[] = [];
-  let openLineNo = -1;
-  let openFrom = -1;
-  let openIndent = "";
+  let openState: { kind: "$$" | "\\[" | "env"; lineNo: number; from: number; indent: string; close: string } | null = null;
 
   for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
     const line = doc.line(lineNo);
     if (overlapsAny(line.from, line.to, excluded)) {
-      openLineNo = -1;
+      openState = null;
       continue;
     }
     const text = line.text;
     const trimmed = text.trim();
 
-    if (openLineNo === -1) {
+    if (openState === null) {
       // Single-line display math: `$$...$$`
       if (trimmed.length >= 5 && trimmed.startsWith("$$") && trimmed.endsWith("$$")) {
         const inner = trimmed.slice(2, -2).trim();
         if (inner.length > 0 && !inner.includes("$$")) {
-          results.push({ from: line.from, to: line.to, formula: inner });
+          results.push({ from: line.from, to: line.to, formula: inner, open: "$$", close: "$$" });
+          continue;
+        }
+      }
+      // Single-line bracket display math: `\[...\]`
+      if (trimmed.length >= 5 && trimmed.startsWith("\\[") && trimmed.endsWith("\\]")) {
+        const inner = trimmed.slice(2, -2).trim();
+        if (inner.length > 0 && !inner.includes("\\]")) {
+          results.push({ from: line.from, to: line.to, formula: inner, open: "\\[", close: "\\]" });
           continue;
         }
       }
       // Opening fence `$$` on its own line (optionally indented up to 3 spaces)
-      const openMatch = /^([ ]{0,3})\$\$\s*$/.exec(text);
-      if (openMatch) {
-        openLineNo = lineNo;
-        openFrom = line.from;
-        openIndent = openMatch[1]!;
+      const openDollar = /^([ ]{0,3})\$\$\s*$/.exec(text);
+      if (openDollar) {
+        openState = { kind: "$$", lineNo, from: line.from, indent: openDollar[1]!, close: "$$" };
+        continue;
       }
-    } else {
+      // Opening fence `\[` on its own line (optionally indented up to 3 spaces)
+      const openBracket = /^([ ]{0,3})\\\[\s*$/.exec(text);
+      if (openBracket) {
+        openState = { kind: "\\[", lineNo, from: line.from, indent: openBracket[1]!, close: "\\]" };
+        continue;
+      }
+      // Standalone LaTeX display environment (`\begin{align}...\end{align}`)
+      const openEnv = /^([ ]{0,3})\\begin\{([a-zA-Z]+\*?)\}/.exec(text);
+      if (openEnv && DISPLAY_MATH_ENVIRONMENTS.has(openEnv[2]!)) {
+        const closeTag = `\\end{${openEnv[2]!}}`;
+        const closeIdx = trimmed.indexOf(closeTag);
+        if (closeIdx >= 0 && !trimmed.slice(closeIdx + closeTag.length).trim()) {
+          results.push({ from: line.from, to: line.to, formula: trimmed, open: "", close: "" });
+          continue;
+        }
+        openState = { kind: "env", lineNo, from: line.from, indent: openEnv[1]!, close: closeTag };
+      }
+    } else if (openState.kind === "$$") {
       const closeMatch = /^([ ]{0,3})\$\$\s*$/.exec(text);
-      if (closeMatch && closeMatch[1]!.length <= openIndent.length + 3) {
-        const startOfBody = doc.line(openLineNo).to + 1;
+      if (closeMatch && closeMatch[1]!.length <= openState.indent.length + 3) {
+        const startOfBody = doc.line(openState.lineNo).to + 1;
         const formula = startOfBody <= line.from
           ? doc.sliceString(startOfBody, line.from).trim()
           : "";
         if (formula.length > 0) {
-          results.push({ from: openFrom, to: line.to, formula });
+          results.push({ from: openState.from, to: line.to, formula, open: "$$", close: "$$" });
         }
-        openLineNo = -1;
-        openFrom = -1;
+        openState = null;
+      }
+    } else if (openState.kind === "\\[") {
+      const closeMatch = /^([ ]{0,3})\\\]\s*$/.exec(text);
+      if (closeMatch && closeMatch[1]!.length <= openState.indent.length + 3) {
+        const startOfBody = doc.line(openState.lineNo).to + 1;
+        const formula = startOfBody <= line.from
+          ? doc.sliceString(startOfBody, line.from).trim()
+          : "";
+        if (formula.length > 0) {
+          results.push({ from: openState.from, to: line.to, formula, open: "\\[", close: "\\]" });
+        }
+        openState = null;
+      }
+    } else {
+      const closeIdx = trimmed.indexOf(openState.close);
+      if (closeIdx >= 0 && !trimmed.slice(closeIdx + openState.close.length).trim()) {
+        const formula = doc.sliceString(openState.from, line.to).trim();
+        if (formula.length > 0) {
+          results.push({ from: openState.from, to: line.to, formula, open: "", close: "" });
+        }
+        openState = null;
       }
     }
   }
@@ -182,8 +233,8 @@ export function findDisplayMathBlocks(doc: Text, excluded: readonly SourceRange[
 }
 
 /**
- * Finds Pandoc/KaTeX-style inline math `$...$` on a single line while skipping escaped `\$`,
- * currency amounts (`$5 and $10`), and any `excluded` ranges (inline code, links, etc.).
+ * Finds Pandoc/KaTeX-style inline math (`$...$`, `\(...\)`, and bare `\ce{...}` / `\pu{...}`) on a single line
+ * while skipping escaped delimiters, currency amounts (`$5 and $10`), and any `excluded` ranges.
  */
 export function findInlineMathInLine(
   lineText: string,
@@ -196,6 +247,64 @@ export function findInlineMathInLine(
 
   while (i < len) {
     if (lineText[i] === "\\") {
+      // Inline LaTeX `\(...\)`
+      if (lineText[i + 1] === "(") {
+        const startAbs = lineFrom + i;
+        if (!overlapsAny(startAbs, startAbs + 2, excluded)) {
+          let j = i + 2;
+          let foundClose = -1;
+          while (j < len) {
+            if (lineText[j] === "\\") {
+              if (lineText[j + 1] === ")") {
+                foundClose = j;
+                break;
+              }
+              j += 2;
+              continue;
+            }
+            j++;
+          }
+          if (foundClose > i + 2) {
+            const endAbs = lineFrom + foundClose + 2;
+            if (!overlapsAny(startAbs, endAbs, excluded)) {
+              const formula = lineText.slice(i + 2, foundClose);
+              if (formula.trim().length > 0) {
+                results.push({ from: startAbs, to: endAbs, formula, openLen: 2, closeLen: 2 });
+                i = foundClose + 2;
+                continue;
+              }
+            }
+          }
+        }
+      }
+      // Bare chemistry `\ce{...}` or `\pu{...}`
+      if ((lineText.startsWith("\\ce{", i) || lineText.startsWith("\\pu{", i))
+        && (i === 0 || !/[A-Za-z\\]/.test(lineText[i - 1]!))) {
+        const startAbs = lineFrom + i;
+        if (!overlapsAny(startAbs, startAbs + 4, excluded)) {
+          let depth = 0;
+          let endIdx = -1;
+          for (let j = i + 3; j < len; j++) {
+            if (lineText[j] === "\\") {
+              j++;
+              continue;
+            }
+            if (lineText[j] === "{") depth++;
+            else if (lineText[j] === "}" && --depth === 0) {
+              endIdx = j + 1;
+              break;
+            }
+          }
+          if (endIdx > i + 4) {
+            const endAbs = lineFrom + endIdx;
+            if (!overlapsAny(startAbs, endAbs, excluded)) {
+              results.push({ from: startAbs, to: endAbs, formula: lineText.slice(i, endIdx), openLen: 0, closeLen: 0 });
+              i = endIdx;
+              continue;
+            }
+          }
+        }
+      }
       i += 2;
       continue;
     }
@@ -254,7 +363,7 @@ export function findInlineMathInLine(
       const endAbs = lineFrom + foundClose + 1;
       if (!overlapsAny(startAbs, endAbs, excluded)) {
         const formula = lineText.slice(i + 1, foundClose);
-        results.push({ from: startAbs, to: endAbs, formula });
+        results.push({ from: startAbs, to: endAbs, formula, openLen: 1, closeLen: 1 });
         i = foundClose + 1;
         continue;
       }

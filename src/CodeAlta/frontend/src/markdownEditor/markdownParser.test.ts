@@ -38,7 +38,7 @@ test("findFrontMatter detects valid YAML front matter and ignores horizontal rul
   assert.equal(findFrontMatter(hrOnly), null);
 });
 
-test("findDisplayMathBlocks parses multi-line and single-line display math while skipping code fences", () => {
+test("findDisplayMathBlocks parses multi-line, single-line, bracket, and LaTeX environment display math while skipping code fences", () => {
   const doc = Text.of([
     "Intro",
     "$$",
@@ -52,21 +52,37 @@ test("findDisplayMathBlocks parses multi-line and single-line display math while
     "```",
     "",
     "$$E = mc^2$$",
+    "",
+    "\\[",
+    "\\nabla \\cdot E = \\frac{\\rho}{\\varepsilon_0}",
+    "\\]",
+    "",
+    "\\begin{align}",
+    "a &= b + c",
+    "\\end{align}",
   ]);
   const fenceFrom = doc.line(6).from;
   const fenceTo = doc.line(10).to;
   const blocks = findDisplayMathBlocks(doc, [{ from: fenceFrom, to: fenceTo }]);
-  assert.equal(blocks.length, 2);
+  assert.equal(blocks.length, 4);
   assert.equal(blocks[0]!.formula, "\\int_0^1 x^2 dx = \\frac{1}{3}");
   assert.equal(blocks[1]!.formula, "E = mc^2");
+  assert.equal(blocks[2]!.formula, "\\nabla \\cdot E = \\frac{\\rho}{\\varepsilon_0}");
+  assert.equal(blocks[2]!.open, "\\[");
+  assert.equal(blocks[3]!.formula, "\\begin{align}\na &= b + c\n\\end{align}");
+  assert.equal(blocks[3]!.open, "");
 });
 
-test("findInlineMathInLine distinguishes LaTeX formulas from currency and escapes", () => {
-  const line = "Cost is $5 or $10, escaped \\$x\\$, formula $O(n \\log n)$ and $a + b$.";
+test("findInlineMathInLine distinguishes LaTeX formulas, parens, and chemistry from currency and escapes", () => {
+  const line = "Cost is $5 or $10, escaped \\$x\\$, formula $O(n \\log n)$, paren \\(a + b\\), and \\ce{2H2 + O2 -> 2H2O}.";
   const spans = findInlineMathInLine(line, 100, []);
-  assert.equal(spans.length, 2);
+  assert.equal(spans.length, 3);
   assert.equal(spans[0]!.formula, "O(n \\log n)");
+  assert.equal(spans[0]!.openLen, 1);
   assert.equal(spans[1]!.formula, "a + b");
+  assert.equal(spans[1]!.openLen, 2);
+  assert.equal(spans[2]!.formula, "\\ce{2H2 + O2 -> 2H2O}");
+  assert.equal(spans[2]!.openLen, 0);
   assert.equal(spans[0]!.from, 100 + line.indexOf("$O("));
 });
 

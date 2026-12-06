@@ -82,6 +82,38 @@ const fixture = {
   revealLine(line: number) {
     handle?.revealLine(line);
   },
+  editEquation() {
+    handle?.editEquation();
+  },
+  equationDialog() {
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.equation-editor-dialog");
+    if (!dialog?.open) return null;
+    const field = dialog.querySelector<HTMLElement & { value?: string }>("math-field");
+    const source = dialog.querySelector<HTMLTextAreaElement>(".equation-editor-source textarea");
+    const actions = Array.from(dialog.querySelectorAll<HTMLButtonElement>(".equation-editor-actions button"));
+    const displayChecked = dialog.querySelector<HTMLButtonElement>('.equation-editor-actions [role="radio"][aria-checked="true"]')?.textContent?.trim() ?? null;
+    return {
+      open: dialog.open,
+      title: dialog.querySelector("#equation-editor-title")?.textContent ?? "",
+      field: field?.value ?? null,
+      source: source?.value ?? null,
+      mode: displayChecked,
+      action: actions.at(-1)?.textContent?.trim() ?? null,
+    };
+  },
+  writeEquation(tex: string) {
+    const field = document.querySelector<HTMLElement & { value?: string }>("dialog.equation-editor-dialog math-field");
+    if (!field) return;
+    field.value = tex;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  },
+  setEquationMode(mode: "Inline" | "Display") {
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("dialog.equation-editor-dialog .equation-editor-actions button"));
+    buttons.find(btn => btn.textContent?.trim() === mode)?.click();
+  },
+  submitEquation() {
+    Array.from(document.querySelectorAll<HTMLButtonElement>("dialog.equation-editor-dialog .equation-editor-actions button")).at(-1)?.click();
+  },
   clear() {
     flushSync(() => root.render(null));
   },

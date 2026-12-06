@@ -4,6 +4,7 @@ import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemir
 import type { ReactNode } from "react";
 import { isVegaLiteLanguage } from "../vegaLite/vegaLite";
 import { markdownLinkHandlerFacet, markdownReadModeFacet, pointerSelectingField } from "./livePreview";
+import { markdownEquationHandlerFacet } from "./markdownEquation";
 import {
   findDisplayMathBlocks,
   findFrontMatter,
@@ -315,6 +316,8 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
             ).attachRegistry(registry);
             entries.push({ from, to, deco: Decoration.replace({ widget, block: true }) });
           } else if (info.language === "math" || info.language === "latex" || info.language === "tex") {
+            const openLine = doc.lineAt(from).text;
+            const closeLine = doc.lineAt(to).text;
             const widget = new ReactPortalBlockWidget(
               `fmath:${from}`,
               `fmath:${from}:${to}:${info.code}:${readOnly}`,
@@ -323,6 +326,16 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
                   formula={info.code}
                   readOnly={readOnly}
                   onEditSource={() => focusRange(view, editPos)}
+                  onEditEquation={() => {
+                    view.state.facet(markdownEquationHandlerFacet)?.({
+                      from,
+                      to,
+                      tex: info.code,
+                      display: true,
+                      span: null,
+                      fence: { openLine, closeLine },
+                    });
+                  }}
                 />
               ),
             ).attachRegistry(registry);
@@ -472,12 +485,14 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
     },
   });
 
-  // 3. Display Math blocks (`$$ ... $$`)
+  // 3. Display Math blocks (`$$ ... $$`, `\[ ... \]`, and display LaTeX environments)
   const mathBlocks = findDisplayMathBlocks(doc, [...fencedRanges, ...excludedRanges]);
   for (const mb of mathBlocks) {
     if (overlapsAny(mb.from, mb.to, excludedRanges)) continue;
     const active = !readMode && isRangeActive(selection, mb.from, mb.to);
     if (!active) {
+      const open = mb.open ?? "$$";
+      const close = mb.close ?? "$$";
       const widget = new ReactPortalBlockWidget(
         `math:${mb.from}`,
         `math:${mb.from}:${mb.to}:${mb.formula}:${readOnly}`,
@@ -486,6 +501,15 @@ function buildRichBlockDecorations(state: EditorState): DecorationSet {
             formula={mb.formula}
             readOnly={readOnly}
             onEditSource={() => focusRange(view, mb.from)}
+            onEditEquation={() => {
+              view.state.facet(markdownEquationHandlerFacet)?.({
+                from: mb.from,
+                to: mb.to,
+                tex: mb.formula,
+                display: true,
+                span: { start: mb.from, end: mb.to, tex: mb.formula, display: true, open, close, closed: true },
+              });
+            }}
           />
         ),
       ).attachRegistry(registry);

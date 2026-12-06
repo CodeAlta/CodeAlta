@@ -5,6 +5,9 @@ import type { MarkdownIt, StateBlock, StateInline } from "markdown-it";
 // The rules of `$` are Pandoc's, as `@mdit/plugin-tex` (MIT) writes them: `$5 and $10` or `$HOME` stay text. A display
 // block that is not closed stays text: a message being written does not show half a formula.
 
+/** The key of the equation editor: Word's, Alt+=; on macOS Option+= types ≠, and Ctrl+Alt+= takes its place. */
+export const equationKey = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac") ? "Ctrl+Alt+=" : "Alt+=";
+
 /** The environments of LaTeX that are display math by themselves, written alone on their lines. */
 const displayEnvironments: ReadonlySet<string> = new Set(["equation", "equation*", "align", "align*", "alignat", "alignat*",
   "gather", "gather*", "multline", "multline*", "flalign", "flalign*", "CD"]);

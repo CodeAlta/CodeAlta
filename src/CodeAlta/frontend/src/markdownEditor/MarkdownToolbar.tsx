@@ -3,6 +3,7 @@ import { Button, InputGroup, Menu, MenuItem, PopoverNext, Tooltip } from "@bluep
 import { redo, undo } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import { AppIcon } from "../AppIcon";
+import { equationKey } from "../markdownMath";
 import {
   insertAlertBlock,
   insertCodeBlock,
@@ -26,6 +27,7 @@ export type MarkdownToolbarProps = Readonly<{
   showModeToggle?: boolean;
   onToggleMode?: () => void;
   onOpenSearch?: () => void;
+  onOpenEquation?: () => void;
   trailing?: ReactNode;
 }>;
 
@@ -44,6 +46,7 @@ export function MarkdownToolbar({
   showModeToggle = false,
   onToggleMode,
   onOpenSearch,
+  onOpenEquation,
   trailing,
 }: MarkdownToolbarProps) {
   const [tableHover, setTableHover] = useState<{ rows: number; cols: number }>({ rows: 2, cols: 3 });
@@ -352,14 +355,19 @@ export function MarkdownToolbar({
               />
             </Tooltip>
 
-            <Tooltip content="Insert math equation">
+            <Tooltip content={formatting.inMath ? `Edit equation (${equationKey})` : `Insert equation (${equationKey})`}>
               <Button
                 size="small"
                 minimal
+                active={formatting.inMath}
+                aria-pressed={formatting.inMath}
                 icon={<AppIcon name="sigma" size={13} />}
-                aria-label="Insert math equation"
+                aria-label={formatting.inMath ? "Edit equation" : "Insert equation"}
                 disabled={disabled}
-                onClick={() => run(insertMathBlock())}
+                onClick={() => {
+                  if (onOpenEquation) onOpenEquation();
+                  else run(insertMathBlock());
+                }}
               />
             </Tooltip>
 

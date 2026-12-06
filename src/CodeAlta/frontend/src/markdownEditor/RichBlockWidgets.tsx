@@ -6,6 +6,7 @@ import { diagramAppearance, diagrams } from "../diagrams";
 import { frontMatterEntries } from "../markdown";
 import { MarkdownChartDataContext, MarkdownContent, MarkdownImagesContext, MarkdownLinkScopeContext } from "../MarkdownContent";
 import { markdownHrefKind } from "../markdownLinks";
+import { equationKey } from "../markdownMath";
 import { loadedMath, loadMath } from "../math";
 import { appearanceKey, subscribeAppearance } from "../shellColors";
 import { charts, vegaLiteAppearance, type ChartData } from "../vegaLite/vegaLite";
@@ -129,15 +130,17 @@ export function VegaLiteBlockWidget({
   );
 }
 
-/** Display math (`$$ ... $$`) widget rendered via KaTeX. Click to edit raw LaTeX. */
+/** Display math (`$$ ... $$`, `\[ ... \]`, or ```` ```math ````) widget rendered via KaTeX. Click to edit in the visual equation editor. */
 export function MathBlockWidget({
   formula,
   readOnly,
   onEditSource,
+  onEditEquation,
 }: Readonly<{
   formula: string;
   readOnly: boolean;
   onEditSource: () => void;
+  onEditEquation?: () => void;
 }>) {
   const [tick, setTick] = useState(0);
   const mathLib = loadedMath();
@@ -161,11 +164,22 @@ export function MathBlockWidget({
       className="ca-md-block-widget ca-md-math-block-widget"
       role="region"
       aria-label="Math equation"
-      onClick={() => { if (!readOnly) onEditSource(); }}
+      onClick={() => {
+        if (readOnly) return;
+        if (onEditEquation) onEditEquation();
+        else onEditSource();
+      }}
     >
       {!readOnly && (
         <div className="ca-md-block-widget-bar" onClick={e => e.stopPropagation()}>
-          <Button size="small" minimal icon={<AppIcon name="code" size={12} />} text="Edit" onClick={onEditSource} />
+          {onEditEquation && (
+            <Tooltip content={`Edit equation (${equationKey})`}>
+              <Button size="small" minimal icon={<AppIcon name="sigma" size={12} />} text="Edit" onClick={onEditEquation} />
+            </Tooltip>
+          )}
+          <Tooltip content="Edit LaTeX source">
+            <Button size="small" minimal icon={<AppIcon name="code" size={12} />} text={onEditEquation ? "Source" : "Edit"} onClick={onEditSource} />
+          </Tooltip>
         </div>
       )}
       {renderedHtml ? (

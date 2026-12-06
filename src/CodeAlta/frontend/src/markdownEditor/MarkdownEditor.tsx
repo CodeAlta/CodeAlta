@@ -1,11 +1,13 @@
-import { useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { lazy, Suspense, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorSelection, EditorState, Prec, Text, Transaction } from "@codemirror/state";
 import { drawSelection, dropCursor, EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
+import type { EquationDraft } from "../EquationEditor";
 import { MarkdownLinksContext, MarkdownLinkScopeContext } from "../MarkdownContent";
 import type { MarkdownLinkScope } from "../markdownLinks";
+import { useShellLanguage } from "../shellLanguage";
 import { livePreviewExtension, markdownLinkHandlerFacet, markdownReadModeFacet } from "./livePreview";
 import {
   getActiveFormattingState,
@@ -18,11 +20,29 @@ import {
   tryPasteUrlAsLink,
   type ActiveFormattingState,
 } from "./markdownCommands";
+import {
+  applyMarkdownEquation,
+  equationCmKey,
+  findMarkdownMathAt,
+  markdownEquationHandlerFacet,
+  markdownMathPreviewExtension,
+  type MarkdownMathTarget,
+} from "./markdownEquation";
 import { createMarkdownLanguage, findFrontMatter } from "./markdownParser";
 import { WidgetPortalRegistry } from "./portalRegistry";
 import { richBlocksExtension } from "./richBlocks";
 import { MarkdownToc } from "./MarkdownToc";
 import { MarkdownToolbar } from "./MarkdownToolbar";
+
+// MathLive and the visual equation editor are loaded on first use.
+const EquationEditor = lazy(() => import("../EquationEditor"));
+
+type ActiveEquation = Readonly<{
+  draft: EquationDraft;
+  from: number;
+  to: number;
+  target: MarkdownMathTarget | null;
+}>;
 
 /** Imperative handle exposed by `<MarkdownEditor>` for host panels (ProjectEditor, Artboards). */
 export type MarkdownEditorHandle = Readonly<{
@@ -35,6 +55,8 @@ export type MarkdownEditorHandle = Readonly<{
   setScrollTop: (top: number) => void;
   /** Scrolls the editor smoothly to a 1-based line number and places the cursor there. */
   revealLine: (line: number) => void;
+  /** Opens the visual MathLive equation editor on the formula at the caret, or to insert a new equation. */
+  editEquation: () => void;
 }>;
 
 export type MarkdownEditorProps = Readonly<{
@@ -89,6 +111,7 @@ const EMPTY_FORMATTING: ActiveFormattingState = {
   blockquote: false,
   codeBlock: false,
   inTable: false,
+  inMath: false,
 };
 
 /** Normalizes CRLF/CR to LF for CodeMirror's internal document buffer. */
@@ -143,6 +166,7 @@ export function MarkdownEditor({
   onCursorChange,
   scale,
 }: MarkdownEditorProps) {
+  const { t } = useShellLanguage();
   const hostLinks = useContext(MarkdownLinksContext);
   const hostScope = useContext(MarkdownLinkScopeContext);
   const effectiveScope = linkScope ?? hostScope;
@@ -154,6 +178,7 @@ export function MarkdownEditor({
   const [formatting, setFormatting] = useState<ActiveFormattingState>(EMPTY_FORMATTING);
   const [tocText, setTocText] = useState<string>(() => normalizeLf(value));
   const [activeLine, setActiveLine] = useState<number>(1);
+  const [equation, setEquation] = useState<ActiveEquation | null>(null);
 
   const registry = useMemo(() => new WidgetPortalRegistry(), []);
   const portals = useSyncExternalStore(registry.subscribe, registry.snapshot, registry.snapshot);
@@ -171,6 +196,76 @@ export function MarkdownEditor({
   if (value.includes("\r\n")) eolRef.current = "\r\n";
   else if (value.includes("\n")) eolRef.current = "\n";
   const effectiveReadMode = readOnly || mode === "read";
+
+  const openEquation = (explicitTarget?: MarkdownMathTarget) => {
+    const view = viewRef.current;
+    if (!view || view.state.readOnly || effectiveReadMode) return;
+    registry.flushAll();
+    if (explicitTarget) {
+      setEquation({
+        draft: { tex: explicitTarget.tex.trim(), display: explicitTarget.display },
+        from: explicitTarget.from,
+        to: explicitTarget.to,
+        target: explicitTarget,
+      });
+      return;
+    }
+    const sel = view.state.selection.main;
+    if (sel.empty) {
+      const found = findMarkdownMathAt(view.state, sel.head);
+      if (found) {
+        setEquation({
+          draft: { tex: found.tex.trim(), display: found.display },
+          from: found.from,
+          to: found.to,
+          target: found,
+        });
+      } else {
+        const line = view.state.doc.lineAt(sel.head);
+        setEquation({
+          draft: { tex: "", display: line.text.trim().length === 0 },
+          from: sel.from,
+          to: sel.to,
+          target: null,
+        });
+      }
+      return;
+    }
+    const found = findMarkdownMathAt(view.state, sel.from);
+    if (found && found.from === sel.from && found.to === sel.to) {
+      setEquation({
+        draft: { tex: found.tex.trim(), display: found.display },
+        from: found.from,
+        to: found.to,
+        target: found,
+      });
+      return;
+    }
+    const selected = view.state.doc.sliceString(sel.from, sel.to);
+    setEquation({
+      draft: { tex: selected, display: selected.includes("\n") },
+      from: sel.from,
+      to: sel.to,
+      target: null,
+    });
+  };
+  const openEquationRef = useRef(openEquation);
+  openEquationRef.current = openEquation;
+
+  const closeEquation = () => {
+    setEquation(null);
+    requestAnimationFrame(() => viewRef.current?.focus());
+  };
+
+  const insertEquation = (draft: EquationDraft) => {
+    const view = viewRef.current;
+    if (!view || !equation) {
+      closeEquation();
+      return;
+    }
+    applyMarkdownEquation(view, draft, equation.from, equation.to, equation.target);
+    closeEquation();
+  };
 
   const resolvedLinkHandler = useMemo(
     () => (url: string, event: MouseEvent) => {
@@ -218,6 +313,13 @@ export function MarkdownEditor({
         { key: "Mod-Shift-x", run: toggleInlineWrap("~~") },
         { key: "Mod-Shift-c", run: toggleInlineWrap("`") },
         { key: "Mod-k", run: insertLink() },
+        {
+          key: equationCmKey,
+          run: () => {
+            openEquationRef.current();
+            return true;
+          },
+        },
         { key: "Enter", run: smartEnterCommand },
         { key: "Tab", run: smartTabCommand },
         { key: "Shift-Tab", run: smartShiftTabCommand },
@@ -250,6 +352,7 @@ export function MarkdownEditor({
         ]),
         readModeComp.current.of(markdownReadModeFacet.of(effectiveReadMode)),
         linkHandlerComp.current.of(markdownLinkHandlerFacet.of(resolvedLinkHandler)),
+        markdownEquationHandlerFacet.of(target => openEquationRef.current(target)),
         placeholderComp.current.of(cmPlaceholder(placeholder)),
         EditorView.contentAttributes.of({
           "aria-label": ariaLabel,
@@ -272,6 +375,7 @@ export function MarkdownEditor({
         }),
         livePreviewExtension(),
         richBlocksExtension(registry),
+        markdownMathPreviewExtension(t("Edit equation")),
         EditorView.updateListener.of(update => {
           if (update.docChanged) {
             const text = update.state.doc.toString();
@@ -386,11 +490,15 @@ export function MarkdownEditor({
       });
       view.focus();
     },
+    editEquation() {
+      openEquationRef.current();
+    },
   }), [value, registry]);
 
   const content = (
     <div
       className={`ca-md-editor${className ? ` ${className}` : ""}`}
+      data-editor-keys
       data-mode={effectiveReadMode ? "read" : "edit"}
       onKeyDown={e => {
         if (!e.defaultPrevented && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
@@ -413,6 +521,7 @@ export function MarkdownEditor({
           onOpenSearch={() => {
             if (viewRef.current) openSearchPanel(viewRef.current);
           }}
+          onOpenEquation={() => openEquationRef.current()}
           trailing={trailingToolbar}
         />
       )}
@@ -438,6 +547,16 @@ export function MarkdownEditor({
         )}
       </div>
       {portals.map(entry => createPortal(entry.render(), entry.container, entry.id))}
+      {equation && (
+        <Suspense fallback={null}>
+          <EquationEditor
+            draft={equation.draft}
+            editing={equation.target !== null}
+            onInsert={insertEquation}
+            onClose={closeEquation}
+          />
+        </Suspense>
+      )}
     </div>
   );
 

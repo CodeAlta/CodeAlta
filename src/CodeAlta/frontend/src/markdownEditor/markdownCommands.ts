@@ -1,6 +1,7 @@
 import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, type ChangeSpec, type EditorState } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
+import { findMarkdownMathAt } from "./markdownEquation";
 import { isHttpUrl } from "./markdownParser";
 
 /** Live formatting state at the current selection, used to highlight toolbar controls. */
@@ -17,6 +18,7 @@ export type ActiveFormattingState = Readonly<{
   blockquote: boolean;
   codeBlock: boolean;
   inTable: boolean;
+  inMath: boolean;
 }>;
 
 /** Computes the active Markdown formatting state at the primary cursor position. */
@@ -95,6 +97,7 @@ export function getActiveFormattingState(state: EditorState): ActiveFormattingSt
     blockquote,
     codeBlock,
     inTable,
+    inMath: findMarkdownMathAt(state, head) !== null,
   };
 }
 

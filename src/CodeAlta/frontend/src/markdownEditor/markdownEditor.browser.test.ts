@@ -10,6 +10,8 @@ import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } fr
 import { pageWaitLimit, testLimit, testLimitRanOut } from "../testTime";
 
 const edge = browserExecutable;
+const mac = process.platform === "darwin";
+const equationModifiers = mac ? 3 : 1;
 
 const sampleDoc = [
   "---",
@@ -56,10 +58,13 @@ test("MarkdownEditor renders live preview, Mermaid, interactive table, checkboxe
       bundle: true,
       platform: "browser",
       format: "iife",
+      loader: { ".css": "empty", ".flf": "text", ".svg": "dataurl" },
     });
+    const blueprintCss = await readFile(new URL("../../node_modules/@blueprintjs/core/lib/css/blueprint.css", import.meta.url), "utf8");
+    const katexCss = await readFile(new URL("../../node_modules/katex/dist/katex.min.css", import.meta.url), "utf8");
     const styleCss = await readFile(new URL("../style.css", import.meta.url), "utf8");
     const editorCss = await readFile(new URL("./markdownEditor.css", import.meta.url), "utf8");
-    await writeFile(join(root, "style.css"), `${styleCss}\n${editorCss}`);
+    await writeFile(join(root, "style.css"), `${blueprintCss}\n${katexCss}\n${styleCss}\n${editorCss}`);
     const page = join(root, "fixture.html");
     await writeFile(
       page,
@@ -245,7 +250,109 @@ test("MarkdownEditor renders live preview, Mermaid, interactive table, checkboxe
     assert.equal(await wait("!document.querySelector('.ca-md-toc') && Boolean(document.querySelector('.ca-md-editor'))"), true,
       "Clearing headings should hide the floating TOC without crashing");
 
-    // 11. Clean unmount should leave zero dangling widgets/portals
+    // 11. WYSIWYG LaTeX equation editor: click rendered display math, edit via MathLive, preview raw source,
+    // use Alt+= / toolbar Sigma button, and edit fenced ```math and extended LaTeX syntax.
+    const mathDoc = [
+      "# Equations",
+      "",
+      "Inline $x^2$, paren \\(a + b\\), and chem \\ce{H2O}.",
+      "",
+      "$$",
+      "a^2 + b^2 = c^2",
+      "$$",
+      "",
+      "```math",
+      "E = mc^2",
+      "```",
+      "",
+      "\\[",
+      "\\nabla \\cdot E = \\rho",
+      "\\]",
+      "",
+      "",
+    ].join("\n");
+    await evaluate(`window.markdownEditorFixture.render(${JSON.stringify(mathDoc)})`);
+    assert.equal(await wait("document.querySelectorAll('.ca-md-math-block-widget .katex').length === 3"), true,
+      "Display $$, fenced ```math, and \\[...\\] should all render as KaTeX block widgets");
+    assert.equal(await wait("document.querySelectorAll('.cm-md-inline-math .katex').length === 3"), true,
+      "Inline $...$, \\(...\\), and \\ce{...} should all render as inline KaTeX widgets");
+
+    // 11a. Clicking the rendered display math widget opens the visual MathLive EquationEditor pre-filled with the formula.
+    await evaluate("document.querySelector('.ca-md-math-block-widget').click()");
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog()?.field === 'a^2+b^2=c^2' || window.markdownEditorFixture.equationDialog()?.source === 'a^2 + b^2 = c^2'"), true,
+      "Clicking a rendered display math block should open EquationEditor with its LaTeX");
+    const openDispDialog = await evaluate<{ title: string; source: string | null; action: string | null }>("window.markdownEditorFixture.equationDialog()");
+    assert.equal(openDispDialog.title, "Edit equation");
+    assert.equal(openDispDialog.action, "Replace");
+    await evaluate("window.markdownEditorFixture.writeEquation('\\\\frac{a}{b}')");
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog()?.source === '\\\\frac{a}{b}'"), true);
+    await evaluate("window.markdownEditorFixture.submitEquation()");
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog() === null"), true);
+    assert.equal(await wait("window.markdownEditorFixture.getValue().includes('$$\\n\\\\frac{a}{b}\\n$$')"), true,
+      "Replacing a display equation should write back clean Markdown");
+    assert.equal(await wait("document.querySelectorAll('.ca-md-math-block-widget .katex').length === 3"), true,
+      "Replaced display equation should immediately render visually as KaTeX");
+
+    // 11b. Clicking the Source button on a display math widget reveals raw LaTeX AND pops up the live KaTeX preview tooltip with its edit button.
+    await evaluate(`(() => {
+      const bar = document.querySelector('.ca-md-math-block-widget .ca-md-block-widget-bar');
+      const sourceBtn = [...bar.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Source');
+      sourceBtn.click();
+    })()`);
+    assert.equal(await wait("Boolean(document.querySelector('.ca-md-math-preview .katex'))"), true,
+      "Editing raw LaTeX source should show the floating live KaTeX preview tooltip");
+    await evaluate("document.querySelector('.ca-md-math-preview .prompt-math-preview-edit').click()");
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog()?.source === '\\\\frac{a}{b}'"), true,
+      "Clicking the edit button on the floating math preview should open EquationEditor");
+    await evaluate("document.querySelector('dialog.equation-editor-dialog .app-window-close').click()");
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog() === null"), true);
+
+    // 11c. Clicking the fenced ```math widget opens EquationEditor and replacing preserves the ```math fence.
+    await evaluate("window.markdownEditorFixture.revealLine(1)");
+    assert.equal(await wait("document.querySelectorAll('.ca-md-math-block-widget .katex').length === 3"), true);
+    await evaluate("document.querySelectorAll('.ca-md-math-block-widget')[1].click()");
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog()?.source === 'E = mc^2'"), true,
+      "Clicking a fenced ```math block should open EquationEditor");
+    await evaluate("window.markdownEditorFixture.writeEquation('F = ma')");
+    await evaluate("window.markdownEditorFixture.submitEquation()");
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog() === null"), true);
+    assert.equal(await wait("window.markdownEditorFixture.getValue().includes('```math\\nF = ma\\n```')"), true,
+      "Replacing a fenced ```math block in display mode should preserve the ```math fence");
+
+    // 11d. Toolbar Sigma button on an empty line opens EquationEditor in Insert mode and Ctrl+Enter inserts a new display equation.
+    await evaluate("window.markdownEditorFixture.revealLine(17)");
+    await evaluate("document.querySelector('.ca-md-toolbar button[aria-label=\"Insert equation\"]').click()");
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog()?.title === 'Insert equation' && window.markdownEditorFixture.equationDialog()?.field === ''"), true,
+      "Toolbar equation button should open EquationEditor in Insert mode");
+    await evaluate("window.markdownEditorFixture.writeEquation('x^3 + 1')");
+    for (const type of ["keyDown", "keyUp"]) {
+      await command("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 2 });
+    }
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog() === null"), true);
+    assert.equal(await wait("window.markdownEditorFixture.getValue().includes('$$\\nx^3 + 1\\n$$')"), true,
+      "Ctrl+Enter in EquationEditor should insert the new display equation");
+
+    // 11e. Alt+= (Ctrl+Alt+= on macOS) opens EquationEditor directly from keyboard focus inside CodeMirror.
+    await evaluate("window.markdownEditorFixture.revealLine(3)");
+    for (const type of ["keyDown", "keyUp"]) {
+      await command("Input.dispatchKeyEvent", { type, key: "=", code: "Equal", windowsVirtualKeyCode: 187, modifiers: equationModifiers });
+    }
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog()?.title === 'Insert equation'"), true,
+      "Pressing Alt+= inside MarkdownEditor should open EquationEditor");
+    await evaluate("window.markdownEditorFixture.writeEquation('\\\\alpha')");
+    await evaluate("window.markdownEditorFixture.submitEquation()");
+    assert.equal(await wait("window.markdownEditorFixture.equationDialog() === null"), true);
+    assert.equal(await wait("window.markdownEditorFixture.getValue().includes('$\\\\alpha$Inline')"), true,
+      "Inserting an inline equation via Alt+= should write inline $...$ at the caret");
+
+    // 11f. Ctrl+Z undoes the equation insertion in a single step.
+    for (const type of ["keyDown", "keyUp"]) {
+      await command("Input.dispatchKeyEvent", { type, key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: mac ? 4 : 2 });
+    }
+    assert.equal(await wait("!window.markdownEditorFixture.getValue().includes('$\\\\alpha$')"), true,
+      "Undo should revert the inserted equation in one step");
+
+    // 12. Clean unmount should leave zero dangling widgets/portals
     await evaluate("window.markdownEditorFixture.clear()");
     assert.equal(await wait("!document.querySelector('.ca-md-editor')"), true);
   } finally {
