@@ -439,17 +439,17 @@ public sealed class SessionSandboxTests
     }
 
     [TestMethod]
-    public async Task TheWholeOfALongOutput_IsSavedWhereTheSandboxReadsIt_InTheToolOutputOfItsOwnSessionOnly()
+    public async Task TheSandboxReadsOnlyItsOwnAttachments_IncludingToolOutputSavedAfterItStarts()
     {
         var backend = new InProcessBackend();
         await using var f = await Fixture.CreateAsync(backend);
         await f.CreateSessionAsync("s");
         await f.CreateSessionAsync("other");
         var store = f.Journal.CreateSessionStore();
-        var own = Path.Combine((await store.GetAttachmentDirectoryAsync("s", CancellationToken.None))!, "tool-output");
-        var others = Path.Combine((await store.GetAttachmentDirectoryAsync("other", CancellationToken.None))!, "tool-output");
-        // The folder where exec keeps a long result whole, and its parts, is the one the sandbox grants.
-        Assert.AreEqual(own, await f.Runtime.GetToolOutputDirectoryAsync("s", CancellationToken.None));
+        var own = (await store.GetAttachmentDirectoryAsync("s", CancellationToken.None))!;
+        var others = (await store.GetAttachmentDirectoryAsync("other", CancellationToken.None))!;
+        var output = Path.Combine(own, "tool-output");
+        Assert.AreEqual(output, await f.Runtime.GetToolOutputDirectoryAsync("s", CancellationToken.None));
         f.WriteConfig("[sandbox]\nall_sessions = \"workspace\"\n");
         File.WriteAllText(Path.Combine(f.Project.ProjectPath, "a.txt"), "a");
         var router = f.Runtime.CreateSandboxToolRouter("s", "codex", [f.Project.ProjectPath]);
@@ -458,18 +458,22 @@ public sealed class SessionSandboxTests
 
         Assert.IsTrue((await tools.CallAsync("read_file", new { path = "a.txt" })).Success);
         var policy = backend.Starts.Single();
-        CollectionAssert.Contains(policy.ReadOnly.ToList(), own, "the agent reads the whole of an output it is told to read");
-        Assert.IsTrue(Directory.Exists(own), "a sandbox grants a folder that exists when it starts, before any output is saved there");
+        CollectionAssert.Contains(policy.ReadOnly.ToList(), own);
+        Assert.IsTrue(Directory.Exists(own), "the mount exists before the first attachment is saved");
         var granted = policy.ReadWrite.Concat(policy.ReadOnly).ToList();
         Assert.IsFalse(granted.Any(grant => IsInside(grant, others)), "nothing of another session");
-        Assert.IsFalse(granted.Any(grant => IsInside(grant, Path.GetDirectoryName(own)!)), "nor the other files of its own");
-        Assert.IsFalse(policy.ReadWrite.Any(grant => IsInside(grant, own)), "it reads them only");
+        Assert.IsFalse(policy.ReadWrite.Any(grant => IsInside(grant, own) || IsInside(own, grant)), "no writable grant above or inside the attachments");
+        var attachment = Path.Combine(own, "prompt.txt");
+        File.WriteAllText(attachment, "attached after the worker started");
+        var attached = await tools.CallAsync("read_file", new { path = attachment });
+        Assert.IsTrue(attached.Success, attached.Error);
+        StringAssert.Contains(RoutedToolSet.Text(attached), "attached after the worker started");
 
         // A command the user lets run outside the sandbox saves its long output there too, not in the temporary folder of CodeAlta.
         var command = OperatingSystem.IsWindows() ? "1..5000 | ForEach-Object { \"line-$_\" }" : "seq -f 'line-%g' 1 5000";
         var outside = await tools.CallAsync("shell_command", new { command, outside_sandbox = "It needs the network of the host." });
         Assert.IsTrue(outside.Success, outside.Error);
-        var saved = Directory.GetFiles(own).Single();
+        var saved = Directory.GetFiles(output).Single();
         StringAssert.Contains(RoutedToolSet.Text(outside), saved);
         var read = await tools.CallAsync("read_file", new { path = saved, offset = 2500, limit = 1 });
         Assert.IsTrue(read.Success, read.Error);
@@ -926,6 +930,26 @@ public sealed class SessionSandboxTests
         f.WriteConfig("");
         Assert.IsNull(await router.RefuseRunAsync(providerRunsItsOwnTools: true, CancellationToken.None));
         Assert.IsNull(router.ProcessHost, "out of the sandbox, the process is a child of CodeAlta again");
+    }
+
+    [TestMethod]
+    public async Task ClaudeCode_ReplacesItsProcessWhenTheAttachmentGrantBecomesAvailable()
+    {
+        await using var f = await Fixture.CreateAsync(new InProcessBackend(), registry =>
+            registry.RegisterOrReplace(new ModelProviderDescriptor(new ModelProviderId("claude"), "Claude", "claude-code"), () => throw new InvalidOperationException("Not started.")));
+        await f.CreateSessionAsync("s");
+        f.WriteConfig("[sandbox]\nall_sessions = \"strict\"\n");
+        var router = f.Runtime.CreateSandboxToolRouter("s", "claude", [f.Project.ProjectPath]);
+        var folder = (await f.Journal.CreateSessionStore().GetAttachmentDirectoryAsync("s", default))!;
+        File.WriteAllText(folder, "not a directory");
+        Assert.IsNull(await router.RefuseRunAsync(true, default));
+        var withoutGrant = router.ProcessHost!.Key;
+        File.Delete(folder);
+        Assert.IsNull(await router.RefuseRunAsync(true, default));
+        var withGrant = router.ProcessHost!.Key;
+        Assert.AreNotEqual(withoutGrant, withGrant);
+        Assert.IsNull(await router.RefuseRunAsync(true, default));
+        Assert.AreEqual(withGrant, router.ProcessHost!.Key, "an unchanged mount reuses the process");
     }
 
     // The process of an agent keeps the variables it started with: when a secret its profile sets changes, the next run

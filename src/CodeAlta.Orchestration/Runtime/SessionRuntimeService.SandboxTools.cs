@@ -300,9 +300,12 @@ public sealed partial class SessionRuntimeService
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The folder, which may not exist yet; null for a session without journal.</returns>
     internal async ValueTask<string?> GetToolOutputDirectoryAsync(string sessionId, CancellationToken cancellationToken)
-        => await _sessionViewCatalog.JournalStore.CreateSessionStore().GetAttachmentDirectoryAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } folder
+        => await GetAttachmentDirectoryAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } folder
             ? Path.Combine(folder, AgentBuiltInToolOptions.ToolOutputFolderName)
             : null;
+
+    private ValueTask<string?> GetAttachmentDirectoryAsync(string sessionId, CancellationToken cancellationToken)
+        => _sessionViewCatalog.JournalStore.CreateSessionStore().GetAttachmentDirectoryAsync(sessionId, cancellationToken);
 
     // The router of the built-in tools of a session, which reads its sandbox at each call.
     internal IAgentBuiltInToolRouter CreateSandboxToolRouter(string sessionId, string providerId, IReadOnlyList<string> projectRoots,
@@ -366,7 +369,7 @@ public sealed partial class SessionRuntimeService
             ProjectFolders = projectFolders,
             Repositories = [.. projectRoots.Where(static root => !string.IsNullOrWhiteSpace(root)).Select(Path.GetFullPath)],
             Scratchpad = SandboxScratchpadOf(sessionId),
-            Readable = await ToolOutputGrantAsync(sessionId, cancellationToken).ConfigureAwait(false),
+            Readable = await AttachmentGrantAsync(sessionId, cancellationToken).ConfigureAwait(false),
             SkillFolders = await SkillFoldersOfAsync(sessionId, cancellationToken).ConfigureAwait(false),
             ProjectSecrets = await SandboxProjectSecretsAsync(sessionId, cancellationToken).ConfigureAwait(false),
             WithheldVariables = _entries.TryGetValue(sessionId, out var attached) ? attached.Identity.SharedSecretVariables : [],
@@ -439,16 +442,15 @@ public sealed partial class SessionRuntimeService
         }
     }
 
-    // The agent is told to read the whole of a long output in the tool output of its session, which CodeAlta writes
-    // outside the sandbox (exec, a command run outside it): the sandbox reads that folder, of this session alone. It is
-    // made now, since a sandbox grants a folder that exists as it starts.
+    // CodeAlta saves prompt attachments and long tool outputs here. Grant only this session's folder and make it
+    // before the sandbox starts: its mount then covers files saved later too.
     // No file of the scratchpad of every session is granted with it, not even the files named for this session: a
     // fork is told the file name of the session it comes from, so that name does not say who wrote a file.
-    private async Task<IReadOnlyList<string>> ToolOutputGrantAsync(string sessionId, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<string>> AttachmentGrantAsync(string sessionId, CancellationToken cancellationToken)
     {
         try
         {
-            return await GetToolOutputDirectoryAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } folder
+            return await GetAttachmentDirectoryAsync(sessionId, cancellationToken).ConfigureAwait(false) is { } folder
                 ? [Directory.CreateDirectory(folder).FullName]
                 : [];
         }
@@ -517,32 +519,36 @@ public sealed partial class SessionRuntimeService
 
     // Starts the process of an agent that runs its own tools in the sandbox of its session.
     // variables: the variables of the profile with the values it sets, which only the key reads.
-    private sealed class AgentProcessHost(SessionRuntimeService runtime, string sessionId, string providerId, ResolvedSandboxProfile profile, IReadOnlyList<string> projectRoots,
+    private sealed class AgentProcessHost(SessionRuntimeService runtime, SessionSandboxStart start,
         IReadOnlyList<string> variables, AgentSandboxSpecification? specification = null) : IAgentSandboxProcessHost
     {
         public AgentSandboxSpecification? SandboxSpecification => specification is { AllowBypass: true } && runtime.ManagedPolicies.Current.RunOutsideSandboxDisallowed
             ? specification with { AllowBypass = false } : specification;
 
-        // What the container of the process is made of: another profile is another process, and so is another value of a
-        // variable it sets (a secret that changed), which the process keeps from its start. The key is a hash: it holds no value.
-        public string Key { get; } = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\u001F',
+        // A running process keeps its mounts and environment from launch. Hash the grants of the admitted run and
+        // its variables (the key must not reveal their values).
+        public string Key { get; } = KeyOf(start.Profile, start.Folders, variables, specification);
+
+        private static string KeyOf(ResolvedSandboxProfile profile, SandboxSessionFolders folders, IReadOnlyList<string> variables, AgentSandboxSpecification? specification)
+            => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join('\u001F',
             [profile.Name, profile.Network.ToString(), profile.Outside.ToString(), .. profile.Hosts, "|", .. profile.Write, "|", .. profile.Read, "|", .. profile.Deny, "|",
              .. profile.LocalPorts.Select(static port => port.ToString(System.Globalization.CultureInfo.InvariantCulture)), "|", .. variables, "|", .. profile.McpServers, "|",
+             folders.WorkingDirectory, "|", .. folders.Readable, "|", .. folders.Writable, "|",
              .. specification?.ReadWritePaths ?? [], "|", .. specification?.ReadOnlyPaths ?? [], "|", .. specification?.DeniedPaths ?? [], "|", specification?.AllowBypass.ToString()]))), 0, 8);
 
         public async Task<IAgentHostedProcess> StartAsync(AgentProcessLaunch launch, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(launch);
-            var folder = launch.WorkingDirectory ?? projectRoots.FirstOrDefault(static root => !string.IsNullOrWhiteSpace(root)) ?? Environment.CurrentDirectory;
-            var start = await runtime.SandboxStartOfAsync(sessionId, providerId, profile, folder, projectRoots, environment: null, commandGuard: false, cancellationToken)
-                .ConfigureAwait(false);
+            var folders = launch.WorkingDirectory is { } folder
+                ? start.Folders with { WorkingDirectory = Path.GetFullPath(folder), Protected = ProjectResourceRoots.ProtectedIn(folder) }
+                : start.Folders;
             try
             {
-                return await runtime.SandboxWorkers.StartAgentProcessAsync(start, launch, cancellationToken).ConfigureAwait(false);
+                return await runtime.SandboxWorkers.StartAgentProcessAsync(start with { Folders = folders }, launch, cancellationToken).ConfigureAwait(false);
             }
             catch (SandboxUnavailableException unavailable)
             {
-                throw new InvalidOperationException($"The sandbox of this session (profile '{profile.Name}') did not start the agent: {unavailable.Message}", unavailable);
+                throw new InvalidOperationException($"The sandbox of this session (profile '{start.Profile.Name}') did not start the agent: {unavailable.Message}", unavailable);
             }
         }
     }
@@ -613,13 +619,13 @@ public sealed partial class SessionRuntimeService
                        "Choose another provider, or turn the sandbox off for this session.";
             // The agent reaches the service of its vendor even with a profile without network.
             if (runtime.GetSandboxAvailability().Refusal(profile.Network == SandboxNetwork.Off ? SandboxNetwork.Hosts : profile.Network) is { } refusal) return refusal;
+            if (native && workingDirectory is null) return "Cannot resolve the sandbox folders of this session.";
+            var folder = workingDirectory ?? projectRoots.FirstOrDefault(static root => !string.IsNullOrWhiteSpace(root)) ?? Environment.CurrentDirectory;
+            var start = await runtime.SandboxStartOfAsync(sessionId, providerId, profile, folder, projectRoots, environment: null, commandGuard: false, cancellationToken).ConfigureAwait(false);
             if (native)
             {
-                if (workingDirectory is null) return "Cannot resolve the sandbox folders of this session.";
-                var start = await runtime.SandboxStartOfAsync(sessionId, providerId, profile, workingDirectory,
-                    projectRoots, environment, commandGuard: false, cancellationToken).ConfigureAwait(false);
                 if (start.VariableProblem is { } problem) return problem;
-                var policy = runtime.SandboxWorkers.PolicyOf(start);
+                var policy = runtime.SandboxWorkers.PolicyOf(start with { Environment = environment?.Variables ?? [] });
                 policy.PrepareFolders();
                 var existing = policy.Protected.Where(Path.Exists).ToHashSet(StringComparer.Ordinal);
                 // A port exception is not a grant of the entire local network: keep it closed on a native sandbox.
@@ -627,13 +633,12 @@ public sealed partial class SessionRuntimeService
                     policy.Network != SandboxNetwork.Off, policy.Network == SandboxNetwork.Hosts ? policy.Hosts : null, AllowLocalNetwork: false,
                     AllowBypass: policy.Outside == SandboxOutside.Ask && !runtime.ManagedPolicies.Current.RunOutsideSandboxDisallowed, AllowDevToolAccess: false)
                     { Environment = policy.Environment, WorkingDirectory = policy.WorkingDirectory };
-                Volatile.Write(ref _processHost, new AgentProcessHost(runtime, sessionId, providerId, profile, projectRoots,
+                Volatile.Write(ref _processHost, new AgentProcessHost(runtime, start,
                     [.. policy.Environment.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => pair.Key + "=" + pair.Value)], spec));
             }
             else
             {
-                var (withValues, _) = await runtime.SandboxVariablesOfAsync(sessionId, profile, cancellationToken).ConfigureAwait(false);
-                Volatile.Write(ref _processHost, new AgentProcessHost(runtime, sessionId, providerId, profile, projectRoots, withValues.Env));
+                Volatile.Write(ref _processHost, new AgentProcessHost(runtime, start, start.Profile.Env));
             }
             return null;
         }

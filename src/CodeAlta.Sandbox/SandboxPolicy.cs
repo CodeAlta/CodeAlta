@@ -30,9 +30,8 @@ public sealed record SandboxSessionFolders
     public string? Scratchpad { get; init; }
 
     /// <summary>
-    /// Gets more folders the session reads and never writes: the folder of its own tool output, where CodeAlta keeps the
-    /// whole of an output too long for a result (of <c>exec</c>, of a command run outside the sandbox) and names it to
-    /// the agent. A folder is granted when it exists as the sandbox starts, with what is saved in it later.
+    /// Gets more folders the session reads and never writes: its attachment folder, where CodeAlta saves prompt
+    /// attachments and long tool outputs. A folder is granted when it exists as the sandbox starts, with what is saved in it later.
     /// </summary>
     public IReadOnlyList<string> Readable { get; init; } = [];
 
