@@ -201,7 +201,7 @@ In the desktop app, the paperclip button of the prompt bar opens a menu (in the 
 
 On Windows and Linux, files and folders dropped anywhere on a session go to its prompt, and each folder is added as with **Add folder…**. On a desktop with no file or folder dialog (a Linux desktop without the desktop portal or `zenity`), a notice says so: drop or paste the files instead.
 
-Each attachment appears above the prompt; click a file or an image to preview, rename or remove it. When the prompt is sent, the links of folders and issues are added at the end of its text, and CodeAlta keeps a copy of each file with the session, so editing or deleting the original later changes nothing. The model gets each file in a form it reads:
+Each attachment appears above the prompt. Adding an image or file also inserts its name without the extension at the caret, like `diagram`. Names that would repeat get a number, like `diagram-2`. Click the attachment to preview, rename or remove it. Renaming or removing it updates the inserted name unless you have edited that name yourself. When the prompt is sent, the links of folders and issues are added at the end of its text, and CodeAlta keeps a copy of each file with the session, so editing or deleting the original later changes nothing. The model gets each file in a form it reads:
 
 | File | What the model gets |
 | --- | --- |

@@ -77,7 +77,8 @@ import type { ComposerQueueItem, createComposerQueue } from "./composerQueue";
 import { ActiveProviderStatus, type ActiveProviderState } from "./ActiveProviderStatus";
 import { ObservationStatus } from "./ObservationStatus";
 import type { UsageTarget } from "./sessionUsage";
-import { AttachmentError, composerImageKey, attachmentBytes, attachmentLimits, imagePasteFailure, isImageAttachment, isImageFile, linkAttachment, readAttachedFile } from "./promptImages";
+import { appendReferencedFiles, attachmentTarget, editReferencedFile } from "./attachmentReferences";
+import { AttachmentError, composerImageKey, attachmentBytes, attachmentLimits, imagePasteFailure, isImageAttachment, isImageFile, linkAttachment, readComposerFile } from "./promptImages";
 import { useShellLanguage } from "./shellLanguage";
 import type { ClipboardEvent } from "react";
 import { sendDiagnostics } from "./sendDiagnostics";
@@ -229,7 +230,8 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     // empty before and after, and the editor, which follows only a change of the draft, would keep the text.
     promptInput.current?.replaceText("");
   }
-  const promptInput = useRef<PromptInput>(null);
+  const promptInput = useRef<PromptInput>(null), expandedInput = useRef<PromptInput>(null);
+  const attachmentInput = () => expandedInput.current ?? promptInput.current;
   // The dictation of the window. A send asked while this composer dictates waits for the last words: the dictation
   // is stopped, they are written in the prompt, and the send that was asked is then done by the composer as it is by
   // then (the dictated text changed the prompt, and `inputRevision` with it).
@@ -1546,6 +1548,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       setImageNotice("Image paste unavailable: choose an explicitly supported observed model and an editable composer."); return;
     }
     const original = imageOwner.get(imageKey);
+    const target = attachmentTarget(attachmentInput());
     const selectionVersion = selectionRevision.current; const lifetime = inputLifetime;
     const signal = scope.current?.signal;
     const current = () => !signal?.aborted && inputRevision.current === revision && selectionRevision.current === selectionVersion
@@ -1558,14 +1561,14 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       const added = [];
       let total = attachmentBytes(original);
       for (const file of accepted) {
-        const attachment = await readAttachedFile(file, pasted ? `Image ${original.length + added.length + 1}` : null);
+        const attachment = await readComposerFile(file, pasted);
         if (!current()) return;
         total += attachmentBytes([attachment]);
         if (total > attachmentLimits.totalBytes) { setImageNotice(t("The attachments of a prompt are limited to {size} MB in all.", { size: attachmentLimits.totalBytes / 1024 / 1024 })); return; }
         added.push(attachment);
       }
-      if (!imageOwner.replace(imageKey, original, [...original, ...added])) {
-        setImageNotice("Image draft capacity reached (8 image-bearing drafts). Remove attachments from another draft first."); return;
+      if (!appendReferencedFiles(imageOwner, imageKey, original, added, target)) {
+        setImageNotice(t("Couldn't update the attachments. Check the draft and prompt length, then try again.")); return;
       }
       setImageNotice(refusedImages ? "Image input is unsupported or unknown for the current selection. Remove attachments or choose an observed supported model." : "");
     } catch (error) {
@@ -1586,12 +1589,12 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     rename={(index, title) => {
       inputRevision.current++;
       if (!canEditImages()) return;
-      if (!imageOwner.replace(imageKey, images, images.map((item, i) => i === index ? { ...item, title } : item)))
-        setImageNotice(t("Image titles require 1–80 characters and no control characters."));
+      if (!editReferencedFile(imageOwner, imageKey, images, index, title, attachmentInput()))
+        setImageNotice(t("Couldn't update the attachments. Check the draft and prompt length, then try again."));
       else setImageNotice("");
     }} remove={index => {
       inputRevision.current++;
-      if (canEditImages() && imageOwner.replace(imageKey, images, images.filter((_, i) => i !== index))) setImageNotice("");
+      if (canEditImages() && editReferencedFile(imageOwner, imageKey, images, index, null, attachmentInput())) setImageNotice("");
     }} />;
   // Adds the links of the attach menu (issues, a folder) to the attachments, once each: they become text when the prompt is sent.
   function addLinks(links: readonly ReturnType<typeof linkAttachment>[]) {
@@ -1680,8 +1683,8 @@ ${value}` : value);
         </Button>;
       })()}
       <ObservationStatus unavailable={!invalidEpoch && (receiptUnavailable || runtimeState?.kind === "error")} /></>}
-    expandedEditor={expanded && !pending && !invalidEpoch && <ExpandedPromptEditor text={text} onChange={editText} onPaste={pasteImages} onCompositionStart={() => { inputRevision.current++; }} attachments={attachmentStrip} onClose={() => { inputRevision.current++; setExpanded(false); }} />}
-    editor={{ id: active ? "session-prompt" : `session-prompt-${sessionId}`, ref: promptInput, onPaste: pastePrompt, onType: shell.takeText, label: t("Message"), value: pending?.request.text ?? text, disabled: !!pending || invalidEpoch || expanded,
+    expandedEditor={expanded && !pending && !invalidEpoch && <ExpandedPromptEditor input={expandedInput} attachmentReferences={imageOwner.references(imageKey)} text={text} onChange={editText} onPaste={pasteImages} onCompositionStart={() => { inputRevision.current++; }} attachments={attachmentStrip} onClose={() => { inputRevision.current++; setExpanded(false); }} />}
+    editor={{ id: active ? "session-prompt" : `session-prompt-${sessionId}`, ref: promptInput, attachmentReferences: imageOwner.references(imageKey), onPaste: pastePrompt, onType: shell.takeText, label: t("Message"), value: pending?.request.text ?? text, disabled: !!pending || invalidEpoch || expanded,
       onChange: editText, onCompositionStart: () => { inputRevision.current++; }, shell: shell.mode && !pending,
       placeholder: !pending && shell.editor.placeholder
         || suggestion || `${t("Ask CodeAlta to work on this project…")}\n${t(promptKeysHint)}`, suggested: !shell.mode && !!suggestion, onKeyDown: event => {

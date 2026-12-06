@@ -80,8 +80,46 @@ function canonicalBase64(value: string): boolean {
 /** The key the composer of a session keeps its images under, among the image drafts of the window. */
 export const composerImageKey = (epoch: string | null, sessionId: string, projectId: string | null, projectPath: string | null) =>
   JSON.stringify([epoch, sessionId, projectId, projectPath]);
+/** Only ranges we inserted are ours to edit. Model edits before a range move it; edits inside retire it.
+ * The ranges belong to the draft, not to one of the two editors that can show it. */
+export class AttachmentReferences {
+  private readonly ranges = new Map<string, { start: number; token: string }>();
+  private text = "";
+
+  remember(title: string, start: number, token: string, text: string) {
+    this.ranges.set(title, { start, token });
+    this.text = text;
+  }
+  start(title: string, text: string) {
+    const range = this.ranges.get(title);
+    return this.text === text && range && text.startsWith(range.token, range.start) ? range.start : undefined;
+  }
+  follow(before: string, after: string, changes: readonly { rangeOffset: number; rangeLength: number; text: string }[]) {
+    if (this.text === after) return; // The other editor caught up with this draft.
+    if (this.text !== before) this.ranges.clear();
+    for (const [title, range] of this.ranges) {
+      let delta = 0, touched = false;
+      for (const change of changes) {
+        if (change.rangeOffset + change.rangeLength <= range.start) delta += change.text.length - change.rangeLength;
+        else if (change.rangeOffset < range.start + range.token.length) touched = true;
+      }
+      if (touched) this.ranges.delete(title); else range.start += delta;
+    }
+    this.text = after;
+  }
+  retain(items: readonly SessionPromptImage[]) {
+    for (const title of this.ranges.keys()) if (!items.some(item => !isLinkAttachment(item) && item.title === title)) this.ranges.delete(title);
+  }
+  copy() {
+    const result = new AttachmentReferences();
+    for (const [title, range] of this.ranges) result.remember(title, range.start, range.token, this.text);
+    return result;
+  }
+}
+
 export function createImageDrafts() {
   const entries = new Map<string, readonly SessionPromptImage[]>();
+  const references = new Map<string, AttachmentReferences>();
   const reads = new Set<string>();
   const empty: readonly SessionPromptImage[] = Object.freeze([]);
   const change = createOwnerChangeSignal();
@@ -91,13 +129,19 @@ export function createImageDrafts() {
     /** All image drafts and pending pastes, including sessions not mounted in the current space. No image payloads. */
     retentionKeys: (): readonly string[] => [...new Set([...entries.keys(), ...reads])],
     get: (key: string) => entries.get(key) ?? empty,
+    references: (key: string) => references.get(key),
     beginRead(key: string): (() => void) | null {
       if (copying || reads.has(key) || reads.size >= 8) return null;
       reads.add(key); return () => { reads.delete(key); };
     },
     replace(key: string, previous: readonly SessionPromptImage[], next: readonly SessionPromptImage[]) {
       if (copying || (entries.get(key) ?? empty) !== previous || !validImages(next) || next.length && !entries.has(key) && entries.size >= 8) return false;
-      if (next.length) entries.set(key, freezeImages(next)); else entries.delete(key);
+      if (next.length) {
+        const marks = references.get(key) ?? new AttachmentReferences();
+        marks.retain(next);
+        references.set(key, marks);
+        entries.set(key, freezeImages(next));
+      } else { entries.delete(key); references.delete(key); }
       change.changed(); return true;
     },
     // Reserve the in-memory destination before synchronous text persistence. No await,
@@ -110,6 +154,7 @@ export function createImageDrafts() {
       try {
         if (!persist()) return false;
         entries.set(destination, copied);
+        references.set(destination, references.get(source)!.copy());
       } catch { return false; }
       finally { copying = false; }
       change.changed(); return true;
@@ -203,6 +248,11 @@ export async function readAttachedFile(file: File, imageTitle: string | null, ma
   if (bytes.length === 0 || bytes.length > attachmentLimits.fileBytes) throw new AttachmentError(file.name);
   const mediaType = file.type && file.type !== "image/png" && file.type.length <= 128 && mediaTypePattern.test(file.type) ? file.type : "application/octet-stream";
   return Object.freeze({ title: fileTitle(file.name), mediaType, base64: toBase64(bytes) });
+}
+
+/** Clipboard screenshots have no meaningful filename. A copied image file that does have one keeps it. */
+export function readComposerFile(file: File, pasted: boolean) {
+  return readAttachedFile(file, pasted && (!file.name || /^image(?:\.\w+)?$/i.test(file.name)) ? "image-1" : null);
 }
 
 /** The size of an image whose longest side is at most `maxSide`, its proportions kept; an image already within it keeps its size. */

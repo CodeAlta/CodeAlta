@@ -3,6 +3,7 @@ import { Button } from "@blueprintjs/core";
 import { ActiveProviderStatus } from "./ActiveProviderStatus";
 import { ActivitySpinner } from "./ActivitySpinner";
 import { createDraftIndicators, persistDraft, restoreDraft } from "./promptDraft";
+import type { useLocalDraftImages } from "./useLocalDraftImages";
 import { equationKey, type PromptInput } from "./PromptEditor";
 import { dispatchComposerKey, dispatchTransientComposerKey } from "./composerKeyboard";
 import { AppIcon } from "./AppIcon";
@@ -50,11 +51,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
     submit: () => void; disabled: boolean; busy: boolean;
     /** What the prompt bar of a session that does not exist yet shows in place of a session's own facts. */
     surface?: { epoch: string; onOpenProviders: () => void; contextTokens: number | null } };
-  localImages?: { paste: (event: ClipboardEvent<HTMLElement>) => void; attach: (files: File[], origin: HTMLElement) => void;
-    addLinks: (links: readonly ReturnType<typeof linkAttachment>[]) => void; remove: (attachments: readonly ReturnType<typeof linkAttachment>[]) => void;
-    attachments: ReactNode; invalidate: () => void;
-    /** The attachments of the draft. */
-    images: readonly ReturnType<typeof linkAttachment>[] };
+  localImages?: ReturnType<typeof useLocalDraftImages>;
   /**
    * The shell commands of the prompt of a session to start (`!`): they run for its project, and their outputs go in its
    * attachments, with the prompt that starts the session. Only for a draft that takes attachments.
@@ -75,7 +72,8 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
   const edit = (value: string) => localDraft ? localDraft.edit(value)
     : setDraft({ text: value, editGeneration: draftIndicators.edit(sessionId, value, restoredText.current) });
   const restoredText = useRef(text);
-  const promptInput = useRef<PromptInput>(null);
+  const ownInput = useRef<PromptInput>(null);
+  const promptInput = localImages?.input ?? ownInput;
   const [shellNotice, setShellNotice] = useState("");
   const shellPrompt = useShellPrompt({ store: localDraft && localImages ? shell?.store : undefined, prompt: `draft:${sessionId}`, target: shell?.target ?? null,
     input: promptInput, text: () => readLocal() ?? "", value: text,
@@ -149,7 +147,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
       {localDraft?.busy ? <ActivitySpinner size={14} /> : <AppIcon name="prompt" size={14} />}
       <span className="composer-foreground-text">{localDraft?.busy && busyStatus ? busyStatus : t(localDraft?.busy ? "Creating session…" : localDraft ? "Prompt ready" : "Draft only")}</span>
     </span>}
-    expandedEditor={expanded && <ExpandedPromptEditor text={text} onChange={edit} onPaste={refuseImagePaste} onCompositionStart={localImages?.invalidate} attachments={localDraft && localImages ? localImages.attachments : imageNotice && <p role="status">{t("Images cannot be pasted or transferred from a local/read-only draft. Open an owned session with a supported model first; nothing was transferred.")}</p>} onClose={() => { localImages?.invalidate(); setExpanded(false); }} />}
+    expandedEditor={expanded && <ExpandedPromptEditor input={localImages?.expandedInput} attachmentReferences={localImages?.references} text={text} onChange={edit} onPaste={refuseImagePaste} onCompositionStart={localImages?.invalidate} attachments={localDraft && localImages ? localImages.attachments : imageNotice && <p role="status">{t("Images cannot be pasted or transferred from a local/read-only draft. Open an owned session with a supported model first; nothing was transferred.")}</p>} onClose={() => { localImages?.invalidate(); setExpanded(false); }} />}
     notice={<>{localDraft?.notice}{shellNotice && <p role="status">{shellNotice}</p>}{!expanded && imageNotice && <p role="status">{t("Images cannot be pasted or transferred from a local/read-only draft. Open an owned session with a supported model first; nothing was transferred.")}</p>}</>}
     options={localDraft && localImages ? <><AttachMenu id={`attach-files-${sessionId}`} disabled={localDraft.busy} onFiles={localImages.attach} {...attachActions} />{localDraft.options}</> : localDraft?.options}
     onDropFiles={localDraft && localImages && !localDraft.busy ? localImages.attach : null}
@@ -172,7 +170,7 @@ export function ReadOnlyComposer({ sessionId, provider, draftIndicators, reason,
         onText={value => { write(textAtCaret(promptInput.current, localDraft.read(), value)); }} />}
       {localDraft?.surface && <ActiveProviderStatus epoch={localDraft.surface.epoch} onOpen={localDraft.surface.onOpenProviders} />}
     </> }}
-    editor={{ id: active ? "catalog-prompt" : `catalog-prompt-${sessionId}`, ref: promptInput, onPaste: refuseImagePaste, onType: shellPrompt.takeText, label: t("Message"), disabled: expanded,
+    editor={{ id: active ? "catalog-prompt" : `catalog-prompt-${sessionId}`, ref: promptInput, attachmentReferences: localImages?.references, onPaste: refuseImagePaste, onType: shellPrompt.takeText, label: t("Message"), disabled: expanded,
       onCompositionStart: () => localImages?.invalidate(), value: text, onChange: value => { setShellNotice(""); edit(value); }, shell: shellPrompt.mode, onKeyDown: event => {
         if (shellPrompt.keyDown(event)) return;
         if (!shellPrompt.mode && dispatchTransientComposerKey({ key: event.key, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey,

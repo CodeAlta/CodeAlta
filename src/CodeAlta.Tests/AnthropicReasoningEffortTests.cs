@@ -226,8 +226,10 @@ public sealed class AnthropicReasoningEffortTests
             new AgentInputItem.Text("What color is this square?"), new AgentInputItem.LocalImage(imagePath, "red.png", "image/png")).ConfigureAwait(false);
 
         var content = body.RootElement.GetProperty("messages")[0].GetProperty("content").EnumerateArray().ToArray();
-        var image = content.Single(static block => block.GetProperty("type").GetString() == "image");
-        var source = image.GetProperty("source");
+        var index = Array.FindIndex(content, static block => block.GetProperty("type").GetString() == "image");
+        Assert.IsGreaterThan(0, index);
+        StringAssert.EndsWith(content[index - 1].GetProperty("text").GetString(), "Attached image 1: red.png");
+        var source = content[index].GetProperty("source");
         Assert.AreEqual("base64", source.GetProperty("type").GetString());
         Assert.AreEqual("image/png", source.GetProperty("media_type").GetString());
         Assert.AreEqual(OnePixelPng, source.GetProperty("data").GetString());
@@ -280,9 +282,11 @@ public sealed class AnthropicReasoningEffortTests
         Assert.AreEqual(true, models.Single(static model => model.Id == "claude-haiku-4-5").Capabilities!["supportsPdfInput"]);
 
         using (var body = await SendAsync(providerRuntime, temp.Path, "claude-haiku-4-5", bodies,
-            new AgentInputItem.Text("Summarize the spec."), new AgentInputItem.File(pdfPath, "spec.pdf")).ConfigureAwait(false))
+            new AgentInputItem.Text("Summarize the spec."), new AgentInputItem.LocalFile(pdfPath, "spec.pdf", "application/pdf")).ConfigureAwait(false))
         {
             var content = body.RootElement.GetProperty("messages")[0].GetProperty("content").EnumerateArray().ToArray();
+            Assert.IsTrue(content.Any(static block => block.GetProperty("type").GetString() == "text"
+                && block.GetProperty("text").GetString()!.Contains("Attached PDF 1: spec.pdf", StringComparison.Ordinal)));
             var document = content.Single(static block => block.GetProperty("type").GetString() == "document");
             Assert.AreEqual("application/pdf", document.GetProperty("source").GetProperty("media_type").GetString());
             Assert.AreEqual(Convert.ToBase64String(pdf), document.GetProperty("source").GetProperty("data").GetString());

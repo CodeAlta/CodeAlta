@@ -1,16 +1,20 @@
-import { useState, useSyncExternalStore, type ClipboardEvent } from "react";
+import { useRef, useState, useSyncExternalStore, type ClipboardEvent } from "react";
 import type { SessionPromptImage } from "#neoastra";
-import { AttachmentError, attachmentBytes, attachmentLimits, createImageDrafts, readAttachedFile } from "./promptImages";
+import type { PromptInput } from "./PromptEditor";
+import { appendReferencedFiles, attachmentTarget, editReferencedFile } from "./attachmentReferences";
+import { AttachmentError, attachmentBytes, attachmentLimits, createImageDrafts, readComposerFile } from "./promptImages";
 import { translate, type Locale, type MessageKey } from "./localization";
 import { PromptImageAttachments } from "./PromptImageAttachments";
 
 // App supplies positive owned-local-draft eligibility and a capture of its exact lifetime.
 // This is draft storage only, never image-model or Send authority.
 export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>, key: string,
-  capture: () => (() => boolean) | null, invalidate: () => void, locale: Locale) {
+  capture: (editingChip?: boolean) => (() => boolean) | null, invalidate: () => void, locale: Locale) {
   useSyncExternalStore(owner.subscribe, owner.getSnapshot);
   const t = (key: MessageKey, parameters?: Record<string, string | number>) => translate(locale, key, parameters);
   const images = owner.get(key);
+  const input = useRef<PromptInput>(null), expandedInput = useRef<PromptInput>(null);
+  const editor = () => expandedInput.current ?? input.current;
   // What the last edit was refused for: true for the general refusal, or the message of a file that could not be attached.
   const [notice, setNotice] = useState<boolean | string>(false);
   function paste(event: ClipboardEvent<HTMLElement>) {
@@ -22,6 +26,7 @@ export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>,
   async function attach(files: readonly File[], origin: HTMLElement, pasted = false) {
     if (!files.length) return;
     invalidate();
+    const target = attachmentTarget(editor());
     const current = capture();
     const original = owner.get(key);
     const valid = () => current?.() && origin.isConnected && !origin.closest("[inert]") && owner.get(key) === original;
@@ -32,13 +37,15 @@ export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>,
       const added = [];
       let total = attachmentBytes(original);
       for (const file of files) {
-        const attachment = await readAttachedFile(file, pasted ? `Image ${original.length + added.length + 1}` : null);
+        const attachment = await readComposerFile(file, pasted);
         if (!valid()) return;
         total += attachmentBytes([attachment]);
         if (total > attachmentLimits.totalBytes) { setNotice(t("The attachments of a prompt are limited to {size} MB in all.", { size: attachmentLimits.totalBytes / 1024 / 1024 })); return; }
         added.push(attachment);
       }
-      if (!owner.replace(key, original, [...original, ...added])) { setNotice(true); return; }
+      if (!appendReferencedFiles(owner, key, original, added, target)) {
+        setNotice(t("Couldn't update the attachments. Check the draft and prompt length, then try again.")); return;
+      }
       invalidate(); setNotice(false);
     } catch (error) {
       if (!valid()) return;
@@ -64,14 +71,15 @@ export function useLocalDraftImages(owner: ReturnType<typeof createImageDrafts>,
     const kept = current.filter(item => !attachments.some(value => value.mediaType === item.mediaType && value.base64 === item.base64));
     if (kept.length !== current.length) setNotice(!owner.replace(key, current, kept));
   }
-  const editable = !!capture();
+  const editable = !!capture(true);
   const attachments = <PromptImageAttachments images={images} disabled={!editable}
     notice={typeof notice === "string" ? notice : notice ? t("Local image edit refused. Use a supported image and a writable owned draft; original attachments are retained.") : null}
     rename={(index, title) => {
-      invalidate(); if (!capture()) return;
-      setNotice(!owner.replace(key, images, images.map((value, i) => i === index ? { ...value, title } : value)));
+      invalidate(); if (!capture(true)) return;
+      setNotice(editReferencedFile(owner, key, images, index, title, editor()) ? false
+        : t("Couldn't update the attachments. Check the draft and prompt length, then try again."));
     }} remove={index => {
-      invalidate(); if (capture()) setNotice(!owner.replace(key, images, images.filter((_, i) => i !== index)));
+      invalidate(); if (capture(true)) setNotice(!editReferencedFile(owner, key, images, index, null, editor()));
     }} />;
-  return { images, paste, attach, addLinks, remove, attachments, invalidate };
+  return { input, expandedInput, references: owner.references(key), images, paste, attach, addLinks, remove, attachments, invalidate };
 }

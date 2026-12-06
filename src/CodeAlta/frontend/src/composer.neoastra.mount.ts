@@ -85,7 +85,7 @@ export const sessionOperations = { reviewBeforeCommit: async () => ({ status: "u
       // A model whose provider says it has no reasoning effort (Haiku of Claude Code), when the test asks for one.
       models: [(window as Window & { fixtureNoReasoning?: boolean }).fixtureNoReasoning
         ? { id: "fixture-model", name: "Fixture model", efforts: [], effortsComplete: true, imageInput: null, startEffort: null }
-        : { id: "fixture-model", name: "Fixture model", efforts: ["low", "medium", "high"], imageInput: null, startEffort: "high",
+        : { id: "fixture-model", name: "Fixture model", efforts: ["low", "medium", "high"], imageInput: true, startEffort: "high",
           ...(modelOptions() ? { options: optionsOf(modelOptions()!) } : {}), ...(sessionOptions() ? { fastMode: false } : {}) },
         ...(goneModel()?.listed ? [{ id: "gone-model", name: "Gone model", efforts: ["medium"], imageInput: null, startEffort: "medium" }] : [])],
       ...(modes ? { permissionModes: [{ id: "default" }, { id: "acceptEdits" }, { id: "bypassPermissions" }], defaultPermissionMode: "bypassPermissions" } : {}),

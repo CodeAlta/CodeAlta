@@ -3910,7 +3910,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     };
   }, [messageLinkEpoch, markdownImages, mutation?.capability]);
   const localImageKey = JSON.stringify(["local-draft", status?.hostEpoch ?? null, projectId, selectedProject?.path ?? null]);
-  const localImages = useLocalDraftImages(submissions.imageDrafts, localImageKey, () => {
+  const localImages = useLocalDraftImages(submissions.imageDrafts, localImageKey, editingChip => {
     const generation = creationGeneration.current;
     const imageGeneration = localImageGeneration.current;
     const textRevision = localDrafts.peek(draftScope)?.revision;
@@ -3920,7 +3920,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       && mutation?.capability.canMutate() === true && currentHostAvailable.current && currentHostEpoch.current === epoch
       && selectedScope.current === scope && selectedSessionId.current === null && currentProjectWritable()
       && currentView.current === "workspace" && !settingsVisible.current && !creatingBusy
-      && !document.querySelector('dialog[open]:not(.expanded-prompt-dialog), [role="dialog"][aria-modal="true"]')
+      && !document.querySelector(`dialog[open]:not(.expanded-prompt-dialog)${editingChip ? ":not(.prompt-image-dialog)" : ""}, [role="dialog"][aria-modal="true"]`)
       && localImageGeneration.current === imageGeneration && localDrafts.peek(draftScope)?.revision === textRevision
       && generation === creationGeneration.current;
     return current() ? current : null;

@@ -1,4 +1,5 @@
-import { useRef, type ClipboardEventHandler, type ReactNode } from "react";
+import { useRef, type ClipboardEventHandler, type RefObject, type ReactNode } from "react";
+import type { AttachmentReferences } from "./promptImages";
 import { AppWindow } from "./AppWindow";
 import { dispatchExpandedComposerKey } from "./composerKeyboard";
 import { ProjectReferencePicker } from "./ProjectReferencePicker";
@@ -6,13 +7,15 @@ import { ReferencePicker } from "./ReferencePicker";
 import { useShellLanguage } from "./shellLanguage";
 import { PromptEditor, type PromptInput } from "./PromptEditor";
 
-export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachments, onCompositionStart }: {
+export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachments, input, attachmentReferences, onCompositionStart }: {
   text: string; onChange: (text: string) => void; onClose: () => void;
   onPaste?: ClipboardEventHandler<HTMLElement>; attachments?: ReactNode;
+  input?: RefObject<PromptInput | null>; attachmentReferences?: AttachmentReferences;
   onCompositionStart?: () => void;
 }) {
   const { t } = useShellLanguage();
-  const editor = useRef<PromptInput>(null);
+  const ownInput = useRef<PromptInput>(null);
+  const editor = input ?? ownInput;
 
   return <AppWindow storageKey="codealta.desktop.window.prompt-editor.v1" className="expanded-prompt-dialog" titleId="expanded-prompt-title" title={t("Edit prompt")}
     preferredSize={viewport => ({ width: Math.min(1000, viewport.width - 40), height: Math.min(760, viewport.height - 40) })}
@@ -31,7 +34,7 @@ export function ExpandedPromptEditor({ text, onChange, onClose, onPaste, attachm
     }}>
     {attachments}
     <div className="expanded-prompt-panes">
-      <PromptEditor ref={editor} expanded label={t("Expanded prompt")}
+      <PromptEditor ref={editor} attachmentReferences={attachmentReferences} expanded label={t("Expanded prompt")}
         value={text} onChange={onChange} onPaste={onPaste} onCompositionStart={onCompositionStart}
         onKeyDown={event => {
           if (dispatchExpandedComposerKey({ ...event, isComposing: event.nativeEvent.isComposing,

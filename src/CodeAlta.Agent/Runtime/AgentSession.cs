@@ -4719,6 +4719,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private static IReadOnlyList<AgentMessagePart> MapInputItems(IReadOnlyList<AgentInputItem> items)
     {
         var parts = new List<AgentMessagePart>(items.Count);
+        var imageNumber = 0;
+        var pdfNumber = 0;
         foreach (var item in items)
         {
             switch (item)
@@ -4754,13 +4756,23 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
                     break;
                 case AgentInputItem.LocalImage localImage:
-                    parts.Add(MapPromptImage(
-                        File.ReadAllBytes(localImage.Path),
-                        null,
-                        string.IsNullOrWhiteSpace(localImage.DisplayName) ? Path.GetFileName(localImage.Path) : localImage.DisplayName));
+                    var name = string.IsNullOrWhiteSpace(localImage.DisplayName) ? Path.GetFileName(localImage.Path) : localImage.DisplayName;
+                    var image = MapPromptImage(File.ReadAllBytes(localImage.Path), null, name);
+                    // Some providers omit names from media blocks or group all media ahead of the text.
+                    // Number the captions in attachment order, not the order of the references in the prompt.
+                    if (image is AgentMessagePart.Data)
+                    {
+                        parts.Add(new AgentMessagePart.Text($"Attached image {++imageNumber}: {name}"));
+                    }
+                    parts.Add(image);
                     break;
                 case AgentInputItem.LocalFile localFile:
-                    parts.Add(AgentAttachedFiles.Map(localFile));
+                    var mapped = AgentAttachedFiles.Map(localFile);
+                    if (mapped is AgentMessagePart.Uri { MediaType: AgentPdfInputs.MediaType } document)
+                    {
+                        parts.Add(new AgentMessagePart.Text($"Attached PDF {++pdfNumber}: {document.Name}"));
+                    }
+                    parts.Add(mapped);
                     break;
                 case AgentInputItem.File file when AgentPdfInputs.IsPdf(file) && Path.IsPathFullyQualified(file.Path):
                     // Each request gives it to the model as a document or as the line of a file (AgentPdfInputs).

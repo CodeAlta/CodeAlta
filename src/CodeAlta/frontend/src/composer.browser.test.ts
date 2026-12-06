@@ -351,10 +351,67 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       // the drop comes once the composer has read them (twice as it opens) and settled.
       assert.equal(await wait("window.fixtureChoiceReads>=2"), true);
       await evaluate("new Promise(resolve=>setTimeout(()=>resolve(true),500))");
+      await write("Compare later");
+      await key("Home", "Home", 36);
+      for (let i = 0; i < 7; i++) await key("ArrowRight", "ArrowRight", 39);
       assert.deepEqual(JSON.parse(await evaluate(`(async()=>{const box=document.querySelector('.prompt-surface').getBoundingClientRect();
         return JSON.stringify(await fixture.hostDrop(box.left+box.width/2, box.top+box.height/2));})()`)), { delivered: true, problems: [] });
       assert.equal(await wait(`${tiles}==='["docs","notes.txt"]'`), true, await evaluate(tiles));
       assert.equal(await evaluate("document.querySelector('.prompt-image-thumbnail[aria-label=\"docs\"]').title"), "[docs](</home/me/docs>)");
+      const promptIs = (text: string) => wait(`(document.querySelector('.expanded-prompt-dialog .view-lines')?.textContent?.replaceAll('\\u00a0',' ') ?? promptText())===${JSON.stringify(text)}`);
+      assert.equal(await promptIs("Compare `notes` later"), true);
+      // The large editor has its own selection. Paste an image and a file with the same stem, before existing prose.
+      await evaluate("document.querySelector('#expand-session-prompt').click()");
+      assert.equal(await wait("!!document.activeElement?.closest('.expanded-prompt-dialog .prompt-editor')"), true);
+      await key("Home", "Home", 36);
+      await evaluate(`(async()=>{
+        const data = new DataTransfer(), canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        data.items.add(new File([await new Promise(r=>canvas.toBlob(r))], 'diagram.png', {type:'image/png'}));
+        data.items.add(new File(['plan'], 'diagram.pdf', {type:'application/pdf'}));
+        document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+      })()`);
+      assert.equal(await promptIs("`diagram` `diagram-2` Compare `notes` later"), true);
+      const click = (selector: string) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      await click('.prompt-image-thumbnail[aria-label="diagram.png"]');
+      await key("a", "KeyA", 65, true);
+      await command("Input.insertText", { text: "notes.png" });
+      await click(".prompt-image-dialog .bp6-intent-primary");
+      assert.equal(await promptIs("`notes-2` `diagram-2` Compare `notes` later"), true);
+      await click('.prompt-image-remove[aria-label="Remove diagram-2.pdf"]');
+      assert.equal(await promptIs("`notes-2` Compare `notes` later"), true);
+      await click(".expanded-prompt-dialog .app-window-close");
+      // A file chosen from the menu uses the compact editor's caret, not the hidden file input.
+      await evaluate("document.querySelector('#session-prompt').focus()");
+      await key("End", "End", 35);
+      await evaluate(`(()=>{const data=new DataTransfer(), input=document.querySelector('input[data-attach-input]');
+        data.items.add(new File(['hi'], 'summary.txt',{type:'text/plain'}));input.files=data.files;
+        input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      assert.equal(await promptIs("`notes-2` Compare `notes` later `summary`"), true);
+      await click('.prompt-image-remove[aria-label="Remove notes.txt"]');
+      assert.equal(await promptIs("`notes-2` Compare later `summary`"), true);
+      // A user rewrite containing the very same code span is not the generated mention.
+      await evaluate("document.querySelector('#session-prompt').focus()");
+      await key("a", "KeyA", 65, true);
+      await command("Input.insertText", { text: "Keep `summary` here." });
+      await click('.prompt-image-remove[aria-label="Remove summary.txt"]');
+      assert.equal(await promptIs("Keep `summary` here."), true);
+      // Undoing a paste removes its text in one step. The chips can still be removed without touching the prose.
+      await evaluate("document.querySelector('#session-prompt').focus()");
+      await key("End", "End", 35);
+      await evaluate(`(async()=>{
+        const data = new DataTransfer(), canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const png = await new Promise(r=>canvas.toBlob(r));
+        for (let i=0;i<2;i++) data.items.add(new File([png],'image.png',{type:'image/png'}));
+        document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+      })()`);
+      assert.equal(await promptIs("Keep `summary` here. `image-1` `image-2`"), true);
+      await key("z", "KeyZ", 90, true);
+      assert.equal(await promptIs("Keep `summary` here."), true);
+      await click('.prompt-image-remove[aria-label="Remove image-1"]');
+      await click('.prompt-image-remove[aria-label="Remove image-2"]');
+      assert.equal(await promptIs("Keep `summary` here."), true);
       // Outside the window there is nothing under the point.
       assert.deepEqual(JSON.parse(await evaluate("(async()=>JSON.stringify(await fixture.hostDrop(-50,-50)))()")), { delivered: false, problems: [] });
       assert.deepEqual(exceptions, []);

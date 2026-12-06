@@ -131,10 +131,20 @@ test("the preview of a Claude Code conversation says what it is, shows the lates
       await page.evaluate("document.querySelector('.claude-code-preview #catalog-prompt').focus()");
       await page.type("Run the tests.");
       await page.until(`preview.drafts.peek(${JSON.stringify(`claude-code-preview:${JSON.stringify(["p1", A])}`)})?.text === "Run the tests."`, "the draft is kept");
+      // The new-session composer attaches a browser drop at its own caret and hands off the same named chips.
+      await page.key("Home", 36);
+      await page.evaluate(`(async () => {
+        const data = new DataTransfer(), canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        data.items.add(new File([await new Promise(r=>canvas.toBlob(r))], 'spec.png', {type:'image/png'}));
+        data.items.add(new File(['notes'], 'spec.txt', {type:'text/plain'}));
+        document.activeElement.dispatchEvent(new DragEvent('drop', {dataTransfer:data, bubbles:true, cancelable:true}));
+      })()`);
+      await page.until("document.querySelectorAll('.prompt-image-tile').length === 2", "both files are attached");
       await page.key("Enter", 13, "\r");
       await page.until("preview.state.sent.length === 1", "Enter sends the first message");
-      assert.deepEqual(await page.evaluate("[preview.state.sent[0].text, preview.state.sent[0].images.length, preview.state.sent[0].scope]"),
-        ["Run the tests.", 0, `claude-code-preview:${JSON.stringify(["p1", A])}`]);
+      assert.deepEqual(await page.evaluate("[preview.state.sent[0].text, preview.state.sent[0].images.map(file => file.title), preview.state.sent[0].scope]"),
+        ["`spec` `spec-2` Run the tests.", ["spec.png", "spec-2.txt"], `claude-code-preview:${JSON.stringify(["p1", A])}`]);
 
       // The next preview takes the place of this one: a conversation of a terminal that nothing holds.
       await page.evaluate("preview.state.held = null");
@@ -167,7 +177,7 @@ test("the preview of a Claude Code conversation says what it is, shows the lates
       await page.evaluate(`preview.show("${A}")`);
       await page.until(`document.querySelector('.claude-code-preview').dataset.claudeCodePreview === "${A}"`, "the first preview is shown again");
       assert.equal(await page.evaluate(placeholder), null, "its prompt holds its draft");
-      assert.equal(await page.evaluate(`preview.drafts.peek(${JSON.stringify(`claude-code-preview:${JSON.stringify(["p1", A])}`)})?.text`), "Run the tests.");
+      assert.equal(await page.evaluate(`preview.drafts.peek(${JSON.stringify(`claude-code-preview:${JSON.stringify(["p1", A])}`)})?.text`), "`spec` `spec-2` Run the tests.");
   }, options);
 });
 
