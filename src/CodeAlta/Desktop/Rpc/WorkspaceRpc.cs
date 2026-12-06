@@ -330,10 +330,14 @@ internal sealed partial class WorkspaceService
                 forkTurns = Math.Max(0, origin.TurnCount);
             }
 
+            var modelId = BoundModelId(session.ModelId ?? session.ViewState?.ModelId);
+            var reasoningEffort = FormatReasoningEffort(session.ReasoningEffort ?? session.ViewState?.ReasoningEffort);
             var cost = 512 + 64 + WireLength(session.SessionId) + WireLength(title) + WireLength(fullTitle) + WireLength(parent)
                 + WireLength(session.ViewState?.SessionKind) + WireLength(session.WorkspacePath) + WireLength(session.ProviderKey) + WireLength(projectId) + WireLength(automationId)
                 + WireLength(worktreePath) + WireLength(worktreeRoot) + WireLength(worktreeName)
                 + WireLength(forkedFrom) + WireLength(forkedTitle) + WireLength(spaceId) + 6 * 24
+                + (modelId is null ? 0 : 16 + WireLength(modelId))
+                + (reasoningEffort is null ? 0 : 24 + WireLength(reasoningEffort))
                 + (session.ViewState?.Cloud is null ? 0 : 6 * 900)
                 + (session.ViewState?.Labels?.Sum(static label => label.Length + 4) ?? 0);
             if (cost > remaining) return false;
@@ -350,6 +354,8 @@ internal sealed partial class WorkspaceService
                 Cloud = WorkspaceSessionCloud.Of(session.ViewState?.Cloud),
                 SessionKind = session.ViewState?.SessionKind,
                 Labels = session.ViewState?.Labels is { Count: > 0 } labels ? labels : null,
+                ModelId = modelId,
+                ReasoningEffort = reasoningEffort,
             }));
             return true;
         }
@@ -399,6 +405,29 @@ internal sealed partial class WorkspaceService
             length += character is >= ' ' and < (char)0x7F and not ('"' or '\\' or '<' or '>' or '&' or '\'' or '+' or '`') ? 1 : 6;
         return length;
     }
+
+    internal static string? BoundModelId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        if (trimmed.Any(char.IsControl)) return null;
+        const int maxLength = 160;
+        if (trimmed.Length <= maxLength) return trimmed;
+        var cut = char.IsHighSurrogate(trimmed[maxLength - 1]) ? maxLength - 1 : maxLength;
+        return trimmed[..cut];
+    }
+
+    private static string? FormatReasoningEffort(AgentReasoningEffort? effort) => effort switch
+    {
+        AgentReasoningEffort.Low => "low",
+        AgentReasoningEffort.Medium => "medium",
+        AgentReasoningEffort.High => "high",
+        AgentReasoningEffort.XHigh => "xhigh",
+        AgentReasoningEffort.Max => "max",
+        AgentReasoningEffort.Minimal => "minimal",
+        AgentReasoningEffort.None => "none",
+        _ => null,
+    };
 
     /// <summary>The most sessions a request names, lists it extends, and texts it searches.</summary>
     internal const int MaximumWantedSessions = 256, MaximumWantedLists = 64, MaximumWantedSearches = 4;
@@ -896,6 +925,14 @@ internal sealed record WorkspaceSession(string Id, string Title, string? Workspa
     // The identifiers of its labels for sessions, in their order; absent for a session without a label.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? Labels { get; init; }
+
+    // The model identifier last used by the session; absent when none is recorded.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ModelId { get; init; }
+
+    // The reasoning effort last used by the session (e.g. "low", "medium", "high", "xhigh"); absent when none is recorded.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningEffort { get; init; }
 }
 
 /// <summary>What the Explorer shows of the cloud session a session runs as, or ran as.</summary>

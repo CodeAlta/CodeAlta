@@ -8,9 +8,11 @@ import { useShellLanguage } from "./shellLanguage";
  * covers it. Enter in the title creates, and the form closes: the session starts in a tab of its own. Escape, Cancel
  * or a click elsewhere creates nothing and gives the focus back to the row.
  */
-export function NewSessionPopover({ heading, title, onTitle, choices, place, onCreate, onCancel, disabled = false, error = null, refresh }: {
+export function NewSessionPopover({ heading, scope, title, onTitle, choices, place, onCreate, onCancel, disabled = false, error = null, refresh }: {
   /** What is created, and where: a session in a project, a chat. */
   heading: string;
+  /** Optional target scope (Project / Chats) selector rendered above the title when opened from card view. */
+  scope?: ReactNode;
   title: string; onTitle: (value: string) => void;
   /** The chips of the agent, the provider, the model and the reasoning. */
   choices: ReactNode;
@@ -31,7 +33,8 @@ export function NewSessionPopover({ heading, title, onTitle, choices, place, onC
   const content = useRef<HTMLFormElement>(null);
   useEffect(() => { const timer = setTimeout(() => input.current?.focus()); return () => clearTimeout(timer); }, []);
   function cancel() {
-    const row = anchor.current?.closest(".project-action-row")?.querySelector<HTMLElement>(":scope > button");
+    const row = anchor.current?.closest(".project-action-row")?.querySelector<HTMLElement>(":scope > button")
+      ?? anchor.current?.closest(".card-new-session-wrap")?.querySelector<HTMLElement>(":scope > button");
     onCancel();
     row?.focus();
   }
@@ -40,6 +43,7 @@ export function NewSessionPopover({ heading, title, onTitle, choices, place, onC
     if (!disabled) onCreate();
   }}>
     <strong id={`${id}-heading`} title={heading}>{heading}</strong>
+    {scope}
     <FormGroup label={t("Title (optional)")} labelFor={id}>
       <InputGroup id={id} inputRef={input} value={title} maxLength={256} autoComplete="off" spellCheck={false}
         onChange={event => onTitle(event.target.value)} />

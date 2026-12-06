@@ -17,6 +17,7 @@ import { adaptiveMessages } from "./adaptiveMessages";
 import { modelCatalogMessages } from "./modelCatalog/messages";
 import { sandboxMessages } from "./sandbox/messages";
 import { projectSecurityMessages } from "./explorer/projectSecurityMessages";
+import { sessionCardMessages } from "./explorer/sessionCardMessages";
 import { seatMessages } from "./machines/seatMessages";
 import { promptProvenanceMessages } from "./promptProvenance";
 import { codeModeSettingsMessages } from "./codeModeSettingsMessages";
@@ -3169,6 +3170,7 @@ export const messages = dictionary({
   ...modelCatalogMessages,
   ...sandboxMessages,
   ...projectSecurityMessages,
+  ...sessionCardMessages,
   ...seatMessages,
   ...promptProvenanceMessages,
   ...codeModeSettingsMessages,

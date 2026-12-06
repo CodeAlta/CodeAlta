@@ -59,6 +59,36 @@ public sealed class DesktopWorkspaceTests
     }
 
     [TestMethod]
+    public void Projection_ExposesModelAndReasoningEffortFromMetadataOrViewState()
+    {
+        var snapshot = WorkspaceService.ProjectSnapshot([],
+        [
+            Session("direct") with { ModelId = "claude-opus-5.5", ReasoningEffort = AgentReasoningEffort.XHigh },
+            Session("viewstate") with { ViewState = new AgentSessionViewStateMetadata(ModelId: "gpt-6.2-astra", ReasoningEffort: AgentReasoningEffort.High) },
+            Session("none"),
+        ]);
+        var direct = snapshot.Sessions.Single(row => row.Id == "direct");
+        var viewstate = snapshot.Sessions.Single(row => row.Id == "viewstate");
+        var none = snapshot.Sessions.Single(row => row.Id == "none");
+        Assert.AreEqual("claude-opus-5.5", direct.ModelId);
+        Assert.AreEqual("xhigh", direct.ReasoningEffort);
+        Assert.AreEqual("gpt-6.2-astra", viewstate.ModelId);
+        Assert.AreEqual("high", viewstate.ReasoningEffort);
+        Assert.IsNull(none.ModelId);
+        Assert.IsNull(none.ReasoningEffort);
+        using var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(snapshot, DesktopJsonContext.Default.WorkspaceSnapshot));
+        var rows = json.RootElement.GetProperty("sessions").EnumerateArray().ToDictionary(row => row.GetProperty("id").GetString()!);
+        Assert.AreEqual("claude-opus-5.5", rows["direct"].GetProperty("modelId").GetString());
+        Assert.AreEqual("xhigh", rows["direct"].GetProperty("reasoningEffort").GetString());
+        Assert.IsFalse(rows["none"].TryGetProperty("modelId", out _), "Absent when unrecorded.");
+        Assert.IsFalse(rows["none"].TryGetProperty("reasoningEffort", out _), "Absent when unrecorded.");
+        // Scalar-safe truncation never splits a surrogate pair and rejects control characters.
+        var surrogateBoundary = new string('a', 159) + "\U0001F680";
+        Assert.AreEqual(new string('a', 159), WorkspaceService.BoundModelId(surrogateBoundary));
+        Assert.IsNull(WorkspaceService.BoundModelId("bad\nmodel"));
+    }
+
+    [TestMethod]
     public void Projection_CreationSerializationFitsExplicitAllowanceAndEnvelope()
     {
         DateTimeOffset[] dates = [default, DateTimeOffset.Parse("2026-01-02T03:04:05.1234567+14:00"),

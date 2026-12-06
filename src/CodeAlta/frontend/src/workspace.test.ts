@@ -100,6 +100,10 @@ test("a session that gets or loses a label makes another list: the Explorer show
   assert.equal(sessionListSignature(listed()), sessionListSignature(listed([])));
   assert.notEqual(sessionListSignature(listed()), sessionListSignature(listed(["audit"])));
   assert.notEqual(sessionListSignature(listed(["audit"])), sessionListSignature(listed(["audit", "bug"])));
+  assert.notEqual(sessionListSignature({ ...empty, sessions: [{ ...session, modelId: "opus" }] }), sessionListSignature({ ...empty, sessions: [{ ...session, modelId: "sonnet" }] }));
+  assert.notEqual(sessionListSignature({ ...empty, sessions: [{ ...session, reasoningEffort: "high" }] }), sessionListSignature({ ...empty, sessions: [{ ...session, reasoningEffort: "low" }] }));
+  assert.notEqual(sessionListSignature({ ...empty, sessions: [{ ...session, remoteState: "working" }] }), sessionListSignature({ ...empty, sessions: [{ ...session, remoteState: "waiting" }] }));
+  assert.notEqual(sessionListSignature({ ...empty, sessions: [{ ...session, remoteQueuedPosition: 2 }] }), sessionListSignature({ ...empty, sessions: [{ ...session, remoteQueuedPosition: 1 }] }));
 });
 
 test("a list says how many of its older sessions the window was not given, and nothing when it has them all", () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { collapseAllScopes, emptyProjectTree, expandScope, globalScope, isClaudeCodeOpen, isCollapsed, isExpanded, isFavorite, isGroupedByLabels, isLabelFolded, persistProjectTree, projectTreeLimit, restoreProjectTree, setClaudeCodeOpen,
+import { collapseAllCardExpanded, collapseAllScopes, emptyProjectTree, expandCardAncestors, expandScope, globalScope, isCardExpanded, isClaudeCodeOpen, isCollapsed, isExpanded, isFavorite, isGroupedByLabels, isLabelFolded, persistProjectTree, projectTreeLimit, restoreProjectTree, setCardExpanded, setClaudeCodeOpen,
   scopeKey, setCollapsed, setFavorite, setGroupedByLabels, setLabelFolded, toggleScope, type ProjectTree } from "./projectTree";
 
 test("the sessions of a scope are listed under their labels once asked, and the choice is kept", () => {
@@ -115,4 +115,22 @@ test("the projects of a label are shown until it is folded, and stay as they wer
   assert.deepEqual(restoreProjectTree(() => stored), { expanded: [], favorites: [], collapsed: [], labelsFolded: ["infra"] });
   persistProjectTree(value => { stored = value; }, setLabelFolded(folded, "infra", false));
   assert.deepEqual(restoreProjectTree(() => stored), { expanded: [], favorites: [], collapsed: [] });
+});
+
+test("in card view sub-sessions start collapsed and stay expanded once opened", () => {
+  assert.equal(isCardExpanded(emptyProjectTree, "s1"), false);
+  const opened = setCardExpanded(emptyProjectTree, "s1", true);
+  assert.equal(isCardExpanded(opened, "s1"), true);
+  assert.equal(isCardExpanded(opened, "s2"), false);
+  assert.equal(setCardExpanded(opened, "s1", true), opened);
+  let stored = "";
+  persistProjectTree(value => { stored = value; }, opened);
+  assert.deepEqual(restoreProjectTree(() => stored), { expanded: [], favorites: [], collapsed: [], cardExpanded: ["s1"] });
+  persistProjectTree(value => { stored = value; }, setCardExpanded(opened, "s1", false));
+  assert.deepEqual(restoreProjectTree(() => stored), { expanded: [], favorites: [], collapsed: [] }, "nothing stored when none is expanded");
+  const chain = expandCardAncestors(emptyProjectTree, ["root", "mid"]);
+  assert.deepEqual(chain.cardExpanded, ["root", "mid"]);
+  assert.equal(expandCardAncestors(chain, ["root", "mid"]), chain);
+  assert.deepEqual(collapseAllCardExpanded(chain).cardExpanded, []);
+  assert.equal(collapseAllCardExpanded(emptyProjectTree), emptyProjectTree);
 });

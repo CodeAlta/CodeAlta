@@ -1,4 +1,4 @@
-import { Button, Classes, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, type ToastProps } from "@blueprintjs/core";
+import { Button, Classes, FormGroup, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, NonIdealState, PopoverNext, type ToastProps } from "@blueprintjs/core";
 import { connect, onDiagnostic } from "@neoastra/client";
 import { rpcFailureCode } from "./rpcDiagnostics";
 import { Fragment, StrictMode, createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
@@ -78,7 +78,7 @@ import { ActivityRail } from "./ActivityRail";
 import { activeDockNodeId, createSessionTabModel, cycleDockTab, dockNodeIds, dockNodeName, draftNodeId, frontDockNodeIds, hasTransientDraft, paneNodeIds, revealBesideTab, sessionDraftNodeId, sessionNodeId, sessionTabPresentation, type SessionTabView } from "./sessionTabLayout";
 import { createReferencePopupLifetime } from "./referencePopup";
 import { SessionBrowser, type ArchivedSessionControls, type CheckedSessionControls } from "./SavedSessionBrowser";
-import { createRuntimeObservations, runtimePollOrder, runtimeTarget } from "./runtimeObservations";
+import { createRuntimeObservations, runtimePollOrder, runtimeTarget, sessionBackground, sessionRunning } from "./runtimeObservations";
 import { archiveScopeCurrent, createProjectArchive, type ArchiveScope } from "./projectArchive";
 import { useProjectArchiveQuestion } from "./explorer/ProjectArchiveQuestion";
 import { createProjectDeletion, projectDeleteCurrent, type ProjectDeleteTarget } from "./projectDeletion";
@@ -260,6 +260,9 @@ import { persistTerminalLook, restoreTerminalLook, terminalLookKey, type Termina
 import { applicationKey, terminalsOf } from "./terminal/terminals";
 import { terminalPaste } from "./terminal/shellBlocks";
 import { ExplorerSessions, SessionLabelGroupRow, SessionListDisclosure, SessionRowTitle, SubAgentDisclosure, sessionRowIndent, sessionTwist, sessionTwistKey, type SessionLabelGrouping } from "./explorer/ExplorerSessions";
+import { toggleExplorerViewMode } from "./explorer/explorerViewMode";
+import { ancestorChainOf, countCardFeedRoots, sessionScopeOf } from "./explorer/sessionCards";
+import { ExplorerCardFeed } from "./explorer/SessionCard";
 import { listedSessions, sessionList, withClaudeCodeSessions, type SessionListEntry, type SessionTreeEntry } from "./explorer/sessionTree";
 import { groupSessionsByLabels } from "./explorer/sessionLabelGroups";
 import { ClaudeCodeSessionsGroup } from "./claudeCodeImport/ClaudeCodeSessionsGroup";
@@ -278,7 +281,7 @@ import { SessionFamilyContext, SessionLinkRow, SessionOriginLine, sessionFamilyH
 import { SessionWidthContext, SessionWidthGrips, useSessionWidthStyle, type SessionWidthControl } from "./SessionWidthGrips";
 import { applySessionWidth, defaultSessionWidth, sessionWidthsOf, validSessionWidth, withSessionWidth } from "./sessionWidth";
 import { startSplitterDrag } from "./splitterPress";
-import { collapseAllScopes, emptyProjectTree, expandScope, globalScope, isCollapsed, isExpanded, isFavorite, persistProjectTree, projectTreeKey, restoreProjectTree, scopeKey, setCollapsed,
+import { collapseAllCardExpanded, collapseAllScopes, emptyProjectTree, expandCardAncestors, expandScope, globalScope, isCardExpanded, isCollapsed, isExpanded, isFavorite, persistProjectTree, projectTreeKey, restoreProjectTree, scopeKey, setCardExpanded, setCollapsed,
   setFavorite, toggleScope, isClaudeCodeOpen, unplacedClaudeCodeKey, setClaudeCodeOpen, isLabelFolded, setLabelFolded, isGroupedByLabels, setGroupedByLabels, type ProjectTree } from "./explorer/projectTree";
 import { defaultIdeWidth, maximumIdeWidth, minimumIdeWidth, parseIdeWidth, persistIdeWidth, resizeIdeWidth } from "./ideWidth";
 import { focusVisibleProject, projectRailVisible, restoreProjectRailFocus } from "./explorer/projectRailVisibility";
@@ -443,6 +446,7 @@ import "./plugins/plugins.css";
 import "./review/review.css";
 import "./windows/windows.css";
 import "./explorer/explorer.css";
+import "./explorer/sessionCards.css";
 import "./labels/labels.css";
 import "./terminal/terminal.css";
 import "./browser/browser.css";
@@ -994,7 +998,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     else if (scope.kind === "project") { closeSettings(); selectProject(scope.id); }
   }
   const { projectSort, setProjectSort, theme, variant, appearance, setTheme, darker, setDarker, colorScheme, shownScheme, setColorScheme, customSchemes, setCustomSchemes, railState, setDesktopCollapsed, toggleRail, closeNarrowRail, notices: preferenceNotices, recentSessionCount, setRecentSessionCount, subAgentCount, setSubAgentCount, confirms, setConfirm,
-    singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, projectGrouping, setProjectGrouping, titleBarButtons, setTitleBarButtons } = useWindowPreferences();
+    singleSessionTab: singleTab, setSingleSessionTab: setSingleTab, projectGrouping, setProjectGrouping, explorerViewMode, setExplorerViewMode, titleBarButtons, setTitleBarButtons } = useWindowPreferences();
   // With a single tab for the sessions, whatever opens a session shows it in that tab, in the place of the one that
   // was there, and the tabs the window keeps are the one of the session shown.
   const tabMode = (mode: SessionTabMode): SessionTabMode => singleTab ? "single" : mode;
@@ -1032,6 +1036,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     more: (id: string) => setSubAgentExtra(id, (subAgentExtras.get(id) ?? 0) + subAgentCount),
     fewer: (id: string) => setSubAgentExtra(id, 0),
   };
+  // Flattened card view state: pagination extra count and filter-local folding (cleared when filter clears).
+  const [cardFeedExtra, setCardFeedExtra] = useState(0);
+  const [filterCardFolded, setFilterCardFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [notesVisible, setNotesVisible] = useState(true);
   const [dialog, writeDialog] = useState<"project" | "help" | "sessions" | "reminders" | "file" | "worktrees" | "subProjects" | null>(null);
   // The repository whose sub-projects the window of the sub-projects shows; it lasts as long as that window.
@@ -1205,6 +1212,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const menuSelection = useRef<string | null>(null);
   const menuOrigin = useRef<HTMLButtonElement>(null);
   const [creatingVisible, writeCreatingVisible] = useState(false);
+  const cardCreateOriginProject = useRef<string | null | undefined>(undefined);
   const [creatingTitle, writeCreatingTitle] = useState("");
   function setCreatingVisible(value: boolean | ((previous: boolean) => boolean)) { invalidateCreation(); writeCreatingVisible(value); }
   function setCreatingTitle(value: string) { invalidateCreation(); writeCreatingTitle(value); }
@@ -3004,10 +3012,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (view === "workspace" && !settingsVisible.current && !fileTabs.active) focusPromptSoon();
   }, [tabs, fileTabs, view]);
 
-  const sessions = snapshot ? sessionsForProject(snapshot, projectId) : [];
+  const sessions = useMemo(() => (snapshot ? sessionsForProject(snapshot, projectId) : []), [snapshot, projectId]);
   // The lineage knows the archived sessions too: a child of an archived session is a child, at the top of its list.
-  const lineageSessions = snapshot ? catalog.current ? [...snapshot.sessions, ...catalog.current.sessions.filter(session => session.archived)] : snapshot.sessions : [];
-  const loadedSessionRows = snapshot ? sessionHierarchy(sessions, lineageSessions, projectId) : [];
+  const lineageSessions = useMemo(() => (snapshot ? catalog.current ? [...snapshot.sessions, ...catalog.current.sessions.filter(session => session.archived)] : snapshot.sessions : []), [snapshot]);
+  const loadedSessionRows = useMemo(() => (snapshot ? sessionHierarchy(sessions, lineageSessions, projectId) : []), [snapshot, sessions, lineageSessions, projectId]);
   const extraSessions = sessionExtras.get(scopeKey(projectId)) ?? 0;
   const listLimits = (count: number, active: string | null) => ({ count, subCount: subAgentCount, active,
     extra: (id: string) => subAgentExtras.get(id) ?? 0, collapsed: (id: string) => isCollapsed(projectTree, id) });
@@ -3036,6 +3044,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     }
     return scopes;
   }, [snapshot, projectTree.expanded, projectTree.collapsed, projectId, recentSessionCount, sessionExtras, subAgentCount, subAgentExtras, filterView, sidebarWords]);
+  // Reset filter-local card folds when the sidebar filter is cleared, and pagination when switching spaces.
+  useEffect(() => { if (sidebarWords.length === 0) setFilterCardFolded(current => current.size ? new Set() : current); }, [sidebarWords.length]);
+  useEffect(() => { setCardFeedExtra(0); }, [spaceId]);
+  // Reveal a selected sub-session's ancestors once when entering card view or changing selection externally (Codex #2).
+  const revealedCardTarget = useRef<string | null>(null);
+  useEffect(() => {
+    if (explorerViewMode !== "cards" || !sessionId || !snapshot) { revealedCardTarget.current = null; return; }
+    const target = `${spaceId}:${sessionId}`;
+    if (revealedCardTarget.current === target) return;
+    revealedCardTarget.current = target;
+    const ancestors = ancestorChainOf(snapshot.sessions, sessionId);
+    if (ancestors.length > 0) setProjectTree(current => expandCardAncestors(current, ancestors));
+  }, [explorerViewMode, sessionId, snapshot, spaceId]);
   // What the window needs of the sessions: those of its tabs (of every space, which come back with their space), the
   // rows of the open lists, what is typed in the filter, the search and the saved sessions, and the archived sessions
   // while the saved sessions show them.
@@ -3048,15 +3069,51 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The space whose sessions alone are listed; none for a window that lists those of every space.
   const shownSpaceOnly = useMemo(() => { const view = spaceView(spacesState.spaces, spaceId, showOthers); return view.everything ? null : view.space.id; },
     [spacesState.spaces, spaceId, showOthers]);
+  const cardFeedCounts = useMemo(() => {
+    if (explorerViewMode !== "cards" || !snapshot) return null;
+    const byId = new Map(snapshot.projects.map(p => [p.id, p]));
+    const chatsText = t("Chats");
+    return countCardFeedRoots(snapshot.sessions, {
+      filterWords: sidebarWords,
+      searchTextOf: s => {
+        const scope = sessionScopeOf(s);
+        const proj = scope ? byId.get(scope) : undefined;
+        const pLabels = scope ? projectLabels(scope, spaceLabels) : [];
+        const sLabels = sessionLabels(s, spaceSessionLabels);
+        return [proj?.name ?? chatsText, proj?.repositoryName ?? "", ...pLabels.map(l => l.name), ...sLabels.map(l => l.name)].join(" ");
+      },
+    });
+  }, [explorerViewMode, snapshot, sidebarWords, spaceLabels, spaceSessionLabels, t]);
+
+  const hasExpandedCards = useMemo(() => {
+    if (explorerViewMode !== "cards" || !snapshot) return false;
+    if (sidebarWords.length > 0) {
+      // While filtering, sub-sessions auto-expand unless folded in `filterCardFolded`.
+      const loadedIds = new Set(snapshot.sessions.map(s => s.id.toLowerCase()));
+      return snapshot.sessions.some(s => {
+        const pid = s.parentSessionId;
+        return !!pid && loadedIds.has(pid.toLowerCase()) && !filterCardFolded.has(pid);
+      });
+    }
+    const expanded = projectTree.cardExpanded;
+    if (!expanded?.length) return false;
+    const expandedSet = new Set(expanded.map(id => id.toLowerCase()));
+    return snapshot.sessions.some(s => !!s.parentSessionId && expandedSet.has(s.parentSessionId.toLowerCase()));
+  }, [explorerViewMode, snapshot, sidebarWords, filterCardFolded, projectTree.cardExpanded]);
+
+  const activeActivityIds = useMemo(
+    () => explorerViewMode === "cards" ? spacesState.sessions.filter(s => s.running || s.waiting || s.failed || s.unread).map(s => s.sessionId) : [],
+    [explorerViewMode, spacesState.sessions],
+  );
   const wantedNow = useMemo(() => wantedRequest({
-    sessions: [...openTabSessions.split("\n"), sessionId, ...tabs.closed.map(tab => tab.sessionId), ...(restoredTabs?.open.map(tab => tab.sessionId) ?? []), ...storedSessions,
+    sessions: [...openTabSessions.split("\n"), sessionId, ...activeActivityIds, ...tabs.closed.map(tab => tab.sessionId), ...(restoredTabs?.open.map(tab => tab.sessionId) ?? []), ...storedSessions,
       ...[...spaceTabs.current.values()].flatMap(kept => kept.tabs.open.map(tab => tab.sessionId))],
     lists: [...new Set([scopeKey(projectId), ...projectTree.expanded])].map(key => ({ projectId: key === globalScope ? null : key,
       count: recentSessionCount + (sessionExtras.get(key) ?? 0) })).concat(browserWanted ? [browserWanted.list] : []),
     searches: [typedFilter ? { text: typedFilter, scoped: false, projectId: null } : null, typedSearch, browserWanted?.search ?? null],
     archived: typedBrowser !== null,
     space: shownSpaceOnly,
-  }), [shownSpaceOnly, openTabSessions, tabs.closed, sessionId, restoredTabs, storedSessions, projectId, projectTree.expanded, recentSessionCount, sessionExtras, typedFilter, typedSearch, typedBrowser, spaceId]);
+  }), [shownSpaceOnly, openTabSessions, activeActivityIds, tabs.closed, sessionId, restoredTabs, storedSessions, projectId, projectTree.expanded, recentSessionCount, sessionExtras, typedFilter, typedSearch, typedBrowser, spaceId]);
   wanted.current = wantedNow;
   const wantedKeyNow = wantsKey(wantedNow);
   // A list that leaves sessions out is read again with what is needed now. It is the list of the saved sessions too, which
@@ -5052,6 +5109,36 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     open: revealSession,
     marks: session => sessionMarks(session, session.scopeKind === "project" ? session.projectId : null),
   };
+  const spacesActivityById = useMemo(
+    () => new Map(spacesState.sessions.map(item => [item.sessionId, item])),
+    [spacesState.sessions],
+  );
+  const canObserveCard = owned && !!status?.hostEpoch;
+  const cardFlagsOf = useCallback((session: WorkspaceSession, scope: string | null) => {
+    const activity = spacesActivityById.get(session.id);
+    const obsState = runtimeObservations.getSnapshot();
+    const tab = canObserveCard && !session.archived ? { projectId: scope, sessionId: session.id, path: session.workspacePath } : null;
+    const obsRunning = tab ? sessionRunning(obsState, tab) : false;
+    const obsBg = tab ? sessionBackground(obsState, tab) : 0;
+    return {
+      waiting: waitingSessions.has(session.id) || session.remoteState === "waiting",
+      running: obsRunning || activity?.running === true || session.remoteState === "working",
+      failed: activity?.failed === true,
+      background: Math.max(obsBg, activity?.backgroundTasks ?? 0),
+      unread: unreadSessions.has(session.id),
+    };
+  }, [spacesActivityById, runtimeObservations, canObserveCard, waitingSessions, unreadSessions]);
+  const cardSecondaryMarks = useCallback((session: WorkspaceSession) => <>
+    <SessionDraftStatus indicators={draftIndicators} sessionId={session.id} selectedId={sessionId} />
+    <ElsewhereBadge kind={elsewhereSessions.get(session.id)?.kind ?? null} />
+    <SessionWindowMark window={windowsState.windows.find(window => window.id === windowsState.sessionWindows.get(session.id))} />
+    <ReminderBadge count={activeReminders?.get(session.id) ?? 0} />
+    <SessionWorkMark items={carriedBy(work, session.id)} onOpen={item => openWorkItems({ projectId: item.projectId, key: workItemKey(item) }, session.id)} />
+    <SessionBookmarkMark hub={bookmarkHost.hub} sessionId={session.id} />
+    <WorktreeBadge session={session} />
+    <CloudMark session={session} />
+    {session.forkedFromSessionId && <SessionLineageMark lineage={sessionLineage(session)!} />}
+  </>, [draftIndicators, sessionId, elsewhereSessions, windowsState, activeReminders, work, bookmarkHost.hub]);
   function scopeSessions(scope: string | null) {
     const shown = openScopes.get(scopeKey(scope));
     if (!shown || !snapshot) return null;
@@ -6859,33 +6946,131 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         </TitleBarActions>}
         <WindowControls snapshot={windowSnapshot} />
         <SessionContentLayout sessionsHidden={!railVisible}
-          projects={sessions => { const railHead = <>
-          <div className="panel-title"><span title={projectListing?.evidenceNotice ?? undefined}>{t("Projects")}<span className="count">{snapshot?.projects.length ?? 0}</span>
+          projects={sessions => {
+          const cardsMode = explorerViewMode === "cards";
+          const cardsCountText = cardsMode && cardFeedCounts
+            ? (sidebarWords.length > 0 ? `${cardFeedCounts.matched}/${cardFeedCounts.total}` : String(cardFeedCounts.total))
+            : String(snapshot?.projects.length ?? 0);
+          const cardNewSessionProjects = cardsMode
+            ? (projectListing?.projects ?? []).filter(p => !p.archived)
+            : [];
+          const cancelCardNewSession = () => {
+            setCreatingVisible(false);
+            setCreatingMessage("");
+            if (cardCreateOriginProject.current !== undefined && cardCreateOriginProject.current !== selectedScope.current) {
+              const origin = cardCreateOriginProject.current;
+              selectedScope.current = origin;
+              setProjectId(origin);
+            }
+            cardCreateOriginProject.current = undefined;
+          };
+          const railHead = <>
+          <div className="panel-title"><span title={projectListing?.evidenceNotice ?? undefined}>{t(cardsMode ? "Sessions" : "Projects")}<span className="count">{cardsCountText}</span>
             {newLabel && <span className="label-new-anchor"><LabelFormPopover heading={t("New label")} submitLabel={t("Create")} labels={projectLabelCatalog} parent={null} ownId={null}
               initial={{ name: "", icon: "", color: "" }} busy={newLabel.busy} error={newLabel.error}
               onSubmit={look => void createTopLabel(look.name, look.icon, look.color)} onCancel={() => setNewLabel(null)} /></span>}</span><span>
+            {snapshot && <Button variant="minimal" size="small" className="rail-action" active={cardsMode} aria-pressed={cardsMode}
+              icon={<AppIcon name="cards" size={16} />} aria-label={t("Card view")}
+              title={t(cardsMode ? "Switch to tree view" : "Switch to card view")}
+              onClick={() => setExplorerViewMode(toggleExplorerViewMode(explorerViewMode))} />}
             {snapshot && <Button variant="minimal" size="small" className="rail-action" icon={<AppIcon name="collapseAll" size={16} />} aria-label={t("Collapse all")} title={t("Collapse all")}
-              disabled={!projectTree.expanded.length} onClick={() => setProjectTree(collapseAllScopes)} />}
-            {snapshot && <PopoverNext placement="bottom-end" content={<Menu aria-label={t("Project actions")}>
-              <MenuDivider title={t("Sort projects")} />
-              <MenuItem roleStructure="listoption" selected={projectSort === "name"} text={t("Name")} onClick={() => setProjectSort("name")} />
-              <MenuItem roleStructure="listoption" selected={projectSort === "recent"} text={t("Recent visible updates")} onClick={() => setProjectSort("recent")} />
+              disabled={cardsMode ? !hasExpandedCards : !projectTree.expanded.length}
+              onClick={() => {
+                if (cardsMode) {
+                  if (sidebarWords.length > 0 && snapshot) {
+                    const parents = new Set<string>();
+                    for (const s of snapshot.sessions) if (s.parentSessionId) parents.add(s.parentSessionId);
+                    setFilterCardFolded(parents);
+                  } else {
+                    setProjectTree(collapseAllCardExpanded);
+                  }
+                } else {
+                  setProjectTree(collapseAllScopes);
+                }
+              }} />}
+            {snapshot && <PopoverNext placement="bottom-end" content={<Menu aria-label={t(cardsMode ? "Session actions" : "Project actions")}>
+              {!cardsMode && <>
+                <MenuDivider title={t("Sort projects")} />
+                <MenuItem roleStructure="listoption" selected={projectSort === "name"} text={t("Name")} onClick={() => setProjectSort("name")} />
+                <MenuItem roleStructure="listoption" selected={projectSort === "recent"} text={t("Recent visible updates")} onClick={() => setProjectSort("recent")} />
+              </>}
               {labelsState.available && <><MenuDivider title={t("Labels")} />
-                <MenuItem roleStructure="listoption" selected={projectGrouping === "labels"} text={t("Group by labels")} onClick={() => setProjectGrouping("labels")} />
-                <MenuItem roleStructure="listoption" selected={projectGrouping === "flat"} text={t("One list")} onClick={() => setProjectGrouping("flat")} />
+                {!cardsMode && <>
+                  <MenuItem roleStructure="listoption" selected={projectGrouping === "labels"} text={t("Group by labels")} onClick={() => setProjectGrouping("labels")} />
+                  <MenuItem roleStructure="listoption" selected={projectGrouping === "flat"} text={t("One list")} onClick={() => setProjectGrouping("flat")} />
+                </>}
                 {owned && <MenuItem icon={<AppIcon name="tag" size={15} />} text={`${t("New label")}…`} onClick={() => setNewLabel({ busy: false, error: null })} />}
                 <MenuItem icon={<AppIcon name="settings" size={15} />} text={`${t("Organize labels")}…`} onClick={() => navigate("labels")} /></>}
               <MenuDivider />
+              {cardsMode && <MenuItem icon={<AppIcon name="plus" size={15} />} text={`${t("Add a project folder")}…`} onClick={() => void addProjectFolder()} />}
               <MenuItem icon={<AppIcon name="open" size={15} />} text={`${t("Open project")}…`} label="Ctrl+O" onClick={() => setDialog("project")} />
-              <MenuItem icon={<AppIcon name="archive" size={15} />} text={t(confirms.projectArchive ? selectedProject?.archived ? "Unarchive project…" : "Archive project…"
-                : selectedProject?.archived ? "Unarchive project" : "Archive project")}
-                disabled={!selectedProject || !owned || !mutation?.capability.canMutate() || archiveBusy || projectArchive.locked || projectDeletion.locked} onClick={beginProjectArchive} />
-              <MenuItem intent="danger" icon={<AppIcon name="trash" size={15} />} text={t("Delete project…")}
-                disabled={!projectDeleteScope() || projectDeletion.locked || projectArchive.locked || archiveBusy} onClick={beginProjectDelete} />
+              {!cardsMode && <>
+                <MenuItem icon={<AppIcon name="archive" size={15} />} text={t(confirms.projectArchive ? selectedProject?.archived ? "Unarchive project…" : "Archive project…"
+                  : selectedProject?.archived ? "Unarchive project" : "Archive project")}
+                  disabled={!selectedProject || !owned || !mutation?.capability.canMutate() || archiveBusy || projectArchive.locked || projectDeletion.locked} onClick={beginProjectArchive} />
+                <MenuItem intent="danger" icon={<AppIcon name="trash" size={15} />} text={t("Delete project…")}
+                  disabled={!projectDeleteScope() || projectDeletion.locked || projectArchive.locked || archiveBusy} onClick={beginProjectDelete} />
+              </>}
             </Menu>}>
-              <Button variant="minimal" size="small" className="rail-action" icon={<AppIcon name="ellipsis" size={18} />} aria-label={t("Project actions")} title={t("Project actions")} />
+              <Button variant="minimal" size="small" className="rail-action" icon={<AppIcon name="ellipsis" size={18} />} aria-label={t(cardsMode ? "Session actions" : "Project actions")} title={t(cardsMode ? "Session actions" : "Project actions")} />
             </PopoverNext>}
-            <Button variant="minimal" size="small" className="rail-action" icon={<AppIcon name="plus" size={18} />} aria-label={t("Add a project folder")} title={t("Add a project folder")} onClick={() => void addProjectFolder()} />
+            {cardsMode && snapshot ? (
+              <span className="card-new-session-wrap">
+                <Button variant="minimal" size="small" className="rail-action" active={creatingShown}
+                  icon={<AppIcon name="newSession" size={16} />} aria-label={t("New session")} title={t("New session")}
+                  disabled={!owned || !mutation?.capability.canMutate()}
+                  onClick={() => {
+                    if (creatingShown) { cancelCardNewSession(); return; }
+                    cardCreateOriginProject.current = projectId;
+                    if (selectedProject?.archived) {
+                      const fallback = cardNewSessionProjects[0]?.id ?? null;
+                      selectedScope.current = fallback;
+                      setProjectId(fallback);
+                    }
+                    setCreatingTitle("");
+                    setCreatingMessage("");
+                    setCreatingVisible(true);
+                  }} />
+                {creatingShown && (
+                  <NewSessionPopover
+                    heading={t("New session")}
+                    scope={
+                      <FormGroup label={t("Project")} labelFor="card-new-session-project">
+                        <HTMLSelect
+                          id="card-new-session-project"
+                          fill
+                          value={projectId ?? ""}
+                          onChange={event => {
+                            const nextId = event.currentTarget.value || null;
+                            selectedScope.current = nextId;
+                            setProjectId(nextId);
+                          }}
+                        >
+                          <option value="">{t("Chats")}</option>
+                          {cardNewSessionProjects.map(p => (
+                            <option key={p.id} value={p.id}>
+                              {p.subPath && p.repositoryName ? `${p.repositoryName} › ${p.name}` : p.name}
+                            </option>
+                          ))}
+                        </HTMLSelect>
+                      </FormGroup>
+                    }
+                    title={creatingTitle}
+                    onTitle={setCreatingTitle}
+                    choices={creationProviderChoice(true)}
+                    place={selectedProject && <ProjectContext epoch={owned ? status?.hostEpoch ?? null : null} project={selectedProject} read={projectGit.status} branches
+                      place={draftPlaceControl && { ...draftPlaceControl, openRequest: null, onOpenSettings: () => { cardCreateOriginProject.current = undefined; setCreatingVisible(false); navigate("worktrees"); } }} />}
+                    disabled={creatingBusy || !draftChoices.ready || !owned || !mutation?.capability.canMutate() || !!selectedProject?.archived}
+                    error={creatingMessage ? workflowNotice(language.locale, creatingMessage) : null}
+                    refresh={draftChoices.failed ? { label: t("Refresh composer choices"), run: draftChoices.refresh } : undefined}
+                    onCreate={() => { cardCreateOriginProject.current = undefined; void createSelectedSession(); }}
+                    onCancel={cancelCardNewSession}
+                  />
+                )}
+              </span>
+            ) : (
+              <Button variant="minimal" size="small" className="rail-action" icon={<AppIcon name="plus" size={18} />} aria-label={t("Add a project folder")} title={t("Add a project folder")} onClick={() => void addProjectFolder()} />
+            )}
           </span></div>
           {workspaceState.kind === "loading" && <LoadingRows />}
           {workspaceState.kind === "unconfigured" && <div className="sidebar-empty">{t("No catalog configured. See the launch instructions below.")}</div>}
@@ -6903,11 +7088,89 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             {owned && <Button size="small" icon={<AppIcon name="plus" size={14} />} onClick={() => void addProjectFolder()}>{t("Add projects")}…</Button>}
           </div>)}
           </>;
-          return <aside id="project-rail" className="project-rail" aria-label={t("Projects")} ref={projectRail} hidden={!railVisible}
+          return <aside id="project-rail" className="project-rail" data-view-mode={explorerViewMode} aria-label={t(cardsMode ? "Sessions" : "Projects")} ref={projectRail} hidden={!railVisible}
             {...sessionFamilyHover(() => currentSnapshot.current?.sessions ?? [])}><SessionFamilyContext.Provider value={sessionFamily}>
           <LabelDragGhost view={railDrag.view} />
           {!snapshot && railHead}
-          {snapshot && <ProjectRailRows head={railHead} projects={projectListing?.projects ?? []} favorites={projectListing?.favorites ?? 0} selectedId={projectId} onSelect={(id, focusPrompt) => { showScopeDraft(id, false, focusPrompt); showArtifactOfProject(id); }} onKeep={id => { showScopeDraft(id, true); showArtifactOfProject(id); }} children={sessions}
+          {snapshot && cardsMode && <>
+            <SidebarFilterBox applied={sidebarText} onApply={applySidebarFilter}
+              empty={!!filterView && !filterView.scopes.size && !filterView.projects.size && !filterView.claudeCode.size && (!claudeCodeConfigured || claudeCodeSearched) && wantsServed} />
+            {railHead}
+            <aside className="session-rail session-cards-rail" aria-label={t("Sessions")} ref={sessionRail}>
+              {creatingBusy && !creatingShown && <p role="status" className="notice">{t("Creating session…")}</p>}
+              {creatingMessage && !creatingShown && <p role="alert" className="notice error-text">{workflowNotice(language.locale, creatingMessage)}</p>}
+              {renameLocked && <div role="alert" className="notice error-text">{t("A rename is unconfirmed. No further rename will be sent until the exact title is visible after refresh.")}
+                <button type="button" className="quiet-button" onClick={() => void refreshRenamedSession()}>{t("Refresh title")}</button>
+              </div>}
+              {deleteLocked && <div role="alert" className="notice error-text">{t("A deletion is unconfirmed. No further deletion will be sent until a complete refresh confirms absence.")}
+                <button type="button" className="quiet-button" onClick={() => void refreshDeletedSession()}>{t("Refresh session list")}</button>
+              </div>}
+              <ExplorerCardFeed
+                sessions={snapshot.sessions}
+                lineageSessions={lineageSessions}
+                projects={snapshot.projects}
+                projectLabelsAll={spaceLabels}
+                sessionLabelsAll={spaceSessionLabels}
+                selectedSessionId={sessionId}
+                flagsOf={cardFlagsOf}
+                subscribeObservations={runtimeObservations.subscribe}
+                waitingBelow={waitingBelow}
+                workingBelow={workingBelow}
+                collapsed={id => (sidebarWords.length > 0 ? filterCardFolded.has(id) : !isCardExpanded(projectTree, id))}
+                toggleSubSessions={(session, nextCollapsed) => {
+                  if (sidebarWords.length > 0) {
+                    setFilterCardFolded(current => {
+                      const next = new Set(current);
+                      if (nextCollapsed) next.add(session.id); else next.delete(session.id);
+                      return next;
+                    });
+                  } else {
+                    setProjectTree(current => setCardExpanded(current, session.id, !nextCollapsed));
+                  }
+                }}
+                extraSub={id => subAgentExtras.get(id) ?? 0}
+                moreSub={sessionTree.more}
+                fewerSub={sessionTree.fewer}
+                limit={Math.max(recentSessionCount * 3, 25) + cardFeedExtra}
+                subLimit={subAgentCount}
+                omittedTotal={(snapshot.omittedChatSessions ?? 0) + snapshot.projects.reduce((sum, p) => sum + (p.omittedSessions ?? 0), 0)}
+                unreachable={snapshot.wantedTruncated === true}
+                extended={cardFeedExtra > 0}
+                onMore={() => setCardFeedExtra(extra => extra + Math.max(recentSessionCount * 2, 20))}
+                onFewer={() => setCardFeedExtra(0)}
+                onBrowse={openSessionBrowser}
+                browseKeys={commandKeys(commandDefinitions.find(command => command.id === "browseSessions")!)[0]}
+                filterWords={sidebarWords}
+                now={clock}
+                access={(session, scope) => rowAccess(session, scope)}
+                onAction={(session, scope, action, focusPrompt) => {
+                  if (action === "open" && scope === projectId) {
+                    protectNavigation([session.id], () => {
+                      setMenuTarget(null); setSessionId(session.id); setRenamingId(null); setRenamingMessage("");
+                      sessionDeleteQuestion.close(); sessionDeleteQuestion.setError("");
+                      showArtifactOf(session);
+                      if (focusPrompt) focusPromptSoon();
+                    });
+                  } else {
+                    openScopeSession(scope, session, action, focusPrompt);
+                  }
+                }}
+                onKeep={(session, scope) => keepSession(scope, session)}
+                onNewSession={scope => { showScopeDraft(scope, false, true); showArtifactOfProject(scope); }}
+                secondaryMarks={cardSecondaryMarks}
+                menuEntries={(session, project) => sessionCanvasEntries(session, project)}
+                actionEntries={(session, scope) => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session)]}
+                openEntries={sessionEditorEntries}
+                deleteAsks={confirms.sessionDelete}
+                archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
+                spaces={spacesState.available && spacesState.spaces.length > 1}
+                questions={sessionRowQuestions}
+                labelsPopover={sessionLabelsPopover}
+                drag={(session, scope) => sessionDragSource(session, scope)}
+              />
+            </aside>
+          </>}
+          {snapshot && !cardsMode && <ProjectRailRows head={railHead} projects={projectListing?.projects ?? []} favorites={projectListing?.favorites ?? 0} selectedId={projectId} onSelect={(id, focusPrompt) => { showScopeDraft(id, false, focusPrompt); showArtifactOfProject(id); }} onKeep={id => { showScopeDraft(id, true); showArtifactOfProject(id); }} children={sessions}
             drop={owned ? projectDropTarget : undefined} footer={claudeCodeConfigured ? claudeCodeGroup(null) : undefined}
             labels={labelsState.available ? {
               groups: railGroups,

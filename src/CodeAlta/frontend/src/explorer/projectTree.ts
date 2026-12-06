@@ -7,8 +7,10 @@ export type ProjectTree = Readonly<{
   expanded: readonly string[];
   /** The favorite projects, by id, in the order they were added. */
   favorites: readonly string[];
-  /** The sessions whose sub-agents are hidden, by id. */
+  /** The sessions whose sub-agents are hidden in tree view, by id. */
   collapsed: readonly string[];
+  /** The sessions whose sub-sessions were unfolded in card view (collapsed by default), by id; absent while none is. */
+  cardExpanded?: readonly string[];
   /** The projects whose group of Claude Code sessions started elsewhere is open, by id; absent while none was. */
   claudeCode?: readonly string[];
   /** The labels whose projects are folded in the Explorer, by id, and the groups of sessions folded (`sessionLabelGroupKey`); absent while none was. */
@@ -49,14 +51,16 @@ export function restoreProjectTree(read: () => string | null): ProjectTree | nul
     const claudeCode = ids(stored.claudeCode, false);
     const labelsFolded = ids(stored.labelsFolded, false);
     const sessionsByLabels = ids(stored.sessionsByLabels, true);
+    const cardExpanded = ids(stored.cardExpanded, false);
     return { expanded: ids(stored.expanded, true), favorites: ids(stored.favorites, false), collapsed: ids(stored.collapsed, false),
-      ...claudeCode.length ? { claudeCode } : {}, ...labelsFolded.length ? { labelsFolded } : {}, ...sessionsByLabels.length ? { sessionsByLabels } : {} };
+      ...cardExpanded.length ? { cardExpanded } : {}, ...claudeCode.length ? { claudeCode } : {}, ...labelsFolded.length ? { labelsFolded } : {}, ...sessionsByLabels.length ? { sessionsByLabels } : {} };
   } catch { return null; }
 }
 
 export function persistProjectTree(write: (value: string) => void, tree: ProjectTree): boolean {
   try {
-    write(JSON.stringify({ expanded: tree.expanded, favorites: tree.favorites, collapsed: tree.collapsed, ...tree.claudeCode?.length ? { claudeCode: tree.claudeCode } : {},
+    write(JSON.stringify({ expanded: tree.expanded, favorites: tree.favorites, collapsed: tree.collapsed,
+      ...tree.cardExpanded?.length ? { cardExpanded: tree.cardExpanded } : {}, ...tree.claudeCode?.length ? { claudeCode: tree.claudeCode } : {},
       ...tree.labelsFolded?.length ? { labelsFolded: tree.labelsFolded } : {}, ...tree.sessionsByLabels?.length ? { sessionsByLabels: tree.sessionsByLabels } : {} }));
     return true;
   }
@@ -98,6 +102,28 @@ export const isCollapsed = (tree: ProjectTree, sessionId: string): boolean => tr
 export function setCollapsed(tree: ProjectTree, sessionId: string, collapsed: boolean): ProjectTree {
   if (!sessionId || sessionId.length > longestId || isCollapsed(tree, sessionId) === collapsed) return tree;
   return { ...tree, collapsed: collapsed ? added(tree.collapsed, sessionId) : tree.collapsed.filter(value => value !== sessionId) };
+}
+
+/** Whether the sub-sessions of a session are expanded in card view: collapsed by default until explicitly opened. */
+export const isCardExpanded = (tree: ProjectTree, sessionId: string): boolean => tree.cardExpanded?.includes(sessionId) ?? false;
+
+/** Expands or collapses the sub-sessions of a session in card view; the same tree is returned when nothing changes. */
+export function setCardExpanded(tree: ProjectTree, sessionId: string, expanded: boolean): ProjectTree {
+  if (!sessionId || sessionId.length > longestId || isCardExpanded(tree, sessionId) === expanded) return tree;
+  const cardExpanded = expanded ? added(tree.cardExpanded ?? [], sessionId) : (tree.cardExpanded ?? []).filter(value => value !== sessionId);
+  return { ...tree, cardExpanded };
+}
+
+/** Ensures every ancestor id is expanded in card view (e.g. when revealing a selected sub-session). */
+export function expandCardAncestors(tree: ProjectTree, ancestorIds: readonly string[]): ProjectTree {
+  let next = tree;
+  for (const id of ancestorIds) next = setCardExpanded(next, id, true);
+  return next;
+}
+
+/** Collapses all expanded sub-sessions in card view; returns the same tree when none is expanded. */
+export function collapseAllCardExpanded(tree: ProjectTree): ProjectTree {
+  return tree.cardExpanded?.length ? { ...tree, cardExpanded: [] } : tree;
 }
 
 /** The key the group of Claude Code sessions of no project, which follows the projects, is kept open under. */

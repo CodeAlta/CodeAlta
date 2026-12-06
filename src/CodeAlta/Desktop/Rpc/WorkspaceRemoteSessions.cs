@@ -82,6 +82,7 @@ internal sealed partial class WorkspaceService
                     RemoteProject = remoteProject is null ? null : Bounded(remoteProject.Name),
                     MachineProviderName = (session.ProviderKey is { } key ? providers.FirstOrDefault(provider => string.Equals(provider.Key, key, StringComparison.Ordinal))
                         : providers.FirstOrDefault(static provider => provider.IsDefault)) is { } named ? Bounded(named.Name) : null,
+                    ModelId = BoundModelId(session.ModelId),
                 });
             }
 

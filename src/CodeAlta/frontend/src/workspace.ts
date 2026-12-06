@@ -49,7 +49,7 @@ export function sessionListSignature(snapshot: WorkspaceSnapshot): string {
     snapshot.omittedChatSessions ?? 0, snapshot.wantedTruncated === true,
     snapshot.sessions.map(session => [session.id, session.title, session.parentSessionId, session.scopeKind, session.projectId, session.workspacePath,
       session.worktreePath, session.worktreeMissing, session.rewindCount, session.forkedFromSessionId, session.forkKind, session.archived, session.providerConversation === true,
-      session.labels?.join(",") ?? ""])
+      session.labels?.join(",") ?? "", session.modelId ?? "", session.reasoningEffort ?? "", session.remoteState ?? "", session.remoteQueuedPosition ?? ""])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0])))]);
 }
 
