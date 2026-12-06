@@ -79,10 +79,12 @@ test("a new session is created from a form beside the row of its project or of t
     const pointer = (type: string, x: number, y: number) => command("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: type === "mouseMoved" ? 0 : 1 });
     const pressAt = async (x: number, y: number) => { for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await pointer(type, x, y); };
     const over = async (selector: string) => { const at = await box(selector); assert.ok(at && at.width > 0, `${selector} is shown`); await pointer("mouseMoved", at.left + 40, at.top + at.height / 2); };
-    // A popover grows into its place: what is pressed is pressed where it ends up.
+    // A popover grows into its place: what is pressed is pressed where it ends up (and at its unscaled layout size).
     const settled = (selector: string) => evaluate(`new Promise(resolve => { let last = ""; const end = Date.now() + ${testLimit(3000)}; (function check() {
-      const at = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect(), now = at ? [at.left, at.top, at.width, at.height].join() : "";
-      if (now && now === last || Date.now() > end) resolve(true); else { last = now; requestAnimationFrame(() => requestAnimationFrame(check)); } })(); })`);
+      const node = document.querySelector(${JSON.stringify(selector)});
+      const at = node?.getBoundingClientRect(), now = at ? [at.left, at.top, at.width, at.height].join() : "";
+      const unscaled = node && at && Math.abs(at.width - node.offsetWidth) <= 1 && Math.abs(at.height - node.offsetHeight) <= 1;
+      if (now && now === last && unscaled || Date.now() > end) resolve(true); else { last = now; requestAnimationFrame(() => requestAnimationFrame(check)); } })(); })`);
     const press = async (selector: string, across = 0.5) => {
       await settled(selector);
       const at = await box(selector);
@@ -114,6 +116,7 @@ test("a new session is created from a form beside the row of its project or of t
 
     await command("Page.enable"); await command("Runtime.enable");
     await command("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     await command("Emulation.setDeviceMetricsOverride", { width: 1600, height: 1000, deviceScaleFactor: 1, mobile: false });
     await command("Page.addScriptToEvaluateOnNewDocument", { source: "localStorage.setItem('settingsFixtureOwned','true')" });
     await command("Page.navigate", { url: pathToFileURL(page).href });

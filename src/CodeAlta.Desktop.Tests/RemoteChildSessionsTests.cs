@@ -902,11 +902,21 @@ public sealed class RemoteChildSessionsTests
             release.TrySetResult();
         }
 
+        // Wait for the turn itself to finish: the fleet listing may still hold the pre-send "idle" state before
+        // observing "running", so checking listing state alone can return before the turn commits as completed.
+        var deadline = DateTimeOffset.UtcNow + Patience;
+        JsonElement turn;
+        while (true)
+        {
+            turn = OfType(await RunAsync(["session", "turns", childId, "--last", "1"]), "alta.session.turn").Single();
+            if (turn.GetProperty("status").GetString() == "completed" || DateTimeOffset.UtcNow >= deadline) break;
+            await Task.Delay(25, token);
+        }
+
+        Assert.AreEqual("completed", turn.GetProperty("status").GetString());
         await WaitForAsync(() => two.Machine.Listing.Sessions.Any(session => session.Id == childId && session.State == "idle"), "the child to be idle", token);
         Assert.IsFalse(two.Node.Provider.Prompts.Any(static prompt => prompt.Contains("Then the docs.", StringComparison.Ordinal)
             || prompt.Contains("Also run the linter.", StringComparison.Ordinal)), "The model never got what was taken back.");
-        var turn = OfType(await RunAsync(["session", "turns", childId, "--last", "1"]), "alta.session.turn").Single();
-        Assert.AreEqual("completed", turn.GetProperty("status").GetString());
         var tail = await RunAsync(["session", "tail", childId, "--last", "5", "--include", "assistant"]);
         Assert.IsTrue(tail.Any(static record => record.GetRawText().Contains("The iOS tests pass.", StringComparison.Ordinal)), string.Join('\n', tail.Select(static record => record.GetRawText())));
     }
