@@ -22,6 +22,24 @@ public sealed class AgentSessionLlamaContextTests
         Assert.AreEqual(160_000L, f.Executor.TurnContexts[1], "Once the model loads, the session uses the context it runs with.");
     });
 
+    [TestMethod]
+    public Task Session_PreservesProvisionalModel_WhenReReadFailsTransiently() => Fixture.RunAsync(async f =>
+    {
+        f.Executor.FailNextListCalls = 1;
+
+        await f.Wait(f.Send("first prompt"));
+        await f.Wait(f.Send("second prompt"));
+        await f.Wait(f.Send("third prompt"));
+
+        Assert.AreEqual(3, f.Executor.TurnModels.Count);
+        Assert.IsNull(f.Executor.TurnContexts[0]);
+        Assert.IsNull(f.Executor.TurnContexts[1]);
+        Assert.IsTrue(f.Executor.TurnModels[1]?.Capabilities?["supportsImageInput"] is true,
+            "A transient catalog read failure should keep the previously resolved provisional model capabilities.");
+        Assert.AreEqual(160_000L, f.Executor.TurnContexts[2],
+            "Once the catalog recovers, the session latches the loaded model's context.");
+    });
+
     private sealed class Fixture
     {
         private readonly object _gate = new();
@@ -59,6 +77,17 @@ public sealed class AgentSessionLlamaContextTests
                 var error = new AggregateException("Llama context fixture retained at " + f._root, failures);
                 error.Data["RetainedFixture"] = f;
                 throw error;
+            }
+
+            try
+            {
+                if (Directory.Exists(f._root))
+                {
+                    Directory.Delete(f._root, recursive: true);
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -98,7 +127,11 @@ public sealed class AgentSessionLlamaContextTests
                 };
                 // The model as the catalog gave it when the session started: not loaded, so no real context, marked
                 // provisional. The executor's catalog is what the session re-reads, and the model has loaded by then.
-                var unloaded = new AgentModelInfo("qwen", Capabilities: new Dictionary<string, object?> { [AgentModelInfo.ContextProvisionalKey] = true });
+                var unloaded = new AgentModelInfo("qwen", Capabilities: new Dictionary<string, object?>
+                {
+                    [AgentModelInfo.ContextProvisionalKey] = true,
+                    ["supportsImageInput"] = true,
+                });
                 Session = new AgentSession(ModelProviderIds.OpenAIResponses, provider, summary, state, [], Store, Executor, options,
                     cachedModels: [unloaded]);
                 // The lifetime awaits this original body; it is not included in its own dependency join.
@@ -133,21 +166,37 @@ public sealed class AgentSessionLlamaContextTests
     private sealed class CatalogExecutor : IModelProviderTurnExecutor, IModelProviderModelCatalog
     {
         internal List<long?> TurnContexts { get; } = [];
+        internal List<AgentModelInfo?> TurnModels { get; } = [];
+        internal int FailNextListCalls { get; set; }
 
         public Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(ModelProviderRuntimeDescriptor provider, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyList<AgentModelInfo>>(
+        {
+            if (FailNextListCalls > 0)
+            {
+                FailNextListCalls--;
+                return Task.FromException<IReadOnlyList<AgentModelInfo>>(new HttpRequestException("Transient router error"));
+            }
+
+            return Task.FromResult<IReadOnlyList<AgentModelInfo>>(
             [
                 new AgentModelInfo("qwen", Capabilities: new Dictionary<string, object?>
                 {
                     ["contextWindow"] = 160_000L, ["contextWindowTokens"] = 160_000L,
+                    ["supportsImageInput"] = true,
                 }),
             ]);
+        }
 
         public Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request,
             Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            lock (TurnContexts) TurnContexts.Add(request.ModelInfo?.GetContextSize());
+            lock (TurnContexts)
+            {
+                TurnContexts.Add(request.ModelInfo?.GetContextSize());
+                TurnModels.Add(request.ModelInfo);
+            }
+
             return Task.FromResult(new AgentTurnResponse
             {
                 AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant,

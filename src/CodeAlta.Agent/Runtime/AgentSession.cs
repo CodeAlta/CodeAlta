@@ -5860,10 +5860,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             return _resolvedModelInfo;
         }
 
-        _resolvedModelInfoLoaded = true;
         var modelId = _summary.ModelId ?? _options.Model;
         if (string.IsNullOrWhiteSpace(modelId))
         {
+            _resolvedModelInfoLoaded = true;
             return null;
         }
 
@@ -5874,13 +5874,22 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             // A provisional model (not loaded yet) is read again; an empty catalog is read at all.
             if (modelCatalog is not null && (provisional || _cachedModels.Count == 0))
             {
-                _cachedModels = await modelCatalog.ListModelsAsync(Provider, cancellationToken).ConfigureAwait(false);
+                var listed = await modelCatalog.ListModelsAsync(Provider, cancellationToken).ConfigureAwait(false);
+                if (provisional && listed.Count == 0)
+                {
+                    _resolvedModelInfoLoaded = true;
+                    _modelInfoProvisional = true;
+                    return _resolvedModelInfo;
+                }
+
+                _cachedModels = listed;
             }
 
             var model = AgentModelIdentity.FindBestMatch(_cachedModels, modelId);
             // The size the session chose, else the one of its provider, where the model has it.
             _contextSize = model?.ChooseContextSize(_options.ContextSize, _options.DefaultContextSize);
             _resolvedModelInfo = model?.WithContextSize(_contextSize);
+            _resolvedModelInfoLoaded = true;
             // The context stays provisional while the model is not loaded yet, as the catalog marks it; a failed read
             // leaves it so too, to read it again.
             _modelInfoProvisional = model is not null &&
@@ -5902,7 +5911,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
         catch
         {
-            _resolvedModelInfo = null;
+            if (!provisional)
+            {
+                _resolvedModelInfo = null;
+            }
+
+            _resolvedModelInfoLoaded = true;
             _modelInfoProvisional = true;
         }
 
