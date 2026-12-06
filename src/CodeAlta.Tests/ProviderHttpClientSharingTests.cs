@@ -224,6 +224,17 @@ public sealed class ProviderHttpClientSharingTests
     }
 
     [TestMethod]
+    public async Task MistralVibeCredentialStore_RefusedWrite_KeepsTheCacheHiddenAndReadOnly()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new MistralVibeCredentialStore(new MistralVibeLoginOptions("mistral-vibe", temp.Path));
+        await AssertRefusedWriteKeepsRestrictionAsync(
+            Path.Combine(temp.Path, "auth", MistralVibeCredentialStore.ProviderType, "mistral-vibe.json"),
+            () => store.WriteAsync(new MistralVibeCredential { ApiKey = "key-0" }, CancellationToken.None),
+            () => store.WriteAsync(new MistralVibeCredential { ApiKey = "key-1" }, CancellationToken.None));
+    }
+
+    [TestMethod]
     public async Task XaiCredential_ExpiredForTwoManagersAtOnce_IsRefreshedOnce()
     {
         using var temp = TestTempDirectory.Create();

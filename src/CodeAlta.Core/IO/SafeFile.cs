@@ -229,6 +229,153 @@ public static class SafeFile
         return bytes;
     }
 
+    /// <summary>
+    /// Replaces a private file (readable only by its owner on Unix, and optionally hidden on Windows) with content
+    /// written to a staged file beside it, so concurrent readers find the previous content or the new one, never none.
+    /// </summary>
+    /// <param name="path">The file to create or replace.</param>
+    /// <param name="writeContent">Writes the complete content to the staged file stream.</param>
+    /// <param name="hideOnWindows">
+    /// When <see langword="true"/>, clears <see cref="FileAttributes.Hidden"/> and <see cref="FileAttributes.ReadOnly"/>
+    /// before replacing on Windows (restoring them if the replacement fails) and marks the replaced file hidden.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the write until the file is replaced; the replacement itself is not canceled.</param>
+    /// <returns>A task that completes once the file is replaced.</returns>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="writeContent"/> is <see langword="null"/>.</exception>
+    /// <exception cref="IOException">The file cannot be written or replaced.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled before the replacement.</exception>
+    public static async ValueTask WritePrivateAsync(
+        string path,
+        Func<Stream, CancellationToken, ValueTask> writeContent,
+        bool hideOnWindows,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(writeContent);
+
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        // A temporary file of this write alone, moved onto the target in one step: a reader finds the previous content
+        // or the new one, never none, and writers that run together do not write the same temporary file.
+        var staged = StagedFileReplacement.StagedPathOf(path);
+        try
+        {
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.Asynchronous,
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            await using (var stream = new FileStream(staged, options))
+            {
+                await writeContent(stream, cancellationToken).ConfigureAwait(false);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var cleared = hideOnWindows && OperatingSystem.IsWindows() ? ClearRestriction(path) : 0;
+            try
+            {
+                await StagedFileReplacement.MoveOverAsync(staged, path).ConfigureAwait(false);
+            }
+            catch
+            {
+                // The previous file stayed in place: keep any attributes cleared for the replacement attempt.
+                if (cleared != 0)
+                {
+                    RestoreRestriction(path, cleared);
+                }
+
+                throw;
+            }
+        }
+        finally
+        {
+            TryDelete(staged);
+        }
+
+        if (hideOnWindows && OperatingSystem.IsWindows())
+        {
+            TryHideFile(path);
+        }
+    }
+
+    /// <summary>
+    /// Replaces a private file with bytes, as <see cref="WritePrivateAsync"/> does.
+    /// </summary>
+    /// <param name="path">The file to create or replace.</param>
+    /// <param name="bytes">The complete content.</param>
+    /// <param name="hideOnWindows">When <see langword="true"/>, marks the file hidden on Windows.</param>
+    /// <param name="cancellationToken">Cancels the write until the file is replaced.</param>
+    /// <returns>A task that completes once the file is replaced.</returns>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is empty.</exception>
+    /// <exception cref="IOException">The file cannot be written or replaced.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the file is denied.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled before the replacement.</exception>
+    public static ValueTask WritePrivateBytesAsync(
+        string path,
+        ReadOnlyMemory<byte> bytes,
+        bool hideOnWindows,
+        CancellationToken cancellationToken)
+        => WritePrivateAsync(
+            path,
+            (stream, ct) => stream.WriteAsync(bytes, ct),
+            hideOnWindows,
+            cancellationToken);
+
+    private static FileAttributes ClearRestriction(string path)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(path);
+            var restriction = attributes & (FileAttributes.Hidden | FileAttributes.ReadOnly);
+            if (restriction != 0)
+            {
+                File.SetAttributes(path, attributes & ~restriction);
+            }
+
+            return restriction;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
+    private static void RestoreRestriction(string path, FileAttributes restriction)
+    {
+        try
+        {
+            File.SetAttributes(path, File.GetAttributes(path) | restriction);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void TryHideFile(string path)
+    {
+        try
+        {
+            File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.Hidden);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     // A staged file left by a write that failed; none once it was moved.
     private static void TryDelete(string staged)
     {

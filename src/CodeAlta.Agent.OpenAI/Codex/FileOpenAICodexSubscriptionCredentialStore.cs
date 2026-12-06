@@ -38,7 +38,7 @@ internal sealed class FileOpenAICodexSubscriptionCredentialStore : IOpenAICodexS
             OpenAICodexSubscriptionJsonSerializerContext.Default.OpenAICodexSubscriptionCredential);
     }
 
-    public async ValueTask SaveAsync(
+    public ValueTask SaveAsync(
         string providerKey,
         OpenAICodexSubscriptionCredential credential,
         CancellationToken cancellationToken = default)
@@ -47,34 +47,11 @@ internal sealed class FileOpenAICodexSubscriptionCredentialStore : IOpenAICodexS
         ArgumentNullException.ThrowIfNull(credential);
 
         var path = GetCredentialPath(providerKey);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(
             credential,
             OpenAICodexSubscriptionJsonSerializerContext.Default.OpenAICodexSubscriptionCredential);
         var protectedBytes = Protect(jsonBytes);
-        var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            if (!OperatingSystem.IsWindows())
-            {
-                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            }
-
-            await using (var stream = new FileStream(temporaryPath, options))
-            {
-                await stream.WriteAsync(protectedBytes, cancellationToken).ConfigureAwait(false);
-            }
-
-            await StagedFileReplacement.MoveOverAsync(temporaryPath, path).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
+        return SafeFile.WritePrivateBytesAsync(path, protectedBytes, hideOnWindows: false, cancellationToken);
     }
 
     public async ValueTask<IAsyncDisposable> AcquireLockAsync(string providerKey, CancellationToken cancellationToken = default)

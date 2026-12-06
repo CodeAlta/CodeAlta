@@ -358,53 +358,12 @@ internal sealed class MistralVibeCredentialStore
         }
     }
 
-    public async ValueTask WriteAsync(MistralVibeCredential credential, CancellationToken cancellationToken)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            if (!OperatingSystem.IsWindows())
-            {
-                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            }
-
-            await using (var stream = new FileStream(temporaryPath, options))
-            {
-                await JsonSerializer.SerializeAsync(stream, credential, MistralVibeJsonContext.Default.MistralVibeCredential, cancellationToken).ConfigureAwait(false);
-            }
-
-            // A hidden file may refuse to be replaced: it is shown for the move, and hidden again after it.
-            if (File.Exists(_path))
-            {
-                File.SetAttributes(_path, File.GetAttributes(_path) & ~(FileAttributes.Hidden | FileAttributes.ReadOnly));
-            }
-
-            await StagedFileReplacement.MoveOverAsync(temporaryPath, _path).ConfigureAwait(false);
-        }
-        finally
-        {
-            try
-            {
-                File.Delete(temporaryPath);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
-
-        if (OperatingSystem.IsWindows())
-        {
-            try
-            {
-                File.SetAttributes(_path, File.GetAttributes(_path) | FileAttributes.Hidden);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
-    }
+    public ValueTask WriteAsync(MistralVibeCredential credential, CancellationToken cancellationToken)
+        => SafeFile.WritePrivateAsync(
+            _path,
+            async (stream, ct) => await JsonSerializer.SerializeAsync(stream, credential, MistralVibeJsonContext.Default.MistralVibeCredential, ct).ConfigureAwait(false),
+            hideOnWindows: true,
+            cancellationToken);
 
     public ValueTask DeleteAsync(CancellationToken cancellationToken)
     {

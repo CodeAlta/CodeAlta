@@ -309,44 +309,12 @@ internal sealed class CopilotDirectCredentialStore
             ?? throw new JsonException("Empty GitHub credential cache.");
     }
 
-    public async ValueTask WriteAsync(CopilotDirectCredentialCache cache, CancellationToken cancellationToken)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        // A temporary file of this write alone, moved onto the cache in one step: a reader finds the previous cache or
-        // the new one, never none, and writers that run together do not write the same temporary file.
-        var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            if (!OperatingSystem.IsWindows())
-            {
-                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            }
-
-            await using (var stream = new FileStream(temporaryPath, options))
-            {
-                await JsonSerializer.SerializeAsync(stream, cache, CopilotDirectJsonContext.Default.CopilotDirectCredentialCache, cancellationToken).ConfigureAwait(false);
-            }
-
-            var cleared = ClearRestriction(_path);
-            try
-            {
-                await StagedFileReplacement.MoveOverAsync(temporaryPath, _path).ConfigureAwait(false);
-            }
-            catch
-            {
-                // The cache that stays is the previous one: it keeps the attributes it had.
-                RestoreRestriction(_path, cleared);
-                throw;
-            }
-        }
-        finally
-        {
-            TryDelete(temporaryPath);
-        }
-
-        TryRestrictFile(_path);
-    }
+    public ValueTask WriteAsync(CopilotDirectCredentialCache cache, CancellationToken cancellationToken)
+        => SafeFile.WritePrivateAsync(
+            _path,
+            async (stream, ct) => await JsonSerializer.SerializeAsync(stream, cache, CopilotDirectJsonContext.Default.CopilotDirectCredentialCache, ct).ConfigureAwait(false),
+            hideOnWindows: true,
+            cancellationToken);
 
     public ValueTask DeleteAsync(CancellationToken cancellationToken)
     {
@@ -363,68 +331,6 @@ internal sealed class CopilotDirectCredentialStore
         }
 
         return ValueTask.CompletedTask;
-    }
-
-    // The cache is hidden once written: a replacement of a hidden or read-only file may be refused, the deletion that
-    // came before it was not. Returns the attributes it cleared.
-    private static FileAttributes ClearRestriction(string path)
-    {
-        try
-        {
-            var attributes = File.GetAttributes(path);
-            var restriction = attributes & (FileAttributes.Hidden | FileAttributes.ReadOnly);
-            if (restriction != 0)
-            {
-                File.SetAttributes(path, attributes & ~restriction);
-            }
-
-            return restriction;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
-    }
-
-    private static void RestoreRestriction(string path, FileAttributes restriction)
-    {
-        if (restriction == 0)
-        {
-            return;
-        }
-
-        try
-        {
-            File.SetAttributes(path, File.GetAttributes(path) | restriction);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private static void TryRestrictFile(string path)
-    {
-        try
-        {
-            File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.Hidden);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
     }
 
     private static string SanitizeFileName(string value)
