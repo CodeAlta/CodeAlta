@@ -532,8 +532,8 @@ test("a new session is created from a form beside the row of its project or of t
     await until("!document.querySelector('button[aria-label=\"Start session\"]').disabled", "the draft with an image can be sent");
     await evaluate("document.querySelector('button[aria-label=\"Start session\"]').click()");
     await until("settingsShellFixture.sends.length===1", "the draft with an image is sent at once");
-    assert.equal(await evaluate("settingsShellFixture.sends[0].text"), "Local draft with an image");
-    assert.deepEqual(await evaluate("settingsShellFixture.sends[0].images?.map(image => [image.title, image.mediaType])"), [["Image 1", "image/png"]]);
+    assert.equal(await evaluate("settingsShellFixture.sends[0].text"), "Local draft with an image `image-1`");
+    assert.deepEqual(await evaluate("settingsShellFixture.sends[0].images?.map(image => [image.title, image.mediaType])"), [["image-1", "image/png"]]);
     // The row of the project shows the session that is open: the prompt of the next session is shown from another scope.
     await press(chatsRow, 0.15);
     await until(`document.querySelector(${JSON.stringify(chatsRow)}).getAttribute("aria-pressed") === "true" && !!document.querySelector('#catalog-prompt textarea')`, "the prompt of a new chat");
