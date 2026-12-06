@@ -120,6 +120,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private readonly AgentPdfInputCache _pdfInputs = new();
     private AgentModelInfo? _resolvedModelInfo;
     private bool _resolvedModelInfoLoaded;
+    private bool _modelInfoProvisional;
     private long? _contextSize;
     private bool? _fastMode;
     private AgentSessionSummary _summary;
@@ -5851,30 +5852,49 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
     private async Task<AgentModelInfo?> ResolveModelInfoAsync(CancellationToken cancellationToken)
     {
-        if (_resolvedModelInfoLoaded)
+        // A model resolved while it was not loaded yet reports no context of its own; the catalog marks it so, and the
+        // session re-reads it until the model loads and reports the context it runs with, then latches it.
+        var provisional = _resolvedModelInfoLoaded && _modelInfoProvisional;
+        if (_resolvedModelInfoLoaded && !provisional)
         {
             return _resolvedModelInfo;
         }
 
-        _resolvedModelInfoLoaded = true;
         var modelId = _summary.ModelId ?? _options.Model;
         if (string.IsNullOrWhiteSpace(modelId))
         {
+            _resolvedModelInfoLoaded = true;
             return null;
         }
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (_cachedModels.Count == 0 && (ModelCatalog ?? _turnExecutor as IModelProviderModelCatalog) is { } modelCatalog)
+            var modelCatalog = ModelCatalog ?? _turnExecutor as IModelProviderModelCatalog;
+            // A provisional model (not loaded yet) is read again; an empty catalog is read at all.
+            if (modelCatalog is not null && (provisional || _cachedModels.Count == 0))
             {
-                _cachedModels = await modelCatalog.ListModelsAsync(Provider, cancellationToken).ConfigureAwait(false);
+                var listed = await modelCatalog.ListModelsAsync(Provider, cancellationToken).ConfigureAwait(false);
+                if (provisional && listed.Count == 0)
+                {
+                    _resolvedModelInfoLoaded = true;
+                    _modelInfoProvisional = true;
+                    return _resolvedModelInfo;
+                }
+
+                _cachedModels = listed;
             }
 
             var model = AgentModelIdentity.FindBestMatch(_cachedModels, modelId);
             // The size the session chose, else the one of its provider, where the model has it.
             _contextSize = model?.ChooseContextSize(_options.ContextSize, _options.DefaultContextSize);
             _resolvedModelInfo = model?.WithContextSize(_contextSize);
+            _resolvedModelInfoLoaded = true;
+            // The context stays provisional while the model is not loaded yet, as the catalog marks it; a failed read
+            // leaves it so too, to read it again.
+            _modelInfoProvisional = model is not null &&
+                model.Capabilities?.TryGetValue(AgentModelInfo.ContextProvisionalKey, out var provisionalContext) == true &&
+                provisionalContext is true;
             // The fast mode the session chose, for a model that has one: without a choice the provider does as it does.
             _fastMode = model?.FastMode is not null ? _options.FastMode : null;
             // A session whose context CodeAlta measures takes the limit of its model as resolved here: a change of its
@@ -5891,7 +5911,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
         catch
         {
-            _resolvedModelInfo = null;
+            if (!provisional)
+            {
+                _resolvedModelInfo = null;
+            }
+
+            _resolvedModelInfoLoaded = true;
+            _modelInfoProvisional = true;
         }
 
         return _resolvedModelInfo;

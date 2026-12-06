@@ -50,17 +50,30 @@ internal static class LlamaCppModelCatalog
                 capabilities["ownedBy"] = ownedBy.GetString();
             }
 
-            if (entry.TryGetProperty("meta", out var meta) && meta.ValueKind == JsonValueKind.Object &&
+            // The state a router gives each model, loaded or not; a server of one model lists its model without one,
+            // loaded as the server runs it.
+            var loaded = !entry.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.Object ||
+                !status.TryGetProperty("value", out var state) || state.ValueKind != JsonValueKind.String ||
+                string.Equals(state.GetString(), "loaded", StringComparison.OrdinalIgnoreCase);
+
+            if (loaded && entry.TryGetProperty("meta", out var meta) && meta.ValueKind == JsonValueKind.Object &&
                 meta.TryGetProperty("n_ctx", out var context) && context.TryGetInt64(out var contextTokens) && contextTokens > 0)
             {
                 capabilities["contextWindow"] = contextTokens;
                 capabilities["contextWindowTokens"] = contextTokens;
             }
-            else if (entry.TryGetProperty("context_length", out var length) && length.TryGetInt64(out var lengthTokens) && lengthTokens > 0)
+            else if (loaded && entry.TryGetProperty("context_length", out var length) && length.TryGetInt64(out var lengthTokens) && lengthTokens > 0)
             {
-                // A router lists each model, loaded or not, with the context it gets.
+                // A loaded model of a router lists the context it runs with.
                 capabilities["contextWindow"] = lengthTokens;
                 capabilities["contextWindowTokens"] = lengthTokens;
+            }
+            else if (!loaded)
+            {
+                // An unloaded model of a router lists only the context it was trained with (context_length), not the one
+                // it will run with (meta.n_ctx), which it reports once loaded: the context stays unknown, marked so the
+                // session re-reads it then.
+                capabilities[AgentModelInfo.ContextProvisionalKey] = true;
             }
 
             if (readsImages.TryGetValue(modelId, out var images))

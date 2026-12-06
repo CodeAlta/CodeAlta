@@ -49,6 +49,12 @@ public sealed record AgentModelInfo(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? FastMode { get; init; }
 
+    /// <summary>
+    /// The capability key marking that the context of the model is not known yet because the model is not loaded: its
+    /// provider reports the context it runs with once it loads, and a session re-reads the model until it does.
+    /// </summary>
+    public const string ContextProvisionalKey = "contextProvisional";
+
     /// <summary>Gets the size of context of the model, in input tokens: the input it takes at most, null when it is not known.</summary>
     /// <returns>The size, or null.</returns>
     public long? GetContextSize() => AgentTokenBudgetResolver.Resolve(this, AgentCompactionSettings.Default).InputContextLimit;

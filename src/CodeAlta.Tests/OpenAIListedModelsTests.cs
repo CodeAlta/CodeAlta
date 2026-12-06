@@ -122,6 +122,51 @@ public sealed class OpenAIListedModelsTests
         Assert.IsNull(text.SupportedReasoningEfforts, "The reasoning of the model stays the user's choice.");
     }
 
+    // The state a router gives each model, loaded or not, is what tells its real context from the one it was trained
+    // with: an unloaded model reports only the latter, and is marked so the session re-reads it once it loads.
+    [TestMethod]
+    public void LlamaCpp_UnloadedModelOfARouter_HasNoContextAndIsProvisional()
+    {
+        const string json =
+            """
+            { "data": [ { "id": "qwen", "status": { "value": "unloaded" }, "context_length": 262144 } ] }
+            """;
+
+        var model = LlamaCppModelCatalog.ReadModels(BinaryData.FromString(json), "llama").Single();
+
+        Assert.IsFalse(model.Capabilities!.ContainsKey("contextWindow"), "The context an unloaded model was trained with is not the one it runs with.");
+        Assert.IsTrue(model.Capabilities[AgentModelInfo.ContextProvisionalKey] is true, "So it is marked provisional, for the session to re-read it once it loads.");
+    }
+
+    [TestMethod]
+    public void LlamaCpp_LoadedModelOfARouter_HasTheContextItRunsWith()
+    {
+        const string json =
+            """
+            { "data": [ { "id": "qwen", "status": { "value": "loaded" }, "context_length": 262144, "meta": { "n_ctx": 160000 } } ] }
+            """;
+
+        var model = LlamaCppModelCatalog.ReadModels(BinaryData.FromString(json), "llama").Single();
+
+        Assert.AreEqual(160_000L, model.Capabilities!["contextWindow"], "The context the server was started with (meta.n_ctx), not the 262144 it was trained with.");
+        Assert.IsFalse(model.Capabilities!.ContainsKey(AgentModelInfo.ContextProvisionalKey), "A loaded model reports its real context, so it is not provisional.");
+    }
+
+    [TestMethod]
+    public void LlamaCpp_AModelOfASingleModelServer_KeepsItsContextWithoutAState()
+    {
+        // A server of one model lists its model without a state, loaded as the server runs it.
+        const string json =
+            """
+            { "data": [ { "id": "qwen", "context_length": 8192 } ] }
+            """;
+
+        var model = LlamaCppModelCatalog.ReadModels(BinaryData.FromString(json), "llama").Single();
+
+        Assert.AreEqual(8192L, model.Capabilities!["contextWindow"]);
+        Assert.IsFalse(model.Capabilities!.ContainsKey(AgentModelInfo.ContextProvisionalKey));
+    }
+
     // OpenRouter's shape, which TensorFold follows (#430): the efforts of the model, the one it defaults to, and whether
     // it reasons when a turn names none.
     private const string OpenRouterModelsJson =
