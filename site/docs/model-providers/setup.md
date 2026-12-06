@@ -6,7 +6,7 @@ title: Set Up a Provider
 
 Each section below sets up one provider. The general steps, the test and the default provider are on the [overview](readme.md#open-the-providers); every setting of the file is in [Configuration file](configuration.md).
 
-Subscriptions need no API key: **Claude Code** for a Claude plan, **Codex** for a ChatGPT plan, **Copilot** for GitHub Copilot, **xAI Grok** for SuperGrok, **Mistral Vibe** for Mistral Pro. Their credentials stay in CodeAlta's own state, apart from API keys.
+Subscriptions need no API key: **Claude Code** for a Claude plan, **Codex** for a ChatGPT plan, **Copilot** and **Copilot SDK** for GitHub Copilot, **Google Antigravity (ACP)** for a Google AI / Antigravity plan, **xAI Grok** for SuperGrok, **Mistral Vibe** for Mistral Pro. Their credentials stay in CodeAlta's own state or the agent's own login, apart from API keys.
 
 For an API-key provider, put the key in an environment variable and name it with `api_key_env`:
 
@@ -252,6 +252,31 @@ An enterprise can set a policy for its Copilot users, on GitHub or on the comput
 - The policy is read again about every hour. The last one read applies from the next start, offline too.
 - In CodeAlta Desktop, the page of the provider shows the policy, how its reading goes, and **Refresh the policy**. **Settings > Permissions** and **Settings > Sandbox** show a lock on what it decides, with **Who to ask** when your organization names a page.
 - CodeAlta TUI applies the same policy.
+
+## Google Antigravity (ACP)
+
+Google Antigravity runs as an [ACP agent](acp-agents.md) through Google's Antigravity CLI (`agy acp`), giving you access to Gemini, Claude and other models offered by your Antigravity subscription right inside CodeAlta — with fast startup, visible model thoughts, image reads, CodeAlta tools (`alta`, MCP servers, plugins, UI tools), interactive questions and live subscription usage meters.
+
+1. In CodeAlta Desktop, open **Settings > Providers**, choose **Add provider**, then **ACP registry…**.
+2. Search for **Antigravity** and choose **Add** on **Google Antigravity**. CodeAlta downloads the official `agy` release for your platform into `~/.alta/cache/acp` (faster and richer than the generic registry binary).
+
+<figure class="alta-figure my-4" style="max-width: 44rem;">
+  <img src="{{site.basepath}}/img/alta-desktop-antigravity-registry.webp" alt="The ACP registry window filtered by Antigravity showing the Google Antigravity card with version 1.5.25, binary badge, Added status, Open and Add another buttons" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Adding Google Antigravity from <strong>Add provider > ACP registry…</strong> installs <code>agy</code> automatically.</figcaption>
+</figure>
+
+3. Choose **Open** to open the **Google Antigravity** provider form, then choose **Sign in** in the **Account** card (or run the login command it offers in a terminal) to sign in with your Google account.
+4. Choose **Test selected provider**. Once ready, the **Account** card shows all four capability tags (**System prompt**, **CodeAlta tools**, **Images**, **Resume**) and the **Usage** card reports your 5-hour and weekly limits for Gemini models and for Claude and GPT models.
+5. Start a session with **Google Antigravity** and pick its model and reasoning effort below the prompt, as with any other provider.
+
+<figure class="alta-figure my-4" style="max-width: 40rem;">
+  <img src="{{site.basepath}}/img/alta-desktop-antigravity-provider.webp" alt="The Google Antigravity provider form in Settings > Providers showing Ready status, Account card with Sign in and the agy acp command, all four capability tags (System prompt, CodeAlta tools, Images, Resume), Usage meters for Gemini and Claude/GPT 5-hour and weekly limits, and Default model" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Google Antigravity configured and ready: sign-in, capability tags, and live 5-hour and weekly subscription usage meters.</figcaption>
+</figure>
+
+- **Several accounts and Spaces.** To use both a personal and a work Google Antigravity account, click **Add another** in the ACP registry or **Duplicate** on the provider form. CodeAlta assigns the copy its own **Data folder** (`data_dir`) and passes `--gemini-dir <data_dir>/.gemini` with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, keeping its sign-in, settings and cache isolated from your default account. Assign each provider to a Space on its **Sessions** tab, then sign in and test it.
+- **Updating `agy`.** Choose **Update** in the provider form whenever Google releases a newer Antigravity CLI version.
+- **Session behavior.** See [Agents of the ACP Registry](acp-agents.md#in-a-session) for how ACP sessions handle permissions, context compaction, sandboxing and switching providers mid-conversation.
 
 ## xAI Grok
 

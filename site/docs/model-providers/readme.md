@@ -6,9 +6,9 @@ title: Model Providers
 
 A model provider is an account CodeAlta sends requests to: its credentials, its endpoint, its models, and the model and reasoning effort it uses by default. A session runs on one provider and model at a time, and can switch to another.
 
-- [Set up a provider](setup.md): Claude Code, Codex, Codex CLI, Copilot, API keys and custom endpoints, one by one.
+- [Set up a provider](setup.md): Claude Code, Codex, Codex CLI, Copilot, Copilot SDK, Google Antigravity (ACP), API keys and custom endpoints, one by one.
 - [Configuration file](configuration.md): every provider setting of `~/.alta/config.toml`.
-- [Agents of the ACP registry](acp-agents.md): coding agents such as GitHub Copilot or Gemini CLI as providers.
+- [Agents of the ACP registry](acp-agents.md): coding agents such as Google Antigravity, GitHub Copilot, Cursor or Gemini CLI as providers.
 - [Model tiers and fallback](../model-tiers.md): **Complex**, **Standard** or **Quick** instead of a model, and another model when a provider fails.
 
 ## Open the providers

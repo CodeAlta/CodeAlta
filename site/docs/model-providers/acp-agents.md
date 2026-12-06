@@ -4,7 +4,7 @@ title: Agents of the ACP Registry
 
 # Agents of the ACP Registry
 
-The [Agent Client Protocol](https://agentclientprotocol.com) (ACP) lets an application run a coding agent: GitHub Copilot, Gemini CLI, Cursor, Qwen Code, OpenCode and many others. The agent keeps its own models, tools and account; CodeAlta runs it as a provider.
+The [Agent Client Protocol](https://agentclientprotocol.com) (ACP) lets an application run a coding agent: [Google Antigravity](setup.md#google-antigravity-acp), GitHub Copilot, Gemini CLI, Cursor, Qwen Code, OpenCode and many others. The agent keeps its own models, tools and account; CodeAlta runs it as a provider.
 
 A session of an ACP agent is a CodeAlta session like the others: you can continue it with another provider, such as Codex or Claude Code, and come back to the agent later.
 
@@ -14,7 +14,7 @@ A session of an ACP agent is a CodeAlta session like the others: you can continu
 2. Choose **Add** on an agent.
    - An agent that comes as a program is downloaded into `~/.alta/cache/acp`, with its progress.
    - One that comes as a package runs with `npx` (Node.js) or `uvx` (uv), which fetch it when it first starts.
-   - Google Antigravity is installed as its command-line program, `agy`, from Google's releases: it starts faster than the program of the registry and shows the thoughts of the model.
+   - [Google Antigravity](setup.md#google-antigravity-acp) is installed as its command-line program, `agy`, from Google's releases: it starts faster than the program of the registry, shows the thoughts of the model, and reports subscription usage limits.
    - An agent that cannot run on your computer says why, for example when Node.js is missing.
 3. Choose **Open**, then **Test selected provider**. The test starts the agent and reads its models without calling one.
 4. Start a session with it, and choose its model and reasoning below the prompt, as for any other provider.

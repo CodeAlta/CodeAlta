@@ -88,22 +88,25 @@ og_type: website
     <nav class="alta-story-index" aria-label="Workspace features">
       <a href="#feature-sessions"><span>01</span> Sessions</a>
       <a href="#feature-workflows"><span>02</span> Workflows</a>
-      <a href="#feature-sandbox"><span>03</span> Sandbox</a>
-      <a href="#feature-mobile"><span>04</span> On your phone</a>
-      <a href="#feature-windows"><span>05</span> Windows</a>
-      <a href="#feature-fork"><span>06</span> Fork &amp; rewind</a>
-      <a href="#feature-code"><span>07</span> Code &amp; git</a>
-      <a href="#feature-worktrees"><span>08</span> Worktrees</a>
-      <a href="#feature-work-items"><span>09</span> Work items</a>
-      <a href="#feature-issues"><span>10</span> Issues</a>
-      <a href="#feature-automations"><span>11</span> Automations</a>
-      <a href="#feature-canvases"><span>12</span> Canvases</a>
-      <a href="#feature-plugins"><span>13</span> Plugins</a>
-      <a href="#feature-statistics"><span>14</span> Statistics</a>
-      <a href="#feature-spaces"><span>15</span> Spaces</a>
-      <a href="#feature-welcome"><span>16</span> Welcome</a>
-      <a href="#feature-documentation"><span>17</span> Documentation</a>
-      <a href="#feature-models"><span>18</span> Model Providers</a>
+      <a href="#feature-artifacts"><span>03</span> Artifacts &amp; Slides</a>
+      <a href="#feature-design-systems"><span>04</span> Design Systems</a>
+      <a href="#feature-markdown"><span>05</span> Markdown Editor</a>
+      <a href="#feature-sandbox"><span>06</span> Sandbox</a>
+      <a href="#feature-mobile"><span>07</span> On your phone</a>
+      <a href="#feature-windows"><span>08</span> Windows</a>
+      <a href="#feature-fork"><span>09</span> Fork &amp; rewind</a>
+      <a href="#feature-code"><span>10</span> Code &amp; git</a>
+      <a href="#feature-worktrees"><span>11</span> Worktrees</a>
+      <a href="#feature-work-items"><span>12</span> Work items</a>
+      <a href="#feature-issues"><span>13</span> Issues</a>
+      <a href="#feature-automations"><span>14</span> Automations</a>
+      <a href="#feature-canvases"><span>15</span> Canvases</a>
+      <a href="#feature-plugins"><span>16</span> Plugins</a>
+      <a href="#feature-statistics"><span>17</span> Statistics</a>
+      <a href="#feature-spaces"><span>18</span> Spaces</a>
+      <a href="#feature-welcome"><span>19</span> Welcome</a>
+      <a href="#feature-documentation"><span>20</span> Documentation</a>
+      <a href="#feature-models"><span>21</span> Model Providers</a>
     </nav>
     <div class="alta-story-layout">
       <div class="alta-story-chapters">
@@ -125,9 +128,36 @@ og_type: website
           </div>
           <div class="alta-window alta-story-shot"><video controls loop muted playsinline preload="metadata" poster="{{site.basepath}}/img/alta-workflows-codemode.webp" width="2402" height="1510" aria-label="A CodeAlta session asked for a visual tour of its user guide runs a workflow: one session plans, three explore in parallel, one writes, and the tour comes back with its screenshots"><source src="{{site.basepath}}/img/alta-workflows-codemode.mp4" type="video/mp4"><a href="{{site.basepath}}/img/alta-workflows-codemode.mp4">Download the video of a workflow.</a></video></div>
         </section>
+        <section class="alta-story-step" id="feature-artifacts" aria-labelledby="feature-title-artifacts" tabindex="-1">
+          <div class="alta-story-copy">
+            <p class="alta-kicker"><span>03</span> Artifacts, Pages &amp; Slides</p>
+            <h3 id="feature-title-artifacts">Pages &amp; decks.<br>Built with your agents.</h3>
+            <p>Ask an agent for an interactive <a href="{{site.basepath}}/docs/artifacts/">Page</a> (a report, comparison, dashboard or tool) or a 16:9 <a href="{{site.basepath}}/docs/artifacts/slides/">Slides</a> deck. Everything lives as plain files in your project, runs isolated in its own tab, and supports pinned visual comments an agent resolves in place. Present decks live with Speaker View, animated WebGL shader backgrounds, LaTeX, Mermaid and native charts, then export to editable PowerPoint (<code>.pptx</code>), Word (<code>.docx</code>), PDF or offline HTML, or sync with Google Drive and Microsoft 365.</p>
+            <a href="{{site.basepath}}/docs/artifacts/">Explore Artifacts &amp; Slides <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+          </div>
+          <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-slides-focus.webp" alt="CodeAlta Slides Studio showing a 16:9 keynote deck with a filmstrip rail, shader background, live stage, speaker notes drawer and element inspector" width="2400" height="1500" loading="lazy"></div>
+        </section>
+        <section class="alta-story-step" id="feature-design-systems" aria-labelledby="feature-title-design-systems" tabindex="-1">
+          <div class="alta-story-copy">
+            <p class="alta-kicker"><span>04</span> Design Systems</p>
+            <h3 id="feature-title-design-systems">Design tokens.<br>Spatial artboards.</h3>
+            <p>Author, extract and audit reusable <a href="{{site.basepath}}/docs/artifacts/design-systems/">Design Systems</a> right inside CodeAlta. Explore multi-page foundations and UI specimens on a pan-and-zoom artboard stage, edit W3C DTCG tokens with live Light and Dark modes and WCAG 2.2 AA contrast gates, bind a design system as a theme for your Pages and Slides, and export to CSS, Tailwind, SCSS, SwiftUI, Jetpack Compose or Figma tokens.</p>
+            <a href="{{site.basepath}}/docs/artifacts/design-systems/">Build a Design System <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+          </div>
+          <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-design-system-board.webp" alt="CodeAlta Design System Studio on the spatial Board stage showing color palette, typography scale, spacing artboards and the live token inspector with WCAG contrast badges" width="2400" height="1500" loading="lazy"></div>
+        </section>
+        <section class="alta-story-step" id="feature-markdown" aria-labelledby="feature-title-markdown" tabindex="-1">
+          <div class="alta-story-copy">
+            <p class="alta-kicker"><span>05</span> Markdown Editor</p>
+            <h3 id="feature-title-markdown">Write Markdown.<br>See it come alive.</h3>
+            <p>Open any Markdown file in CodeAlta’s new rich WYSIWYG editor and edit headings, GitHub alerts, task checklists, inline images and Mermaid diagrams directly in place. Edit tables interactively cell by cell, write LaTeX equations with live KaTeX rendering and the visual MathLive <a href="{{site.basepath}}/docs/workspace/prompt/#equations">Equation Editor</a> (<kbd>Alt+=</kbd>), jump through sections with the floating Outline, or switch to Source and Preview in one click.</p>
+            <a href="{{site.basepath}}/docs/workspace/code/#markdown-editor">Try the Markdown Editor <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+          </div>
+          <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-markdown-editor.webp" alt="CodeAlta Markdown Editor in Rich WYSIWYG mode showing a Tip alert, interactive checklist, formatted table, rendered LaTeX equations, a Mermaid diagram, formatting toolbar and floating Outline" width="2400" height="1500" loading="lazy"></div>
+        </section>
         <section class="alta-story-step" id="feature-sandbox" aria-labelledby="feature-title-sandbox" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>03</span> Sandbox</p>
+            <p class="alta-kicker"><span>06</span> Sandbox</p>
             <h3 id="feature-title-sandbox">Let agents run.<br>Keep your secrets.</h3>
             <p>Run a session in a sandbox of the operating system, built on Microsoft's <a href="https://github.com/microsoft/mxc">MXC</a>: its commands and file tools reach the project and your developer tools, never your credentials, your SSH keys or the rest of your home folder, and only the hosts its profile allows. Turn it on for every session, a provider, a project or one session. Claude Code and the ACP agents run in it too, and when a command needs more, the agent asks you first. Keep the keys of your providers and MCP servers in <a href="{{site.basepath}}/docs/secrets/vaults/">your vault</a>, such as 1Password, Bitwarden or KeePassXC: CodeAlta reads them through the vault's own unlock, masks them everywhere, and agents only ever see their names. Each project can give its sessions <a href="{{site.basepath}}/docs/secrets/#project-environment">an environment of its own</a>, and a secret can be limited to the projects you choose.</p>
             <a href="{{site.basepath}}/docs/sessions/sandbox/">Sandbox your sessions <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
@@ -136,16 +166,16 @@ og_type: website
         </section>
         <section class="alta-story-step" id="feature-mobile" aria-labelledby="feature-title-mobile" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>04</span> On your phone</p>
+            <p class="alta-kicker"><span>07</span> On your phone</p>
             <h3 id="feature-title-mobile">Step away.<br>Stay in the loop.</h3>
-            <p>Scan a QR code and your sessions are on your phone: follow each one live, read its timeline, then answer, steer or stop it, allow or deny what its agent asks permission for, follow its background jobs, change its provider, its model and its effort, or start a new session. The phone reaches your computer over your own Tailscale network, and nothing else of your computer is published. Turn on your other machines and the phone follows their sessions too, and a headless machine that runs CodeAlta Node serves the page itself.</p>
+            <p>Scan a QR code and your sessions are on your phone: follow each one live, search, rename or delete sessions, read the timeline, answer, steer or stop runs, approve permissions, follow background jobs, switch provider, model or effort, or start a session or <a href="{{site.basepath}}/docs/plugins/mobile/#work-items">work item</a>. The phone reaches your computer over Tailscale or a Microsoft Dev Tunnel, and follows the machines of your fleet too.</p>
             <a href="{{site.basepath}}/docs/plugins/mobile/">Connect your phone <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-mobile.webp" alt="Three phones showing the sessions of CodeAlta live, the timeline of a session with its prompt, and the choice of a model and its reasoning effort" width="2400" height="1500" loading="lazy"></div>
         </section>
         <section class="alta-story-step" id="feature-windows" aria-labelledby="feature-title-windows" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>05</span> Windows</p>
+            <p class="alta-kicker"><span>08</span> Windows</p>
             <h3 id="feature-title-windows">Every monitor.<br>One workspace.</h3>
             <p>Drag a tab out of the main window and it opens in a window of its own: a session on one monitor, its code or a review on another. Drag it back, or between windows, and it joins the pane under the pointer. Name and color a window, and it opens again where it was at the next start.</p>
             <a href="{{site.basepath}}/docs/workspace/#windows">Spread out your work <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
@@ -154,7 +184,7 @@ og_type: website
         </section>
         <section class="alta-story-step" id="feature-fork" aria-labelledby="feature-title-fork" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>06</span> Fork &amp; rewind</p>
+            <p class="alta-kicker"><span>09</span> Fork &amp; rewind</p>
             <h3 id="feature-title-fork">Go back.<br>Branch out.</h3>
             <p>Continue from any turn of a session in a new one, or take the session itself back and try again. Nothing is lost by default: a rewind keeps the turns it removes in a session of their own.</p>
             <a href="{{site.basepath}}/docs/sessions/#fork-and-rewind">Fork or rewind a session <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
@@ -163,16 +193,16 @@ og_type: website
         </section>
         <section class="alta-story-step" id="feature-code" aria-labelledby="feature-title-code" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>07</span> Code &amp; git</p>
+            <p class="alta-kicker"><span>10</span> Code &amp; git</p>
             <h3 id="feature-title-code">Stay close<br>to the code.</h3>
-            <p>Search a project, edit files, run a terminal and inspect git diffs without leaving the workspace. Start a prompt with <code>!</code> to <a href="{{site.basepath}}/docs/workspace/prompt/#shell-commands">run a shell command</a> and hand its output to the agent. Open any tool call to see what the agent did. Let agents <a href="{{site.basepath}}/docs/browser/">drive Chrome, Edge, Firefox or Safari</a> to check the page they build, in a private profile or, once you agree, in your own browser.</p>
+            <p>Search a project, edit code and Markdown, run a terminal and inspect git diffs (<kbd>Ctrl+Shift+G</kbd>) without leaving the workspace. Start a prompt with <code>!</code> to <a href="{{site.basepath}}/docs/workspace/prompt/#shell-commands">run a shell command</a> and hand its output to the agent. Let agents drive the <a href="{{site.basepath}}/docs/browser/">built-in browser tab</a> — or Chrome, Edge, Firefox and Safari — to inspect and verify the app they build.</p>
             <a href="{{site.basepath}}/docs/workspace/code/#code-editor">Explore the editor <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-editor-search.webp" alt="The SharpYaml code editor with a search across files and matching source lines" width="2400" height="1500" loading="lazy"></div>
         </section>
         <section class="alta-story-step" id="feature-worktrees" aria-labelledby="feature-title-worktrees" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>08</span> Parallel worktrees</p>
+            <p class="alta-kicker"><span>11</span> Parallel worktrees</p>
             <h3 id="feature-title-worktrees">Work together.<br>Change apart.</h3>
             <p>Give each session its own checkout and branch. See which worktrees are in use, open their code or diffs, and clean up when the work is done.</p>
             <a href="{{site.basepath}}/docs/worktrees/">Manage worktrees <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
@@ -181,7 +211,7 @@ og_type: website
         </section>
         <section class="alta-story-step" id="feature-work-items" aria-labelledby="feature-title-work-items" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>09</span> Work items &amp; reviews</p>
+            <p class="alta-kicker"><span>12</span> Work items &amp; reviews</p>
             <h3 id="feature-title-work-items">Nothing falls<br>through the cracks.</h3>
             <p>Agents propose follow-up tasks for what they find along the way, and Plan mode writes plans for you to review. Nothing starts until you choose: run an item in a new session or its own worktree, keep it in the Backlog, or dismiss it. Tag tasks to sort them, and name one by its short id in any prompt. <a href="{{site.basepath}}/docs/reviews/">Comment on a plan or on the changes</a> as in a pull request, and have agents wait for your approval before they commit.</p>
             <a href="{{site.basepath}}/docs/work-items/">Review your work items <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
@@ -190,61 +220,61 @@ og_type: website
         </section>
         <section class="alta-story-step" id="feature-issues" aria-labelledby="feature-title-issues" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>10</span> Issues &amp; pull requests</p>
+            <p class="alta-kicker"><span>13</span> Issues &amp; pull requests</p>
             <h3 id="feature-title-issues">From issue<br>to pull request.</h3>
-            <p>Browse the issues and pull requests of your GitHub, GitLab, Azure DevOps or Bitbucket projects, and your Jira issues, beside your work, with views of your team and sprint on Azure DevOps. Start a session on one in a click, then let it open the pull request when the work is done.</p>
+            <p>Browse the issues and pull requests of your GitHub, GitLab, Azure DevOps or Bitbucket projects, and your Jira Cloud, Server or Data Center issues, beside your work, with views of your team and sprint on Azure DevOps. Start a session on one in a click, then let it open the pull request when the work is done.</p>
             <a href="{{site.basepath}}/docs/issues/">Work from your issues <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-issues.webp" alt="The Issues tab with the open issues of a GitHub repository and one issue open with its Start buttons" width="2400" height="1500" loading="lazy"></div>
         </section>
         <section class="alta-story-step" id="feature-automations" aria-labelledby="feature-title-automations" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>11</span> Automations</p>
+            <p class="alta-kicker"><span>14</span> Automations</p>
             <h3 id="feature-title-automations">Work that starts<br>by itself.</h3>
-            <p>Schedule a prompt or a workflow script, or run it when an issue or a pull request is opened. Each run starts a new session you read like any other work - from a morning test report to the first look at a new issue.</p>
+            <p>Schedule a prompt or a workflow script in any Space, or run it when an issue or a pull request is opened. Each run starts a new session you read like any other work — labeled and automatically cleaned up by <a href="{{site.basepath}}/docs/sessions/#archive-policies">archive policies</a> when you choose.</p>
             <a href="{{site.basepath}}/docs/automations/">Automate your routines <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-automations.webp" alt="The Automations tab with the next 24 hours, six automations of a project, templates and the details of the selected one" width="2400" height="1500" loading="lazy"></div>
         </section>
         <section class="alta-story-step" id="feature-canvases" aria-labelledby="feature-title-canvases" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>12</span> Interactive canvases</p>
+            <p class="alta-kicker"><span>15</span> Interactive canvases</p>
             <h3 id="feature-title-canvases">Beyond<br>the conversation.</h3>
-            <p>Boards, checklists, graphs and custom tools become interactive tabs. Ask an agent to build a plugin, then use its canvas right beside the conversation, or ask for a <a href="{{site.basepath}}/docs/workspace/prompt/#charts">chart of your data</a> right in its answer.</p>
+            <p>Boards, checklists, graphs and full-tab custom tools become interactive tabs. Ask an agent to build a plugin, then use its canvas right beside the conversation, or ask for a <a href="{{site.basepath}}/docs/workspace/prompt/#charts">chart of your data</a> right in its answer.</p>
             <a href="{{site.basepath}}/docs/plugins/ui/#canvases">Discover canvases <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-canvas-board.webp" alt="An agent session beside an interactive Board canvas with To do, Doing and Done columns" width="2400" height="1500" loading="lazy"></div>
         </section>
         <section class="alta-story-step" id="feature-plugins" aria-labelledby="feature-title-plugins" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>13</span> Plugins</p>
+            <p class="alta-kicker"><span>16</span> Plugins</p>
             <h3 id="feature-title-plugins">Imagine it.<br>Ask your agent.</h3>
-            <p>Ask your agent to create a plugin - a canvas, a dialog, a tool, a command or a button. Add it to one project or your whole workspace. Turn your ideas into the tools you want to use.</p>
+            <p>Ask your agent to create a multi-file .NET 11 plugin — a canvas, artifact type, exporter, dialog, tool, command or button. Add it to one project or your whole workspace. Turn your ideas into the tools you want to use.</p>
             <a href="{{site.basepath}}/docs/plugins/">Explore plugins <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-plugins.webp" alt="The Plugins page of Settings with a card and a picture for each plugin: MCP, Git, Jira, Statistics, the landing page, UI tools, ACP agents and Mobile" width="2400" height="1500" loading="lazy"></div>
         </section>
         <section class="alta-story-step" id="feature-statistics" aria-labelledby="feature-title-statistics" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>14</span> Local statistics</p>
+            <p class="alta-kicker"><span>17</span> Local statistics</p>
             <h3 id="feature-title-statistics">A clearer picture<br>of your work.</h3>
-            <p>Explore activity, models, tokens and tool use across your projects - or focus on one session and its sub-agents. Statistics stay on your computer.</p>
+            <p>Explore activity, models, tokens, generation speed (tokens/s &amp; time to first token), skills and tool use across your projects — or focus on one session and its sub-agents. Statistics stay on your computer.</p>
             <a href="{{site.basepath}}/docs/plugins/statistics/">Explore Statistics <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-statistics-overview.webp" alt="The Statistics dashboard showing session activity, token usage and time by project" width="2400" height="1500" loading="lazy"></div>
         </section>
         <section class="alta-story-step" id="feature-spaces" aria-labelledby="feature-title-spaces" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>15</span> Spaces</p>
+            <p class="alta-kicker"><span>18</span> Spaces &amp; Explorer</p>
             <h3 id="feature-title-spaces">A setup for<br>each kind of work.</h3>
-            <p>Keep work, personal and open-source projects in their own spaces, each with its own chats, providers and accounts, MCP servers, skills and agent prompts, and the Git, GitHub, Jira and command line identity its agents use. Inside a space, labels group its projects in the Explorer: one title per label, nested when you need it, and a <a href="{{site.basepath}}/docs/monorepos/">monorepo</a> lists the sub-projects its repository declares, with the labels of the team. Switch spaces while your agents keep working in the background.</p>
+            <p>Keep work, personal and open-source projects in their own spaces, each with its own chats, providers and accounts, MCP servers, skills, agent prompts and identities. Switch the Explorer between the labeled project tree and the new <a href="{{site.basepath}}/docs/workspace/#card-view">compact Card view</a>, and let a <a href="{{site.basepath}}/docs/monorepos/">monorepo</a> list its sub-projects with the labels of the team. Switch spaces while your agents keep working in the background.</p>
             <a href="{{site.basepath}}/docs/spaces/">Organize your spaces <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-labels.webp" alt="The Open source space in CodeAlta Desktop: its projects grouped under the labels Apps, Parsers, Config formats, Native and Terminal in the Explorer, beside a Markdig session" width="2400" height="1500" loading="lazy"></div>
         </section>
         <section class="alta-story-step" id="feature-welcome" aria-labelledby="feature-title-welcome" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>16</span> Welcome home</p>
+            <p class="alta-kicker"><span>19</span> Welcome home</p>
             <h3 id="feature-title-welcome">Pick up where<br>you left off.</h3>
             <p>Start from recent sessions, projects and useful shortcuts. Press <kbd>Ctrl+P</kbd> to <a href="{{site.basepath}}/docs/search/">find any earlier conversation</a>, plan, tool or setting by its words, or by its meaning with a model that runs on your computer. The built-in documentation is always nearby, with an agent ready to answer your questions.</p>
             <a href="{{site.basepath}}/docs/workspace/#welcome-page">Meet your workspace <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
@@ -253,7 +283,7 @@ og_type: website
         </section>
         <section class="alta-story-step" id="feature-documentation" aria-labelledby="feature-title-documentation" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>17</span> Built-in documentation</p>
+            <p class="alta-kicker"><span>20</span> Built-in documentation</p>
             <h3 id="feature-title-documentation">The guide is<br>already here.</h3>
             <p>Read the documentation right inside CodeAlta, beside your work. Your agent can consult the same guide to help you find a feature, understand a setting or learn a new workflow.</p>
             <a href="{{site.basepath}}/docs/">Explore the guide <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
@@ -262,9 +292,9 @@ og_type: website
         </section>
         <section class="alta-story-step" id="feature-models" aria-labelledby="feature-title-models" tabindex="-1">
           <div class="alta-story-copy">
-            <p class="alta-kicker"><span>18</span> Your choice of AI</p>
+            <p class="alta-kicker"><span>21</span> Your choice of AI</p>
             <h3 id="feature-title-models">Your AI.<br>Your choice.</h3>
-            <p>Use your Claude Code, Codex, GitHub Copilot or Mistral Vibe subscriptions, even several accounts, run OpenAI's Codex agent itself with <a href="{{site.basepath}}/docs/model-providers/setup/#codex-cli">Codex CLI</a> (ChatGPT Business and Enterprise included), or connect an API-based provider, such as <a href="{{site.basepath}}/docs/model-providers/setup/#opencode">OpenCode Zen and Go</a>, or a <a href="{{site.basepath}}/docs/model-providers/setup/#llamacpp">llama.cpp</a> server of your own, and let CodeAlta install llama.cpp, download models and run <a href="{{site.basepath}}/docs/fleet/model-servers/">model servers</a> on the machines of your fleet, continue in CodeAlta the Claude Code sessions you started in VS Code or a terminal, and <a href="{{site.basepath}}/docs/sessions/claude-code/#run-in-the-cloud">send one to the cloud</a> to follow it from claude.ai or your phone. Add any agent of the <a href="{{site.basepath}}/docs/model-providers/acp-agents/">ACP registry</a>, such as Cursor, Gemini CLI or Qwen Code, in one click: it works with the tools and permissions of CodeAlta. Choose a model for each session, or a tier (Complex, Standard, Quick), and let CodeAlta go on with the next model of the tier when a provider runs out of quota. Or choose <a href="{{site.basepath}}/docs/model-tiers/#adaptive">Adaptive</a>: CodeAlta runs each turn on an inexpensive, strong model and has a model of another family review each change, as good as the best model alone for about a quarter of its cost.</p>
+            <p>Use your Claude Code, Codex, <a href="{{site.basepath}}/docs/model-providers/setup/#google-antigravity-acp">Google Antigravity (ACP)</a>, GitHub Copilot (including native <a href="{{site.basepath}}/docs/model-providers/setup/#copilot-sdk">Copilot SDK</a> with Fusion and Auto routing) or Mistral Vibe subscriptions — even across multiple accounts — run OpenAI's Codex agent itself with <a href="{{site.basepath}}/docs/model-providers/setup/#codex-cli">Codex CLI</a> (ChatGPT Business and Enterprise included), or connect API providers such as <a href="{{site.basepath}}/docs/model-providers/setup/#opencode">OpenCode Zen and Go</a> or your own <a href="{{site.basepath}}/docs/fleet/model-servers/">llama.cpp model servers</a> across your fleet. Add any agent of the <a href="{{site.basepath}}/docs/model-providers/acp-agents/">ACP registry</a> — including Google Antigravity, Cursor, Gemini CLI or Qwen Code — in one click with full CodeAlta tools, permissions and usage meters. Choose a model per session, a tier (Complex, Standard, Quick) with automatic quota fallback, or <a href="{{site.basepath}}/docs/model-tiers/#adaptive">Adaptive</a> to combine a fast coding model with cross-family critic reviews.</p>
             <a href="{{site.basepath}}/docs/model-providers/">See model providers <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-model-providers.webp" alt="The Providers page of Settings listing Claude Code, Codex, GitHub Copilot and agents, with the form of a Claude Code provider and the usage of its subscription" width="2400" height="1500" loading="lazy"></div>

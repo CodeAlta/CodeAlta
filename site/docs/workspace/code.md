@@ -68,9 +68,23 @@ The **Search** pane (`Ctrl+Shift+F`) searches the text of the project. It can ma
   <figcaption class="small text-secondary mt-2">The results of a search, file by file. A click opens the file on the match.</figcaption>
 </figure>
 
+## Markdown editor
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-markdown-editor.webp" alt="CodeAlta Desktop Markdown Editor in Rich WYSIWYG mode showing a Tip callout, interactive task list, formatted table, inline and display LaTeX equations, a Mermaid flowchart, the formatting toolbar and the floating Outline" loading="lazy">
+  <figcaption class="small text-secondary mt-2">The rich WYSIWYG Markdown editor: live headings, alerts, interactive tables, KaTeX equations, Mermaid diagrams and a floating Outline.</figcaption>
+</figure>
+
+Opening a Markdown file (`.md`) opens it in CodeAlta Desktop's rich WYSIWYG Markdown editor by default. The buttons at the right of the tab bar switch at any time between **Rich** (live WYSIWYG editing), **Preview** (read-only rendered page) and **Source** (`</>`, plain Monaco text).
+
+- **Live formatting toolbar:** undo/redo, headings (`H1`–`H6`), bold, italic, strikethrough, inline code, links, lists, task lists, blockquotes, **Table**, code blocks, **Mermaid** diagrams, **Equation** (`Σ`), and an insert menu for alerts and containers.
+- **Interactive tables:** edit cells in place, tab across cells, add or remove rows and columns, and switch column alignment without hand-formatting pipes.
+- **Live LaTeX equations and visual Equation Editor:** inline (`$...$`) and display (`$$...$$`) equations render live with KaTeX as you write. Moving the caret inside a formula reveals its Markdown source with a live KaTeX preview above it; press `Alt+=` (`Ctrl+Alt+=` on macOS) or click **Σ** in the toolbar to edit or insert any formula visually in the [equation editor](prompt.md#equations).
+- **Rich blocks in place:** click checkboxes directly to toggle task-list items, view GitHub alerts (`> [!NOTE]`, `> [!TIP]`, `> [!WARNING]`), inline images, styled containers and rendered `mermaid` diagrams while editing, and navigate long documents from the draggable **Outline** panel.
+
 ## Previews
 
-Pictures open as pictures, and an SVG file as a drawing. A picture is copied to the clipboard with its context menu, the copy button beside the zoom, or `Ctrl+C`. A Markdown file can be shown as a page; the buttons at the right of the tabs switch between the preview and the text.
+Pictures open as pictures, and an SVG file as a drawing. A picture is copied to the clipboard with its context menu, the copy button beside the zoom, or `Ctrl+C`. A Markdown file opens in the [rich Markdown editor](#markdown-editor) by default, and the buttons at the right of the tabs switch between **Rich**, **Preview** (read-only page) and **Source** (`</>`).
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-editor-preview.webp" alt="CodeAlta Desktop code editor showing an SVG file as a drawing, with zoom controls" loading="lazy">

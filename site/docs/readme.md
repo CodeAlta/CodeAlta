@@ -22,7 +22,7 @@ This guide applies to the two apps. Screenshots have a **Desktop / TUI** switch,
 1. [Getting Started](getting-started.md): install, launch, set up a first provider and send a first prompt.
 2. [Desktop and TUI](desktop-and-tui.md): what the two apps share and what the desktop app adds.
 3. [Model Providers](model-providers/readme.md): subscriptions, API keys, local models and ACP agents.
-4. [Workspace](workspace/readme.md): the window, the prompt and the timeline, the code editor and terminals, Settings.
+4. [Workspace](workspace/readme.md): the window, Explorer tree and Card view, the prompt and timeline, the code and rich Markdown editors, terminals, Settings.
 5. [Sessions](sessions/readme.md): queues, steering, compaction, fork and rewind, and the work agents delegate.
 
 ## Working with agents
@@ -31,7 +31,7 @@ This guide applies to the two apps. Screenshots have a **Desktop / TUI** switch,
 - [Model Tiers](model-tiers.md): run a session on Complex, Standard or Quick, fall back to the next model when a provider runs out of quota, and resume when the limit resets.
 - [Spaces](spaces.md): a setup for each kind of work, with its projects, providers, tools and identity.
 - [Worktrees](worktrees.md): sessions that work in a git worktree of their own.
-- [Artifacts](artifacts/readme.md): pages an agent writes for you to read, comment and share, kept as folders of your project.
+- [Artifacts](artifacts/readme.md): interactive [Pages](artifacts/readme.md), 16:9 [Slides](artifacts/slides.md) decks and [Design Systems](artifacts/design-systems.md) your agents build with you, review with pinned comments, and export or share.
 - [Reviews](reviews.md): comment on a plan, a file or changes, and have agents wait for your approval before they commit.
 - [Work Items](work-items.md): the tasks agents propose, the plans you approved and the reviews in flight.
 - [Bookmarks](bookmarks.md): the messages and sessions you marked.
