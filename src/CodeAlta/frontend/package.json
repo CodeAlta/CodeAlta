@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --strictPort",
     "demo": "vite --mode demo --host 127.0.0.1 --strictPort --open",
-    "build": "tsc --noEmit && vite build --logLevel warn && node scripts/build-artifact-vendor.mjs",
-    "build:demo": "tsc --noEmit && vite build --mode demo --logLevel warn",
+    "typecheck": "node --max-old-space-size=4096 ./node_modules/typescript/bin/tsc --noEmit",
+    "build": "npm run typecheck && vite build --logLevel warn && node scripts/build-artifact-vendor.mjs",
+    "build:demo": "npm run typecheck && vite build --mode demo --logLevel warn",
     "artifact-vendor": "node scripts/build-artifact-vendor.mjs",
     "icons": "node scripts/generate-brand-icons.mjs",
     "pretest": "node scripts/check-test-node.mjs",
