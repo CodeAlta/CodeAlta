@@ -12,7 +12,7 @@ import type { MessageKey } from "./localization";
 import { ProjectReferenceContext } from "./ProjectReferencePicker";
 import { usePromptPicker } from "./promptPicker";
 import { defaultReferenceKinds, insertReferences, issueReference, matchesReference, mergedIssues, referenceKindOfKey, referenceKinds, referenceRows, ReferenceSourcesContext,
-  sessionReference, toggledKinds, workReference, type ReferenceItem, type ReferenceKind } from "./referenceItems";
+  referenceRepository, scopedSessionReferences, type SessionReferenceScope, toggledKinds, workReference, type ReferenceItem, type ReferenceKind } from "./referenceItems";
 import { sessionTime } from "./sessionTime";
 import { useShellLanguage } from "./shellLanguage";
 import type { PromptInput } from "./PromptEditor";
@@ -46,8 +46,8 @@ function stateKey(item: ReferenceItem): MessageKey | null {
 
 /**
  * The `#` picker of a prompt editor: a search window that lists, the most recent first, the issues of the project's
- * hosted repository (GitHub or GitLab issues, Azure DevOps work items), its tasks and plans, and, when turned on, its
- * sessions. The tasks, plans and sessions are there at once; the issues come from the service, a page at a time: a row
+ * hosted repository (GitHub or GitLab issues, Azure DevOps work items), its tasks and plans, and, when turned on,
+ * sessions in the chosen scope. The tasks, plans and sessions are there at once; the issues come from the service, a page at a time: a row
  * above the list says so while the first page loads, and the next page is asked for when the list nears its end.
  * Closed items are left out until **Include closed** (Ctrl+I) asks for them. A toggle for each kind, or Ctrl+1 to Ctrl+4, shows or hides it; with Shift (or Alt+click) it shows that
  * kind alone.
@@ -76,6 +76,7 @@ export function ReferencePicker({ edit, input, openRequest = 0, onAttach }: { ed
   const [includeClosed, setIncludeClosed] = useState(false);
   // The kinds shown: they stay as they were left from one `#` to the next while the prompt is there.
   const [kinds, setKinds] = useState<ReadonlySet<ReferenceKind>>(defaultReferenceKinds);
+  const [sessionChoice, setSessionChoice] = useState<{ projectId: string; scope: SessionReferenceScope } | null>(null);
   const [listing, setListing] = useState<IssueListing | null>(null);
   // What is asked of the host: the first page of what is typed, or the page that follows the ones shown.
   const [pending, setPending] = useState<"first" | "more" | null>(null);
@@ -145,17 +146,21 @@ export function ReferencePicker({ edit, input, openRequest = 0, onAttach }: { ed
     }).catch(() => { if (!controller.signal.aborted) { add([], null); setPending(null); } });
   }
 
-  // The tasks, the plans and the sessions of the project, read when the picker opens.
+  const wantsSessions = shown.has("session");
+  const repository = useMemo(() => open && wantsSessions && scope && sources ? referenceRepository(sources.projects, scope.projectId) : null,
+    [open, wantsSessions, scope?.projectId, sources?.projects]);
+  const choice = sessionChoice?.projectId === scope?.projectId ? sessionChoice?.scope : null;
+  const sessionScope = choice && (choice !== "repository" || repository) ? choice
+    : repository?.defaultScope ?? "project";
+  const chatsLabel = t("Chats");
+  // Only Sessions takes the chosen scope.
   const local = useMemo(() => {
     if (!open || !scope || !sources) return [];
     const items: ReferenceItem[] = [];
     for (const item of sources.workItems(scope.projectId)) { const row = workReference(item); if (row) items.push(row); }
-    for (const session of sources.sessions(scope.projectId)) {
-      if (session.id === scope.sessionId) continue;
-      const row = sessionReference(session); if (row) items.push(row);
-    }
+    if (wantsSessions) items.push(...scopedSessionReferences(sources, scope.projectId, scope.sessionId, sessionScope, repository, chatsLabel));
     return items;
-  }, [open, scope?.projectId, scope?.sessionId, sources]);
+  }, [open, scope?.projectId, scope?.sessionId, sources, wantsSessions, sessionScope, repository, chatsLabel]);
   // Until the host answers what is typed now, the issues it found before are narrowed here, as the other rows are.
   const stale = !!listing && listing.key !== listingKey;
   const issueItems = useMemo(() => {
@@ -247,6 +252,8 @@ export function ReferencePicker({ edit, input, openRequest = 0, onAttach }: { ed
       if (event.metaKey) return;
       if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); setIncludeClosed(value => !value); first(); return; }
       if (event.ctrlKey || event.altKey) return;
+      // Let the native scope selector handle its own navigation and Enter.
+      if (event.target instanceof HTMLSelectElement && event.key !== "Escape") return;
       // A space, `.`, `)` and the like after only digits end a `#123` the user knew: it stays in the prompt as typed and the picker closes.
       if (endsTypedIssueNumber(event.key) && !attaching && event.target === search.current && trigger && input.current?.value === trigger.text) {
         const typed = typedIssueNumber(trigger.text, trigger.start, trigger.end, query, event.key);
@@ -285,6 +292,14 @@ export function ReferencePicker({ edit, input, openRequest = 0, onAttach }: { ed
               : on && counts.get(kind) ? <span className="reference-kind-count">{counts.get(kind)}{kind === "issue" && listing?.next && !stale ? "+" : ""}</span> : null}
             <kbd>{isMac ? `⌘${at + 1}` : `Ctrl+${at + 1}`}</kbd></button>;
         })}
+        {wantsSessions && scope && <select className="reference-session-scope" aria-label={t("Session scope")} value={sessionScope}
+          title={repository ? t("Repository scope excludes other folder-isolated projects.") : t("Session scope")}
+          onChange={event => { setSessionChoice({ projectId: scope.projectId, scope: event.currentTarget.value as SessionReferenceScope }); first(); }}>
+          <option value="project">{t("This project")}</option>
+          {repository && <option value="repository">{t("This repository")}</option>}
+          <option value="space">{t("This Space")}</option>
+          <option value="all">{t("All projects")}</option>
+        </select>}
       </div>}
       {count > 0 && <div className="issue-head" aria-hidden="true">{attaching && <span />}<span /><span>{t("Reference")}</span><span>{t("Title")}</span><span>{t("State")}</span><span>{t("Updated")}</span></div>}
       {/* The other rows are there at once: what still comes from the service is said above them, where it is seen. */}
@@ -304,7 +319,7 @@ export function ReferencePicker({ edit, input, openRequest = 0, onAttach }: { ed
                 onChange={() => { select(at); toggle(at); }} /></span>}
             <span className="issue-icon" data-tone={row.tone} title={t(kindNames[row.kind])}><AppIcon name={row.icon} size={16} /></span>
             <span className="issue-number">{row.label || <span className="reference-kind-name">{t(kindNames[row.kind])}</span>}</span>
-            <span className="issue-title">{row.title}</span>
+            <span className="issue-title">{row.projectLabel && <small className="reference-origin" title={row.projectLabel}>{row.projectLabel}</small>}{row.title}</span>
             <span className="issue-state">{state ? t(state) : row.state}</span>
             <span className="issue-updated" title={updated?.title}>{updated?.label ?? ""}</span>
           </div>; })}

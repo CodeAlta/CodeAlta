@@ -484,6 +484,18 @@ public sealed class DesktopWorkspaceTests
     }
 
     [TestMethod]
+    public void Projection_OnlyFolderIsolatedSubProjectsAreMarked()
+    {
+        var isolated = Project("isolated");
+        (isolated.ParentId, isolated.SubPath, isolated.WriteScope) = ("repo", "isolated", ProjectWriteScope.Folder);
+        var shared = Project("shared");
+        (shared.ParentId, shared.SubPath) = ("repo", "shared");
+
+        var snapshot = WorkspaceService.ProjectSnapshot([Project("repo"), shared, isolated], []);
+        CollectionAssert.AreEqual(new[] { "isolated" }, snapshot.Projects.Where(project => project.FolderOnly == true).Select(project => project.Id).ToArray());
+    }
+
+    [TestMethod]
     public void TheRowOfAnArtifact_HasTheIconAndTheColorOfItsCard_ElseThoseOfItsType_AndFollowsItsManifest()
     {
         var root = Directory.CreateTempSubdirectory("codealta-artifact-cards-").FullName;

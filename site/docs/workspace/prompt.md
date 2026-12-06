@@ -177,7 +177,7 @@ Type `@` in the prompt to search the files and folders of the project. An accept
 
 ### Insert a reference
 
-In CodeAlta Desktop, type `#` at the start of a word to name something of the project. One list mixes the [issues](../plugins/git.md#issue-picker) of its repository, its [tasks and plans](../work-items.md), and its sessions, the most recently changed first. Type a number, a [short id](../work-items.md#short-ids) or words to filter, then press `Enter` or click to insert:
+In CodeAlta Desktop, type `#` at the start of a word to insert a reference. One list mixes the [issues](../plugins/git.md#issue-picker) of its repository, its [tasks and plans](../work-items.md), and sessions, the most recently changed first. Type a number, a [short id](../work-items.md#short-ids) or words to filter, then press `Enter` or click to insert:
 
 <figure class="alta-figure my-4">
   <img src="{{site.basepath}}/img/alta-desktop-reference-picker.webp" alt="The Insert a reference window over a markdig session: a search field, the Issues, Tasks, Plans and Sessions toggles with their counts and keys, and a list mixing pull requests, issues, a task and sessions, the most recent first" loading="lazy">
@@ -194,6 +194,8 @@ In CodeAlta Desktop, type `#` at the start of a word to name something of the pr
 | Session | `[Review the parser](session:<id>)` | a [chip](../sessions/readme.md#links-in-messages) that opens the session |
 
 The buttons above the list show or hide each kind: **Issues** (`Ctrl+1`), **Tasks** (`Ctrl+2`), **Plans** (`Ctrl+3`) and **Sessions** (`Ctrl+4`; `Cmd` on macOS). The sessions are hidden at first. With `Shift`, or `Alt`+click, a kind is shown alone. What you choose stays for the next `#` of that prompt. **Include closed** (`Ctrl+I`) shows or hides closed issues, done tasks and plans.
+
+When **Sessions** is on, the selector next to it changes only the sessions listed. **This repository** includes the parent and sibling projects but never other projects whose sessions write only their own folder. It is the default in a monorepo; a folder-isolated or standalone project starts at **This project** instead. Choose **This Space** for sessions and chats in the current Space, or **All projects** to include other Spaces. A label beside the title names a session’s other project or marks it as a chat.
 
 ## Equations
 

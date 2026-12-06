@@ -13,10 +13,17 @@ import type { WorkItem } from "./workItems/workItems";
 const row = (id: string, kind: string, title: string, created: string, shortId: string | null): WorkItem => ({ id, kind, title, summary: null, category: "problem",
   status: kind === "task" ? "pending" : "approved", statusText: null, created, file: `.alta/${kind}s/${id}.md`, proposedBy: null, runner: null, acknowledged: false,
   runsWith: null, tags: null, shortId, updated: null, projectId: "project", stage: "todo" });
+const project = (id: string, name: string, parentId?: string, folderOnly?: boolean) => ({ id, parentId, folderOnly, subPath: parentId ? id : null, name, path: "/" + id, archived: false });
+const session = (id: string, projectId: string | null, title: string, spaceId = "here") => ({ id, projectId, title, spaceId, updatedAt: "2026-11-09T10:00:00Z", archived: false, scopeKind: projectId ? "project" : "global" });
+const currentProject = new URLSearchParams(location.search).get("project") ?? "project";
 const sources: ReferenceSources = {
+  projects: [project("root", "Repository"), project("project", "Parser", "root"), project("ui", "Frontend", "root"),
+    project("private", "Private", "root", true), project("other", "Other")],
   workItems: projectId => projectId === "project" ? [row("2026-11-08-fix-the-parser-p53b", "task", "Fix the parser", "2026-11-08", "p53b"),
-    row("2026-10-01-release", "plan", "Release [plan]", "2026-10-01", null)] : [],
-  sessions: projectId => projectId === "project" ? [{ id: "s-run", title: "Parser review", updatedAt: "2026-11-09T10:00:00Z", running: true }] : [],
+    row("2026-10-01-release", "plan", "Release [plan]", "2026-10-01", null)] : [row("foreign", "task", "Foreign task", "2026-11-08", "othr")],
+  sessions: [session("s-run", "project", "Parser review"), session("current", currentProject, "Current session"), session("s-root", "root", "Release notes"),
+    session("s-ui", "ui", "Menu fix"), session("s-private", "private", "Private review"), session("s-chat", null, "Chat review"), session("s-other", "other", "Other review", "away")],
+  inSpace: session => session.spaceId === "here", isRunning: id => id === "s-run",
 };
 
 document.documentElement.classList.add("bp6-dark");
@@ -31,7 +38,7 @@ function Fixture() {
   const [attached, setAttached] = useState<number[]>([]);
   // As the prompt of a new session does: attachments are refused while a modal window is open.
   const [refused, setRefused] = useState(0);
-  return <ReferenceSourcesContext.Provider value={sources}><ProjectReferenceContext.Provider value={{ expectedEpoch: "epoch", projectId: "project", projectPath: "/work/repo", sessionId: null }}>
+  return <ReferenceSourcesContext.Provider value={sources}><ProjectReferenceContext.Provider value={{ expectedEpoch: "epoch", projectId: currentProject, projectPath: "/work/repo", sessionId: "current" }}>
     <output id="attached">{attached.join(",")}</output>
     <output id="refused">{refused}</output>
     {/* Add issues of the attach menu. */}

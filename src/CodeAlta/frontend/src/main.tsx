@@ -3534,12 +3534,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       open: target => openSessionLink.current(target),
     };
   }, [snapshot, runningSessionIds, language.locale]);
-  // What `#` in a prompt lists besides the issues: the tasks and the plans of the project, and its sessions.
-  const referenceSources = useMemo<ReferenceSources>(() => ({
-    workItems: projectId => work.filter(item => item.projectId === projectId && (item.kind === "task" || item.kind === "plan")),
-    sessions: projectId => (snapshot?.sessions ?? []).filter(session => session.scopeKind === "project" && session.projectId === projectId && !session.archived)
-      .map(session => ({ id: session.id, title: plainTitle(session.title), updatedAt: session.updatedAt, running: runningSessionIds.has(session.id) })),
-  }), [work, snapshot, runningSessionIds]);
+  const referenceSources = useMemo<ReferenceSources>(() => {
+    // The catalog before the Explorer's Space filter. "This Space" stays distinct from "All projects" even in Show all.
+    const full = snapshot && (catalog.current ?? snapshot);
+    const view = spaceView(spacesState.spaces, spaceId, false);
+    return { projects: full?.projects ?? [], sessions: full?.sessions ?? [], inSpace: session => viewLists(view, session),
+      isRunning: id => runningSessionIds.has(id),
+      workItems: projectId => work.filter(item => item.projectId === projectId && (item.kind === "task" || item.kind === "plan")) };
+  }, [work, snapshot, runningSessionIds, spacesState.spaces, spaceId]);
   const taskReferences = useMemo<TaskReferences>(() => ({
     find: (scope, text) => findTaskReference(taskIndex, scope?.projectId ?? (scope?.sessionId ? sessionProjects.get(scope.sessionId) : null), text),
     open: item => openTaskReference.current(item),

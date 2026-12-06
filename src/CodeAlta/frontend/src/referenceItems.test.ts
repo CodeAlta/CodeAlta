@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { insertReferences, issueReference, linkText, matchesReference, mergedIssues, referenceKindOfKey, referenceRows, sessionReference, toggledKinds, workReference,
-  defaultReferenceKinds, type ReferenceItem } from "./referenceItems";
+  defaultReferenceKinds, referenceRepository, type SessionReferenceScope, scopedSessionReferences, type ReferenceSources, type ReferenceItem } from "./referenceItems";
 import type { WorkItem } from "./workItems/workItems";
 
 const work = (id: string, kind: string, more: Partial<WorkItem> = {}): WorkItem => ({ id, kind, title: `Title of ${id}`, summary: null, category: "gap",
@@ -39,6 +39,34 @@ test("the rows mix the kinds shown, the most recent first, and leave the closed 
   assert.deepEqual(keys(referenceRows(items, defaultReferenceKinds, true, "#ab12")), ["task:2026-11-03-task-ab12", "issue:issue:2", "issue:issue:1"]);
   assert.equal(matchesReference(items[5], "parser REV"), true);
   assert.equal(matchesReference(items[5], "parser fix"), false);
+});
+
+test("session scopes follow nested repository maps, folder isolation and Space membership", () => {
+  const project = (id: string, parentId?: string, folderOnly?: boolean) => ({ id, parentId, folderOnly, subPath: parentId ? id : null, name: id, path: "/" + id, archived: false });
+  const projects = [project("root"), project("api", "root"), project("ui", "root"), project("docs", "ui"), project("private", "root", true), project("other")];
+  const session = (id: string, projectId: string | null, spaceId = "here") => ({ id, projectId, spaceId, title: id, updatedAt: "2026-11-09", archived: false, scopeKind: projectId ? "project" : "global" });
+  const sources: ReferenceSources = { projects, workItems: () => [], isRunning: () => false, inSpace: s => s.spaceId === "here",
+    sessions: [...projects.map(p => session(p.id, p.id, p.id === "other" ? "away" : "here")), session("current", "ui"), session("chat", null),
+      session("away-chat", null, "away"), { ...session("archived", "ui"), archived: true }, session("unknown", "unlisted")] };
+  for (const id of ["root", "api", "ui", "docs", "private", "other"]) {
+    const repo = referenceRepository(projects, id);
+    const scope = repo?.defaultScope ?? "project";
+    const titles = (choice: SessionReferenceScope = scope) => scopedSessionReferences(sources, id, "current", choice, repo, "Chats").map(row => row.title);
+    if (id === "other") {
+      assert.equal(repo, null);
+      assert.equal(scope, "project");
+    } else if (id === "private") {
+      assert.equal(scope, "project");
+      assert.deepEqual(titles(), ["private"]);
+      assert.deepEqual(titles("repository"), ["root", "api", "ui", "docs", "private"]);
+    } else {
+      assert.equal(scope, "repository");
+      assert.deepEqual(titles(), ["root", "api", "ui", "docs"]);
+      assert.deepEqual(titles("project"), [id]);
+    }
+    assert.deepEqual(titles("space"), ["root", "api", "ui", "docs", "private", "chat"]);
+    assert.deepEqual(titles("all"), ["root", "api", "ui", "docs", "private", "other", "chat", "away-chat"]);
+  }
 });
 
 test("a following page is added under the issues shown, without the ones already there", () => {

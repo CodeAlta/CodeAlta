@@ -2,6 +2,11 @@
 export const referencePickerMessages = {
   // The `#` picker of a prompt: issues, tasks, plans and sessions in one list.
   "Insert a reference": ["Insertar una referencia", "Insérer une référence", "Verweis einfügen", "参照を挿入", "插入引用"],
+  "Session scope": ["Ámbito de las sesiones", "Périmètre des sessions", "Sitzungsbereich", "セッションの範囲", "会话范围"],
+  "This Space": ["Este espacio", "Cet espace", "Dieser Space", "このスペース", "此空间"],
+  "Repository scope excludes other folder-isolated projects.": ["El ámbito del repositorio excluye los demás proyectos aislados en su carpeta.",
+    "Le périmètre du dépôt exclut les autres projets isolés dans leur dossier.", "Der Repository-Bereich schließt andere auf ihren Ordner beschränkte Projekte aus.",
+    "リポジトリの範囲には、フォルダーが分離された他のプロジェクトは含まれません。", "仓库范围不包括其他仅可写入自身文件夹的项目。"],
   "1 reference": ["1 referencia", "1 référence", "1 Verweis", "1 件の参照", "1 个引用"],
   "{count} references": ["{count} referencias", "{count} références", "{count} Verweise", "{count} 件の参照", "{count} 个引用"],
   "Search issues, tasks, plans and sessions…": ["Buscar incidencias, tareas, planes y sesiones…", "Rechercher tickets, tâches, plans et sessions…",

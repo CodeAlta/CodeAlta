@@ -1,9 +1,11 @@
-// What the `#` picker of a prompt lists: the issues of the project's repository, its tasks and plans, and its sessions,
+// What the `#` picker of a prompt lists: the issues of the project's repository, its tasks and plans, and sessions from the chosen scope,
 // in one list, the most recent first. Each is inserted as the texts name it: an issue as a Markdown link to its page, a
 // task by its short id in code (a chip in a message), a plan as a link to its file, a session as a `session:` link.
 import { createContext } from "react";
-import type { GitIssueEntry } from "#neoastra";
+import type { GitIssueEntry, WorkspaceProject, WorkspaceSession } from "#neoastra";
 import type { IconName } from "./AppIcon";
+import { repositoriesAbove, repositoryProjectIds } from "./explorer/projectRail";
+import { plainTitle } from "./sessionTitle";
 import { insertIssueReference } from "./issueReferences";
 import { closedTask } from "./workItems/taskReferences";
 import { taskCategoryIcon, taskCategoryTone, type WorkItem, type WorkTone } from "./workItems/workItems";
@@ -18,12 +20,17 @@ export const defaultReferenceKinds: ReadonlySet<ReferenceKind> = new Set<Referen
 /** A session `#` can name. */
 export type ReferenceSession = Readonly<{ id: string; title: string; updatedAt: string | null; running: boolean }>;
 
-/** What the window gives `#` beyond the issues, which the picker searches itself: the tasks, the plans and the sessions of a project. */
+export type SessionReferenceScope = "project" | "repository" | "space" | "all";
+type ListedSession = Pick<WorkspaceSession, "id" | "projectId" | "scopeKind" | "spaceId" | "title" | "updatedAt" | "archived">;
+
+/** What the window gives `#` beyond the issues, which the picker searches itself. */
 export type ReferenceSources = Readonly<{
   /** The tasks and the plans of a project. */
   workItems(projectId: string): readonly WorkItem[];
-  /** The sessions of a project that are not archived. */
-  sessions(projectId: string): readonly ReferenceSession[];
+  projects: readonly WorkspaceProject[];
+  sessions: readonly ListedSession[];
+  inSpace(session: ListedSession): boolean;
+  isRunning(sessionId: string): boolean;
 }>;
 
 /** Given by the window. Without it (a fixture, the TUI) `#` lists the issues only. */
@@ -37,6 +44,8 @@ export type ReferenceItem = Readonly<{
   /** What names it in short: `#123`, the short id of a task; empty when nothing does. */
   label: string;
   title: string;
+  /** Origin badge for a session outside the current project. */
+  projectLabel?: string;
   /** When it last changed, in milliseconds; 0 when not known. */
   time: number;
   closed: boolean;
@@ -90,9 +99,41 @@ export function workReference(item: WorkItem): ReferenceItem | null {
   return null;
 }
 
-export function sessionReference(session: ReferenceSession): ReferenceItem | null {
+type ReferenceRepository = Readonly<{ ids: ReadonlySet<string>; defaultScope: "repository" | "project" }>;
+
+/** The repository group of a project, or null when it stands alone. Nested maps belong to their outer repository. */
+export function referenceRepository(projects: readonly WorkspaceProject[], projectId: string): ReferenceRepository | null {
+  const byId = new Map(projects.map(project => [project.id, project]));
+  const project = byId.get(projectId);
+  if (!project) return null;
+  const root = repositoriesAbove(project, byId).at(-1) ?? project;
+  const ids = repositoryProjectIds(root.parentId ?? root.id, projects);
+  return ids.size > 1 ? { ids, defaultScope: project.folderOnly ? "project" : "repository" } : null;
+}
+
+/** All scopes use the same bounded catalog. Only a deliberate Space/all choice includes other folder-isolated projects. */
+export function scopedSessionReferences(sources: ReferenceSources, projectId: string, sessionId: string | null, scope: SessionReferenceScope,
+  repository: ReferenceRepository | null, chatsLabel: string): ReferenceItem[] {
+  const projects = new Map(sources.projects.map(project => [project.id, project]));
+  const items: ReferenceItem[] = [];
+  for (const session of sources.sessions) {
+    if (session.id === sessionId || session.archived) continue;
+    const project = session.scopeKind === "project" && session.projectId ? projects.get(session.projectId) : undefined;
+    if (!project && !(session.scopeKind === "global" && session.projectId === null)) continue;
+    const own = project?.id === projectId;
+    if (scope === "project" && !own) continue;
+    if (scope === "repository" && !own && (!project || project.folderOnly || !repository?.ids.has(project.id))) continue;
+    if (scope === "space" && !sources.inSpace(session)) continue;
+    const item = sessionReference({ id: session.id, title: plainTitle(session.title), updatedAt: session.updatedAt, running: sources.isRunning(session.id) },
+      own ? undefined : project?.name ?? chatsLabel);
+    if (item) items.push(item);
+  }
+  return items;
+}
+
+export function sessionReference(session: ReferenceSession, projectLabel?: string): ReferenceItem | null {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(session.id)) return null;
-  return { kind: "session", key: `session:${session.id}`, label: "", title: session.title, time: timeOf(session.updatedAt), closed: false,
+  return { kind: "session", projectLabel, key: `session:${session.id}`, label: "", title: session.title, time: timeOf(session.updatedAt), closed: false,
     state: session.running ? "running" : "idle", icon: "chat", tone: session.running ? "running" : "idle",
     insert: `[${linkText(session.title)}](session:${session.id})`, words: session.id };
 }
@@ -101,7 +142,7 @@ export function sessionReference(session: ReferenceSession): ReferenceItem | nul
 export function matchesReference(item: ReferenceItem, query: string): boolean {
   const words = query.trim().toLowerCase().replace(/^#/u, "").split(/\s+/u).filter(Boolean);
   if (!words.length) return true;
-  const text = `${item.label} ${item.title} ${item.words}`.toLowerCase();
+  const text = `${item.label} ${item.title} ${item.words} ${item.projectLabel ?? ""}`.toLowerCase();
   return words.every(word => text.includes(word));
 }
 

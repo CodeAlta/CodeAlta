@@ -243,13 +243,14 @@ internal sealed partial class WorkspaceService
                 ? DisplayText(repository, ref shortened) : null;
             // (An artifact has 128 bytes more, for the icon and the color of its card, which are given to its row after this.)
             var cost = 224 + 6 * (project.Id.Length + name.Length + project.ProjectPath.Length + (parentId?.Length ?? 0) + (subPath?.Length ?? 0) + (repositoryName?.Length ?? 0))
-                + (project.Kind == ProjectKind.Artifact ? 128 : 0);
+                + (project.Kind == ProjectKind.Artifact ? 128 : 0) + (project.WriteScope == ProjectWriteScope.Folder ? 24 : 0);
             if (cost > remaining || cost > projectsRemaining) break;
             remaining -= cost;
             projectsRemaining -= cost;
             displayedProjects.Add(new WorkspaceProject(project.Id, name, project.ProjectPath, project.Archived)
             {
                 ParentId = parentId, SubPath = subPath, RepositoryName = repositoryName,
+                FolderOnly = parentId is not null && project.WriteScope == ProjectWriteScope.Folder ? true : null,
                 Artifact = project.Kind != ProjectKind.Artifact ? null : project.Installed ? "installed" : "declared",
             });
         }
@@ -800,6 +801,10 @@ internal sealed record WorkspaceProject(string Id, string Name, string Path, boo
     // project that is no sub-project.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ParentId { get; init; }
+
+    // Present only when the sub-project's sessions write only its folder.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? FolderOnly { get; init; }
 
     // The folder of the sub-project in its repository, such as "services/billing"; absent with ParentId.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

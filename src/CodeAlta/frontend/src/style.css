@@ -2098,6 +2098,8 @@ dialog.command-help-dialog[open] > .app-window > .app-window-body { gap: 0; padd
 .reference-kinds { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 12px 8px; }
 .reference-kind { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 5px 0 9px; border: 1px solid var(--line); border-radius: 999px;
   background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; transition: background-color .12s, border-color .12s, color .12s; }
+.reference-session-scope { height: 26px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; }
+.reference-origin { display: inline-block; max-width: 40%; margin-inline-end: 6px; overflow: hidden; color: var(--muted); font-size: 11px; vertical-align: bottom; text-overflow: ellipsis; }
 .reference-kind:hover { border-color: var(--line-strong); color: var(--text); }
 .reference-kind[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: var(--accent-soft); color: var(--text); }
 .reference-kind[aria-pressed="false"] > svg { opacity: .65; }

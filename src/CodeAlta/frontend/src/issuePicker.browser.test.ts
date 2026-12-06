@@ -133,7 +133,32 @@ test("issues checked in the picker opened by the attach menu are attached, and #
     await reopen(" and #");
     assert.equal(await until(`${dialog} && document.querySelectorAll('.reference-item').length === 5`), true, "# opens the picker again");
     await key("4", "Digit4", 52, 2);
-    assert.equal(await until(`document.querySelectorAll('.reference-item').length === 6`), true, "Ctrl+4 shows the sessions");
+    const scopeSelect = "document.querySelector('select[aria-label=\"Session scope\"]')";
+    const titles = "Array.from(document.querySelectorAll('.reference-item[data-kind=session] .issue-title'), cell => cell.lastChild.textContent).join(',')";
+    const badges = "Array.from(document.querySelectorAll('.reference-origin'), badge => badge.textContent).join(',')";
+    const nonSessions = "Array.from(document.querySelectorAll('.reference-item:not([data-kind=session]) .issue-title'), cell => cell.textContent).join(',')";
+    const checkScope = async (choice: string, sessions: string, origins: string) => {
+      assert.equal(await until(`${scopeSelect}?.value === '${choice}' && ${titles} === '${sessions}'`), true, choice);
+      assert.equal(await evaluate(badges), origins);
+      assert.equal(await evaluate(nonSessions), "Fix the parser,Issue 1,Issue 2,Issue 3,Release [plan]");
+    };
+    const changeScope = (choice: string) => evaluate(`{ const select = ${scopeSelect}; select.value = '${choice}'; select.dispatchEvent(new Event('change', { bubbles: true })); }`);
+    await checkScope("repository", "Parser review,Release notes,Menu fix", "Repository,Frontend");
+    assert.equal(await until("!document.querySelector('.reference-remote')"), true, "the current project’s issue search has settled");
+    const issueSearchCount = await evaluate("window.issueSearches.length");
+    await evaluate(`${scopeSelect}.focus()`);
+    await key("ArrowUp", "ArrowUp", 38);
+    await checkScope("project", "Parser review", "");
+    await evaluate("document.querySelector('.reference-search input').focus()");
+    await changeScope("repository");
+    await checkScope("repository", "Parser review,Release notes,Menu fix", "Repository,Frontend");
+    await changeScope("space");
+    await checkScope("space", "Parser review,Release notes,Menu fix,Private review,Chat review", "Repository,Frontend,Private,Chats");
+    await changeScope("all");
+    await checkScope("all", "Parser review,Release notes,Menu fix,Private review,Chat review,Other review", "Repository,Frontend,Private,Chats,Other");
+    await changeScope("project");
+    await checkScope("project", "Parser review", "");
+    assert.equal(await evaluate("window.issueSearches.length"), issueSearchCount, "changing session scopes never searches another issue tracker");
     assert.equal(await evaluate(pressed), "issue,task,plan,session");
     await key("Enter", "Enter", 13);
     assert.equal(await until(`!${dialog}`), true);
@@ -142,6 +167,7 @@ test("issues checked in the picker opened by the attach menu are attached, and #
     // Ctrl+Shift+1 shows the issues alone, and they stay so for the next #; a click on an issue inserts a link to it.
     await reopen(" #");
     assert.equal(await until(`${dialog} && document.querySelectorAll('.reference-item').length === 6`), true, "the kinds stay as they were left");
+    assert.equal(await evaluate(`${scopeSelect}.value`), "project", "the scope survives reopening the picker");
     await key("!", "Digit1", 49, 2 | 8);
     assert.equal(await until(`${kinds} === 'issue,issue,issue'`), true, "Ctrl+Shift+1 shows the issues alone");
     await evaluate("document.querySelectorAll('.reference-item .issue-title')[1].click()");
@@ -240,6 +266,12 @@ test("issues checked in the picker opened by the attach menu are attached, and #
     assert.equal(await until(`${issueRows} === 5 && !document.querySelector('.reference-remote')`), true, "the second page is added to the first");
     assert.equal(await evaluate(lastSearch), '{"includeClosed":false,"cursor":"page-2","query":""}', "the next page is asked with the cursor of the first");
     assert.equal(await evaluate("Array.from(document.querySelectorAll('.reference-item .issue-number'), cell => cell.textContent).join(',')"), "#1,#2,#3,#8,#7");
+    await command("Page.navigate", { url: pathToFileURL(page).href + "?project=private" });
+    assert.equal(await until("document.querySelector('#prompt') && !document.querySelector('dialog[open]')"), true);
+    await reopen("#");
+    assert.equal(await until(dialog), true);
+    await key("$", "Digit4", 52, 2 | 8);
+    assert.equal(await until(`${scopeSelect}?.value === 'project' && ${titles} === 'Private review'`), true, "a folder-isolated project starts alone");
     await command("Browser.close").catch(() => { });
   } finally {
     socket?.close();
