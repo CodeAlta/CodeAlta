@@ -85,13 +85,18 @@ export function AgentsSection({ epoch, machineId, name, api, refreshGeneration =
 /** Whether the sessions of agents may bypass permissions: turned off at once, turned on from a small confirmation beside it. */
 function BypassSwitch({ allowed, disabled, onChange }: { allowed: boolean; disabled: boolean; onChange: (allowed: boolean) => void }) {
   const { t } = useShellLanguage();
+  const [confirming, setConfirming] = useState(false);
   const label = t("Bypass permissions");
   if (confirmsBypass(!allowed)) {
-    return <PopoverNext placement="right" content={<div className="machine-confirm machine-bypass-confirm">
-      <p>{t("Let their sessions bypass permissions when their parent does?")}</p>
-      <Button className="bp6-popover-dismiss" intent="danger" disabled={disabled} onClick={() => onChange(true)}>{t("Allow")}</Button></div>}>
-      <Switch className="machine-permission" checked={false} aria-label={label} disabled={disabled} onChange={() => { }} />
-    </PopoverNext>;
+    // The label click also activates the checkbox. Handle that activation once through onChange.
+    return <PopoverNext placement="right" isOpen={confirming && !disabled} onInteraction={next => { if (!next) setConfirming(false); }}
+      renderTarget={({ ref, className, "aria-expanded": expanded, "aria-haspopup": popup }) => <span ref={ref} className={className}>
+        <Switch className="machine-permission" checked={false} aria-label={label} aria-expanded={expanded} aria-haspopup={popup}
+          disabled={disabled} onChange={() => setConfirming(open => !open)} />
+      </span>} content={<div className="machine-confirm machine-bypass-confirm">
+        <p>{t("Let their sessions bypass permissions when their parent does?")}</p>
+        <Button intent="danger" disabled={disabled} onClick={() => { setConfirming(false); onChange(true); }}>{t("Allow")}</Button>
+      </div>} />;
   }
 
   return <Switch className="machine-permission" checked aria-label={label} disabled={disabled} onChange={() => onChange(false)} />;

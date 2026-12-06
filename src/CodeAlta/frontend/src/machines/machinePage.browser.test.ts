@@ -365,7 +365,8 @@ test("This computer lets its owner set the agent policy without turning on pairi
     await page.until(`document.querySelector('${tag}')?.textContent === 'On'`, "the local space allowed");
     await page.evaluate(choose(`${section} select`, "strict"));
     await page.until(`document.querySelector('${section} select')?.value === 'strict' && !document.querySelector('${section} select').disabled`, "the local sandbox set");
-    await page.evaluate(`document.querySelector('${bypass}').click()`);
+    // Click the visible switch indicator, which forwards activation to the checkbox.
+    await page.click(`${bypass} + .bp6-control-indicator`);
     await page.until(`document.querySelector('.machine-bypass-confirm')`, "the local bypass confirmation");
     assert.equal(await page.evaluate(`document.querySelector('${bypass}').checked`), false);
     const changes = [{ agentSpace: ["work", true], machineId: null }, { agentSandbox: "strict", machineId: null }];
