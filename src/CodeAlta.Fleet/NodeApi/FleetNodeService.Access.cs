@@ -251,6 +251,7 @@ public sealed partial class FleetNodeService
         FleetPermissionAnswerParams value => value.SessionId,
         FleetAskAnswerParams value => value.SessionId,
         FleetMoveStartParams value => value.SessionId,
+        FleetPreviewListParams value => value.SessionId,
         _ => null,
     };
 }

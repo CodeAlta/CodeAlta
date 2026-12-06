@@ -1095,7 +1095,7 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
                     if (_watches.TryRemove(ended.WatchId, out var finished)) finished.Complete(ended.Reason);
                     break;
                 default:
-                    OnModelServersEvent(fleetEvent);
+                    if (!OnPreviewEvent(fleetEvent)) OnModelServersEvent(fleetEvent);
                     break;
             }
         }

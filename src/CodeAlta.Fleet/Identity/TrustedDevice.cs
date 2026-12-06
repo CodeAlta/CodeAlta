@@ -34,20 +34,26 @@ public enum DevicePermissions
     /// <see cref="Manage"/>). Given at pairing.
     /// </summary>
     Models = 64,
+
+    /// <summary>
+    /// Open what the sessions of this instance showed (an artifact, a plain document of a project) in the browser of the
+    /// device: this instance answers that browser for those folders only. Given at pairing.
+    /// </summary>
+    Preview = 128,
 }
 
-/// <summary>The names of <see cref="DevicePermissions"/> as people and the node API write them: <c>view</c>, <c>drive</c>, <c>start</c>, <c>move</c>, <c>automate</c>, <c>manage</c>, <c>models</c>.</summary>
+/// <summary>The names of <see cref="DevicePermissions"/> as people and the node API write them: <c>view</c>, <c>drive</c>, <c>start</c>, <c>move</c>, <c>automate</c>, <c>manage</c>, <c>models</c>, <c>preview</c>.</summary>
 public static class DevicePermissionNames
 {
     /// <summary>Gets the names of the permissions, in their order.</summary>
-    public static IReadOnlyList<string> All { get; } = ["view", "drive", "start", "move", "automate", "manage", "models"];
+    public static IReadOnlyList<string> All { get; } = ["view", "drive", "start", "move", "automate", "manage", "models", "preview"];
 
     /// <summary>Names the permissions of a set, in their order.</summary>
     /// <param name="permissions">The set.</param>
     /// <returns>The names; empty for <see cref="DevicePermissions.None"/>.</returns>
     public static IReadOnlyList<string> Format(DevicePermissions permissions)
     {
-        var names = new List<string>(6);
+        var names = new List<string>(8);
         if (permissions.HasFlag(DevicePermissions.View)) names.Add("view");
         if (permissions.HasFlag(DevicePermissions.Drive)) names.Add("drive");
         if (permissions.HasFlag(DevicePermissions.Start)) names.Add("start");
@@ -55,6 +61,7 @@ public static class DevicePermissionNames
         if (permissions.HasFlag(DevicePermissions.Automate)) names.Add("automate");
         if (permissions.HasFlag(DevicePermissions.Manage)) names.Add("manage");
         if (permissions.HasFlag(DevicePermissions.Models)) names.Add("models");
+        if (permissions.HasFlag(DevicePermissions.Preview)) names.Add("preview");
         return names;
     }
 
@@ -80,6 +87,7 @@ public static class DevicePermissionNames
                 case "automate": permissions |= DevicePermissions.Automate; break;
                 case "manage": permissions |= DevicePermissions.Manage; break;
                 case "models": permissions |= DevicePermissions.Models; break;
+                case "preview": permissions |= DevicePermissions.Preview; break;
                 default:
                     unknown = part;
                     permissions = DevicePermissions.None;

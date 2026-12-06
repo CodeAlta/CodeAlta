@@ -1,0 +1,223 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using CodeAlta.Artifacts;
+using CodeAlta.Fleet.Protocol;
+
+namespace CodeAlta.Fleet.NodeApi;
+
+/// <summary>The methods and events of the previews of the sessions of a machine: what a session showed, opened from another computer.</summary>
+public static class FleetPreviewMethods
+{
+    /// <summary>What a session showed (<see cref="FleetPreviewList"/>). View and Preview.</summary>
+    public const string List = "preview.list";
+
+    /// <summary>A request of a browser to a preview; its body comes back as <see cref="HttpChunkEvent"/> then <see cref="HttpEndEvent"/>. View and Preview.</summary>
+    public const string Http = "preview.http";
+
+    /// <summary>Stops a request.</summary>
+    public const string HttpCancel = "preview.http.cancel";
+
+    /// <summary>A part of the body of the answer of a request.</summary>
+    public const string HttpChunkEvent = "preview.http.chunk";
+
+    /// <summary>The end of the answer of a request.</summary>
+    public const string HttpEndEvent = "preview.http.end";
+
+    /// <summary>The error of a preview no session the caller sees shows.</summary>
+    public const string NotFound = "preview.not_found";
+}
+
+/// <summary>Asks what a session showed.</summary>
+/// <param name="SessionId">The session.</param>
+public sealed record FleetPreviewListParams(string SessionId);
+
+/// <summary>What a session showed.</summary>
+/// <param name="Id">The id of the preview.</param>
+/// <param name="SessionId">The session.</param>
+/// <param name="Title">What it is called.</param>
+/// <param name="Kind"><c>artifact</c>, or <c>document</c> for a plain document of a project.</param>
+/// <param name="ShownAt">When the session showed it last.</param>
+public sealed record FleetPreviewInfo(string Id, string SessionId, string Title, string Kind, DateTimeOffset ShownAt);
+
+/// <summary>What a session showed, the last first.</summary>
+/// <param name="Previews">The previews.</param>
+public sealed record FleetPreviewList(IReadOnlyList<FleetPreviewInfo> Previews);
+
+/// <summary>A request of a browser to a preview.</summary>
+/// <param name="RequestId">Its id, chosen by the caller.</param>
+/// <param name="PreviewId">The preview.</param>
+/// <param name="Method"><c>GET</c> or <c>HEAD</c>.</param>
+/// <param name="Path">What follows the address of the view on the computer of the browser, still encoded; empty for the page around the preview.</param>
+/// <param name="Origin">The origin the browser asks at on its computer: <c>http://127.0.0.1:&lt;port&gt;</c>.</param>
+/// <param name="ViewPath">The path of the view at that origin: <c>/a/&lt;token&gt;/</c>.</param>
+/// <param name="Accept">The <c>Accept</c> header of the request, or null.</param>
+/// <param name="PageOrigin">The <c>Origin</c> header of the request, or null.</param>
+public sealed record FleetPreviewHttpRequest(string RequestId, string PreviewId, string Method, string Path, string Origin, string ViewPath, string? Accept, string? PageOrigin);
+
+/// <summary>A header of an answer.</summary>
+/// <param name="Name">Its name.</param>
+/// <param name="Value">Its value.</param>
+public sealed record FleetPreviewHeader(string Name, string Value);
+
+/// <summary>The start of the answer of a request: its body follows as events.</summary>
+/// <param name="Status">The HTTP status.</param>
+/// <param name="ContentType">The type of the body, or null.</param>
+/// <param name="Headers">The headers of the answer, beside its type and its length.</param>
+/// <param name="Length">The length of the body when it is known, or null.</param>
+public sealed record FleetPreviewHttpResponse(int Status, string? ContentType, IReadOnlyList<FleetPreviewHeader> Headers, long? Length);
+
+/// <summary>A part of the body of an answer.</summary>
+/// <param name="RequestId">The request.</param>
+/// <param name="Sequence">Its order, from 0.</param>
+/// <param name="Data">The bytes in base64.</param>
+public sealed record FleetPreviewHttpChunk(string RequestId, long Sequence, string Data);
+
+/// <summary>The end of an answer.</summary>
+/// <param name="RequestId">The request.</param>
+/// <param name="Count">How many parts were sent.</param>
+/// <param name="Error">Why it ended early, or null.</param>
+public sealed record FleetPreviewHttpEnd(string RequestId, long Count, string? Error);
+
+/// <summary>Stops a request.</summary>
+/// <param name="RequestId">The request.</param>
+public sealed record FleetPreviewHttpCancel(string RequestId);
+
+/// <summary>The JSON of the previews on the node API.</summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(FleetPreviewListParams))]
+[JsonSerializable(typeof(FleetPreviewList))]
+[JsonSerializable(typeof(FleetPreviewHttpRequest))]
+[JsonSerializable(typeof(FleetPreviewHttpResponse))]
+[JsonSerializable(typeof(FleetPreviewHttpChunk))]
+[JsonSerializable(typeof(FleetPreviewHttpEnd))]
+[JsonSerializable(typeof(FleetPreviewHttpCancel))]
+[JsonSerializable(typeof(FleetEmpty))]
+public sealed partial class FleetPreviewJsonContext : JsonSerializerContext;
+
+// The previews of the sessions of the machine: what a session showed with `alta artifact open` (CodeAltaHost.Previews), which a
+// device that may see the session and has Preview opens in the browser of its computer. That computer sends each request of
+// its browser as preview.http; the machine answers it from the folder the session showed, as it answers the browser of this
+// computer (ArtifactBrowserPages): the files a page may load, and nothing a session did not show. No port is opened, and the
+// caller names a preview, never a path of the machine. The body streams back as events, in parts that fit a frame.
+public sealed partial class FleetNodeService
+{
+    private const int PreviewChunkBytes = 256 * 1024;
+    private const int MaxPreviewPathLength = 4096;
+
+    // The most requests of one channel under way at once: beyond this, the caller retries later.
+    internal const int MaxPreviewRequestsPerChannel = 16;
+
+    private readonly ConcurrentDictionary<(FleetConnection, string), CancellationTokenSource> _previewRequests = new();
+    private readonly string? _previewLibraries = ArtifactLibraries.ShippedFolder();
+
+    private void RegisterPreviews(FleetNodeCaller caller)
+    {
+        On(caller, FleetPreviewMethods.List, Access.Preview, FleetPreviewJsonContext.Default.FleetPreviewListParams, FleetPreviewJsonContext.Default.FleetPreviewList, PreviewListAsync);
+        On(caller, FleetPreviewMethods.Http, Access.Preview, FleetPreviewJsonContext.Default.FleetPreviewHttpRequest, FleetPreviewJsonContext.Default.FleetPreviewHttpResponse,
+            PreviewHttpAsync);
+        // A channel stops its own requests only, whatever its rights now.
+        On(caller, FleetPreviewMethods.HttpCancel, Access.Paired, FleetPreviewJsonContext.Default.FleetPreviewHttpCancel, FleetPreviewJsonContext.Default.FleetEmpty,
+            PreviewHttpCancelAsync);
+    }
+
+    private async Task<FleetPreviewList> PreviewListAsync(FleetNodeCall call, FleetPreviewListParams parameters, CancellationToken cancellationToken)
+    {
+        var sessionId = (await RequireViewedSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false)).SessionId;
+        if (!await MaySeeAsync(call, sessionId, cancellationToken).ConfigureAwait(false)) throw SessionNotFound(sessionId);
+        return new([.. _host.Previews.Of(sessionId).Select(static preview =>
+            new FleetPreviewInfo(preview.Id, preview.SessionId, preview.Title, preview.Document is null ? "artifact" : "document", preview.ShownAt))]);
+    }
+
+    private async Task<FleetPreviewHttpResponse> PreviewHttpAsync(FleetNodeCall call, FleetPreviewHttpRequest parameters, CancellationToken cancellationToken)
+    {
+        if (parameters.RequestId is not { Length: > 0 and <= 64 }) throw new FleetException(FleetErrorCodes.InvalidParams, null, "A request needs an id of 1 to 64 characters.");
+        if (parameters.Method is not ("GET" or "HEAD")) throw new FleetException(FleetErrorCodes.Forbidden, null, "A preview answers GET and HEAD only.");
+        // What is written into the headers of the answer is the loopback of the computer that asks, and nothing else.
+        if (parameters.Path is not { Length: <= MaxPreviewPathLength } path || parameters.Origin is not { } origin || !PreviewOrigin().IsMatch(origin)
+            || parameters.ViewPath is not { } viewPath || !PreviewViewPath().IsMatch(viewPath))
+        {
+            throw new FleetException(FleetErrorCodes.InvalidParams, null, "The address of the request is not one of a preview.");
+        }
+
+        // A preview of a session the caller does not see is not shown to exist.
+        if (_host.Previews.Find(parameters.PreviewId) is not { } preview
+            || (call.Device is { OwnSessionsOnly: true } member && !Principals.Owns(preview.SessionId, member.PersonId, member.OrganizationId))
+            || !await MaySeeAsync(call, preview.SessionId, cancellationToken).ConfigureAwait(false))
+        {
+            throw new FleetException(FleetPreviewMethods.NotFound, null, "No session of this machine shows this preview any more: ask its session to show it again.");
+        }
+
+        var connection = call.Caller.Connection;
+        if (_previewRequests.Keys.Count(key => ReferenceEquals(key.Item1, connection)) >= MaxPreviewRequestsPerChannel)
+            throw new FleetException(FleetErrorCodes.ServerBusy, FleetErrorHints.Retry, $"This computer already has {MaxPreviewRequestsPerChannel} requests of previews under way: try again in a moment.");
+        // The files are read off the handler of the channel, which serves the other calls meanwhile.
+        var answer = await Task.Run(() => ArtifactBrowserPages.Answer(preview.Folder, preview.Document, _previewLibraries, origin, viewPath,
+            new(parameters.Method == "HEAD", path, parameters.Accept, parameters.PageOrigin)), cancellationToken).ConfigureAwait(false);
+        var stop = new CancellationTokenSource();
+        if (!_previewRequests.TryAdd((connection, parameters.RequestId), stop))
+        {
+            stop.Dispose();
+            throw new FleetException(FleetErrorCodes.InvalidParams, null, "A request with this id is under way.");
+        }
+
+        // A channel that closes ends the answer by itself: its next part cannot be sent.
+        _ = Task.Run(() => PumpPreviewAnswerAsync(connection, parameters.RequestId, answer.Body ?? [], stop), CancellationToken.None);
+        return new(answer.Status, answer.ContentType, [.. answer.Headers.Select(static header => new FleetPreviewHeader(header.Key, header.Value))], answer.Length);
+    }
+
+    private async Task PumpPreviewAnswerAsync(FleetConnection connection, string requestId, byte[] body, CancellationTokenSource stop)
+    {
+        long sequence = 0;
+        string? error = null;
+        try
+        {
+            for (var offset = 0; offset < body.Length; offset += PreviewChunkBytes)
+            {
+                var chunk = new FleetPreviewHttpChunk(requestId, sequence++, Convert.ToBase64String(body, offset, Math.Min(PreviewChunkBytes, body.Length - offset)));
+                await connection.SendEventAsync(new FleetEvent(FleetPreviewMethods.HttpChunkEvent,
+                    JsonSerializer.SerializeToElement(chunk, FleetPreviewJsonContext.Default.FleetPreviewHttpChunk)), stop.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            error = "cancelled";
+        }
+        catch (Exception exception) when (exception is IOException or FleetConnectionClosedException or ObjectDisposedException)
+        {
+            error = exception.Message;
+        }
+        finally
+        {
+            _previewRequests.TryRemove((connection, requestId), out _);
+            stop.Dispose();
+        }
+
+        try
+        {
+            await connection.SendEventAsync(new FleetEvent(FleetPreviewMethods.HttpEndEvent,
+                JsonSerializer.SerializeToElement(new FleetPreviewHttpEnd(requestId, sequence, error), FleetPreviewJsonContext.Default.FleetPreviewHttpEnd))).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is FleetConnectionClosedException or ObjectDisposedException or IOException or OperationCanceledException)
+        {
+        }
+    }
+
+    private Task<FleetEmpty> PreviewHttpCancelAsync(FleetNodeCall call, FleetPreviewHttpCancel parameters, CancellationToken cancellationToken)
+    {
+        if (_previewRequests.TryGetValue((call.Caller.Connection, parameters.RequestId ?? ""), out var stop))
+        {
+            try { stop.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        return Task.FromResult(new FleetEmpty());
+    }
+
+    [GeneratedRegex(@"^http://127\.0\.0\.1:[0-9]{1,5}$", RegexOptions.CultureInvariant)]
+    private static partial Regex PreviewOrigin();
+
+    [GeneratedRegex("^/a/[0-9a-f]{32}/$", RegexOptions.CultureInvariant)]
+    private static partial Regex PreviewViewPath();
+}

@@ -1,0 +1,172 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Threading.Channels;
+using CodeAlta.Fleet.NodeApi;
+using CodeAlta.Fleet.Protocol;
+
+namespace CodeAlta.Fleet.Client;
+
+public sealed partial class FleetNodeClient
+{
+    private readonly ConcurrentDictionary<string, Channel<FleetPreviewHttpChunk>> _previewAnswers = new(StringComparer.Ordinal);
+
+    /// <summary>Lists what a session of the machine showed, the last first.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>Its previews.</returns>
+    /// <exception cref="FleetException">The node refused the call.</exception>
+    public Task<FleetPreviewList> ListPreviewsAsync(string sessionId, CancellationToken cancellationToken = default)
+        => CallAsync(FleetPreviewMethods.List, new FleetPreviewListParams(sessionId), FleetPreviewJsonContext.Default.FleetPreviewListParams, FleetPreviewJsonContext.Default.FleetPreviewList,
+            null, cancellationToken);
+
+    /// <summary>
+    /// Sends a request of a browser of this computer to a preview of the machine; the body of its answer streams as it comes.
+    /// </summary>
+    /// <param name="previewId">The preview.</param>
+    /// <param name="head">Whether the browser asks about the file without reading it.</param>
+    /// <param name="path">What follows the address of the view on this computer, still encoded.</param>
+    /// <param name="origin">The origin the browser asks at: <c>http://127.0.0.1:&lt;port&gt;</c>.</param>
+    /// <param name="viewPath">The path of the view at that origin: <c>/a/&lt;token&gt;/</c>.</param>
+    /// <param name="accept">The <c>Accept</c> header of the request, or null.</param>
+    /// <param name="pageOrigin">The <c>Origin</c> header of the request, or null.</param>
+    /// <param name="cancellationToken">Stops the request.</param>
+    /// <returns>The answer, with the headers the machine gave it.</returns>
+    /// <exception cref="FleetException">The node refused the request.</exception>
+    public async Task<HttpResponseMessage> SendPreviewRequestAsync(string previewId, bool head, string path, string origin, string viewPath, string? accept, string? pageOrigin,
+        CancellationToken cancellationToken)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        // The parts may come before the answer of the call: they wait here. What a machine sends of one answer is bounded
+        // by the largest file a page is served.
+        var parts = Channel.CreateUnbounded<FleetPreviewHttpChunk>(new UnboundedChannelOptions { SingleReader = true });
+        _previewAnswers[id] = parts;
+        // A channel that closes ends the answer with an error: the browser is told, instead of waiting forever.
+        _ = _channel.Connection.Completion.ContinueWith(_ =>
+        {
+            if (_previewAnswers.TryRemove(id, out var orphan)) orphan.Writer.TryComplete(new IOException("The channel to the machine of the preview closed."));
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        FleetPreviewHttpResponse answer;
+        try
+        {
+            answer = await CallAsync(FleetPreviewMethods.Http, new FleetPreviewHttpRequest(id, previewId, head ? "HEAD" : "GET", path, origin, viewPath, accept, pageOrigin),
+                FleetPreviewJsonContext.Default.FleetPreviewHttpRequest, FleetPreviewJsonContext.Default.FleetPreviewHttpResponse, null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Stopped before its answer started: the node is told, or it would still send it.
+            await CancelPreviewRequestAsync(id).ConfigureAwait(false);
+            throw;
+        }
+        catch
+        {
+            _previewAnswers.TryRemove(id, out _);
+            throw;
+        }
+
+        var response = new HttpResponseMessage((HttpStatusCode)answer.Status) { Content = new StreamContent(new PreviewAnswerStream(this, id, parts.Reader, cancellationToken)) };
+        if (answer.ContentType is { } type && MediaTypeHeaderValue.TryParse(type, out var contentType)) response.Content.Headers.ContentType = contentType;
+        if (answer.Length is { } length) response.Content.Headers.ContentLength = length;
+        foreach (var header in answer.Headers ?? []) response.Headers.TryAddWithoutValidation(header.Name, header.Value);
+        return response;
+    }
+
+    // Whether the event was one of a preview.
+    private bool OnPreviewEvent(FleetEvent fleetEvent)
+    {
+        switch (fleetEvent.Event)
+        {
+            case FleetPreviewMethods.HttpChunkEvent:
+                if (fleetEvent.Payload?.Deserialize(FleetPreviewJsonContext.Default.FleetPreviewHttpChunk) is { } chunk && _previewAnswers.TryGetValue(chunk.RequestId, out var parts))
+                    parts.Writer.TryWrite(chunk);
+                return true;
+            case FleetPreviewMethods.HttpEndEvent:
+                if (fleetEvent.Payload?.Deserialize(FleetPreviewJsonContext.Default.FleetPreviewHttpEnd) is { } end && _previewAnswers.TryGetValue(end.RequestId, out var ended))
+                {
+                    if (end.Error is { } error and not "cancelled") ended.Writer.TryComplete(new IOException("The machine stopped answering: " + error));
+                    else ended.Writer.TryComplete();
+                }
+
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private async Task CancelPreviewRequestAsync(string id)
+    {
+        if (!_previewAnswers.TryRemove(id, out _)) return;
+        if (_channel.Connection.State != FleetConnectionState.Open) return;
+        try
+        {
+            await CallAsync(FleetPreviewMethods.HttpCancel, new FleetPreviewHttpCancel(id), FleetPreviewJsonContext.Default.FleetPreviewHttpCancel,
+                FleetPreviewJsonContext.Default.FleetEmpty, null, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is FleetException or TimeoutException or IOException or ObjectDisposedException or FleetConnectionClosedException)
+        {
+        }
+    }
+
+    // The body of an answer, read from the parts the node sends in order; disposing it before the end stops the request.
+    private sealed class PreviewAnswerStream(FleetNodeClient client, string id, ChannelReader<FleetPreviewHttpChunk> parts, CancellationToken requestToken) : Stream
+    {
+        private byte[] _current = [];
+        private int _offset;
+        private bool _ended;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            while (_offset >= _current.Length)
+            {
+                if (_ended) return 0;
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, requestToken);
+                if (!await parts.WaitToReadAsync(linked.Token).ConfigureAwait(false))
+                {
+                    _ended = true;
+                    client._previewAnswers.TryRemove(id, out _);
+                    return 0;
+                }
+
+                if (parts.TryRead(out var chunk))
+                {
+                    _current = Convert.FromBase64String(chunk.Data);
+                    _offset = 0;
+                }
+            }
+
+            var count = Math.Min(buffer.Length, _current.Length - _offset);
+            _current.AsMemory(_offset, count).CopyTo(buffer);
+            _offset += count;
+            return count;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override void Flush() { }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !_ended) _ = client.CancelPreviewRequestAsync(id);
+            base.Dispose(disposing);
+        }
+    }
+}
