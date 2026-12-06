@@ -12,10 +12,10 @@ Versions below describe this CodeAlta build. In a running script, `alta.versions
 | `react/jsx-runtime` | 19.3.1 | Named exports below; compiled JSX | [JSX transform](https://legacy.reactjs.org/blog/2020/09/22/introducing-the-new-jsx-transform.html) · same repository |
 | `react-dom` | 19.3.1 | Named exports below + default ReactDOM | [API](https://react.dev/reference/react-dom) · same repository |
 | `react-dom/client` | 19.3.1 | Named exports below + default client namespace | [API](https://react.dev/reference/react-dom/client) · same repository |
-| `@blueprintjs/core` | 6.23.2 | All root named runtime exports | [API](https://blueprintjs.com/docs/#core) · [GitHub](https://github.com/palantir/blueprint) · [types](https://unpkg.com/@blueprintjs/core@6.23.2/lib/esm/index.d.ts) |
-| `@blueprintjs/table` | 6.3.4 | All root named runtime exports | [API](https://blueprintjs.com/docs/#table) · same repository · [types](https://unpkg.com/@blueprintjs/table@6.3.4/lib/esm/index.d.ts) |
+| `@blueprintjs/core` | 6.24.0 | All root named runtime exports | [API](https://blueprintjs.com/docs/#core) · [GitHub](https://github.com/palantir/blueprint) · [types](https://unpkg.com/@blueprintjs/core@6.24.0/lib/esm/index.d.ts) |
+| `@blueprintjs/table` | 6.3.6 | All root named runtime exports | [API](https://blueprintjs.com/docs/#table) · same repository · [types](https://unpkg.com/@blueprintjs/table@6.3.6/lib/esm/index.d.ts) |
 | `flexlayout-react` | 0.11.2 | All root named runtime exports | [Guide / GitHub](https://github.com/caplin/FlexLayout#usage) · [types](https://unpkg.com/flexlayout-react@0.11.2/types/index.d.ts) |
-| `lucide-react` | 0.577.0 | All root named runtime exports | [API](https://lucide.dev/guide/packages/lucide-react) · [GitHub](https://github.com/lucide-icons/lucide) · [types / every icon name](https://unpkg.com/lucide-react@0.577.0/dist/lucide-react.d.ts) |
+| `lucide-react` | 1.88.0 | All root named runtime exports | [API](https://lucide.dev/guide/packages/lucide-react) · [GitHub](https://github.com/lucide-icons/lucide) · [types / every icon name](https://unpkg.com/lucide-react@1.88.0/dist/lucide-react.d.ts) |
 | `@xyflow/react` | 12.12.1 | All root named runtime exports (React Flow) | [API](https://reactflow.dev/api-reference) · [GitHub](https://github.com/xyflow/xyflow) · [types](https://unpkg.com/@xyflow/react@12.12.1/dist/esm/index.d.ts) |
 | `@observablehq/plot` | 0.6.19 | All root named runtime exports (charts as SVG) | [API](https://observablehq.com/plot/api) · [GitHub](https://github.com/observablehq/plot) · [types](https://unpkg.com/@observablehq/plot@0.6.19/dist/index.d.ts) |
 | `codealta` | 2 | CodeAlta interface, not an npm package | [Exports and contracts](script-api.md) · [GitHub](https://github.com/CodeAlta/CodeAlta) |
@@ -259,9 +259,9 @@ These are **not import-map entries**. Use the helper, not `import ... from "echa
 | `vega-lite` | 6.5.0 | `VegaLite`, `vega-lite` fences of `Markdown` (data only: no address of the web, no image, no link) | [Docs](https://vega.github.io/vega-lite/docs/) · [GitHub](https://github.com/vega/vega-lite) |
 | `vega` | 6.4.0 | Draws the charts of `vega-lite` to SVG, in a worker, with its expressions interpreted (`vega-interpreter`) | [Docs](https://vega.github.io/vega/docs/) · [GitHub](https://github.com/vega/vega) |
 | `vega-interpreter` | 2.3.2 | The expressions of a chart, without `eval` | [GitHub](https://github.com/vega/vega/tree/main/packages/vega-interpreter) |
-| `dompurify` | 3.4.18 | `alta.html(text)` with CodeAlta's fragment policy | [API / GitHub](https://github.com/cure53/DOMPurify) |
-| `@lobehub/icons-static-svg` | 1.104.0 | Curated `BrandIcon` assets, not the whole collection | [GitHub](https://github.com/lobehub/lobe-icons) |
-| `simple-icons` | 16.38.0 | Curated `BrandIcon` assets, not the whole collection | [Catalog](https://simpleicons.org) · [GitHub](https://github.com/simple-icons/simple-icons) |
+| `dompurify` | 3.5.1 | `alta.html(text)` with CodeAlta's fragment policy | [API / GitHub](https://github.com/cure53/DOMPurify) |
+| `@lobehub/icons-static-svg` | 1.107.0 | Curated `BrandIcon` assets, not the whole collection | [GitHub](https://github.com/lobehub/lobe-icons) |
+| `simple-icons` | 16.40.0 | Curated `BrandIcon` assets, not the whole collection | [Catalog](https://simpleicons.org) · [GitHub](https://github.com/simple-icons/simple-icons) |
 
 `Chart` registers ECharts **bar, boxplot, custom, heatmap, line, pie, scatter, treemap**; grid, calendar, dataset, transform, data zoom, brush, legend, title, tooltip, visual map, mark area, mark line and ARIA; label layout, universal transition, SVG/canvas renderers. It does not expose the engine, registration APIs, map/geo, or every chart type shown upstream. Script options can contain functions (for example `custom.renderItem`); HTML `alta-chart` JSON cannot. Prefer data-only options when possible. [Chart props and distribution helpers](script-api.md#components) describe CodeAlta's wrapper.
 

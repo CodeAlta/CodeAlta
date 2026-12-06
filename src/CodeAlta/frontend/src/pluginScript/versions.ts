@@ -8,10 +8,10 @@ export const altaInterfaceVersion = 2;
 export const lentVersions: Readonly<Record<string, string>> = Object.freeze({
   "react": "19.3.1",
   "react-dom": "19.3.1",
-  "@blueprintjs/core": "6.23.2",
-  "@blueprintjs/table": "6.3.4",
+  "@blueprintjs/core": "6.24.0",
+  "@blueprintjs/table": "6.3.6",
   "flexlayout-react": "0.11.2",
-  "lucide-react": "0.577.0",
+  "lucide-react": "1.88.0",
   "@xyflow/react": "12.12.1",
   "@observablehq/plot": "0.6.19",
 });

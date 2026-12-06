@@ -101,6 +101,7 @@ export function createPluginHtmlSanitizer(view: Window & typeof globalThis) {
       // only, which the document does not expose by name, and an identifier always starts with "alta-".
       const fragment = purifier.sanitize(html, { ALLOWED_TAGS: tags, ALLOWED_ATTR: attributes, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, SANITIZE_DOM: false,
         RETURN_DOM_FRAGMENT: true, FORBID_TAGS: ["style", "script", "iframe", "img", "svg", "math", "form", "object", "embed", "link", "meta"] });
+      if (!fragment) return "";
       dress(fragment);
       const container = view.document.createElement("div");
       container.appendChild(fragment);

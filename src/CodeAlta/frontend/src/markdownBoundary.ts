@@ -610,7 +610,7 @@ export function createMarkdownRenderer(view: Window & typeof globalThis, labels:
           ALLOWED_ATTR: ["href", "title", "class", "open", "scope", "align", "colspan", "rowspan", "start", "value", "reversed", sourceLinesAttribute, fileImageAttribute,
             mathAttribute, displayMathAttribute, footnoteAttribute, containerAttribute, containerInfoAttribute],
           ALLOW_ARIA_ATTR: false, ALLOW_DATA_ATTR: false, RETURN_DOM_FRAGMENT: true,
-        });
+        }) ?? view.document.createDocumentFragment();
       } finally { sourceLinesMark = null; }
       // What follows only adds elements and constant attributes of the renderer to sanitized nodes, from text.
       if (frontMatter !== null) {

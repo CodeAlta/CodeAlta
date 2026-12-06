@@ -9,11 +9,11 @@
       }
     },
     "dompurify@3": {
-      "version": "3.4.18",
+      "version": "3.5.1",
       "license": "(MPL-2.0 OR Apache-2.0)",
       "files": {
         "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-        "purify.min.js": "8053ee2a6a09f9d50f7fcd6fb7f07072f52c7f3fa9aa12147cab4feaf65ee970"
+        "purify.min.js": "a13be6d8a4a810f42894a3112b219d642e403146100afee22d923a0ae9476d64"
       }
     },
     "katex@0": {
@@ -54,7 +54,7 @@
         "LICENSE": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
         "github-dark.min.css": "9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019",
         "github.min.css": "3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066",
-        "highlight.min.js": "12d6afe1d99455813b2fab232545376ffcc3ebf6cf2c32f7719c2a3e6747cd8e"
+        "highlight.min.js": "5200dfa98288743a706527ee96e52feb369597bb6a3a9999a660fada350b8fb2"
       }
     },
     "echarts@6": {
