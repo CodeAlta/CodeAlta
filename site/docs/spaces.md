@@ -161,7 +161,7 @@ A space can have its own Git, GitHub and Jira identity, so the sessions of Work 
 | --- | --- |
 | **Git** | Name and email of your commits, the SSH key to fetch and push, how commits are signed (SSH or GPG, with the key), and **Signed-off-by** |
 | **GitHub** | The folder of a profile of the GitHub CLI (`gh`), with the command that signs it in |
-| **Jira** | The site, your account email, and the environment variable that holds your API token |
+| **Jira** | The site and token variable; for Jira Cloud API tokens, also your account email (see [Jira setup](plugins/jira.md#sign-in)) |
 
 - An empty field keeps your usual settings, shown in gray. The Default space can have an identity too. Each card saves when you leave a field.
 - **Signed-off-by** makes the agents of the space commit with `git commit --signoff`.
@@ -192,7 +192,7 @@ identity:
 ---
 ```
 
-Only paths and variable names are kept, never a token. A project that names its Jira in its `.alta/config.toml` keeps it; the space fills in what it leaves out.
+Only paths and variable names are kept, never a token. A project can override the space's Jira settings. For a self-hosted site, the personal access token only goes to a destination confirmed in the space or the project's local settings.
 
 ### Command line tools
 
@@ -246,7 +246,7 @@ A profile separates logins; it is not a sandbox: an agent can still set another 
 - a `GITHUB_TOKEN` or `GH_TOKEN` of your environment, which comes before the GitHub profile;
 - the HTTPS accounts of Git Credential Manager;
 - the issues and pull requests an [automation](automations.md) trigger watches, read with your usual GitHub profile;
-- the Atlassian CLI, which keeps one login for your computer: two spaces with two Jira accounts take turns.
+- the Atlassian CLI for Jira Cloud, which keeps one login for your computer: two spaces with two Jira accounts take turns.
 
 ## Links
 

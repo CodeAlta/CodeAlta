@@ -108,6 +108,19 @@ public sealed class SpaceIdentityRpcTests
     }
 
     [TestMethod]
+    public async Task TheJiraCard_ChecksAServerPatWithoutAnEmail()
+    {
+        using var fixture = new Fixture();
+        fixture.Variables["SERVER_PAT"] = "server-token";
+        fixture.Jira.Answer = request => request.Headers.Authorization?.ToString() == "Bearer server-token"
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"name":"tester"}""") }
+            : new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        var check = await fixture.Service.CheckAsync(new(Epoch, "jira", null, null, new("jira.example.org/Jira", null, "SERVER_PAT")), default);
+        Assert.AreEqual(("ok", "Signed in to jira.example.org/Jira as tester."), (check.Status, check.Lines.Single().Text));
+        Assert.AreEqual("https://jira.example.org/Jira/rest/api/2/myself", fixture.Jira.Requests.Single());
+    }
+
+    [TestMethod]
     public async Task TheJiraCard_SignsInWithTheTokenOfItsVariable_WithoutShowingIt()
     {
         using var fixture = new Fixture();

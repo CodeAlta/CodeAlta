@@ -1,24 +1,115 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace CodeAlta.Plugin.Jira;
 
 /// <summary>
-/// Turns a text of Jira into Markdown. Jira keeps descriptions and comments in the Atlassian Document Format: a
-/// tree of paragraphs, headings, lists, code blocks and marked text. What the format has that Markdown has not
+/// Turns Jira descriptions and comments into Markdown, from Server wiki text or the Atlassian Document Format
+/// (a tree of paragraphs, headings, lists, code blocks and marked text). What the format has that Markdown has not
 /// (a panel, a media file, a status lozenge) is kept as its text, or left out when it has none.
 /// </summary>
-internal static class JiraDocument
+internal static partial class JiraDocument
 {
     /// <summary>Gets the Markdown of a field that holds a document, a plain text, or nothing.</summary>
-    public static string ToMarkdown(JsonElement value)
+    public static string ToMarkdown(JsonElement value, bool wikiText = false)
     {
-        if (value.ValueKind == JsonValueKind.String) return value.GetString() ?? string.Empty;
+        if (value.ValueKind == JsonValueKind.String) return wikiText ? Wiki(value.GetString()!) : value.GetString()!;
         if (value.ValueKind != JsonValueKind.Object) return string.Empty;
         var text = new StringBuilder();
         Blocks(value, text, string.Empty);
         return text.ToString().Trim();
     }
+
+    // Server text uses the wiki renderer, not ADF. Fence literal blocks before interpreting any lines inside them.
+    internal static string Wiki(string value)
+    {
+        value = value.ReplaceLineEndings("\n");
+        var text = new StringBuilder(value.Length);
+        var start = 0;
+        for (var open = WikiBlock().Match(value); open.Success; open = WikiBlock().Match(value, start))
+        {
+            var end = open.Index + open.Length;
+            var close = "{" + open.Groups["kind"].Value + "}";
+            var at = value.IndexOf(close, end, StringComparison.Ordinal);
+            if (at < 0) break;
+            WikiLines(value[start..open.Index], text);
+            if (text.Length != 0 && text[^1] != '\n') text.Append('\n');
+            var code = value[end..at];
+            if (code.StartsWith('\n')) code = code[1..];
+            var fence = new string('`', Math.Max(3, LongestRun(code, '`') + 1));
+            text.Append(fence).Append(open.Groups["language"].Value).Append('\n').Append(code);
+            if (!code.EndsWith('\n') && code.Length > 0) text.Append('\n');
+            text.Append(fence);
+            start = at + close.Length;
+            if (start < value.Length && value[start] != '\n') text.Append('\n');
+        }
+        WikiLines(value[start..], text);
+        return text.ToString();
+    }
+
+    private static void WikiLines(string source, StringBuilder text)
+    {
+        var lines = source.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0) text.Append('\n');
+            var line = lines[i];
+            if (line.Length >= 4 && line[0] == 'h' && line[1] is >= '1' and <= '6' && line.AsSpan(2).StartsWith(". "))
+            {
+                text.Append('#', line[1] - '0').Append(' ');
+                line = line[4..];
+            }
+            else if (line.StartsWith("bq. ", StringComparison.Ordinal))
+            {
+                text.Append("> ");
+                line = line[4..];
+            }
+            else
+            {
+                var marks = 0;
+                while (marks < line.Length && line[marks] is '*' or '#') marks++;
+                if (marks > 0 && marks < line.Length && line[marks] == ' ')
+                {
+                    for (var j = 0; j < marks - 1; j++) text.Append(line[j] == '#' ? "   " : "  ");
+                    text.Append(line[marks - 1] == '#' ? "1. " : "- ");
+                    line = line[(marks + 1)..];
+                }
+            }
+
+            var start = 0;
+            foreach (Match match in WikiInline().Matches(line))
+            {
+                text.Append(Escape(line[start..match.Index]));
+                if (match.Groups["mono"] is { Success: true, Value: var mono })
+                {
+                    var fence = new string('`', LongestRun(mono, '`') + 1);
+                    var pad = mono.StartsWith('`') || mono.EndsWith('`') ? " " : "";
+                    text.Append(fence).Append(pad).Append(mono).Append(pad).Append(fence);
+                }
+                else if (match.Groups["label"] is { Success: true, Value: var label })
+                {
+                    var url = match.Groups["url"].Value;
+                    if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto")
+                        text.Append('[').Append(Escape(label)).Append("](").Append(uri.AbsoluteUri.Replace("(", "%28", StringComparison.Ordinal).Replace(")", "%29", StringComparison.Ordinal)).Append(')');
+                    else text.Append(Escape(match.Value));
+                }
+                else
+                {
+                    var mark = match.Value[0] == '*' ? "**" : "_";
+                    text.Append(mark).Append(Escape(match.Value[1..^1])).Append(mark);
+                }
+                start = match.Index + match.Length;
+            }
+            text.Append(Escape(line[start..]));
+        }
+    }
+
+    [GeneratedRegex(@"\{(?<kind>code|noformat)(?::(?<language>[\w#+.-]+))?\}")]
+    private static partial Regex WikiBlock();
+
+    [GeneratedRegex(@"\{\{(?<mono>[^{}]+)\}\}|\[(?<label>[^\[\]|]+)\|(?<url>[^\[\]|\s]+)\]|\*(?!\s)[^*]+?(?<!\s)\*|(?<!\w)_(?!\s)[^_]+?(?<!\s)_(?!\w)")]
+    private static partial Regex WikiInline();
 
     private static IEnumerable<JsonElement> Content(JsonElement node)
         => node.ValueKind == JsonValueKind.Object && node.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array ? content.EnumerateArray() : [];

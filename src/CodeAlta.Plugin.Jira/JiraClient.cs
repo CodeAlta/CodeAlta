@@ -7,33 +7,20 @@ using XenoAtom.Logging;
 
 namespace CodeAlta.Plugin.Jira;
 
-/// <summary>Who the Atlassian CLI is signed in as.</summary>
-/// <param name="SignedIn">Whether the CLI has an account.</param>
+/// <summary>The Jira account used by the CLI or identified by the server's personal access token.</summary>
+/// <param name="SignedIn">Whether an account was found.</param>
 /// <param name="Site">The site of that account.</param>
 /// <param name="Email">The email of that account.</param>
-/// <param name="Kind">How it signed in: <c>oauth</c> or <c>api_token</c>.</param>
-internal sealed record JiraAccount(bool SignedIn, string? Site = null, string? Email = null, string? Kind = null);
-
-/// <summary>What an operation on Jira gave: a value, or why there is none.</summary>
-internal readonly record struct JiraResult<T>(T? Value, string? Problem, bool NeedsSignIn = false)
-{
-    public static implicit operator JiraResult<T>(T value) => new(value, null);
-
-    public static JiraResult<T> Failed(string problem, bool needsSignIn = false) => new(default, problem, needsSignIn);
-}
+/// <param name="Kind">How it signed in: OAuth, Cloud API token, or Server PAT.</param>
+/// <param name="Username">The Server / Data Center username used for assignment.</param>
+internal sealed record JiraAccount(bool SignedIn, string? Site = null, string? Email = null, string? Kind = null, string? Username = null);
 
 /// <summary>
 /// The Jira of one site, through the Atlassian CLI: who is signed in, the issues of a project, one issue with its
 /// description and comments, and the changes an agent or the user asks for.
 /// </summary>
-internal sealed partial class JiraClient
+internal sealed partial class JiraClient : JiraIssueClient
 {
-    /// <summary>The fields a listing asks for. The CLI does not give the dates of the issues it searches.</summary>
-    internal const string ListFields = "key,summary,status,issuetype,priority,assignee,reporter,labels";
-
-    /// <summary>The fields the reading of one issue asks for.</summary>
-    internal const string ViewFields = "summary,status,issuetype,priority,assignee,reporter,labels,created,updated,description,comment";
-
     private static readonly TimeSpan Short = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan Long = TimeSpan.FromSeconds(60);
     private readonly IJiraCli _cli;
@@ -94,7 +81,7 @@ internal sealed partial class JiraClient
     }
 
     /// <summary>Lists the issues a query finds, in the order of the query.</summary>
-    public async Task<JiraResult<IReadOnlyList<TrackedItem>>> SearchAsync(JiraSettings settings, string jql, int limit, CancellationToken cancellationToken)
+    public override async Task<JiraResult<IReadOnlyList<TrackedItem>>> SearchAsync(JiraSettings settings, string jql, int limit, CancellationToken cancellationToken)
     {
         var result = await RunAsync(["jira", "workitem", "search", "--jql", jql, "--fields", ListFields, "--limit", limit.ToString(CultureInfo.InvariantCulture), "--json"],
             null, Long, cancellationToken).ConfigureAwait(false);
@@ -111,60 +98,15 @@ internal sealed partial class JiraClient
         }
     }
 
-    /// <summary>
-    /// Lists the issues a query finds in several projects. Jira refuses a whole query for one project it does not
-    /// show to the account: such a project is left out, and the others are asked again.
-    /// </summary>
-    /// <param name="settings">The site.</param>
-    /// <param name="projects">The keys of the projects to look in.</param>
-    /// <param name="jql">Writes the query for the projects that are left.</param>
-    /// <param name="limit">The most issues to return.</param>
-    /// <param name="cancellationToken">A token to cancel the operation.</param>
-    /// <returns>What was found, and the projects that were left out.</returns>
-    public async Task<(JiraResult<IReadOnlyList<TrackedItem>> Found, IReadOnlyList<string> Hidden)> SearchAsync(JiraSettings settings, IReadOnlyList<string> projects,
-        Func<IReadOnlyList<string>, string> jql, int limit, CancellationToken cancellationToken)
-    {
-        List<string>? hidden = null;
-        while (true)
-        {
-            var found = await SearchAsync(settings, jql(projects), limit, cancellationToken).ConfigureAwait(false);
-            if (found.Value is not null || projects.Count < 2 || found.Problem is not { } problem || HiddenProjectPattern().Match(problem) is not { Success: true } match
-                || projects.FirstOrDefault(project => string.Equals(project, match.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) is not { } named) return (found, hidden ?? []);
-            (hidden ??= []).Add(named);
-            projects = [.. projects.Where(project => project != named)];
-        }
-    }
-
-    /// <summary>Writes the part of a query that names the projects to look in.</summary>
-    internal static string Projects(IReadOnlyList<string> projects)
-        => projects.Count == 1 ? "project = " + Quote(projects[0]) : "project in (" + string.Join(", ", projects.Select(Quote)) + ")";
-
     /// <summary>Reads one issue with its description and its comments.</summary>
-    public async Task<JiraResult<TrackedItemDetail>> ViewAsync(JiraSettings settings, string key, CancellationToken cancellationToken)
+    public override async Task<JiraResult<TrackedItemDetail>> ViewAsync(JiraSettings settings, string key, CancellationToken cancellationToken)
     {
         var result = await RunAsync(["jira", "workitem", "view", key, "--fields", ViewFields, "--json"], null, Long, cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded) return Failure<TrackedItemDetail>(result);
         try
         {
             using var document = JsonDocument.Parse(result.Output);
-            var issue = document.RootElement;
-            if (Item(issue, settings) is not { } item) return JiraResult<TrackedItemDetail>.Failed("Jira gave an answer that could not be read.");
-            var fields = issue.GetProperty("fields");
-            var comments = new List<TrackedComment>();
-            var total = 0;
-            if (fields.TryGetProperty("comment", out var comment) && comment.ValueKind == JsonValueKind.Object)
-            {
-                total = comment.TryGetProperty("total", out var count) && count.TryGetInt32(out var number) ? number : 0;
-                if (comment.TryGetProperty("comments", out var list) && list.ValueKind == JsonValueKind.Array)
-                {
-                    comments.AddRange(list.EnumerateArray().Select(static entry => (Body: entry.TryGetProperty("body", out var body) ? JiraDocument.ToMarkdown(body) : string.Empty, Entry: entry))
-                        .Where(static entry => entry.Body.Length > 0)
-                        .Select(static entry => new TrackedComment(Text(entry.Entry, "author", "displayName"), Date(Text(entry.Entry, "created")), entry.Body)));
-                }
-            }
-
-            var description = fields.TryGetProperty("description", out var value) ? JiraDocument.ToMarkdown(value) : string.Empty;
-            return new TrackedItemDetail(item with { CommentCount = total }, description, comments) { MoreComments = total > comments.Count };
+            return Detail(document.RootElement, settings);
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException)
         {
@@ -173,7 +115,7 @@ internal sealed partial class JiraClient
     }
 
     /// <summary>Creates an issue and answers its key.</summary>
-    public async Task<JiraResult<string>> CreateAsync(string project, string type, string summary, string? description, IReadOnlyList<string> labels, CancellationToken cancellationToken)
+    public override async Task<JiraResult<string>> CreateAsync(string project, string type, string summary, string? description, IReadOnlyList<string> labels, CancellationToken cancellationToken)
     {
         var arguments = new List<string> { "jira", "workitem", "create", "--project", project, "--type", type, "--summary", summary, "--json" };
         if (!string.IsNullOrWhiteSpace(description)) arguments.AddRange(["--description", description]);
@@ -192,22 +134,16 @@ internal sealed partial class JiraClient
     }
 
     /// <summary>Adds a comment to an issue.</summary>
-    public async Task<string?> CommentAsync(string key, string body, CancellationToken cancellationToken)
+    public override async Task<string?> CommentAsync(string key, string body, CancellationToken cancellationToken)
         => Problem(await RunAsync(["jira", "workitem", "comment", "create", "--key", key, "--body", body], null, Long, cancellationToken).ConfigureAwait(false));
 
     /// <summary>Moves an issue to a status of its workflow.</summary>
-    public async Task<string?> TransitionAsync(string key, string status, CancellationToken cancellationToken)
+    public override async Task<string?> TransitionAsync(string key, string status, CancellationToken cancellationToken)
         => Problem(await RunAsync(["jira", "workitem", "transition", "--key", key, "--status", status, "--yes"], null, Long, cancellationToken).ConfigureAwait(false));
 
     /// <summary>Assigns an issue: an email, an account id, or <c>@me</c>.</summary>
-    public async Task<string?> AssignAsync(string key, string assignee, CancellationToken cancellationToken)
+    public override async Task<string?> AssignAsync(string key, string assignee, CancellationToken cancellationToken)
         => Problem(await RunAsync(["jira", "workitem", "assign", "--key", key, "--assignee", assignee], null, Long, cancellationToken).ConfigureAwait(false));
-
-    /// <summary>Writes a text between the quotes of a JQL query.</summary>
-    internal static string Quote(string text) => "\"" + text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
-
-    /// <summary>Gets whether a text is the key of an issue: <c>ALTA-12</c>.</summary>
-    internal static bool IsKey(string? text) => text is { Length: > 2 and <= 64 } && KeyPattern().IsMatch(text);
 
     private static string? Problem(JiraCliResult result)
         => result.Succeeded ? null : result.Message is { Length: > 0 } message ? message : "Jira refused the change.";
@@ -220,43 +156,6 @@ internal sealed partial class JiraClient
         return JiraResult<T>.Failed(result.ExitCode == 127 ? "The Atlassian CLI is not installed." : message.Length > 0 ? "Jira: " + message : "Jira did not answer.", signIn);
     }
 
-    private static TrackedItem? Item(JsonElement issue, JiraSettings settings)
-    {
-        if (Text(issue, "key") is not { } key || !issue.TryGetProperty("fields", out var fields) || Text(fields, "summary") is not { } summary) return null;
-        var done = Text(fields, "status", "statusCategory", "key") == "done";
-        return new(TrackedItemKind.Issue, key, summary, settings.BrowseUrl(key), done ? TrackedItemState.Closed : TrackedItemState.Open)
-        {
-            StateText = Text(fields, "status", "name"),
-            Type = Text(fields, "issuetype", "name"),
-            Priority = Text(fields, "priority", "name"),
-            Author = Text(fields, "reporter", "displayName"),
-            Assignees = Text(fields, "assignee", "displayName") is { } assignee ? [assignee] : [],
-            Labels = fields.TryGetProperty("labels", out var labels) && labels.ValueKind == JsonValueKind.Array
-                ? [.. labels.EnumerateArray().Select(static label => label.GetString()).OfType<string>().Select(static label => new TrackedLabel(label))]
-                : [],
-            CreatedAt = Date(Text(fields, "created")),
-            UpdatedAt = Date(Text(fields, "updated")),
-        };
-    }
-
-    private static string? Text(JsonElement element, params ReadOnlySpan<string> path)
-    {
-        foreach (var name in path)
-        {
-            if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(name, out element)) return null;
-        }
-
-        return element.ValueKind == JsonValueKind.String && element.GetString() is { Length: > 0 } text ? text : null;
-    }
-
-    // Jira writes the offset of a date without its colon: 2026-10-07T23:17:18.501+0200.
-    internal static DateTimeOffset? Date(string? text)
-    {
-        if (text is null) return null;
-        if (text.Length > 5 && text[^5] is '+' or '-' && text[^3] != ':') text = text[..^2] + ":" + text[^2..];
-        return DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date) ? date : null;
-    }
-
     private static string? Field(string text, string name)
     {
         foreach (var line in text.ReplaceLineEndings("\n").Split('\n'))
@@ -267,13 +166,6 @@ internal sealed partial class JiraClient
 
         return null;
     }
-
-    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_]*-\d+$")]
-    private static partial Regex KeyPattern();
-
-    // What Jira answers for a project that does not exist, or that the account does not see.
-    [GeneratedRegex(@"the value '([^']+)' does not exist for the field 'project'", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex HiddenProjectPattern();
 }
 
 /// <summary>The issues of the Jira projects of a CodeAlta project.</summary>
@@ -281,15 +173,13 @@ internal sealed class JiraTracker : IIssueTracker
 {
     private static readonly TrackedItemKind[] Issues = [TrackedItemKind.Issue];
     private readonly JiraSettings _settings;
-    private readonly JiraClient _client;
     private readonly Func<CancellationToken, ValueTask<JiraAccountUse>> _ready;
 
     /// <summary>Creates the tracker.</summary>
     /// <param name="settings">The site and its projects.</param>
-    /// <param name="client">The Jira of the CLI.</param>
-    /// <param name="ready">Holds the account of the CLI, ready and signed in for the site, or says why it is not.</param>
-    internal JiraTracker(JiraSettings settings, JiraClient client, Func<CancellationToken, ValueTask<JiraAccountUse>> ready)
-        => (_settings, _client, _ready) = (settings, client, ready);
+    /// <param name="ready">Acquires the issue client for this site's account, or says why it is unavailable.</param>
+    internal JiraTracker(JiraSettings settings, Func<CancellationToken, ValueTask<JiraAccountUse>> ready)
+        => (_settings, _ready) = (settings, ready);
 
     /// <inheritdoc />
     public string Service => "jira";
@@ -349,7 +239,7 @@ internal sealed class JiraTracker : IIssueTracker
             asked = [project];
         }
 
-        var (found, hidden) = await _client.SearchAsync(_settings, asked, projects => Query(projects, query.Filter, query.Text), limit + 1, cancellationToken).ConfigureAwait(false);
+        var (found, hidden) = await use.Client.SearchAsync(_settings, asked, projects => Query(projects, query.Filter, query.Text), limit + 1, cancellationToken).ConfigureAwait(false);
         if (found.Value is not { } items) return new([]) { Problem = found.Problem, NeedsSignIn = found.NeedsSignIn };
         return new(items.Count > limit ? [.. items.Take(limit)] : items) { More = items.Count > limit, Problem = Hidden(hidden) };
     }
@@ -360,7 +250,7 @@ internal sealed class JiraTracker : IIssueTracker
         if (kind != TrackedItemKind.Issue || !JiraClient.IsKey(id)) return null;
         using var use = await _ready(cancellationToken).ConfigureAwait(false);
         if (use.Problem is not null) return null;
-        return (await _client.ViewAsync(_settings, id.ToUpperInvariant(), cancellationToken).ConfigureAwait(false)).Value;
+        return (await use.Client.ViewAsync(_settings, id.ToUpperInvariant(), cancellationToken).ConfigureAwait(false)).Value;
     }
 }
 

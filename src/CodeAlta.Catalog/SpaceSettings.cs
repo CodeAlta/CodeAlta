@@ -445,12 +445,19 @@ public sealed record SpaceJiraIdentity(string? Site = null, string? Email = null
         => value is { Length: > 0 and <= 128 } && !char.IsAsciiDigit(value[0])
             && value.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
 
-    // A host name, with an optional https:// before it: contoso.atlassian.net.
-    private static bool IsSite(string? value)
+    private static bool IsSite(string? value) => NormalizeSite(value) is not null;
+
+    /// <summary>Returns the HTTPS authority and optional Jira context path, or null for an invalid site.</summary>
+    /// <param name="value">A DNS name or HTTPS base URL.</param>
+    public static string? NormalizeSite(string? value)
     {
-        if (!SpaceSettings.IsLine(value, 253)) return false;
-        var host = value!.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? value[8..].TrimEnd('/') : value;
-        return host.Length > 0 && host.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-');
+        var text = value?.Trim();
+        if (string.IsNullOrEmpty(text) || text.Length > 2048 || text.Any(char.IsWhiteSpace) || text.Any(char.IsControl)
+            || text.IndexOfAny(['\\', '?', '#', '@']) >= 0) return null;
+        if (!text.Contains("://", StringComparison.Ordinal)) text = "https://" + text;
+        if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || !uri.IsWellFormedOriginalString()
+            || uri.HostNameType != UriHostNameType.Dns || !uri.Host.Contains('.') || uri.Host.EndsWith('.')) return null;
+        return uri.Authority.ToLowerInvariant() + uri.AbsolutePath.TrimEnd('/');
     }
 }
 

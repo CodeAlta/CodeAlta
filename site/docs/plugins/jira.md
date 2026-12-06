@@ -24,10 +24,10 @@ project = "ALTA"
 {.table}
 | Key | What it is |
 |---|---|
-| `site` | The address of your Atlassian site. |
+| `site` or `url` | Your Jira HTTPS base URL or host name. Include the context path if Jira is not at the root. |
 | `project` | The key of the Jira project: the letters before an issue number, as in `ALTA-12`. |
 
-The first time a project needs Jira, CodeAlta downloads the Atlassian CLI (`acli`) into `~/.alta/cache/jira` and says so in a notice. Nothing is downloaded for other projects.
+For Jira Cloud (`*.atlassian.net`), the first time a project needs Jira, CodeAlta downloads the Atlassian CLI (`acli`) into `~/.alta/cache/jira` and says so in a notice. Nothing is downloaded for other projects.
 
 ### Several Jira projects
 
@@ -48,7 +48,9 @@ projects = ["PLAT", "TEAM"]
 
 ## Sign in
 
-CodeAlta uses the sign-in of the Atlassian CLI.
+### Jira Cloud
+
+Cloud uses the sign-in of the Atlassian CLI.
 
 **In the browser.** Run **Jira: Sign in** from the search (`Ctrl+P`). A terminal opens, the browser asks you to allow the Atlassian CLI, and the terminal asks for the site. Then reload the Issues tab.
 
@@ -67,17 +69,33 @@ email = "me@example.com"
 token_env = "MY_JIRA_TOKEN"
 ```
 
-- Your file wins over the team's file.
+- Your file wins over the team's file only when it is local and untracked. If Git tracks it, untrack it and add it to your ignore rules, or use Space Identity instead.
+- The token stays in your environment; CodeAlta writes it nowhere.
 - `email` and `token_env` are read only from your file or from the [Jira account of a space](#the-jira-account-of-a-space), never from the team's file: a clone of the repository must not choose which token is sent to its site.
 - CodeAlta writes `.alta/local/.gitignore` (with `*`) the first time it saves a view of yours. If you write this file first, create that `.gitignore` yourself.
-- The token stays in your environment; CodeAlta writes it nowhere.
 - When either file is not valid TOML, Jira is off for the project. If a file declares Jira, the Issues tab still shows **Jira** and names the file to fix.
 
 **Jira: Status**, in the search, says whether Jira is ready and what is missing.
 
+### Jira Server or Data Center
+
+Create a **Personal access token** in your Jira profile. In `.alta/issues.toml`, set `project` as above. Put the server address and token variable in `.alta/local/issues.toml`:
+
+```toml
+[jira]
+url = "https://jira.example.com/jira"
+token_env = "MY_JIRA_PAT"
+```
+
+Set `MY_JIRA_PAT` in CodeAlta’s environment, or use `token_env = "${secret:MY_JIRA_PAT}"` to read a CodeAlta secret, including one kept in a vault. Without `token_env`, CodeAlta checks `JIRA_API_TOKEN`, then `ATLASSIAN_API_TOKEN`. Never put the token itself in either file.
+
+Use a dotted DNS hostname, even on an intranet (for example `jira.corp.example`, not `jira` or an IP address). A host alone (`site = "jira.example.com"`) defaults to HTTPS. Include any port and context path. Confirm the destination in your local file or with a matching Jira site in your space identity: a committed site alone cannot receive a PAT. CodeAlta sends the token as `Authorization: Bearer` to that site's REST API v2. It needs no email, CLI download or browser sign-in, and does not follow redirects.
+
+Run **Jira: Status** to check the token. For HTTP 401, check that the token belongs to this server and has not expired. For HTTP 403, check the account’s permissions. For HTTP 404, check the URL, including its context path, and whether the account can see the issue.
+
 ### The Jira account of a space
 
-The **Jira** card in a [space's](../spaces.md#identity) **Identity** gives the site, email and token variable for its projects, which then need only `project` in `[jira]`. What the project writes wins. The Atlassian CLI keeps one login per computer: when two spaces use two accounts, their sessions take turns and the CLI switches.
+The **Jira** card in a [space's](../spaces.md#identity) **Identity** gives the site, email and token variable for its projects, which then need only `project` in `[jira]`. What the project writes wins. For Jira Cloud, the Atlassian CLI keeps one login per computer: when two spaces use two accounts, their sessions take turns and the CLI switches.
 
 `spaces` in `[plugins.jira]` of `~/.alta/config.toml` keeps the plugin to some spaces (see [What a space has](../spaces.md#what-a-space-has)).
 

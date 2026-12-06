@@ -9,7 +9,7 @@ using XenoAtom.CommandLine;
 namespace CodeAlta.Tests;
 
 [TestClass]
-public sealed class JiraPluginTests
+public sealed partial class JiraPluginTests
 {
     private const string Issue = """
         {"key":"ALTA-5","fields":{"summary":"A long output is cut","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},
@@ -703,9 +703,9 @@ public sealed class JiraPluginTests
         }
     }
 
-    private static async Task<JiraPlugin> CreateAsync(FakeCli cli, string userData, Func<string, string?>? environment = null, PluginIdentity? identity = null)
+    private static async Task<JiraPlugin> CreateAsync(FakeCli cli, string userData, Func<string, string?>? environment = null, PluginIdentity? identity = null, HttpMessageHandler? server = null)
     {
-        var plugin = new JiraPlugin(_ => cli, environment ?? (static _ => null));
+        var plugin = new JiraPlugin(_ => cli, environment ?? (static _ => null), server);
         var noop = NoopPluginServices.Create();
         IPluginServices services = identity is null ? noop : new IdentityServices(noop, identity);
         plugin.AttachRuntimeContext(new PluginRuntimeContext
@@ -837,7 +837,14 @@ public sealed class JiraPluginTests
 
         public void Dispose()
         {
-            try { Directory.Delete(Path, recursive: true); } catch (IOException) { }
+            try
+            {
+                // Commits in the Git-backed fixture leave read-only object files on Windows.
+                if (OperatingSystem.IsWindows())
+                    foreach (var file in Directory.EnumerateFiles(Path, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (IOException) { }
         }
     }
 }

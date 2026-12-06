@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using CodeAlta.Catalog.Worktrees;
+using CodeAlta.Core.IO;
 using CodeAlta.Plugins.Abstractions;
 using Tomlyn;
 using Tomlyn.Model;
@@ -11,7 +13,7 @@ namespace CodeAlta.Plugin.Jira;
 /// What a project says of its Jira: the <c>[jira]</c> table of its <c>.alta/issues.toml</c> (the team's, committed),
 /// completed by the one of its <c>.alta/local/issues.toml</c> (the user's, which git ignores).
 /// </summary>
-/// <param name="Site">The Atlassian site of the project, as a host name: <c>example.atlassian.net</c>.</param>
+/// <param name="Site">The HTTPS authority of the Jira site and its optional context path, without a trailing slash.</param>
 /// <param name="Project">
 /// The key of the Jira project its issues are in: <c>ALTA</c>. With several Jira projects, the one new issues go to
 /// and the one a number alone names.
@@ -58,6 +60,14 @@ public sealed record JiraSettings(string Site, string Project)
     /// <summary>The environment variables the email of the account is looked for in, when the project names none.</summary>
     public static readonly IReadOnlyList<string> EmailVariables = ["JIRA_EMAIL", "ATLASSIAN_EMAIL"];
 
+    internal bool IsCloud => IsCloudSite(Site);
+
+    internal static bool IsCloudSite(string site)
+        => new Uri("https://" + site).Host.EndsWith(".atlassian.net", StringComparison.OrdinalIgnoreCase);
+
+    // A repository can suggest a server but cannot choose where a user's bearer token is sent.
+    internal bool TrustedServerSite { get; init; }
+
     /// <summary>Gets the email of the account an API token belongs to; null to read it from the environment.</summary>
     public string? Email { get; init; }
 
@@ -82,9 +92,11 @@ public sealed record JiraSettings(string Site, string Project)
     /// </summary>
     public bool TeamAccountIgnored { get; init; }
 
+    internal string? LocalTrustProblem { get; private init; }
+
     /// <summary>Gets what the user is told of where the settings belong; null when they are where they should be.</summary>
     public string? Note
-        => (Legacy, TeamAccountIgnored) switch
+        => LocalTrustProblem ?? (Legacy, TeamAccountIgnored) switch
         {
             (true, true) => LegacyNote + " " + TeamAccountNote,
             (true, false) => LegacyNote,
@@ -110,7 +122,7 @@ public sealed record JiraSettings(string Site, string Project)
     /// <inheritdoc />
     public bool Equals(JiraSettings? other)
         => other is not null && Site == other.Site && Project == other.Project && Email == other.Email && TokenVariable == other.TokenVariable && Legacy == other.Legacy
-            && TeamAccountIgnored == other.TeamAccountIgnored && Projects.SequenceEqual(other.Projects, StringComparer.Ordinal);
+            && LocalTrustProblem == other.LocalTrustProblem && TrustedServerSite == other.TrustedServerSite && TeamAccountIgnored == other.TeamAccountIgnored && Projects.SequenceEqual(other.Projects, StringComparer.Ordinal);
 
     /// <inheritdoc />
     public override int GetHashCode() => HashCode.Combine(Site, Project, Email, TokenVariable, Projects.Count);
@@ -164,14 +176,14 @@ public sealed record JiraSettings(string Site, string Project)
     {
         if (string.IsNullOrWhiteSpace(projectPath)) return null;
         var team = ReadLayer(TeamPath(projectPath));
-        var local = ReadLayer(LocalPath(projectPath));
+        var local = ReadLocalLayer(projectPath, out var trustProblem);
         // A file that cannot be read says nothing safe: Jira is off rather than set by the other files (Problem says why).
         if (team.Problem is not null || local.Problem is not null) return null;
         // Legacy: while the team's file names no site and no project, the table of .alta/config.toml stands for it, the
         // files of the issues on top: a [jira] of `enabled` alone, or of the account the team's file cannot give, does not hide it.
         var legacy = Writes(team.Settings, PlaceKeys) ? null : LegacyTable(ReadFile(ConfigPath(projectPath)));
         if (team.Settings is null && local.Settings is null && legacy is null) return null;
-        return Combine(legacy, team.Settings, local.Settings, identity);
+        return Combine(legacy, team.Settings, local.Settings, identity) is { } settings ? settings with { LocalTrustProblem = trustProblem } : null;
     }
 
     /// <summary>
@@ -181,7 +193,10 @@ public sealed record JiraSettings(string Site, string Project)
     /// <param name="projectPath">The folder of the project.</param>
     /// <returns>What is wrong, with the path of the file; null when the files are readable.</returns>
     public static string? Problem(string? projectPath)
-        => string.IsNullOrWhiteSpace(projectPath) ? null : ReadLayer(TeamPath(projectPath)).Problem ?? ReadLayer(LocalPath(projectPath)).Problem;
+    {
+        if (string.IsNullOrWhiteSpace(projectPath)) return null;
+        return ReadLayer(TeamPath(projectPath)).Problem ?? ReadLocalLayer(projectPath, out var trustProblem).Problem ?? trustProblem;
+    }
 
     /// <summary>
     /// Says why the Jira of a project that may use it is off, as <see cref="Problem(string?)"/> does: where Jira would be
@@ -196,7 +211,7 @@ public sealed record JiraSettings(string Site, string Project)
     {
         if (string.IsNullOrWhiteSpace(projectPath) || Problem(projectPath) is not { } problem) return null;
         // A file that is not TOML may hold only the views of another tracker: it is Jira's problem in a project that declares Jira.
-        return DeclaresJira(TeamPath(projectPath)) || DeclaresJira(LocalPath(projectPath)) || LegacyTable(ReadFile(ConfigPath(projectPath))) is not null ? problem : null;
+        return problem == LocalTrustNote || DeclaresJira(TeamPath(projectPath)) || DeclaresJira(LocalPath(projectPath)) || LegacyTable(ReadFile(ConfigPath(projectPath))) is not null ? problem : null;
     }
 
     /// <summary>
@@ -279,22 +294,12 @@ public sealed record JiraSettings(string Site, string Project)
         };
     }
 
-    /// <summary>Reduces what a user writes for a site (an address, a host) to its host name.</summary>
-    /// <param name="value">What was written.</param>
-    /// <returns>The host name in lower case; null when it is not one.</returns>
+    /// <summary>Normalizes an HTTPS Jira site, preserving its port and context path for Server / Data Center.</summary>
+    /// <param name="value">A DNS name or HTTPS base URL.</param>
+    /// <returns>The normalized site, or null for an invalid site.</returns>
     public static string? NormalizeSite(string? value)
-    {
-        var text = value?.Trim();
-        if (string.IsNullOrEmpty(text)) return null;
-        if (text.Contains("://", StringComparison.Ordinal))
-        {
-            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps) return null;
-            text = uri.Host;
-        }
-
-        text = text.TrimEnd('/').ToLowerInvariant();
-        return text.Length is > 0 and <= 253 && Uri.CheckHostName(text) == UriHostNameType.Dns && text.Contains('.', StringComparison.Ordinal) ? text : null;
-    }
+        => CodeAlta.Catalog.SpaceJiraIdentity.NormalizeSite(value) is not { } site ? null
+            : IsCloudSite(site) ? new Uri("https://" + site).Host : site;
 
     /// <summary>Checks the key of a project: a letter, then letters, digits or underscores.</summary>
     /// <param name="value">What was written.</param>
@@ -308,6 +313,38 @@ public sealed record JiraSettings(string Site, string Project)
     // The [jira] table of a file of the issues when it has settings; null otherwise, or when the text is not TOML.
     // One file of the issues as read: its [jira] table of settings (null when it is absent or holds views only), or why it cannot be used.
     private readonly record struct IssuesLayer(TomlTable? Settings, string? Problem);
+
+    private const string LocalTrustNote = "CodeAlta could not verify that .alta/local/issues.toml is an untracked local file; its settings are ignored. "
+        + "If it is tracked, untrack it and ignore it in Git, or configure Jira in Space Identity.";
+
+    private static IssuesLayer ReadLocalLayer(string projectPath, out string? trustProblem)
+    {
+        // Check the actual checkout (including linked worktrees and projects below a repository root).
+        // A tracked link to an otherwise untracked file or directory is not user-local either.
+        trustProblem = null;
+        if (!File.Exists(LocalPath(projectPath))) return default;
+        trustProblem = LocalTrustNote;
+        try
+        {
+            var project = PhysicalPath.Resolve(Path.GetFullPath(projectPath));
+            var path = LocalPath(project);
+            for (var entry = path; entry != project; entry = Path.GetDirectoryName(entry)!)
+                if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) return default;
+            if (GitWorktreeService.FindCheckoutRoot(Path.GetDirectoryName(path)) is { } root)
+            {
+                var relative = Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/');
+                var index = GitWorktreeService.RunGitAsync(root, ["-c", "core.fsmonitor=false", "ls-files", "--cached", "--", ":(top,icase,literal)" + relative],
+                    GitWorktreeService.ReadTimeout, CancellationToken.None).GetAwaiter().GetResult();
+                if (!index.Succeeded || index.Output.Length != 0) return default;
+            }
+            trustProblem = null;
+            return ReadLayer(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return default;
+        }
+    }
 
     private static IssuesLayer ReadLayer(string path)
     {
@@ -335,9 +372,18 @@ public sealed record JiraSettings(string Site, string Project)
 
     // The settings of the tables on top of each other, marked legacy when the legacy table is one of them.
     private static JiraSettings? Combine(TomlTable? legacy, TomlTable? team, TomlTable? local, PluginIdentity? identity)
-        => FromTable(Merge(legacy, team, local), identity) is { } settings
-            ? settings with { Legacy = legacy is not null, TeamAccountIgnored = Writes(team, AccountKeys) }
-            : null;
+    {
+        if (FromTable(Merge(legacy, team, local), identity) is not { } settings) return null;
+        settings = settings with { Legacy = legacy is not null, TeamAccountIgnored = Writes(team, AccountKeys) };
+        if (settings.IsCloud) return settings;
+        var localSite = local is null ? null : NormalizeSite(Text(local, "site") ?? Text(local, "url"));
+        var spaceSite = NormalizeSite(identity?.JiraSite);
+        return settings with
+        {
+            TrustedServerSite = settings.Site == localSite || settings.Site == spaceSite,
+            TokenVariable = (local is null ? null : Text(local, "token_env")) ?? (spaceSite is null || settings.Site == spaceSite ? identity?.JiraTokenVariable : null),
+        };
+    }
 
     // The legacy table, the team's settings without the account, then the user's, each on top of the one before, key by
     // key; enabled = false in any turns Jira off, and a blank text is as if it were not written. `url` is another name of

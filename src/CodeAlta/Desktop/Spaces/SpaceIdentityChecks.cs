@@ -75,7 +75,7 @@ internal sealed partial class SpaceIdentityChecks : IDisposable
 
     /// <summary>Creates the checks of this machine.</summary>
     internal SpaceIdentityChecks()
-        : this(RunAsync, new HttpClientHandler(), Environment.GetEnvironmentVariable, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), OperatingSystem.IsWindows(),
+        : this(RunAsync, new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }, Environment.GetEnvironmentVariable, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), OperatingSystem.IsWindows(),
             RunShellAsync)
     {
     }
@@ -91,7 +91,7 @@ internal sealed partial class SpaceIdentityChecks : IDisposable
     /// <param name="root">The root of the profile, <c>~/.alta</c>.</param>
     /// <param name="bound">The secrets kept in vaults the host holds; null for a host without them.</param>
     internal SpaceIdentityChecks(string root, IBoundSecretSource? bound)
-        : this(RunAsync, new HttpClientHandler(), SecretReferenceResolver.ForMachine(root, null, bound, "check of the command line tools of a space").Read,
+        : this(RunAsync, new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }, SecretReferenceResolver.ForMachine(root, null, bound, "check of the command line tools of a space").Read,
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), OperatingSystem.IsWindows(), RunShellAsync)
     {
     }
@@ -108,7 +108,7 @@ internal sealed partial class SpaceIdentityChecks : IDisposable
     {
         (_run, _variable, _home, _windows) = (run, variable, home, windows);
         _shell = shell ?? (static (_, _, _) => Task.FromResult(new IdentityToolRun(-1, string.Empty, string.Empty)));
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15), MaxResponseContentBufferSize = JiraServerClient.MaximumResponseBytes };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("CodeAlta");
     }
 
@@ -226,11 +226,18 @@ internal sealed partial class SpaceIdentityChecks : IDisposable
     {
         if (jira is null || jira.IsEmpty) return [new("info", "Each project names its Jira in its .alta/issues.toml.")];
         if (JiraSettings.NormalizeSite(jira.Site) is not { } site) return [new("error", "Write the site of Jira, such as contoso.atlassian.net.")];
-        var token = jira.TokenEnv is { } name ? Text(_variable(name)) : null;
+        var cloud = JiraSettings.IsCloudSite(site);
+        var token = jira.TokenEnv is { } name ? Text(_variable(name)) : cloud ? null : JiraSettings.TokenVariables.Select(variable => Text(_variable(variable))).FirstOrDefault(static t => t is not null);
         if (jira.TokenEnv is { } missing && token is null)
             return [new("error", "The variable " + missing + " is not set in the environment of CodeAlta.")];
         try
         {
+            if (!cloud)
+            {
+                if (token is null) return [new("info", "Set the Jira personal access token in JIRA_API_TOKEN or name its environment variable in the Jira identity.")];
+                var who = await new JiraServerClient(_http, site, token).MyselfAsync(cancellationToken).ConfigureAwait(false);
+                return who.Value is { } account ? [new("ok", $"Signed in to {site} as {account.Email}.")] : [new("error", who.Problem!)];
+            }
             if (token is null || jira.Email is null)
             {
                 using var anonymous = await _http.GetAsync(new Uri($"https://{site}/rest/api/3/serverInfo"), cancellationToken).ConfigureAwait(false);

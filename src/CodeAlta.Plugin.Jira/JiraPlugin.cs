@@ -1,3 +1,4 @@
+using CodeAlta.Catalog.Secrets;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.Logging;
 
@@ -7,7 +8,7 @@ namespace CodeAlta.Plugin.Jira;
 /// Built-in plugin for projects whose issues are in Jira. A project names its Atlassian site and its Jira
 /// project, or several of them, in <c>[jira]</c> of its <c>.alta/issues.toml</c> (see <see cref="JiraSettings"/>); the plugin then lists
 /// and reads their issues for the Issues tab, and gives agents the <c>alta jira</c> commands. Jira is reached
-/// through the Atlassian CLI (<c>acli</c>), which the plugin downloads the first time a project needs it.
+/// through the Atlassian CLI for Cloud and directly through REST v2 for Server / Data Center.
 /// </summary>
 /// <remarks>
 /// The space of a session can give the site, the email and the token variable of its account. The CLI keeps one
@@ -26,6 +27,7 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
     private static readonly TimeSpan AccountLifetime = TimeSpan.FromSeconds(60);
     private readonly Func<string, IJiraCli>? _createCli;
     private readonly Func<string, string?> _environment;
+    private readonly HttpClient _http;
     private readonly SemaphoreSlim _gate = new(1, 1);
     // Held by one use of Jira at a time: the CLI has one login, which a use of another account would switch.
     private readonly SemaphoreSlim _account = new(1, 1);
@@ -41,14 +43,16 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
     }
 
     /// <summary>Initializes the plugin over a CLI and an environment a test gives.</summary>
-    internal JiraPlugin(Func<string, IJiraCli>? createCli, Func<string, string?>? environment)
+    internal JiraPlugin(Func<string, IJiraCli>? createCli, Func<string, string?>? environment, HttpMessageHandler? handler = null)
     {
+        _http = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { MaxResponseContentBufferSize = JiraServerClient.MaximumResponseBytes, Timeout = TimeSpan.FromSeconds(60) };
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("CodeAlta");
         _createCli = createCli;
         _environment = environment ?? Environment.GetEnvironmentVariable;
     }
 
     /// <summary>Gets the Jira of the CLI, once the plugin is initialized.</summary>
-    internal JiraClient Client => _client ?? throw new InvalidOperationException("The Jira plugin is not initialized.");
+    private JiraClient Client => _client ?? throw new InvalidOperationException("The Jira plugin is not initialized.");
 
     /// <inheritdoc />
     public override ValueTask InitializeAsync(CancellationToken cancellationToken = default)
@@ -63,6 +67,7 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
     public override ValueTask DisposeAsync()
     {
         (_cli as IDisposable)?.Dispose();
+        _http.Dispose();
         _gate.Dispose();
         _account.Dispose();
         return base.DisposeAsync();
@@ -83,13 +88,13 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
             return JiraSettings.TrackerProblem(projectPath) is { } problem ? [new JiraProblemTracker(problem)] : [];
         }
 
-        return [new JiraTracker(settings, _client, token => UseAccountAsync(settings, token))];
+        return [new JiraTracker(settings, token => UseAccountAsync(settings, token))];
     }
 
     /// <inheritdoc />
     public async ValueTask<TrackedEventPage?> ReadEventsAsync(string projectPath, string service, TrackedEventKind kind, TimeSpan window, CancellationToken cancellationToken)
     {
-        if (service != "jira" || _client is not { } client) return null;
+        if (service != "jira" || _client is null) return null;
         // An automation works for no session: with the account of the space its runs go to.
         if (JiraSettings.Read(projectPath, await ProjectIdentityAsync(projectPath, cancellationToken).ConfigureAwait(false)) is not { } settings)
             return JiraSettings.TrackerProblem(projectPath) is { } off ? new TrackedEventPage("Jira", string.Empty, []) { Problem = off } : null;
@@ -100,17 +105,17 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
         var minutes = Math.Clamp((int)Math.Ceiling(window.TotalMinutes) + 1, 2, 7 * 24 * 60);
         var field = kind == TrackedEventKind.Created ? "created" : "updated";
         // A project the account does not see is left out: what happens in the others still starts the automation.
-        var (found, _) = await client.SearchAsync(settings, settings.Projects,
+        var (found, _) = await use.Client.SearchAsync(settings, settings.Projects,
             projects => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{JiraClient.Projects(projects)} AND {field} >= -{minutes}m ORDER BY {field} ASC"),
             MaximumEvents, cancellationToken).ConfigureAwait(false);
         if (found.Value is not { } items) return page with { Problem = found.Problem ?? "Jira did not answer." };
         if (kind == TrackedEventKind.Created) return page with { Events = [.. items.Select(static item => new TrackedEvent(item, item.Id))] };
 
-        // A search does not say when an issue changed: each one that did is read for that.
+        // CLI searches omit dates; REST searches return them.
         var events = new List<TrackedEvent>(items.Count);
         foreach (var item in items)
         {
-            var read = (await client.ViewAsync(settings, item.Id, cancellationToken).ConfigureAwait(false)).Value?.Item;
+            var read = item.UpdatedAt is not null ? item : (await use.Client.ViewAsync(settings, item.Id, cancellationToken).ConfigureAwait(false)).Value?.Item;
             if (read?.UpdatedAt is not { } updated) continue;
             // An issue that was only created has not been updated.
             if (read.CreatedAt is { } created && (updated - created).Duration() < TimeSpan.FromSeconds(5)) continue;
@@ -135,7 +140,7 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
     /// <inheritdoc />
     public override IEnumerable<PluginCommandContribution> GetCommands()
     {
-        yield return Command.Shell("jira-sign-in", "Signs in to the Jira of the selected project, in the browser.", SignInCommandAsync) with { Label = "Jira: Sign in" };
+        yield return Command.Shell("jira-sign-in", "Signs in to the Jira of the selected project, with its personal token or (for Cloud) in the browser.", SignInCommandAsync) with { Label = "Jira: Sign in" };
         yield return Command.Shell("jira-status", "Says whether the Jira of the selected project is ready.", StatusCommandAsync) with { Label = "Jira: Status" };
     }
 
@@ -173,13 +178,16 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
     }
 
     /// <summary>
-    /// Makes Jira usable for a project: the CLI is there (downloaded when it is not) and signed in for the site of
-    /// the project, with the API token of the environment when the project has one. The user is told what happens
-    /// the first time, and why when it cannot be done.
+    /// Checks the PAT on a self-hosted site, or ensures the Cloud CLI is installed and signed in.
     /// </summary>
     /// <returns>Null when Jira is ready; otherwise what is missing, and whether signing in is what it takes.</returns>
     internal async ValueTask<(string? Problem, bool NeedsSignIn)> EnsureReadyAsync(JiraSettings settings, CancellationToken cancellationToken)
     {
+        if (!settings.IsCloud)
+        {
+            using var use = await UseServerAccountAsync(settings, true, cancellationToken).ConfigureAwait(false);
+            return (use.Problem, use.NeedsSignIn);
+        }
         if (_cli is not { } cli || _client is not { } client) return ("The Jira plugin is not ready.", false);
         if (IsReady(settings) && cli.IsInstalled) return (null, false);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -237,23 +245,43 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
     }
 
     /// <summary>
-    /// Holds the account of the CLI for one use of Jira, made ready for the site and the account of the settings: the
-    /// use runs its commands, then disposes of what this returns, and no other use switches the account meanwhile.
+    /// Acquires the issue client for this site and account. Only the CLI has a shared login to hold.
     /// </summary>
     /// <returns>The use, with what is missing when Jira is not ready; it is disposed of in every case.</returns>
-    internal async ValueTask<JiraAccountUse> UseAccountAsync(JiraSettings settings, CancellationToken cancellationToken)
+    internal async ValueTask<JiraAccountUse> UseAccountAsync(JiraSettings settings, CancellationToken cancellationToken, bool checkAccount = false)
     {
+        if (!settings.IsCloud) return await UseServerAccountAsync(settings, checkAccount, cancellationToken).ConfigureAwait(false);
         await _account.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var (problem, needsSignIn) = await EnsureReadyAsync(settings, cancellationToken).ConfigureAwait(false);
-            return new JiraAccountUse(_account, problem, needsSignIn);
+            var account = problem is null && checkAccount ? await Client.GetAccountAsync(cancellationToken).ConfigureAwait(false) : null;
+            return new JiraAccountUse(_account, _client, account, problem, needsSignIn);
         }
         catch
         {
             _account.Release();
             throw;
         }
+    }
+
+    private async ValueTask<JiraAccountUse> UseServerAccountAsync(JiraSettings settings, bool checkAccount, CancellationToken cancellationToken)
+    {
+        if (!settings.TrustedServerSite)
+            return new(null, null, null, settings.LocalTrustProblem ?? $"Confirm the HTTPS base URL for {settings.Site} with site or url in [jira] of .alta/local/issues.toml or the Jira identity of the space before sending a personal access token.", true);
+        string? token;
+        if (SecretReferences.TryParseLone(settings.TokenVariable, out var reference) && reference.Kind == SecretReferenceKind.Secret)
+        {
+            var resolver = SecretReferenceResolver.ForMachine(Context.Host.UserDataDirectory, Services.Secrets.Mask, Services.Secrets.BoundSecrets, $"Jira at {settings.Site}");
+            if (!resolver.TryResolve(settings.TokenVariable!, out token, out var why)) return new(null, null, null, why, true);
+        }
+        else token = Token(settings);
+        if (string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl))
+            return new(null, null, null, $"Set a personal access token for {settings.Site} in {settings.TokenVariable ?? "JIRA_API_TOKEN or ATLASSIAN_API_TOKEN"}, or name its variable with token_env in [jira] of .alta/local/issues.toml.", true);
+        Services.Secrets.Mask(token);
+        var client = new JiraServerClient(_http, settings.Site, token);
+        var who = checkAccount ? await client.MyselfAsync(cancellationToken).ConfigureAwait(false) : default;
+        return new(null, client, who.Value, who.Problem, who.NeedsSignIn);
     }
 
     /// <summary>Gets the identity of the work of a session, or of the window for null; the usual one outside a host.</summary>
@@ -265,9 +293,10 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
         return await identities.GetIdentityAsync(string.IsNullOrWhiteSpace(sessionId) ? null : sessionId, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Signs in through the browser, then checks that the account is the one of the site of the project.</summary>
-    internal async Task<string?> SignInWithBrowserAsync(JiraSettings settings, CancellationToken cancellationToken)
+    /// <summary>Checks the server PAT or signs in to Cloud through the browser.</summary>
+    internal async Task<string?> SignInAsync(JiraSettings settings, CancellationToken cancellationToken)
     {
+        if (!settings.IsCloud) return (await EnsureReadyAsync(settings, cancellationToken).ConfigureAwait(false)).Problem;
         // The login of the CLI changes: no other use of Jira runs meanwhile.
         await _account.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -365,6 +394,11 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
         if (JiraSettings.Read(First(context.ProjectPath, context.Workspace.SelectedProjectPath, context.ScopeProjectPath),
                 await IdentityAsync(context.SessionId, cancellationToken).ConfigureAwait(false)) is not { } settings)
             return PluginCommandResult.Message(JiraSettings.Problem(First(context.ProjectPath, context.Workspace.SelectedProjectPath, context.ScopeProjectPath)) ?? JiraSettings.NotConfiguredMessage);
+        if (!settings.IsCloud)
+        {
+            var (problem, _) = await EnsureReadyAsync(settings, cancellationToken).ConfigureAwait(false);
+            return PluginCommandResult.Message(problem ?? $"Jira: signed in to {settings.Site} with the personal access token.");
+        }
         // The CLI asks which site to use once the browser is done: it is run in a terminal of the window, where the user
         // answers it. An application without terminals runs it itself, which is enough for an account of one site.
         if (_cli is { } cli && await cli.EnsureInstalledAsync(() => Notify("Jira: downloading the Atlassian CLI. This takes a moment."), cancellationToken).ConfigureAwait(false) is null
@@ -389,7 +423,7 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
         // The browser takes the time the user takes: the command answers at once, and the result is a notice.
         Tasks.Run("jira-sign-in", async token =>
         {
-            var problem = await SignInWithBrowserAsync(settings, token).ConfigureAwait(false);
+            var problem = await SignInAsync(settings, token).ConfigureAwait(false);
             Notify(problem is null ? $"Jira: signed in to {settings.Site}." : "Jira: " + problem);
         });
         return PluginCommandResult.Message($"Jira: finish the sign-in to {settings.Site} in your browser.");
@@ -403,7 +437,7 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
         lock (_announced) _announced.Clear();
         Invalidate();
         string? problem;
-        using (var use = await UseAccountAsync(settings, cancellationToken).ConfigureAwait(false)) problem = use.Problem;
+        using (var use = await UseAccountAsync(settings, cancellationToken, checkAccount: true).ConfigureAwait(false)) problem = use.Problem;
         var said = problem ?? (settings.HasSeveralProjects
             ? $"Jira is ready: projects {string.Join(", ", settings.Projects)} on {settings.Site}. New issues go to {settings.Project}."
             : $"Jira is ready: project {settings.Project} on {settings.Site}.");
@@ -412,15 +446,18 @@ public sealed class JiraPlugin : PluginBase, IIssueTrackerSource, IIssueEventSou
 }
 
 /// <summary>
-/// One use of the account of the Atlassian CLI (<see cref="JiraPlugin.UseAccountAsync"/>): it holds the account until
-/// it is disposed of, and says what is missing when Jira is not ready.
+/// The client for one operation, or the reason it is unavailable. For Cloud, disposing it releases the CLI login.
 /// </summary>
 internal sealed class JiraAccountUse : IDisposable
 {
     private SemaphoreSlim? _account;
 
-    internal JiraAccountUse(SemaphoreSlim account, string? problem, bool needsSignIn)
-        => (_account, Problem, NeedsSignIn) = (account, problem, needsSignIn);
+    internal JiraAccountUse(SemaphoreSlim? gate, JiraIssueClient? client, JiraAccount? account, string? problem, bool needsSignIn)
+        => (_account, _client, Account, Problem, NeedsSignIn) = (gate, client, account, problem, needsSignIn);
+
+    private readonly JiraIssueClient? _client;
+    internal JiraIssueClient Client => _client ?? throw new InvalidOperationException("The Jira account is not ready.");
+    internal JiraAccount? Account { get; }
 
     /// <summary>Gets what is missing for Jira to be used; null when it is ready.</summary>
     public string? Problem { get; }

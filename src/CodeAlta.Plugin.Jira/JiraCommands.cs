@@ -31,7 +31,7 @@ internal static class JiraCommands
         Help(command,
             "The project names its Jira in `.alta/issues.toml`: `[jira]` with `site` (example.atlassian.net) and `project` (the key, such as ALTA); `email` and `token_env`, which are the user's, go in `[jira]` of `.alta/local/issues.toml`. `[plugins.jira]` of `.alta/config.toml` is still read while `[jira]` of `.alta/issues.toml` names no `site`, `url`, `project` or `projects`.",
             "A project whose issues are in several Jira projects adds `projects` (other keys): their issues are listed together, and `project` is where a new issue goes.",
-            "Jira is reached through the Atlassian CLI, which CodeAlta downloads and signs in when it is first needed.",
+            "Jira Cloud uses the Atlassian CLI. Server / Data Center uses its HTTPS REST API and a personal access token.",
             "To list and read the issues, use `alta issue list` and `alta issue show`: they answer for Jira as for every other tracker.",
             "An issue is named by its key: `ALTA-12`. The number alone names an issue of the project (of `project`, when there are several).",
             "Examples: `alta jira status`; `alta jira create --type Bug --summary \"The list loses its place\" --stdin`; `alta jira comment ALTA-12 --stdin`; "
@@ -41,14 +41,14 @@ internal static class JiraCommands
 
     private static Command Status(JiraPlugin plugin, PluginAltaCommandContext context)
     {
-        var command = Leaf("status", "Say whether the Jira of the project is ready: the CLI, the account, the site and the project.");
+        var command = Leaf("status", "Check the account and site of the project's Jira.");
         command.Add(async (_, _) =>
         {
             if (await SettingsAsync(plugin, context).ConfigureAwait(false) is not { } settings) return NotConfigured(context);
             plugin.Invalidate();
-            using var use = await plugin.UseAccountAsync(settings, context.CancellationToken).ConfigureAwait(false);
+            using var use = await plugin.UseAccountAsync(settings, context.CancellationToken, checkAccount: true).ConfigureAwait(false);
             var (problem, needsSignIn) = (use.Problem, use.NeedsSignIn);
-            var account = problem is null ? await plugin.Client.GetAccountAsync(context.CancellationToken).ConfigureAwait(false) : null;
+            var account = use.Account;
             Write(context, new { type = "alta.jira.status", version = 1, correlationId = context.CorrelationId, ready = problem is null, site = settings.Site, project = settings.Project,
                 projects = settings.Projects, account = account?.Email, signIn = account?.Kind, problem, needsSignIn = needsSignIn ? true : (bool?)null,
                 note = settings.Note });
@@ -59,12 +59,12 @@ internal static class JiraCommands
 
     private static Command Login(JiraPlugin plugin, PluginAltaCommandContext context)
     {
-        var command = Leaf("login", "Sign in to the Jira of the project in the browser of the user. It waits until the user finished, five minutes at most.");
+        var command = Leaf("login", "Check the personal access token for Server / Data Center, or sign in to Jira Cloud in the browser (five minutes at most).");
         Help(command, "With an API token in the environment (JIRA_API_TOKEN and JIRA_EMAIL, or the variable `token_env` names) no browser is needed: `alta jira status` signs in by itself.");
         command.Add(async (_, _) =>
         {
             if (await SettingsAsync(plugin, context).ConfigureAwait(false) is not { } settings) return NotConfigured(context);
-            if (await plugin.SignInWithBrowserAsync(settings, context.CancellationToken).ConfigureAwait(false) is { } problem) return Fail(context, "jira.signInFailed", problem);
+            if (await plugin.SignInAsync(settings, context.CancellationToken).ConfigureAwait(false) is { } problem) return Fail(context, "jira.signInFailed", problem);
             Write(context, new { type = "alta.jira.signedIn", version = 1, correlationId = context.CorrelationId, site = settings.Site });
             return 0;
         });
@@ -95,7 +95,7 @@ internal static class JiraCommands
                 return Fail(context, "usage.unknownProject", $"--jira-project names no Jira project of this project. {(settings.HasSeveralProjects ? "Its Jira projects are" : "Its Jira project is")} {string.Join(", ", settings.Projects)}.", Usage);
             using var use = await plugin.UseAccountAsync(settings, context.CancellationToken).ConfigureAwait(false);
             if (Refused(context, use) is { } refused) return refused;
-            var created = await plugin.Client.CreateAsync(project, string.IsNullOrWhiteSpace(type) ? "Task" : type.Trim(), summary.Trim(), body?.Trim(), labels, context.CancellationToken).ConfigureAwait(false);
+            var created = await use.Client.CreateAsync(project, string.IsNullOrWhiteSpace(type) ? "Task" : type.Trim(), summary.Trim(), body?.Trim(), labels, context.CancellationToken).ConfigureAwait(false);
             if (created.Value is not { } key) return Fail(context, "jira.failed", created.Problem ?? "Jira did not create the issue.");
             Write(context, new { type = "alta.jira.created", version = 1, correlationId = context.CorrelationId, key, url = settings.BrowseUrl(key), project });
             return 0;
@@ -111,10 +111,10 @@ internal static class JiraCommands
         command.Add("<key>", "The key of the issue.", value => key = value);
         command.Add("body=", "The comment, as plain text. Prefer --stdin for several lines.", value => body = value);
         command.Add("stdin", "Read the comment from stdin.", value => stdin = value is not null);
-        command.Add((_, _) => Change(plugin, context, key, "alta.jira.commented", async (issue, token) =>
+        command.Add((_, _) => Change(plugin, context, key, "alta.jira.commented", async (client, issue, token) =>
         {
             var text = (stdin ? await context.Stdin.ReadToEndAsync(token).ConfigureAwait(false) : body)?.Trim();
-            return string.IsNullOrEmpty(text) || text.Length > MaximumBody ? "A comment of at most 32,768 characters is required: --body or --stdin." : await plugin.Client.CommentAsync(issue, text, token).ConfigureAwait(false);
+            return string.IsNullOrEmpty(text) || text.Length > MaximumBody ? "A comment of at most 32,768 characters is required: --body or --stdin." : await client.CommentAsync(issue, text, token).ConfigureAwait(false);
         }));
         return command;
     }
@@ -125,8 +125,8 @@ internal static class JiraCommands
         var command = Leaf("transition", "Move an issue to a status of its workflow, such as \"In Progress\" or \"Done\". Only when the user asks for it.");
         command.Add("<key>", "The key of the issue.", value => key = value);
         command.Add("<status>", "The name of the status.", value => status = value);
-        command.Add((_, _) => Change(plugin, context, key, "alta.jira.transitioned", (issue, token) =>
-            string.IsNullOrWhiteSpace(status) ? Task.FromResult<string?>("A status is required.") : plugin.Client.TransitionAsync(issue, status.Trim(), token), status?.Trim()));
+        command.Add((_, _) => Change(plugin, context, key, "alta.jira.transitioned", (client, issue, token) =>
+            string.IsNullOrWhiteSpace(status) ? Task.FromResult<string?>("A status is required.") : client.TransitionAsync(issue, status.Trim(), token), status?.Trim()));
         return command;
     }
 
@@ -135,19 +135,19 @@ internal static class JiraCommands
         string? key = null, assignee = null;
         var command = Leaf("assign", "Assign an issue: an email, or `@me` for the account that is signed in. Only when the user asks for it.");
         command.Add("<key>", "The key of the issue.", value => key = value);
-        command.Add("<assignee>", "An email, an account id, or @me.", value => assignee = value);
-        command.Add((_, _) => Change(plugin, context, key, "alta.jira.assigned", (issue, token) =>
-            string.IsNullOrWhiteSpace(assignee) ? Task.FromResult<string?>("An assignee is required.") : plugin.Client.AssignAsync(issue, assignee.Trim(), token), assignee?.Trim()));
+        command.Add("<assignee>", "An email, a Jira username (Cloud: account id), or @me.", value => assignee = value);
+        command.Add((_, _) => Change(plugin, context, key, "alta.jira.assigned", (client, issue, token) =>
+            string.IsNullOrWhiteSpace(assignee) ? Task.FromResult<string?>("An assignee is required.") : client.AssignAsync(issue, assignee.Trim(), token), assignee?.Trim()));
         return command;
     }
 
-    private static async ValueTask<int> Change(JiraPlugin plugin, PluginAltaCommandContext context, string? key, string type, Func<string, CancellationToken, Task<string?>> change, string? value = null)
+    private static async ValueTask<int> Change(JiraPlugin plugin, PluginAltaCommandContext context, string? key, string type, Func<JiraIssueClient, string, CancellationToken, Task<string?>> change, string? value = null)
     {
         if (await SettingsAsync(plugin, context).ConfigureAwait(false) is not { } settings) return NotConfigured(context);
         if (Key(settings, key) is not { } issue) return Fail(context, "usage.missingKey", "An issue key is required, such as " + settings.Project + "-12.", Usage);
         using var use = await plugin.UseAccountAsync(settings, context.CancellationToken).ConfigureAwait(false);
         if (Refused(context, use) is { } refused) return refused;
-        if (await change(issue, context.CancellationToken).ConfigureAwait(false) is { } problem) return Fail(context, "jira.failed", problem);
+        if (await change(use.Client, issue, context.CancellationToken).ConfigureAwait(false) is { } problem) return Fail(context, "jira.failed", problem);
         Write(context, new { type, version = 1, correlationId = context.CorrelationId, key = issue, url = settings.BrowseUrl(issue), value });
         return 0;
     }

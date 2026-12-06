@@ -4,7 +4,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>Built-in Jira plugin for CodeAlta: the issues of a Jira project, through the Atlassian CLI.</Description>
+    <Description>Built-in Jira plugin for CodeAlta: the issues of a Jira project, through the Atlassian CLI or the Server / Data Center REST API.</Description>
     <Authors>Alexandre Mutel</Authors>
     <PackageTags>codealta;plugin;jira;atlassian;issues;agentic;ai</PackageTags>
     <PackageProjectUrl>https://github.com/xoofx/CodeAlta</PackageProjectUrl>
