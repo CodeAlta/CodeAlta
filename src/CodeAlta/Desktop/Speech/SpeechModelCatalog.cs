@@ -88,7 +88,7 @@ internal static class SpeechModelCatalog
     /// The version of sherpa-onnx: of the managed wrapper the project references and of the native libraries
     /// downloaded here. They are built from the same structures and change together.
     /// </summary>
-    public const string EngineVersion = "2.0.2";
+    public const string EngineVersion = "2.0.3";
 
     /// <summary>Gets the preset models, the default first.</summary>
     public static IReadOnlyList<SpeechModelDefinition> Presets { get; } =
@@ -139,12 +139,12 @@ internal static class SpeechModelCatalog
 
     private static readonly FrozenDictionary<string, SpeechEngineDefinition> Engines = new SpeechEngineDefinition[]
     {
-        new("win-x64", 8676237, "5bfc835fa88267b88fd6c75ab4ba84c97dd6ec9a5922ffe3969432add5efefb8", ["onnxruntime.dll", "sherpa-onnx-c-api.dll"]),
-        new("win-arm64", 8275742, "0381e40f2bb9016c3ba96699e86fdf4c8efbe99f24e75a014251be97c0204d87", ["onnxruntime.dll", "sherpa-onnx-c-api.dll"]),
-        new("osx-x64", 11349595, "64730572d65fe98cdc7df3e1df3b6813b59801167ad59114dcd266aaf3a39d21", ["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"]),
-        new("osx-arm64", 10133890, "299d2c4d7a3db4949a2cc4643186ab36f9c3d9a78d9c753f94a944ab22eb1b26", ["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"]),
-        new("linux-x64", 11080270, "fefba8f18650c6d89dfca394f29eff7ac615109bff502620a17231ea2d2f1dc0", ["libonnxruntime.so", "libsherpa-onnx-c-api.so"]),
-        new("linux-arm64", 13904377, "4398eaa04a92315da1c9e3020cbf1308deb88a7c62b4a8e945b060824b50cc5a", ["libonnxruntime.so", "libsherpa-onnx-c-api.so"]),
+        new("win-x64", 8691737, "81700a55c167e09500ee0f528bfc333e97f052faffe58bc8be78779ad90dc3cf", ["onnxruntime.dll", "sherpa-onnx-c-api.dll"]),
+        new("win-arm64", 8276701, "a7cc90b3365da66eb2cbf9d7249d7fe170a60b85329ceba3f19099307039589d", ["onnxruntime.dll", "sherpa-onnx-c-api.dll"]),
+        new("osx-x64", 11361753, "32ac378f24aea9ff7011f33c5504dacfb88a5c5c49013ab43aec9d4faa9e9456", ["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"]),
+        new("osx-arm64", 10147091, "2e4496308379301ea3b652729cfc0678e945a93005332b485bff4cc9ef259955", ["libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib"]),
+        new("linux-x64", 11096070, "37b89343871d7da3d508488e88e15cd8064f3d205808ed3b2753afe830546378", ["libonnxruntime.so", "libsherpa-onnx-c-api.so"]),
+        new("linux-arm64", 13913805, "5dc2b3638f524c3d6957e7f86fdd547bfcd52f99bd4607e82d2841713f095fc3", ["libonnxruntime.so", "libsherpa-onnx-c-api.so"]),
     }.ToFrozenDictionary(static engine => engine.RuntimeIdentifier, StringComparer.Ordinal);
 
     /// <summary>Gets the runtime identifiers the engine exists for.</summary>

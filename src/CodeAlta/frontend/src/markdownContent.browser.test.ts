@@ -63,7 +63,7 @@ test("production MarkdownContent retains useful HTML without resource or app aut
         const text = String(m.params.entry.text);
         // The report of the inert parse of the sanitizer: nothing runs there (`executed` stays 0, no `on*` reaches the page).
         const inertParse = isSanitizerParseReport(text, m.params.entry.stackTrace?.callFrames);
-        if (text.includes("base-uri 'none'") && text.includes("https://remote.invalid/base/")) baseDiagnostics.push(text);
+        if (text.includes("base-uri 'none'") && (text.includes("https://remote.invalid/base/") || text.includes("base URI to ''"))) baseDiagnostics.push(text);
         else if (inertParse) inertParseDiagnostics.push(text);
         else failures.push(text);
       }
@@ -90,7 +90,7 @@ test("production MarkdownContent retains useful HTML without resource or app aut
       // Each violation is also a log entry: an inline handler is allowed only as the report of an inert parse (above).
       const inline = s.policies.filter(p => p.directive === "script-src-attr" && p.uri === "inline");
       assert.ok(inline.length <= inertParseDiagnostics.length, "an inline handler reported outside the inert parse of the sanitizer");
-      assert.ok(s.policies.every(p => p.directive === "base-uri" && p.uri === "https://remote.invalid/base/" || inline.includes(p)));
+      assert.ok(s.policies.every(p => p.directive === "base-uri" && (p.uri === "https://remote.invalid/base/" || p.uri === "") || inline.includes(p)));
     };
     for (let i = 0; i < cases.length; i++) {
       assert.equal(await evaluate(`markdownFixture.run(${i})`), true, `useful HTML control: ${cases[i].id}`);

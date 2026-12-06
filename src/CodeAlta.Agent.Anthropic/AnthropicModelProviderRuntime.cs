@@ -325,7 +325,12 @@ public sealed class AnthropicModelProviderRuntime : IAgentModelProviderRuntime
                 case global::Anthropic.Exceptions.AnthropicApiException api:
                     return ClassifyError((int)api.StatusCode, api.ResponseBody ?? api.Message);
                 case global::Anthropic.Exceptions.AnthropicSseException sse:
-                    return ClassifyError(status: null, sse.Message) ?? new AgentFailureInfo(AgentFailureKind.Other);
+                    var sseBody = sse.Body.ValueKind is not JsonValueKind.Undefined and not JsonValueKind.Null
+                        ? sse.Body.GetRawText()
+                        : null;
+                    return (sseBody is not null ? ClassifyError(status: null, sseBody) : null)
+                        ?? ClassifyError(status: null, sse.Message)
+                        ?? new AgentFailureInfo(AgentFailureKind.Other);
                 case global::Anthropic.Exceptions.AnthropicIOException:
                     return new AgentFailureInfo(AgentFailureKind.Unavailable);
             }

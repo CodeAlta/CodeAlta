@@ -141,4 +141,16 @@ public sealed class AnthropicFailureClassificationTests
     [DataRow("""SSE error returned from server: '{"type":"error","error":{"type":"invalid_request_error","message":"Bad."}}'""", AgentFailureKind.Other)]
     public void AnErrorInTheStream_HasTheKindOfItsType(string message, AgentFailureKind expected)
         => Assert.AreEqual(expected, AnthropicModelProviderRuntime.ClassifyFailure(new AnthropicSseException(message))?.Kind);
+
+    [TestMethod]
+    public void AnErrorInTheStream_ClassifiesFromStructuredBody_WhenMessageOmitsCode()
+    {
+        using var body = System.Text.Json.JsonDocument.Parse("""{"type":"error","error":{"type":"invalid_request_error","code":"model_not_supported","message":"The requested model is not supported."}}""");
+        var exception = new AnthropicSseException("SSE error returned from server: The requested model is not supported.")
+        {
+            Body = body.RootElement.Clone(),
+        };
+
+        Assert.AreEqual(AgentFailureKind.ModelUnavailable, AnthropicModelProviderRuntime.ClassifyFailure(exception)?.Kind);
+    }
 }
