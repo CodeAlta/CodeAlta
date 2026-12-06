@@ -68,7 +68,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactTypesCommand(context));
         group.Add(CreateArtifactListCommand(context));
         group.Add(CreateArtifactShowCommand(context));
-        if (context.Services.Get<IAltaArtifactView>() is not null || context.Services.Get<ArtifactBrowserServer>() is not null) group.Add(CreateArtifactOpenCommand(context));
+        if (ShowsArtifacts(context.Services)) group.Add(CreateArtifactOpenCommand(context));
         if (context.Services.Get<IAltaArtifactLiveViews>() is not null) group.Add(CreateArtifactViewCommand(context));
         group.Add(CreateArtifactCreateCommand(context));
         group.Add(CreateArtifactRemixCommand(context));
@@ -165,6 +165,11 @@ internal sealed partial class BuiltInAltaCommandContributor
     // Where a host can show an artifact: the policy of the command is added where the command is (see the policies of the root).
     private static readonly AltaCommandPolicy ArtifactOpenPolicy = Read("artifact open", requiresRuntime: false, supportsCatalogOnlyContext: true);
 
+    // Whether the host shows an artifact: in its window, in the web browser of its computer, or to the people who follow
+    // its sessions from another computer (the previews of its sessions).
+    private static bool ShowsArtifacts(IServiceProvider services)
+        => services.Get<IAltaArtifactView>() is not null || services.Get<ArtifactBrowserServer>() is not null || services.Get<SessionPreviews>() is not null;
+
     private static readonly AltaCommandPolicy[] ArtifactViewPolicies =
     [
         Read("artifact view list", requiresRuntime: false, supportsCatalogOnlyContext: true),
@@ -181,8 +186,13 @@ internal sealed partial class BuiltInAltaCommandContributor
         string? timeoutRaw = null;
         var window = context.Services.Get<IAltaArtifactView>() is not null;
         var liveViews = context.Services.Get<IAltaArtifactLiveViews>() is not null;
-        var command = Leaf("open", window ? "Show an artifact to the user, in a tab of the CodeAlta window." : "Show an artifact to the user, in the web browser of this computer.");
-        command.Add("<ref>", window ? "Artifact id, key, project id or slug, or folder path; or the path of a plain `.html` file of a project." : "Artifact id, key, project id or slug, or folder path.", value => reference = value);
+        var previews = context.Services.Get<SessionPreviews>() is not null;
+        // A host with neither a window nor a browser of its own shows an artifact to who follows the session from elsewhere.
+        var elsewhere = previews && !window && context.Services.Get<ArtifactBrowserServer>() is null;
+        var command = Leaf("open", window ? "Show an artifact to the user, in a tab of the CodeAlta window."
+            : elsewhere ? "Show an artifact to the user, who opens it from the computer they follow this session on."
+            : "Show an artifact to the user, in the web browser of this computer.");
+        command.Add("<ref>", window || elsewhere ? "Artifact id, key, project id or slug, or folder path; or the path of a plain `.html` file of a project." : "Artifact id, key, project id or slug, or folder path.", value => reference = value);
         if (window && context.Services.Get<ArtifactBrowserServer>() is not null)
             command.Add("browser", "Show it in the web browser of this computer instead of a tab of the window.", value => browser = value is not null);
         if (window && liveViews)
@@ -195,6 +205,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             "The page of the artifact is shown in a frame of its own, which reaches nothing of what shows it. Showing an artifact trusts nothing of it: the code of a copy that came from outside does not run, and its page reaches no network.",
             "In the browser, CodeAlta serves the page from this computer only (`url` of the answer), for as long as it runs; the page keeps nothing from one visit to the next. A copy that came from outside the projects is not given to a browser (`artifact.fromOutside`): it is shown in the window.",
             .. window ? new[] { "A plain `.html` file of a project is shown in a tab the same way, read only: it is no artifact, has no review, and nothing of it is exported; its page reaches no network." } : [],
+            .. previews ? new[] { "What a session shows is also kept as a preview of the session (`preview` of the answer): a person who follows the session from another computer opens it there with **Open preview**, in the browser of that computer, served by this machine for as long as it runs. A copy that came from outside the projects is not kept." } : [],
             "Example: `alta artifact open q4-metrics`."]);
         return command;
     }
@@ -204,36 +215,45 @@ internal sealed partial class BuiltInAltaCommandContributor
         const string CommandPath = "alta artifact open";
         var view = context.Services.Get<IAltaArtifactView>();
         var server = context.Services.Get<ArtifactBrowserServer>();
-        if (view is null && server is null)
+        if (!ShowsArtifacts(context.Services))
         {
             AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "service.unavailable", AltaExitCodes.ServiceUnavailable, "Nothing of this host shows an artifact.");
             return AltaExitCodes.ServiceUnavailable;
         }
 
-        // A plain HTML file is no artifact: the window shows it as a page of its own, when it is a file of a project.
-        // One that is not is what any reference that names nothing is: this command does not say what files exist elsewhere.
-        if (view is not null && !browser && PlainDocumentOf(context, reference) is { } document && await ProjectOfDocumentAsync(context, document).ConfigureAwait(false) is { } holder)
+        // A plain HTML file is no artifact: the window shows it as a page of its own, when it is a file of a project, and
+        // a host without a window keeps it as a preview of the session. One that is not is what any reference that names
+        // nothing is: this command does not say what files exist elsewhere.
+        if ((view is not null || server is null) && !browser && PlainDocumentOf(context, reference) is { } document
+            && await ProjectOfDocumentAsync(context, document).ConfigureAwait(false) is { } holder)
         {
-            if (document.Length > IAltaArtifactView.MaximumFolderLength)
+            if (view is not null)
             {
-                return UsageError(context, "artifact.pathTooLong", $"The path of this file has more than {IAltaArtifactView.MaximumFolderLength} characters: a tab of the window cannot name it.", CommandPath);
+                if (document.Length > IAltaArtifactView.MaximumFolderLength)
+                {
+                    return UsageError(context, "artifact.pathTooLong", $"The path of this file has more than {IAltaArtifactView.MaximumFolderLength} characters: a tab of the window cannot name it.", CommandPath);
+                }
+
+                if (!view.Show(document, Path.GetFileName(document), holder.Id, context.Caller.SourceSessionId))
+                {
+                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
+                        "No window of CodeAlta is there to show the file.", CommandPath);
+                    return AltaExitCodes.ServiceUnavailable;
+                }
             }
 
-            if (!view.Show(document, Path.GetFileName(document), holder.Id, context.Caller.SourceSessionId))
-            {
-                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
-                    "No window of CodeAlta is there to show the file.", CommandPath);
-                return AltaExitCodes.ServiceUnavailable;
-            }
-
-            AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+            var kept = KeepPreview(context, Path.GetDirectoryName(document)!, Path.GetFileName(document), Path.GetFileName(document));
+            if (view is null && kept is null) return NoPreview(context, CommandPath);
+            var opened = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["type"] = "alta.artifact.opened",
                 ["version"] = 1,
                 ["correlationId"] = context.CorrelationId,
                 ["document"] = document,
-                ["shownIn"] = "window",
-            });
+                ["shownIn"] = view is not null ? "window" : "preview",
+            };
+            if (kept is not null) opened["preview"] = kept.Id;
+            AltaJsonlWriter.WriteRecord(context.Stdout, opened);
             return AltaExitCodes.Success;
         }
 
@@ -289,25 +309,56 @@ internal sealed partial class BuiltInAltaCommandContributor
                 return AltaExitCodes.PolicyDenied;
             }
 
-            Uri address;
-            try
+            if (server is null)
             {
-                address = server!.Show(target.Folder);
+                // Neither a window nor a browser here: the preview of the session is how the artifact is shown.
+                record["shownIn"] = "preview";
             }
-            catch (Exception exception) when (exception is System.Net.HttpListenerException or ObjectDisposedException)
+            else
             {
-                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable, "The page could not be served on this computer.", CommandPath);
-                return AltaExitCodes.ServiceUnavailable;
-            }
+                Uri address;
+                try
+                {
+                    address = server.Show(target.Folder);
+                }
+                catch (Exception exception) when (exception is System.Net.HttpListenerException or ObjectDisposedException)
+                {
+                    AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable, "The page could not be served on this computer.", CommandPath);
+                    return AltaExitCodes.ServiceUnavailable;
+                }
 
-            record["shownIn"] = "browser";
-            record["url"] = address.AbsoluteUri;
-            // The address is given also when no browser opened: the user opens it.
-            record["launched"] = server.Launcher(address);
+                record["shownIn"] = "browser";
+                record["url"] = address.AbsoluteUri;
+                // The address is given also when no browser opened: the user opens it.
+                record["launched"] = server.Launcher(address);
+            }
         }
 
+        // A browser of another computer is given what a browser of this one is: an artifact whose manifest reads, and no
+        // copy that came from outside the projects.
+        var preview = read.Manifest is not null && read.State != ArtifactManifestState.Invalid && ArtifactBrowserServer.Shows(IsOfProject(target), target.Scratch)
+            ? KeepPreview(context, target.Folder, null, read.Manifest.Card?.Title is { Length: > 0 } title ? title : Path.GetFileName(target.Folder))
+            : null;
+        if (preview is not null) record["preview"] = preview.Id;
+        else if (view is null && server is null) return NoPreview(context, CommandPath);
         AltaJsonlWriter.WriteRecord(context.Stdout, record);
         return AltaExitCodes.Success;
+    }
+
+    // What a session showed is kept as its preview, for the people who follow it from another computer: a plain document
+    // when it is one a page may load. Nothing is kept on a host that keeps none, nor for a command no session calls.
+    private static SessionPreview? KeepPreview(AltaCommandContext context, string folder, string? document, string title)
+    {
+        if (context.Services.Get<SessionPreviews>() is not { } previews || context.Caller.SourceSessionId is not { Length: > 0 } session) return null;
+        if (document is not null && ArtifactContent.Resolve(folder, document, plain: true) is not { IsDocument: true }) return null;
+        return previews.Show(session, folder, document, title);
+    }
+
+    private static int NoPreview(AltaCommandContext context, string commandPath)
+    {
+        AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
+            "This machine has no window and no browser: it shows an artifact as a preview of the session that asks, and no session asks, or this is not a page a browser may load.", commandPath);
+        return AltaExitCodes.ServiceUnavailable;
     }
 
     // The project a plain document is a file of, as the window decides it too (ArtifactPlaces.IsProjectFolder): the

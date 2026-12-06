@@ -623,6 +623,57 @@ public sealed partial class AltaSpaceCommandsTests
     }
 
     [TestMethod]
+    public async Task Artifact_WhatASessionShows_IsKeptAsItsPreview_ForWhoFollowsItFromAnotherComputer()
+    {
+        // A machine with neither a window nor a browser: the preview of the session is how the artifact is shown.
+        using var node = await Fixture.CreateAsync(artifacts: true, window: false, previews: true);
+        var contoso = await node.AddProjectAsync("contoso");
+        var folder = node.Single(await node.OkAsync(["artifact", "create", "report", "--type", "page", "--project", contoso.Slug, "--title", "Q4 report", "--stdin"], stdin: PageInput),
+            "alta.artifact.created").GetProperty("path").GetString()!;
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+
+        var opened = node.Single(await node.OkAsync(["artifact", "open", "report"], caller: session), "alta.artifact.opened");
+        var kept = node.Previews!.Of("session-1").Single();
+        Assert.AreEqual(("preview", kept.Id), (opened.GetProperty("shownIn").GetString(), opened.GetProperty("preview").GetString()));
+        Assert.AreEqual((Path.GetFullPath(folder), null, "Q4 report"), (kept.Folder, kept.Document, kept.Title));
+        // Shown again, it is the same preview: a page opened elsewhere goes on.
+        Assert.AreEqual(kept.Id, node.Single(await node.OkAsync(["artifact", "open", "report"], caller: session), "alta.artifact.opened").GetProperty("preview").GetString());
+
+        // A plain HTML file of a project is kept as the page it is.
+        var plain = Path.Combine(contoso.ProjectPath, "notes.html");
+        File.WriteAllText(plain, "<h1>Notes</h1>");
+        var file = node.Single(await node.OkAsync(["artifact", "open", plain], caller: session), "alta.artifact.opened");
+        Assert.AreEqual("preview", file.GetProperty("shownIn").GetString());
+        var page = node.Previews.Find(file.GetProperty("preview").GetString())!;
+        Assert.AreEqual((Path.GetFullPath(contoso.ProjectPath), "notes.html"), (page.Folder, page.Document));
+
+        // A preview belongs to a session: a command no session calls shows nothing on such a machine.
+        await node.FailsAsync(AltaExitCodes.ServiceUnavailable, "view.unavailable", "artifact", "open", "report");
+        // A copy that came from outside the projects is not given to a browser of another computer either.
+        var outside = Path.Combine(node.Root, "downloads", "report");
+        Directory.CreateDirectory(outside);
+        foreach (var name in new[] { "artifact.json", "index.html" }) File.Copy(Path.Combine(folder, name), Path.Combine(outside, name));
+        var refused = await node.RunAsync(["artifact", "open", outside], caller: session);
+        Assert.AreEqual((AltaExitCodes.PolicyDenied, "artifact.fromOutside"), (refused.ExitCode, node.Single(refused, "alta.error").GetProperty("code").GetString()));
+        Assert.AreEqual(2, node.Previews.Of("session-1").Count);
+
+        // With a window, the artifact is shown in its tab, and kept as a preview too; a copy from outside is shown, not kept.
+        using var desktop = await Fixture.CreateAsync(artifacts: true, previews: true);
+        var fabrikam = await desktop.AddProjectAsync("fabrikam");
+        var made = desktop.Single(await desktop.OkAsync(["artifact", "create", "report", "--type", "page", "--project", fabrikam.Slug, "--stdin"], stdin: PageInput), "alta.artifact.created")
+            .GetProperty("path").GetString()!;
+        var agent = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = fabrikam.Id };
+        var shown = desktop.Single(await desktop.OkAsync(["artifact", "open", "report"], caller: agent), "alta.artifact.opened");
+        Assert.AreEqual(("window", desktop.Previews!.Of("session-2").Single().Id), (shown.GetProperty("shownIn").GetString(), shown.GetProperty("preview").GetString()));
+        var copy = Path.Combine(desktop.Root, "downloads", "report");
+        Directory.CreateDirectory(copy);
+        foreach (var name in new[] { "artifact.json", "index.html" }) File.Copy(Path.Combine(made, name), Path.Combine(copy, name));
+        var window = desktop.Single(await desktop.OkAsync(["artifact", "open", copy], caller: agent), "alta.artifact.opened");
+        Assert.IsFalse(window.TryGetProperty("preview", out _));
+        Assert.AreEqual(1, desktop.Previews.Of("session-2").Count);
+    }
+
+    [TestMethod]
     public async Task Artifact_ACommandShowsAnArtifactInTheBrowser_WhereThereIsNoWindowOrWhenAsked()
     {
         // With a window: the tab, unless the browser is asked for.
