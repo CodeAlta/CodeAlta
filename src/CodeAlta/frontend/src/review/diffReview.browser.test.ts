@@ -478,14 +478,15 @@ test("the review of the changes is written and shown in the diffs of the Changes
       // The file is cut to twenty lines: the comment is drawn on the last one, and is written there.
       await evaluate(`${f}.play({ cut: { "b.txt": 20 } })`);
       await clickOn(`${panel}.querySelector(".changes-refresh")`);
-      await until(`${f}.shownText("new")?.lines === 21`, `${f}.shownText("new")`, testLimit(10_000));
+      // Wait for both the shorter text and Monaco's new diff comparison (which removes the collapsed 1..46 region at the top).
+      await until(`${f}.shownText("new")?.lines === 21 && JSON.stringify(${f}.lineChanges()) === "[3]"`, `[${f}.shownText("new"), ${f}.lineChanges()]`, testLimit(10_000));
       await are(["Comment on line 20 of b.txt", "On a line that goes"]);
       await under("new", null, 20);
       assert.equal(await value(writing), "[false,true]");
       await clickOn(box("Comment on line 20 of b.txt"));
       await until(`document.activeElement === ${box("Comment on line 20 of b.txt")}`, active);
       await key("Enter", ctrl);
-      await until(`!!${threadWith("On a line that goes")}`);
+      await until(`!!${threadWith("On a line that goes")} && !!${panel}.querySelector('.changes-diff .review-zone [data-thread-id="' + ${threadWith("On a line that goes")}.id + '"]')`);
       assert.deepEqual(await placeOf("On a line that goes"), ["b.txt", "new", 20, 20]);
       await are();
       // Let Monaco redraw after closing the composer and inserting the saved card before measuring line 5.

@@ -235,6 +235,10 @@ Object.assign(window, { diffReviewFixture: {
     const model = diff?.getModel();
     return !!model && model.modified.getLineContent(1) === `${file} line 1` && diff!.getLineChanges() !== null;
   },
+  /** The modified start lines of the diff changes of the Changes tab, or null while no comparison is ready. */
+  lineChanges() {
+    return panelDiff()?.getLineChanges()?.map(change => change.modifiedStartLineNumber) ?? null;
+  },
   /** The top of a line of a side in the page, or null when the line is not drawn (hidden, or out of the view). */
   lineTop(side: DiffSide, line: number) {
     const editor = editorOf(side), position = editor.getScrolledVisiblePosition({ lineNumber: line, column: 1 });
