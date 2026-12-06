@@ -157,8 +157,7 @@ const fixture = {
     return asked;
   },
   /**
-   * The pane of the session leaves and comes back, as it does when the window shows another space: out of sight
-   * (`hidden`), as the pane that sends the queued prompts of a session without a tab, or shown again.
+   * Unmount the workspace as on a space switch. mount(true) starts only the queue handler.
    */
   unmount() { app.render(null); },
   /**
@@ -197,19 +196,20 @@ function Composer(composer: ComponentProps<typeof OwnedSessionPanel>) {
     onSideQuestions: () => { if (sideQuestions.isOpen(sessionId)) sideQuestions.close(sessionId); else sideQuestions.list(sessionId); } });
 }
 // The workspace of the session: the panels over its timeline, among them the slot where the composer shows its shell commands.
-function Workspace({ hidden }: { hidden: boolean }) {
+function Workspace() {
   const [shellSlot, setShellSlot] = useState<HTMLDivElement | null>(null);
   return createElement("div", { className: "session-workspace" },
-    createElement("div", { className: "session-timeline-area" }, createElement(StrictMode, null, createElement(SideQuestionPanel, { store: sideQuestions, sessionId, active: !hidden })),
+    createElement("div", { className: "session-timeline-area" }, createElement(StrictMode, null, createElement(SideQuestionPanel, { store: sideQuestions, sessionId, active: true })),
       createElement("div", { className: "shell-command-slot", ref: setShellSlot })),
     createElement("div", { className: "composer-region" }, createElement(ProjectReferenceContext.Provider, { value: references },
-      createElement(Composer, { ...props, observing: !hidden, active: !hidden,
+      createElement(Composer, { ...props,
         shellCommands, shellSlot, onShellPanel: () => sideQuestions.close(sessionId) } as ComponentProps<typeof OwnedSessionPanel>))));
 }
 // The project of the session, for the `@` picker, in the scenarios that ask for it.
 const references = (window as Window & { fixtureReferences?: boolean }).fixtureReferences
   ? { expectedEpoch: epoch, sessionId, projectId: "fixture-project", projectPath: "C:\\fixture" } : null;
 const shell = (hidden = false) => createElement(TimelineEmphasisProvider, null, createElement("div", { id: "workspace-shell", className: "ide-shell" },
-  createElement(Workspace, { hidden })));
+  hidden ? createElement(ProjectReferenceContext.Provider, { value: references }, createElement(OwnedSessionPanel, { ...props, headless: true, active: false, observing: false }))
+    : createElement(Workspace)));
 const app = createRoot(document.getElementById("app")!);
 app.render(shell());

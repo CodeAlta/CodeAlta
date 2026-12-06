@@ -1,10 +1,10 @@
 import { StrictMode, useCallback, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import type { HistoryCursor, HistoryEntry, HistoryRequest } from "#neoastra";
+import type { HistoryCursor, HistoryEntry, HistoryRequest, SessionDisplayView } from "#neoastra";
 import { History } from "./HistoryPanel";
 import type { TimelinePage } from "./history";
-import { createTimelineScrollMemory, useTimelinePosition, type MessageNavigation } from "./timelineScroll";
+import { createTimelineScrollMemory, useExplicitNewestHistory, useTimelinePosition, type MessageNavigation } from "./timelineScroll";
 
 // The timeline of a session wired as its pane wires it: the history over a journal read a page at a time, in the
 // element that scrolls it. Three journals: one whose latest turn is longer than the view, one whose latest turn
@@ -30,13 +30,14 @@ const journals: Record<string, HistoryEntry[]> = {
   short: journalOf("short", [...Array.from({ length: 6 }, () => 120), 2]),
   medium: journalOf("medium", [...Array.from({ length: 6 }, () => 120), 14]),
 };
-const state = { reads: [] as (string | null)[], failures: [] as string[], held: null as { wait: Promise<void>; release: () => void } | null };
+const state = { failTail: false, live: false, reads: [] as (string | null)[], failures: [] as string[], held: null as { wait: Promise<void>; release: () => void } | null };
 
 /** Reverse pages of a journal: the newest records first, then those before the cursor. A read of older records can be held back or made to fail. */
 async function read(request: HistoryRequest): Promise<TimelinePage> {
   const journal = journals[request.sessionId];
-  const revision = { sessionId: request.sessionId, length: String(journal.length * 100), lastWriteUtcTicks: "7" };
+  const revision = { sessionId: request.sessionId, length: String(1000 + journal.length * 100), lastWriteUtcTicks: "7" };
   state.reads.push(request.cursor?.offset ?? null);
+  if (!request.cursor && state.failTail) return { status: "read_failed", entries: [], next: null, tailOmitted: false };
   if (request.cursor) {
     await state.held?.wait;
     const code = state.failures.shift();
@@ -51,6 +52,14 @@ async function read(request: HistoryRequest): Promise<TimelinePage> {
 const memory = createTimelineScrollMemory();
 const fixture = {
   state,
+  // Grow the latest turn, or start a new one, while its transcript is unmounted.
+  append(newTurn: boolean) {
+    const journal = journals.long, last = journal.at(-1)!;
+    const turn = Number(last.runId!.slice(4)) + (newTurn ? 1 : 0);
+    journal.push({ ...last, offset: String(1000 + journal.length * 100), runId: `run-${turn}`, kind: newTurn ? "User" : "Assistant",
+      contentId: newTurn ? `user:${turn}` : `extra:${journal.length}`, text: newTurn ? `Prompt of turn ${turn}` : `New answer in turn ${turn}` });
+  },
+  send: () => { },
   /** Holds the reads of older records back until `release`. */
   hold() { let release = () => { }; const wait = new Promise<void>(resolve => { release = resolve; }); state.held = { wait, release }; },
   release() { state.held?.release(); state.held = null; },
@@ -77,6 +86,12 @@ function Pane({ sessionId, observing }: { sessionId: string; observing: boolean 
   const timeline = useTimelinePosition(sessionId, memory);
   const settled = useRef(() => { }); settled.current = () => timeline.settled();
   const onSettled = useCallback(() => settled.current(), []);
+  const [omitted, setOmitted] = useState(false), [sent, setSent] = useState(0);
+  const newest = useExplicitNewestHistory(sessionId, null, null, timeline, noop, !omitted, sent);
+  fixture.send = () => { fixture.append(true); setSent(value => value + 1); };
+  const live: SessionDisplayView | null = state.live ? { sessionId, revision: "1", statusKind: null, statusMessage: null,
+    configuration: null, conversationWait: null, lifecycle: null, queuedPromptCount: null, metadataTruncated: false,
+    transportTruncated: false, evictedTextItems: "0", evictedToolActivities: "0", unsupportedEvents: "0", text: [], toolActivities: [] } : null;
   fixture.navigate = timeline.navigateMessage;
   fixture.showTurn = turn => timeline.showRow(journals[sessionId].find(entry => entry.contentId === `user:${turn}`)!.offset);
   // As in the window: the panel of the tab that holds the pane is focusable, and so is the timeline, which takes
@@ -86,7 +101,7 @@ function Pane({ sessionId, observing }: { sessionId: string; observing: boolean 
       <div className="timeline-scroll" tabIndex={-1} data-following={timeline.following} ref={timeline.elementRef} style={{ height: "100%", overflowY: "auto" }}
         onScroll={event => timeline.scroll(event.currentTarget)} onWheel={timeline.wheel} onKeyDown={timeline.keyDown} onPointerDown={timeline.pointerDown}
         onPointerMove={timeline.pointerMove} onPointerUp={timeline.pointerEnd} onPointerCancel={timeline.pointerEnd}>
-        <History sessionId={sessionId} observing={observing} read={read as never} live={null} onNotesChange={noop} onSettled={onSettled}
+        <History sessionId={sessionId} initialPage={timeline.initialPage} observing={observing} read={read as never} live={live} onNewerOmitted={setOmitted} newestRequest={newest.requestRef} onNewestResult={newest.onResult} onNotesChange={noop} onSettled={onSettled}
           onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} olderRequest={timeline.olderRequestRef} />
         <div id="fixture-stream" />
       </div>

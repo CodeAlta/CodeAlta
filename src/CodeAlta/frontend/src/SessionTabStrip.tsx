@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Actions, DockLocation, Layout, TabNode, TabSetNode, type Action, type Model } from "flexlayout-react";
 import { Button } from "@blueprintjs/core";
 import { AppIcon } from "./AppIcon";
@@ -21,7 +21,6 @@ import { useSessionTabDrag } from "./useSessionTabDrag";
 import { keepMiddleButtonFromTab } from "./tabMiddleButton";
 import { plainTitle } from "./sessionTitle";
 import { useDraftIndicator, type DraftIndicators } from "./SessionDraftBadge";
-import { createKeptPanes, leaveHiddenPane, type KeptPanes } from "./keptPanes";
 import { dockTab, dockTabs, tabsToClose, type DockTab, type DockTabs, type TabCloseCommand } from "./sessionTabClosing";
 import { isSessionContextKey } from "./sessionRowActions";
 import { takeKeyContextMenu } from "./keyContextMenu";
@@ -156,16 +155,13 @@ ${tab.key ?? ""}`}>{tab.name ?? t("Artifact")}</span></span>;
 
 const noFiles = emptyFileTabs();
 
-// Each pane retains its own live factory payload. App owns session authority and drafts.
+// App owns session authority and drafts independently of the visible panes.
 // The code editors and the changes of projects are tabs of the same dock; App owns which are open and which one is active.
 export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen, observations, waiting, waitingBelow, unread, elsewhere, capture, children, renderSession, newSessionLabel,
   files = noFiles, renderFile, selectFile, closeFile, fileDirty, fileStatus, terminal, onSessionTabClick, layout, layoutChanged,
   keep, draftLabel, selectDraft, closeDraft, keepDraft, closePrompt, closeTabs, background, windowEntries, dragOut, externalDrag, arrival, onArrived }: {
   state: Tabs; snapshot?: WorkspaceSnapshot;
-  /**
-   * Sessions that have no tab and keep their pane all the same, out of sight: with a single tab, those that left it
-   * while prompts wait above their composer. Their pane is rendered as the one of a tab that is not in front.
-   */
+  /** Sessions without a tab that still need to process their composer queue. */
   background?: readonly SessionTab[];
   /**
    * The model of the dock, when its owner keeps one: a dock that is taken away and shown again (the tabs of a
@@ -231,16 +227,6 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   const alive = useRef(true);
   const [menu, setMenu] = useState<{ anchor: HTMLElement; at?: Readonly<{ x: number; y: number }>; title?: string; items: SessionMenuEntry[]; current: () => boolean } | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  // The panes of the sessions looked at last stay laid out while hidden: going back to one costs a frame (keptPanes.ts).
-  const [keptPanes] = useState(() => createKeptPanes());
-  useEffect(() => () => keptPanes.dispose(), [keptPanes]);
-  // The Tab key pressed last: the keyboard that goes into a hidden pane just after it goes on past the pane.
-  const tabKey = useRef<{ at: number; backward: boolean } | null>(null);
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => { if (event.key === "Tab") tabKey.current = { at: event.timeStamp, backward: event.shiftKey }; };
-    document.addEventListener("keydown", key, true);
-    return () => document.removeEventListener("keydown", key, true);
-  }, []);
   // The tab bars along the top edge of the dock are the window's title bar: their empty space moves the
   // window, and the first and last one leave room for the application mark and the window controls.
   const markTitleBar = useRef(() => { });
@@ -490,10 +476,6 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
     setMenu({ anchor, at, title: node.getName(), current, items });
   }
   return <div className="session-tabs workspace-layout" ref={root} data-dragging={!!drag.preview}
-    onFocusCapture={event => {
-      const tabbed = tabKey.current && event.timeStamp - tabKey.current.at < 100 ? tabKey.current : null;
-      leaveHiddenPane(event.target, event.relatedTarget, !!tabbed, tabbed?.backward);
-    }}
     onPointerDownCapture={event => {
       // A press on a tab is the dock's, which may drag it: no mouse press follows for an open menu to close on.
       if (menu && !(event.target as HTMLElement).closest(".session-tab-popup")) setMenu(null);
@@ -613,10 +595,9 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
         const file = files.open.find(value => fileNodeId(value) === node.getId());
         if (file) return renderFile ? <SessionTabContent node={node}>{visible => renderFile(file, visible)}</SessionTabContent> : null;
         const tab = state.open.find(tab => sessionNodeId(tab) === node.getId());
-        return tab && renderSession ? <SessionTabContent node={node} kept={keptPanes} retained={!state.active || sessionNodeId(state.active) !== node.getId()}>{visible => renderSession(tab, visible)}</SessionTabContent> : null;
+        return tab && renderSession ? <SessionTabContent node={node}>{visible => renderSession(tab, visible)}</SessionTabContent> : null;
       }} /></div>
-    {renderSession && !!background?.length && <div className="session-background-panes" hidden>
-      {background.map(tab => <div key={sessionNodeId(tab)} className="session-tab-content">{renderSession(tab, false)}</div>)}</div>}
+    {background?.map(tab => <Fragment key={sessionNodeId(tab)}>{renderSession?.(tab, false)}</Fragment>)}
     {drag.preview && <div className="session-drop-preview" aria-hidden="true" style={{ left: drag.preview.rect.x, top: drag.preview.rect.y,
       width: drag.preview.rect.width, height: drag.preview.rect.height }} />}
     {externalDrag && external && <div className="window-drop-indicator" data-refused={externalDrag.refused ? "true" : undefined} role="status"
@@ -627,39 +608,14 @@ export function SessionTabStrip({ state, snapshot, drafts, select, close, reopen
   </div>;
 }
 
-function SessionTabContent({ node, children, retained = false, kept }: {
-  node: TabNode; children: (visible: boolean) => ReactNode;
-  /** The panes that stay laid out while hidden, for the tab of a session: showing it again does not lay it out again. */
-  kept?: KeptPanes;
-  /**
-   * A hidden tab keeps what it rendered when it was hidden, until it is shown again. The window is rendered
-   * for many reasons that change nothing of a session nobody sees, and each hidden pane took its share of
-   * every one of them: the cost of a render of the window grew with the number of open tabs.
-   * The tab of the selected session is never kept, even behind the tab of a file: it holds what the window
-   * shares with the selected session (the triggers of its dialogs), and gives it up in the render where
-   * another session takes it.
-   */
-  retained?: boolean;
-}) {
+function SessionTabContent({ node, children }: { node: TabNode; children: (visible: boolean) => ReactNode }) {
   const [visible, setVisible] = useState(node.isVisible());
-  // What is kept is a pane that was rendered: while there is nothing to show yet (the catalog is being read),
-  // the tab is asked again.
-  const hidden = useRef<ReactNode>(null);
-  if (visible || !retained) hidden.current = null;
-  else hidden.current ??= children(false);
   useLayoutEffect(() => {
-    // FlexLayout memoizes hidden content, so factory props alone cannot stop its readers.
+    // Selection is per tabset: a split can have several visible sessions, but only one has focus.
     const update = () => setVisible(node.isVisible());
     node.setEventListener("visibility", update);
     update();
     return () => node.removeEventListener("visibility");
   }, [node]);
-  const content = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!kept || !content.current) return;
-    if (visible) kept.shown(node.getId(), content.current);
-    else kept.hidden(node.getId(), content.current);
-  }, [kept, node, visible]);
-  useLayoutEffect(() => () => kept?.gone(node.getId()), [kept, node]);
-  return <div className="session-tab-content" ref={content}>{hidden.current ?? children(visible)}</div>;
+  return <div className="session-tab-content">{children(visible)}</div>;
 }

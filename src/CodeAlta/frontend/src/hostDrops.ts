@@ -1,5 +1,4 @@
 import type { SessionPromptImage } from "#neoastra";
-import { inHiddenPane } from "./keptPanes";
 import { AttachmentError, attachmentBytes, attachmentLimits, isImageAttachment, readAttachedFile } from "./promptImages";
 
 /**
@@ -66,7 +65,7 @@ export function readHostDrop(value: unknown): HostDrop | null {
 export function dropSurface(root: Document, x: number, y: number): HTMLElement | null {
   const hit = root.elementFromPoint(x, y);
   if (!hit) return null;
-  const shown = (element: Element) => element.getClientRects().length > 0 && !element.closest("[inert]") && !inHiddenPane(element);
+  const shown = (element: Element) => element.getClientRects().length > 0 && !element.closest("[inert]");
   const own = hit.closest<HTMLElement>(".prompt-surface");
   if (own) return shown(own) ? own : null;
   for (let node: Element | null = hit; node; node = node.parentElement) {
@@ -92,7 +91,7 @@ export async function deliverHostDrop(drop: HostDrop, read: ReadDroppedFile, roo
   normalize: NormalizeDroppedFile = file => readAttachedFile(file, null)): Promise<{ delivered: boolean; problems: HostDropProblem[] }> {
   const hit = root.elementFromPoint(drop.x, drop.y);
   const slideTarget = hit?.closest<HTMLElement>("[data-slide-drop-target]");
-  if (slideTarget && slideTarget.getClientRects().length > 0 && !slideTarget.closest("[inert]") && !inHiddenPane(slideTarget) && drop.files.length > 0) {
+  if (slideTarget && slideTarget.getClientRects().length > 0 && !slideTarget.closest("[inert]") && drop.files.length > 0) {
     const mediaFiles: { name: string; base64: string }[] = [];
     const slideProblems: HostDropProblem[] = [];
     for (const file of drop.files) {

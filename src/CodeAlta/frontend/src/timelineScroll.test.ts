@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { sessionPositionKey } from "./sessionTabs";
 import { bottomScrollTop, createTimelineScrollMemory, distanceFromBottom, nearTimelineTop, olderHistoryDistance, preservePrependScrollTop, readerScrolledUp, shouldFollowTimeline } from "./timelineScroll";
 
 test("timeline follows initial and near-bottom content but respects reading position", () => {
@@ -64,6 +65,19 @@ test("switching sessions restores an unfollowed position only after history sett
   assert.equal(memory.open("a").following(), true);
 });
 
+test("only an unfollowed position in the same conversation restores its page", () => {
+  const memory = createTimelineScrollMemory();
+  const selection = memory.open("one");
+  const page = { prompt: "120", end: "240", inset: -42 };
+  selection.pauseAt(740);
+  selection.rememberPage(page);
+  assert.deepEqual(memory.open("one").initialPage, page);
+  assert.equal(memory.open("two").initialPage, undefined);
+  assert.equal(memory.open("one:rewound").initialPage, undefined);
+  selection.jump({ scrollHeight: 1400, clientHeight: 600, scrollTop: 800 });
+  assert.equal(memory.open("one").initialPage, undefined);
+});
+
 test("history error or short content does not overwrite the saved reading position; jump explicitly follows", () => {
   const memory = createTimelineScrollMemory();
   const initial = memory.open("a");
@@ -105,22 +119,23 @@ test("keyboard-positioned bottom stays unfollowed through repeated native scroll
 
 test("a session that was rewound starts at its end again: the position kept before is one of another conversation", () => {
   const memory = createTimelineScrollMemory();
-  const before = memory.open("a", 0);
+  const key = (rewinds: number) => sessionPositionKey({ sessionId: "a", projectId: "p", path: "folder" }, null, rewinds);
+  const before = memory.open(key(0));
   before.settle({ scrollTop: 0, scrollHeight: 1000, clientHeight: 300 });
   before.finishRestore();
   assert.equal(before.scroll({ scrollTop: 240, scrollHeight: 1000, clientHeight: 300 }), false);
   // The same session, not rewound, is found where it was left.
-  assert.equal(memory.open("a", 0).following(), false);
-  const after = memory.open("a", 1);
+  assert.equal(memory.open(key(0)).following(), false);
+  const after = memory.open(key(1));
   assert.equal(after.following(), true);
   assert.equal(after.settle({ scrollTop: 0, scrollHeight: 600, clientHeight: 300 }), 300);
   after.finishRestore();
   assert.equal(after.scroll({ scrollTop: 100, scrollHeight: 600, clientHeight: 300 }), false);
   // What is kept from now on is the position of the rewound session.
-  const again = memory.open("a", 1);
+  const again = memory.open(key(1));
   assert.equal(again.following(), false);
   assert.equal(again.settle({ scrollTop: 0, scrollHeight: 600, clientHeight: 300 }), 100);
-  assert.equal(memory.open("a", 2).following(), true);
+  assert.equal(memory.open(key(2)).following(), true);
 });
 
 test("a reader going up near the end does not follow it; going down there follows it again", () => {

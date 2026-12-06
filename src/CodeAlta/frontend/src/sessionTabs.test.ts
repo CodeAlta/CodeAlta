@@ -247,10 +247,12 @@ test("a single tab keeps the session shown of the tabs that were open, and neith
 
 test("the owners of a pane stay while one of the tabs has that pane, and go with it", () => {
   const key = (id: string, rewinds = 0, epoch = "e1", projectId: string | null = "p") => sessionPaneKey(epoch, tab(id, projectId), null, rewinds);
-  const owners = new Map<string, unknown>([[key("one"), 1], [key("two"), 2], [key("global", 0, "e1", null), 3], [key("one", 0, "e0"), 4], [key("two", 1), 5]]);
+  const owners = new Map<string, number>([[key("one"), 1], [key("two"), 2], [key("global", 0, "e1", null), 3], [key("one", 0, "e0"), 4], [key("two", 1), 5]]);
   const none = (_id: string, count: number) => count;
-  // The tabs shown and the panes kept out of sight keep their owners; an earlier host and the pane before a rewind do not.
-  pruneSessionPaneOwners(owners, catalog, "e1", [tab("one"), tab("global", null)], none);
+  // Open tabs and sessions with queued prompts keep their owners; an earlier host and the pane before a rewind do not.
+  const retired: number[] = [];
+  pruneSessionPaneOwners(owners, catalog, "e1", [tab("one"), tab("global", null)], none, owner => retired.push(owner));
+  assert.deepEqual(retired, [2, 4, 5], "only closed or superseded owners retire their mutation lifetime");
   assert.deepEqual([...owners.values()], [1, 3]);
   // A rewind made here gives the pane another key: the owners of the one before it go.
   pruneSessionPaneOwners(owners, catalog, "e1", [tab("one"), tab("global", null)], id => id === "one" ? 1 : 0);
@@ -263,11 +265,11 @@ test("the owners of a pane stay while one of the tabs has that pane, and go with
   assert.equal(owners.size, 0);
 });
 
-test("the sessions that keep a pane without a tab are the named ones the catalog lists, but those with a tab", () => {
+test("background queues resolve only unambiguous sessions without an open tab", () => {
   assert.deepEqual(backgroundSessionTabs(catalog, ["one", "global", "one", "missing"], [tab("two")]), [tab("one"), tab("global", null)]);
   assert.deepEqual(backgroundSessionTabs(catalog, ["one", "two"], [tab("one")]), [tab("two")]);
   assert.deepEqual(backgroundSessionTabs(catalog, [], []), []);
-  // Several tabs: none of the sessions that have one, in front or not, has a second pane.
+  // Several tabs: none of the sessions that have one, in front or not, has a second queue dispatcher.
   assert.deepEqual(backgroundSessionTabs(catalog, ["one", "two", "global"], [tab("one"), tab("global", null)]), [tab("two")]);
   assert.deepEqual(backgroundSessionTabs(catalog, ["one", "two"], [tab("two"), tab("one")]), []);
   // A session listed twice, or under a project the catalog does not have, is not one the window can show.
@@ -275,7 +277,7 @@ test("the sessions that keep a pane without a tab are the named ones the catalog
   assert.deepEqual(backgroundSessionTabs({ ...catalog, projects: [] }, ["one", "global"], []), [tab("global", null)]);
 });
 
-test("a session of another space keeps its pane out of sight while prompts wait above its composer", () => {
+test("a queued session from another space resolves in the whole catalog", () => {
   // The window shows a space that does not list "two": the whole catalog does, and its prompts are sent from there.
   const shown = { ...catalog, sessions: catalog.sessions.filter(row => row.id !== "two") };
   assert.deepEqual(backgroundSessionTabs(shown, ["two"], []), [], "without the whole catalog it has no pane");

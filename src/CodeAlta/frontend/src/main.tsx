@@ -2,6 +2,7 @@ import { Button, Classes, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, N
 import { connect, onDiagnostic } from "@neoastra/client";
 import { rpcFailureCode } from "./rpcDiagnostics";
 import { Fragment, StrictMode, createContext, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ContextType, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { ProjectReferenceContext } from "./ProjectReferencePicker";
 import { ComposerStatus } from "./ComposerStatus";
@@ -83,7 +84,7 @@ import { useProjectArchiveQuestion } from "./explorer/ProjectArchiveQuestion";
 import { createProjectDeletion, projectDeleteCurrent, type ProjectDeleteTarget } from "./projectDeletion";
 import { useProjectDeleteQuestion } from "./explorer/ProjectDeleteQuestion";
 import { browserActivation, browserWants, type BrowserScope } from "./sessionBrowser";
-import { backgroundSessionTabs, closeDraftTab, closePreviewTab, closeSessionTab, draftKey, draftTabOf, emptySessionTabs, hasDraftTab, isPreviewTab, openDraftTab, openSessionTab, persistSessionTabs, pinSessionTab, pruneSessionPaneOwners, reconcileSessionTabs, resolveSessionTab, restoreSessionTabs, selectedTab, sessionPaneKey, sessionTabsKey, singleSessionTab, tabKey,
+import { backgroundSessionTabs, closeDraftTab, closePreviewTab, closeSessionTab, draftKey, draftTabOf, emptySessionTabs, hasDraftTab, isPreviewTab, openDraftTab, openSessionTab, persistSessionTabs, pinSessionTab, pruneSessionPaneOwners, reconcileSessionTabs, resolveSessionTab, restoreSessionTabs, selectedTab, sessionPaneKey, sessionPositionKey, sessionTabsKey, singleSessionTab, tabKey,
   type DraftTab, type SessionTab, type SessionTabMode, type SessionTabs as SessionTabsState } from "./sessionTabs";
 import { activateFileTab, artifactFolderLimit, artifactTab, isArtifactTab, openArtifactBeside, renameArtifactTab, claudeCodeTabProvider, automationsTab, isWorkflowsTab, workflowsTab, isWorkflowRunTab, workflowRunTab, bookmarksTab, canvasTab, canvasesTab, documentationTab, isBookmarksTab, isCanvasTab, isCanvasesTab, isDocumentationTab, refreshCanvasTab, isIssuesTab, issuesTab, isWorkItemsTab, workItemsTab, changesTab, closeFileTab, editorTab, emptyFileTabs, fileTabKey, isAutomationsTab, isChangesTab, isEditorTab, isFolderTab, isTerminalTab, fileTabsKey, openFileTab, persistFileTabs, pluginEditorTab, pluginFolderPrefix, diskEditorTab, diskFolderPrefix, reconcileFileTabs, reconcileTerminalTabs, reopenTabKind, resolveFileTab, restoreFileTabs, restoreLegacyFiles, sameFileTab, skillEditorTab, terminalTab, fileNodeId, type FileTab, type FileTabs, type TabKind, claudeCodeTab, dropClaudeCodeTab, isClaudeCodeTab, openClaudeCodeTab, browserTab, isBrowserTab, dropBrowserTabs } from "./fileTabs";
 import { closeSessionTabs, shownAfterClosing, type DockTab, type DockTabs } from "./sessionTabClosing";
@@ -96,7 +97,6 @@ import { UnsavedExitDialog, UnsavedFileDialog } from "./editor/UnsavedDialogs";
 import { ProjectChangesPanel } from "./changes/ProjectChangesPanel";
 import { changeKeyKept, readChangesFocus, type ChangesFocus } from "./changes/projectChanges";
 import { OwnedSessionPanel } from "./OwnedSessionPanel";
-import { inHiddenPane } from "./keptPanes";
 import { createSideQuestions, type SideQuestions } from "./sideQuestion/sideQuestions";
 import { SideQuestionPanel } from "./sideQuestion/SideQuestionPanel";
 import { createShellCommands, type ShellCommands } from "./shellCommands/shellCommands";
@@ -147,7 +147,7 @@ import { createTimelineScrollMemory, useExplicitNewestHistory, useTimelinePositi
 import { workspaceEditingSelector, type ShortcutAction } from "./shortcuts";
 import { typeKeyIntoPrompt } from "./promptTyping";
 import { createDraftIndicators, createLocalDrafts, draftSendFacts, draftStorageKey, givePromptBack, persistDraft, restoreDraft, transferPromptDraft,
-  type PromptBackComposer } from "./promptDraft";
+  createSessionComposerOwner, type PromptBackComposer } from "./promptDraft";
 import type { UnsentPrompt } from "./timeline";
 import { SessionDraftStatus } from "./SessionDraftBadge";
 import { composerSizeKey, rememberComposerHeight } from "./composerHeight";
@@ -1116,13 +1116,22 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const [compaction] = useState(() => createCompactionSubmissions(sessionOperations.compact));
   const [abortRuns] = useState(() => createAbortRunSubmissions(sessionOperations.abortRun));
   const [queue] = useState(() => createComposerQueue());
-  // A session whose tab closes, or is taken by another session, while prompts wait above its composer keeps its pane,
-  // out of sight: the pane is what sends them once the session is idle, as the pane of a tab that is not in front does.
-  // The window follows the waiting prompts for that only.
+  // A queued session needs a command handler until its prompts are dispatched, even without a tab.
   useSyncExternalStore(queue.subscribe, queue.getSnapshot);
   const [askActions] = useState(() => createAskActions(
     request => sessionAsks.answer(askWireRequest(request), { timeoutMilliseconds: 8000 }),
     request => sessionAsks.cancel(askWireRequest(request), { timeoutMilliseconds: 8000 })));
+  // A plugin can address an open tab without selecting it. Mount its command handler only for
+  // the lifetime of that request, never its transcript.
+  const [pluginTargets, setPluginTargets] = useState<readonly { sessionId: string }[]>([]);
+  async function withPluginComposer<T>(id: string | null, run: () => T | Promise<T>): Promise<T> {
+    const tab = id && tabView.open.find(tab => tab.sessionId === id);
+    if (!tab || frontDockNodeIds(shownDockLayout()).includes(sessionNodeId(tab))) return run();
+    const target = { sessionId: tab.sessionId };
+    flushSync(() => setPluginTargets(current => [...current, target]));
+    try { return await run(); }
+    finally { setPluginTargets(current => current.filter(value => value !== target)); }
+  }
   const [sessionPaneOwners] = useState(() => new Map<string, ReturnType<typeof createSessionPaneOwners>>());
   // Unlike the owners above, it outlives the panes that a switch of space mounts again.
   const [overlayMemory] = useState(createSessionOverlayMemory);
@@ -1364,7 +1373,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     })();
     const refresh = () => { void retention.publish(spacesEpoch); };
     // Native window registration owns disconnect safety; an unload RPC is never a release.
-    const leaving = () => { lifetime.abort(); retention.invalidate(); setRetentionLifetime(null); };
+    const leaving = () => {
+      lifetime.abort(); retention.invalidate(); setRetentionLifetime(null);
+      for (const owner of sessionPaneOwners.values()) owner.composer.mutations.abort();
+    };
     window.addEventListener("storage", refresh);
     window.addEventListener("pagehide", leaving);
     const unsubscribeImages = submissions.imageDrafts.subscribe(refresh);
@@ -4503,7 +4515,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     window.dispatchEvent(new CustomEvent("codealta:composer", { detail: command }));
   }
   const activeComposerControl = (selector: string) => Array.from(workspaceShell.current?.querySelectorAll<HTMLButtonElement>(selector) ?? [])
-    .find(button => button.offsetParent !== null && !inHiddenPane(button));
+    .find(button => button.offsetParent !== null);
   // The prompt in front, of the session shown or of a new session: with several panes side by side, the one of the tab shown.
   const composerInFront = () => activeComposerControl('.session-workspace[data-active="true"] section.prompt-surface');
   // The changes of the Workspace chip above the prompt in front.
@@ -6755,7 +6767,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // A secondary window starts no session: it has no tab for the prompt of a new one, but while it holds nothing else.
   const tabView = secondary && presented.open.length + fileTabs.open.length > 0 ? { ...presented, noPrompt: true } : presented;
   // The sessions whose prompts wait above a composer they have no tab for. One of another space is read in the whole
-  // catalog: its pane, out of sight, sends them while the window shows this space.
+  // catalog: its queue still sends them while the window shows this space.
   const queuedSessions = status?.hostEpoch ? queue.sessions(status.hostEpoch) : [];
   const wholeCatalog = snapshot && catalog.current && queuedSessions.some(id => !snapshot.sessions.some(row => row.id === id)) ? withoutArchived(catalog.current) : null;
   const backgroundTabs = snapshot && status?.hostEpoch ? backgroundSessionTabs(snapshot, queuedSessions, tabView.open, wholeCatalog) : undefined;
@@ -6774,7 +6786,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }, [dockReady, spaceId, frontTab, tabView.open, tabView.drafts, fileTabs.open]);
   // The owners of the panes that are no longer mounted go once the dock has let them go.
   useEffect(() => {
-    if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds);
+    if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds,
+      owner => owner.composer.mutations.abort());
   });
   return <ShellLanguageContext.Provider value={language}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
@@ -7109,10 +7122,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             windowEntries={windowMenuEntries} dragOut={tabDragOut} externalDrag={externalDrag} arrival={arrival} onArrived={() => setArrival(null)}
             newSessionLabel={secondary ? t("Move a tab here") : newSessionTabLabel(selectedProject, creatingScope?.projectId === projectId)}
             renderSession={(tab, visible) => {
-              if (!snapshot) return null;
+              if (!snapshot || !visible && !queuedSessions.includes(tab.sessionId) && !pluginTargets.some(target => target.sessionId === tab.sessionId)) return null;
               const listing = paneCatalog(snapshot, tab);
               const row = resolveSessionTab(listing, tab);
-              if (!row) return <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")}
+              if (!row) return !visible ? null : <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")}
                 description={t("This session is no longer in the catalog. Close the tab or refresh the projects.")} />;
               const rewinds = paneRewinds(row.id, row.rewindCount);
               const ownerKey = sessionPaneKey(status?.hostEpoch, tab, row.createdAt, rewinds);
@@ -7122,14 +7135,23 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 ? !!status.hostEpoch && currentHostEpoch.current === status.hostEpoch && retention.hasClaim(status.hostEpoch, row.id)
                 : !status.hostAvailable);
               let owners = sessionPaneOwners.get(ownerKey);
-              if (!owners) { owners = createSessionPaneOwners(hostReads); sessionPaneOwners.set(ownerKey, owners); }
+              if (!owners) { owners = createSessionPaneOwners(hostReads, row.id); sessionPaneOwners.set(ownerKey, owners); }
+              const reportActivity = (running: boolean | null, background = 0) => {
+                runtimeObservations.setLive(tab, running, background);
+                noteRunActivity(tab.sessionId, running);
+              };
               return <SessionRetentionGate key={ownerKey} available={admitted()}
-                fallback={<NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")} />}>
+                fallback={visible && <NonIdealState className="session-unavailable" icon={<AppIcon name="error" size={32} />} title={t("Session unavailable")} />}>
                 <ProjectReferenceContext.Provider value={admitted() && owned && status?.hostEpoch && tab.projectId !== null
                 && listing.projects.some(project => project.id === tab.projectId && project.path === tab.path && !project.archived)
                 ? owners.reference({ expectedEpoch: status.hostEpoch, projectId: tab.projectId, projectPath: tab.path!, sessionId: row.id,
                   lifetime: creationGeneration.current, capturePopup: captureReferencePopup, observe: observeReference }) : null}>
-              <SessionWorkspace sideQuestions={sideQuestions} shellCommands={shellCommands} sessionSpaces={sessionSpaces} session={row} canAdmit={admitted} rewinds={rewinds} waitingSubSessions={waitingBelow.get(row.id)} subSessions={workingBelow.get(row.id)}
+              {!visible ? status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch && !archivedProjectScope(listing, tab.projectId)
+                && !elsewhereSessions.has(row.id) && !inCloud(row) && !demoMode && <OwnedSessionPanel headless composerOwner={owners.composer} onRunActivity={(running, tasks) => reportActivity(running, runningBackgroundTasks(tasks ?? []).length)} active={false} observing={false}
+                  sessionId={row.id} epoch={status.hostEpoch} projectId={tab.projectId} canAdmit={admitted}
+                  submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue}
+                  capability={mutation.capability} runtimeReader={owners.runtimeReader} permissionReviewer={null}
+                  draftIndicators={draftIndicators} selections={nextSendSelections} /> : <SessionWorkspace positionKey={sessionPositionKey(tab, row.createdAt, rewinds)} composerOwner={owners.composer} sideQuestions={sideQuestions} shellCommands={shellCommands} sessionSpaces={sessionSpaces} session={row} canAdmit={admitted} rewinds={rewinds} waitingSubSessions={waitingBelow.get(row.id)} subSessions={workingBelow.get(row.id)}
                 heldElsewhere={elsewhereSessions.get(row.id) ?? null}
                 archive={owned && !row.archived && !row.machineId ? { asks: archivableDescendants(catalog.current?.sessions ?? [], row.id).length > 0,
                   run: () => { protectNavigation([row.id], () => beginSessionArchive(row, "composer")); },
@@ -7152,8 +7174,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                     showing: status?.hostEpoch ? { key: `${status.hostEpoch}\n${row.id}`, read: signal => readShowingSession(status.hostEpoch!, row.id, signal) } : null }}
                   onStart={(item, start, request) => void startWork(item, start, { id: row.id, workingDirectory: row.workspacePath }, request)}
                   onOpenList={item => openWorkItems({ projectId: item.projectId, key: workItemKey(item) })} /> : undefined}
-                onRunActivity={(running, background) => { runtimeObservations.setLive(tab, running, background); noteRunActivity(tab.sessionId, running); }} notesReader={owners.notesReader} observing={visible && view === "workspace" && !settingsOpen}
-                active={tab.sessionId === sessionId} notesHidden={!notesVisible} notesMemory={overlayMemory.notes(row.id)} onActivate={() => { if (visible && (sessionId !== tab.sessionId || fileTabs.active)) selectSessionTab(tab, "preview"); }}
+                onRunActivity={reportActivity} notesReader={owners.notesReader} observing={view === "workspace" && !settingsOpen}
+                active={tab.sessionId === sessionId} notesHidden={!notesVisible} notesMemory={overlayMemory.notes(row.id)} onActivate={() => { if (sessionId !== tab.sessionId || fileTabs.active) selectSessionTab(tab, "preview"); }}
                 infoTrigger={sessionInfoTrigger} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger}
                 infoLifetime={{ revision: 0, current: () => !!currentSnapshot.current && !!resolveSessionTab(currentSnapshot.current, tab)
                   && admitted() && currentView.current === "workspace" && !settingsVisible.current && currentHostEpoch.current === status?.hostEpoch }}
@@ -7166,7 +7188,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 submissions={submissions} timelineImages={timelineImages} toolRecords={toolRecords} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} draftIndicators={draftIndicators}
                 askActions={askActions} display={owners.display} scrollMemory={scrollMemory} runtimeReader={owners.runtimeReader}
                 permissionReviewer={owners.permissionReviewer} heldReviewer={owners.heldReviewer} inputReviewer={owners.inputReviewer} configuration={configurationState.snapshot}
-                selections={nextSendSelections} timelineCommand={timelineCommand} /></ProjectReferenceContext.Provider></SessionRetentionGate>;
+                selections={nextSendSelections} timelineCommand={timelineCommand} />}</ProjectReferenceContext.Provider></SessionRetentionGate>;
             }}
             capture={captureTabLifetime} drafts={tabDrafts} observations={runtimeObservationControls()} waiting={waitingSessions} waitingBelow={waitingBelow} unread={unreadSessions}
             elsewhere={elsewhereSessions}
@@ -7726,10 +7748,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     <PluginUiHost epoch={pluginEpoch}
       onPrompt={(request, signal) => {
         if (!["send", "enqueue", "steer", "compact"].includes(request.mode ?? "") || signal.aborted) return false;
-        const command = askPluginComposer(request.mode as PluginComposerRequest["kind"], request.sessionId ?? null, request.text ?? null, null, signal);
-        return command.completion ?? command.result;
+        return withPluginComposer(request.sessionId ?? null, () => {
+          const command = askPluginComposer(request.mode as PluginComposerRequest["kind"], request.sessionId ?? null, request.text ?? null, null, signal);
+          return command.completion ?? command.result;
+        });
       }}
-      onDraft={request => { askPluginComposer("draft", request.sessionId ?? null, request.text ?? ""); }}
+      onDraft={request => { void withPluginComposer(request.sessionId ?? null, () => askPluginComposer("draft", request.sessionId ?? null, request.text ?? "")); }}
       onOpenSession={sessionId => showHostSession.current(sessionId)} />
   </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></ShellLanguageContext.Provider>;
 }
@@ -7869,7 +7893,7 @@ function SettingsOverlay({ section, onSection, onClose, spaces, spacePage, onSpa
 }
 
 type ReferenceScope = NonNullable<ContextType<typeof ProjectReferenceContext>>;
-function createSessionPaneOwners(reads: HostReads) {
+function createSessionPaneOwners(reads: HostReads, sessionId: string) {
   let reference: ReferenceScope | undefined;
   return {
     /** The scope the reference pickers of the pane read: the same object while its fields are the same. */
@@ -7878,6 +7902,7 @@ function createSessionPaneOwners(reads: HostReads) {
         && Object.keys(reference).length === Object.keys(next).length;
       return same ? reference! : reference = next;
     },
+    composer: createSessionComposerOwner(sessionId),
     display: createSessionDisplayStore(sessionDisplay.observe),
     runtimeReader: createRuntimeStateReader(sessionRuntimeState.current),
     notesReader: createNotesReader(sessionNotes.current, sessionNotes.clear),
@@ -7894,7 +7919,7 @@ function createSessionPaneOwners(reads: HostReads) {
 // it, which are those of the composer's session once it has one.
 // The part of an open ask (its questions, its file) in the session tab that is shown.
 function visibleAsk(selector: string): HTMLElement | null {
-  return Array.from(document.querySelectorAll<HTMLElement>(selector)).find(element => element.offsetParent !== null && !inHiddenPane(element)) ?? null;
+  return Array.from(document.querySelectorAll<HTMLElement>(selector)).find(element => element.offsetParent !== null) ?? null;
 }
 
 /**
@@ -8029,7 +8054,7 @@ function promptBackComposer(sessionId: string): PromptBackComposer {
 // The run of a session whose prompt was last given back to its composer: a prompt is given back once, whatever reads the window again.
 const unsentPromptKey = (sessionId: string) => `codealta.desktop.unsentPrompt.${sessionId}`;
 
-function SessionWorkspace({ sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, archive = null, sessionSpaces = null, heldElsewhere = null }: {
+function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellCommands, canAdmit, remoteControlRequest = null, cloud = null, session, snapshot, selectedProjectId, preferredComposerHeight, onComposerHeight, infoTrigger: sharedInfoTrigger, infoLifetime, remindersTrigger: sharedRemindersTrigger, compactTrigger: sharedCompactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, onOpenDocumentation, readReminders, reminderActions, status, mutation, submissions, timelineImages, toolRecords, steering, compaction, abortRuns, queue, draftIndicators, askActions, display, scrollMemory, runtimeReader, permissionReviewer, heldReviewer, inputReviewer, configuration: configurationSnapshot, selections, timelineCommand, onOpenCatalog, active = true, observing = true, notesHidden = false, notesMemory, onActivate, notesReader, activeReminderCount = null, autoSend = null, onRunActivity, automation, workCards, rewinds = 0, branch = null, bookmarks = null, lineage, waitingSubSessions, subSessions, archive = null, sessionSpaces = null, heldElsewhere = null }: {
   sideQuestions: SideQuestions;
   shellCommands: ShellCommands;
   canAdmit: () => boolean;
@@ -8112,6 +8137,8 @@ function SessionWorkspace({ sideQuestions, shellCommands, canAdmit, remoteContro
   askActions: ReturnType<typeof createAskActions>;
   display: ReturnType<typeof createSessionDisplayStore>;
   scrollMemory: ReturnType<typeof createTimelineScrollMemory>;
+  positionKey: string;
+  composerOwner: ReturnType<typeof createSessionComposerOwner>;
   runtimeReader: ReturnType<typeof createRuntimeStateReader>;
   permissionReviewer: ReturnType<typeof createPermissionReviewer>;
   heldReviewer: ReturnType<typeof createConversationHeldReviewer>;
@@ -8163,11 +8190,16 @@ function SessionWorkspace({ sideQuestions, shellCommands, canAdmit, remoteContro
     infoFocusRestoration.schedule(trigger, () => !infoActive.current && infoTrigger.current === trigger && !trigger?.disabled,
       () => !!modalDialogOpen());
   }
-  const timeline = useTimelinePosition(session.id, scrollMemory, rewinds);
+  const archivedScope = archivedProjectScope(snapshot, selectedProjectId);
+  const ownedHost = !!(status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch);
+  const ownedSession = ownedHost && !archivedScope;
+  useSyncExternalStore(submissions.subscribe, submissions.getSnapshot);
+  const outgoing = ownedSession && status?.hostEpoch ? submissions.outgoing(status.hostEpoch, session.id) : noOutgoing;
+  const timeline = useTimelinePosition(positionKey, scrollMemory);
   const composer = useComposerLayout(preferredComposerHeight, onComposerHeight);
   const [messageNotice, setMessageNotice] = useState<TimelineNotice>(null);
   const [newerOmitted, setNewerOmitted] = useState(false);
-  const newest = useExplicitNewestHistory(session.id, selectedProjectId, status?.hostEpoch ?? null, timeline, setMessageNotice, !newerOmitted);
+  const newest = useExplicitNewestHistory(session.id, selectedProjectId, status?.hostEpoch ?? null, timeline, setMessageNotice, !newerOmitted, outgoing.length);
   // Stable across History's auto-pages; do not cancel an admitted request on a parent render.
   // Ctrl+F anywhere in the session, the prompt included, finds in its timeline. A file under review in its place finds in itself.
   const timelineFind = useTimelineFind(timeline, !demoMode && !inCloud(session) && askMode !== "file", newest.cancel);
@@ -8202,12 +8234,8 @@ function SessionWorkspace({ sideQuestions, shellCommands, canAdmit, remoteContro
   settleHistory.current = () => { timeline.settled(); if (!newest.pending()) timeline.pauseIfUnfollowed(); };
   const onHistorySettled = useCallback(() => settleHistory.current(), []);
   const observedDisplay = useSyncExternalStore(display.subscribe, display.getSnapshot);
-  useSyncExternalStore(submissions.subscribe, submissions.getSnapshot);
   const live = status?.hostEpoch && observedDisplay.hostEpoch === status.hostEpoch && observedDisplay.sessionId === session.id
     ? observedDisplay : null;
-  const archivedScope = archivedProjectScope(snapshot, selectedProjectId);
-  const ownedHost = !!(status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch);
-  const ownedSession = ownedHost && !archivedScope;
   // A session another process holds is read again as its journal grows, as a session of this window is with its run.
   // Once more when it is released: the last records of the other process come with the release.
   const elsewhereJournal = heldElsewhere ? heldElsewhere.journalLength ?? "" : null;
@@ -8232,13 +8260,6 @@ function SessionWorkspace({ sideQuestions, shellCommands, canAdmit, remoteContro
       action: { text: t("Copy the prompt"), onClick: () => void navigator.clipboard.writeText(prompt).catch(() => { }) } });
   };
   const onUnsentPrompt = useCallback((unsent: UnsentPrompt | null) => giveBackUnsent.current(unsent), []);
-  // A prompt sent from here is shown at once: the timeline goes to its end, wherever the reader was.
-  const outgoingCount = ownedSession && status?.hostEpoch ? submissions.outgoing(status.hostEpoch, session.id).length : 0;
-  const shownOutgoing = useRef(outgoingCount);
-  useLayoutEffect(() => {
-    if (outgoingCount > shownOutgoing.current && !newerOmitted) timeline.jump();
-    shownOutgoing.current = outgoingCount;
-  }, [outgoingCount]);
   const pluginEpoch = ownedHost ? status!.hostEpoch! : null;
   const sessionProject = snapshot.projects.find(project => project.id === selectedProjectId);
   const sharedChrome = useComposerChrome(pluginEpoch, sessionProject, session.id, session, undefined, observing, running === true);
@@ -8384,13 +8405,13 @@ function SessionWorkspace({ sideQuestions, shellCommands, canAdmit, remoteContro
           onWheel={event => { newest.cancel(); timeline.wheel(event); }} onKeyDown={timeline.keyDown}
           onPointerDown={event => { newest.cancel(); timeline.pointerDown(event); }}
           onPointerMove={timeline.pointerMove} onPointerUp={timeline.pointerEnd} onPointerCancel={timeline.pointerEnd}>
-        <PluginPaneContext.Provider value={timelinePane}><TimelineBookmarksContext.Provider value={bookmarkMarks}><McpAppsContext.Provider value={mcpAppsHost}><AutomationOriginContext.Provider value={automationOrigin}><History {...timelineFind.history} observing={observing} reveal={revealRequest} onReveal={onReveal} sessionId={session.id} canInspect={() => infoLifetime.current()} onNotesChange={onNotesChange} onUsageChange={setPersistedUsage} onUnsentPrompt={onUnsentPrompt} onSettled={onHistorySettled}
+        <PluginPaneContext.Provider value={timelinePane}><TimelineBookmarksContext.Provider value={bookmarkMarks}><McpAppsContext.Provider value={mcpAppsHost}><AutomationOriginContext.Provider value={automationOrigin}><History {...timelineFind.history} initialPage={timeline.initialPage} observing={observing} reveal={revealRequest} onReveal={onReveal} sessionId={session.id} canInspect={() => infoLifetime.current()} onNotesChange={onNotesChange} onUsageChange={setPersistedUsage} onUnsentPrompt={onUnsentPrompt} onSettled={onHistorySettled}
           emptyText={session.machineId && session.remoteQueuedPosition != null
             ? t("The first prompt of this session waits for its turn on {machine}: the conversation shows here once it starts.", { machine: session.machineName ?? session.machineId }) : null}
           onBeforeOlder={timeline.beforeOlderPage} onAfterOlder={timeline.afterOlderPage} onNewerOmitted={setNewerOmitted}
           onNavigationReset={resetMessageNotice} newestRequest={newest.requestRef} olderRequest={timeline.olderRequestRef} onNewestResult={newest.onResult}
           read={readTimeline} readPluginEvents={readPluginEvents} readImages={readImages} readTool={readTool} readPrompt={readPrompt} toolOutputs={toolOutputs}
-          outgoing={ownedSession && status?.hostEpoch ? submissions.outgoing(status.hostEpoch, session.id) : noOutgoing}
+          outgoing={outgoing}
           onAcknowledgeOutgoing={submissions.acknowledgeOutgoing} onBranch={branchDialogHost ? openBranch : undefined}
           live={(heldElsewhere ? elsewhereView : null) ?? (ownedSession ? live?.snapshot?.session : null) ?? elsewhereView} running={running ?? undefined} /></AutomationOriginContext.Provider></McpAppsContext.Provider></TimelineBookmarksContext.Provider></PluginPaneContext.Provider>
         {ownedSession && status?.hostEpoch
@@ -8432,7 +8453,7 @@ function SessionWorkspace({ sideQuestions, shellCommands, canAdmit, remoteContro
         <div className="ask-form-slot" ref={setAskFormSlot} hidden={askMode === "none"} />
         <SessionComposerGate snapshot={snapshot} projectId={selectedProjectId} session={session} chrome={sessionChrome}
           epoch={ownedHost && !heldElsewhere ? status!.hostEpoch! : null}
-          owned={status?.hostEpoch && mutation ? <OwnedSessionPanel canAdmit={canAdmit} observing={observing} active={active} onRunActivity={(value, background) => {
+          owned={status?.hostEpoch && mutation ? <OwnedSessionPanel composerOwner={composerOwner} canAdmit={canAdmit} observing={observing} active={active} onRunActivity={(value, background) => {
             setRunning(value);
             const calls = backgroundCalls(background ?? []);
             setBackgroundCallStates(current => current.size === calls.size && [...calls].every(([call, state]) => current.get(call) === state) ? current : calls);

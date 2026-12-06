@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { inHiddenPane } from "./keptPanes";
 
 // The transcript of a long session is 20,000 elements when every row is drawn, and everything the window does to its
 // document costs with them: showing its tab again, a change of the focus, a change of a style high in the page.
@@ -140,7 +139,7 @@ export function useRestingRows(keys: readonly string[], whole: boolean) {
     if (!messages || !scroller || messages.children.length !== keys.length) return;
     if (whole) return;
     // A timeline that is not drawn has no view to be far from.
-    if (scroller.clientHeight === 0 || inHiddenPane(messages)) return;
+    if (scroller.clientHeight === 0) return;
     const view = scroller.getBoundingClientRect();
     const children = Array.from(messages.children);
     const boxes = children.map(boxOf);
@@ -211,7 +210,7 @@ export function useRestingRows(keys: readonly string[], whole: boolean) {
     // A selection of everything takes the text of every row.
     const selectAll = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "a" && !editable(event.target)
-        && scroller.clientHeight > 0 && !inHiddenPane(messages)) wakeTimelineRows(scroller, undefined, 60_000);
+        && scroller.clientHeight > 0) wakeTimelineRows(scroller, undefined, 60_000);
     };
     const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(ask);
     resized?.observe(scroller);

@@ -526,10 +526,9 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       await evaluate("new Promise(resolve=>setTimeout(()=>resolve(true),200))");
       assert.deepEqual(await rows(), ["Queue:waiting:1:Carry out the task."]);
       assert.equal(await evaluate("window.asked.outcome===undefined"), true, "a pane that leaves does not refuse the prompt it queued");
-      // The pane is back out of sight, as the one that sends the queued prompts of a session of another space: the
-      // turn ends and the prompt is sent with the selection it was queued with, which is the session taking it.
+      // Only the queue handler mounts. The turn ends and the queued selection still goes with the prompt.
       await evaluate("fixture.mount(true)");
-      assert.equal(await wait("document.querySelector('.composer-status-line')?.textContent.startsWith('Thinking')"), true);
+      assert.equal(await wait("!!document.querySelector('#workspace-shell') && !document.querySelector('.session-workspace')"), true);
       await evaluate("fixture.finishRun()");
       assert.equal(await wait("fixture.sendCalls.length===1 && window.asked.outcome===true"), true,
         JSON.stringify(await evaluate("JSON.stringify(window.asked)")));

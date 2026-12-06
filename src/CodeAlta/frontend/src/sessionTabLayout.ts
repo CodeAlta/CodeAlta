@@ -54,7 +54,7 @@ export function createSessionTabModel(layout: IJsonRowNode = defaultDockLayout()
     tabEnableDrag: true, tabEnableRename: false, tabEnablePin: false,
     tabEnableFloat: false, tabEnableFloatIcon: false,
     tabEnablePopout: false, tabEnablePopoutIcon: false, tabEnablePopoutOverlay: false,
-    // Keep open panes mounted so in-flight waits and editor drafts survive tab changes.
+    // Keep file editors and queue dispatchers available; session transcripts mount only in visible tabs.
     tabEnableRenderOnDemand: false, tabEnableScrollbars: false,
     tabSetEnableClose: true, tabSetEnableCloseButton: false, tabSetEnableDeleteWhenEmpty: true,
     tabSetEnableDivide: true, tabSetEnableDrag: false, tabSetEnableDrop: true,

@@ -42,7 +42,7 @@ import { MicButton } from "./speech/MicButton";
 import { SpeechContext } from "./speech/speech";
 import { entryRemoteControl, remoteControlView, sameRemoteControl, type RemoteControlOpenRequest, type RemoteControlView } from "./remoteControl";
 import { createAnsweredSuggestions, observedPromptSuggestion, shownPromptSuggestion, takesPromptSuggestion, type PromptSuggestion } from "./promptSuggestion";
-import { createDraftIndicators, persistDraft, restoreDraft } from "./promptDraft";
+import { createDraftIndicators, createSessionComposerOwner } from "./promptDraft";
 import { AppIcon } from "./AppIcon";
 import { equationKey, type PromptInput } from "./PromptEditor";
 import { parseSideQuestion } from "./sideQuestion/sideQuestions";
@@ -106,7 +106,7 @@ export function sendFailureMessage(status: string, reason?: string): string {
 
 const noWaitingSubSessions: readonly WaitingSubSession[] = [];
 
-export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
+export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
   /** The folder the session works in: the folder dialog of the attach menu opens there, and a folder chosen in it is a project reference. */
   sessionFolder?: string | null;
   /** Live retention claim, checked by programmatic admissions as well as the shell's inert DOM boundary. */
@@ -115,6 +115,9 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   /** The request of the Actions menu of the session to show its Remote Control, until it is shown. */
   remoteControlRequest?: RemoteControlOpenRequest | null;
   observing?: boolean;
+  /** Handle a queue or plugin command without mounting any UI. */
+  headless?: boolean;
+  composerOwner?: ReturnType<typeof createSessionComposerOwner>;
   sessionId: string; epoch: string; submissions: ReturnType<typeof createOwnedSubmissions>; capability: ReturnType<typeof createMutationCapability>;
   projectId?: string | null;
   inputLifetime?: { current: () => boolean };
@@ -179,7 +182,8 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   reminderActions?: ReturnType<typeof createReminderActions>;
   readReminderCount?: (request: ReminderListRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ReminderListResponse>;
 }) {
-  const [draft, setDraft] = useState(() => ({ text: restoreDraft(key => localStorage.getItem(key), sessionId), editGeneration: null as number | null }));
+  const owner = useMemo(() => composerOwner ?? createSessionComposerOwner(sessionId), [composerOwner, sessionId, epoch]);
+  const draft = useSyncExternalStore(owner.subscribe, owner.get);
   const text = draft.text;
   const inputRevision = useRef(0);
   const { t } = useShellLanguage();
@@ -194,7 +198,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   // Each change opens the issue picker at the caret: Add issues of the attach menu.
   const [issueRequest, setIssueRequest] = useState(0);
   const [providerState, setProviderState] = useState<ActiveProviderState>({ ready: 0, errors: 0, detecting: true });
-  const latestText = useRef(text);
+  const latestText = useRef(text); latestText.current = text;
   const restoredText = useRef(text);
   useLayoutEffect(() => { draftIndicators.clear(sessionId); }, [draftIndicators, sessionId, epoch]);
   function editText(value: string) {
@@ -206,7 +210,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     inputRevision.current++;
     latestText.current = value;
     const editGeneration = draftIndicators.edit(sessionId, value, restoredText.current);
-    setDraft({ text: value, editGeneration });
+    draftIndicators.persisted(sessionId, editGeneration, owner.write(value, editGeneration));
   }
   const recall = useRef(noPromptRecall);
   function recallSentPrompt(direction: -1 | 1) {
@@ -225,7 +229,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     latestText.current = "";
     restoredText.current = "";
     draftIndicators.clear(sessionId);
-    setDraft({ text: "", editGeneration: null });
+    owner.write("", null);
     // The editor is emptied too: when what it held was never drawn (typed and sent in the same moment), the draft is
     // empty before and after, and the editor, which follows only a change of the draft, would keep the text.
     promptInput.current?.replaceText("");
@@ -258,7 +262,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   const stagedRevision = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
   const staged = queue.list(epoch, sessionId);
   // A session with prompts waiting is followed even while its tab is hidden: they leave when it is idle.
-  const watching = observing || staged.length > 0;
+  const watching = observing || headless || staged.length > 0;
   // The receipts are those of the window: the panes that read them at the same time share one read.
   const hostReads = useContext(HostReadsContext);
   // What a Send that was not taken says, in the status line: a prompt is never answered with a toast.
@@ -290,6 +294,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     setSelection(value.selection);
     setChoicesNotice("The agent, the model and the effort apply on Send; the permission mode applies at once, also to a running turn.");
   }), [epoch, sessionId, capability, selections]);
+  const firstChoices = useRef<Promise<SessionChoicesResponse> | null>(null);
   // A pane out of sight reads them too while prompts wait above it: a queued prompt goes with the selection it was
   // queued with, which is checked against them before it is sent.
   useEffect(() => {
@@ -304,11 +309,13 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       capability.observe(value);
       return value;
     };
-    void activateSessionModels(epoch, sessionId, read, async providerId => {
+    const reading = activateSessionModels(epoch, sessionId, read, async providerId => {
       const result = await modelCatalog.models({ expectedEpoch: epoch, providerId }, { signal: controller.signal, timeoutMilliseconds: 15000 });
       capability.observe(result);
       return result;
-    }, current)
+    }, current);
+    firstChoices.current = reading;
+    void reading
       .then(value => {
         capability.observe(value);
         if (controller.signal.aborted || revision !== selectionRevision.current || value.sessionId !== sessionId) return;
@@ -317,7 +324,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
         }
         setChoices(value);
         // A provider that lists its models now is ready: what the tiers give, read while it was not, is read again.
-        if (value.models.length) void tierStore.refresh(epoch, { sessionId });
+        if (!headless && value.models.length) void tierStore.refresh(epoch, { sessionId });
         const verified = selections.get(epoch, sessionId, value);
         const retained = selections.current(epoch, sessionId);
         // A temporarily empty catalog must not silently replace an unsent preference.
@@ -326,7 +333,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
         setChoicesNotice("The agent, the model and the effort apply on Send; the permission mode applies at once, also to a running turn.");
       }).catch(() => { if (!controller.signal.aborted && revision === selectionRevision.current) setChoicesNotice("Session choices could not be loaded. Reopen the Model selector to try again."); })
       .finally(() => { if (!controller.signal.aborted) setLoadingChoices(false); });
-    return () => controller.abort();
+    return () => { controller.abort(); firstChoices.current = null; };
   }, [epoch, sessionId, capability, selections, choicesRevision, watching]);
   // A session shown in the window shows the turns made outside CodeAlta (in VS Code, in a terminal) on the conversation
   // of its provider: the host adds them to its journal, which the timeline then reads. Nothing is read again when
@@ -409,10 +416,8 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   useEffect(() => {
     const controller = new AbortController();
     scope.current = controller;
-    const restored = ownPending()?.request.text ?? restoreDraft(key => localStorage.getItem(key), sessionId);
-    restoredText.current = restored;
-    latestText.current = restored;
-    setDraft({ text: restored, editGeneration: null });
+    owner.restore();
+    restoredText.current = latestText.current = owner.get().text;
     setSteerText(steering.pending(sessionId)?.request.text ?? "");
     setSteerMessage(steering.pending(sessionId)
       ? "A retained steering request exists. Refresh submissions to reconcile it, or explicitly retry its exact key and target once the previous wait settles."
@@ -432,11 +437,17 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     return () => { controller.abort(); scope.current = null; };
   }, [sessionId, epoch, submissions, steering, compaction, abortRuns, queue, runtimeReader, capability]);
 
+  const firstRuntime = useRef<Promise<void> | null>(null);
+  const latestRuntime = useRef<RuntimeState | undefined>(undefined);
   useEffect(() => {
+    latestRuntime.current = undefined;
     setRuntimeState(undefined);
     if (!watching) return;
     const controller = new AbortController();
-    const runtime = runtimeReader.forSelection({ expectedHostEpoch: epoch, sessionId }, controller.signal, setRuntimeState, capability.observe);
+    const runtime = runtimeReader.forSelection({ expectedHostEpoch: epoch, sessionId }, controller.signal, state => {
+      latestRuntime.current = state;
+      setRuntimeState(state);
+    }, capability.observe);
     runtimeScope.current = runtime;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const observe = async () => {
@@ -444,8 +455,8 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       try { await runtime.refresh(true); } catch { /* A failed read is shown by the reader; the observation goes on. */ }
       if (!controller.signal.aborted) timer = setTimeout(observe, 1000);
     };
-    void observe();
-    return () => { clearTimeout(timer); controller.abort(); if (runtimeScope.current === runtime) runtimeScope.current = null; };
+    firstRuntime.current = observe();
+    return () => { firstRuntime.current = null; clearTimeout(timer); controller.abort(); if (runtimeScope.current === runtime) runtimeScope.current = null; };
   }, [epoch, sessionId, capability, runtimeReader, watching]);
 
   useEffect(() => {
@@ -461,11 +472,18 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     return () => { stopped = true; clearTimeout(timer); };
   }, [epoch, sessionId, capability, watching]);
 
-  useEffect(() => {
-    if (!submissions.pending(sessionId)) draftIndicators.persisted(sessionId, draft.editGeneration,
-      persistDraft((key, value) => localStorage.setItem(key, value), key => localStorage.removeItem(key), sessionId, draft.text));
-    else draftIndicators.clear(sessionId);
-  }, [sessionId, draft, submissions, draftIndicators]);
+  // Reads stop with the pane. Admitted mutations stop only when their session owner is retired.
+  const mutationSignal = () => {
+    const pane = scope.current?.signal;
+    return pane && !pane.aborted ? composerOwner?.mutations.signal ?? pane : undefined;
+  };
+  function clearSentText(sent: string) {
+    if (!scope.current) owner.restore();
+    if (owner.get().text !== sent) return false;
+    if (scope.current) clearText();
+    else { owner.write("", null); draftIndicators.clear(sessionId); }
+    return true;
+  }
 
   // A queued prompt on its way is not the composer's own request: the editor stays the user's.
   function ownPending() {
@@ -595,10 +613,10 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   }, [openRun]);
   const runActivity = useRef(onRunActivity); runActivity.current = onRunActivity;
   useEffect(() => {
-    if (!watching) return;
+    if (!watching || headless && !composerBusy && !observedTarget) return;
     runActivity.current?.(composerBusy, background);
-    return () => runActivity.current?.(null);
-  }, [composerBusy, background, watching, sessionId]);
+  }, [composerBusy, background, watching, headless, !!observedTarget, sessionId]);
+  useEffect(() => watching ? () => runActivity.current?.(null) : undefined, [watching, sessionId]);
   const mcpPlugin = configuration?.plugins.find(plugin => `${plugin.id} ${plugin.name}`.toLowerCase().includes("mcp"));
   // The Compact control, the command picker and Ctrl+F11 all follow this: it is enabled exactly when compact() submits.
   const compactBlock = compactControlBlock({ invalidEpoch, compacting, retained: pendingCompact?.request ?? null, canSubmit: capability.canSubmit },
@@ -802,7 +820,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   function submit(queuePrompt = enqueue) {
     if (!canAdmit()) return;
     if (afterDictation(actions => actions.submit(queuePrompt))) return;
-    const signal = scope.current?.signal;
+    const signal = mutationSignal();
     sendDiagnostics.info("composer action", { mounted: !!signal, aborted: signal?.aborted ?? false,
       capabilityValid: capability.canMutate(), pending: !!submissions.pending(sessionId),
       inFlight: submissions.pending(sessionId)?.inFlight ?? false, enqueue: queuePrompt, busy: composerBusy, hasImages: images.length > 0 });
@@ -838,7 +856,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       setImageNotice(hasImages ? "Image input is unsupported or unknown for the current selection. Remove attachments or choose an observed supported model."
         : "Attachments require a model of the observed catalog. Choose a model or remove the attachments."); return;
     }
-    const revision = ++inputRevision.current;
+    inputRevision.current++;
     const capturedImages = images;
     // The text the editor holds: Enter can come before the draft it typed is drawn.
     const request = retained?.request ?? captureSubmission(epoch, sessionId, latestText.current, crypto.randomUUID(), sendSelection, references, images);
@@ -859,13 +877,16 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       observeEpoch(result);
       if (["accepted", "replay"].includes(result.status) && result.receipt) settlePluginOutcome(result.receipt);
       if (!["accepted", "replay"].includes(result.status) || result.receipt?.state === "terminal") setSubmittedThinking(null);
-      const unchanged = (inputRevision.current === revision || latestText.current === request.text) && imageOwner.get(imageKey) === capturedImages;
+      const clearAccepted = () => {
+        if (!signal.aborted && canAdmit() && imageOwner.get(imageKey) === capturedImages && clearSentText(request.text))
+          imageOwner.replace(imageKey, capturedImages, []);
+      };
       // The session started working between the keystroke and the host: the prompt joins the queue instead,
       // without a failed message in the timeline.
       if (result.status === "busy" && !retained && canAdmit() && !signal.aborted
         && queue.add("Queue", epoch, sessionId, request.text, request.images?.length ? request.images : null)) {
         submissions.acknowledgeOutgoing([outgoingKey(request)]);
-        if (!signal.aborted && unchanged) { clearText(); imageOwner.replace(imageKey, capturedImages, []); }
+        clearAccepted();
         return;
       }
       const failure = result.status === "accepted" || result.status === "replay" ? null : sendFailureMessage(result.status, "reason" in result ? result.reason : undefined);
@@ -875,10 +896,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       if (result.status === "accepted" || result.status === "replay") {
         selections.sent(epoch, sessionId, request.selection); promptAccepted.current(answeredSuggestions.accepted(request.clientRequestId));
       }
-      if ((!retained || !request.images?.length) && (result.status === "accepted" || result.status === "replay") && !signal.aborted && canAdmit()
-        // The composer still holds exactly what was sent (a choices refresh alone also bumps the revision).
-        && (inputRevision.current === revision || latestText.current === request.text)
-        && imageOwner.get(imageKey) === capturedImages) { clearText(); imageOwner.replace(imageKey, capturedImages, []); }
+      if ((!retained || !request.images?.length) && (result.status === "accepted" || result.status === "replay")) clearAccepted();
     });
   }
   // A Send that waits for the models of its provider to be read again (checkModelThenSend): what it would send, so that
@@ -1007,7 +1025,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   }
   // What a plugin asks of this composer: the shell names the session, or none for the focused pane.
   async function submitPlugin(request: PluginComposerRequest): Promise<boolean | null> {
-    const lifetime = scope.current?.signal;
+    const lifetime = mutationSignal();
     if (!lifetime || lifetime.aborted || request.signal?.aborted || !canAdmit() || !capability.canMutate()) return false;
     const signal = request.signal ? AbortSignal.any([lifetime, request.signal]) : lifetime;
     // A queued prompt is the queue's, not this composer's: it outlives the pane (a closed tab, another space shown), and
@@ -1026,24 +1044,37 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     // Do not acknowledge a React state update or a page-local queue as downstream ownership. These
     // helpers latch before dispatch and settle the original command's receipt. An aborted transport is
     // uncertain, not cancellation of host work; the plugin handoff keeps its claim in that case.
+    // A handler mounted for this request has no previous render's choices or run. Use the same
+    // scoped reads as the visible composer and recheck admission after waiting for them.
+    let target = observedTarget, available = activeChoices;
+    if (headless) {
+      if (!target && (request.kind === "steer" || request.kind === "compact")) {
+        await firstRuntime.current;
+        target = latestRuntime.current?.kind === "ready" ? latestRuntime.current.snapshot : undefined;
+        if (!target) return false;
+      }
+      if (!available && request.kind !== "compact") available = await firstChoices.current?.catch(() => undefined);
+      if (signal.aborted || !scope.current || !canAdmit() || !capability.canMutate()) return false;
+    }
+    const busy = composerBusy || !!target?.entry?.activeRunId;
     if (request.kind === "compact") {
-      const command = captureCompaction(epoch, sessionId, observedTarget, crypto.randomUUID());
+      const command = captureCompaction(epoch, sessionId, target, crypto.randomUUID());
       if (!command || compaction.pending(sessionId)) return false;
       await compaction.submit(command, signal, capability, received);
-    } else if (request.kind === "steer" && composerBusy) {
-      const command = captureSteering(epoch, sessionId, observedTarget, value, crypto.randomUUID());
+    } else if (request.kind === "steer" && busy) {
+      const command = captureSteering(epoch, sessionId, target, value, crypto.randomUUID());
       if (!command || steering.pending(sessionId)) return false;
       await steering.submit(command, signal, capability, received);
-    } else if (request.kind === "enqueue" || composerBusy || enqueue
+    } else if (request.kind === "enqueue" || busy || enqueue
       || queue.list(epoch, sessionId).some(item => item.kind === "Queue" && item.state !== "failed")) {
-      const chosen = selections.current(epoch, sessionId) ?? selected;
-      if (chosen && (!activeChoices || !validSelection(activeChoices, chosen))) return false;
+      const chosen = selections.current(epoch, sessionId) ?? selected ?? available?.current ?? null;
+      if (chosen && (!available || !validSelection(available, chosen))) return false;
       // Enqueue has always meant a deferred Send, including when this saved session is unattached.
       // Keep the requested next-send selection and await the row's original downstream receipt.
       return await queue.admit(epoch, sessionId, value, queued, chosen);
     } else {
-      const chosen = selections.current(epoch, sessionId) ?? selected;
-      if (chosen && (!activeChoices || !validSelection(activeChoices, chosen))) return false;
+      const chosen = selections.current(epoch, sessionId) ?? selected ?? available?.current ?? null;
+      if (chosen && (!available || !validSelection(available, chosen))) return false;
       const references = referenceScope?.expectedEpoch === epoch && referenceScope.sessionId === sessionId
         ? { projectId: referenceScope.projectId, projectPath: referenceScope.projectPath } : null;
       const command = captureSubmission(epoch, sessionId, value, crypto.randomUUID(), chosen, references);
@@ -1141,7 +1172,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   function steer(fromComposer = false) {
     if (!canAdmit()) return;
     if (images.length || pending?.request.images?.length) { setImageNotice("Steer refuses image attachments. Use normal Send or remove attachments first."); return; }
-    const signal = scope.current?.signal;
+    const signal = mutationSignal();
     if (!signal || signal.aborted || !capability.canMutate()) return;
     if (fromComposer && submissions.pending(sessionId)) return; // Disabled Send recovery is not the editable composer draft.
     const retained = steering.pending(sessionId);
@@ -1164,14 +1195,14 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
       if (fromComposer) setMessage(`Steering: ${result.status}. Review steering controls for outcome or recovery.`);
       if (result.status === "accepted" || result.status === "replay") {
         setSteerText("");
-        if (fromComposer && latestText.current === request.text && !signal.aborted) clearText();
+        if (fromComposer && !signal.aborted) clearSentText(request.text);
         setSteerMessage("Steering accepted. Refresh submissions for input dispatch outcome, not run completion.");
       } else setSteerMessage(`Steering: ${result.status}. Refresh submissions; uncertain requests retain their original text and target and are never retried automatically.`);
     });
   }
   function compact() {
     if (!canAdmit()) return;
-    const signal = scope.current?.signal;
+    const signal = mutationSignal();
     if (!signal || signal.aborted || !capability.canMutate()) return;
     const retained = compaction.pending(sessionId);
     if (retained?.inFlight) return;
@@ -1190,7 +1221,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   }
   function abortRun() {
     if (!canAdmit()) return;
-    const signal = scope.current?.signal;
+    const signal = mutationSignal();
     if (!signal || signal.aborted || !capability.canMutate()) return;
     const retained = abortRuns.pending(sessionId);
     if (retained?.inFlight) return;
@@ -1211,7 +1242,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   }
   function abort(row?: SessionReceiptView, retainedOperationId?: string) {
     if (!canAdmit()) return;
-    const signal = scope.current?.signal;
+    const signal = mutationSignal();
     if (!signal || signal.aborted || !capability.canMutate()) return;
     const retained = submissions.abortPending(retainedOperationId ?? row?.operationId ?? "");
     const intent = retained?.intent ?? (page && row ? captureSubmissionAbort(epoch, sessionId, page, row, crypto.randomUUID()) : null);
@@ -1284,7 +1315,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   }
   function select(field: "agentPromptId" | "modelId" | "reasoningEffort" | "permissionMode", value: string) {
     if (!canAdmit() || !scope.current || scope.current.signal.aborted || !activeChoices || !selected || selectionDisabled) return;
-    if (field === "permissionMode") { void applyPermissionMode(activeChoices, selected, value, scope.current.signal); return; }
+    if (field === "permissionMode") { void applyPermissionMode(activeChoices, selected, value, mutationSignal()!); return; }
     const next = changeSelection(activeChoices, selected, field, value);
     // What the session holds is no longer what its provider offers (a model or an agent prompt that is gone, an
     // effort its model does not list any more): the choice is refused, and said, since nothing else shows it.
@@ -1299,7 +1330,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
     if (field === "modelId" && activeChoices.tier) void recordTier(null);
   }
   // The tiers of the space of the session: its own, or the global ones.
-  const tierState = useTiers(epoch, { sessionId });
+  const tierState = useTiers(headless ? null : epoch, { sessionId });
   const composerTiers = composerTierEntries(tierState, t);
   const composerAdaptive = composerAdaptiveEntry(tierState, t);
   const [adaptiveSetup, setAdaptiveSetup] = useState(false);
@@ -1405,7 +1436,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   const [review, setReview] = useState<Readonly<{ key: string; own: boolean | null; effective: boolean; setting: boolean }> | null>(null);
   const reviewKey = `${epoch}:${sessionId}`;
   useEffect(() => {
-    if (invalidEpoch) return;
+    if (headless || invalidEpoch) return;
     const controller = new AbortController();
     void sessions.reviewBeforeCommit({ expectedEpoch: epoch, sessionId }, { signal: controller.signal, timeoutMilliseconds: 8000 }).then(result => {
       if (!controller.signal.aborted && result.status === "ok") setReview({ key: reviewKey, own: result.own ?? null, effective: result.effective, setting: result.setting });
@@ -1426,7 +1457,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   // tools and its instructions follow them from its next prompt.
   const [sessionOptions, setSessionOptions] = useState<Readonly<{ key: string; options: SessionOptionsChoice }> | null>(null);
   useEffect(() => {
-    if (invalidEpoch) return;
+    if (headless || invalidEpoch) return;
     const controller = new AbortController();
     void sessions.options({ expectedEpoch: epoch, sessionId }, { signal: controller.signal, timeoutMilliseconds: 8000 }).then(result => {
       if (!controller.signal.aborted && result.status === "ok" && result.options) setSessionOptions({ key: reviewKey, options: result.options });
@@ -1451,7 +1482,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   // follows them, and kept once it has a choice of its own.
   const [sandbox, setSandbox] = useState<SessionSandboxState | null>(null);
   useEffect(() => {
-    if (invalidEpoch) return;
+    if (headless || invalidEpoch) return;
     const controller = new AbortController();
     void sandboxSessions.session({ expectedEpoch: epoch, sessionId }, { signal: controller.signal, timeoutMilliseconds: 8000 }).then(reply => {
       if (!controller.signal.aborted && reply.status === "ok") setSandbox(current => nextSessionSandbox(current, reviewKey, reply));
@@ -1630,6 +1661,7 @@ export function OwnedSessionPanel({ canAdmit = () => true, onRunActivity, toolOu
   sendActions.current = { submit, stagePrompt, steerFromComposer };
   // The cards of the requests to load a skill of an MCP server read its SKILL.md from the host, for the user to read first.
   const showPermissionSkill = permissionSkillReader(sessionPermissions.skillContent, epoch);
+  if (headless) return null;
   return <>
     {permissionReviewer && <CommandPermissionPanel reviewer={permissionReviewer} epoch={epoch} sessionId={sessionId}
       canReview={() => capability.canMutate() && (inputLifetime?.current() ?? true)} running={composerBusy}

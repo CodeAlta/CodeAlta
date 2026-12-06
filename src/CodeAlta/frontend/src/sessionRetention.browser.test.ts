@@ -160,8 +160,12 @@ test("the real shell publishes hidden-space/draft IDs and refuses to mount a sav
     await evaluate("retentionPlugins.emit({kind:'prompt',requestId:'accepted',sessionId:'one',mode:'send',text:'held admission'})");
     assert.equal(await wait("retentionPlugins.delivered.includes('accepted')"), true);
     assert.equal(await evaluate("retentionPlugins.sends.length"), 0, "plugin Send cannot overtake the existing waiting row");
+    await click(tab("two"));
+    assert.equal(await wait(`${selected("two")} && document.querySelectorAll('.session-workspace').length === 1`), true,
+      "the queued session has no mounted workspace");
     await evaluate("retentionPlugins.allowRuntime()");
     assert.equal(await wait("retentionPlugins.sends.length===1"), true);
+    assert.equal(await wait(`!!${tab("one")}.querySelector('.session-running')`), true, "the hidden queue reports the in-flight Send on its tab");
     assert.equal(await evaluate("retentionPlugins.sends[0].request.selection?.agentPromptId"), "plan",
       "enqueue of an unattached saved session remains a deferred Send with its requested agent prompt");
     assert.equal(await evaluate("window.queuedCompletion"), null, "local queue insertion is not downstream admission");
@@ -186,7 +190,9 @@ test("the real shell publishes hidden-space/draft IDs and refuses to mount a sav
     assert.equal(await evaluate("retentionPlugins.answers.some(answer=>answer.requestId==='uncertain')"), false,
       "a canceled waiter cannot conclusively release the host's original handoff claim");
     await evaluate("retentionPlugins.emit({kind:'prompt',requestId:'busy-race',sessionId:'one',mode:'send',text:'became busy'})");
-    assert.equal(await wait("retentionPlugins.sends.length===4"), true);
+    await wait("retentionPlugins.sends.length === 4 || retentionPlugins.answers.some(answer => answer.requestId === 'busy-race')");
+    assert.equal(await evaluate("retentionPlugins.sends.length"), 4,
+      `targeted send from a hidden session; answers: ${JSON.stringify(await evaluate("retentionPlugins.answers"))}`);
     await evaluate("retentionPlugins.busy(3)");
     assert.equal(await wait("retentionPlugins.sends.length===5"), true, "an idle-to-busy refusal becomes a deferred Send");
     assert.equal(await evaluate("retentionPlugins.answers.some(answer=>answer.requestId==='busy-race')"), false);

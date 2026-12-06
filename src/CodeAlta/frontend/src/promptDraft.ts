@@ -42,6 +42,36 @@ export function givePromptBack(prompt: string, composer: PromptBackComposer, rem
   return (composer.draft && !remounts ? shown : stored) ? "drafted" : "offered";
 }
 
+/** Draft and admitted mutations belong to the session, not to the transcript currently showing it. */
+export function createSessionComposerOwner(sessionId: string) {
+  const read = () => restoreDraft(key => localStorage.getItem(key), sessionId);
+  let draft: { text: string; editGeneration: number | null } = { text: read(), editGeneration: null };
+  let memoryOnly = false;
+  const listeners = new Set<() => void>();
+  function publish(text: string, editGeneration: number | null) {
+    if (draft.text === text && draft.editGeneration === editGeneration) return;
+    draft = { text, editGeneration };
+    for (const listener of listeners) listener();
+  }
+  return {
+    mutations: new AbortController(),
+    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    get: () => draft,
+    // Another surface can put a prompt back while the composer is unmounted.
+    restore() {
+      if (memoryOnly) return;
+      const stored = read();
+      if (stored !== draft.text) publish(stored, null);
+    },
+    write(text: string, generation: number | null) {
+      const saved = persistDraft((key, value) => localStorage.setItem(key, value), key => localStorage.removeItem(key), sessionId, text);
+      memoryOnly = !saved || text.length > maximumDraftUnits;
+      publish(text, generation);
+      return saved;
+    },
+  };
+}
+
 // Explicit create handoff only. Failed reads never certify an empty destination;
 // the original local draft remains authoritative even after a successful copy.
 export function transferPromptDraft(read: (key: string) => string | null, write: (key: string, text: string) => void,

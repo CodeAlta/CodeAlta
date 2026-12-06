@@ -57,10 +57,9 @@ test("with a single tab for sessions, what is opened takes the place of the sess
     await shown(["one - Project*"], "a double click on the title changes nothing");
     assert.equal(await evaluate(`${session("one")}.getAttribute('aria-pressed')`), "true");
 
-    // A prompt that waits above the composer of a session keeps the pane of that session when another takes the tab:
-    // the pane is what sends it once the session is idle. It is out of sight, no tab, and leaves with the prompt.
+    // A queued prompt survives when another session takes the tab, without retaining its transcript.
     const pane = `[...document.querySelectorAll('.session-workspace')].find(node => node.getBoundingClientRect().width > 0)`;
-    const waiting = `[...document.querySelectorAll('.session-background-panes .session-workspace')].map(node => node.querySelectorAll('.composer-queue-row').length)`;
+    const mounted = `document.querySelectorAll('.session-workspace').length`;
     await press(`${pane}.querySelector('.composer-send-options')`);
     await until(`[...document.querySelectorAll('.bp6-menu-item')].some(item => item.textContent.includes('Enqueue until idle'))`, "the options of Send");
     await press(`[...document.querySelectorAll('.bp6-menu-item')].find(item => item.textContent.includes('Enqueue until idle'))`);
@@ -69,21 +68,20 @@ test("with a single tab for sessions, what is opened takes the place of the sess
     await command("Input.insertText", { text: "Later" });
     await press(`${pane}.querySelector('.composer-send-group > button[aria-label="Enqueue"]')`);
     await until(`${pane}.querySelectorAll('.composer-queue-row').length === 1`, "a prompt waiting above the composer");
-    assert.equal(await evaluate(`!!document.querySelector('.session-background-panes')`), false, "the session shown has its pane in its tab");
+    assert.equal(await evaluate(mounted), 1, "the session shown has its pane in its tab");
     await press(session("two"));
     await shown(["two - Project*"], "another session in the tab");
-    await until(`JSON.stringify(${waiting}) === '[1]'`, "the pane of the session whose prompt waits, kept");
-    assert.equal(await evaluate(`document.querySelector('.session-background-panes').getBoundingClientRect().width`), 0, "out of sight");
+    await until(`${mounted} === 1`, "no transcript for the queued session");
     await press(session("one"));
     await shown(["one - Project*"], "the session with the waiting prompt, in the tab again");
-    await until(`${pane}.querySelectorAll('.composer-queue-row').length === 1 && !document.querySelector('.session-background-panes')`, "its prompt still waits, in the pane of the tab");
+    await until(`${pane}.querySelectorAll('.composer-queue-row').length === 1 && ${mounted} === 1`, "its prompt still waits, in the pane of the tab");
     await press(`${pane}.querySelector('.composer-queue-delete')`);
     await until(`${pane}.querySelectorAll('.composer-queue-row').length === 0`, "the prompt taken off the queue");
     await press(session("two"));
     await shown(["two - Project*"], "another session in the tab");
     await press(session("one"));
     await shown(["one - Project*"], "back");
-    assert.equal(await evaluate(`!!document.querySelector('.session-background-panes')`), false, "no pane is kept for a session with nothing waiting");
+    assert.equal(await evaluate(mounted), 1, "no pane is kept for a session with nothing waiting");
 
     // The menu of the tab closes it; there is nothing to keep open.
     await press(title("one - Project"), 1, "right");

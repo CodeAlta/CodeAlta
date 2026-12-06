@@ -32,6 +32,8 @@ test("Review changes brings the Changes tab in front of the session of its pane"
     await press(title("two - Project"), 1, "right");
     await choose("Split right");
     await showing(["one - Project*", "two - Project*"], "two panes");
+    await until(`document.querySelectorAll('.session-workspace .history').length === 2`, "both visible splits have a mounted transcript");
+    await evaluate("window.splitTranscripts = [...document.querySelectorAll('.session-workspace .history')]; void 0");
     // The changes open in a pane of their own; a session kept from there joins them and comes in front.
     await reviewChanges();
     await showing(["one - Project*", "two - Project*", "Changes Project*"], "the Changes tab in its pane");
@@ -50,10 +52,11 @@ test("Review changes brings the Changes tab in front of the session of its pane"
     await showing(["one - Project*", "two - Project*", "Changes Project | chat-1 - Chat*"], "the session still in front of the Changes tab");
     await reviewChanges();
     await showing(["one - Project*", "two - Project*", "Changes Project* | chat-1 - Chat"], "the Changes tab in front, asked from another pane");
-    // The panel of each tab is the one its button names: the one of the changes is shown, the one of the session is not
-    // (the dock hides it; the pane of a session stays laid out, out of the dock: keptPanes.ts).
+    // Only the chat behind Changes unmounts; the other two transcripts stay mounted.
+    await until(`document.querySelectorAll('.session-workspace .history').length === 2`, "only the visible sessions remain");
     const shownPanel = (tab: string) => `(() => { const button = [...document.querySelectorAll('.session-dock .flexlayout__tab_button')].find(item => item.textContent.trim() === ${JSON.stringify(tab)});
       const panel = document.getElementById(button.getAttribute('aria-controls')); return panel.style.display !== 'none' && panel.getBoundingClientRect().width > 0; })()`;
+    assert.equal(await evaluate("splitTranscripts.every(node => node.isConnected && node.getBoundingClientRect().width > 0)"), true, "neither visible session was remounted or hidden");
     assert.equal(await evaluate(shownPanel("Changes Project")), true, "the panel of the changes is shown");
     assert.equal(await evaluate(shownPanel("chat-1 - Chat")), false, "the panel of the session behind it is not");
     assert.deepEqual(exceptions, []);

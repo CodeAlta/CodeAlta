@@ -238,7 +238,7 @@ test("provider presentation preserves literal decisions and input owners across 
     await evaluate("providerFixture.permissions[1].resolve({...providerFixture.permissionPage,entries:[]})");
     assert.equal(await wait("!document.querySelector('.command-permission-panel')"), true, "A request answered elsewhere disappears");
     assert.equal(await evaluate("providerFixture.decisions.length"), 0, "Nothing was decided here");
-    // The pane of a hidden tab stays mounted: it reads and checks nothing until it is shown again.
+    // Pausing pane observation (for example in Settings) suspends permission reads and checks.
     await command("Page.navigate", { url: pathToFileURL(page).href }); assert.equal(await wait("!!window.providerFixture && providerFixture.permissions.length===1"), true);
     await evaluate("providerFixture.observe(false);providerFixture.permissions[0].resolve({...providerFixture.permissionPage,entries:[]})");
     await evaluate("new Promise(resolve=>setTimeout(resolve,2000))");

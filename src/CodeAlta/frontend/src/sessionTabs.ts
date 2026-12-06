@@ -57,28 +57,32 @@ export function resolveDraftTab(snapshot: WorkspaceSnapshot, draft: DraftTab): b
   return sameDraft(draftTabOf(snapshot, draft.projectId), draft);
 }
 
+/** A scroll position survives a host restart, but not a different session, folder or rewritten journal. */
+export function sessionPositionKey(tab: SessionTab, createdAt: string | null, rewinds: number): string {
+  return JSON.stringify([tabKey(tab), createdAt, rewinds]);
+}
+
 /**
  * What the pane of a session is mounted under, and what its owners are kept by: another host, another session,
  * or the same session after a rewind, is another pane. A rewind writes the journal of the session again, so
  * everything the pane read of it (its rows, their offsets, where it was scrolled) is read anew.
  */
 export function sessionPaneKey(hostEpoch: string | null | undefined, tab: SessionTab, createdAt: string | null, rewinds: number): string {
-  return JSON.stringify([hostEpoch, tabKey(tab), createdAt, rewinds]);
+  return JSON.stringify([hostEpoch, sessionPositionKey(tab, createdAt, rewinds)]);
 }
 
 /**
- * Removes the owners of the panes that none of these tabs has: a tab that was closed, a session that left the single
- * tab, the pane before a rewind or under an earlier host. `tabs` are those whose pane is mounted, with a tab or out of
- * sight; a tab the catalog does not resolve has no pane. A pane that comes back gets new owners, as at a start.
+ * Retain owners for open tabs and sessions with a queue. Drop them on a rewind, a host change or when the
+ * catalog no longer resolves the session.
  */
-export function pruneSessionPaneOwners(owners: Map<string, unknown>, snapshot: WorkspaceSnapshot, hostEpoch: string | null | undefined,
-  tabs: readonly SessionTab[], rewinds: (sessionId: string, rewindCount: number) => number): void {
+export function pruneSessionPaneOwners<T>(owners: Map<string, T>, snapshot: WorkspaceSnapshot, hostEpoch: string | null | undefined,
+  tabs: readonly SessionTab[], rewinds: (sessionId: string, rewindCount: number) => number, retire?: (owner: T) => void): void {
   const live = new Set<string>();
   for (const tab of tabs) {
     const row = resolveSessionTab(snapshot, tab);
     if (row) live.add(sessionPaneKey(hostEpoch, tab, row.createdAt, rewinds(row.id, row.rewindCount)));
   }
-  for (const key of [...owners.keys()]) if (!live.has(key)) owners.delete(key);
+  for (const [key, owner] of owners) if (!live.has(key)) { owners.delete(key); retire?.(owner); }
 }
 
 export function selectedTab(snapshot: WorkspaceSnapshot, projectId: string | null, sessionId: string | null): SessionTab | null {
@@ -133,11 +137,8 @@ export function singleSessionTab<T extends SessionTabs>(state: T): T {
 }
 
 /**
- * The sessions whose pane is kept without a tab, out of sight: those named, as the catalog lists them, but the ones
- * that have a tab. They are the sessions whose tab was closed, or taken by another session, while prompts wait above
- * their composer, which is what sends them. A session the catalog does not list once, or lists under another scope,
- * has no pane. A session the shown space does not list at all (one of another space) is resolved in `whole`, the
- * catalog of every space, when it is given: its prompts are sent while the window shows another space.
+ * Resolve queued sessions without an open tab so their prompts can still be dispatched. Use the whole catalog
+ * only when the session is outside the current space; never guess an ambiguous or missing scope.
  */
 export function backgroundSessionTabs(snapshot: WorkspaceSnapshot, sessionIds: readonly string[], open: readonly SessionTab[],
   whole: WorkspaceSnapshot | null = null): SessionTab[] {

@@ -63,29 +63,35 @@ export type MessageNavigation = "messagePrevious" | "messageNext" | "messageFirs
 /** `older`: there was no message to go to, and the turns before the loaded ones are being read. */
 export type MessageNavigationResult = Readonly<{ status: "moved" | "boundary" | "unavailable"; label?: string; older?: boolean }>;
 
-// App-owned, bounded in-memory preferences. A new mounted session owns its own selection;
-// restoring an old position must wait for its journal (or an explicit read error), not the loading skeleton.
+/** The visible turn's prompt, the exclusive end of the visible turns, and the prompt's distance from the viewport top. */
+export type TimelinePagePosition = Readonly<{ prompt: string; end: string; inset: number }>;
+
+// App-owned, bounded in-memory preferences. Restore only after the journal settles, not on the loading skeleton.
 export function createTimelineScrollMemory() {
-  const positions = new Map<string, { top: number; following: boolean; rewinds: number }>();
+  const positions = new Map<string, { top: number; following: boolean; page?: TimelinePagePosition }>();
   return {
-    /**
-     * The position of a session's timeline. `rewinds` is the number of times the session was rewound: a position
-     * kept before a rewind is one of another conversation, and the timeline starts at its end again.
-     */
-    open(id: string, rewinds = 0) {
+    open(id: string) {
       function remember(id: string, top: number, following: boolean) {
         positions.delete(id);
-        positions.set(id, { top, following, rewinds });
+        if (following) page = undefined;
+        positions.set(id, { top, following, page });
         if (positions.size > 64) positions.delete(positions.keys().next().value!);
       }
       const kept = positions.get(id);
-      const saved = kept?.rewinds === rewinds ? kept : { top: 0, following: true };
+      const saved = kept ?? { top: 0, following: true, page: undefined };
       let following = saved.following;
+      let page = saved.page;
       let restoring = true; // Ignore loading/layout scroll events even for a new following session.
       let pendingFinish = false;
       let suppressedTop: number | null = null;
       let pausedTop: number | null = null;
       return {
+        initialPage: saved.page,
+        rememberPage(value: TimelinePagePosition) {
+          page = value;
+          const position = positions.get(id);
+          if (!following && position) position.page = value;
+        },
         following: () => following,
         /**
          * The reader scrolled. `up`: the reader is going up, so the view does not follow the end even near it: a turn
@@ -133,10 +139,34 @@ export function createTimelineScrollMemory() {
 
 // Keep scroller, history settlement and follow wiring together so mounted layout changes
 // receive the same per-session scroll policy as content mutations.
-export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof createTimelineScrollMemory>, rewinds = 0) {
+export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof createTimelineScrollMemory>) {
   const elementRef = useRef<HTMLDivElement>(null);
-  const [selection] = useState(() => memory.open(sessionId, rewinds));
+  const [selection] = useState(() => memory.open(sessionId));
   const [following, setFollowing] = useState(selection.following);
+  // A turn is the initial unit of history. Keep two byte offsets and the position within the turn,
+  // not its rows or the expanded state of any card. Search the prompt markers in document order.
+  const prompts = useRef<NodeListOf<HTMLElement> | null>(null);
+  function rememberPage() {
+    const element = elementRef.current;
+    if (selection.following() || !element?.clientHeight) return;
+    const history = element.querySelector<HTMLElement>('.history[data-window-ready="true"][data-page-end]');
+    if (!history) return;
+    const rows = prompts.current ??= history.querySelectorAll<HTMLElement>("[data-prompt-offset]");
+    if (!rows.length) return;
+    const view = element.getBoundingClientRect();
+    const after = (y: number) => {
+      let lo = 0, hi = rows.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (rows[mid].getBoundingClientRect().top <= y) lo = mid + 1; else hi = mid;
+      }
+      return lo;
+    };
+    const row = rows[Math.max(0, after(view.top + 8) - 1)];
+    const prompt = row.dataset.promptOffset, end = rows[after(view.bottom)]?.dataset.promptOffset ?? history.dataset.pageEnd;
+    if (prompt && end && /^\d{1,19}$/.test(prompt) && /^\d{1,19}$/.test(end))
+      selection.rememberPage({ prompt, end, inset: row.getBoundingClientRect().top - view.top });
+  }
   const restoreFrame = useRef(0);
   const observedHeight = useRef<number | null>(null);
   const layoutUntil = useRef(0);
@@ -221,6 +251,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     const sizes = new ResizeObserver(scrollBottom);
     sizes.observe(element);
     const changed = () => {
+      prompts.current = null;
       for (let index = 0; index < element.children.length; index++) sizes.observe(element.children.item(index)!);
       scrollBottom();
     };
@@ -234,7 +265,10 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     if (!element) return;
     const top = selection.settle(element);
     if (top === null) return;
-    element.scrollTop = top;
+    const page = selection.initialPage;
+    const prompt = page && element.querySelector<HTMLElement>(`[data-prompt-offset="${page.prompt}"]`);
+    element.scrollTop = prompt && page ? element.scrollTop + prompt.getBoundingClientRect().top - element.getBoundingClientRect().top - page.inset : top;
+    if (prompt) selection.pauseAt(element.scrollTop);
     observedHeight.current = element.scrollHeight;
     restoreFrame.current = requestAnimationFrame(() => selection.finishRestore());
   }
@@ -271,11 +305,12 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
       // reader is going down: reaching the end of a growing timeline follows it again.
       observedHeight.current = element.scrollHeight;
       if (selection.following()) element.scrollTop = bottomScrollTop(element);
-      else selection.pauseAt(element.scrollTop);
+      else { selection.pauseAt(element.scrollTop); rememberPage(); }
       return;
     }
     observedHeight.current = element.scrollHeight;
     setFollowing(selection.scroll(element, up));
+    rememberPage();
   }
   function markScrollIntent(direction: -1 | 0 | 1) {
     const element = elementRef.current;
@@ -405,6 +440,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     placed(element);
     messageAnchor.current = null;
     selection.pauseAt(element.scrollTop);
+    rememberPage();
     setFollowing(false);
   }
   // Shows the message of a journal offset at the top of the timeline, when the window holds it. With `mark`, the
@@ -484,7 +520,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
     if (action === "messageFirst") askOlder();
     return { status: "moved", label: row.querySelector(".message-body")?.textContent?.trim().slice(0, 120) };
   }
-  return { elementRef, following, settled, scroll, wheel, keyDown, pointerDown, pointerMove, pointerEnd,
+  return { elementRef, initialPage: selection.initialPage, following, settled, scroll, wheel, keyDown, pointerDown, pointerMove, pointerEnd,
     jump, pause, beforeOlderPage, afterOlderPage, olderRequestRef,
     messageReady, navigateMessage, resetMessageNavigation, pauseIfUnfollowed, moved, showRow, position, restorePosition };
 }
@@ -494,7 +530,7 @@ export function useTimelinePosition(sessionId: string, memory: ReturnType<typeof
 // With `tailLoaded` the window already reaches the journal end: going to the newest message is then an
 // immediate jump, and the refresh behind it only appends what is new, without announcing itself.
 export function useExplicitNewestHistory(sessionId: string, projectId: string | null, epoch: string | null,
-  position: ReturnType<typeof useTimelinePosition>, onNotice: (message: TimelineNotice) => void, tailLoaded = false) {
+  position: ReturnType<typeof useTimelinePosition>, onNotice: (message: TimelineNotice) => void, tailLoaded = false, outgoingCount = 0) {
   const requestRef = useRef<NewestHistoryRequest | null>(null);
   const pending = useRef<{ generation: number; sessionId: string; projectId: string | null; epoch: string | null;
     wasFollowing: boolean; anchor: HTMLElement | null; anchorTop: number; quiet: boolean } | null>(null);
@@ -548,6 +584,15 @@ export function useExplicitNewestHistory(sessionId: string, projectId: string | 
       onNotice(intent.quiet ? null : { key: "Newest persisted history window loaded; following visible content." });
     }
   }
+  const shownOutgoing = useRef(outgoingCount);
+  useLayoutEffect(() => {
+    // Following an old page's bottom would hide the new prompt. Load the live tail first.
+    if (outgoingCount > shownOutgoing.current) {
+      if (!tailLoaded || position.initialPage && !position.messageReady()) latest();
+      else position.jump();
+    }
+    shownOutgoing.current = outgoingCount;
+  }, [outgoingCount]);
   return { requestRef, available: () => requestRef.current !== null, pending: () => pending.current !== null,
     latest, cancel, onScroll, onTarget, onResult };
 }

@@ -94,6 +94,15 @@ const userPrompt = (entry: HistoryResponse["entries"][number]) => entry.kind?.to
 // Offsets are canonical decimal strings: a longer one, or a greater one of equal length, is higher.
 const offsetAfter = (left: string, right: string) => left.length > right.length || left.length === right.length && left > right;
 
+/** A newer prompt separates the saved view from the live tail. Growth of the same turn does not.
+ * If this page already contains the saved prompt, keep it and the newer records together. */
+export function restoreHistoryCursor(page: TimelinePage, position: { prompt: string; end: string }): HistoryRequest["cursor"] {
+  const stamp = page.revision ?? page.next;
+  if (!stamp || !offsetAfter(stamp.length, position.end) || page.entries.some(row => row.offset === position.prompt)
+    || !page.entries.some(row => userPrompt(row) && offsetAfter(row.offset, position.prompt))) return null;
+  return { version: 2, sessionId: stamp.sessionId, length: stamp.length, lastWriteUtcTicks: stamp.lastWriteUtcTicks, offset: position.end };
+}
+
 /**
  * Merges one reverse page into the window being read.
  *

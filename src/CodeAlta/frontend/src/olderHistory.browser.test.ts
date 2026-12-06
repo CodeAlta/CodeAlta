@@ -234,7 +234,7 @@ test("a short latest turn, a read that fails, a timeline behind another tab, and
     await wheel(page, -120);
     await turnsFrom(page, 3, "the chunk before, after the retry");
 
-    // A timeline behind another tab reads nothing, and coming back reads nothing either: the reader has not moved.
+    // Pausing observation (for example while Settings is open) does not advance the page chain.
     await page.evaluate(`olderFixture.show({ observing: false })`);
     const hidden = await page.evaluate<number>(reads);
     await page.key("Home", 36);
@@ -281,6 +281,50 @@ test("a short latest turn, a read that fails, a timeline behind another tab, and
     await pause(600);
     assert.equal(await page.evaluate(reads), grown);
     assert.equal(await page.evaluate(firstTurn), 7);
+  }, options);
+});
+
+test("remount restores the turn being read, not all the turns previously loaded", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await turnsFrom(page, 9, "latest turn");
+    await page.evaluate("document.querySelector('.load-more').click()");
+    await turnsFrom(page, 1, "all turns loaded");
+    await page.evaluate("olderFixture.showTurn(4)");
+    await still(page);
+    const top = await page.evaluate<number>(promptTop(4));
+    await page.evaluate("olderFixture.show({sessionId:'short'})");
+    await turnsFrom(page, 7, "the other session");
+    await page.evaluate("olderFixture.append(true); olderFixture.state.failTail = true; olderFixture.state.live = true; olderFixture.show({sessionId:'long'})");
+    await page.until("document.querySelector('.history [role=alert]')", "first read failed");
+    await page.evaluate("olderFixture.state.failTail = false");
+    await turnsFrom(page, 4, "the saved turn");
+    assert.equal(await page.evaluate(promptTop(4)), top);
+    assert.equal(await page.evaluate("document.querySelector('.history .messages').children.length"), 120, "just the current turn");
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
+    await page.evaluate("olderFixture.send()");
+    await turnsFrom(page, 11, "sending from a restored older turn loads the newest turn");
+    assert.equal(await page.evaluate(atEnd), true);
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "true");
+  }, options);
+});
+
+test("reopening a growing session follows the live tail or restores a position within the same turn", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await turnsFrom(page, 9, "latest turn");
+    await page.evaluate("olderFixture.show({sessionId:'short'}); olderFixture.append(false)");
+    await turnsFrom(page, 7, "other session");
+    await page.evaluate("olderFixture.show({sessionId:'long'})");
+    await turnsFrom(page, 9, "grown turn");
+    assert.equal(await page.evaluate(atEnd), true);
+    await wheel(page, -400);
+    const top = await still(page);
+    await page.evaluate("olderFixture.show({sessionId:'short'}); olderFixture.append(false)");
+    await turnsFrom(page, 7, "other session again");
+    await page.evaluate("olderFixture.show({sessionId:'long'})");
+    await turnsFrom(page, 9, "the same turn remains live");
+    assert.equal(await page.evaluate(`${scroller}.scrollTop`), top);
+    assert.equal(await page.evaluate("document.querySelector('.history .messages').children.length"), 122);
+    assert.equal(await page.evaluate(`${scroller}.dataset.following`), "false");
   }, options);
 });
 
