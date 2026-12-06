@@ -32,7 +32,7 @@ public sealed record ClaudeCodeCliAsset(string RuntimeIdentifier, string FileNam
 public static class ClaudeCodePinnedCli
 {
     /// <summary>The version of Claude Code CodeAlta runs.</summary>
-    public const string Version = "2.1.328";
+    public const string Version = "2.1.337";
 
     /// <summary>The name of the file that marks a complete installation in its folder.</summary>
     public const string MarkerFileName = "claude-code.json";
@@ -41,14 +41,14 @@ public static class ClaudeCodePinnedCli
 
     private static readonly FrozenDictionary<string, ClaudeCodeCliAsset> AssetsByRuntime = new ClaudeCodeCliAsset[]
     {
-        new("win-x64", "claude-win32-x64.zip", 172_890_679, "20d444ebbf729ce29693cfafb98131f207e83f16ed57a743913a5a9ee14c49cb"),
-        new("win-arm64", "claude-win32-arm64.zip", 165_995_318, "b1a63ecc29b9236362a6ef2f25d29a531e992480a03c6ec9990a6831fe628ecc"),
-        new("osx-x64", "claude-darwin-x64.tar.gz", 165_646_440, "620b53b98de2ddf4d96311b2e575fb529b202de88c8666e87db20ba945f80f76"),
-        new("osx-arm64", "claude-darwin-arm64.tar.gz", 157_813_278, "04f981829d2749bac30a4fee1e533e2c8f826071926703d351fc1a30807b2655"),
-        new("linux-x64", "claude-linux-x64.tar.gz", 170_350_304, "4404b3dc35afe7dde16c572197f69c210dffdb038f05ee3c532e683732f5aa9f"),
-        new("linux-arm64", "claude-linux-arm64.tar.gz", 169_822_366, "e95be009ef9548aec0bd34fe2d2736e9b887aef7452b31a8cd3d00cfe0ed7382"),
-        new("linux-musl-x64", "claude-linux-x64-musl.tar.gz", 162_693_090, "41543d09a326ff4a07fa2b0de551983d89f04adc0f7777e2af6374c8dd8f3761"),
-        new("linux-musl-arm64", "claude-linux-arm64-musl.tar.gz", 161_885_329, "fa4d3dd5e05c8025e830b574a9269fbc5f832d155548df59f464a952ef9dfbca"),
+        new("win-x64", "claude-win32-x64.zip", 170_358_382, "b153e5b55be19df57485f9a905975fbd62f2f4710b10d33d003e192389e7e692"),
+        new("win-arm64", "claude-win32-arm64.zip", 191_549_011, "90d7f40a0953f098d981230bc88098fa99831e56c6684cbdddefaf0a53e7f1ac"),
+        new("osx-x64", "claude-darwin-x64.tar.gz", 190_413_135, "80f058b035680512a491b2934ddfba5785a476d8d0d0d48f5d83c8f9329db795"),
+        new("osx-arm64", "claude-darwin-arm64.tar.gz", 183_155_051, "707bc55bcef0f89d7d91e1c8c70184154f626d75b1a35927b434d2e551bc5af8"),
+        new("linux-x64", "claude-linux-x64.tar.gz", 193_976_828, "9aabbc5c3ee3c6e3bc2af573ee547ce209f6d5d763cf27096693d6da6b9bd978"),
+        new("linux-arm64", "claude-linux-arm64.tar.gz", 190_395_808, "498350d386ee30eeb623544f96ea35f3a887c61e22c482868c4fe05e2ea20f52"),
+        new("linux-musl-x64", "claude-linux-x64-musl.tar.gz", 185_126_026, "bf480f740122e4cadba2e5fac7e5ccd56db029ddb89449a99b00f99b1bab3a7b"),
+        new("linux-musl-arm64", "claude-linux-arm64-musl.tar.gz", 182_214_599, "28eefcc55bb6d77d2174799c61ad6cd0063b253a7fae2c9fc1bfcc81a3d24a34"),
     }.ToFrozenDictionary(static asset => asset.RuntimeIdentifier, StringComparer.Ordinal);
 
     /// <summary>Gets the archives of the pinned version, one per platform.</summary>

@@ -12,6 +12,14 @@ namespace CodeAlta.Acp;
 /// This capability is not part of the spec yet, and may be removed or changed at any point.
 /// 
 /// Request parameters for `mcp/message`.
+/// 
+/// `sessionId` and `toolCallId` name the session and tool call the request was
+/// sent for. Both are optional. The provider can use `sessionId` to choose
+/// which session the request runs for, and `toolCallId` to show the request
+/// with the tool call that the Agent reports. Neither field grants
+/// permission to run the request.
+/// 
+/// See RFD: [MCP-over-ACP](https://agentclientprotocol.com/rfds/mcp-over-acp#session-and-tool-call-attribution)
 /// </summary>
 public sealed partial record MessageMcpRequest
 {
@@ -30,4 +38,10 @@ public sealed partial record MessageMcpRequest
     /// <summary>Optional inner MCP params.  If omitted or set to `null`, the inner MCP message has no params.</summary>
     [JsonPropertyName("params")]
     public Dictionary<string, JsonElement>? Params { get; set; }
+    /// <summary>The session whose work caused this request. It is the `sessionId` the Agent uses on `session/update` for that work. For a child session's work, that is the child's ID.  Optional. Omitted and `null` are equivalent and mean the Agent supplied no session. The Agent SHOULD include it when it knows the session, and MUST NOT send another session's ID when it does not. A provider that needs the session to run the request MAY reject a request without it.</summary>
+    [JsonPropertyName("sessionId")]
+    public SessionId? SessionId { get; set; }
+    /// <summary>The tool call in that session that this request is part of. It is the `toolCallId` the Agent uses to report the call in `session/update`. The Agent SHOULD report the tool call before it sends the request.  Optional. Omitted and `null` are equivalent and mean the Agent supplied no tool call. The Agent MUST NOT send it without `sessionId`. More than one request can name the same tool call.</summary>
+    [JsonPropertyName("toolCallId")]
+    public ToolCallId? ToolCallId { get; set; }
 }

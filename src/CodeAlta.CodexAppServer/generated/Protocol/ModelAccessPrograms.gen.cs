@@ -7,11 +7,14 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.CodexAppServer.Protocol;
 
 /// <summary>
-/// Caller-specific explicit access programs advertised by model discovery.
+/// Caller-specific access programs and Daybreak availability from model discovery.
 /// </summary>
 public sealed partial record ModelAccessPrograms
 {
     /// <summary>Accepted explicit selections.</summary>
     [JsonPropertyName("cyber")]
     public List<CyberAccessProgram> Cyber { get; set; } = [];
+    /// <summary>Server-resolved Daybreak availability for this caller and model.</summary>
+    [JsonPropertyName("daybreakAvailability")]
+    public DaybreakAvailability DaybreakAvailability { get; set; } = default!;
 }

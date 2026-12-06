@@ -163,6 +163,9 @@ public partial record ThreadItem
         /// <summary>The duration of the MCP tool call in milliseconds.</summary>
         [JsonPropertyName("durationMs")]
         public long? DurationMs { get; set; }
+        /// <summary>Registration scope, not necessarily the server's execution environment.</summary>
+        [JsonPropertyName("environmentId")]
+        public string? EnvironmentId { get; set; }
         [JsonPropertyName("error")]
         public McpToolCallError? Error { get; set; }
         [JsonPropertyName("id")]
@@ -303,6 +306,9 @@ public partial record ThreadItem
         public string? GenerationId { get; set; }
         [JsonPropertyName("id")]
         public string Id { get; set; } = string.Empty;
+        /// <summary>Per-image metadata selected by the backend for the receiving surface.</summary>
+        [JsonPropertyName("imageMetadata")]
+        public Dictionary<string, JsonElement>? ImageMetadata { get; set; }
         /// <summary>Observed local inputs for a completed generation, absent on older items.</summary>
         [JsonPropertyName("inputImages")]
         public List<ImageGenerationInputImage>? InputImages { get; set; }

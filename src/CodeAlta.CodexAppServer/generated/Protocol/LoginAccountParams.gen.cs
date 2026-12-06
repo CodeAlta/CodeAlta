@@ -56,6 +56,9 @@ public partial record LoginAccountParams
     {
         [JsonPropertyName("apiKey")]
         public string ApiKey { get; set; } = string.Empty;
+        /// <summary>Defaults to Amazon Bedrock Mantle when omitted.</summary>
+        [JsonPropertyName("providerId")]
+        public BedrockProviderId? ProviderId { get; set; }
         [JsonPropertyName("region")]
         public string Region { get; set; } = string.Empty;
     }
@@ -67,6 +70,9 @@ public partial record LoginAccountParams
     {
         [JsonPropertyName("accessKeyId")]
         public string AccessKeyId { get; set; } = string.Empty;
+        /// <summary>Defaults to Amazon Bedrock Mantle when omitted.</summary>
+        [JsonPropertyName("providerId")]
+        public BedrockProviderId? ProviderId { get; set; }
         [JsonPropertyName("region")]
         public string Region { get; set; } = string.Empty;
         [JsonPropertyName("secretAccessKey")]

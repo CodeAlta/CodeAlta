@@ -377,7 +377,8 @@ internal sealed class CopilotDirectTurnExecutor : IModelProviderTurnExecutor, IM
     {
         for (var current = exception; current is not null; current = current.InnerException)
         {
-            if (current.Message.Contains("invalid_reasoning_effort", StringComparison.Ordinal))
+            if (current.Message.Contains("invalid_reasoning_effort", StringComparison.Ordinal) ||
+                current.Data[AgentErrorData.Payload] is string payload && payload.Contains("invalid_reasoning_effort", StringComparison.Ordinal))
             {
                 return true;
             }

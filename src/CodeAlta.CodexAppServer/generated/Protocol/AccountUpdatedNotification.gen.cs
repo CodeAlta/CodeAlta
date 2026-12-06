@@ -12,4 +12,7 @@ public sealed partial record AccountUpdatedNotification
     public AuthMode? AuthMode { get; set; }
     [JsonPropertyName("planType")]
     public PlanType? PlanType { get; set; }
+    /// <summary>Set when initial routing discovery completes for the same authenticated owner.</summary>
+    [JsonPropertyName("reason")]
+    public AccountUpdateReason? Reason { get; set; }
 }

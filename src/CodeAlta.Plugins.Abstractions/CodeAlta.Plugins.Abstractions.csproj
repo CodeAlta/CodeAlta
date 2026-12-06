@@ -14,7 +14,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
-    <PackageReference Include="XenoAtom.CommandLine" VersionOverride="2.0.3" />
+    <PackageReference Include="XenoAtom.CommandLine" />
     <PackageReference Include="XenoAtom.Logging" />
   </ItemGroup>
 

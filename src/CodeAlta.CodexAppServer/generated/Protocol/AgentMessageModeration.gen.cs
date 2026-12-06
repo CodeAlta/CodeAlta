@@ -12,4 +12,6 @@ public sealed partial record AgentMessageModeration
     public bool Moderated { get; set; }
     [JsonPropertyName("display")]
     public AgentMessageDisplay? Display { get; set; }
+    [JsonPropertyName("promptWellbeingResults")]
+    public List<PromptWellbeingResult>? PromptWellbeingResults { get; set; }
 }

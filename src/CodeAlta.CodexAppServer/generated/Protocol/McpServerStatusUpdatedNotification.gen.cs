@@ -12,6 +12,12 @@ public sealed partial record McpServerStatusUpdatedNotification
     public string Name { get; set; } = string.Empty;
     [JsonPropertyName("status")]
     public McpServerStartupState Status { get; set; } = default!;
+    /// <summary>Elapsed startup time for a measured attempt. Older servers omit this field.</summary>
+    [JsonPropertyName("durationMs")]
+    public ulong? DurationMs { get; set; }
+    /// <summary>Registration scope, not necessarily the server's execution environment.</summary>
+    [JsonPropertyName("environmentId")]
+    public string? EnvironmentId { get; set; }
     [JsonPropertyName("error")]
     public string? Error { get; set; }
     [JsonPropertyName("failureReason")]
