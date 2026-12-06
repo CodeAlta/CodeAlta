@@ -54,7 +54,7 @@ test("a session All-time query rereads its expanded lifetime, including a new ch
   await withCanvas(async page => {
     await mount(page, { ...first, sessionId: "root" });
     await waitTotal(page, 9);
-    assert.equal((await read(page)).periodDays, 1);
+    await waitPeriod(page, first.from, first.to, 1);
     const request = await page.evaluate(`lifetimeFixture.calls()[0]`);
     await page.evaluate(`lifetimeFixture.change(${JSON.stringify(grown)}, 20261010, 20261010, ['root'])`);
     await page.evaluate(`lifetimeFixture.advance(600000)`);
@@ -81,6 +81,7 @@ test("an unknown session's empty All-time answer is replaced when that session i
   await withCanvas(async page => {
     await mount(page, { total: 0, from: "2026-10-09", to: "2026-10-10", unknown: true, sessionId: "unread" });
     await waitTotal(page, 0);
+    await waitPeriod(page, "2026-10-09", "2026-10-10", 2);
     assert.deepEqual((await read(page)).header.notes, ["session-not-found"]);
     await page.evaluate(`lifetimeFixture.change({ total: 3, from: '2026-10-08', to: '2026-10-08' }, 20261008, 20261008, ['unread'])`);
     await page.evaluate(`lifetimeFixture.advance(600000)`);
