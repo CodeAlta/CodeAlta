@@ -9,7 +9,7 @@ export type CommandId =
   | "providers" | "models" | "logs" | "mcp" | "config" | "focusSidebar" | "toggleNavigator" | "focusPrompt" | "focusAskFile" | "modelSelector"
   | "usage" | "sessionInfo" | "reminders" | "messagePrevious" | "messageNext" | "messageFirst" | "messageLatest" | "bookmarkPrevious" | "bookmarkNext" | "bookmarkSession"
   | "attachFiles" | "attachFolder" | "attachIssues"
-  | "expandPrompt" | "insertEquation" | "dictate" | "sideQuestion" | "shellCommand" | "releaseNotes" | "send" | "steer" | "abort" | "closeTab" | "previousTab" | "nextTab" | "switchTabs" | "reopenTab" | "moveTabToNewWindow" | "clearQueue" | "compact" | "fork" | "rewind" | "archiveSession"
+  | "expandPrompt" | "insertEquation" | "dictate" | "sideQuestion" | "shellCommand" | "releaseNotes" | "send" | "steer" | "abort" | "closeTab" | "previousTab" | "nextTab" | "switchTabs" | "reopenTab" | "moveTabToNewWindow" | "clearQueue" | "compact" | "fork" | "rewind" | "archiveSession" | "renameSession" | "deleteSession"
   | "newSession" | "browseSessions" | "searchSessions" | "findInSession" | "toggleNotes" | "previousSession" | "nextSession"
   | "previousProject" | "nextProject" | "renameProject" | "refreshStatuses" | "zoomIn" | "zoomOut" | "resetZoom" | "exit"
   | "spaces" | "newSpace" | "goToSpace" | "previousSpace" | "nextSpace" | "moveSession" | "viewChanges" | "reviewChanges"
@@ -110,6 +110,8 @@ export const commandDefinitions: readonly CommandDefinition[] = Object.freeze([
   // Not Ctrl+Shift+F, the search in the files of the code editor: B for the branch a fork makes of the conversation.
   { id: "fork", name: "fork", label: "Fork Session", description: "Continue from a point of the session in a new session.", category: "Session", keys: ["Ctrl+Shift+B"], search: "branch duplicate copy clone" },
   { id: "rewind", name: "rewind", label: "Rewind Session", description: "Take the session back to an earlier turn.", category: "Session", search: "undo roll back revert" },
+  { id: "renameSession", name: "rename_session", label: "Rename Session", description: "Change the title of the selected session.", category: "Session", keys: ["Ctrl+Shift+R"] },
+  { id: "deleteSession", name: "delete_session", label: "Delete Session", description: "Delete the selected session and its history.", category: "Session", keys: ["Ctrl+Shift+D"] },
   { id: "archiveSession", name: "archive", label: "Archive Session", description: "Archive the selected session: it leaves the Explorer and keeps its history.", category: "Session",
     keys: ["Ctrl+Shift+A"], search: "hide put away done finished close" },
   // The key of the Source Control view in VS Code, the same on every system: G for git, beside the Ctrl+G of the two-stroke keys.

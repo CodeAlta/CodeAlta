@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkspaceSnapshot } from "#neoastra";
 import { createMutationCapability } from "./sessionOperations";
-import { createSessionRename, renamedSessionVisible, renameSelectionCurrent, sessionRenameMessage } from "./sessionRename";
+import { createSessionRename, renamedSessionVisible, sessionRenameMessage } from "./sessionRename";
 
 const epoch = "11111111-1111-4111-8111-111111111111";
 const other = "22222222-2222-4222-8222-222222222222";
@@ -30,9 +30,6 @@ test("exact owned rename response and refreshed catalog display cannot select a 
   if (result.kind !== "renamed") throw new Error("Expected renamed result");
   assert.deepEqual(calls[0], { expectedHostEpoch: epoch, ...project, sessionId: "s1", title: "New" });
   assert.equal(renamedSessionVisible(snapshot, result), true);
-  assert.equal(renameSelectionCurrent(result, "p1", "s1"), true);
-  assert.equal(renameSelectionCurrent(result, "p1", "s2"), false);
-  assert.equal(renameSelectionCurrent(result, null, "s1"), false);
   assert.equal(renamedSessionVisible({ ...snapshot, sessions: [{ ...snapshot.sessions[0], id: "s2" }] }, result), false);
   assert.equal(renamedSessionVisible({ ...snapshot, sessions: [{ ...snapshot.sessions[0], title: "Old" }] }, result), false);
   assert.equal(renamedSessionVisible({ ...snapshot, projects: [{ ...snapshot.projects[0], archived: true }] }, result), false);
@@ -72,6 +69,5 @@ test("one in-flight rename only, including after a project switch", async () => 
   const result = await pending;
   assert.equal(result.kind, "renamed");
   if (result.kind !== "renamed") throw new Error("Expected renamed result");
-  assert.equal(renameSelectionCurrent(result, null, "g1"), false);
   assert.equal(calls, 1);
 });

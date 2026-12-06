@@ -177,7 +177,7 @@ import { folderPickTimeoutMilliseconds, pickFolder, sameFolder } from "./folderP
 import { attachEvent } from "./PromptImageAttachments";
 import { savedProjectSelection } from "./savedProjectSelection";
 import { createSessionCreation, createdSessionSelection, sessionCreationMessage, worktreeCreationMessage, type SessionTarget } from "./sessionCreation";
-import { createSessionRename, renamedSessionVisible, renameSelectionCurrent, sessionRenameMessage, type RenameTarget } from "./sessionRename";
+import { createSessionRename, renamedSessionVisible, sessionRenameMessage, type RenameTarget } from "./sessionRename";
 import { createSessionMove, movedSessionsVisible, retargetSessionTabs, sessionMoveMessage, splitPendingTabMoves } from "./sessionMove";
 import { createCoalescedRead } from "./coalescedRead";
 import { useSessionRowDrag, type ClaudeCodeConversationDrag, type SessionMoveDrag, type SessionRowDrag } from "./explorer/sessionDrag";
@@ -193,7 +193,8 @@ import { sessionHierarchy } from "./sessionHierarchy";
 import type { SessionMenuEntry } from "./SessionTabMenu";
 import { plainTitle } from "./sessionTitle";
 import { KeyGesture } from "./KeyGesture";
-import { isSessionContextKey, isSessionDeleteKey, isSessionRowKeyTarget, restoreSessionMenuFocus, sessionRowGesture, sessionRowShortcut, sessionActionAccess, sessionMoveAccess, type SessionAction, type SessionMenuTarget } from "./sessionRowActions";
+import { isSessionContextKey, keepPromptOnContextClick, isSessionRowKeyTarget, restoreSessionMenuFocus, sessionRowGesture, sessionRowShortcut, sessionActionAccess, sessionMoveAccess, type SessionAction, type SessionMenuTarget } from "./sessionRowActions";
+import { RowRemoteControl } from "./explorer/RowRemoteControl";
 import { providerHasRemoteControl, type RemoteControlOpenRequest } from "./remoteControl";
 import { copyResumeCommand, isOpenElsewhereAction, openElsewhereCommandAction, openSessionInVsCode, opensElsewhere, runSessionInTerminal,
   readClaudeCodeConversation, type OpenElsewhereAction } from "./claudeCodeOpen/claudeCodeOpen";
@@ -389,7 +390,7 @@ import { createSessionFolderSwitch, type FolderSwitchResult, type FolderTarget }
 import { bringBackCommand, cloudOf, inCloud, pendingCloudStartKey, providerHasCloudSessions, readPendingCloudStart, runCloudStart, type CloudStartState,
   type PendingCloudStart } from "./cloudSessions/cloudSessions";
 import { BringHereDialog, CloudAccountChoice, CloudReadiness, CloudStartProgress, type CloudAccount } from "./cloudSessions/CloudStart";
-import { CloudMark, CloudOriginLine, CloudSessionPane, type CloudContinueRequest, type CloudTerminalRunner } from "./cloudSessions/CloudSessionPane";
+import { CloudMark, CloudOriginLine, CloudSessionPane, ContinueHereDialog, type CloudContinueRequest, type CloudTerminalRunner } from "./cloudSessions/CloudSessionPane";
 import { cloudSessions as cloudSessionsApi, type CloudContinueResponse, type CloudStartResponse } from "#neoastra";
 import { typeResumeCommand } from "./claudeCodeOpen/claudeCodeOpen";
 import { shellTakesCliCommand } from "./claudeCli/claudeCli";
@@ -3108,7 +3109,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     ? undefined : snapshot?.sessions.find(value => value.id === sessionId);
   const selectedProject = snapshot?.projects.find(value => value.id === projectId);
   const sessionDeleteQuestion = useSessionDeleteQuestion({
-    railVisible, pending: deletingPending, alive: creationAlive, project: selectedProject, catalog, busy: deletingBusy, checkWorktrees: checkDeletedWorktrees, t,
+    railVisible, pending: deletingPending, alive: creationAlive, catalog, busy: deletingBusy, checkWorktrees: checkDeletedWorktrees, t,
     onDelete: (session, remember, worktree) => {
       if (remember) setConfirm("sessionDelete", false);
       void deleteSessionRow(session, true, worktree);
@@ -3139,12 +3140,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   useEffect(() => { if (menuTarget && !activeMenu) setMenuTarget(null); }, [menuTarget, activeMenu]);
   const notice = snapshot ? workspaceNotice(snapshot) : null;
   const owned = !!(status?.hostAvailable && status.hostEpoch && mutation?.epoch === status.hostEpoch);
-  const machineMoveDialog = useMoveToMachineDialog(owned ? status!.hostEpoch! : null, (result, machine) => {
+  const machineMoveDialog = useMoveToMachineDialog(owned ? status!.hostEpoch! : null, (result, machine, sourceId) => {
     showToast({ message: t("The session runs on {machine} now.", { machine }), intent: "success", icon: "tick", timeout: 4000 });
-    // The session opens where it runs now: the list says so once read again.
+    // Follow the move only if its session is still in front. Background tabs reconcile with the refreshed catalog.
     void refreshProjects(creationRefresh.current.signal).then(fresh => {
       const moved = fresh?.sessions.find(value => value.id === result.sessionId && (value.machineId ?? null) === (result.machineId ?? null));
-      if (moved) revealSession(moved);
+      const front = shownFront.current;
+      if (moved && front && "session" in front && front.session.sessionId === sourceId) revealSession(moved);
     });
   });
   // At startup, the release notes open once after an update, unless the person chose not to see them; never in the
@@ -4419,7 +4421,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         return ownedSession && composerCommandBlock(command, composerControlState(composerControl(command)), t) === null;
       case "fork": case "rewind": return ownedSession && currentProjectWritable();
       // The selected session, as its menu archives it, under the same locks.
-      case "archiveSession": return ownedSession && !!selectedSession && !selectedSession.archived && !sessionArchiveBusy && selectedSessionAccess(selectedSession).archive;
+      case "renameSession": return ownedSession && !!selectedSession && rowAccess(selectedSession, projectId).rename;
+      case "deleteSession": return ownedSession && !!selectedSession && !selectedSession.machineId && rowAccess(selectedSession, projectId).delete;
+      case "archiveSession": return ownedSession && !!selectedSession && !selectedSession.archived && rowAccess(selectedSession, projectId).archive;
       case "reviewChanges": return ownedSession && !!selectedSession?.projectId
         && !currentSnapshot.current?.projects.some(project => project.id === selectedSession.projectId && project.noRepository);
       // The Workspace chip of the composer in front decides: the command opens what a press on its changes would.
@@ -4450,22 +4454,22 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "openOnClaudeAi": return owned && !!selectedSession && !!cloudOf(selectedSession)?.url;
       case "renameProject": return owned && !!selectedProject && !selectedProject.archived;
       // The session of a project, as its menu moves it, under the same locks.
-      case "moveSession": return ownedSession && !!selectedSession && selectedSessionAccess(selectedSession).move;
+      case "moveSession": return ownedSession && !!selectedSession && rowAccess(selectedSession, projectId).move;
       // A Claude Code session that has a conversation of the CLI, as its menu opens it elsewhere.
       case "openInVsCode": case "copyResumeCommand": case "runInTerminal": return ownedSession && !!selectedSession
         && opensElsewhere(selectedSession, providerLogos.get(selectedSession.providerKey?.toLowerCase() ?? "")?.type)
-        && selectedSessionAccess(selectedSession)[openElsewhereCommandAction[command]];
+        && rowAccess(selectedSession, projectId)[openElsewhereCommandAction[command]];
       default: return true;
     }
   }
 
-  // What the menu of the selected session allows, under the locks of its changes.
-  function selectedSessionAccess(session: WorkspaceSession) {
-    return sessionActionAccess(session,
-      { id: session.id, projectId, hostEpoch: status?.hostEpoch ?? null }, selectedSessionId.current, selectedScope.current, selectedProject,
+  // The target scope is the scope that lists the row, not necessarily the one in front.
+  function rowAccess(session: WorkspaceSession, scope: string | null, target: SessionMenuTarget = { id: session.id, projectId: scope, hostEpoch: status?.hostEpoch ?? null }) {
+    const access = sessionActionAccess(session, target, scope, snapshot?.projects.find(project => project.id === scope),
       currentHostEpoch.current ?? null, owned, mutation?.capability.canMutate() ?? false,
-      renamingBusy || deletingBusy || movingBusy || renamingPending.current || deletingPending.current,
+      renamingBusy || deletingBusy || movingBusy || movingPending.current || renamingPending.current || deletingPending.current,
       renameLocked || deleteLocked || !!uncertainRename.current || !!uncertainDelete.current);
+    return { ...access, archive: access.archive && !sessionArchivePending.current };
   }
 
   // Why a command that is not offered now cannot run, when the composer in front knows it: the picker shows it on the
@@ -4601,6 +4605,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       case "steer": break;
       case "fork": case "rewind": openSessionBranch(command); break;
       // Its question, when it has child sessions, is asked beside the ⋯ of its composer, which is in front.
+      case "renameSession": case "deleteSession":
+        if (selectedSession) runRowAction(command === "renameSession" ? "rename" : "delete", selectedSession, projectId, true);
+        break;
       case "archiveSession": if (selectedSession) { const row = selectedSession; protectNavigation([row.id], () => beginSessionArchive(row, "composer")); } break;
       case "viewChanges": invokeComposerControl(changesControl()); break;
       case "reviewChanges": if (selectedSession) reviewSessionChanges(selectedSession); break;
@@ -4879,11 +4886,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setCreatingMessage("");
   }
 
-  // A session of an open scope that is not the selected one. Opening it makes its scope the selected one; renaming
-  // and deleting act on the selected session, so they open it first and start once it is the one selected.
-  const pendingSessionAction = useRef<{ projectId: string | null; sessionId: string; action: SessionAction; focusPrompt: boolean; remote: boolean } | null>(null);
-  // The Actions menu of a session asks its composer to show its Remote Control: the session is selected, and its
-  // panel opens it when it sees the request.
+  const pendingSessionOpen = useRef<{ projectId: string | null; sessionId: string; focusPrompt: boolean } | null>(null);
+  const editOrigin = useRef<{ row: WorkspaceSession; epoch: string | null; command: boolean } | null>(null);
+  const [rowRemote, setRowRemote] = useState<SessionMenuTarget | null>(null);
+  const [backgroundDialog, setBackgroundDialog] = useState<(SessionMenuTarget & { action: "fork" | "continue" }) | null>(null);
+
+  // The selected session already has a composer with Remote Control. Other rows host their own popover.
   const [remoteControlAsk, setRemoteControlAsk] = useState<{ sessionId: string; request: RemoteControlOpenRequest } | null>(null);
   function askRemoteControl(sessionId: string) {
     const ask = { sessionId, request: { done: () => setRemoteControlAsk(current => current === ask ? null : current) } };
@@ -4932,13 +4940,13 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const newWorktreeSessionLatest = useRef(newWorktreeSession); newWorktreeSessionLatest.current = newWorktreeSession;
   const [newSessionBeside] = useState(() => (projectId: string, worktree: Readonly<{ path: string; name: string }>) => newWorktreeSessionLatest.current(projectId, worktree));
   // The lines of the menu of a session in the cloud, or that started there.
-  function sessionCloudEntries(session: WorkspaceSession): SessionMenuEntry[] {
+  function sessionCloudEntries(session: WorkspaceSession, scope: string | null): SessionMenuEntry[] {
     const cloud = cloudOf(session);
     if (!cloud || !owned) return [];
     return [
       ...(cloud.url ? [{ key: "open-on-claude-ai", label: t("Open on claude.ai"), icon: "openExternal" as const, onSelect: () => openCloudLink(cloud.url!, session.id) }] : []),
-      ...(!cloud.continued ? [{ key: "continue-here", label: t("Continue here…"), icon: "download" as const, disabled: !mutation?.capability.canMutate(),
-        onSelect: () => askCloudContinue(session) }] : []),
+      ...(!cloud.continued ? [{ key: "continue-here", label: t("Continue here…"), icon: "download" as const, disabled: !rowAccess(session, scope)["continue-here"],
+        onSelect: () => runRowAction("continue-here", session, scope) }] : []),
     ];
   }
   function openCloudLink(url: string, sessionId: string | null) {
@@ -4961,37 +4969,23 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     return refusal ? say(refusal) : null;
   }
   function openScopeSession(scope: string | null, session: WorkspaceSession, action: SessionAction, focusPrompt = false) {
+    if (action !== "open") { runRowAction(action, session, scope); return; }
     protectNavigation([session.id], () => {
-      pendingSessionAction.current = { projectId: scope, sessionId: session.id, action, focusPrompt, remote: !!session.machineId };
+      pendingSessionOpen.current = { projectId: scope, sessionId: session.id, focusPrompt };
       selectProject(scope, session.id);
-      if (action === "open") showArtifactOf(session);
+      showArtifactOf(session);
     });
   }
   useLayoutEffect(() => {
-    const pending = pendingSessionAction.current;
-    pendingSessionAction.current = null;
+    const pending = pendingSessionOpen.current;
+    pendingSessionOpen.current = null;
     if (!pending || pending.projectId !== projectId || pending.sessionId !== sessionId) return;
-    // The row that was used is gone with the list of its scope: the same session is now in the list of the selected one.
     const button = sessionRail.current?.querySelector<HTMLButtonElement>('.session-row > button[aria-pressed="true"]');
-    if (!modalDialogOpen() && !pending.focusPrompt && !(pending.action === "delete" && pending.remote)) button?.focus({ preventScroll: true });
+    if (!modalDialogOpen() && !pending.focusPrompt) button?.focus({ preventScroll: true });
     button?.scrollIntoView({ block: "nearest" });
-    if (pending.action === "open") { if (pending.focusPrompt) focusPromptSoon(); return; }
-    if (pending.action === "remote-control") { askRemoteControl(pending.sessionId); return; }
-    const rows = snapshot?.sessions.filter(session => session.id === pending.sessionId) ?? [];
-    if (rows.length !== 1) return;
-    const access = sessionActionAccess(rows[0], { id: pending.sessionId, projectId, hostEpoch: status?.hostEpoch ?? null }, pending.sessionId,
-      selectedScope.current, selectedProject, currentHostEpoch.current ?? null, owned,
-      mutation?.capability.canMutate() ?? false, renamingBusy || deletingBusy || renamingPending.current || deletingPending.current,
-      renameLocked || deleteLocked || !!uncertainRename.current || !!uncertainDelete.current);
-    if (!access[pending.action]) return;
-    if (isOpenElsewhereAction(pending.action)) { void openSessionElsewhere(pending.action, rows[0]); return; }
-    if (pending.action === "fork") { branchHost.requests.open(pending.sessionId, "fork"); return; }
-    if (pending.action === "move") { beginSessionMove(rows[0]); return; }
-    if (pending.action === "space") { beginSpaceMove(rows[0]); return; }
-    if (pending.action === "archive") { beginSessionArchive(rows[0]); return; }
-    if (pending.action === "rename") { beginSessionRename(rows[0]); sessionDeleteQuestion.close(); }
-    else { beginSessionDelete(rows[0]); setRenamingId(null); }
+    if (pending.focusPrompt) focusPromptSoon();
   }, [projectId, sessionId]);
+
   // The sessions of a scope under their labels, when its list is grouped: while the sidebar is filtered, no group is folded.
   const groupEntries = (scope: string | null, entries: readonly SessionTreeEntry[]): readonly SessionTreeEntry[] =>
     labelsState.available && isGroupedByLabels(projectTree, scope)
@@ -5055,11 +5049,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       grouping={sessionGrouping} labels={sessionLabelsPopover}
       onBrowse={() => scopeSessionAction(scope, "browse")} browseKeys={commandKeys(commandDefinitions.find(command => command.id === "browseSessions")!)[0]}
       extended={extra > 0} tree={sessionTree} marks={session => sessionMarks(session, scope)} claudeCode={claudeCodeGroup}
-      access={session => sessionActionAccess(session, { id: session.id, projectId: scope, hostEpoch: status?.hostEpoch ?? null }, session.id, scope, project,
-        currentHostEpoch.current ?? null, owned, mutation?.capability.canMutate() ?? false,
-        renamingBusy || deletingBusy || renamingPending.current || deletingPending.current,
-        renameLocked || deleteLocked || !!uncertainRename.current || !!uncertainDelete.current)}
-      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session)]}
+      access={session => rowAccess(session, scope)} questions={sessionRowQuestions}
+      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session)]}
       openEntries={sessionEditorEntries} deleteAsks={confirms.sessionDelete}
       archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
       spaces={spacesState.available && spacesState.spaces.length > 1}
@@ -5245,7 +5236,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
           const reply = await terminalWorkspace.hub.create(session.scopeKind === "project" ? session.projectId : null, id,
             terminalLook.shellIntegration, terminalLook.shell).catch(() => null);
           if (reply?.status !== "ok" || !reply.terminal) return null;
-          showTerminal(reply.terminal);
+          if (selectedSessionId.current === session.id && !fileTabs.active) showTerminal(reply.terminal);
           return { id: reply.terminal.id, profile: reply.terminal.profile };
         },
         input: (id, data) => terminalWorkspace.hub.input(id, data),
@@ -5278,7 +5269,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setRenamingMessage(renameLocked ? { key: "Earlier rename is unconfirmed. Refresh and inspect; no retry will be sent." } : "");
   }
 
-  // The session is the selected one. It is asked about beside its row, unless the user answered not to be asked again.
+  // Ask about the target session unless the user answered not to be asked again.
   function beginSessionDelete(row: WorkspaceSession) {
     sessionDeleteQuestion.setError("");
     // A session that others come from is not deleted alone: what is below it is shown, with the choice to delete it all.
@@ -5287,78 +5278,66 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     sessionDeleteQuestion.ask(row);
   }
 
-  // Delete on the row of a session does what **Delete** of its menu does.
-  function deleteSessionFromRow(row: WorkspaceSession) {
-    protectNavigation([row.id], () => deleteAdmittedSessionFromRow(row));
-  }
-  function deleteAdmittedSessionFromRow(row: WorkspaceSession) {
-    if (snapshot?.sessions.filter(session => session.id === row.id).length !== 1 || currentSnapshot.current !== snapshot
-      || settingsVisible.current || dialog || modalDialogOpen()) return;
-    if (!sessionActionAccess(row, { id: row.id, projectId, hostEpoch: status?.hostEpoch ?? null }, row.id,
-      selectedScope.current, selectedProject, currentHostEpoch.current ?? null, owned,
-      mutation?.capability.canMutate() ?? false, renamingBusy || deletingBusy || renamingPending.current || deletingPending.current,
-      renameLocked || deleteLocked || !!uncertainRename.current || !!uncertainDelete.current).delete) return;
-    setMenuTarget(null);
-    if (selectedSessionId.current !== row.id) { setSessionId(row.id); setRenamingMessage(""); }
-    setRenamingId(null);
-    beginSessionDelete(row);
-  }
-
-  // F2 and the keys of Fork Session and Archive Session on the row of a session do what **Rename**, **Fork** and
-  // **Archive** of its menu do.
-  function runSessionRowShortcut(action: "rename" | "fork" | "archive", row: WorkspaceSession) {
+  // A menu of either Explorer list can act on its row without opening it. Recheck the
+  // captured catalog, scope and host after retention admission, before showing any UI.
+  function runRowAction(action: Exclude<SessionAction, "open">, row: WorkspaceSession, scope: string | null, fromCommand = false) {
     protectNavigation([row.id], () => {
-      if (snapshot?.sessions.filter(session => session.id === row.id).length !== 1 || currentSnapshot.current !== snapshot
-        || settingsVisible.current || dialog || modalDialogOpen()) return;
-      const access = sessionActionAccess(row, { id: row.id, projectId, hostEpoch: status?.hostEpoch ?? null }, row.id,
-        selectedScope.current, selectedProject, currentHostEpoch.current ?? null, owned,
-        mutation?.capability.canMutate() ?? false, renamingBusy || deletingBusy || renamingPending.current || deletingPending.current,
-        renameLocked || deleteLocked || !!uncertainRename.current || !!uncertainDelete.current);
-      if (!access[action] || action === "archive" && sessionArchiveBusy) return;
-      setMenuTarget(null);
-      if (selectedSessionId.current !== row.id) { setSessionId(row.id); setRenamingMessage(""); sessionDeleteQuestion.setError(""); }
-      if (action === "fork") { branchHost.requests.open(row.id, "fork"); return; }
-      if (action === "archive") { beginSessionArchive(row); return; }
-      sessionDeleteQuestion.close();
-      beginSessionRename(row);
+      if (!snapshot || currentSnapshot.current !== snapshot || snapshot.sessions.filter(session => session.id === row.id).length !== 1
+        || !snapshot.sessions.includes(row) || settingsVisible.current || dialog || modalDialogOpen()
+        || fromCommand && selectedSessionId.current !== row.id || !rowAccess(row, scope)[action]) return;
+      if (action === "rename" || action === "delete") editOrigin.current = { row, epoch: currentHostEpoch.current ?? null, command: fromCommand };
+      switch (action) {
+        case "rename": sessionDeleteQuestion.close(); beginSessionRename(row); break;
+        case "delete": setRenamingId(null); beginSessionDelete(row); break;
+        case "fork":
+          if (selectedSessionId.current === row.id && !fileTabs.active) branchHost.requests.open(row.id, "fork");
+          else setBackgroundDialog({ action: "fork", id: row.id, projectId: scope, hostEpoch: status?.hostEpoch ?? null });
+          break;
+        case "continue-here":
+          if (selectedSessionId.current === row.id && !fileTabs.active) askCloudContinue(row);
+          else setBackgroundDialog({ action: "continue", id: row.id, projectId: scope, hostEpoch: status?.hostEpoch ?? null });
+          break;
+        case "archive": beginSessionArchive(row); break;
+        case "move": beginSessionMove(row); break;
+        case "space": beginSpaceMove(row); break;
+        case "remote-control":
+          if (selectedSessionId.current === row.id && !fileTabs.active) askRemoteControl(row.id);
+          else setRowRemote({ id: row.id, projectId: scope, hostEpoch: status?.hostEpoch ?? null });
+          break;
+        default: void openSessionElsewhere(action, row); break;
+      }
     });
   }
 
   function runSessionMenuAction(action: SessionAction, row: WorkspaceSession, target: SessionMenuTarget) {
-    protectNavigation([row.id], () => runAdmittedSessionMenuAction(action, row, target));
-  }
-  function runAdmittedSessionMenuAction(action: SessionAction, row: WorkspaceSession, target: SessionMenuTarget) {
-    if (!activeMenu || activeMenu !== target || currentSnapshot.current !== menuSnapshot.current
-      || snapshot?.sessions.filter(session => session.id === row.id).length !== 1
-      || snapshot.sessions.find(session => session.id === row.id) !== row
-      || selectedSessionId.current !== menuSelection.current || selectedScope.current !== target.projectId) return;
-    const access = sessionActionAccess(row, target,
-      row.id,
-      selectedScope.current, selectedProject, currentHostEpoch.current ?? null, owned,
-      mutation?.capability.canMutate() ?? false, renamingBusy || deletingBusy || renamingPending.current || deletingPending.current,
-      renameLocked || deleteLocked || !!uncertainRename.current || !!uncertainDelete.current);
-    if (!access.open) return;
-    if (action === "rename" && !access.rename || action === "delete" && !access.delete || action === "fork" && !access.fork
-      || action === "move" && !access.move || action === "space" && !access.space || action === "archive" && !access.archive) return;
-    const switching = selectedSessionId.current !== row.id;
-    if (switching) setSessionId(row.id);
-    if (action === "open") { dismissSessionMenu(false); menuOrigin.current?.closest<HTMLElement>(".session-row")?.querySelector<HTMLButtonElement>(":scope > button:first-child")?.focus(); return; }
-    if (action === "remote-control") { dismissSessionMenu(false); if (access["remote-control"]) askRemoteControl(row.id); return; }
-    if (isOpenElsewhereAction(action)) { dismissSessionMenu(false); if (access[action]) void openSessionElsewhere(action, row); return; }
-    // The window of the fork is the one of the session's pane: the session is selected, and its pane shows it.
-    if (action === "fork") { dismissSessionMenu(false); branchHost.requests.open(row.id, "fork"); return; }
-    if (action === "move") { dismissSessionMenu(false); beginSessionMove(row); return; }
-    if (action === "space") { dismissSessionMenu(false); beginSpaceMove(row); return; }
-    if (action === "archive") { dismissSessionMenu(false); beginSessionArchive(row); return; }
+    if (activeMenu !== target || currentSnapshot.current !== menuSnapshot.current
+      || selectedSessionId.current !== menuSelection.current || selectedScope.current !== target.projectId
+      || !rowAccess(row, target.projectId, target)[action]) return;
     dismissSessionMenu(false);
-    if (switching) { setRenamingMessage(""); sessionDeleteQuestion.setError(""); }
-    if (action === "rename") {
-      beginSessionRename(row);
-      sessionDeleteQuestion.close();
-    } else {
-      beginSessionDelete(row);
-      setRenamingId(null);
-    }
+    if (action === "open") { setSessionId(row.id); return; }
+    runRowAction(action, row, target.projectId);
+  }
+
+  const dialogRow = backgroundDialog && snapshot?.sessions.find(row => row.id === backgroundDialog.id);
+  const cloudFolderBusy = (listing: WorkspaceSnapshot, row: WorkspaceSession) => listing.sessions.some(other =>
+    other.id !== row.id && other.projectId === row.projectId && !other.worktreePath && runningSessionIds.has(other.id));
+  function isEditTarget(session: WorkspaceSession) {
+    const origin = editOrigin.current;
+    return !!origin && origin.epoch === currentHostEpoch.current && origin.row.id === session.id && origin.row.projectId === session.projectId
+      && origin.row.workspacePath === session.workspacePath && origin.row.createdAt === session.createdAt && origin.row.machineId === session.machineId
+      && currentSnapshot.current?.sessions.filter(row => row.id === session.id).length === 1;
+  }
+  function sessionEditQuestion(session: WorkspaceSession) {
+    if (!isEditTarget(session)) return null;
+    return renamingId === session.id ? <RenamePopover key={session.id} label={t("Session title")} initialValue={session.title}
+      busy={renamingBusy} disabled={!owned || renameLocked} error={renamingMessage ? workflowNotice(language.locale, renamingMessage) : null}
+      onSubmit={title => void renameSessionRow(session, title)} onCancel={() => setRenamingId(null)} /> : sessionDeleteQuestion.render(session);
+  }
+  function sessionRowQuestions(session: WorkspaceSession) {
+    return <>{!editOrigin.current?.command && sessionEditQuestion(session)}{sessionArchiveQuestion.render(session, "explorer")}
+      {rowRemote?.id === session.id && rowRemote.hostEpoch && rowAccess(session, session.projectId, rowRemote)["remote-control"] &&
+        <RowRemoteControl sessionId={session.id} epoch={rowRemote.hostEpoch} canMutate={() => rowAccess(session, session.projectId, rowRemote)["remote-control"]}
+          onOpenLink={url => openCloudLink(url, session.id)} onClose={() => setRowRemote(null)} />}</>;
   }
 
   async function refreshProjects(signal: AbortSignal) {
@@ -5700,7 +5679,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     ? createSessionStorageHost(workspaceApi.sessionStorage, workspaceApi.revealSessionStorage, status?.hostEpoch, row.id, row.createdAt) : null);
 
   function beginSessionMove(row: WorkspaceSession) {
-    const project = selectedProject;
+    const project = snapshot?.projects.find(project => project.id === row.projectId);
     if (!project || project.archived || row.projectId !== project.id || row.workspacePath !== project.path || movingPending.current) return;
     setRenamingId(null);
     sessionDeleteQuestion.close();
@@ -6362,16 +6341,16 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (view === "workspace" && owned && currentProjectWritable() && selection) branchHost.requests.open(selection.sessionId, mode);
   }
   // A fork: the new session is listed, given the prompt of the turn it stops before as its draft, and opened in a tab.
-  async function forkSessionOfPane(row: WorkspaceSession, paneProjectId: string | null, beforeRunId: string | null): Promise<ForkResult> {
+  async function forkSessionOfPane(row: WorkspaceSession, paneProjectId: string | null, beforeRunId: string | null, open = true): Promise<ForkResult> {
     const epoch = status?.hostEpoch ?? undefined;
     const target = branchTarget(currentSnapshot.current, row, paneProjectId);
     if (!target) return { kind: "error", code: "scope_missing" };
     const result = await sessionBranch.fork(epoch, target, row.id, beforeRunId, mutation?.capability);
     if (result.kind === "forked") branchHost.requests.done(row.id);
-    if (result.kind === "forked" && creationAlive.current) void showFork(result, epoch!, row.title);
+    if (result.kind === "forked" && creationAlive.current) void showFork(result, epoch!, row.title, open);
     return result;
   }
-  async function showFork(result: Extract<ForkResult, { kind: "forked" }>, epoch: string, sourceTitle: string) {
+  async function showFork(result: Extract<ForkResult, { kind: "forked" }>, epoch: string, sourceTitle: string, open: boolean) {
     const say = (key: MessageKey, parameters?: Readonly<Record<string, string | number>>) => translate(shownLocale.current, key, parameters);
     // The composer of the fork does not exist yet: the prompt waits for it as its draft. A draft that is there is never replaced.
     const prompt = composerPrompt(result.prompt);
@@ -6386,9 +6365,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       return;
     }
     publishWorkspaceState({ kind: "ready", snapshot: fresh });
-    keptSession.current = fork.id;
-    revealSessionLatest.current(fork);
-    focusPromptSoon();
+    if (open) {
+      keptSession.current = fork.id;
+      revealSessionLatest.current(fork);
+      focusPromptSoon();
+    }
     showToast({ intent: "success", icon: "tick", timeout: 8000, message: result.turnCount === 0 ? say("The fork “{title}” was created empty.", { title })
       : say("The fork “{title}” was created with {turns}.", { title, turns: result.turnCount === 1 ? say("1 turn") : say("{count} turns", { count: result.turnCount }) }) });
   }
@@ -6426,43 +6407,34 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   branchActions.current = { fork: forkSessionOfPane, rewind: rewindSessionOfPane };
 
-  async function renameSelectedSession(title: string) {
-    const session = selectedSession;
-    if (!session || session.id !== renamingId || selectedSessionId.current !== session.id
-      || selectedScope.current !== (selectedProject?.id ?? null) || renamingPending.current
-      || uncertainRename.current !== null || !owned || !mutation?.capability.canMutate()
-      || !session.workspacePath || selectedProject?.archived) return;
-    if (!sessionActionAccess(session, { id: session.id, projectId: projectId, hostEpoch: status?.hostEpoch ?? null },
-      selectedSessionId.current, selectedScope.current, selectedProject, currentHostEpoch.current ?? null, owned,
-      mutation.capability.canMutate(), renamingBusy || deletingBusy || deletingPending.current,
-      renameLocked || deleteLocked || !!uncertainDelete.current).rename) return;
-    const target: RenameTarget = selectedProject
-      ? { scope: "project", projectId: selectedProject.id, projectPath: selectedProject.path }
-      : { scope: "global", projectPath: session.workspacePath };
+  async function renameSessionRow(session: WorkspaceSession, title: string) {
+    if (!isEditTarget(session) || session.id !== renamingId || !mutation || !rowAccess(session, session.projectId).rename) return;
+    const target = branchTarget(currentSnapshot.current, session, session.projectId);
+    if (!target) return;
+
     const capability = mutation.capability;
     renamingPending.current = true;
     setRenamingBusy(true);
     setRenamingMessage("");
     try {
-      const result = await renameSession(status?.hostEpoch, target, session.id, title, capability);
+      const result = await renameSession(status?.hostEpoch ?? undefined, target, session.id, title, capability);
       if (!creationAlive.current) return;
       if (result.kind === "renamed") {
         const fresh = await refreshProjects(creationRefresh.current.signal);
         if (!creationAlive.current) return;
-        if (fresh && renamedSessionVisible(fresh, result) && capability.canMutate()
-          && renameSelectionCurrent(result, selectedScope.current, selectedSessionId.current)) {
-          setRenamingId(null);
+        if (fresh && renamedSessionVisible(fresh, result) && capability.canMutate()) {
+          setRenamingId(id => id === session.id ? null : id);
         } else {
           uncertainRename.current = { id: session.id, title, target };
           setRenameLocked(true);
-          if (selectedSessionId.current === session.id) setRenamingMessage({ key: "Rename may have completed, but the selection changed or the refreshed catalog did not show the title. Refresh and inspect; no retry will be sent." });
+          setRenamingMessage({ key: "Title not confirmed in the refreshed catalog. No retry will be sent; inspect the session or reload." });
         }
       } else {
         if (result.code === "rename_unconfirmed") {
           uncertainRename.current = { id: session.id, title, target };
           setRenameLocked(true);
         }
-        if (selectedSessionId.current === session.id) setRenamingMessage(sessionRenameMessage(result.code));
+        setRenamingMessage(sessionRenameMessage(result.code));
       }
     } finally { renamingPending.current = false; if (creationAlive.current) setRenamingBusy(false); }
   }
@@ -6475,9 +6447,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (fresh && renamedSessionVisible(fresh, result)) {
       uncertainRename.current = null;
       setRenameLocked(false);
-      if (renameSelectionCurrent(result, selectedScope.current, selectedSessionId.current)) setRenamingId(null);
+      setRenamingId(id => id === original.id ? null : id);
       setRenamingMessage("");
-    } else if (selectedSessionId.current === original.id) setRenamingMessage({ key: "Title not confirmed in the refreshed catalog. No retry will be sent; inspect the session or reload." });
+    } else setRenamingMessage({ key: "Title not confirmed in the refreshed catalog. No retry will be sent; inspect the session or reload." });
   }
 
   const sessionRows = () => Array.from(sessionRail.current?.querySelectorAll<HTMLButtonElement>(".session-row > button:first-child") ?? []);
@@ -6534,19 +6506,17 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     refreshSessionList();
   }
 
-  // Deletes the selected session. What went wrong is told in the question that was answered, or in a notice when
+  // Deletes the target session. What went wrong is told in the question that was answered, or in a notice when
   // nothing was asked.
   // A session of a paired machine is deleted by that machine, which refuses one that works or has children: this computer's
   // catalog, its scopes and its locks are not involved. A reply that does not come is not retried; the user asks again.
   async function deleteRemoteSessionRow(session: WorkspaceSession, asked: boolean) {
     const epoch = status?.hostEpoch;
-    if (!epoch || selectedSessionId.current !== session.id || deletingPending.current || uncertainDelete.current
-      || !sessionActionAccess(session, { id: session.id, projectId: projectId, hostEpoch: epoch }, selectedSessionId.current, selectedScope.current,
-        selectedProject, currentHostEpoch.current ?? null, owned, mutation?.capability.canMutate() ?? false,
-        deletingBusy || renamingBusy || renamingPending.current, renameLocked || deleteLocked || !!uncertainRename.current).delete) return;
+    if (!isEditTarget(session) || !epoch || !rowAccess(session, session.projectId).delete) return;
+
     const failed = (message: string) => {
       if (!asked) showToast({ message, intent: "danger", icon: "error", timeout: 8000 });
-      else if (selectedSessionId.current === session.id) sessionDeleteQuestion.setError(message);
+      else sessionDeleteQuestion.setError(message);
     };
     deletingPending.current = true;
     setDeletingBusy(true);
@@ -6568,28 +6538,22 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   }
   async function deleteSessionRow(session: WorkspaceSession, asked: boolean, worktree: Readonly<{ name: string; path: string }> | null = null) {
     if (session.machineId) { await deleteRemoteSessionRow(session, asked); return; }
-    if (selectedSessionId.current !== session.id
-      || selectedScope.current !== (selectedProject?.id ?? null) || deletingPending.current || uncertainDelete.current
-      || !owned || !mutation?.capability.canMutate() || !session.workspacePath || selectedProject?.archived) return;
-    if (!sessionActionAccess(session, { id: session.id, projectId: projectId, hostEpoch: status?.hostEpoch ?? null },
-      selectedSessionId.current, selectedScope.current, selectedProject, currentHostEpoch.current ?? null, owned,
-      mutation.capability.canMutate(), deletingBusy || renamingBusy || renamingPending.current,
-      renameLocked || deleteLocked || !!uncertainRename.current).delete) return;
-    const target: RenameTarget = selectedProject
-      ? { scope: "project", projectId: selectedProject.id, projectPath: selectedProject.path }
-      : { scope: "global", projectPath: session.workspacePath };
+    if (!isEditTarget(session) || !mutation || !rowAccess(session, session.projectId).delete) return;
+    const target = branchTarget(currentSnapshot.current, session, session.projectId);
+    if (!target) return;
+
     const captured: DeletedTarget = { target, id: session.id };
     const capability = mutation.capability;
     const index = sessionRows().findIndex(row => row.parentElement?.dataset.sessionId === session.id);
     const failed = (message: string) => {
       if (!asked) showToast({ message, intent: "danger", icon: "error", timeout: 8000 });
-      else if (selectedSessionId.current === session.id) sessionDeleteQuestion.setError(message);
+      else sessionDeleteQuestion.setError(message);
     };
     deletingPending.current = true;
     setDeletingBusy(true);
     sessionDeleteQuestion.setError("");
     try {
-      const result = await deleteSession(status?.hostEpoch, target, session.id, session.title, capability);
+      const result = await deleteSession(status?.hostEpoch ?? undefined, target, session.id, session.title, capability);
       if (!creationAlive.current) return;
       if (result.kind === "deleted") {
         const fresh = await refreshProjects(creationRefresh.current.signal);
@@ -6599,10 +6563,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         if (recovered && capability.canMutate()) {
           if (deleteSelectionCurrent(result, selectedScope.current, selectedSessionId.current)) {
             setSessionId(recovered.sessionId);
+            if (index >= 0 && !editOrigin.current?.command) setDeletedRow({ index });
           }
           sessionDeleteQuestion.close();
-          if (index >= 0) setDeletedRow({ index });
-          if (worktree && selectedProject && status?.hostEpoch) void removeDeletedWorktrees(status.hostEpoch, [{ projectId: selectedProject.id, ...worktree }]);
+          if (worktree && target.scope === "project" && status?.hostEpoch) void removeDeletedWorktrees(status.hostEpoch, [{ projectId: target.projectId, ...worktree }]);
         } else {
           uncertainDelete.current = captured;
           setDeleteLocked(true);
@@ -7055,14 +7019,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               const { session, depth, diagnostic, tooltip, subAgents, parentElsewhere, childrenElsewhere } = entry.row;
               const twist = sessionTwist(entry, sessionTree.toggle);
               const menu = activeMenu?.id === session.id ? activeMenu : null;
-              const access = sessionActionAccess(session,
-                menu ?? { id: session.id, projectId, hostEpoch: status?.hostEpoch ?? null },
-                menu ? session.id : selectedSession === session && selectedSessionId.current === session.id ? sessionId : null,
-                selectedScope.current, selectedProject, currentHostEpoch.current ?? null, owned,
-                mutation?.capability.canMutate() ?? false, renamingBusy || deletingBusy || renamingPending.current || deletingPending.current,
-                renameLocked || deleteLocked || !!uncertainRename.current || !!uncertainDelete.current);
+              const access = rowAccess(session, projectId, menu ?? undefined);
               return <div className={`session-row${menu ? " menu-open" : ""}`} key={session.id} data-session-id={session.id} data-family-id={session.id} data-rename-keys data-session-keys {...sessionDragSource(session, projectId)}
-                onContextMenu={event => {
+                onMouseDown={keepPromptOnContextClick} onContextMenu={event => {
                   const target = event.target as HTMLElement;
                   if (target.closest("input, textarea, select, [contenteditable='true'], .session-actions-menu")) return;
                   event.preventDefault();
@@ -7071,17 +7030,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onKeyDown={event => {
                   const editing = !!(event.target as HTMLElement).closest("input, textarea, select, [contenteditable='true']");
                   const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-                  // Row shortcuts act on that session. The row keeps F2 from Rename Project (data-rename-keys) and the
-                  // other shortcuts from their commands (data-session-keys).
-                  if (isSessionDeleteKey(event, composing, session) && event.target === event.currentTarget.firstElementChild) {
-                    event.preventDefault(); event.stopPropagation();
-                    deleteSessionFromRow(session);
-                    return;
-                  }
                   const shortcut = sessionRowShortcut(event, composing);
                   if (shortcut && event.target === event.currentTarget.firstElementChild) {
                     event.preventDefault(); event.stopPropagation();
-                    runSessionRowShortcut(shortcut, session);
+                    runRowAction(shortcut, session, projectId);
                     return;
                   }
                   if (!isSessionContextKey(event.key, event.shiftKey, composing, editing)) return;
@@ -7105,19 +7057,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 aria-haspopup="menu" aria-expanded={!!menu}
                 onClick={event => openSessionMenu(session.id, event.currentTarget)}><AppIcon name="ellipsis" size={16} /></button>
               <SessionOriginLine parent={parentElsewhere} depth={depth} />
-              {menu && access.open && menuOrigin.current && <SessionRowMenu anchor={menuOrigin.current} container={document.body}
+              {menu && access.open && menuOrigin.current && <SessionRowMenu restorePrompt anchor={menuOrigin.current} container={document.body}
                 context={{ projectId: menu.projectId, sessionId: menu.id }}
                 title={t("Session actions for {title}", { title: session.title })} current={() => true}
                 // The menu closes before it runs the chosen entry; clear the target afterwards so the entry still sees it.
                 onClose={() => queueMicrotask(() => setMenuTarget(value => value === menu ? null : value))}
                 items={[
                   { key: "open", label: t("Open session"), icon: "open", onSelect: () => runSessionMenuAction("open", session, menu) },
-                  { key: "rename", label: t("Rename…"), icon: "edit", endNode: <KeyGesture gesture="F2" />, disabled: !access.rename, onSelect: () => runSessionMenuAction("rename", session, menu) },
+                  { key: "rename", label: t("Rename…"), icon: "edit", endNode: <KeyGesture gesture={sessionRowGesture("rename")} />, disabled: !access.rename, onSelect: () => runSessionMenuAction("rename", session, menu) },
                   { key: "fork", label: t("Fork…"), icon: "branch", endNode: <KeyGesture gesture={sessionRowGesture("fork")} />, disabled: !access.fork, onSelect: () => runSessionMenuAction("fork", session, menu) },
                   ...(providerHasRemoteControl(providerLogos.get(session.providerKey?.toLowerCase() ?? "")?.type)
                     ? [{ key: "remote-control", label: t("Remote Control…"), icon: "remote" as const, disabled: !access["remote-control"], onSelect: () => runSessionMenuAction("remote-control", session, menu) }] : []),
                   ...openElsewhereEntries(t, session, providerLogos.get(session.providerKey?.toLowerCase() ?? "")?.type, access, action => runSessionMenuAction(action, session, menu)),
-                  ...sessionCloudEntries(session),
+                  ...sessionCloudEntries(session, projectId),
                   ...sessionBookmarkEntries(session),
                   ...sessionLineageEntries(session),
                   ...sessionReviewEntries(session),
@@ -7127,16 +7079,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   ...(spacesState.available && spacesState.spaces.length > 1
                     ? [{ key: "space", label: t("Move to space…"), icon: "space" as const, disabled: !access.space, onSelect: () => runSessionMenuAction("space", session, menu) }] : []),
                   { key: "archive", label: archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0 ? t("Archive…") : t("Archive"), icon: "archive", endNode: <KeyGesture gesture={sessionRowGesture("archive")} />,
-                    disabled: !access.archive || sessionArchiveBusy, onSelect: () => runSessionMenuAction("archive", session, menu) },
+                    disabled: !access.archive, onSelect: () => runSessionMenuAction("archive", session, menu) },
                   { key: "delete", label: confirms.sessionDelete ? `${t("Delete")}…` : t("Delete"), icon: "trash", danger: true,
-                    endNode: session.machineId ? undefined : <KeyGesture gesture="Delete" />, disabled: !access.delete, onSelect: () => runSessionMenuAction("delete", session, menu) },
+                    endNode: session.machineId ? undefined : <KeyGesture gesture={sessionRowGesture("delete")} />, disabled: !access.delete, onSelect: () => runSessionMenuAction("delete", session, menu) },
                   ...sessionCanvasEntries(session, selectedProject),
                 ]} />}
-              {renamingId === session.id && <RenamePopover key={session.id} label={t("Session title")} initialValue={session.title}
-                busy={renamingBusy} disabled={!owned || renameLocked} error={renamingMessage ? workflowNotice(language.locale, renamingMessage) : null}
-                onSubmit={title => void renameSelectedSession(title)} onCancel={() => setRenamingId(null)} />}
-              {sessionDeleteQuestion.render(session)}
-              {sessionArchiveQuestion.render(session, "explorer")}
+              {sessionRowQuestions(session)}
               {labelingSession === session.id && sessionLabelsPopover?.(session, () => setLabelingSession(null))}
             </div>;
             })}
@@ -7192,7 +7140,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 cloud={owned && cloudOf(row) ? { provider: providerName(providerLogos, row.providerKey) ?? row.providerKey ?? null,
                   projectPath: listing.projects.find(project => project.id === row.projectId)?.path ?? null, onOpenLink: url => openCloudLink(url, row.id),
                   onChanged: refreshSessionList, onTerminal: reply => runCloudReturnInTerminal(row, reply),
-                  folderBusy: listing.sessions.some(other => other.id !== row.id && other.projectId === row.projectId && !other.worktreePath && runningSessionIds.has(other.id)),
+                  folderBusy: cloudFolderBusy(listing, row),
                   continueRequest: cloudContinueAsk?.sessionId === row.id ? cloudContinueAsk.request : null } : null}
                 automation={row.automationId ? (() => {
                   const origin = sessionOrigin(row.id, row.automationId, automationState.items, automationState.runs, t);
@@ -7694,6 +7642,17 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     {fileClosing && <UnsavedFileDialog name={fileEditors.unsaved(fileTabKey(fileClosing.tab)).join(", ")} mode="close" busy={fileClosing.busy}
       onSave={() => void saveAndCloseFile(fileClosing.tab)} onDiscard={() => closeFile(fileClosing.tab, true)}
       onCancel={() => { cancelSaveFollowUp(); setFileClosing(null); }} />}
+    {backgroundDialog?.action === "fork" && dialogRow && rowAccess(dialogRow, backgroundDialog.projectId, backgroundDialog).fork &&
+      <SessionBranchDialog key={dialogRow.id} title={plainTitle(dialogRow.title)} request={{ sessionId: dialogRow.id, mode: "fork", promptOffset: null }}
+        host={{ readTurns: (before, signal) => readSessionTurns(workspaceApi.sessionTurns, backgroundDialog.hostEpoch!, dialogRow.id, before, signal),
+          fork: before => forkSessionOfPane(dialogRow, backgroundDialog.projectId, before, false) }}
+        facts={{ canMutate: true }} onClose={() => setBackgroundDialog(null)} />}
+    {backgroundDialog?.action === "continue" && backgroundDialog.hostEpoch && snapshot && dialogRow && inCloud(dialogRow)
+      && rowAccess(dialogRow, backgroundDialog.projectId, backgroundDialog).open && owned && mutation?.capability.canMutate() &&
+      <ContinueHereDialog epoch={backgroundDialog.hostEpoch} session={dialogRow} title={plainTitle(dialogRow.title)}
+        projectPath={snapshot.projects.find(project => project.id === dialogRow.projectId)?.path ?? null} folderBusy={cloudFolderBusy(snapshot, dialogRow)}
+        onTerminal={reply => runCloudReturnInTerminal(dialogRow, reply)} onClose={done => { setBackgroundDialog(null); if (done) refreshSessionList(); }} />}
+    {editOrigin.current?.command && selectedSession && <div className="session-command-question">{sessionEditQuestion(selectedSession)}</div>}
     {dialog === "sessions" && browserCapture && <SessionBrowser snapshot={browserCapture.snapshot} projectId={browserCapture.projectId} observations={runtimeObservationControls()} recentCount={recentSessionCount} activeSessionId={sessionId}
       archived={archivedSessionControls()} checking={checkedSessionControls()}
       stale={browserCapture.revision !== browserRevision.current || browserCapture.hostReady !== (mutation?.capability.canMutate() ?? false) || view !== "workspace" || settingsOpen}

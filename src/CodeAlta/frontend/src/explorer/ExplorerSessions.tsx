@@ -6,7 +6,7 @@ import { usePluginMenuEntries } from "../pluginButtons/pluginMenu";
 import { ProviderBrandsContext, ProviderIcon, useProviderBrand } from "../ProviderIcon";
 import { SessionTabMenu, type SessionMenuEntry } from "../SessionTabMenu";
 import type { SessionHierarchyRow } from "../sessionHierarchy";
-import { isSessionContextKey, isSessionDeleteKey, sessionRowGesture, sessionRowShortcut, type SessionAction } from "../sessionRowActions";
+import { isSessionContextKey, keepPromptOnContextClick, sessionRowGesture, sessionRowShortcut, type SessionAction } from "../sessionRowActions";
 import { KeyGesture } from "../KeyGesture";
 import { plainTitle } from "../sessionTitle";
 import { providerHasRemoteControl } from "../remoteControl";
@@ -158,12 +158,12 @@ export function SessionListDisclosure({ more, omitted, unreachable, filtered, ex
 
 /**
  * The sessions of an open scope of the Explorer that is not the selected one. A row opens its session, which
- * makes its scope the selected one; renaming and deleting do the same first, as they act on the selected session.
+ * makes its scope the selected one. Its menu can change the session without opening it.
  * The lines that plugins add to the menu of a row are those of that row: they are read and they act for its session
  * and the project of its scope, and they select nothing. So do the lines the window adds for a row (`menuEntries`: the
  * canvases about a session).
  */
-export function ExplorerSessions({ entries, global, projectId, more, omitted = 0, unreachable = false, onBrowse, browseKeys, extended, access, marks, onAction, onKeep, menuEntries, actionEntries, openEntries, deleteAsks = true, archiveAsks, spaces = false, onMore, onFewer, tree, drag, claudeCode, filtered = false, grouping, labels }: {
+export function ExplorerSessions({ entries, global, projectId, more, omitted = 0, unreachable = false, onBrowse, browseKeys, extended, access, marks, onAction, onKeep, menuEntries, actionEntries, openEntries, deleteAsks = true, questions, archiveAsks, spaces = false, onMore, onFewer, tree, drag, claudeCode, filtered = false, grouping, labels }: {
   /** The sessions listed, what stands for the sub-agents that are not, and the place of the Claude Code sessions started elsewhere. */
   entries: readonly SessionListEntry[];
   /** Whether the sidebar is filtered: a scope with no session found says nothing. */
@@ -202,6 +202,7 @@ export function ExplorerSessions({ entries, global, projectId, more, omitted = 0
   openEntries?: (session: WorkspaceSession) => SessionMenuEntry[];
   /** Whether deleting a session asks first, which its menu says. */
   deleteAsks?: boolean;
+  questions?: (session: WorkspaceSession) => ReactNode;
   /** Whether archiving a session asks first (it has child sessions), which its menu says. */
   archiveAsks?: (session: WorkspaceSession) => boolean;
   /** Whether there are spaces other than the default one, which a session can be moved to. */
@@ -239,20 +240,13 @@ export function ExplorerSessions({ entries, global, projectId, more, omitted = 0
       const shown = menu?.id === session.id ? menu : null;
       const allowed = shown ? access(session) : null;
       return <div className={`session-row${shown ? " menu-open" : ""}`} key={session.id} data-family-id={session.id} data-rename-keys data-session-keys {...drag?.(session)}
-        onContextMenu={event => {
+        onMouseDown={keepPromptOnContextClick} onContextMenu={event => {
           if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable='true']")) return;
           event.preventDefault();
           show(session.id, event.currentTarget.querySelector<HTMLElement>(".session-actions-trigger"));
         }}
         onKeyDown={event => {
           const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-          // Row shortcuts act on that session. The row keeps F2 from Rename Project (data-rename-keys) and the other
-          // shortcuts from their commands (data-session-keys).
-          if (isSessionDeleteKey(event, composing, session) && event.target === event.currentTarget.firstElementChild) {
-            event.preventDefault(); event.stopPropagation();
-            if (access(session).delete) onAction(session, "delete");
-            return;
-          }
           const shortcut = sessionRowShortcut(event, composing);
           if (shortcut && event.target === event.currentTarget.firstElementChild) {
             event.preventDefault(); event.stopPropagation();
@@ -271,11 +265,11 @@ export function ExplorerSessions({ entries, global, projectId, more, omitted = 0
         <button type="button" className="icon-button session-actions-trigger" aria-label={t("Actions for {title} (ID: {id})", { title: session.title, id: session.id })}
           aria-haspopup="menu" aria-expanded={!!shown} onClick={event => show(session.id, event.currentTarget)}><AppIcon name="ellipsis" size={16} /></button>
         <SessionOriginLine parent={parentElsewhere} depth={depth} />
-        {shown && allowed && <SessionTabMenu anchor={shown.anchor} container={document.body} title={t("Session actions for {title}", { title: session.title })}
+        {shown && allowed && <SessionTabMenu restorePrompt anchor={shown.anchor} container={document.body} title={t("Session actions for {title}", { title: session.title })}
           current={() => true} onClose={() => queueMicrotask(() => setMenu(value => value === shown ? null : value))}
           items={[
             { key: "open", label: t("Open session"), icon: "open", onSelect: () => onAction(session, "open") },
-            { key: "rename", label: t("Rename…"), icon: "edit", endNode: <KeyGesture gesture="F2" />, disabled: !allowed.rename, onSelect: () => onAction(session, "rename") },
+            { key: "rename", label: t("Rename…"), icon: "edit", endNode: <KeyGesture gesture={sessionRowGesture("rename")} />, disabled: !allowed.rename, onSelect: () => onAction(session, "rename") },
             { key: "fork", label: t("Fork…"), icon: "branch", endNode: <KeyGesture gesture={sessionRowGesture("fork")} />, disabled: !allowed.fork, onSelect: () => onAction(session, "fork") },
             ...(providerHasRemoteControl(brands.get(session.providerKey?.toLowerCase() ?? "")?.type)
               ? [{ key: "remote-control", label: t("Remote Control…"), icon: "remote" as const, disabled: !allowed["remote-control"], onSelect: () => onAction(session, "remote-control") }] : []),
@@ -287,10 +281,11 @@ export function ExplorerSessions({ entries, global, projectId, more, omitted = 0
             ...(spaces ? [{ key: "space", label: t("Move to space…"), icon: "space" as const, disabled: !allowed.space, onSelect: () => onAction(session, "space") }] : []),
             { key: "archive", label: archiveAsks?.(session) ? t("Archive…") : t("Archive"), icon: "archive", endNode: <KeyGesture gesture={sessionRowGesture("archive")} />, disabled: !allowed.archive, onSelect: () => onAction(session, "archive") },
             { key: "delete", label: deleteAsks ? `${t("Delete")}…` : t("Delete"), icon: "trash", danger: true,
-              endNode: session.machineId ? undefined : <KeyGesture gesture="Delete" />, disabled: !allowed.delete, onSelect: () => onAction(session, "delete") },
+              endNode: session.machineId ? undefined : <KeyGesture gesture={sessionRowGesture("delete")} />, disabled: !allowed.delete, onSelect: () => onAction(session, "delete") },
             ...(menuEntries?.(session) ?? []),
             ...pluginEntries,
           ]} />}
+        {questions?.(session)}
         {labeling === session.id && labels?.(session, () => setLabeling(null))}
       </div>;
     })}

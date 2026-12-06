@@ -180,6 +180,15 @@ Object.assign(window, { settingsShellFixture: { calls, rpcCalls, sends, choiceRe
         providerKey: mode === "provider" ? "wrong-provider" : creates[0]?.request.providerId ?? session.providerKey }])] }); },
   releaseMutation(kind: "rename" | "delete") { const index = mutationReplies.findIndex(reply => reply.kind === kind);
     if (index >= 0) mutationReplies.splice(index, 1)[0].resolve({}); },
+  releaseExactRename() {
+    const index = mutationReplies.findIndex(reply => reply.kind === "rename");
+    const request = renameRequests.at(-1) as { sessionId: string; expectedHostEpoch: string; title: string };
+    const row = catalog.sessions.find(session => session.id === request.sessionId);
+    if (row && index >= 0) {
+      row.title = row.fullTitle = request.title;
+      mutationReplies.splice(index, 1)[0].resolve({ ...request, hostEpoch: request.expectedHostEpoch, status: "ok" });
+    }
+  },
   releaseExactDelete(status = "ok", hostEpoch?: string) { const index = mutationReplies.findIndex(reply => reply.kind === "delete");
     const request = deleteRequests.at(-1) as { expectedHostEpoch: string };
     if (index >= 0) mutationReplies.splice(index, 1)[0].resolve({ ...request, hostEpoch: hostEpoch ?? request.expectedHostEpoch, status }); },

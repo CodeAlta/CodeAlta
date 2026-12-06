@@ -10,9 +10,11 @@ import { useShellLanguage } from "./shellLanguage";
  * The Remote Control of a session in the bar of its composer: its icon says where it stands, and it opens what it
  * has, the link of the session on claude.ai, and what turns it on or off. It is shown for a provider that has it.
  */
-export function RemoteControlButton({ state, disabled = false, onSet, onOpenLink, openRequest = null }: {
+export function RemoteControlButton({ state, disabled = false, onSet, onOpenLink, openRequest = null, onClose }: {
   state: RemoteControlView;
   disabled?: boolean;
+  /** Mounted open beside an Explorer row; dismissing it removes its anchor too. */
+  onClose?: () => void;
   /** Turns it on or off; settles with <c>ok</c>, or why the host refused. */
   onSet: (enabled: boolean) => Promise<string>;
   /** Opens the link in the browser of the system. */
@@ -21,7 +23,8 @@ export function RemoteControlButton({ state, disabled = false, onSet, onOpenLink
   openRequest?: RemoteControlOpenRequest | null;
 }) {
   const { t } = useShellLanguage();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!onClose);
+  function changeOpen(next: boolean) { setOpen(next); if (!next) onClose?.(); }
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -53,7 +56,7 @@ export function RemoteControlButton({ state, disabled = false, onSet, onOpenLink
           onClick={() => {
             // The user leaves for the browser: the popover does not keep the focus of the window, which a permission
             // request that appears meanwhile takes only from nowhere or from the composer.
-            setOpen(false);
+            changeOpen(false);
             onOpenLink(state.url!);
           }}>{t("Open in browser")}</Button>
         <Button size="small" icon={<AppIcon name={copied ? "check" : "copy"} size={14} />} data-remote-control-copy
@@ -67,7 +70,7 @@ export function RemoteControlButton({ state, disabled = false, onSet, onOpenLink
     {state.status !== "off" && <p className="detail">{t("It stays on while CodeAlta runs.")}</p>}
   </div>;
   return <span className="remote-control-anchor" data-keeps-menu>
-    <PopoverNext content={content} placement={openMenu ? "left-end" : "top-end"} isOpen={open} onInteraction={next => setOpen(next)} popoverClassName="remote-control-popover">
+    <PopoverNext content={content} placement={openMenu ? "left-end" : "top-end"} isOpen={open} onInteraction={changeOpen} popoverClassName="remote-control-popover">
       <Button variant="minimal" icon={<AppIcon name="remote" size={16} />} data-remote-control={state.status} aria-label={label} title={label}>{openMenu ? label : undefined}</Button>
     </PopoverNext>
   </span>;

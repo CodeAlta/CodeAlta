@@ -1,5 +1,6 @@
 import { Button, FormGroup, InputGroup, PopoverNext } from "@blueprintjs/core";
 import { useEffect, useId, useRef, useState } from "react";
+import { usePromptFocusReturn } from "./usePromptFocusReturn";
 import { useShellLanguage } from "./shellLanguage";
 
 type RenameDraft = { initialValue: string; value?: never; onChange?: never }
@@ -28,6 +29,7 @@ export function RenamePopover({ label, initialValue, value, onChange, onSubmit, 
   const [draft, setDraft] = useState(initialValue ?? "");
   const text = value ?? draft;
   const canSubmit = !disabled && (allowBlank || text.trim() !== "");
+  usePromptFocusReturn();
   const input = useRef<HTMLInputElement>(null);
   // The whole name is selected, ready to be replaced or refined.
   useEffect(() => { const timer = setTimeout(() => { input.current?.focus(); input.current?.select(); }); return () => clearTimeout(timer); }, []);

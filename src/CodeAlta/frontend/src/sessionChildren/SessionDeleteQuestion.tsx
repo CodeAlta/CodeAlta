@@ -1,6 +1,6 @@
 import { Checkbox } from "@blueprintjs/core";
 import { useEffect, useState, type RefObject } from "react";
-import type { WorkspaceProject, WorkspaceSession, WorkspaceSnapshot } from "#neoastra";
+import type { WorkspaceSession, WorkspaceSnapshot } from "#neoastra";
 import { inCloud } from "../cloudSessions/cloudSessions";
 import { ConfirmPopover } from "../ConfirmPopover";
 import { plainTitle } from "../sessionTitle";
@@ -10,9 +10,9 @@ import { deletedSessionWorktree, type DeletedWorktree } from "../worktrees/workt
 type WorktreeToRemove = Pick<DeletedWorktree, "name" | "path">;
 
 /** Keeps the Explorer question and its optional worktree choice for a single-session deletion. */
-export function useSessionDeleteQuestion({ railVisible, pending, alive, project, catalog, busy, checkWorktrees, onDelete, t }: {
+export function useSessionDeleteQuestion({ railVisible, pending, alive, catalog, busy, checkWorktrees, onDelete, t }: {
   railVisible: boolean; pending: RefObject<boolean>; alive: RefObject<boolean>;
-  project: WorkspaceProject | undefined; catalog: RefObject<WorkspaceSnapshot | undefined>; busy: boolean;
+  catalog: RefObject<WorkspaceSnapshot | undefined>; busy: boolean;
   checkWorktrees: (worktrees: readonly DeletedWorktree[], deleted: readonly string[]) => Promise<readonly DeletedWorktree[]>;
   onDelete: (session: WorkspaceSession, remember: boolean, worktree: WorktreeToRemove | null) => void;
   t: ReturnType<typeof useShellLanguage>["t"];
@@ -23,7 +23,7 @@ export function useSessionDeleteQuestion({ railVisible, pending, alive, project,
   // Null sharing means the host is still checking sessions the window may not list.
   const [check, setCheck] = useState<{ id: string; shared: boolean | null } | null>(null);
   const close = () => setAsked(null);
-  const worktreeOf = (session: WorkspaceSession) => !session.machineId && project && !project.archived
+  const worktreeOf = (session: WorkspaceSession) => !session.machineId && session.projectId && catalog.current?.projects.some(project => project.id === session.projectId && !project.archived)
     ? deletedSessionWorktree(catalog.current?.sessions ?? [], session) : null;
 
   // When the Explorer goes, the question goes with its row, unless a deletion is in progress.
@@ -34,9 +34,9 @@ export function useSessionDeleteQuestion({ railVisible, pending, alive, project,
     setCheck(null);
     setAsked(session);
     const worktree = worktreeOf(session);
-    if (!worktree || worktree.shared || !project) return;
+    if (!worktree || worktree.shared || !session.projectId) return;
     setCheck({ id: session.id, shared: null });
-    void checkWorktrees([{ projectId: project.id, ...worktree, sessionIds: [session.id] }], [session.id])
+    void checkWorktrees([{ projectId: session.projectId, ...worktree, sessionIds: [session.id] }], [session.id])
       .catch(() => null)
       .then(checked => {
         if (alive.current) setCheck(value => value?.id === session.id ? { id: session.id, shared: checked?.[0]?.shared ?? false } : value);

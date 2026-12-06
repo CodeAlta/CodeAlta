@@ -2828,6 +2828,7 @@ dialog.diagram-viewer-dialog[open] > .app-window > .app-window-body { gap: 0; pa
 .equation-editor-failed { color: var(--red); }
 
 /* Rename popover: the name of a project or a session, edited beside its row in the Explorer. */
+.session-command-question { position: fixed; top: 45%; left: 45%; }
 .rename-anchor { position: absolute; inset: 0; pointer-events: none; }
 .rename-form { display: grid; gap: 10px; width: min(320px, calc(100vw - 32px)); padding: 12px 14px 10px; }
 .rename-form .bp6-form-group { margin: 0; }

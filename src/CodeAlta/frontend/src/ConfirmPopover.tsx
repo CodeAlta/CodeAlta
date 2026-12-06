@@ -1,5 +1,6 @@
 import { Button, Checkbox, PopoverNext, type Intent, type PopoverNextProps } from "@blueprintjs/core";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { usePromptFocusReturn } from "./usePromptFocusReturn";
 import { useShellLanguage } from "./shellLanguage";
 
 /**
@@ -38,6 +39,7 @@ export function ConfirmPopover({ title, subject, detail, confirmLabel, intent = 
 }) {
   const { t } = useShellLanguage();
   const id = useId();
+  const prompt = usePromptFocusReturn();
   const anchor = useRef<HTMLSpanElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
   const dismiss = useRef<HTMLButtonElement>(null);
@@ -55,7 +57,7 @@ export function ConfirmPopover({ title, subject, detail, confirmLabel, intent = 
     const row = anchor.current?.closest(".session-row, .project-action-row")?.querySelector<HTMLElement>(":scope > button")
       ?? anchor.current?.closest(".prompt-surface-more-anchor")?.querySelector<HTMLElement>("summary");
     onCancel();
-    row?.focus();
+    if (!prompt?.isConnected) row?.focus();
   }
   const question = <div ref={form} className="confirm-form" role="alertdialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-detail`}
     onKeyDown={event => { if (event.key === "Escape" && !busy) { event.preventDefault(); event.stopPropagation(); cancel(); } }}>

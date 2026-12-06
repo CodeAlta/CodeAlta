@@ -9,11 +9,13 @@ export type SessionMenuEntry = { key: string; label: string; disabled?: boolean;
   | { key: string; divider: true; label?: string };
 
 // The portal stays inside the themed shell, not FlexLayout's unthemed popup container.
-export function SessionTabMenu({ anchor, at, items, title, container, current, onClose, keepFocus, className }: {
+export function SessionTabMenu({ anchor, at, items, title, container, current, onClose, keepFocus, restorePrompt, className }: {
   anchor: HTMLElement; items: SessionMenuEntry[]; title: string; container: HTMLElement;
   /** A point of the window the menu opens at (a context menu), instead of under its anchor. */
   at?: Readonly<{ x: number; y: number }>;
   current: () => boolean; onClose: () => void;
+  /** A context click on an Explorer row need not take the keyboard away from the prompt. */
+  restorePrompt?: boolean;
   /**
    * The menu leaves the focus where it is, in the text it edits (a field that saves or closes when it loses the focus):
    * the caller reads the keys and says which entry they chose (`active`); the pointer chooses with `onActive`.
@@ -24,6 +26,7 @@ export function SessionTabMenu({ anchor, at, items, title, container, current, o
 }) {
   // Blueprint's childRef declaration predates React 19's nullable RefObject type.
   // DOM access below still checks the actual mount lifetime.
+  const prompt = useRef(restorePrompt && document.activeElement instanceof HTMLElement && document.activeElement.closest("#session-prompt") ? document.activeElement : null);
   const popup = useRef<HTMLDivElement>(null!);
   const [position, setPosition] = useState({ left: 0, top: 0 });
   useLayoutEffect(() => {
@@ -38,7 +41,7 @@ export function SessionTabMenu({ anchor, at, items, title, container, current, o
     return () => window.removeEventListener("resize", place);
   }, [anchor, at?.x, at?.y, current, onClose, items]);
   function close(restore: boolean) {
-    if (restore && anchor.isConnected && current() && popup.current?.contains(document.activeElement)) anchor.focus({ preventScroll: true });
+    if (restore && anchor.isConnected && current() && popup.current?.contains(document.activeElement)) (prompt.current?.isConnected ? prompt.current : anchor).focus({ preventScroll: true });
     onClose();
   }
   return <Overlay2 isOpen hasBackdrop={false} enforceFocus={false} autoFocus={false} shouldReturnFocusOnClose={false}

@@ -87,7 +87,7 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
       await until(`${entries}.some(item=>item.textContent.trim()==='Statistics of this session')`, "the plugin line under the production provider");
       // Each entry with the key of its row shortcut, shown at its end.
       assert.deepEqual(await evaluate(`${entries}.map(item=>[item.querySelector('.bp6-fill').textContent.trim(), item.querySelector('.bp6-menu-item-label')?.textContent ?? ''].filter(Boolean).join(' | '))`),
-        ["Open session", "Rename… | F2", "Fork… | CtrlShiftB", ...(move ? ["Review changes", "Move to project…"] : []), "Archive | CtrlShiftA", "Delete… | Delete", "Open Board", "Statistics of this session"]);
+        ["Open session", "Rename… | CtrlShiftR", "Fork… | CtrlShiftB", ...(move ? ["Review changes", "Move to project…"] : []), "Archive | CtrlShiftA", "Delete… | CtrlShiftD", "Open Board", "Statistics of this session"]);
       assert.equal(await evaluate("document.querySelectorAll('.session-tab-popup .bp6-menu-divider').length"), 2, "canvas and plugin groups keep their dividers");
     };
     const assertReads = async (projectId: string | null, sessionId: string) => {
@@ -134,13 +134,39 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
     await openMenu("one"); await pluginLine(); await assertReads("project", "one");
     await key("Escape", 27);
     await until(`!document.querySelector('.session-tab-popup') && document.activeElement===${trigger("one")}`, "Escape returns to the same row");
-    // F2 on the row of the selected session does what Rename… of its menu does, not Rename Project.
-    await evaluate(`${row("one")}.firstElementChild.focus()`);
-    await key("F2", 113);
-    await until("!!document.querySelector('.rename-popover')", "F2 on the row opens the rename question");
-    assert.equal(await evaluate("document.querySelector('.rename-popover label')?.textContent.trim()"), "Session title", "the session is renamed, not its project");
+    // A built-in action also acts on the right-clicked row, even when it has no tab.
+    await evaluate("document.querySelector('#session-prompt').focus()");
+    const targetPoint = await evaluate(`(() => { const r = ${row("two")}.firstElementChild.getBoundingClientRect(); return { x: r.left + 30, y: r.top + r.height / 2 }; })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) await command("Input.dispatchMouseEvent", { type, ...targetPoint, button: "right", clickCount: 1 });
+    await until(`${entries}.some(item=>item.textContent.startsWith("Rename…"))`, "the row menu");
+    await evaluate(`${entries}.find(item=>item.textContent.startsWith("Rename…")).click()`);
+    await until("!!document.querySelector('.rename-form input')", "rename the unselected session");
+    assert.equal(await evaluate("document.querySelector('.rename-form input').value"), await evaluate(`${row("two")}.firstElementChild.dataset.fullText`));
+    assert.deepEqual(await evaluate(selection), projectSelection);
+    await key("N", 78, "N");
+    await key("Enter", 13, "\r");
+    await until("settingsShellFixture.renameRequests.length === 1", "rename sent");
+    assert.deepEqual(await evaluate("settingsShellFixture.renameRequests.map(r=>[r.sessionId,r.projectId,r.title])"), [["two", "project", "N"]]);
+    await evaluate("settingsShellFixture.releaseExactRename()");
+    await until(`${row("two")}.firstElementChild.dataset.fullText === "N" && !document.querySelector('.rename-popover')`, "rename confirmed");
+    assert.deepEqual(await evaluate(selection), projectSelection);
+    await until("!!document.activeElement?.closest('#session-prompt')", "the rename returns to the prompt");
+
+    await openMenu("two");
+    await evaluate(`${entries}.find(item=>item.textContent.startsWith("Fork…")).click()`);
+    await until("!!document.querySelector('.branch-act:not(:disabled)')", "fork without a source tab");
+    await evaluate("document.querySelector('.branch-act').click()");
+    await until(`!!${row("forked")} && !document.querySelector('.session-branch-dialog')`, "fork created in background");
+    assert.deepEqual(await evaluate("selectedMenuFixture.state.forks.map(r=>[r.sessionId,r.projectId])"), [["two", "project"]]);
+    assert.deepEqual(await evaluate(selection), projectSelection);
+    await openMenu("forked");
+    await evaluate(`${entries}.find(item=>item.textContent.startsWith("Remote Control")).click()`);
+    await until("!!document.querySelector('[data-remote-control-on]')", "Remote Control beside the unopened row");
+    await evaluate("document.querySelector('[data-remote-control-on]').click()");
+    await until("selectedMenuFixture.state.remoteChanges.length === 1", "Remote Control sent");
+    assert.deepEqual(await evaluate("selectedMenuFixture.state.remoteChanges.map(r=>[r.sessionId,r.enabled])"), [["forked", true]]);
+    assert.deepEqual(await evaluate(selection), projectSelection);
     await key("Escape", 27);
-    await until("!document.querySelector('.rename-popover')", "Escape closes the rename question");
     // A read retained by a closed menu cannot publish into the next selection or steal its keyboard focus.
     await evaluate("selectedMenuFixture.state.hold=true"); await openMenu("two");
     await until("selectedMenuFixture.state.pending.length>0", "the delayed row read");
@@ -156,6 +182,15 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
     assert.equal(await evaluate(`document.elementFromPoint(${box.x}, ${box.y})?.closest('.session-row')?.dataset.sessionId`), "one", "the row is under the pointer");
     for (const type of ["mousePressed", "mouseReleased"]) await command("Input.dispatchMouseEvent", { type, x: box.x, y: box.y, button: "left", clickCount: 1 });
     await until("!!document.activeElement?.closest('#session-prompt')", "the click gives the keyboard to the prompt of the session");
+    for (const [letter, selector] of [["R", ".rename-form input"], ["D", ".confirm-subject"]]) {
+      await until("!!document.activeElement?.closest('#session-prompt')", "the prompt has keyboard focus");
+      for (const type of ["keyDown", "keyUp"]) await command("Input.dispatchKeyEvent", { type, key: letter, code: `Key${letter}`, windowsVirtualKeyCode: letter.charCodeAt(0), modifiers: 2 | 8 });
+      await until(`!!document.querySelector('${selector}')`, `Ctrl+Shift+${letter} from the prompt`);
+      assert.equal(await evaluate(`document.querySelector('${selector}').value ?? document.querySelector('${selector}').textContent`), await evaluate(`${row("one")}.firstElementChild.dataset.fullText`));
+      await key("Escape", 27);
+      await until("!document.querySelector('.rename-popover')", "the question closed");
+    }
+    await evaluate("document.querySelector('#session-prompt').focus()");
     await key("a", 97, "a"); await key("f", 102, "f"); await frames();
     assert.equal(await evaluate("!!document.activeElement?.closest('#session-prompt')"), true, "the letters stay in the prompt");
     assert.equal(await evaluate("settingsShellFixture.sessionArchives.length"), 0, "a letter alone archives nothing");
@@ -174,9 +209,11 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
     assert.equal(await evaluate("!!document.querySelector('.confirm-form')"), false);
     assert.equal(await evaluate(`document.activeElement===${row("remote")}.firstElementChild`), true);
 
+    const beforeRemoteDelete = await evaluate(selection);
     await openMenu("remote");
     await evaluate(`${deleteEntry}.click()`);
     await until("document.querySelector('.confirm-subject')?.textContent==='Remote work'", "the remote title is shown in the question");
+    assert.deepEqual(await evaluate(selection), beforeRemoteDelete);
     // Tell the fixture's shell to publish a new list, as the real shell does when a machine changes its sessions.
     await evaluate("localStorage.setItem('remoteFixtureTitle','Renamed elsewhere'); projectFocusFixture.notify({kind:'sessions-changed'})");
     await until(`${row("remote")}.querySelector('[data-full-text]').dataset.fullText==='Renamed elsewhere'`, "the Explorer receives the new title");
@@ -188,6 +225,10 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
     await key("Escape", 27);
     await until("!document.querySelector('.confirm-form')", "the rejected question closes");
 
+    // Keep the project session: deleting it later must remove just this background tab.
+    await evaluate(`${row("one")}.firstElementChild.dispatchEvent(new MouseEvent("dblclick", {bubbles:true}))`);
+    const keptTab = await evaluate("document.querySelector('.session-dock [data-session-node]:not([data-transient])')?.dataset.sessionNode");
+    assert.ok(keptTab);
     // Chats is now the selected scope, not ExplorerSessions' off-scope list. Its nonselected row has no project context.
     await evaluate("document.querySelector('.project-root-list button[data-scope=\"\"]').click()");
     await until(`!!${row("chat-1")}`, "Chats is the selected scope");
@@ -202,7 +243,7 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
     assert.deepEqual(await evaluate("selectedMenuFixture.state.invoked[1].projectId"), null);
     assert.equal(await evaluate("selectedMenuFixture.state.invoked[1].sessionId"), "chat-2");
     assert.deepEqual(await evaluate(selection), chatSelection);
-    assert.equal(await evaluate("settingsShellFixture.renameRequests.length+settingsShellFixture.deleteRequests.length+settingsShellFixture.creates.length"), 0);
+    assert.equal(await evaluate("settingsShellFixture.deleteRequests.length+settingsShellFixture.creates.length"), 0);
 
     // The built-in action still runs before App clears its captured menu target.
     await openMenu("chat-2");
@@ -210,6 +251,22 @@ test("the selected-scope Explorer menu reads plugins below App's provider and ac
     await until(`${row("chat-2")}.firstElementChild.getAttribute('aria-pressed')==='true' && !document.querySelector('.session-tab-popup')`, "Open session keeps its original action");
     assert.equal(await evaluate("selectedMenuFixture.state.invoked.length"), 2);
 
+    // The target belongs to another expanded scope, with a background tab.
+    const projectButton = 'document.querySelector(\'button[data-scope="project"]\')';
+    await evaluate(`if (${projectButton}.getAttribute('aria-expanded') !== 'true') ${projectButton}.querySelector('.tree-twist').click()`);
+    const otherRow = 'document.querySelector(\'#project-list .session-row[data-family-id="one"]\')';
+    await until(`!!${otherRow}`, "the project row outside Chats");
+    const beforeDelete = await evaluate(selection);
+    await evaluate(`${otherRow}.dispatchEvent(new MouseEvent("contextmenu", {bubbles:true,cancelable:true}))`);
+    await until(`!!${deleteEntry}`, "delete entry in the other scope");
+    await evaluate(`${deleteEntry}.click()`);
+    await until("document.querySelector('.confirm-subject')?.textContent === 'one'", "delete the project session, not the chat");
+    await evaluate("document.querySelector('.confirm-form button.bp6-intent-danger').click()");
+    await until("settingsShellFixture.deleteRequests.length === 1", "delete sent");
+    assert.deepEqual(await evaluate("settingsShellFixture.deleteRequests.map(r=>[r.sessionId,r.projectId,r.confirmedTitle])"), [["one","project","one"]]);
+    await evaluate("settingsShellFixture.catalog.sessions.splice(settingsShellFixture.catalog.sessions.findIndex(row=>row.id === 'one'),1); settingsShellFixture.releaseExactDelete()");
+    await until(`!${otherRow} && !document.querySelector('.confirm-form')`, "only the deleted session disappeared");
+    assert.deepEqual(await evaluate(selection), { ...beforeDelete, tabs: beforeDelete.tabs.filter((id: string) => id !== keptTab) });
     assert.deepEqual(exceptions, []);
   } finally {
     socket?.close();

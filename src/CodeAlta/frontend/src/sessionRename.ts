@@ -63,11 +63,6 @@ export function renamedSessionVisible(snapshot: WorkspaceSnapshot, result: Extra
     && session.workspacePath === result.target.projectPath);
 }
 
-export function renameSelectionCurrent(result: Extract<Result, { kind: "renamed" }>, projectId: string | null,
-  sessionId: string | null): boolean {
-  return projectId === (result.target.scope === "project" ? result.target.projectId : null) && sessionId === result.id;
-}
-
 export function sessionRenameMessage(code: string): string {
   switch (code) {
     case "unconfigured": return "Renaming requires an owned host.";

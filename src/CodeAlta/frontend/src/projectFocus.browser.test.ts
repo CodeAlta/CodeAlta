@@ -121,7 +121,9 @@ test("the Explorer keeps what is open; closing the window asks first; Ctrl+O foc
     const otherSession = `document.querySelector('#project-list .session-row > button[title="other-session"]')`;
     assert.equal(await expanded(), "true,false", "with nothing remembered the selected project is the one open");
     await t.test("moving a session offers other projects and confirms the captured source and target", async () => {
-      const trigger = "document.querySelector('.session-row[data-session-id=\"one\"] .session-actions-trigger')";
+      await evaluate(`${scope("other")}.querySelector('.tree-twist').click()`);
+      const trigger = `${otherSession}?.closest('.session-row').querySelector('.session-actions-trigger')`;
+      assert.equal(await wait(`!!${trigger}`), true);
       const line = "[...document.querySelectorAll('.session-tab-popup [role=menuitem]')].find(item=>item.textContent.trim()==='Move to project…')";
       const dialog = "document.querySelector('dialog.move-session-dialog[open]')";
       const option = `${dialog}?.querySelector('[role=option]')`;
@@ -133,8 +135,8 @@ test("the Explorer keeps what is open; closing the window asks first; Ctrl+O foc
         assert.equal(await wait(`!!${option}`), true);
       };
       await openMove();
-      assert.match(await evaluate(`${dialog}.querySelector('h2').textContent`), /Move one to another project/);
-      assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll('[role=option] .reference-name')].map(row=>row.textContent)`), ["Other project"]);
+      assert.match(await evaluate(`${dialog}.querySelector('h2').textContent`), /Move other-session to another project/);
+      assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll('[role=option] .reference-name')].map(row=>row.textContent)`), ["Project"]);
       await key("Escape", "Escape", 27);
       assert.equal(await wait(`!${dialog}`), true);
       assert.equal(await evaluate(`${moves}.length`), 0, "cancel sends no move");
@@ -142,9 +144,11 @@ test("the Explorer keeps what is open; closing the window asks first; Ctrl+O foc
       await evaluate(`${option}.click()`);
       assert.equal(await wait(`${moves}.length===1 && ${option}?.getAttribute('aria-disabled')==='true'`), true);
       assert.deepEqual(await evaluate(`(({sessionId,projectId,projectPath,targetProjectId,targetProjectPath})=>({sessionId,projectId,projectPath,targetProjectId,targetProjectPath}))(${moves}[0].request)`),
-        { sessionId: "one", projectId: "project", projectPath: "/fixture/project", targetProjectId: "other", targetProjectPath: "/fixture/other" });
+        { sessionId: "other-session", projectId: "other", projectPath: "/fixture/other", targetProjectId: "project", targetProjectPath: "/fixture/project" });
       await evaluate(`(()=>{const {request,resolve}=${moves}[0];resolve({...request,hostEpoch:request.expectedHostEpoch,status:'target_missing',moved:[],warnings:[]})})()`);
       assert.equal(await wait(`!${dialog} && document.body.textContent.includes('The project to move the session to is gone or archived.')`), true);
+      assert.equal(await evaluate("document.querySelector('.session-row[data-session-id=one] > button').getAttribute('aria-pressed')"), "true");
+      await evaluate(`${scope("other")}.querySelector('.tree-twist').click()`);
     });
     await t.test("Info of an archived session opens recorded details above Saved Sessions", async () => {
       const browser = "document.querySelector('dialog.session-browser[open]')";
@@ -167,8 +171,8 @@ test("the Explorer keeps what is open; closing the window asks first; Ctrl+O foc
     await t.test("typing a session title does not render App", async t => {
       const input = `document.querySelector('.rename-popover input')`;
       const openRename = async () => {
-        await evaluate(`document.querySelector('.session-row[data-session-id="one"] > button').focus()`);
-        await key("F2", "F2", 113);
+        await evaluate("document.querySelector('#session-prompt').focus()");
+        for (const type of ["keyDown", "keyUp"]) await command("Input.dispatchKeyEvent", { type, key: "R", code: "KeyR", windowsVirtualKeyCode: 82, modifiers: 2 | 8 });
         assert.equal(await wait(`${input} && document.activeElement===${input} && ${input}.selectionEnd===3`), true);
         assert.equal(await evaluate(`${input}.value`), "one", "each rename starts from the current title");
       };

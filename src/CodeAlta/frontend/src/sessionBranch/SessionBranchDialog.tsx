@@ -21,7 +21,7 @@ const maximumSearchPages = 30;
 export type BranchDialogHost = Readonly<{
   readTurns: (beforeTurn: number | null, signal: AbortSignal) => Promise<TurnsRead>;
   fork: (beforeRunId: string | null) => Promise<ForkResult>;
-  rewind: (beforeRunId: string, keepRemovedTurns: boolean) => Promise<RewindResult>;
+  rewind?: (beforeRunId: string, keepRemovedTurns: boolean) => Promise<RewindResult>;
 }>;
 
 /** What the pane knows of its session that decides whether it can be changed now. */
@@ -116,9 +116,10 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   /** What the window opens on: the action, and the message of the timeline that was pointed at. */
   request: BranchRequest;
   host: BranchDialogHost;
-  facts: BranchFacts;
+  /** A background fork needs no runtime facts about rewinding a pane. */
+  facts: BranchFacts | Pick<BranchFacts, "canMutate">;
   /** Whether a rewind keeps what it removes, as last chosen, and what remembers another choice. */
-  keepRemovedTurns: boolean; onKeepRemovedTurns: (keep: boolean) => void;
+  keepRemovedTurns?: boolean; onKeepRemovedTurns?: (keep: boolean) => void;
   /** Tells the turn that is selected, by the journal offset of its prompt: the conversation behind scrolls to it. */
   onPoint?: (promptOffset: string | null) => void;
   onClose: () => void;
@@ -132,7 +133,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   const [mode, setMode] = useState<BranchMode>(request.mode);
   const [query, setQuery] = useState("");
   const [onlyMine, setOnlyMine] = useState(true);
-  const [keep, setKeep] = useState(keepRemovedTurns);
+  const [keep, setKeep] = useState(keepRemovedTurns ?? true);
   const [loaded, setLoaded] = useState<{ turns: readonly BranchTurn[]; total: number; activeRunId: string | null } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -214,7 +215,8 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   const row: BranchRow | undefined = rows[index];
   const point = row?.kind === "turn" ? row.turn : null;
   const runningTurn = runningTurnNumber(turns, loaded?.activeRunId ?? null);
-  const block = mode === "rewind" ? rewindBlock(point, facts, loaded?.activeRunId ?? null) : !facts.canMutate ? "read_only" : null;
+  const block = mode === "fork" ? (facts.canMutate ? null : "read_only")
+    : "running" in facts ? rewindBlock(point, facts, loaded?.activeRunId ?? null) : "read_only";
   const actionable = !!loaded && !!row && row.kind !== "more" && !block && !busy && !uncertain;
 
   useLayoutEffect(() => { list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }); }, [index, rows]);
@@ -232,13 +234,14 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   }
   // Closing never waits for the host: a fork or a rewind under way goes on and shows its session when it is done.
   function close() { onClose(); }
-  function chooseKeep(value: boolean) { setKeep(value); onKeepRemovedTurns(value); }
+  function chooseKeep(value: boolean) { setKeep(value); onKeepRemovedTurns?.(value); }
 
   async function act() {
     if (row?.kind === "more") { void loadOlder(); return; }
-    if (!actionable || !row) return;
+    const rewind = hostRef.current.rewind;
+    if (!actionable || !row || mode === "rewind" && !rewind) return;
     setBusy(mode); setFailure(null);
-    const result = mode === "fork" ? await hostRef.current.fork(point?.runId ?? null) : await hostRef.current.rewind(point!.runId, keep);
+    const result = mode === "fork" ? await hostRef.current.fork(point?.runId ?? null) : await rewind!(point!.runId, keep);
     if (!alive.current) return;
     setBusy(null);
     if (result.kind !== "error") { onClose(); return; }
@@ -253,7 +256,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
   const status = loadError ? null : !loaded ? t("Loading turns…") : turnCountText(t, total);
   const actionLabel = mode === "fork" ? t("Fork") : !keep && point ? t("Rewind and delete") : t("Rewind");
   const lines = !loaded || !row || row.kind === "more" ? [] : mode === "fork" ? forkLines(t, point, total, runningTurn)
-    : point ? rewindLines(t, point, total, keep, title, facts.draft === true) : [];
+    : point ? rewindLines(t, point, total, keep, title, "draft" in facts && facts.draft === true) : [];
   const activity = point ? turnActivity(t, point) : [];
   const pointState = point ? stateLabel(point.status) : null;
   const pointTime = point ? timelineTime(point.startedAt, locale) : null;
@@ -266,7 +269,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
       if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "o") { event.preventDefault(); setOnlyMine(value => !value); return; }
       if (event.ctrlKey || event.altKey) return;
       // In the filter Tab switches the action, as it switches the category in the search window; elsewhere it moves the focus.
-      if (event.key === "Tab" && inSearch && !event.shiftKey) { event.preventDefault(); switchMode(mode === "fork" ? "rewind" : "fork"); return; }
+      if (host.rewind && event.key === "Tab" && inSearch && !event.shiftKey) { event.preventDefault(); switchMode(mode === "fork" ? "rewind" : "fork"); return; }
       // A button, a check box and a choice answer Enter and Space themselves.
       const element = event.target instanceof HTMLElement ? event.target : null;
       const control = !inSearch && !!element?.closest("button, input");
@@ -279,16 +282,16 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
       if (handled) event.preventDefault();
     }}>
     <AppWindowSurface storageKey="codealta.desktop.window.session-branch.v1" titleId={`${listId}-title`}
-      title={<><AppIcon name="branch" size={14} /> {t("Fork or rewind")}<span className="reference-project"> · {title}</span></>}
+      title={<><AppIcon name="branch" size={14} /> {t(host.rewind ? "Fork or rewind" : "Fork Session")}<span className="reference-project"> · {title}</span></>}
       preferredSize={viewport => ({ width: Math.min(980, viewport.width - 40), height: Math.min(640, viewport.height - 40) })}
       minimumSize={{ width: 420, height: 340 }} onClose={close} closeLabel={t("Close")}
       headerActions={status && <span className="reference-status" role="status">{!loaded && <ActivitySpinner size={12} />}{status}</span>}>
       <div className="branch-bar">
-        <div className="branch-mode" role="radiogroup" aria-label={t("Action")}>
+        {host.rewind && <div className="branch-mode" role="radiogroup" aria-label={t("Action")}>
           {(["fork", "rewind"] as const).map(value => <button key={value} type="button" role="radio" aria-checked={mode === value} disabled={!!busy}
             data-mode={value} onClick={() => { switchMode(value); search.current?.focus(); }}>
             <AppIcon name={value === "fork" ? "branch" : "rewind"} size={14} />{t(value === "fork" ? "Fork" : "Rewind")}</button>)}
-        </div>
+        </div>}
         <p className="branch-mode-text">{t(mode === "fork" ? "Continue from a point of this session in a new session. This session stays as it is."
           : "Take this session back to before a turn. That turn and the later ones are removed from it.")}</p>
       </div>
@@ -370,7 +373,7 @@ export function SessionBranchDialog({ title, request, host, facts, keepRemovedTu
           icon={<AppIcon name={mode === "fork" ? "branch" : "rewind"} size={14} />} onClick={() => void act()} />
       </div>
       <footer className="reference-hint"><span><kbd>↑</kbd><kbd>↓</kbd> {t("move")}</span><span><kbd>Enter</kbd> {t(mode === "fork" ? "fork" : "rewind")}</span>
-        <span><kbd>Tab</kbd> {t("fork or rewind")}</span><span><kbd>Ctrl</kbd><kbd>O</kbd> {t("only my prompts")}</span><span><kbd>Esc</kbd> {t("close")}</span></footer>
+        {host.rewind && <span><kbd>Tab</kbd> {t("fork or rewind")}</span>}<span><kbd>Ctrl</kbd><kbd>O</kbd> {t("only my prompts")}</span><span><kbd>Esc</kbd> {t("close")}</span></footer>
     </AppWindowSurface>
   </dialog>;
 }

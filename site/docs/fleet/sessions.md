@@ -143,7 +143,7 @@ To move a session:
 1. In the menu of the session, click **Move to machine…**.
 2. Choose the machine: a session of another machine can also come back to **This computer**.
 3. Read what the move meets: a session at work moves once it is idle, a question waits for your answer, and the machine needs a project of the same git repository (**Clone the repository there** offers to make one).
-4. Click **Move**. The session opens where it runs now.
+4. Click **Move**. If the session is in front, its tab follows it to the new machine. Moving a session from another row leaves your current tab in front.
 
 <figure class="alta-figure my-4" style="max-width: 30rem;">
   <img src="{{site.basepath}}/img/alta-desktop-fleet-move.webp" alt="The Move to machine window of a SharpYaml session: Build box and Workstation, both online, Workstation chosen; its changes not committed move with it, it works in a worktree of its own of SharpYaml on the Workstation, its provider is not configured there, and its background jobs, reminders and terminals stay on this computer" loading="lazy">

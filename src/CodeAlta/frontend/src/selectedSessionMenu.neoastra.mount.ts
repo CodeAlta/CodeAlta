@@ -1,8 +1,8 @@
 // Isolated bridge for the real App, including its plugin provider and selected-scope Explorer rows.
 // No native bridge, plugin runtime or user catalog is touched.
 import type { CanvasItem, MachineDeleteSessionRequest, MachineDeleteSessionResult, PluginUiWindowButton, PluginUiButtonsRequest, PluginUiButtonsResponse,
-  PluginUiInvokeRequest, WorkItemsRequest, WorkItemsListResponse, WorkspaceSnapshot } from "#neoastra";
-import { workspace as baseWorkspace, workItems as baseWorkItems } from "./projectFocus.neoastra.mount";
+  PluginUiInvokeRequest, WorkspaceForkSessionRequest, WorkspaceSessionTurnsRequest, SessionRemoteControlRequest, SessionRuntimeStateRequest, WorkItemsRequest, WorkItemsListResponse, WorkspaceSnapshot } from "#neoastra";
+import { workspace as baseWorkspace, workItems as baseWorkItems, configuration as baseConfig, sessionOperations as baseOperations, sessionRuntimeState as baseRuntime } from "./projectFocus.neoastra.mount";
 import { pluginUi as basePluginUi, canvases as baseCanvases, machines as baseMachines } from "./demo-api";
 export * from "./projectFocus.neoastra.mount";
 // The code editor of a project reads its files from the demo host.
@@ -19,6 +19,7 @@ const board: CanvasItem = { pluginKey: "builtin:fixture", plugin: "Fixture", pac
 const state = {
   reads: [] as PluginUiButtonsRequest[], invoked: [] as PluginUiInvokeRequest[], hold: false,
   pending: [] as { request: PluginUiButtonsRequest; signal?: AbortSignal; resolve: (reply: PluginUiButtonsResponse) => void }[],
+  forks: [] as WorkspaceForkSessionRequest[], remoteChanges: [] as SessionRemoteControlRequest[],
   remoteDeletes: [] as MachineDeleteSessionRequest[],
 };
 Object.assign(window, { selectedMenuFixture: {
@@ -64,13 +65,25 @@ export const workItems = {
     if (!options.signal.aborted) await new Promise<void>(resolve => options.signal.addEventListener("abort", () => resolve(), { once: true }));
   })(),
 };
+export const configuration = { snapshot: async () => ({ ...await baseConfig.snapshot(), providerBrands: [{ key: "fork-provider", name: "Claude", type: "claude-code" }] }) };
+export const sessionRuntimeState = { ...baseRuntime, current: (request: SessionRuntimeStateRequest) => request.sessionId !== "forked" ? baseRuntime.current()
+  : Promise.resolve({ status: "ok", hostEpoch: request.expectedHostEpoch, sessionId: request.sessionId, runtimeInstanceId: request.expectedHostEpoch, coordinatorTransitionInProgress: false, entry: null }) };
+export const sessionOperations = { ...baseOperations, setRemoteControl: async (request: SessionRemoteControlRequest) => {
+  state.remoteChanges.push(request); return { status: "ok", remoteControl: null };
+} };
 export const workspace = {
   ...baseWorkspace,
+  sessionTurns: async (request: WorkspaceSessionTurnsRequest) => ({ status: "ok", hostEpoch: request.expectedHostEpoch, sessionId: request.sessionId, total: 0, turns: [], activeRunId: null }),
+  forkSession: async (request: WorkspaceForkSessionRequest) => {
+    state.forks.push(request);
+    return { ...request, hostEpoch: request.expectedHostEpoch, status: "ok", title: "Test fork", forkSessionId: "forked", turnCount: 0, prompt: null, promptTruncated: false };
+  },
   snapshot: async (): Promise<WorkspaceSnapshot> => {
     const snapshot = await baseWorkspace.snapshot();
     const title = localStorage.getItem("remoteFixtureTitle") ?? "Remote work";
     const remote = { ...snapshot.sessions[0], id: "remote", title, fullTitle: title, machineId: "test-machine", machineName: "Test machine", remoteState: "idle" };
-    return { ...snapshot, sessions: [...snapshot.sessions, remote, ...["chat-1", "chat-2"].map(id => ({ ...snapshot.sessions[0],
+    return { ...snapshot, sessions: [...snapshot.sessions, remote,
+      ...(state.forks.length ? [{ ...snapshot.sessions[0], id: "forked", title: "Test fork", fullTitle: "Test fork", providerKey: "fork-provider" }] : []), ...["chat-1", "chat-2"].map(id => ({ ...snapshot.sessions[0],
       id, title: id, fullTitle: id, scopeKind: "global", projectId: null, workspacePath: "/fixture/global" }))] };
   },
 };
