@@ -80,6 +80,7 @@ export function DiffEditor({ documentKey, original, modified, language, label, s
 }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<monaco.editor.IStandaloneDiffEditor>(null);
+  const viewModel = useRef<monaco.editor.IDiffEditorViewModel | null>(null);
   const latest = useRef({ original, modified, comments, onChanges, onContentHeight, onEditors, onInline });
   latest.current = { original, modified, comments, onChanges, onContentHeight, onEditors, onInline };
   const reported = useRef<DiffEditorChanges>({ count: -1, current: -1 });
@@ -180,21 +181,38 @@ export function DiffEditor({ documentKey, original, modified, language, label, s
       latest.current.onEditors?.(null);
       columns.current = null; showLine.current = null; pendingReveal.current = null;
       unfollowTheme(); unfollowFont(); updated.dispose(); moved.dispose(); widened.dispose(); laidOut.dispose(); edited.forEach(value => value.dispose()); unfolded.forEach(value => value.dispose()); sizes.forEach(size => size.dispose());
-      const model = instance.getModel();
-      instance.dispose(); model?.original.dispose(); model?.modified.dispose(); editor.current = null;
+      const current = viewModel.current;
+      viewModel.current = null;
+      instance.setModel(null);
+      instance.dispose();
+      if (current) {
+        current.dispose();
+        current.model.original.dispose();
+        current.model.modified.dispose();
+      }
+      editor.current = null;
     };
   }, []);
 
   // One pair of models per document; the previous pair goes with the document it showed.
+  // Owning the DiffEditorViewModel via createViewModel lets us dispose it synchronously before its text models:
+  // Monaco's setModel(IDiffEditorModel) retains an internal ref and defers disposal via setTimeout, which otherwise
+  // lets an in-flight worker diff reject with "no diff result available" when a file is switched or unmounted.
   useLayoutEffect(() => {
     const instance = editor.current;
     if (!instance) return;
     // A language that is not registered yet starts as plain text and is set once its definition has loaded.
     const known = monaco.languages.getLanguages().some(value => value.id === language) ? language : "plaintext";
     const models = { original: monaco.editor.createModel(latest.current.original, known), modified: monaco.editor.createModel(latest.current.modified, known) };
-    const previous = instance.getModel();
-    instance.setModel(models);
-    previous?.original.dispose(); previous?.modified.dispose();
+    const next = instance.createViewModel(models);
+    const previous = viewModel.current;
+    viewModel.current = next;
+    instance.setModel(next);
+    if (previous) {
+      previous.dispose();
+      previous.model.original.dispose();
+      previous.model.modified.dispose();
+    }
     reported.current = { count: -1, current: -1 };
     compared.current = false; upToDate.current = false;
     pendingReveal.current = null;

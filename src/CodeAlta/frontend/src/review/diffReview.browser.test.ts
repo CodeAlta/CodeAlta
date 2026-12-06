@@ -488,6 +488,8 @@ test("the review of the changes is written and shown in the diffs of the Changes
       await until(`!!${threadWith("On a line that goes")}`);
       assert.deepEqual(await placeOf("On a line that goes"), ["b.txt", "new", 20, 20]);
       await are();
+      // Let Monaco redraw after closing the composer and inserting the saved card before measuring line 5.
+      await frames();
 
       // The file has no changes any more: the comment being written on it is with the comments on files without changes.
       await begin(5, "Comment on line 5 of b.txt", "On a file that goes");
