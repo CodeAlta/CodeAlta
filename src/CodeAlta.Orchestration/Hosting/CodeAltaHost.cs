@@ -516,7 +516,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException
             or ArgumentException or System.Text.DecoderFallbackException or SharpYaml.YamlException)
         {
-            LogManager.GetLogger("CodeAlta.Host").Warn($"The view state of the separate state root was not seeded: {exception.Message}");
+            if (LogManager.IsInitialized)
+                LogManager.GetLogger("CodeAlta.Host").Warn($"The view state of the separate state root was not seeded: {exception.Message}");
         }
     }
 
@@ -598,6 +599,10 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 ReadOnlyGlobalState = readOnlyGlobalState,
             };
             Directory.CreateDirectory(catalogOptions.StateRoot);
+            // Seed the separate state root's view state before starting background scratchpad cleanup: on Windows the
+            // cleanup holds a read-only share pin on StateRoot that blocks staged file moves into it while running.
+            if (catalogOptions.HasSeparateStateRoot && !readOnlyGlobalState)
+                await SeedViewStateAsync(new SessionViewCatalog(catalogOptions), globalRoot, cancellationToken).ConfigureAwait(false);
             // The secrets of this machine are shared by the hosts of the profile: their values are masked in what the
             // sessions keep, journal, show and trace.
             var secretMasker = new AgentSecretMasker(new LocalSecretStore(globalRoot).GetSecretValues);
@@ -698,8 +703,6 @@ public sealed class CodeAltaHost : IAsyncDisposable
             options.StartupStep?.Invoke("Preparing the sessions, skills and providers…");
             var sessionJournalFile = new AgentSessionJournalFile();
             var sessionViewCatalog = new SessionViewCatalog(catalogOptions, sessionJournalFile, serializer: null, applicationDatabase);
-            if (catalogOptions.HasSeparateStateRoot && !readOnlyGlobalState)
-                await SeedViewStateAsync(sessionViewCatalog, globalRoot, cancellationToken).ConfigureAwait(false);
             var pluginOperationOptions = CreatePluginOperationOptions(options, catalogOptions, currentProject);
             var skillCatalog = new SkillCatalog([
                 new ProjectCodeAltaSkillRootProvider(),
@@ -825,7 +828,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
             var eventFailurePolicy = options.PluginAgentEventFailurePolicy ??
                 ((RuntimePluginAgentEventEnvelope envelope, Exception failure) =>
                 {
-                    LogManager.GetLogger("CodeAlta.Host").Error(failure, $"Plugin agent event observer failed for session {envelope.SessionId}");
+                    if (LogManager.IsInitialized)
+                        LogManager.GetLogger("CodeAlta.Host").Error(failure, $"Plugin agent event observer failed for session {envelope.SessionId}");
                     return ValueTask.CompletedTask;
                 });
             var eventObserver = new RuntimePluginAgentEventObserver(pluginRuntime, async (envelope, failure) =>

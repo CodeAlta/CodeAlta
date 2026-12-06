@@ -134,6 +134,33 @@ public sealed class StartupScratchpadAdmissionTests
     }
 
     [TestMethod]
+    public async Task SeparateStateRootSeedsViewStateBeforeBackgroundCleanupAndHandlesSeedFailureWithoutLogging()
+    {
+        RequireQualifiedPlatform();
+        using var fixture = new Fixture();
+        using var ownership = CodeAltaSingleInstanceGuard.Acquire(fixture.Profile.LockFilePath);
+        Directory.CreateDirectory(fixture.Profile.GlobalRoot);
+        File.WriteAllText(Path.Combine(fixture.Profile.GlobalRoot, "ui-state.yaml"), ":\n\t[invalid yaml");
+        var scratchpad = Directory.CreateDirectory(Path.Combine(fixture.Profile.StateRoot, "scratchpad")).FullName;
+        WriteOld(Path.Combine(scratchpad, "old.md"), "remove");
+        var cleanup = new ScratchpadStartupCleanup(fixture.Profile, ownership) { MaxAge = TimeSpan.Zero };
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = fixture.Profile.GlobalRoot,
+            StateRoot = fixture.Profile.StateRoot,
+            CurrentProjectPath = fixture.Project,
+            DiscoveryScope = new SessionDiscoveryScope(fixture.Home, fixture.Project),
+            BuiltInSkillRoot = fixture.Builtins,
+            StartPlugins = false,
+            OwnsLogging = false,
+            StartupScratchpadCleanup = cleanup,
+        });
+        await cleanup.RunAsync(true, true, CancellationToken.None);
+        Assert.AreEqual(ScratchpadCleanupState.Completed, cleanup.Snapshot.State);
+        Assert.IsNotNull(host.AgentHub);
+    }
+
+    [TestMethod]
     [DataRow("# User formatting and comments stay byte-identical.\r\n", true, null)]
     [DataRow("[storage]\nclear_scratchpad_on_startup = false\n", false, "disabled")]
     [DataRow("[storage]\nclear_scratchpad_on_startup = 'invalid'\n", false, "invalid-configuration")]
