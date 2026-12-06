@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useState } from 
 import { Button } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
 import { compactTokens } from "../contextUsage";
+import { formatLocale } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
 import { cacheCountdown, cacheCountdownTick, ringDash, signInEnd } from "./promptSurface";
 
@@ -34,6 +35,14 @@ export function useMeasuredDensity(element: HTMLElement | null): SurfaceDensity 
     return () => sizes.disconnect();
   }, [element]);
   return density;
+}
+
+/** Compact estimate beside the context window. No placeholder before two timed deltas. */
+export function GenerationRate({ rate }: { rate?: number | null }) {
+  const { t, locale } = useShellLanguage();
+  if (rate == null || !Number.isFinite(rate) || rate <= 0) return null;
+  const count = rate.toLocaleString(formatLocale(locale), { maximumFractionDigits: 1 });
+  return <span className="prompt-generation-rate" title={t("Estimated generation speed")}>{t("≈{count} tok/s", { count })}</span>;
 }
 
 /** A ring that fills with `percent`, the context window of the composer. */

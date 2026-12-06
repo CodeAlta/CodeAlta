@@ -773,6 +773,9 @@ test("every sentence of the canvas is translated in all the languages, with the 
     assert.ok(key in messages, `${key} is in the dictionary`);
   }
   assert.equal(translate("fr", "Statistics of your sessions"), "Statistiques de vos sessions");
+  assert.equal(translate("fr", "Generation performance"), "Performances de génération");
+  assert.equal(translate("ja", "Mean TTFT"), "平均初回トークン時間");
+  assert.equal(translate("zh-CN", "≈{count} tok/s", { count: 40 }), "≈40 词元/秒");
   assert.equal(translate("ja", "Reading the history"), "履歴を読み込み中");
   assert.equal(translate("de", "{count} sub-agents", { count: 3 }), "3 Unteragenten");
   for (const locale of locales) assert.ok(translate(locale, "Overview").length > 0);

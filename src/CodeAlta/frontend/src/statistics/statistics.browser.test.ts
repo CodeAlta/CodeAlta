@@ -54,6 +54,18 @@ test("every page draws without a console error, in both themes, narrow and wide,
   });
 });
 
+test("Models compares observed generation speed and first-token latency", { skip: !edge, timeout: testLimit(90_000) }, async () => {
+  await withCanvas(async page => {
+    await render(page, { scenario: "ready" });
+    await openPage(page, "Models");
+    const table = await page.evaluate<string>(`document.querySelector('table[aria-label="Generation performance"]')?.textContent ?? ""`);
+    assert.match(table, /Output tokens\/s/);
+    assert.match(table, /Mean TTFT/);
+    assert.match(table, /≈42\.5/);
+    assert.match(table, /250 ms/);
+  });
+});
+
 test("every page loads its blocks, with a table behind each chart and a name on each", { skip: !edge, timeout: testLimit(300_000) }, async () => {
   await withCanvas(async page => {
     await render(page, { scenario: "ready" });

@@ -133,6 +133,7 @@ internal sealed class SessionDisplayService(Func<string, CancellationToken, IAsy
                     activity.ActivityId, activity.Phase.ToString(), activity.Name, activity.IsNameTruncated) { Timestamp = activity.Timestamp, Sequence = Decimal(activity.Sequence) }).ToArray(),
                 Decimal(session.EvictedToolActivities))
             {
+                GenerationRate = session.GenerationRate,
                 ConversationWait = session.ConversationWait is { } wait ? new SessionDisplayConversationWait(Label(wait.OriginText)!) : null,
             };
             break;
@@ -176,6 +177,8 @@ internal sealed record SessionDisplayView(string SessionId, string Revision, Ses
     SessionDisplayText[] Text, bool MetadataTruncated, bool TransportTruncated, string EvictedTextItems, string UnsupportedEvents,
     SessionDisplayToolActivity[] ToolActivities, string EvictedToolActivities)
 {
+    public double? GenerationRate { get; init; }
+
     /// <summary>The run waits for another process to release its conversation; null when it does not.</summary>
     public SessionDisplayConversationWait? ConversationWait { get; init; }
 }

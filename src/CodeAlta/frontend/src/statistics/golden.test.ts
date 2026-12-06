@@ -37,7 +37,7 @@ const shapes: Readonly<Record<string, Shape>> = {
   WeekHourResult: object({ query, weekdays: array("string"), activeMs: array(numbers), runs: array(numbers) }),
   SessionsResult: object({ query, sort: "string", rows: array(session), totalRows: "number", truncated: "boolean" }),
   ToolsResult: object({ query, buckets: array(bucket), rows: array(toolRow), kinds: array(keyCount), totalRows: "number", truncated: "boolean" }),
-  ModelsResult: object({ query, buckets: array(bucket), rows: array(modelRow), totalRows: "number", truncated: "boolean",
+  ModelsResult: object({ query, buckets: array(bucket), generation: array(object({ provider: "string", model: optional("string"), tokensPerSecond: optional("number"), estimated: "boolean", firstTokenMs: optional("number") })), rows: array(modelRow), totalRows: "number", truncated: "boolean",
     efforts: array(object({ provider: "string", model: "string", effort: "string", requests: "number", tokens: "number", reasoningShare: "number" })) }),
   ProjectsResult: object({ query, buckets: array(bucket), totalRows: "number", truncated: "boolean",
     rows: array(object({ project: "string", name: "string", sessions: "number", runs: "number", activeMs: "number", tokens: "number", toolCalls: "number", costs: array(cost), spark: numbers })) }),

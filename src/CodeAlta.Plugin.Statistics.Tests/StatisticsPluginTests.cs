@@ -121,6 +121,11 @@ public sealed class StatisticsPluginTests
         var series = await RunAsync(plugin, services, "series", "tokens", "--period", "2026-04-01..2026-09-30", "--by", "month", "--group", "provider");
         var top = await RunAsync(plugin, services, "top", "models", "--period", "2026-04-01..2026-09-30", "--by", "calls", "--limit", "2");
 
+        var models = await RunAsync(plugin, services, "models", "--period", "2026-04-01..2026-09-30");
+        Assert.AreEqual(0, models.ExitCode, models.Stderr);
+        Assert.AreEqual("alta.statistics.models", Single(models.Stdout).GetProperty("type").GetString());
+        Assert.AreEqual(JsonValueKind.Array, Single(models.Stdout).GetProperty("generation").ValueKind);
+
         Assert.AreEqual(0, summary.ExitCode, summary.Stderr);
         var request = new StatisticsRequest { Period = "2026-04-01..2026-09-30", Frequency = StatisticsFrequency.Month };
         var expected = await harness.Queries.SummaryAsync(request);

@@ -606,7 +606,7 @@ public sealed class StatisticsPluginTests
     }
 
     [TestMethod]
-    public async Task Projection_EstimatesSpeedWhenOnlyCompletedContentTimestampsAreAvailable()
+    public async Task Projection_DoesNotInferHeadlineSpeedOrTtftFromCompletedContent()
     {
         var plugin = new StatisticsPlugin();
         var contribution = plugin.GetSessionEventProjections().Single();
@@ -628,7 +628,9 @@ public sealed class StatisticsPluginTests
         var detailsMarkdown = card.DetailSections.Single().Markdown;
         Assert.IsFalse(detailsMarkdown.Contains("Assistant speed | n/a", StringComparison.Ordinal), detailsMarkdown);
         Assert.IsFalse(detailsMarkdown.Contains("Reasoning speed | n/a", StringComparison.Ordinal), detailsMarkdown);
-        Assert.IsFalse(detailsMarkdown.Contains("Generated output speed | n/a", StringComparison.Ordinal), detailsMarkdown);
+        StringAssert.Contains(detailsMarkdown, "Generated output speed | n/a");
+        StringAssert.Contains(detailsMarkdown, "TTFT | n/a");
+        Assert.IsFalse(card.Markdown.Contains("tok/s", StringComparison.Ordinal));
         StringAssert.Contains(detailsMarkdown, "Assistant speed | ");
         StringAssert.Contains(detailsMarkdown, "Reasoning speed | ");
         StringAssert.Contains(detailsMarkdown, "Generated output speed | ");
@@ -656,6 +658,79 @@ public sealed class StatisticsPluginTests
         var card = await WaitForDynamicProjectionAsync(result.Single());
         StringAssert.Contains(card.Markdown, "compactions 1 / 2.0s");
         StringAssert.Contains(card.DetailSections.Single().Markdown, "Compactions | 1 / 2.0s");
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task GenerationSpeed_UsesOnlyStreamingIntervalsAndPrefersReportedTokens(bool reported)
+    {
+        var projection = new StatisticsPlugin().GetSessionEventProjections().Single();
+        var provider = new ModelProviderId("provider-1");
+        var run = new AgentRunId("generation");
+        var at = DateTimeOffset.UnixEpoch;
+        AgentEvent Delta(int second) => new AgentContentDeltaEvent(provider, "session-1", at.AddSeconds(second), run, AgentContentKind.Reasoning, "r", null, "abcd");
+        AgentEvent Tool(int second, AgentActivityPhase phase) => new AgentActivityEvent(provider, "session-1", at.AddSeconds(second), run, AgentActivityKind.ToolCall, phase, "t", null, "tool", null);
+        AgentEvent[] events = [
+            new AgentContentCompletedEvent(provider, "session-1", at, run, AgentContentKind.User, "u", null, "prompt"),
+            Delta(1), Delta(2), Tool(3, AgentActivityPhase.Started), Tool(60, AgentActivityPhase.Completed), Delta(61), Delta(62),
+            new AgentSessionUpdateEvent(provider, "session-1", at.AddSeconds(63), run, AgentSessionUpdateKind.UsageUpdated, null,
+                Usage: reported ? new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(OutputTokens: 85)) : null),
+            new AgentSessionUpdateEvent(provider, "session-1", at.AddSeconds(65), run, AgentSessionUpdateKind.Idle, null),
+        ];
+        var item = (await projection.ProjectAsync(CreateContext(events), CancellationToken.None)).Single();
+        var card = await WaitForDynamicProjectionAsync(item);
+        var speed = reported ? "42.5 tok/s" : "≈2 tok/s";
+        StringAssert.Contains(card.Markdown, " · " + speed);
+        Assert.IsFalse(card.Markdown.Contains("TTFT", StringComparison.Ordinal), "Deltas alone do not identify the provider request start.");
+        StringAssert.Contains(card.DetailSections.Single().Markdown, "Generated output speed | " + speed);
+        var payload = JsonSerializer.SerializeToElement(item.Payload, JsonSerializerOptions.Web);
+        Assert.AreEqual(reported ? 42.5 : 2, payload.GetProperty("generatedOutputTokensPerSecond").GetDouble());
+        Assert.AreEqual(!reported, payload.GetProperty("estimatedSpeed").GetBoolean());
+    }
+
+    [TestMethod]
+    [DataRow(2000, true)]
+    [DataRow(10, false)]
+    public async Task GenerationSummary_DoesNotChargeToolOnlyRequestsToTheFollowingStream(int durationMs, bool hasRate)
+    {
+        var projection = new StatisticsPlugin().GetSessionEventProjections().Single();
+        var provider = new ModelProviderId("provider-1");
+        var run = new AgentRunId("generation-tool-only");
+        var at = DateTimeOffset.UnixEpoch;
+        AgentEvent Usage(int second, long tokens, AgentGenerationSample? sample = null) =>
+            new AgentSessionUpdateEvent(provider, "session-1", at.AddSeconds(second), run, AgentSessionUpdateKind.UsageUpdated, null,
+                Usage: new AgentSessionUsage(LastOperation: new AgentOperationUsageSnapshot(OutputTokens: tokens))) { Generation = sample };
+        var requestStart = at.AddSeconds(42);
+        var clock = new AgentGenerationClock(requestStart);
+        var first = requestStart.AddMilliseconds(250);
+        clock.Observe(AgentContentKind.Reasoning, "r", 100, first);
+        clock.Observe(AgentContentKind.Reasoning, "r", 300, first.AddMilliseconds(durationMs));
+        AgentEvent[] events = [
+            new AgentContentCompletedEvent(provider, "session-1", at, run, AgentContentKind.User, "u", null, "prompt"),
+            Usage(1, 300),
+            new AgentActivityEvent(provider, "session-1", at.AddSeconds(2), run, AgentActivityKind.ToolCall, AgentActivityPhase.Started, "t", null, "tool", null),
+            new AgentActivityEvent(provider, "session-1", requestStart, run, AgentActivityKind.ToolCall, AgentActivityPhase.Completed, "t", null, "tool", null),
+            Usage(45, 100, clock.Sample),
+            new AgentSessionUpdateEvent(provider, "session-1", at.AddSeconds(46), run, AgentSessionUpdateKind.Idle, null),
+        ];
+
+        var item = (await projection.ProjectAsync(CreateContext(events), CancellationToken.None)).Single();
+        var card = await WaitForDynamicProjectionAsync(item);
+        var payload = JsonSerializer.SerializeToElement(item.Payload, JsonSerializerOptions.Web);
+        StringAssert.Contains(card.Markdown, "TTFT 250 ms");
+        Assert.AreEqual(400L, payload.GetProperty("reportedOutputTokens").GetInt64());
+        Assert.IsFalse(payload.GetProperty("estimatedSpeed").GetBoolean());
+        if (hasRate)
+        {
+            StringAssert.Contains(card.Markdown, " · 50 tok/s");
+            Assert.AreEqual(50d, payload.GetProperty("generatedOutputTokensPerSecond").GetDouble());
+        }
+        else
+        {
+            Assert.IsFalse(card.Markdown.Contains("tok/s", StringComparison.Ordinal));
+            Assert.AreEqual(JsonValueKind.Null, payload.GetProperty("generatedOutputTokensPerSecond").ValueKind);
+        }
     }
 
     private static PluginSessionEventProjectionContext CreateContext(IReadOnlyList<AgentEvent> events)

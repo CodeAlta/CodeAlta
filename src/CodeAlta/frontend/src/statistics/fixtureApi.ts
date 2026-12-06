@@ -687,7 +687,9 @@ export function createFixtureApi(options: FixtureOptions = {}): FixtureApi {
         row.requests += cell.requests; row.tokens += cell.fresh + cell.cacheRead + cell.cacheWrite + cell.output; row.reasoning += cell.reasoning; row.output += cell.output;
         efforts.set(key, row);
       }
-      return { query: header(resolved, ["usage"]), buckets: resolved.plan.buckets, rows, efforts: [...efforts.values()].sort((a, b) => b.tokens - a.tokens).map(row => ({ provider: row.provider, model: row.model, effort: row.effort, requests: row.requests,
+      return { query: header(resolved, ["usage"]), buckets: resolved.plan.buckets, rows,
+        generation: rows.map((row, i) => ({ provider: row.provider, model: row.model, tokensPerSecond: 42.5 + i, estimated: i % 2 === 0, firstTokenMs: 250 + i * 10 })),
+        efforts: [...efforts.values()].sort((a, b) => b.tokens - a.tokens).map(row => ({ provider: row.provider, model: row.model, effort: row.effort, requests: row.requests,
         tokens: row.tokens, reasoningShare: row.output ? row.reasoning / row.output : 0 })), totalRows: rows.length, truncated: false };
     }),
     projects: (request, signal) => guard("projects", signal, (): ProjectsResult => {

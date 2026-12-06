@@ -114,6 +114,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
         overflow:surface.scrollWidth>surface.clientWidth+1||document.documentElement.scrollWidth>document.documentElement.clientWidth+1,
         chipPartOverflow:[...surface.querySelectorAll('.workspace-chip-changes, .workspace-chip-artifact, .workspace-chip-editor, .workspace-chip-terminal, .workspace-chip-browser')].some(el=>el.getBoundingClientRect().width>0&&el.scrollWidth>el.clientWidth+1),
         tokens:visible('.context-usage-tokens')?surface.querySelector('.context-usage-tokens').textContent:null,
+        speed:visible('.context-usage + .prompt-generation-rate')?surface.querySelector('.prompt-generation-rate').textContent:null,
         cache:visible('.prompt-cache-countdown')?surface.querySelector('.prompt-cache-countdown').textContent:null,
         signIn:visible('.sign-in-end')?visible('.sign-in-end > span')?surface.querySelector('.sign-in-end').textContent:'icon':null,
         send:visible('[aria-label="Send"]'),stop:visible('[aria-label="Cancel observed run"]'),workspace:visible('.workspace-chip'),mcp:visible('.composer-plugin-status-item'),
@@ -195,6 +196,7 @@ test("the prompt surface keeps one row above and one below the editor at every w
           assert.equal(seen.chipPartOverflow, false, `no workspace chip action or diff count overflows its segment at ${where}`);
           assert.equal(seen.apart, true, `the Agent chip does not cover the meters at ${where}`);
           assert.equal(seen.tokens, "563k/1M", `the tokens of the context are always shown at ${where}`);
+          assert.equal(seen.speed, running && (density === "wide" || density === "medium") ? "≈42.5 tok/s" : null, `live rate beside the context at ${where}`);
           assert.equal(seen.cache, "37m", `the prompt cache countdown is shown at ${where}`);
           // Where room is short the warning stays, without the time left.
           assert.equal(seen.signIn, density === "narrow" || density === "tiny" ? "icon" : "2d", `the end of the sign-in is shown at ${where}`);

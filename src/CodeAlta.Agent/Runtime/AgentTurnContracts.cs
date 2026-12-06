@@ -571,6 +571,9 @@ public sealed record AgentTurnRequest
 /// </summary>
 public sealed record AgentTurnResponse
 {
+    // Measured by the session, not the provider.
+    internal AgentGenerationSample? Generation { get; init; }
+
     /// <summary>
     /// Gets or initializes the final assistant message.
     /// </summary>

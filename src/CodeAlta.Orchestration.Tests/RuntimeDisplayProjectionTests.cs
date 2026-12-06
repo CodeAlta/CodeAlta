@@ -450,6 +450,23 @@ public sealed class RuntimeDisplayProjectionTests
         publisher.Complete();
     }
 
+    [TestMethod]
+    public void LiveGenerationRate_IsReplacedEvenAfterTheTextPrefixFilled_AndClearsAtToolStart()
+    {
+        var publisher = new SessionRuntimeEventPublisher(8);
+        var delta = (AgentContentDeltaEvent)Text(new string('t', RuntimeDisplayProjection.MaxTextCharacters + 1)).Event;
+        void Publish(AgentEvent item) => publisher.TryPublish(new SessionAgentEvent("session", item));
+        double? Rate() => publisher.Display.GetSnapshot().Sessions.Single().GenerationRate;
+        Publish(delta);
+        Assert.IsNull(Rate());
+        Publish(delta with { EstimatedTokensPerSecond = 42.5 });
+        Assert.AreEqual(42.5, Rate());
+        Publish(new AgentActivityEvent(delta.ProviderId, "session", delta.Timestamp, delta.RunId, AgentActivityKind.ToolCall,
+            AgentActivityPhase.Started, "tool", null, "shell", null));
+        Assert.IsNull(Rate());
+        publisher.Complete();
+    }
+
     private static SessionAgentEvent Text(string text, string session = "session", string contentId = "content") => new(session,
         new AgentContentDeltaEvent(new ModelProviderId("fake"), session, DateTimeOffset.UtcNow, new AgentRunId("run"),
             AgentContentKind.Assistant, contentId, null, text));

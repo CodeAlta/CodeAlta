@@ -28,7 +28,7 @@ export function elsewhereLabel(kind: ElsewhereKind): keyof typeof sessionLeasesM
  * journal, as the live view of a session of this window changes with its run.
  */
 export function elsewhereRefreshView(sessionId: string, journalLength: string | null | undefined): SessionDisplayView {
-  return { sessionId, revision: `elsewhere:${journalLength ?? 0}`, configuration: null, conversationWait: null, lifecycle: null, metadataTruncated: false,
+  return { sessionId, revision: `elsewhere:${journalLength ?? 0}`, configuration: null, conversationWait: null, generationRate: null, lifecycle: null, metadataTruncated: false,
     queuedPromptCount: null, statusKind: null, statusMessage: null, text: [], toolActivities: [], transportTruncated: false,
     evictedTextItems: "0", evictedToolActivities: "0", unsupportedEvents: "0" };
 }

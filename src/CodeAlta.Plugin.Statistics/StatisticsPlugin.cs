@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent;
+using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.CommandLine;
 using Command = XenoAtom.CommandLine.Command;
@@ -142,6 +143,10 @@ public sealed partial class StatisticsPlugin : PluginBase
                 statistics.SessionId,
                 statistics.RunId,
                 statistics.Duration,
+                statistics.GeneratedOutputTokensPerSecond,
+                statistics.FirstTokenLatency,
+                GenerationDuration = statistics.Generation is { } generation ? TimeSpan.FromTicks(generation.Sample.DurationTicks) : (TimeSpan?)null,
+                EstimatedSpeed = statistics.GeneratedOutputTokensPerSecond is not null && statistics.Generation?.ReportedTokens is null,
                 ToolCalls = statistics.Tools.Count,
                 statistics.ReportedOperationCount,
                 statistics.ReportedCosts,
@@ -508,6 +513,8 @@ public sealed partial class StatisticsPlugin : PluginBase
                 case AgentSessionUpdateEvent update:
                     _fingerprint.Add(update.Kind);
                     _fingerprint.Add(update.Message, StringComparer.Ordinal);
+                    _fingerprint.Add(update.Generation);
+                    _fingerprint.Add(update.Usage?.LastOperation);
                     _fingerprint.Add(update.Details?.GetRawText(), StringComparer.Ordinal);
                     break;
             }
@@ -536,7 +543,8 @@ public sealed partial class StatisticsPlugin : PluginBase
         private readonly List<DateTimeOffset> _modelOutputTimestamps = [];
         private readonly List<DateTimeOffset> _assistantDeltaTimestamps = [];
         private readonly List<DateTimeOffset> _reasoningDeltaTimestamps = [];
-        private readonly List<DateTimeOffset> _generatedOutputDeltaTimestamps = [];
+        private AgentGenerationClock _stream = new(null);
+        private TurnGeneration? _generation;
         private readonly CompactionStatisticsBuilder _compactions = new();
         private readonly StringBuilder _planSnapshotText = new();
         private readonly ProviderUsageAccumulator _providerUsage = new();
@@ -560,6 +568,7 @@ public sealed partial class StatisticsPlugin : PluginBase
                     AddCompleted(completed);
                     break;
                 case AgentActivityEvent activity:
+                    _stream.Interrupt();
                     AddActivity(activity);
                     break;
                 case AgentSystemPromptEvent systemPrompt:
@@ -570,8 +579,15 @@ public sealed partial class StatisticsPlugin : PluginBase
                     if (update.Kind == AgentSessionUpdateKind.UsageUpdated)
                     {
                         _providerUsage.Add(update.Usage?.LastOperation);
+                        if (!string.Equals(update.Usage?.LastOperation?.Initiator, "compaction", StringComparison.OrdinalIgnoreCase))
+                        {
+                            // The durable sample replaces the transient deltas when both are in the projection.
+                            _generation = TurnGeneration.Append(_generation, update.Generation ?? _stream.Sample, update.Usage?.LastOperation?.OutputTokens);
+                            _stream = new(null);
+                        }
                     }
 
+                    _stream.Interrupt();
                     _compactions.Add(update);
 
                     if (update.Kind is AgentSessionUpdateKind.Idle or AgentSessionUpdateKind.Shutdown)
@@ -679,7 +695,7 @@ public sealed partial class StatisticsPlugin : PluginBase
                 tools.Sum(static item => item.Duration?.Ticks ?? 0) is var ticks ? TimeSpan.FromTicks(ticks) : TimeSpan.Zero,
                 ResolveStreamDuration(_assistantDeltaTimestamps, StartedAt ?? FirstEventAt),
                 ResolveStreamDuration(_reasoningDeltaTimestamps, StartedAt ?? FirstEventAt),
-                ResolveStreamDuration(_generatedOutputDeltaTimestamps, StartedAt ?? FirstEventAt),
+                TurnGeneration.Append(_generation, _stream.Sample, null),
                 prompt,
                 assistant,
                 reasoning,
@@ -711,6 +727,7 @@ public sealed partial class StatisticsPlugin : PluginBase
 
         private void AddDelta(AgentContentDeltaEvent delta)
         {
+            _stream.Observe(delta.Kind, delta.ContentId, delta.Delta.Length, delta.Timestamp);
             var content = GetContent(delta.Kind, delta.ContentId, delta.ParentActivityId);
             content.AddDelta(delta.Delta);
             AddContentMessageCount(delta.Kind);
@@ -739,7 +756,6 @@ public sealed partial class StatisticsPlugin : PluginBase
 
         private void AddGeneratedOutputTimestamp(AgentContentKind kind, DateTimeOffset timestamp)
         {
-            _generatedOutputDeltaTimestamps.Add(timestamp);
             if (kind == AgentContentKind.Assistant)
             {
                 FirstAssistantAt = Min(FirstAssistantAt, timestamp);
@@ -1487,7 +1503,7 @@ public sealed partial class StatisticsPlugin : PluginBase
         TimeSpan TotalToolTime,
         TimeSpan? AssistantOutputDuration,
         TimeSpan? ReasoningOutputDuration,
-        TimeSpan? GeneratedOutputDuration,
+        TurnGeneration? Generation,
         ContentStats Prompt,
         ContentStats Assistant,
         ContentStats Reasoning,
@@ -1550,9 +1566,9 @@ public sealed partial class StatisticsPlugin : PluginBase
 
         public double? ReasoningTokensPerSecond => Rate(Reasoning.EstimatedTokens, ReasoningOutputDuration);
 
-        public double? GeneratedOutputTokensPerSecond => Rate(
-            Math.Max(0, GeneratedOutput.EstimatedTokens - ToolInput.EstimatedTokens),
-            GeneratedOutputDuration);
+        public TimeSpan? FirstTokenLatency => Generation?.Sample.FirstTokenLatencyTicks is { } ticks ? TimeSpan.FromTicks(ticks) : null;
+
+        public double? GeneratedOutputTokensPerSecond => Generation is { } generation ? generation.Sample.Rate(generation.ReportedTokens) : null;
 
         private static double? Rate(long tokens, TimeSpan? duration)
             => tokens <= 0 || duration is null || duration.Value.TotalSeconds <= 0 ? null : tokens / duration.Value.TotalSeconds;
@@ -1621,6 +1637,11 @@ public sealed partial class StatisticsPlugin : PluginBase
                     .Append(" out (estimated generated)");
             }
 
+            if (turn.GeneratedOutputTokensPerSecond is not null)
+                builder.Append(" · ").Append(FormatGenerationRate(turn));
+            if (turn.FirstTokenLatency is { } ttft)
+                builder.Append(" · TTFT ").Append(FormatDuration(ttft));
+
             builder.Append(" · tools ")
                 .Append(turn.Tools.Count)
                 .Append(" calls / ")
@@ -1679,13 +1700,17 @@ public sealed partial class StatisticsPlugin : PluginBase
                 .Append("| Observed generated output | ").Append(FormatSize(turn.GeneratedOutput)).AppendLine(" |")
                 .Append("| Tool output | ").Append(FormatSize(turn.ToolOutput)).AppendLine(" |")
                 .Append("| Compactions | ").Append(turn.CompactionCount.ToString(CultureInfo.InvariantCulture)).Append(" / ").Append(FormatDuration(turn.CompactionDuration)).AppendLine(" |")
-                .Append("| First assistant token | ").Append(FormatOptionalDuration(turn.FirstAssistantLatency)).AppendLine(" |")
-                .Append("| First reasoning token | ").Append(FormatOptionalDuration(turn.FirstReasoningLatency)).AppendLine(" |")
+                .Append("| First assistant content | ").Append(FormatOptionalDuration(turn.FirstAssistantLatency)).AppendLine(" |")
+                .Append("| First reasoning content | ").Append(FormatOptionalDuration(turn.FirstReasoningLatency)).AppendLine(" |")
                 .Append("| Thinking time | ").Append(FormatDuration(turn.ThinkingTime)).AppendLine(" |")
                 .Append("| Longest gap | ").Append(FormatDuration(turn.LongestGap)).AppendLine(" |")
                 .Append("| Assistant speed | ").Append(FormatRate(turn.AssistantTokensPerSecond)).AppendLine(" |")
                 .Append("| Reasoning speed | ").Append(FormatRate(turn.ReasoningTokensPerSecond)).AppendLine(" |")
-                .Append("| Generated output speed | ").Append(FormatRate(turn.GeneratedOutputTokensPerSecond)).AppendLine(" |");
+                .Append("| TTFT | ").Append(FormatOptionalDuration(turn.FirstTokenLatency)).AppendLine(" |")
+                .Append("| Generated output speed | ").Append(FormatGenerationRate(turn));
+            if (turn.GeneratedOutputTokensPerSecond is not null)
+                builder.Append(turn.Generation?.ReportedTokens is not null ? " (provider output)" : " (estimated output)");
+            builder.AppendLine(" |");
 
             return builder.ToString();
         }
@@ -1784,8 +1809,11 @@ public sealed partial class StatisticsPlugin : PluginBase
         private static string FormatOptionalDuration(TimeSpan? duration)
             => duration is null ? "n/a" : FormatDuration(duration.Value);
 
+        private static string FormatGenerationRate(TurnStatistics turn) => turn.GeneratedOutputTokensPerSecond is { } rate
+            ? FormattableString.Invariant($"{(turn.Generation?.ReportedTokens is null ? "≈" : "")}{rate:0.#} tok/s") : "n/a";
+
         private static string FormatRate(double? rate)
-            => rate is null || rate <= 0 ? "n/a" : FormattableString.Invariant($"{rate:0.#} tokens/s");
+            => rate is null || rate <= 0 ? "n/a" : FormattableString.Invariant($"≈{rate:0.#} tokens/s");
 
         private static string FormatNumber(long value)
             => value.ToString("N0", CultureInfo.InvariantCulture);

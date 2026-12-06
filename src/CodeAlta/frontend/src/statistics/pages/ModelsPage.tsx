@@ -8,7 +8,7 @@ import { maskSeries, partsOption, ratioSeries } from "../options";
 import { useDistribution, useModels, useSeries } from "../queries";
 import { useStatistics } from "../runtime";
 import { useText } from "../text";
-import type { EffortRow, ModelRow } from "../types";
+import type { EffortRow, GenerationRow, ModelRow } from "../types";
 import { DistributionChart } from "../pageKit";
 import { costIn, costUnits, firstQuery, modelNames } from "./shared";
 import type { UsageUnit } from "../frame";
@@ -56,6 +56,14 @@ export function ModelsPage() {
       render: row => costIn(row.costs, cost) ? fmt.cost(cost, costIn(row.costs, cost)) : "–" })),
     { id: "trend", header: "", render: row => <Sparkline values={row.spark} width={64} height={20} ariaLabel={t("Tokens of {name} over time", { name: row.model })} /> },
   ];
+  const generationColumns: Column<GenerationRow>[] = [
+    { id: "provider", header: t("Provider"), sort: row => row.provider, render: row => providerName(row.provider) },
+    { id: "model", header: t("Model"), sort: row => row.model ?? "", render: row => row.model ?? t("All models") },
+    { id: "speed", header: t("Output tokens/s"), sort: row => row.tokensPerSecond ?? -1, align: "end",
+      render: row => row.tokensPerSecond == null ? "–" : (row.estimated ? "≈" : "") + fmt.number(row.tokensPerSecond) },
+    { id: "latency", header: t("Mean TTFT"), sort: row => row.firstTokenMs ?? -1, align: "end",
+      render: row => row.firstTokenMs == null ? "–" : fmt.duration(row.firstTokenMs) },
+  ];
   const effortColumns: Column<EffortRow>[] = [
     { id: "model", header: t("Model"), sort: row => row.model, wide: true, render: row => <>{row.model}<small className="stats-cell-sub">{providerName(row.provider)}</small></> },
     { id: "effort", header: t("Effort"), sort: row => row.effort, render: row => row.effort || "–" },
@@ -82,6 +90,10 @@ export function ModelsPage() {
     </Block>
     <Block title={t("Context fill")} span={12} minHeight={260} query={firstQuery(fill, fillSamples)} empty={fillSamples.data !== undefined && fillSamples.data.series.every(line => line.total === 0)}>
       {contextFill && <SeriesChart result={contextFill} kind="line" stacked={false} height={240} ariaLabel={t("Average fill of the context window, by model")} />}
+    </Block>
+    <Block title={t("Generation performance")} span={12} minHeight={160} query={models} empty={models.data !== undefined && !models.data.generation?.length}>
+      {models.data?.generation && <DataTable label={t("Generation performance")} columns={generationColumns} rows={models.data.generation}
+        rowKey={row => JSON.stringify([row.provider, row.model])} />}
     </Block>
     <Block title={t("The models")} span={12} minHeight={200} query={models} empty={models.data !== undefined && models.data.rows.length === 0}>
       {models.data && <DataTable label={t("Models")} columns={columns} rows={models.data.rows} rowKey={row => `${row.provider}/${row.model}`} initialSort={{ column: "input", descending: true }} />}

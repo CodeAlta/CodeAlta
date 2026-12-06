@@ -316,6 +316,9 @@ internal sealed class InheritedRecordsState
 /// <summary>A run that has not ended.</summary>
 internal sealed class OpenRunState
 {
+    /// <summary>Timing of the streamed requests seen so far, retained across journal batches.</summary>
+    public TurnGeneration? Generation { get; set; }
+
     /// <summary>Gets or sets the identifier of the run.</summary>
     public string RunId { get; set; } = string.Empty;
 

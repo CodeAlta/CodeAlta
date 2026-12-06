@@ -7,7 +7,7 @@ import { AppWindow } from "./AppWindow";
 import { compactTokens, contextSegments, contextUsage, costText, groupedTokens, inputTokens, mergeUsageObservation, operationSegments, persistedCacheExpiry, persistedContextUsage,
   persistedOperation, persistedSignInExpiry, persistedUsageFields, persistedUsageIsEstimate, usageIntent, usageMarkdown, type UsageSegment } from "./contextUsage";
 import { UsageLimitList, usageNote, useProviderUsage } from "./UsageLimits";
-import { CacheCountdown, ContextRing, SignInEnd } from "./promptSurface/PromptSurfaceParts";
+import { CacheCountdown, ContextRing, GenerationRate, SignInEnd } from "./promptSurface/PromptSurfaceParts";
 import { signInEnd } from "./promptSurface/promptSurface";
 import { limitsMarkdown, planLabel, providerLimits, sessionLimits, withLiveWindows } from "./subscriptionUsage";
 import { createUsageReads, sessionTotalsAfterRead, usageMessage, validateUsage, type UsageReadEvents, type UsageReadReason, type UsageTarget } from "./sessionUsage";
@@ -49,7 +49,7 @@ function UsageCard({ title, aside, children }: { title: ReactNode; aside?: React
  * back to the last persisted usage record of the loaded timeline. The totals of the whole session are read from its
  * journal when the window opens and on a refresh, once each, and stay shown until the window closes.
  */
-export function SessionUsageInspector({ target, capability, refreshKey, persisted, provider, model, limit = null, subscription = providerUsage, onOpenDocumentation }: {
+export function SessionUsageInspector({ target, capability, refreshKey, persisted, provider, model, limit = null, generationRate, subscription = providerUsage, onOpenDocumentation }: {
   target: UsageTarget; capability: ReturnType<typeof createMutationCapability>;
   /** Changes when a new observation is likely (run state or live revision). */
   refreshKey?: string;
@@ -59,6 +59,7 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
   provider?: string | null; model?: string | null;
   /** The size of context the session uses, where its model has several: shown at once, before a turn reports it. */
   limit?: string | null;
+  generationRate?: number | null;
   /** Reads the usage of the subscription of the provider: all its limits, where the turns report two windows at most. */
   subscription?: Pick<typeof providerUsage, "read">;
   /** Opens a page of the user guide, for the note of a usage that is only estimated. */
@@ -204,6 +205,7 @@ export function SessionUsageInspector({ target, capability, refreshKey, persiste
       {usage && meterPercent !== null && <span className="context-usage-text">{meterPercent}</span>}
       {usage && <span className="context-usage-tokens">{estimated && "~"}{compact(usage.used)}{usage.limit ? <><span className="context-usage-slash">/</span>{compact(usage.limit)}</> : null}</span>}
     </Button>
+    <GenerationRate rate={generationRate} />
     <CacheCountdown expiresAt={cacheExpiresAt} />
     <SignInEnd expiresAt={signInExpiresAt} provider={provider} />
     {open && allowed && <AppWindow storageKey="codealta.desktop.window.usage.v2" className="session-usage-dialog" titleId="session-usage-title" title={t("Context usage")}

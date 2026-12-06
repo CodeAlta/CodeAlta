@@ -72,6 +72,9 @@ public readonly record struct RuntimeDisplaySession(string SessionId, long Revis
     string? StatusMessage, ImmutableArray<RuntimeDisplayText> Text, bool MetadataTruncated,
     long EvictedTextItems, long UnsupportedEvents)
 {
+    /// <summary>Estimated rate of the current output stream; not retained across provider activities or runs.</summary>
+    public double? GenerationRate { get; init; }
+
     /// <summary>At most two reported plain ToolCalls, least-to-most recently updated. Missing/evicted means unknown, not idle or complete.</summary>
     public ImmutableArray<RuntimeDisplayToolActivity> ToolActivities { get; init; } = [];
 

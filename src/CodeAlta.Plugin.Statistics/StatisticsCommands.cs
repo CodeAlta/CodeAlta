@@ -39,6 +39,7 @@ internal static class StatisticsCommands
         command.Add(Summary(plugin, context));
         command.Add(Series(plugin, context));
         command.Add(Top(plugin, context));
+        command.Add(Models(plugin, context));
         command.Add(Details(plugin, context));
         command.Add(Skills(plugin, context));
         command.Add(Mcp(plugin, context));
@@ -63,6 +64,15 @@ internal static class StatisticsCommands
         options.AddTo(command, frequency: true);
         command.Add(async (_, _) => await Run(plugin, context, async queries => Write(context, "alta.statistics.summary", await queries.SummaryAsync(options.ToRequest(), context.CancellationToken).ConfigureAwait(false))).ConfigureAwait(false));
         Help(command, "Each tile has its value, the value of the compared period (`--compare previous|year`), the change as a ratio, and a line over the buckets of `--by`.");
+        return command;
+    }
+
+    private static Command Models(StatisticsPlugin plugin, PluginAltaCommandContext context)
+    {
+        var options = new QueryOptions();
+        var command = Leaf("models", "Model usage, generation speed and first-token latency by model and provider.");
+        options.AddTo(command, frequency: true);
+        command.Add(async (_, _) => await Run(plugin, context, async queries => Write(context, "alta.statistics.models", await queries.ModelsAsync(options.ToRequest(), context.CancellationToken).ConfigureAwait(false))).ConfigureAwait(false));
         return command;
     }
 

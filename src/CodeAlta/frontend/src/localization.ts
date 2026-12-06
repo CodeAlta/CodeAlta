@@ -250,6 +250,8 @@ export const messages = dictionary({
   "{count} models": ["{count} modelos", "{count} modèles", "{count} Modelle", "{count} 個のモデル", "{count} 个模型"],
   "Some provider inventories are bounded; more models may exist.": ["Algunos inventarios de proveedores están limitados; puede haber más modelos.", "Certains inventaires de fournisseurs sont limités ; d’autres modèles peuvent exister.", "Einige Anbieterinventare sind begrenzt; es kann weitere Modelle geben.", "一部のプロバイダーの一覧には上限があります。ほかにもモデルが存在する可能性があります。", "部分提供商清单有数量上限；可能还有更多模型。"],
   "Context usage": ["Uso del contexto", "Utilisation du contexte", "Kontextnutzung", "コンテキスト使用量", "上下文用量"],
+  "Estimated generation speed": ["Velocidad de generación estimada", "Vitesse de génération estimée", "Geschätzte Generierungsgeschwindigkeit", "推定生成速度", "估算生成速度"],
+  "≈{count} tok/s": ["≈{count} tok/s", "≈{count} jet/s", "≈{count} Tok/s", "≈{count} トークン/秒", "≈{count} 词元/秒"],
   "Context usage: {summary}": ["Uso del contexto: {summary}", "Utilisation du contexte : {summary}", "Kontextnutzung: {summary}", "コンテキスト使用量: {summary}", "上下文用量：{summary}"],
   "Context usage unknown": ["Uso del contexto desconocido", "Utilisation du contexte inconnue", "Kontextnutzung unbekannt", "コンテキスト使用量は不明", "上下文用量未知"],
   "Context window": ["Ventana de contexto", "Fenêtre de contexte", "Kontextfenster", "コンテキストウィンドウ", "上下文窗口"],

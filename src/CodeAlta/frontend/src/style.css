@@ -1558,6 +1558,7 @@ dialog.session-info-dialog > .app-window .session-info-fields dd small { display
 .context-usage[data-intent="warning"] .context-usage-text { color: #d1980b; }
 .context-usage[data-intent="danger"] .context-usage-text { color: var(--red); }
 .context-usage-tokens { color: var(--muted); }
+.prompt-generation-rate { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .context-usage-details { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px; overflow: auto; }
 .context-usage-headline { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .context-usage-headline strong { font-size: 30px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1; }
@@ -3665,6 +3666,7 @@ dialog.mcp-session-dialog[open] > .app-window > .app-window-body { padding: 0; }
 /* Where room is short the end of the sign-in keeps its warning alone; the time left is in its tooltip. */
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .sign-in-end { padding: 0 2px; }
 .prompt-surface:is([data-density="narrow"], [data-density="tiny"]) .sign-in-end > span { display: none; }
+.prompt-surface:is([data-density="tiny"], [data-density="narrow"]) .prompt-generation-rate { display: none; }
 .prompt-surface[data-density="tiny"] .prompt-cache-countdown svg { display: none; }
 /* Nor does the ring of the context: its tokens stay, colored by its intent, and the model name keeps room in a wider font
    (San Francisco on macOS) than Segoe UI. */

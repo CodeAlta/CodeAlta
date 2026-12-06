@@ -984,7 +984,16 @@ internal sealed class JournalPayloadParser
         var record = new UsageRecord();
         while (NextTopLevelProperty(ref reader))
         {
-            if (reader.ValueTextEquals("usage"u8))
+            if (reader.ValueTextEquals("generation"u8))
+            {
+                if (!reader.Read()) break;
+                if (reader.TokenType == JsonTokenType.StartObject)
+                {
+                    record.Generation = ReadGeneration(ref reader);
+                }
+                else if (!SkipCurrent(ref reader)) break;
+            }
+            else if (reader.ValueTextEquals("usage"u8))
             {
                 if (!reader.Read() || !ParseUsageObject(ref reader, record))
                 {
@@ -998,6 +1007,33 @@ internal sealed class JournalPayloadParser
         }
 
         return record;
+    }
+
+    private static AgentGenerationSample? ReadGeneration(ref Utf8JsonReader reader)
+    {
+        long? latency = null, ticks = null, characters = null;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            if (reader.ValueTextEquals("firstTokenLatencyTicks"u8))
+            {
+                if (!reader.Read()) break;
+                latency = ReadLong(ref reader);
+            }
+            else if (reader.ValueTextEquals("durationTicks"u8))
+            {
+                if (!reader.Read()) break;
+                ticks = ReadLong(ref reader);
+            }
+            else if (reader.ValueTextEquals("characters"u8))
+            {
+                if (!reader.Read()) break;
+                characters = ReadLong(ref reader);
+            }
+            else if (!SkipValue(ref reader)) break;
+        }
+
+        return ticks is >= 0 and <= TimeSpan.TicksPerDay * 7 && characters is > 0 and <= int.MaxValue
+            ? new(latency is >= 0 and <= TimeSpan.TicksPerDay * 7 ? latency : null, ticks.Value, characters.Value) : null;
     }
 
     private bool ParseUsageObject(ref Utf8JsonReader reader, UsageRecord record)

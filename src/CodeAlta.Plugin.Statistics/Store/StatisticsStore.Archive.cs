@@ -17,13 +17,15 @@ internal sealed partial class StatisticsStore
     // How many saved payloads this store deserialized: a start with nothing to import reads none.
     internal int ArchivePayloadsRead => Volatile.Read(ref _archivePayloadsRead);
 
-    // Version 2 of the saved statistics adds the runs of scripts (Code Mode): their facts and rows, the calls scripts make, the
-    // exec calls of a run and the run of the script that started a session. A copy saved at version 1 stays readable as it was.
-    private const int CurrentArchiveVersion = 2;
+    // Older copies lack script facts (before v2) or observed generation timing (before v3).
+    // Keep their column lists intact so they can be imported without inventing missing metrics.
+    private const int CurrentArchiveVersion = 3;
 
     private static IReadOnlyList<(string Name, string[] Columns)> ArchiveTables(int version = CurrentArchiveVersion)
     {
         string[] run = ["session_id", "run_id", "start_ms", "end_ms", "outcome", "sender", "prompt_kind", "prompt_chars", "prompt_words", "requests", "tool_calls", "tool_failures", "input_tokens", "output_tokens", "compactions", "answer_chars", "answer_words", "cost_usd_micro", "cost_credits_micro", "provider", "model", "effort", "permission_mode", "skipped_ms"];
+        if (version >= 2) run = [.. run, "exec_calls"];
+        if (version >= 3) run = [.. run, "generation_ticks", "estimated_output_tokens", "reported_generation_tokens", "ttft_ticks"];
         // `deleted` stays the last column of a session and `title` the eighth: the export and the checks name them by place.
         string[] session = ["session_id", "project_ref", "session_kind", "parent_session_id", "created_by_kind", "created_by_session_id", "automation_id", "title", "provider", "permission_mode", "first_ms", "last_ms"];
         var facts = FactTables.All
@@ -34,7 +36,7 @@ internal sealed partial class StatisticsStore
         [
             .. facts,
             ("extreme_q", ["session_id", "q", "measure", "subject", "value", "run_id", "at_ms"]),
-            ("run", version >= 2 ? [.. run, "exec_calls"] : run),
+            ("run", run),
             ("session", version >= 2 ? [.. session, "script_run_id", "deleted"] : [.. session, "deleted"]),
             ("project", ["project_ref", "name", "updated_ms"]),
         ];
@@ -47,7 +49,7 @@ internal sealed partial class StatisticsStore
     }
 
     internal static string[] CurrentMetrics()
-        => [.. FactTables.All.SelectMany(table => table.Measures.Select(measure => table.Name + "." + measure.Name)), "extreme", "run", "run.skipped_ms", "session.lineage", "run.exec_calls", "session.script_run", "script_run"];
+        => [.. FactTables.All.SelectMany(table => table.Measures.Select(measure => table.Name + "." + measure.Name)), "extreme", "run", "run.skipped_ms", "session.lineage", "run.exec_calls", "run.generation", "session.script_run", "script_run"];
 
     internal async ValueTask<StatisticsArchiveEntry> SaveArchiveAsync(string sessionId, SessionStatisticsSource? source, CancellationToken token)
     {

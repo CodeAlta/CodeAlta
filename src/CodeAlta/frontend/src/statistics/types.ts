@@ -270,7 +270,8 @@ export type ModelRow = Readonly<{
 /** A model with a reasoning effort. */
 export type EffortRow = Readonly<{ provider: string; model: string; effort: string; requests: number; tokens: number; reasoningShare: number }>;
 /** The models of a period. */
-export type ModelsResult = Readonly<{ query: QueryHeader; buckets: readonly BucketInfo[]; rows: readonly ModelRow[]; efforts: readonly EffortRow[]; totalRows: number; truncated: boolean }>;
+export type GenerationRow = Readonly<{ provider: string; model?: string; tokensPerSecond?: number; estimated: boolean; firstTokenMs?: number }>;
+export type ModelsResult = Readonly<{ generation?: readonly GenerationRow[]; query: QueryHeader; buckets: readonly BucketInfo[]; rows: readonly ModelRow[]; efforts: readonly EffortRow[]; totalRows: number; truncated: boolean }>;
 
 /** One project of the table of projects. */
 export type ProjectRow = Readonly<{ project: string; name: string; sessions: number; runs: number; activeMs: number; tokens: number; toolCalls: number; costs: readonly CostAmount[]; spark: readonly number[] }>;

@@ -19,6 +19,8 @@ The built-in Statistics plugin shows how you use CodeAlta. It adds a statistics 
 ## What it adds
 
 - A statistics card for each turn and session in the timeline. The card is derived from the session's records, not stored in the conversation.
+- The turn card shows time to first token (TTFT) from the start of the first request that streamed text or reasoning. A tool call before that request doesn't increase its TTFT.
+- Speed uses only requests with at least 200 ms of observed streaming, so a burst of buffered text doesn't produce a misleading rate. The card divides those requests' reported output tokens by their streaming time; ≈ marks a character-based estimate when a count is missing. Desktop shows a live estimate beside the context window. A short stream can show TTFT without a speed; old journals without timing show neither.
 - In CodeAlta Desktop, the Statistics page with the numbers of every session, kept up to date as sessions run.
 - The `alta statistics` commands, which agents use to read the numbers and estimate the size of a text.
 
@@ -101,7 +103,7 @@ One tab for each question:
 | --- | --- |
 | Overview | How much did I use CodeAlta, and on what? |
 | Activity | When do I work, how long do runs take, how many sessions run at once? |
-| Models | Which providers, models and efforts, for how many tokens, and how full does the context get? |
+| Models | Which providers and models generate fastest? Compare output tokens/s and mean TTFT, token usage, reasoning effort and context fill. |
 | Cost | What did it cost, where a cost is known? |
 | Tools | Which tools, skills and MCP tools are used, how long do they take, how often do they fail? |
 | Prompts | How much do I write, and how much do agents write to each other? |
@@ -209,6 +211,7 @@ Which tools take the most time in the CodeAlta project over the last 30 days?
 | `alta statistics session <session>` | One session, with its sub-agents when asked. `--session` (and `--with-children`) works on `summary`, `series`, `top` and `details` |
 | `alta statistics status` | How far the history is read |
 | `alta statistics history ...` | Choose, pause, resume or stop reading history, or forget deleted sessions |
+| `alta statistics models` | Model usage, output tokens/s and mean TTFT by provider and model |
 | `alta statistics estimate <text>` | Size of a text in bytes and approximate tokens |
 
 - A period is `today`, `yesterday`, a number of days (`7d`, `30d`, `90d`, today included), `week`, `month`, `last-month`, `year`, `all`, or two dates.

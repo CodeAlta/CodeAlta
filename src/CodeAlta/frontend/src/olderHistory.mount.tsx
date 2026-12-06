@@ -90,7 +90,7 @@ function Pane({ sessionId, observing }: { sessionId: string; observing: boolean 
   const newest = useExplicitNewestHistory(sessionId, null, null, timeline, noop, !omitted, sent);
   fixture.send = () => { fixture.append(true); setSent(value => value + 1); };
   const live: SessionDisplayView | null = state.live ? { sessionId, revision: "1", statusKind: null, statusMessage: null,
-    configuration: null, conversationWait: null, lifecycle: null, queuedPromptCount: null, metadataTruncated: false,
+    configuration: null, conversationWait: null, lifecycle: null, queuedPromptCount: null, generationRate: null, metadataTruncated: false,
     transportTruncated: false, evictedTextItems: "0", evictedToolActivities: "0", unsupportedEvents: "0", text: [], toolActivities: [] } : null;
   fixture.navigate = timeline.navigateMessage;
   fixture.showTurn = turn => timeline.showRow(journals[sessionId].find(entry => entry.contentId === `user:${turn}`)!.offset);

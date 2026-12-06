@@ -2928,7 +2928,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
 
         AddProviderActivities(events, response.ProviderActivities, runId, response.AssistantMessage.Parts.Count, last: true);
-        if (effectiveUsage is not null)
+        if (effectiveUsage is not null || response.Generation is not null)
         {
             events.Add(new AgentSessionUpdateEvent(
                 ProviderId,
@@ -2937,7 +2937,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 runId,
                 AgentSessionUpdateKind.UsageUpdated,
                 "Usage updated.",
-                Usage: effectiveUsage));
+                Usage: effectiveUsage) { Generation = response.Generation });
         }
 
         await AppendEventsAsync(events, cancellationToken).ConfigureAwait(false);
@@ -3000,6 +3000,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private async ValueTask OnStreamingDeltaAsync(
         AgentRunId runId,
         AgentTurnDelta delta,
+        AgentGenerationClock clock,
         CancellationToken cancellationToken)
     {
         var text = delta.Text;
@@ -3010,17 +3011,19 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             if (text.Length == 0) return;
         }
 
+        var at = DateTimeOffset.UtcNow;
+        clock.Observe(delta.Kind, delta.ContentId, text.Length, at);
         var details = GetStreamingDeltaDetails(delta);
         var @event = new AgentContentDeltaEvent(
             ProviderId,
             SessionId,
-            DateTimeOffset.UtcNow,
+            at,
             runId,
             delta.Kind,
             delta.ContentId,
             null,
             text,
-            details);
+            details) { EstimatedTokensPerSecond = clock.Sample?.Rate(null) };
         await AppendEventsAsync([@event], AgentEventPersistenceMode.TransientOnly, cancellationToken).ConfigureAwait(false);
     }
 
@@ -3659,15 +3662,24 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         AgentModelInfo? modelInfo,
         CancellationToken cancellationToken)
     {
+        async Task<AgentTurnResponse> ExecuteRequestAsync(AgentTurnRequest input)
+        {
+            var clock = new AgentGenerationClock(DateTimeOffset.UtcNow);
+            _runTrace?.RequestStarting();
+            var response = await _requestExecutor.ExecuteTurnAsync(input,
+                (delta, ct) => OnStreamingDeltaAsync(runId, delta, clock, ct),
+                (update, ct) =>
+                {
+                    if (TryGetDiscardDraftAttemptId(update.Details, out _)) clock = new(DateTimeOffset.UtcNow);
+                    else clock.Interrupt();
+                    return OnSessionUpdateAsync(runId, update, ct);
+                }, cancellationToken).ConfigureAwait(false);
+            return response with { Generation = clock.Sample };
+        }
+
         try
         {
-            _runTrace?.RequestStarting();
-            return await _requestExecutor.ExecuteTurnAsync(
-                    request,
-                    (delta, ct) => OnStreamingDeltaAsync(runId, delta, ct),
-                    (update, ct) => OnSessionUpdateAsync(runId, update, ct),
-                    cancellationToken)
-                .ConfigureAwait(false);
+            return await ExecuteRequestAsync(request).ConfigureAwait(false);
         }
         catch (AgentTurnExecutionException ex) when (ex.Failure.IsContextOverflow)
         {
@@ -3698,18 +3710,12 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
             try
             {
-                _runTrace?.RequestStarting();
-                return await _requestExecutor.ExecuteTurnAsync(
-                        request with
-                        {
-                            Conversation = AgentPdfInputs.Resolve(_toolImages.Resolve(_conversation, request.ModelInfo), request.ModelInfo, _pdfInputs,
-                                asText: PdfsAsText).ToArray(),
-                            State = _state,
-                        },
-                        (delta, ct) => OnStreamingDeltaAsync(runId, delta, ct),
-                        (update, ct) => OnSessionUpdateAsync(runId, update, ct),
-                        cancellationToken)
-                    .ConfigureAwait(false);
+                return await ExecuteRequestAsync(request with
+                {
+                    Conversation = AgentPdfInputs.Resolve(_toolImages.Resolve(_conversation, request.ModelInfo), request.ModelInfo, _pdfInputs,
+                        asText: PdfsAsText).ToArray(),
+                    State = _state,
+                }).ConfigureAwait(false);
             }
             catch (AgentTurnExecutionException retryEx) when (retryEx.Failure.IsContextOverflow)
             {

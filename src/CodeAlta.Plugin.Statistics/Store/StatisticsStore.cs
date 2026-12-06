@@ -1,4 +1,5 @@
 using System.Globalization;
+using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Plugin.Statistics.Facts;
 using CodeAlta.Plugin.Statistics.Journal;
@@ -24,7 +25,7 @@ namespace CodeAlta.Plugin.Statistics.Store;
 internal sealed partial class StatisticsStore
 {
     /// <summary>The version of the tables, kept by the host for the plugin.</summary>
-    public const int SchemaVersion = 7;
+    public const int SchemaVersion = 8;
 
     /// <summary>The version of the roll-ups: when it changes, they are added up again from the facts.</summary>
     public const int RollupVersion = 1;
@@ -167,6 +168,26 @@ internal sealed partial class StatisticsStore
                 using var sql = new SqlSession(connection);
                 if (sql.ScalarLong($"SELECT COUNT(*) FROM pragma_table_info('{Table("archive")}') WHERE name = 'row_counts'") == 0)
                     sql.Execute($"ALTER TABLE {Table("archive")} ADD COLUMN row_counts TEXT");
+            }
+
+            if (from < 8)
+            {
+                using var sql = new SqlSession(connection);
+                // Earlier journals have no request timing. Keep their turn output, but never
+                // use it as the numerator of a rate without its matching generation interval.
+                var run = Table("run");
+                bool HasRunColumn(string column) => sql.ScalarLong($"SELECT COUNT(*) FROM pragma_table_xinfo('{run}') WHERE name = '{column}'") > 0;
+                if (!HasRunColumn("generation_ticks"))
+                    sql.Execute($"ALTER TABLE {run} ADD COLUMN generation_ticks INTEGER");
+                if (!HasRunColumn("estimated_output_tokens"))
+                    sql.Execute($"ALTER TABLE {run} ADD COLUMN estimated_output_tokens INTEGER");
+                if (!HasRunColumn("reported_generation_tokens"))
+                    sql.Execute($"ALTER TABLE {run} ADD COLUMN reported_generation_tokens INTEGER");
+                if (!HasRunColumn("ttft_ticks"))
+                    sql.Execute($"ALTER TABLE {run} ADD COLUMN ttft_ticks INTEGER");
+                if (!HasRunColumn("tokens_per_second"))
+                    sql.Execute($"ALTER TABLE {run} ADD COLUMN tokens_per_second REAL GENERATED ALWAYS AS "
+                        + $"(CASE WHEN generation_ticks >= {AgentGenerationSample.MinimumRateTicks} THEN COALESCE(reported_generation_tokens, estimated_output_tokens) * {TimeSpan.TicksPerSecond}.0 / generation_ticks END) VIRTUAL");
             }
 
             return ValueTask.CompletedTask;
@@ -530,8 +551,8 @@ internal sealed partial class StatisticsStore
             return;
         }
 
-        var insert = $"INSERT OR REPLACE INTO {Table("run")} (session_id, run_id, start_ms, end_ms, outcome, sender, prompt_kind, prompt_chars, prompt_words, requests, tool_calls, tool_failures, input_tokens, output_tokens, compactions, answer_chars, answer_words, cost_usd_micro, cost_credits_micro, provider, model, effort, permission_mode, skipped_ms, exec_calls) "
-            + "VALUES (@p0, @p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14, @p15, @p16, @p17, @p18, @p19, @p20, @p21, @p22, @p23, @p24)";
+        var insert = $"INSERT OR REPLACE INTO {Table("run")} (session_id, run_id, start_ms, end_ms, outcome, sender, prompt_kind, prompt_chars, prompt_words, requests, tool_calls, tool_failures, input_tokens, output_tokens, compactions, answer_chars, answer_words, cost_usd_micro, cost_credits_micro, provider, model, effort, permission_mode, skipped_ms, exec_calls, generation_ticks, estimated_output_tokens, reported_generation_tokens, ttft_ticks) "
+            + "VALUES (@p0, @p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11, @p12, @p13, @p14, @p15, @p16, @p17, @p18, @p19, @p20, @p21, @p22, @p23, @p24, @p25, @p26, @p27, @p28)";
         foreach (var run in batch.Runs.Values)
         {
             if (floor != int.MinValue && QuarterHour.Of(run.Start).Index < floor)
@@ -565,7 +586,11 @@ internal sealed partial class StatisticsStore
                 run.Effort,
                 run.PermissionMode,
                 run.SkippedMs,
-                run.ExecCalls);
+                run.ExecCalls,
+                run.Generation?.Sample.DurationTicks,
+                run.Generation?.Sample.EstimateTokens(),
+                run.Generation?.ReportedTokens,
+                run.Generation?.Sample.FirstTokenLatencyTicks);
         }
     }
 

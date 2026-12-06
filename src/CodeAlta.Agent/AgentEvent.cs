@@ -428,7 +428,11 @@ public sealed record AgentContentDeltaEvent(
     string? ParentActivityId,
     string Delta,
     JsonElement? Details = null)
-    : AgentEvent(ProviderId, SessionId, Timestamp, RunId);
+    : AgentEvent(ProviderId, SessionId, Timestamp, RunId)
+{
+    /// <summary>Observed streaming rate for this request, estimated until the provider returns usage.</summary>
+    public double? EstimatedTokensPerSecond { get; init; }
+}
 
 /// <summary>
 /// Finalized normalized content.
@@ -585,7 +589,12 @@ public sealed record AgentSessionUpdateEvent(
     string? Message,
     JsonElement? Details = null,
     AgentSessionUsage? Usage = null)
-    : AgentEvent(ProviderId, SessionId, Timestamp, RunId);
+    : AgentEvent(ProviderId, SessionId, Timestamp, RunId)
+{
+    /// <summary>Timing of this request's output, recorded with its usage instead of journaling deltas.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AgentGenerationSample? Generation { get; init; }
+}
 
 /// <summary>
 /// Session-scoped sticky notes state update.

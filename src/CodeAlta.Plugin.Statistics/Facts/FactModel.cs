@@ -708,6 +708,9 @@ internal readonly record struct ExtremeValue(long Value, string SessionId, strin
 /// <summary>A run as the table of runs holds it: one row, replaced each time the run changes.</summary>
 internal sealed class RunRow
 {
+    /// <summary>Timing of the run's streamed output.</summary>
+    public TurnGeneration? Generation { get; set; }
+
     /// <summary>Gets or sets the session.</summary>
     public string SessionId { get; set; } = string.Empty;
 

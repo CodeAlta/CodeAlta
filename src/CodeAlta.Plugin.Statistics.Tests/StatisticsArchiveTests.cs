@@ -613,7 +613,7 @@ public sealed class StatisticsArchiveTests
         payload["ArchiveVersion"] = 1;
         payload["FactsVersion"] = 8;
         JsonNode?[] metrics = payload["RecordedMetrics"]!.AsArray().Select(static node => node!.GetValue<string>())
-            .Where(static metric => !metric.StartsWith("script", StringComparison.Ordinal) && metric is not ("tool.script_calls" or "run.exec_calls" or "session.script_run"))
+            .Where(static metric => !metric.StartsWith("script", StringComparison.Ordinal) && metric is not ("tool.script_calls" or "run.exec_calls" or "session.script_run" or "run.generation"))
             .Select(static metric => (JsonNode?)JsonValue.Create(metric)).ToArray();
         payload["RecordedMetrics"] = new JsonArray(metrics);
         var tables = payload["Tables"]!.AsArray();
@@ -627,14 +627,12 @@ public sealed class StatisticsArchiveTests
             }
 
             var columns = table["Columns"]!.AsArray();
-            var drop = columns.Select(static (column, index) => (Name: column!.GetValue<string>(), Index: index)).FirstOrDefault(static column => column.Name is "script_calls" or "exec_calls" or "script_run_id");
-            if (drop.Name is not null)
+            for (var index = columns.Count - 1; index >= 0; index--)
             {
-                columns.RemoveAt(drop.Index);
-                foreach (var row in table["Rows"]!.AsArray())
-                {
-                    row!.AsArray().RemoveAt(drop.Index);
-                }
+                if (columns[index]!.GetValue<string>() is not ("script_calls" or "exec_calls" or "script_run_id"
+                    or "generation_ticks" or "estimated_output_tokens" or "reported_generation_tokens" or "ttft_ticks")) continue;
+                columns.RemoveAt(index);
+                foreach (var row in table["Rows"]!.AsArray()) row!.AsArray().RemoveAt(index);
             }
         }
 
@@ -647,6 +645,7 @@ public sealed class StatisticsArchiveTests
         var coverage = await engine.Queries.CoverageAsync(new StatisticsRequest { Period = "all" });
         CollectionAssert.Contains(coverage.UnavailableSavedMetrics.ToList(), "script.runs_started");
         CollectionAssert.Contains(coverage.UnavailableSavedMetrics.ToList(), "tool.script_calls");
+        CollectionAssert.Contains(coverage.UnavailableSavedMetrics.ToList(), "run.generation");
         Assert.IsFalse(coverage.UnavailableSavedMetrics.Contains("usage.input_tokens"));
     }
 

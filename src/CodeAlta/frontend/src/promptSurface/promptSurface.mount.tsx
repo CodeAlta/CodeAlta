@@ -150,6 +150,11 @@ function Pane({ sessionId }: { sessionId: string }) {
               <Button intent="primary" icon={<AppIcon name="send" size={16} />} aria-label="Start session" onClick={() => { starts++; }} />
             </SendSplitButton> }} />
         : <OwnedSessionPanel {...shared} key="session" sessionId={sessionId} active={active} infoControl={<button type="button" className="bp6-button bp6-minimal session-info-trigger">Session info</button>}
+          liveState={{ kind: "connected", sessionId, hostEpoch: epoch, cleanupBlocked: false, code: null, snapshot: {
+            status: "ok", hostEpoch: epoch, sessionId, projectionEpoch: epoch, revision: "1", previousRevision: null, isInitial: false, hasGap: false,
+            isClosed: false, isPartial: true, evictedSessions: "0", omittedSessionEvents: "0", session: { sessionId, revision: "1", generationRate: 42.5,
+              lifecycle: null, configuration: null, queuedPromptCount: null, statusKind: null, statusMessage: null, text: [], metadataTruncated: false,
+              transportTruncated: false, evictedTextItems: "0", unsupportedEvents: "0", toolActivities: [], evictedToolActivities: "0", conversationWait: null } } }}
           usageTarget={{ epoch, sessionId, createdAt: "2026-10-15T09:00:00Z", scope: "project", projectId: project.id, expectedProjectPath: project.path }} />}
     </ComposerChrome.Provider></div>
   </div>;

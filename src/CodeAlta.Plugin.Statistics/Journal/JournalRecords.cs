@@ -391,6 +391,9 @@ internal sealed class ContentRecord : JournalRecord
 /// <summary>One request to a model: a <c>UsageUpdated</c> record.</summary>
 internal sealed class UsageRecord : JournalRecord
 {
+    /// <summary>Observed request output timing; absent from journals written before it was recorded.</summary>
+    public AgentGenerationSample? Generation { get; set; }
+
     /// <inheritdoc />
     public override JournalRecordKind Kind => JournalRecordKind.Usage;
 

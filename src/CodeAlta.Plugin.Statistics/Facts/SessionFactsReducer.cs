@@ -580,6 +580,7 @@ internal sealed class SessionFactsReducer : IJournalRecordSink
             ToolFailures = run.ToolFailures,
             InputTokens = run.InputTokens,
             OutputTokens = run.OutputTokens,
+            Generation = run.Generation,
             Compactions = run.Compactions,
             AnswerChars = run.AnswerChars,
             AnswerWords = run.AnswerWords,
@@ -1095,6 +1096,11 @@ internal sealed class SessionFactsReducer : IJournalRecordSink
     private void OnUsage(UsageRecord record, DateTimeOffset timestamp, OpenRunState? run)
     {
         var op = record.Operation;
+        if (run is not null && record.Generation is { } sample &&
+            !string.Equals(op?.Initiator, "compaction", StringComparison.OrdinalIgnoreCase))
+        {
+            run.Generation = TurnGeneration.Append(run.Generation, sample, op?.OutputTokens);
+        }
         if (op is null)
         {
             return;

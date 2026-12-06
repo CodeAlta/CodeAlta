@@ -264,7 +264,7 @@ public sealed class RuntimeDisplayProjection
             if (_closed || !ValidIdentity(sessionId) || !_sessions.TryGetValue(sessionId, out var session)) return;
             if (session.Text.IsEmpty && session.ToolActivities.IsEmpty) return;
             var revision = _revision + 1;
-            _sessions[session.SessionId] = session with { Revision = revision, Text = [], ToolActivities = [] };
+            _sessions[session.SessionId] = session with { Revision = revision, Text = [], ToolActivities = [], GenerationRate = null };
             _revision = revision;
             Wake(session.SessionId, countersChanged: false);
         }
@@ -290,6 +290,11 @@ public sealed class RuntimeDisplayProjection
 
     private static RuntimeDisplaySession Project(RuntimeDisplaySession session, SessionRuntimeEvent runtimeEvent)
     {
+        // A non-output activity ends the live indication; a later delta establishes it again.
+        if (runtimeEvent is SessionAgentEvent or SessionLifecycleRuntimeEvent)
+            session = session with { GenerationRate = runtimeEvent is SessionAgentEvent { Event: AgentContentDeltaEvent
+                { Kind: AgentContentKind.Assistant or AgentContentKind.Reasoning or AgentContentKind.ReasoningSummary } deltaEvent }
+                ? deltaEvent.EstimatedTokensPerSecond : null };
         var truncated = session.MetadataTruncated;
         string? Label(string? value)
         {

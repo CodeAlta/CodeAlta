@@ -3,6 +3,10 @@
 type Row = readonly [string, string, string, string, string];
 
 export const statisticsMessages = {
+  "Generation performance": ["Rendimiento de generación", "Performances de génération", "Generierungsleistung", "生成パフォーマンス", "生成性能"],
+  "All models": ["Todos los modelos", "Tous les modèles", "Alle Modelle", "すべてのモデル", "全部模型"],
+  "Output tokens/s": ["Tokens de salida/s", "Jetons de sortie/s", "Ausgabetoken/s", "出力トークン/秒", "输出词元/秒"],
+  "Mean TTFT": ["TTFT medio", "TTFT moyen", "Mittlere TTFT", "平均初回トークン時間", "平均首词元延迟"],
   "Refresh statistics": ["Actualizar estadísticas", "Actualiser les statistiques", "Statistiken aktualisieren", "統計を更新", "刷新统计"],
   "Last data update": ["Última actualización de datos", "Dernière mise à jour des données", "Letzte Datenaktualisierung", "データの最終更新", "数据最后更新"],
   "Last stored data update shown here. History may still be catching up.": ["Última actualización guardada de los datos mostrados. El historial puede seguir cargándose.", "Dernière mise à jour enregistrée des données affichées. La lecture de l’historique peut être en cours.", "Letzte gespeicherte Aktualisierung der angezeigten Daten. Der Verlauf wird möglicherweise noch eingelesen.", "表示中のデータの最終保存日時です。履歴の読み込みが続いている場合があります。", "当前所示数据的最后保存更新时间。历史记录可能仍在读取中。"],

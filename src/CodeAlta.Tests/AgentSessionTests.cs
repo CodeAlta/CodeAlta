@@ -506,11 +506,19 @@ public sealed partial class AgentSessionTests
         release.TrySetResult();
         await send.WithinAsync(TestTime.Seconds(30)).ConfigureAwait(false);
         Assert.IsTrue(await next.WithinAsync(TestTime.Seconds(30)).ConfigureAwait(false));
-        Assert.AreEqual(" and two", Assert.IsInstanceOfType<AgentContentDeltaEvent>(reader.Current).Delta);
+        var lastDelta = Assert.IsInstanceOfType<AgentContentDeltaEvent>(reader.Current);
+        Assert.AreEqual(" and two", lastDelta.Delta);
+        Assert.IsNull(during.OfType<AgentContentDeltaEvent>().Single().EstimatedTokensPerSecond);
 
         var after = await session.GetHistoryAsync().ConfigureAwait(false);
         Assert.IsFalse(after.OfType<AgentContentDeltaEvent>().Any(), "The completed content holds the text of its deltas.");
         Assert.IsTrue(after.OfType<AgentContentCompletedEvent>().Any(static evt => evt.ContentId == "assistant-1" && evt.Content == "part one and two"));
+        var timing = after.OfType<AgentSessionUpdateEvent>().Single(evt => evt.Generation is not null).Generation!.Value;
+        Assert.AreEqual(16L, timing.Characters);
+        Assert.IsTrue(timing.FirstTokenLatencyTicks is >= 0);
+        Assert.AreEqual(lastDelta.EstimatedTokensPerSecond, timing.Rate(null));
+        var persisted = await store.ReadEventsAsync(CreateProvider().ProtocolFamily, CreateProvider().ProviderKey, summary.SessionId);
+        Assert.AreEqual(timing, persisted.OfType<AgentSessionUpdateEvent>().Single(evt => evt.Generation is not null).Generation);
     }
 
     [TestMethod]

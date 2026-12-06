@@ -305,7 +305,7 @@ export const sessionDisplay = { observe: async (request: SessionDisplayRequest, 
     projectionEpoch: "navigation-fixture", revision: "0", previousRevision: null, isInitial: true, hasGap: false,
     isClosed: !hold, isPartial: true, evictedSessions: "0", omittedSessionEvents: "0",
     session: { sessionId: request.sessionId, revision: "0", lifecycle: null, queuedPromptCount: null, configuration: null,
-      statusKind: null, statusMessage: null, conversationWait: null, metadataTruncated: false, transportTruncated: false, evictedTextItems: "0",
+      statusKind: null, statusMessage: null, conversationWait: null, generationRate: null, metadataTruncated: false, transportTruncated: false, evictedTextItems: "0",
       unsupportedEvents: "0", toolActivities: [], evictedToolActivities: "0",
       text: localStorage.getItem("navigationFixture") === "empty" ? [] : ["User", "Assistant", "Unknown"].map(kind => ({
         timestamp: null, sequence: null, runId: "live-run", contentId: kind, kind, text: `live-${kind}`, isComplete: true, isTruncated: false, startedWithDelta: false })) } };

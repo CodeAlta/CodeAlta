@@ -357,7 +357,23 @@ public sealed partial class StatisticsQueries
             .OrderByDescending(static row => row.Tokens)
             .Take(MaxLimit)
             .ToList();
-        return new ModelsResult(Header(query), BucketInfos(query.Plan), shaped, efforts, rows.Count, rows.Count > shaped.Count);
+        var generation = GenerationRows(sql, query, limit);
+        return new ModelsResult(Header(query), BucketInfos(query.Plan), shaped, efforts, rows.Count, rows.Count > shaped.Count) { Generation = generation };
+    }
+
+    private List<GenerationRow> GenerationRows(SqlSession sql, ResolvedQuery query, int limit)
+    {
+        var args = new List<object?>();
+        var where = RunWhere(query, query.Range, args);
+        var from = $" FROM {P}run r{RunJoin(query)}{where} AND (r.ttft_ticks IS NOT NULL OR r.tokens_per_second IS NOT NULL)";
+        // Weight by time, not by turn count. A single observed delta has TTFT but no speed.
+        var metrics = $"SUM(r.tokens_per_second * r.generation_ticks) / NULLIF(SUM(r.generation_ticks), 0), "
+            + $"MAX(r.tokens_per_second IS NOT NULL AND r.reported_generation_tokens IS NULL), AVG(r.ttft_ticks) / {TimeSpan.TicksPerMillisecond}.0";
+        List<GenerationRow> Group(bool byModel) => sql.Query(
+            $"SELECT r.provider, {(byModel ? "r.model" : "NULL")}, {metrics}{from} GROUP BY r.provider{(byModel ? ", r.model" : "")} ORDER BY COUNT(*) DESC, 1, 2 LIMIT {limit.ToString(CultureInfo.InvariantCulture)}",
+            static reader => new GenerationRow(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetDouble(2), reader.GetBoolean(3), reader.IsDBNull(4) ? null : reader.GetDouble(4)), [.. args]);
+        return [.. Group(false), .. Group(true)];
     }
 
     private List<ModelRow> ModelRows(SqlSession sql, ResolvedQuery query, int take)

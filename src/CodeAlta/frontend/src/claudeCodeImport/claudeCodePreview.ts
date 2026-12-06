@@ -16,7 +16,7 @@ export const previewSessionId = (cliSessionId: string) => `preview:${cliSessionI
  * when it does: the preview reads it again, tick after tick, and a page that could not be read is read again too.
  */
 export const previewRefreshView = (sessionId: string, tick: number): SessionDisplayView => ({ sessionId, revision: `refresh:${tick}`, configuration: null,
-  conversationWait: null, lifecycle: null, metadataTruncated: false, queuedPromptCount: null, statusKind: null, statusMessage: null, text: [], toolActivities: [],
+  conversationWait: null, generationRate: null, lifecycle: null, metadataTruncated: false, queuedPromptCount: null, statusKind: null, statusMessage: null, text: [], toolActivities: [],
   transportTruncated: false, evictedTextItems: "0", evictedToolActivities: "0", unsupportedEvents: "0" });
 
 /** What a page of the preview said about the conversation: shown, continued by a session already, or why it is not shown. */

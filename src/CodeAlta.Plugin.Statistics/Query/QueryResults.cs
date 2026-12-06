@@ -399,7 +399,19 @@ public sealed record EffortRow(string Provider, string Model, string Effort, lon
 /// <param name="Efforts">The models by reasoning effort.</param>
 /// <param name="TotalRows">The number of models before the limit.</param>
 /// <param name="Truncated">Whether the limit cut rows.</param>
-public sealed record ModelsResult(QueryHeader Query, IReadOnlyList<BucketInfo> Buckets, IReadOnlyList<ModelRow> Rows, IReadOnlyList<EffortRow> Efforts, int TotalRows, bool Truncated);
+public sealed record ModelsResult(QueryHeader Query, IReadOnlyList<BucketInfo> Buckets, IReadOnlyList<ModelRow> Rows, IReadOnlyList<EffortRow> Efforts, int TotalRows, bool Truncated)
+{
+    /// <summary>Observed performance by model and by provider (no model for provider totals).</summary>
+    public IReadOnlyList<GenerationRow> Generation { get; init; } = [];
+}
+
+/// <summary>Generation speed weighted by streaming duration and mean first-token latency per measured turn.</summary>
+/// <param name="Provider">The provider of the turns.</param>
+/// <param name="Model">The model, or null for a provider total.</param>
+/// <param name="TokensPerSecond">Output tokens per second, absent without a positive interval.</param>
+/// <param name="Estimated">Whether estimated output contributed to the rate.</param>
+/// <param name="FirstTokenMs">Mean first-token latency in milliseconds.</param>
+public sealed record GenerationRow(string Provider, string? Model, double? TokensPerSecond, bool Estimated, double? FirstTokenMs);
 
 /// <summary>One project of the table of projects.</summary>
 /// <param name="Project">The reference of the project.</param>
