@@ -147,7 +147,11 @@ internal sealed class DesktopPluginMachines : IPluginMachineRuntimeService
         // A machine forgotten or paired again (its host is another), or one that no longer lets this device see, ends the stream.
         void Check()
         {
-            if (!ReferenceEquals(fleet.Find(machineId), host) || !Viewable(host)) ended.Cancel();
+            if (!ReferenceEquals(fleet.Find(machineId), host) || !Viewable(host))
+            {
+                try { ended.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
         }
 
         fleet.Changed += Check;
