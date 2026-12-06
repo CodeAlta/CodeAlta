@@ -216,7 +216,36 @@ test("MarkdownEditor renders live preview, Mermaid, interactive table, checkboxe
     const crlfVal = await evaluate<string>("window.markdownEditorFixture.getValue()");
     assert.equal(crlfVal, crlfDoc, "CRLF document should round-trip verbatim");
 
-    // 10. Clean unmount should leave zero dangling widgets/portals
+    // 10. Regression test: pasting multi-heading Markdown into an empty document must not crash
+    // MarkdownToc (hooks must run unconditionally when the floating TOC transitions hidden <-> visible).
+    const multiHeadingMd = [
+      "### Quick triage",
+      "",
+      "- Item one",
+      "",
+      "### Decisions needed",
+      "",
+      "#### First decision",
+      "Details here.",
+    ].join("\n");
+    await evaluate(`window.markdownEditorFixture.render("")`);
+    assert.equal(await wait("Boolean(document.querySelector('.ca-md-editor .cm-content')) && !document.querySelector('.ca-md-toc')"), true,
+      "Empty document should mount without floating TOC");
+    await evaluate(`(() => {
+      const cm = document.querySelector('.ca-md-editor .cm-content');
+      cm.focus();
+      const dt = new DataTransfer();
+      dt.setData('text/plain', ${JSON.stringify(multiHeadingMd)});
+      cm.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    })()`);
+    assert.equal(await wait("document.querySelectorAll('.ca-md-toc .ca-md-toc-item').length === 3"), true,
+      "Pasting multi-heading Markdown into an empty document should render the floating TOC without crashing");
+    // Transition back from visible TOC -> hidden TOC and verify no hook-count error
+    await evaluate(`window.markdownEditorFixture.setExternalValue("")`);
+    assert.equal(await wait("!document.querySelector('.ca-md-toc') && Boolean(document.querySelector('.ca-md-editor'))"), true,
+      "Clearing headings should hide the floating TOC without crashing");
+
+    // 11. Clean unmount should leave zero dangling widgets/portals
     await evaluate("window.markdownEditorFixture.clear()");
     assert.equal(await wait("!document.querySelector('.ca-md-editor')"), true);
   } finally {

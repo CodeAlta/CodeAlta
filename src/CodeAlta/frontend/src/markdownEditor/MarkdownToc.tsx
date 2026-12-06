@@ -48,6 +48,7 @@ export function MarkdownToc({ text, activeLine, boundsRef, onNavigateLine }: Mar
   });
   const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   // Auto-collapse on narrow editor surfaces unless the user explicitly toggled it.
   useEffect(() => {
@@ -129,10 +130,17 @@ export function MarkdownToc({ text, activeLine, boundsRef, onNavigateLine }: Mar
 
   // Only show the floating TOC when the document actually has navigable structure (2+ headings or 1+ slide).
   const hasStructure = toc.isSlidesDeck ? toc.items.length >= 1 : toc.items.length >= 2;
-  if (!hasStructure) return null;
 
-  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!hasStructure) {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    }
+  }, [hasStructure]);
+
   useEffect(() => () => { dragCleanupRef.current?.(); dragCleanupRef.current = null; }, []);
+
+  if (!hasStructure) return null;
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
