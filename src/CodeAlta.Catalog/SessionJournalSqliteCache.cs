@@ -348,21 +348,10 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
     // share a connection and a commit, and nothing waits longer than it would for a write of its own.
     private async Task FlushPendingUpsertsAsync()
     {
-        while (true)
+        var batch = TakePendingUpserts();
+        while (batch is not null)
         {
-            PendingUpsert[] batch;
-            lock (_pendingGate)
-            {
-                if (_pendingUpserts.Count == 0)
-                {
-                    _flushingUpserts = false;
-                    return;
-                }
-
-                batch = [.. _pendingUpserts.Values];
-                _pendingUpserts.Clear();
-            }
-
+            var outcomes = new List<(PendingUpsert Pending, Exception? Failure)>(batch.Length);
             try
             {
                 await WriteAsync(
@@ -376,10 +365,7 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                         },
                         CancellationToken.None)
                     .ConfigureAwait(false);
-                foreach (var pending in batch)
-                {
-                    pending.Completion.TrySetResult();
-                }
+                foreach (var pending in batch) outcomes.Add((pending, null));
             }
             catch (Exception exception) when (batch.Length > 1 && exception is not (AgentSessionCacheLockedException or ObjectDisposedException))
             {
@@ -394,21 +380,43 @@ internal sealed class SessionJournalSqliteCache : IAgentSessionProjectionCache
                                 (connection, token) => UpsertSessionCoreAsync(connection, transaction: null, pending.Projection, token),
                                 CancellationToken.None)
                             .ConfigureAwait(false);
-                        pending.Completion.TrySetResult();
+                        outcomes.Add((pending, null));
                     }
                     catch (Exception failure)
                     {
-                        pending.Completion.TrySetException(failure);
+                        outcomes.Add((pending, failure));
                     }
                 }
             }
             catch (Exception exception)
             {
-                foreach (var pending in batch)
-                {
-                    pending.Completion.TrySetException(exception);
-                }
+                foreach (var pending in batch) outcomes.Add((pending, exception));
             }
+
+            // Advance the queue (clearing _flushingUpserts when empty) before completing callers so a caller whose
+            // UpsertSessionAsync just finished never observes a stale IsWritingUpserts == true.
+            batch = TakePendingUpserts();
+            foreach (var (pending, failure) in outcomes)
+            {
+                if (failure is null) pending.Completion.TrySetResult();
+                else pending.Completion.TrySetException(failure);
+            }
+        }
+    }
+
+    private PendingUpsert[]? TakePendingUpserts()
+    {
+        lock (_pendingGate)
+        {
+            if (_pendingUpserts.Count == 0)
+            {
+                _flushingUpserts = false;
+                return null;
+            }
+
+            PendingUpsert[] batch = [.. _pendingUpserts.Values];
+            _pendingUpserts.Clear();
+            return batch;
         }
     }
 

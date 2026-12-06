@@ -18,7 +18,7 @@ public sealed class SessionJournalCacheUpsertTests
         await using var database = new ApplicationDatabase(new ApplicationDatabaseOptions
         {
             DatabasePath = options.ApplicationDatabasePath,
-            BusyTimeout = TimeSpan.FromSeconds(30),
+            BusyTimeout = TestTime.Seconds(30),
         });
         var journal = new SessionViewJournalStore(options, database);
         var store = journal.CreateSessionStore();
@@ -35,6 +35,7 @@ public sealed class SessionJournalCacheUpsertTests
                 summary with { Title = "pending" }, null);
         }
 
+        Assert.IsFalse(cache.IsWritingUpserts, "Completed setup upserts must clear IsWritingUpserts before returning.");
         Task first, removed, last, removal;
         await using (var holder = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -74,7 +75,7 @@ public sealed class SessionJournalCacheUpsertTests
         await using var database = new ApplicationDatabase(new ApplicationDatabaseOptions
         {
             DatabasePath = options.ApplicationDatabasePath,
-            BusyTimeout = TimeSpan.FromSeconds(30),
+            BusyTimeout = TestTime.Seconds(30),
         });
         var journal = new SessionViewJournalStore(options, database);
         var cache = (SessionJournalSqliteCache)journal.ProjectionCache;
@@ -90,6 +91,7 @@ public sealed class SessionJournalCacheUpsertTests
         var otherPath = Path.GetFullPath(new AgentRuntimePathLayout(options.StateRoot).GetSessionFilePath(other.SessionId, CreatedAt));
         var otherInfo = new FileInfo(otherPath);
 
+        Assert.IsFalse(cache.IsWritingUpserts, "Completed setup upserts must clear IsWritingUpserts before returning.");
         Task blocking, older, newer;
         await using (var holder = new SqliteConnection(new SqliteConnectionStringBuilder
         {
