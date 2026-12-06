@@ -52,7 +52,7 @@ The link works once and expires after 10 minutes. Each computer is then listed a
 - **Through your server.** Two computers connected to the same [CodeAlta Server](server.md) need no pairing: turn on **Let my other computers reach this one through my server** instead, and the other computer reaches this one through the server, from anywhere and with no port open (see [Reach a CodeAlta Desktop through the server](server.md#reach-a-codealta-desktop-through-the-server)).
 - **While CodeAlta runs.** A desktop is reached while CodeAlta Desktop runs there; once you quit it, the other computers see it **Offline**. A computer that must stay reachable runs [CodeAlta Node](#install-codealta-node-by-hand).
 - **Away from home.** On a computer of a [Tailscale](https://tailscale.com) network, the link names it on the tailnet first, so your laptop reaches it from anywhere. **This computer** shows that name. Without Tailscale, the link names its addresses on your local network.
-- **What each computer may do.** **Computers paired with this one** lists them, with a switch per permission: **View**, **Drive**, **Start** and **Models** (use its [model servers](model-servers.md)) are on after pairing, both ways. Turn on **Move** to let a computer move its sessions here (see [Move a session](sessions.md#move-a-session)). **Revoke** refuses a computer at once, in that direction only; pairing again trusts it again.
+- **What each computer may do.** **Computers paired with this one** lists them, with a switch per permission: **View**, **Drive**, **Start**, **Models** (use its [model servers](model-servers.md)) and **Preview** (open [what its sessions showed](sessions.md#open-what-a-session-showed)) are on after pairing, both ways. Turn on **Move** to let a computer move its sessions here (see [Move a session](sessions.md#move-a-session)). **Revoke** refuses a computer at once, in that direction only; pairing again trusts it again.
 - **Agents of other machines.** Only the owner on the desktop itself can allow agents to start sessions or send prompts here. Set it under **This computer** in **Settings** > **Fleet** > **Machines** ([Let agents start sessions on it](sessions.md#let-agents-start-sessions-on-it)). Other computers cannot manage a desktop.
 - **Off by default.** Until you turn it on, this computer listens on no network and makes no key. It listens on port 2587 of its networks (2585 and 2586 stay free for a node and a server of the same computer); the first time, Windows or macOS may ask whether CodeAlta may accept connections: allow it. Turning it off stops listening; the paired computers stay listed, and reach it again once you turn it back on.
 
@@ -277,7 +277,7 @@ In **Settings** > **Fleet** > **Machines**, click the name of a CodeAlta Node ma
 
 | Section | What you do |
 | --- | --- |
-| **Devices** | Each computer paired with the machine, with a switch per permission: **View**, **Drive**, **Start**, **Move**, **Automate**, **Models** and **Manage**. **Revoke** (the cross at the end of the row, then **Revoke**) refuses that computer there at once. |
+| **Devices** | Each computer paired with the machine, with a switch per permission: **View**, **Drive**, **Start**, **Move**, **Automate**, **Models**, **Preview** and **Manage**. **Revoke** (the cross at the end of the row, then **Revoke**) refuses that computer there at once. |
 | **Permissions** | What a session of the machine without a mode of its own does before it runs a command or changes a file: **Bypass permissions** (the default) or **Ask first**; the sandbox its sessions run in, or why it cannot run there and what to install (see [What its sessions may do](sessions.md#what-its-sessions-may-do)) |
 | **Agents of other machines** | The spaces where agents of other computers may start sessions there and send prompts to its sessions, the sandbox their sessions run in at least, and whether they may bypass permissions ([Let agents start sessions on it](sessions.md#let-agents-start-sessions-on-it)) |
 | **People** | The people of your organization who may use it, each on their own sessions, and who asked to ([People and Access](people-and-access.md#people-on-your-own-machines)) |
@@ -304,7 +304,7 @@ On the machine itself, the same is done with:
 | `altanode devices` | Lists the computers paired with the node |
 | `altanode revoke <device>` | Revokes a computer and disconnects it at once |
 | `altanode permissions <device>` | Shows what a computer may do |
-| `altanode permissions <device> --deny start` | Takes a permission away: `view`, `drive`, `start`, `move`, `automate` or `manage` (`--allow` gives one) |
+| `altanode permissions <device> --deny start` | Takes a permission away: `view`, `drive`, `start`, `move`, `automate`, `models`, `preview` or `manage` (`--allow` gives one) |
 | `altanode pair --manage` | A pairing link whose computer manages the node |
 | `altanode permission-mode` | Shows whether its sessions bypass permissions or ask first; `bypass` or `ask` changes it |
 | `altanode agents allow --space <id>` | Lets agents of other computers start sessions in a space (`deny` stops them; `--sandbox` and `--bypass` as on the page) |
