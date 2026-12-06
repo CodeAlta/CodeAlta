@@ -125,9 +125,17 @@ sessions = true         # the prompts and final answers of sessions
 semantic = false        # search by meaning
 model = "embeddinggemma-2"
 parallelism = 2         # batches embedded at once, up to half the cores
+prompt_catalog = "auto"
+prompt_catalog_budget_percent = 2.0
+prompt_catalog_min_chars = 8000
+prompt_catalog_max_chars = 24000
 excluded_projects = []
 excluded_spaces = []
 ```
+
+In Desktop, `auto` keeps full skill descriptions while they fit. Its catalog budget uses four characters per token in the model's context window, scaled by `prompt_catalog_budget_percent` (greater than 0, at most 100). The minimum (at least 1024 characters) also applies when the context size is unknown. The maximum must be at least the minimum. These budget options are set in the configuration file only. Validation reports invalid overrides; when reading the file, CodeAlta falls back to default bounds or percentage without changing search exclusions or turning search on.
+
+When space is tight, built-in and preferred skills have first claim on descriptions. Auto keeps names before dropping entries and reports shortened descriptions and omitted entries; use `alta skill list` and `alta skill show <name>` for the rest. Set `prompt_catalog = "full"` to always list full descriptions, or `"compact"` for titles and, above 60 skills, counts by scope. Neither explicit mode uses the budget.
 
 ## Exclude from search
 

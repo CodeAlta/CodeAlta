@@ -213,6 +213,18 @@ public sealed class CodeAltaSearchSettingsDocument
     [JsonPropertyName("prompt_catalog")]
     public string? PromptCatalog { get; set; }
 
+    /// <summary>Gets or sets the Auto catalog's percentage of the context window.</summary>
+    [JsonPropertyName("prompt_catalog_budget_percent")]
+    public object? PromptCatalogBudgetPercent { get; set; }
+
+    /// <summary>Gets or sets the minimum Auto catalog budget, in characters.</summary>
+    [JsonPropertyName("prompt_catalog_min_chars")]
+    public object? PromptCatalogMinChars { get; set; }
+
+    /// <summary>Gets or sets the maximum Auto catalog budget, in characters.</summary>
+    [JsonPropertyName("prompt_catalog_max_chars")]
+    public object? PromptCatalogMaxChars { get; set; }
+
     /// <summary>Gets or sets the ids of the projects kept out of search.</summary>
     [JsonPropertyName("excluded_projects")]
     public List<string>? ExcludedProjects { get; set; }

@@ -48,7 +48,30 @@ public sealed record SearchSettings(bool Enabled, bool Sessions, bool Semantic, 
     /// <summary>The user turned search by meaning off: it is not offered again.</summary>
     public const string MeaningOfferTurnedOff = "turned_off";
 
-    /// <summary>The whole list while there are few skills, then the short form.</summary>
+    /// <summary>Share of the context window used by the Auto skill catalog, in percent.</summary>
+    public double PromptCatalogBudgetPercent { get; init; } = 2.0;
+
+    /// <summary>Smallest catalog budget, also used without model metadata.</summary>
+    public int PromptCatalogMinChars { get; init; } = 8_000;
+
+    /// <summary>Largest catalog budget, including instructions, markup and escaping.</summary>
+    public int PromptCatalogMaxChars { get; init; } = 24_000;
+
+    /// <summary>Computes the character budget at four characters per token.</summary>
+    public int PromptCatalogBudget(long? contextWindowTokens)
+        => (int)Math.Clamp((contextWindowTokens ?? 0) * 4.0 * (PromptCatalogBudgetPercent / 100), PromptCatalogMinChars, PromptCatalogMaxChars);
+
+    private const int MinimumCatalogChars = 1024;
+
+    internal string? GetBudgetError() => GetBudgetError(PromptCatalogBudgetPercent, PromptCatalogMinChars, PromptCatalogMaxChars);
+
+    private static string? GetBudgetError(double percent, int min, int max)
+        => percent is not (> 0 and <= 100) ? "The search prompt_catalog_budget_percent must be greater than 0 and at most 100."
+            : min < MinimumCatalogChars ? "The search prompt_catalog_min_chars must be at least 1024 to fit catalog instructions."
+            : max < min ? "The search prompt_catalog_max_chars must be at least prompt_catalog_min_chars."
+            : null;
+
+    /// <summary>Full descriptions while the catalog fits in its context budget.</summary>
     public const string PromptCatalogAuto = "auto";
 
     /// <summary>Always the whole list, as before search existed.</summary>
@@ -65,22 +88,46 @@ public sealed record SearchSettings(bool Enabled, bool Sessions, bool Semantic, 
     /// <summary>Gets the choices when configuration is absent: the index on, sessions indexed, search by meaning off.</summary>
     public static SearchSettings Default { get; } = new(true, true, false, DefaultModel, PromptCatalogAuto);
 
-    /// <summary>Reads the global search table.</summary>
+    // The TOML document retains the raw values: a bad type must not prevent reading unrelated settings.
+    // TOML integers deserialize as Int64; a document built for saving contains the CLR setting types.
+    internal static double? BudgetPercent(object? value) => value switch { double d => d, long l => l, int i => i, _ => null };
+    internal static int? BudgetChars(object? value) => value switch { int i => i, long l when l is >= int.MinValue and <= int.MaxValue => (int)l, _ => null };
+
+    /// <summary>Reads the global search table, ignoring invalid optional skill budget overrides.</summary>
     /// <param name="document">The table, or null when absent.</param>
     /// <returns>The choices.</returns>
-    /// <exception cref="InvalidDataException">The model is not a preset id, the prompt catalog mode is unknown, or the parallelism is out of its range.</exception>
-    public static SearchSettings Read(CodeAltaSearchSettingsDocument? document)
+    /// <exception cref="InvalidDataException">The model is not a preset id, the prompt catalog mode is unknown, or the parallelism is out of range.</exception>
+    public static SearchSettings Read(CodeAltaSearchSettingsDocument? document) => Read(document, validateBudget: false);
+
+    internal static SearchSettings Read(CodeAltaSearchSettingsDocument? document, bool validateBudget)
     {
         var model = document?.Model ?? DefaultModel;
         var catalog = document?.PromptCatalog ?? PromptCatalogAuto;
         var parallelism = document?.Parallelism ?? DefaultParallelism;
         if ((GetModelError(model) ?? GetPromptCatalogError(catalog) ?? GetParallelismError(parallelism)) is { } error) throw new InvalidDataException(error);
-        return new(document?.Enabled ?? true, document?.Sessions ?? true, document?.Semantic ?? false, model, catalog)
+        // Invalid types become invalid numeric sentinels, so explicit validation diagnoses the same key as a bad range.
+        var percent = document?.PromptCatalogBudgetPercent is { } p ? BudgetPercent(p) ?? double.NaN : Default.PromptCatalogBudgetPercent;
+        var min = document?.PromptCatalogMinChars is { } lo ? BudgetChars(lo) ?? 0 : Default.PromptCatalogMinChars;
+        var max = document?.PromptCatalogMaxChars is { } hi ? BudgetChars(hi) ?? 0 : Default.PromptCatalogMaxChars;
+        if (validateBudget && GetBudgetError(percent, min, max) is { } budgetError) throw new InvalidDataException(budgetError);
+        if (percent is not (> 0 and <= 100)) percent = Default.PromptCatalogBudgetPercent;
+        if (min < MinimumCatalogChars) min = Default.PromptCatalogMinChars;
+        if (max < min)
+        {
+            // Prefer a valid floor over a contradictory cap. If even the default cap is too small,
+            // the floor cannot stand on its own either.
+            if (min > Default.PromptCatalogMaxChars) min = Default.PromptCatalogMinChars;
+            if (max < min) max = Default.PromptCatalogMaxChars;
+        }
+        return new SearchSettings(document?.Enabled ?? true, document?.Sessions ?? true, document?.Semantic ?? false, model, catalog)
         {
             ExcludedProjects = Normalize(document?.ExcludedProjects),
             ExcludedSpaces = Normalize(document?.ExcludedSpaces),
             MeaningOffer = string.IsNullOrWhiteSpace(document?.MeaningOffer) ? null : document.MeaningOffer.Trim(),
             Parallelism = parallelism,
+            PromptCatalogBudgetPercent = percent,
+            PromptCatalogMinChars = min,
+            PromptCatalogMaxChars = max,
         };
     }
 

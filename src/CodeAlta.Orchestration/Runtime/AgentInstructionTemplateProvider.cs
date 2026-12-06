@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.ModelTiers;
+using CodeAlta.Catalog.Search;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
 
@@ -94,13 +96,13 @@ public sealed class AgentInstructionTemplateProvider
 
     /// <summary>
     /// Gets how the prompt lists the skills of a session of a project and a space: <c>full</c> (every skill with its
-    /// description), <c>compact</c> (names and titles) or <c>auto</c> (full while there are few). Null, or a host whose
+    /// description), <c>compact</c> (names and titles) or <c>auto</c> (full within a context budget). Null, or a host whose
     /// agents cannot search the skills, keeps the full list: the short forms rely on <c>alta search</c>.
     /// </summary>
     public Func<ProjectDescriptor?, string?, string>? SkillPromptCatalog { get; init; }
 
     /// <summary>
-    /// Gets the skills the prompt of a session lists first, with their whole description in every form of the list, and marks
+    /// Gets the skills the prompt of a session lists first, with priority for their whole description, and marks
     /// <c>preferred="true"</c>: the skills used most in the last days, in their order. A name that is not a skill the session can
     /// use is left out, and at most <see cref="MaxPreferredSkills"/> are taken. The prompt is built at each send and compared with the
     /// one the session runs with: the host gives a session the same answer as long as its prompt must stay the same, so that provider
@@ -114,10 +116,16 @@ public sealed class AgentInstructionTemplateProvider
     /// <summary>The line that says what the preferred skills are.</summary>
     public const string PreferredHint = "Skills marked `preferred=\"true\"` are the ones used most in this project over the last days: consider them first when one fits the task.";
 
-    /// <summary>Beyond this number of skills, <c>auto</c> lists their names and titles only.</summary>
+    /// <summary>The effective search settings for this scope, when the host manages them.</summary>
+    public Func<ProjectDescriptor?, string?, SearchSettings>? SkillCatalogSettings { get; init; }
+
+    internal Func<string, string?, long?, long?>? SkillContextSize { get; set; }
+
+    /// <summary>The legacy Auto title threshold (no longer used).</summary>
+    [Obsolete("Auto now uses the configured context budget.")]
     public const int SkillTitlesThreshold = 12;
 
-    /// <summary>Beyond this number of skills, the short forms give the count per scope and how to find them.</summary>
+    /// <summary>Beyond this number of skills, explicit compact mode gives the count per scope and how to find them.</summary>
     public const int SkillCountsThreshold = 60;
 
     /// <summary>The line that tells agents how to find skills and tools by purpose.</summary>
@@ -229,19 +237,24 @@ public sealed class AgentInstructionTemplateProvider
     /// <exception cref="ArgumentNullException"><paramref name="session"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">A supplied scoped working or project path is invalid or outside the instruction boundary.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
-    public async Task<AgentInstructionBundle> BuildCoordinatorInstructionsAsync(
+    public Task<AgentInstructionBundle> BuildCoordinatorInstructionsAsync(
         SessionViewDescriptor session,
         ProjectDescriptor? project,
         string? model,
         string? selectedPromptName,
         string? sessionScratchpad,
         CancellationToken cancellationToken)
+        => BuildCoordinatorInstructionsAsync(session, project, model, selectedPromptName, sessionScratchpad, providerKey: null, cancellationToken);
+
+    internal async Task<AgentInstructionBundle> BuildCoordinatorInstructionsAsync(
+        SessionViewDescriptor session, ProjectDescriptor? project, string? model, string? selectedPromptName,
+        string? sessionScratchpad, string? providerKey, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
         ValidateDiscoveryPaths(session, project);
         var context = ResolvePromptContext(session, project);
         var skills = await ListSessionSkillsAsync(project, selectedPromptName ?? session.AgentPromptId, session.SessionKind, context, cancellationToken).ConfigureAwait(false);
-        var bundle = BuildPromptBundle(session, project, model, selectedPromptName, context, skills, sessionScratchpad);
+        var bundle = BuildPromptBundle(session, project, model, selectedPromptName, context, skills, sessionScratchpad, providerKey);
         session.AgentPromptId = bundle.Manifest.Composition.AgentPromptName;
         return new AgentInstructionBundle
         {
@@ -320,7 +333,8 @@ public sealed class AgentInstructionTemplateProvider
         string? selectedPromptName,
         PromptContext context,
         SessionSkills skills,
-        string? sessionScratchpad = null)
+        string? sessionScratchpad = null,
+        string? providerKey = null)
     {
         var projectRoots = string.IsNullOrWhiteSpace(project?.ProjectPath)
             ? Array.Empty<string>()
@@ -350,7 +364,7 @@ public sealed class AgentInstructionTemplateProvider
             ScratchpadRoot = ScratchpadRoot,
             SessionScratchpad = sessionScratchpad,
             DiscoveryScope = DiscoveryScope,
-            AvailableSkillsMarkdown = BuildSkillsDeveloperInstructions(session, project, spaceResources, skills.Available),
+            AvailableSkillsMarkdown = BuildSkillsDeveloperInstructions(session, project, spaceResources, skills.Available, providerKey ?? session.ResolvedProviderKey, model),
             ActiveSkillsMarkdown = skills.Active.Count == 0 ? null : string.Join("\n\n", skills.Active.Select(static activation => activation.Payload)),
             BoundSkillNames = [.. skills.Active.Select(static activation => activation.Descriptor.Name)],
             BoundSkills = [.. skills.Active.Select(static activation => FormatScopedBoundSkill(activation.Descriptor))],
@@ -522,7 +536,8 @@ public sealed class AgentInstructionTemplateProvider
         SessionViewDescriptor session,
         ProjectDescriptor? project,
         SpaceFilter space,
-        IReadOnlyList<SkillDescriptor>? descriptors)
+        IReadOnlyList<SkillDescriptor>? descriptors,
+        string providerKey, string? model)
     {
         ArgumentNullException.ThrowIfNull(session);
         if (descriptors is null || descriptors.Count == 0)
@@ -532,8 +547,7 @@ public sealed class AgentInstructionTemplateProvider
         // The rank of each preferred skill that the session can use; the others have none.
         var preferredRanks = PreferredRanks(session, project, space.SpaceId, descriptors);
         bool IsPreferred(SkillDescriptor skill) => preferredRanks.ContainsKey(skill.Name);
-        // The skills of CodeAlta come first and are listed in full in every form, then the preferred ones: the short forms list
-        // the others in one line, or count them.
+        // Compact lists these in full. Auto spends its budget in the same order.
         bool InFull(SkillDescriptor skill) => skill.SourceKind == SkillSourceKind.Builtin || IsPreferred(skill);
         var ordered = descriptors
             .OrderBy(static skill => skill.SourceKind == SkillSourceKind.Builtin ? 0 : 1)
@@ -554,8 +568,17 @@ public sealed class AgentInstructionTemplateProvider
         builder.AppendLine("When a skill is activated, relative paths inside that skill resolve against the skill root.");
         // The list depends only on what is installed and on the setting: it is the same from turn to turn, and
         // provider prompt caches survive.
-        var mode = SkillPromptCatalog?.Invoke(project, space.SpaceId) ?? "full";
-        var shortForm = mode == "compact" || (mode == "auto" && descriptors.Count > SkillTitlesThreshold);
+        var settings = SkillCatalogSettings?.Invoke(project, space.SpaceId);
+        var mode = settings?.PromptCatalog ?? SkillPromptCatalog?.Invoke(project, space.SpaceId) ?? SearchSettings.PromptCatalogFull;
+        var shortForm = mode == SearchSettings.PromptCatalogCompact;
+        var budget = int.MaxValue;
+        if (mode == SearchSettings.PromptCatalogAuto)
+        {
+            // During a switch the descriptor still names the previous provider and its model.
+            if (model is null && string.Equals(providerKey, session.ResolvedProviderKey, StringComparison.OrdinalIgnoreCase)) model = session.ModelId;
+            var contextSize = SkillContextSize?.Invoke(providerKey, model, session.Options?.ContextSize);
+            budget = (settings ?? _configStore?.LoadGlobalSearchSettings() ?? SearchSettings.Default).PromptCatalogBudget(contextSize);
+        }
         if (shortForm)
         {
             builder.AppendLine(SearchHint);
@@ -563,6 +586,7 @@ public sealed class AgentInstructionTemplateProvider
         }
 
         builder.AppendLine();
+        var headerLength = builder.Length;
         if (shortForm && descriptors.Count > SkillCountsThreshold)
         {
             builder.AppendLine("<available_skills>");
@@ -585,10 +609,109 @@ public sealed class AgentInstructionTemplateProvider
         foreach (var descriptor in ordered)
         {
             AppendSkill(builder, descriptor, IsPreferred(descriptor), shortForm && !InFull(descriptor) ? ShortLine(descriptor) : descriptor.Description);
+            if ((long)builder.Length + "</available_skills>".Length > budget)
+            {
+                builder.Length = headerLength;
+                return BudgetedSkills(builder, ordered, preferredRanks, budget);
+            }
         }
 
         builder.Append("</available_skills>");
         return builder.ToString();
+    }
+
+    // Under pressure paths and locations are less valuable than a description. Reserve room for names first,
+    // then spend the remaining characters in rank order, starting with built-in and preferred skills.
+    private static string BudgetedSkills(StringBuilder builder, List<SkillDescriptor> ordered, Dictionary<string, int> preferred, int budget)
+    {
+        const string end = "</available_skills>";
+        builder.AppendLine("<available_skills>");
+        var remaining = budget - builder.Length - end.Length;
+        var rows = new List<(SkillDescriptor Skill, string Tag, string Full, string Text)>(ordered.Count);
+        var shortened = 0;
+        var omitted = 0;
+
+        static string Summary(int shortCount, int omitCount) => string.Create(CultureInfo.InvariantCulture,
+            $"{Environment.NewLine}Descriptions shortened: {shortCount}; skills omitted: {omitCount}. See `alta skill list` / `alta skill show <name>`.");
+
+        // If removing the paths alone suffices, keep all descriptions and don't reserve a warning.
+        long leanLength = 0;
+        foreach (var skill in ordered)
+        {
+            var tag = $"  <skill name=\"{EscapeXml(skill.Name)}\"" + (preferred.ContainsKey(skill.Name) ? " preferred=\"true\"" : "");
+            var full = EscapeXml(skill.Description);
+            leanLength += (long)tag.Length + 1 + full.Length + "</skill>".Length + Environment.NewLine.Length;
+            rows.Add((skill, tag, full, ""));
+        }
+        if (leanLength <= remaining)
+        {
+            foreach (var row in rows) builder.Append(row.Tag).Append('>').Append(row.Full).AppendLine("</skill>");
+            return builder.Append(end).ToString();
+        }
+
+        remaining -= Summary(ordered.Count, ordered.Count).Length;
+        rows.RemoveAll(row =>
+        {
+            var cost = row.Tag.Length + " />".Length + Environment.NewLine.Length;
+            if (cost > remaining) { omitted++; return true; }
+            remaining -= cost;
+            return false;
+        });
+
+        var overhead = "></skill>".Length - " />".Length;
+        void SetText(int index, string text)
+        {
+            var row = rows[index];
+            remaining -= text.Length - row.Text.Length + (row.Text.Length == 0 ? overhead : 0);
+            rows[index] = (row.Skill, row.Tag, row.Full, text);
+        }
+
+        // Give each ordinary skill a short identifying cue before upgrading cues to full descriptions.
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var skill = rows[i].Skill;
+            var priority = skill.SourceKind == SkillSourceKind.Builtin || preferred.ContainsKey(skill.Name);
+            var room = Math.Min(remaining - overhead, priority ? int.MaxValue : 100);
+            if (room <= 0) continue;
+            var full = rows[i].Full;
+            if (full.Length <= room) SetText(i, full);
+            else if (Cue(skill.Description, room) is { Length: > 0 } cue) SetText(i, cue);
+        }
+
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            var full = row.Full;
+            if (row.Text != full)
+            {
+                if (full.Length - row.Text.Length + (row.Text.Length == 0 ? overhead : 0) <= remaining)
+                    SetText(i, full);
+                else shortened++;
+            }
+            builder.Append(row.Tag);
+            if (rows[i].Text.Length == 0) builder.AppendLine(" />");
+            else builder.Append('>').Append(rows[i].Text).AppendLine("</skill>");
+        }
+        builder.Append(end);
+        if (shortened + omitted > 0) builder.Append(Summary(shortened, omitted));
+        return builder.ToString();
+    }
+
+    private static string Cue(string description, int room)
+    {
+        // Start at the applicability clause when there is one, even if it follows a generic introduction.
+        var start = description.IndexOf("when ", StringComparison.OrdinalIgnoreCase);
+        // Keep the beginning of that sentence, including qualifiers like "Never use when".
+        var clause = start <= 0 ? 0 : description.AsSpan(0, start).LastIndexOfAny(".;:\n") + 1;
+        var text = description.AsSpan(clause).Trim();
+        var result = new StringBuilder();
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var escaped = EscapeXml(rune.ToString());
+            if (escaped.Length > room - result.Length - 1) return result.Length == 0 ? "" : result.Append('…').ToString();
+            result.Append(escaped);
+        }
+        return result.ToString();
     }
 
     private static void AppendSkill(StringBuilder builder, SkillDescriptor descriptor, bool preferred, string text)

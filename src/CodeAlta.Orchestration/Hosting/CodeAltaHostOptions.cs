@@ -230,6 +230,9 @@ public sealed class CodeAltaHostOptions
     /// </summary>
     public Func<CodeAlta.Catalog.ProjectDescriptor?, string?, string>? SkillPromptCatalog { get; init; }
 
+    /// <summary>Effective settings for a host that manages both the catalog mode and the Auto budget.</summary>
+    public Func<CodeAlta.Catalog.ProjectDescriptor?, string?, CodeAlta.Catalog.Search.SearchSettings>? SkillCatalogSettings { get; init; }
+
     /// <summary>
     /// Gets the skills the prompt of a session lists first and in full, the most used first (see
     /// <see cref="CodeAlta.Orchestration.Runtime.AgentInstructionTemplateProvider.PreferredSkills"/>). It is asked each time the

@@ -2087,7 +2087,7 @@ public sealed partial class CodeAltaConfigStore
         ArgumentNullException.ThrowIfNull(settings);
         ThrowIfReadOnly();
         if ((Search.SearchSettings.GetModelError(settings.Model) ?? Search.SearchSettings.GetPromptCatalogError(settings.PromptCatalog)
-            ?? Search.SearchSettings.GetParallelismError(settings.Parallelism)) is { } error) throw new InvalidDataException(error);
+            ?? Search.SearchSettings.GetParallelismError(settings.Parallelism) ?? settings.GetBudgetError()) is { } error) throw new InvalidDataException(error);
         using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
         var document = LoadDocument(_options.ConfigPath);
         document.Search = new CodeAltaSearchSettingsDocument
@@ -2097,6 +2097,9 @@ public sealed partial class CodeAltaConfigStore
             ExcludedSpaces = [.. Search.SearchSettings.Normalize(settings.ExcludedSpaces)],
             MeaningOffer = settings.MeaningOffer,
             Parallelism = settings.Parallelism,
+            PromptCatalogBudgetPercent = settings.PromptCatalogBudgetPercent,
+            PromptCatalogMinChars = settings.PromptCatalogMinChars,
+            PromptCatalogMaxChars = settings.PromptCatalogMaxChars,
         };
         Save(_options.ConfigPath, document);
     }
@@ -2515,7 +2518,7 @@ public sealed partial class CodeAltaConfigStore
         _ = Storage.StorageSettings.Read(document.Storage);
         _ = Speech.SpeechSettings.Read(document.Speech);
         _ = Network.ProxySettings.Read(document.Network?.Proxy);
-        _ = Search.SearchSettings.Read(document.Search);
+        _ = Search.SearchSettings.Read(document.Search, validateBudget: true);
         _ = ModelTiers.ModelSettings.Read(document.Models);
         _ = AttributionSettings.Read(document.Commits, document.ExternalWriting);
         var definitions = (document.Providers ?? new Dictionary<string, CodeAltaProviderDocument>(StringComparer.OrdinalIgnoreCase))
@@ -2957,11 +2960,14 @@ public sealed partial class CodeAltaConfigStore
             if (search.Semantic == false) search.Semantic = null;
             if (search.Model == Search.SearchSettings.DefaultModel) search.Model = null;
             if (search.PromptCatalog == Search.SearchSettings.PromptCatalogAuto) search.PromptCatalog = null;
+            if (Search.SearchSettings.BudgetPercent(search.PromptCatalogBudgetPercent) == Search.SearchSettings.Default.PromptCatalogBudgetPercent) search.PromptCatalogBudgetPercent = null;
+            if (Search.SearchSettings.BudgetChars(search.PromptCatalogMinChars) == Search.SearchSettings.Default.PromptCatalogMinChars) search.PromptCatalogMinChars = null;
+            if (Search.SearchSettings.BudgetChars(search.PromptCatalogMaxChars) == Search.SearchSettings.Default.PromptCatalogMaxChars) search.PromptCatalogMaxChars = null;
             if (search.ExcludedProjects is { Count: 0 }) search.ExcludedProjects = null;
             if (search.ExcludedSpaces is { Count: 0 }) search.ExcludedSpaces = null;
             if (string.IsNullOrWhiteSpace(search.MeaningOffer)) search.MeaningOffer = null;
             if (search.Parallelism == Search.SearchSettings.DefaultParallelism) search.Parallelism = null;
-            if (search is { Enabled: null, Sessions: null, Semantic: null, Model: null, PromptCatalog: null, ExcludedProjects: null, ExcludedSpaces: null, MeaningOffer: null, Parallelism: null }) document.Search = null;
+            if (search is { Enabled: null, Sessions: null, Semantic: null, Model: null, PromptCatalog: null, PromptCatalogBudgetPercent: null, PromptCatalogMinChars: null, PromptCatalogMaxChars: null, ExcludedProjects: null, ExcludedSpaces: null, MeaningOffer: null, Parallelism: null }) document.Search = null;
         }
 
         if (document.Models is { } models)

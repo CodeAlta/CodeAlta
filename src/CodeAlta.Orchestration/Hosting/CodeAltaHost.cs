@@ -1,6 +1,8 @@
 using System.Runtime.ExceptionServices;
 using CodeAlta.Agent;
+using CodeAlta.Agent.ModelCatalog;
 using CodeAlta.Agent.Runtime;
+using CodeAlta.Agent.Runtime.Compaction;
 using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
@@ -709,6 +711,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                 PluginPromptRoots = pluginPromptRoots,
                 AppliesSpaceIdentities = options.AppliesSpaceIdentities,
                 SkillPromptCatalog = options.SkillPromptCatalog,
+                SkillCatalogSettings = options.SkillCatalogSettings,
                 PreferredSkills = options.PreferredSkills,
                 // Resolved here for the instructions and the runtime, so that the folder the instructions name is the one
                 // the sandbox, the file tools and the scripts of the sessions use.
@@ -780,6 +783,19 @@ public sealed class CodeAltaHost : IAsyncDisposable
             options.ConfigureModelProviders?.Invoke(modelProviderRegistry);
             options.ConfigurePluginModelProviders?.Invoke(modelProviderRegistry, pluginRuntime);
             var modelProviderInitializationService = new ModelProviderInitializationService(modelProviderRegistry, null, retentionProtection);
+            // Use the provider's observed catalog, never a network request or the remaining tokens of this turn.
+            instructionTemplateProvider.SkillContextSize = (providerKey, modelId, selectedSize) =>
+            {
+                var state = modelProviderInitializationService.CurrentStates.FirstOrDefault(state =>
+                    string.Equals(state.ProviderId.Value, providerKey, StringComparison.OrdinalIgnoreCase));
+                if (state is null) return null;
+                var id = modelId ?? state.SelectedModelId ?? state.Descriptor.DefaultModelId;
+                var model = AgentModelIdentity.FindBestMatch(state.Models, id) ?? AgentModelIdentity.FindBestMatch(state.HiddenModels, id);
+                if (model is null) return null;
+                var limits = AgentTokenBudgetResolver.Resolve(model, AgentCompactionSettings.Default);
+                return model.ChooseContextSize(selectedSize, state.Descriptor.DefaultContextSize)
+                    ?? limits.TotalContextEnvelope ?? limits.InputContextLimit;
+            };
             agentHub = new AgentHub(modelProviderRegistry, catalogOptions.StateRoot, sessionViewCatalog.JournalStore.ProjectionCache, retentionProtection)
             {
                 JournalFile = sessionJournalFile,

@@ -2154,7 +2154,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         ValidateDiscoveryPaths(session, options, project);
         session.AgentPromptId = prompt;
         var scratchpad = await InstructionScratchpadAsync(session, options, actorCancellationToken).ConfigureAwait(false);
-        var built = await _instructionTemplateProvider.BuildCoordinatorInstructionsAsync(session, project, options.Model, prompt, scratchpad, actorCancellationToken).ConfigureAwait(false);
+        var providerKey = options.ProviderKey ?? session.ResolvedProviderKey;
+        var built = await _instructionTemplateProvider.BuildCoordinatorInstructionsAsync(session, project, options.Model, prompt, scratchpad, providerKey, actorCancellationToken).ConfigureAwait(false);
         // A session with no attachment is attached with these very instructions, unless what they read changes meanwhile.
         var prepared = existing is null ? PreparedInstructions.Of(built, session, project, options.Model, prompt, scratchpad) : null;
         // The tools the session does without follow the settings of the user, of its space and of its agent prompt:
@@ -2291,12 +2292,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         // when what they were built from changed since (a worktree that is gone, another project or model).
         AgentInstructionBundle instructions;
         var scratchpad = await InstructionScratchpadAsync(session, options, cancellationToken).ConfigureAwait(false);
+        var providerKey = options.ProviderKey ?? session.ResolvedProviderKey;
         if (prepared is not null && prepared.Matches(session, project, options.Model, effectiveAgentPromptId, scratchpad))
         {
             instructions = prepared.Instructions;
             session.AgentPromptId = prepared.ComposedAgentPromptId;
         }
-        else instructions = await _instructionTemplateProvider.BuildCoordinatorInstructionsAsync(session, project, options.Model, session.AgentPromptId, scratchpad, cancellationToken).ConfigureAwait(false);
+        else instructions = await _instructionTemplateProvider.BuildCoordinatorInstructionsAsync(session, project, options.Model, session.AgentPromptId, scratchpad, providerKey, cancellationToken).ConfigureAwait(false);
         var composedAgentPromptId = session.AgentPromptId;
         foreach (var diagnostic in instructions.PromptBundle?.Diagnostics ?? [])
         {
@@ -2443,11 +2445,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             PromptSuggestions = ShowsPromptSuggestions && string.IsNullOrWhiteSpace(session.ParentSessionId),
             PromptSuggestionInstructions = PromptSuggestionGuidance,
             PromptSuggestionsEnabled = _configStore.LoadGlobalPromptSuggestions,
-            ProviderKey = options.ProviderKey ?? session.ResolvedProviderKey,
+            ProviderKey = providerKey,
             Model = options.Model,
             ReasoningEffort = options.ReasoningEffort,
             ContextSize = AgentSessionOptions.Of(session.Options).ContextSize,
-            DefaultContextSize = SelectionProviderOf(options.ProviderKey ?? session.ResolvedProviderKey)?.DefaultContextSize,
+            DefaultContextSize = SelectionProviderOf(providerKey)?.DefaultContextSize,
             FastMode = AgentSessionOptions.Of(session.Options).FastMode,
             // Nobody reads the reasoning of a headless run: its summaries are not asked for.
             OmitReasoningSummaries = Headless,

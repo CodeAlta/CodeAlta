@@ -618,6 +618,43 @@ public sealed class SessionFallbackTests
         Assert.IsFalse(await f.Host.RuntimeService.SetSessionTierAsync("missing-session", ModelTier.Quick));
     }
 
+    [TestMethod]
+    public async Task ProviderSwitchUsesNewProviderWindowForSkillBudgetBeforeUpdatingSession()
+    {
+        await using var f = await Fixture.CreateAsync(Tiers, skillCatalog: true);
+        // The providers share the model id but have different windows. Both catalogs are known.
+        foreach (var provider in new[] { f.A, f.B })
+            await f.Host.ModelProviderInitializationService.GetModelsAsync(provider.Descriptor.ProviderId);
+        for (var i = 0; i < 24; i++)
+        {
+            var name = $"route-{i:00}";
+            var dir = Directory.CreateDirectory(Path.Combine(f.Child.WorkingDirectory, ".alta", "skills", name));
+            File.WriteAllText(Path.Combine(dir.FullName, "SKILL.md"), $"---\nname: {name}\ndescription: When routing record {i}, {new string('x', 410)}.\n---\n# Procedure\n");
+        }
+        async Task<string> Attach(ScriptedProvider provider)
+        {
+            string? instructions = null;
+            await f.Host.RuntimeService.EnsureCoordinatorSessionAsync(f.Child, new SessionExecutionOptions
+            {
+                ProviderId = provider.Descriptor.ProviderId, ProviderKey = provider.Descriptor.ProviderId.Value,
+                Model = "model-c", WorkingDirectory = f.Child.WorkingDirectory,
+                OnPermissionRequest = static (_, _) => throw new AssertFailedException("Unexpected permission request during attach."),
+                InstructionProcessor = (request, _) =>
+                {
+                    instructions = request.DeveloperInstructions;
+                    return ValueTask.FromResult(new SessionInstructionProcessingResult { DeveloperInstructions = instructions, SystemMessage = request.SystemMessage });
+                },
+            }).WithinAsync(Timeout);
+            Assert.IsNotNull(instructions);
+            StringAssert.Contains(instructions, "<skill name=\"route-00\"");
+            return instructions;
+        }
+
+        Assert.AreEqual("prov-a", f.Child.ResolvedProviderKey);
+        Assert.DoesNotContain("Descriptions shortened:", await Attach(f.B), "First attach: take B's larger window, not the persisted A.");
+        StringAssert.Contains(await Attach(f.A), "Descriptions shortened:", "Replacing the attachment must switch back to A's smaller window.");
+    }
+
     // What a prompt that failed leaves in the queue of a session: a record of work that ended.
     private static SessionViewQueuedPrompt FailedQueueItem() => new()
         { QueueItemId = "ended", Kind = "send", Prompt = "Ended work", State = "failed", LastError = "The operation was canceled.", CreatedAt = DateTimeOffset.UtcNow };
@@ -705,11 +742,11 @@ public sealed class SessionFallbackTests
 
         internal static async Task<Fixture> CreateAsync(string config, string? childPermissionMode = null, IReadOnlyList<string>? bModes = null,
             Func<SpaceCatalog, Task<string>>? childSpace = null, string? providerSpaces = null, IReadOnlyList<SessionViewQueuedPrompt>? childQueue = null, string? bType = null,
-            ManualClock? clock = null)
+            ManualClock? clock = null, bool skillCatalog = false)
         {
             var f = new Fixture { Clock = clock };
             f.B = new ScriptedProvider("prov-b", "model-b", bModes ?? [SessionPermissionModes.Ask, SessionPermissionModes.AcceptEdits, SessionPermissionModes.Bypass], bType);
-            await f.SetupAsync(providerSpaces is null ? config : config + "\n" + providerSpaces, childPermissionMode, childSpace, childQueue);
+            await f.SetupAsync(providerSpaces is null ? config : config + "\n" + providerSpaces, childPermissionMode, childSpace, childQueue, skillCatalog);
             return f;
         }
 
@@ -727,7 +764,7 @@ public sealed class SessionFallbackTests
         }
 
         private async Task SetupAsync(string config, string? childPermissionMode, Func<SpaceCatalog, Task<string>>? childSpace,
-            IReadOnlyList<SessionViewQueuedPrompt>? childQueue)
+            IReadOnlyList<SessionViewQueuedPrompt>? childQueue, bool skillCatalog)
         {
             var home = Path.Combine(_root, "home");
             var global = Path.Combine(_root, "global");
@@ -753,6 +790,7 @@ public sealed class SessionFallbackTests
                 CurrentProjectPath = project,
                 DiscoveryScope = new SessionDiscoveryScope(home, _root),
                 BuiltInSkillRoot = builtin,
+                SkillPromptCatalog = skillCatalog ? (_, _) => "auto" : null,
                 PluginEnvironment = FrozenDictionary<string, string?>.Empty,
                 StartPlugins = false,
                 OwnsLogging = false,
@@ -1026,7 +1064,8 @@ public sealed class SessionFallbackTests
                     Models =
                     [
                         new AgentModelInfo(owner.Model, SupportedReasoningEfforts: [AgentReasoningEffort.Medium, AgentReasoningEffort.High]),
-                        new AgentModelInfo("model-c", SupportedReasoningEfforts: [AgentReasoningEffort.Medium, AgentReasoningEffort.High]),
+                        new AgentModelInfo("model-c", SupportedReasoningEfforts: [AgentReasoningEffort.Medium, AgentReasoningEffort.High],
+                            Capabilities: new Dictionary<string, object?> { ["contextWindow"] = owner.Model == "model-b" ? 300_000 : 32_000 }),
                     ],
                 });
             public IModelProviderTurnExecutor CreateTurnExecutor() => throw new InvalidOperationException("Unexpected turn-executor route.");

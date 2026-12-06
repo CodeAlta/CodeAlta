@@ -19,6 +19,43 @@ public sealed class SearchSettingsTests
     }
 
     [TestMethod]
+    public void PromptCatalogBudgetUsesTheContextWindowWithinBounds()
+    {
+        var settings = SearchSettings.Read(null);
+        Assert.AreEqual(8000, settings.PromptCatalogBudget(null));
+        Assert.AreEqual(8000, settings.PromptCatalogBudget(4096));
+        Assert.AreEqual(16000, settings.PromptCatalogBudget(200_000));
+        Assert.AreEqual(24000, settings.PromptCatalogBudget(long.MaxValue));
+        foreach (var percent in new[] { -1, 0, 100.1, double.NaN, double.PositiveInfinity })
+            Assert.AreEqual(settings.PromptCatalogBudgetPercent, SearchSettings.Read(new() { PromptCatalogBudgetPercent = percent }).PromptCatalogBudgetPercent);
+    }
+
+    [TestMethod]
+    [DataRow("prompt_catalog_budget_percent = 101", 2.0, 8000, 24000)]
+    [DataRow("prompt_catalog_budget_percent = 'invalid'\nprompt_catalog_min_chars = 2048", 2.0, 2048, 24000)]
+    [DataRow("prompt_catalog_min_chars = -1\nprompt_catalog_budget_percent = 1", 1.0, 8000, 24000)]
+    [DataRow("prompt_catalog_max_chars = 5000000000", 2.0, 8000, 24000)]
+    [DataRow("prompt_catalog_min_chars = 3000\nprompt_catalog_max_chars = 2999", 2.0, 3000, 24000)]
+    [DataRow("prompt_catalog_min_chars = 25000", 2.0, 8000, 24000)]
+    public void InvalidBudgetOnDiskDoesNotDiscardSearchPrivacy(string budget, double percent, int min, int max)
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-search-budget-");
+        try
+        {
+            var options = new CatalogOptions { GlobalRoot = root.FullName };
+            var config = "[search]\nenabled = false\nexcluded_projects = ['private']\nexcluded_spaces = ['work']\n" + budget;
+            File.WriteAllText(options.ConfigPath, config);
+            var settings = new CodeAltaConfigStore(options).LoadGlobalSearchSettings();
+            Assert.IsFalse(settings.Enabled);
+            Assert.IsTrue(settings.IsExcluded("private", null));
+            Assert.IsTrue(settings.IsExcluded(null, "work"));
+            Assert.AreEqual((percent, min, max), (settings.PromptCatalogBudgetPercent, settings.PromptCatalogMinChars, settings.PromptCatalogMaxChars));
+            Assert.IsFalse(CodeAltaConfigStore.ValidateGlobalConfigContent(config).IsValid, "Explicit validation must still diagnose the override.");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [TestMethod]
     public void Parallelism_IsKeptAsWritten_AndRunsWithinOneAndHalfTheCores()
     {
         Assert.AreEqual(5, SearchSettings.Read(new CodeAltaSearchSettingsDocument { Parallelism = 5 }).Parallelism);
@@ -63,7 +100,10 @@ public sealed class SearchSettingsTests
             var config = Path.Combine(root, "config.toml");
             Assert.IsFalse(File.Exists(config) && File.ReadAllText(config).Contains("[search]"), "the defaults are not written");
 
-            var changed = SearchSettings.Default with { Semantic = true, Model = "granite-97m-multilingual-r2", ExcludedProjects = ["p1", "P1", " p2 "], ExcludedSpaces = ["work"], Parallelism = 3 };
+            File.WriteAllText(config, "[search]\nprompt_catalog_budget_percent = 1.5\nprompt_catalog_min_chars = 2048\nprompt_catalog_max_chars = 10000\n");
+            var custom = store.LoadGlobalSearchSettings();
+            Assert.AreEqual(6000, custom.PromptCatalogBudget(100_000));
+            var changed = custom with { Semantic = true, Model = "granite-97m-multilingual-r2", ExcludedProjects = ["p1", "P1", " p2 "], ExcludedSpaces = ["work"], Parallelism = 3 };
             store.SaveGlobalSearchSettings(changed);
             var text = File.ReadAllText(config);
             StringAssert.Contains(text, "[search]");
@@ -77,6 +117,8 @@ public sealed class SearchSettingsTests
             Assert.IsTrue(read.IsExcluded("P2", null));
             Assert.IsTrue(read.IsExcluded(null, "WORK"));
             Assert.IsFalse(read.IsExcluded("p3", "default"));
+            Assert.AreEqual((1.5, 2048, 10000), (read.PromptCatalogBudgetPercent, read.PromptCatalogMinChars, read.PromptCatalogMaxChars));
+            Assert.Throws<InvalidDataException>(() => store.SaveGlobalSearchSettings(read with { PromptCatalogMaxChars = 1 }));
             Assert.AreEqual(3, read.Parallelism);
             StringAssert.Contains(text, "parallelism = 3");
             Assert.Throws<InvalidDataException>(() => store.SaveGlobalSearchSettings(SearchSettings.Default with { Parallelism = 0 }));

@@ -50,13 +50,13 @@ internal sealed class DesktopSearch : IAsyncDisposable
     /// Gets how the prompt of a session lists the skills: the setting, or the full list when search is off or the
     /// project or the space is kept out of it, since the short forms send agents to <c>alta search</c>.
     /// </summary>
-    public string SkillPromptCatalogFor(CodeAlta.Catalog.ProjectDescriptor? project, string? spaceId)
+    public SearchSettings SkillCatalogSettingsFor(CodeAlta.Catalog.ProjectDescriptor? project, string? spaceId)
     {
         var settings = Host.GetSettings();
-        if (!settings.Enabled || settings.IsExcluded(project?.Id, spaceId)) return CodeAlta.Catalog.Search.SearchSettings.PromptCatalogFull;
+        if (!settings.Enabled || settings.IsExcluded(project?.Id, spaceId)) return settings with { PromptCatalog = SearchSettings.PromptCatalogFull };
         if (project is { ProjectPath.Length: > 0 } && Host.IsProjectExcludedByItself(new SearchProjectInfo(project.Id, project.Name, project.ProjectPath, project.Archived)))
-            return CodeAlta.Catalog.Search.SearchSettings.PromptCatalogFull;
-        return settings.PromptCatalog;
+            return settings with { PromptCatalog = SearchSettings.PromptCatalogFull };
+        return settings;
     }
 
     /// <summary>Raised when something asks the window to open the dialog of search by meaning (the landing card, <c>/search_meaning</c>).</summary>

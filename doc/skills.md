@@ -71,10 +71,9 @@ prompt cache is lost. So:
   each root's walk until a folder, a `.gitignore` or the repository it read changes. A walk is not kept when something
   it read changed in the last five seconds, since that change could be missing from it. Shadowing, enablement and
   spaces are applied again on every call.
-- **The list is sorted and does not depend on the turn.** With many skills it is shortened
-  (`[search] prompt_catalog`): the whole list up to 12 skills, one line per skill above, counts per scope above 60,
-  with a hint to `alta search`. The TUI and a desktop without search keep the whole list.
-- **Built-in skills come first**, with their whole description: they say how CodeAlta itself works.
+- **The list is sorted and does not depend on the turn.** Desktop Auto keeps descriptions within a bounded share of the model's context window
+  (see [search configuration](../site/docs/search.md)); it keeps names before omitting entries. The TUI and a desktop without search keep the whole list.
+- **Built-in skills come first**, with first claim on space for their description: they say how CodeAlta itself works.
 - **Preferred skills** (desktop) are the skills used most recently, from Statistics: an exponential moving average of
   uses over 28 days, full weight in the session's project, a quarter elsewhere in its space. The ranking is read once
   per local day from uses before today, and a session keeps its first ranking for the life of the process, so the

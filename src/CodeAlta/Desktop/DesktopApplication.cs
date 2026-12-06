@@ -2,6 +2,7 @@ using CodeAlta.Desktop.Artifacts;
 using CodeAlta.Desktop.Rpc;
 using System.Collections.Frozen;
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Search;
 using CodeAlta.Hosting;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
@@ -650,7 +651,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 // A session works under the Git, GitHub and Jira identity of its space.
                 AppliesSpaceIdentities = true,
                 // The prompt lists many skills in a short form, which sends agents to alta search, once the index exists.
-                SkillPromptCatalog = (project, spaceId) => search?.SkillPromptCatalogFor(project, spaceId) ?? CodeAlta.Catalog.Search.SearchSettings.PromptCatalogFull,
+                SkillCatalogSettings = (project, spaceId) => search?.SkillCatalogSettingsFor(project, spaceId)
+                    ?? SearchSettings.Default with { PromptCatalog = SearchSettings.PromptCatalogFull },
                 // The skills used most in the last days come first in the prompt: one ranking per day, kept by each session.
                 PreferredSkills = skillUsage.PreferredFor,
                 // A session an agent creates does not ask, unless the user chose that it asks what its creator asks.

@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Orchestration.Runtime;
@@ -5,12 +6,12 @@ using CodeAlta.Orchestration.Runtime.SystemPrompts;
 
 namespace CodeAlta.Orchestration.Tests;
 
-/// <summary>How the prompt lists the skills: whole while there are few, then short, and the same from turn to turn.</summary>
+/// <summary>How the prompt lists skills within its budget, in rank order and stably from turn to turn.</summary>
 [TestClass]
 public sealed class SkillPromptCatalogTests
 {
     [TestMethod]
-    public async Task ManySkills_AreListedShort_WhenSearchCanFindThem_AndThePromptStaysTheSame()
+    public void AutoKeepsDescriptionsPastTheOldCutoffsWhileFullAndCompactKeepTheirFormats()
     {
         var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-skill-prompt-" + Guid.NewGuid().ToString("N"))).FullName;
         try
@@ -50,14 +51,18 @@ public sealed class SkillPromptCatalogTests
             StringAssert.Contains(few, "It has a long description");
             Assert.DoesNotContain(AgentInstructionTemplateProvider.SearchHint, few);
 
-            // Beyond twelve: names and one line each, and how to find them.
-            Skills(20);
+            Skills(13);
             var many = Instructions();
+            StringAssert.Contains(many, "Does task 12. It has a long description");
+            mode = "full";
+            Assert.AreEqual(many, Instructions());
+            mode = "compact";
+            many = Instructions();
             StringAssert.Contains(many, AgentInstructionTemplateProvider.SearchHint);
-            StringAssert.Contains(many, "<skill name=\"skill-19\"");
+            StringAssert.Contains(many, "<skill name=\"skill-12\"");
             Assert.DoesNotContain("the short form leaves out", many);
             // The one line is the title of the skill, from its first heading.
-            StringAssert.Contains(many, ">Skill 19</skill>");
+            StringAssert.Contains(many, ">Skill 12</skill>");
             Assert.AreEqual(many, Instructions(), "the prompt is the same from turn to turn while nothing is installed");
 
             // Beyond sixty: the count per scope.
@@ -69,22 +74,20 @@ public sealed class SkillPromptCatalogTests
             // full keeps the whole list whatever the number, as a host without search does.
             mode = "full";
             StringAssert.Contains(Instructions(), "the short form leaves out");
-            mode = "compact";
-            Skills(1);
-            var compact = Instructions();
-            Assert.DoesNotContain("the short form leaves out", compact);
+            mode = "auto";
+            var overBudget = Instructions();
+            StringAssert.Contains(overBudget, "<skill name=\"skill-69\"");
+            Assert.DoesNotContain("<scope location=", overBudget);
         }
         finally
         {
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { }
         }
-
-        await Task.CompletedTask;
     }
 
     [TestMethod]
-    public void TheSkillsOfCodeAlta_AndThePreferredOnes_ComeFirst_InFull_InEveryFormOfTheList()
+    public void BudgetedAutoReservesNamesAndPrioritizesDescriptionsAndLateCues()
     {
         var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-skill-preferred-" + Guid.NewGuid().ToString("N"))).FullName;
         try
@@ -104,10 +107,11 @@ public sealed class SkillPromptCatalogTests
                 for (var i = 0; i < count; i++)
                 {
                     var folder = Directory.CreateDirectory(Path.Combine(options.GlobalRoot, "skills", $"skill-{i:00}")).FullName;
-                    File.WriteAllText(Path.Combine(folder, "SKILL.md"), $"---\nname: skill-{i:00}\ndescription: Does task {i}. It has a long description that the short form leaves out.\n---\n# Skill {i}\n");
+                    File.WriteAllText(Path.Combine(folder, "SKILL.md"), $"---\nname: skill-{i:00}\ndescription: Does task {i}. {new string('x', 130)}. Never use when cue {i} & input <matches>.\n---\n# Skill {i}\n");
                 }
             }
 
+            long? window = 300_000;
             IReadOnlyList<string> preferred = ["skill-03", "not-installed", "SKILL-01"];
             var asked = new List<PreferredSkillsRequest>();
             var catalog = new SkillCatalog([new UserCodeAltaSkillRootProvider(), new BuiltInCodeAltaSkillRootProvider(builtIn)]);
@@ -116,6 +120,7 @@ public sealed class SkillPromptCatalogTests
                 var template = new AgentInstructionTemplateProvider(catalog, options, new FileSystemPromptContentLocator(app), null, new(Path.Combine(root, "home"), root))
                 {
                     SkillPromptCatalog = (_, _) => "auto",
+                    SkillContextSize = (_, model, _) => model == "model" ? window : null,
                     PreferredSkills = request => { asked.Add(request); return preferred; },
                 };
                 var bundle = template.BuildGeneralInstructions(Session(options.GlobalRoot), null, "model");
@@ -134,25 +139,41 @@ public sealed class SkillPromptCatalogTests
             Assert.DoesNotContain("not-installed", few);
             Assert.AreEqual(("s1", "default"), (asked[0].SessionId, asked[0].SpaceId));
 
-            // Beyond twelve: the preferred skills and CodeAlta's keep their description, the others have one line.
+            Directory.CreateDirectory(options.GlobalRoot);
+            File.WriteAllText(options.ConfigPath, "[search]\nprompt_catalog_min_chars = 2200\n");
             Skills(20);
+            window = null;
             var many = Instructions();
             StringAssert.Contains(many, "How CodeAlta works, in full");
-            StringAssert.Contains(many, "Does task 3. It has a long description");
-            Assert.DoesNotContain("Does task 0.", many);
-            StringAssert.Contains(many, ">Skill 0</skill>");
+            StringAssert.Contains(many, "Does task 3. " + new string('x', 130));
+            StringAssert.Contains(many, "Never use when cue 4 &amp; input &lt;matches&gt;.");
+            var xml = many[many.IndexOf("<available_skills>", StringComparison.Ordinal)..(many.IndexOf("</available_skills>", StringComparison.Ordinal) + "</available_skills>".Length)];
+            var entries = XElement.Parse(xml).Elements("skill").ToArray();
+            Assert.HasCount(21, entries);
+            var shortened = entries.Count(entry => entry.Attribute("name")?.Value.StartsWith("skill-", StringComparison.Ordinal) == true
+                && !entry.Value.StartsWith("Does task", StringComparison.Ordinal));
+            StringAssert.Contains(many, $"Descriptions shortened: {shortened}; skills omitted: 0.");
+            Assert.IsTrue(At(many, "skill-19") >= 0);
+            var body = many[many.IndexOf("Filesystem skills", StringComparison.Ordinal)..].Split("alta skill show <name>`.")[0];
+            Assert.IsLessThanOrEqualTo(2200, body.Length + "alta skill show <name>`.".Length);
+            window = 300_000;
+            Assert.DoesNotContain("Descriptions shortened:", Instructions());
+            window = null;
             Assert.AreEqual(many, Instructions(), "the same ranking gives the same prompt");
 
-            // Beyond sixty: they stay listed, the others are counted.
-            Skills(70);
+            // Even the names alone no longer fit.
+            Skills(90);
             var counts = Instructions();
             Assert.IsTrue(At(counts, "codealta-runtime") >= 0 && At(counts, "codealta-runtime") < At(counts, "skill-03") && At(counts, "skill-03") < At(counts, "skill-01"), counts);
-            StringAssert.Contains(counts, "count=\"68\"");
-            Assert.AreEqual(-1, At(counts, "skill-00"));
+            var listed = counts.Split("<skill name=").Length - 1;
+            Assert.IsLessThan(91, listed);
+            StringAssert.Contains(counts, $"skills omitted: {91 - listed}.");
+            Assert.AreEqual(counts, Instructions());
 
             // At most eight are preferred, and none without a ranking.
             preferred = [.. Enumerable.Range(0, 20).Select(static i => $"skill-{i:00}")];
-            Assert.AreEqual(8, Instructions().Split("\" preferred=\"true\" location=").Length - 1);
+            window = 300_000;
+            Assert.AreEqual(8, Instructions().Split("\" preferred=\"true\"").Length - 1);
             preferred = [];
             var none = Instructions();
             Assert.DoesNotContain(AgentInstructionTemplateProvider.PreferredHint, none);
