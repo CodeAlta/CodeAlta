@@ -103,6 +103,40 @@ public sealed class ArtifactBrowserServerTests
     }
 
     [TestMethod]
+    public async Task WhatAnotherMachineAnswers_IsKeptApartByThisServer_WhateverItsHeadersSay()
+    {
+        await using var server = new ArtifactBrowserServer();
+        using var client = new HttpClient();
+        var asked = new List<(ArtifactPageRequest Request, string Origin, string ViewPath)>();
+        var address = server.Show((request, origin, viewPath, cancellationToken) =>
+        {
+            asked.Add((request, origin, viewPath));
+            if (request.Path == "page/slow.html") return Task.FromCanceled<ArtifactPageAnswer>(new CancellationToken(canceled: true));
+            return Task.FromResult(new ArtifactPageAnswer(200, "text/html; charset=utf-8",
+                [new("Content-Security-Policy", "default-src 'self'"), new("Set-Cookie", "a=b"), new("Access-Control-Allow-Origin", "null"), new("X-Other", "1")],
+                request.Head ? null : "<p>remote</p>"u8.ToArray(), 13));
+        });
+
+        using var page = await client.GetAsync(new Uri(address, "page/start%20page.html?x=1"));
+        Assert.AreEqual((HttpStatusCode.OK, "text/html; charset=utf-8", "<p>remote</p>"), (page.StatusCode, page.Content.Headers.ContentType?.ToString(), await page.Content.ReadAsStringAsync()));
+        // The machine is asked for the path below the view, at the address the browser uses, and for nothing else of the request.
+        Assert.AreEqual((new ArtifactPageRequest(false, "page/start%20page.html", null, null), address.GetLeftPart(UriPartial.Authority), address.AbsolutePath), asked.Single());
+        // Beside what the machine says, this server sandboxes every document and lets it load and call nothing but itself; only the headers of a page of an artifact are kept.
+        Assert.AreEqual("default-src 'self', default-src 'self' 'unsafe-inline' data: blob:; form-action 'none'; sandbox allow-scripts allow-forms", Header(page, "Content-Security-Policy"));
+        Assert.AreEqual((null, null, "null", "no-store"), (Header(page, "Set-Cookie"), Header(page, "X-Other"), Header(page, "Access-Control-Allow-Origin"), Header(page, "Cache-Control")));
+
+        using (var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, new Uri(address, "page/a.html"))))
+            Assert.AreEqual((HttpStatusCode.OK, 13L, true), (head.StatusCode, head.Content.Headers.ContentLength, asked[^1].Request.Head));
+        // What this server refuses is not asked of the machine: another method, another name of this computer.
+        using (var posted = await client.PostAsync(address, new StringContent("x"))) Assert.AreEqual(HttpStatusCode.MethodNotAllowed, posted.StatusCode);
+        using (var named = new HttpRequestMessage(HttpMethod.Get, address) { Headers = { Host = "localhost:" + address.Port } })
+        using (var reply = await client.SendAsync(named)) Assert.AreNotEqual(HttpStatusCode.OK, reply.StatusCode);
+        Assert.AreEqual(2, asked.Count);
+        // A machine that does not answer in time is a status, not a page that loads forever.
+        using (var slow = await client.GetAsync(new Uri(address, "page/slow.html"))) Assert.AreEqual(HttpStatusCode.GatewayTimeout, slow.StatusCode);
+    }
+
+    [TestMethod]
     public async Task TheBrowserGetsNothingElse_AndNothingOnceAViewIsClosed()
     {
         await using var server = new ArtifactBrowserServer();

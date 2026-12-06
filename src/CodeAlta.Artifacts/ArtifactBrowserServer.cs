@@ -1,7 +1,7 @@
+using System.Collections.Frozen;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
 
 namespace CodeAlta.Artifacts;
@@ -34,7 +34,7 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
     public const int MaximumViews = 64;
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, string> _views = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, View> _views = new(StringComparer.Ordinal);
     private readonly Queue<string> _order = new();
     private readonly string? _hostLibraries;
     private HttpListener? _listener;
@@ -86,11 +86,32 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
     public Uri Show(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
+        return Show(new View(Path.GetFullPath(folder), null));
+    }
+
+    /// <summary>
+    /// Shows what another machine shows: the requests of the browser are given to <paramref name="source"/>, which asks
+    /// that machine. What it answers is not trusted to keep the page apart: this server sandboxes every document itself,
+    /// and keeps of its headers only those a page of an artifact has.
+    /// </summary>
+    /// <param name="source">Answers a request of the view; it gives a status for what goes wrong, and throws only when it is cancelled.</param>
+    /// <returns>The address to open in a browser of this computer.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
+    /// <exception cref="ObjectDisposedException">The server is stopped.</exception>
+    /// <exception cref="HttpListenerException">The server could not start.</exception>
+    public Uri Show(ArtifactPageSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return Show(new View(null, source));
+    }
+
+    private Uri Show(View view)
+    {
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
         lock (_gate)
         {
             StartLocked();
-            _views[token] = Path.GetFullPath(folder);
+            _views[token] = view;
             _order.Enqueue(token);
             while (_views.Count > MaximumViews && _order.TryDequeue(out var oldest)) _views.Remove(oldest);
             return new($"http://127.0.0.1:{_port}/a/{token}/");
@@ -98,7 +119,7 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
     }
 
     /// <summary>Stops showing an artifact: its address answers nothing more.</summary>
-    /// <param name="address">The address <see cref="Show"/> gave.</param>
+    /// <param name="address">The address <see cref="Show(string)"/> gave.</param>
     /// <returns>Whether it was shown.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="address"/> is null.</exception>
     public bool Close(Uri address)
@@ -185,11 +206,11 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
                 return;
             }
 
-            _ = Task.Run(() => Answer(context));
+            _ = Task.Run(() => AnswerAsync(context));
         }
     }
 
-    private void Answer(HttpListenerContext context)
+    private async Task AnswerAsync(HttpListenerContext context)
     {
         var response = context.Response;
         try
@@ -209,99 +230,34 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
                 return;
             }
 
-            // A page of a site that asks says where it asks from: it is refused. The page of an artifact has no origin.
-            if (request.Headers["Origin"] is { } asking && asking != "null")
-            {
-                response.StatusCode = 403;
-                return;
-            }
-
-            string? folder;
-            lock (_gate) folder = _views.GetValueOrDefault(match.Groups[1].Value);
-            if (folder is null)
+            View view;
+            lock (_gate) view = _views.GetValueOrDefault(match.Groups[1].Value);
+            if (view is { Folder: null, Source: null })
             {
                 response.StatusCode = 404;
                 return;
             }
 
-            var origin = $"http://127.0.0.1:{port}";
-            var rest = match.Groups[2].Value;
-            if (rest.Length == 0)
+            var (origin, viewPath) = ($"http://127.0.0.1:{port}", $"/a/{match.Groups[1].Value}/");
+            var asked = new ArtifactPageRequest(head, match.Groups[2].Value, request.Headers["Accept"], request.Headers["Origin"]);
+            ArtifactPageAnswer answer;
+            if (view.Folder is { } folder) answer = ArtifactBrowserPages.Answer(folder, null, _hostLibraries, origin, viewPath, asked);
+            else
             {
-                Wrapper(response, folder, $"{origin}/a/{match.Groups[1].Value}/{PagePrefix}", head);
-                return;
+                using var limit = new CancellationTokenSource(RemoteAnswerLimit);
+                answer = Apart(await view.Source!(asked, origin, viewPath, limit.Token).ConfigureAwait(false));
             }
 
-            if (!rest.StartsWith(PagePrefix, StringComparison.Ordinal))
-            {
-                response.StatusCode = 404;
-                return;
-            }
-
-            string path;
-            try
-            {
-                path = Uri.UnescapeDataString(rest[PagePrefix.Length..]);
-            }
-            catch (UriFormatException)
-            {
-                response.StatusCode = 404;
-                return;
-            }
-
-            var file = path.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal)
-                ? ArtifactContent.ResolveHostLibrary(path[ArtifactContent.HostLibraryPrefix.Length..], _hostLibraries)
-                : path.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal)
-                    ? ArtifactContent.ResolveLibrary(folder, path[ArtifactContent.LibraryPrefix.Length..], _hostLibraries)
-                    : ArtifactContent.Resolve(folder, path);
-            if (file is null)
-            {
-                response.StatusCode = 404;
-                return;
-            }
-
-            // A browser that goes to a Markdown file is shown a page; a script that reads one gets its text, and so
-            // does whoever asks for a text too large to be a page.
-            var size = new FileInfo(file.FullPath).Length;
-            var shown = ArtifactMarkdownPage.IsShown(file.Path, request.Headers["Accept"]) && size <= ArtifactMarkdownPage.MaximumBytes;
-            var contentType = shown ? ArtifactContent.ContentTypeOf(ArtifactContent.IndexDocument) : file.ContentType;
-            // A question about a file reads none of it.
-            byte[]? bytes = null;
-            if (!head)
-            {
-                bytes = ArtifactContent.Read(folder, file);
-                if (bytes is null || (shown && bytes.Length > ArtifactMarkdownPage.MaximumBytes))
-                {
-                    response.StatusCode = 404;
-                    return;
-                }
-
-                if (shown) bytes = ArtifactMarkdownPage.Build(bytes, Path.GetFileName(file.Path), $"/a/{match.Groups[1].Value}/{PagePrefix}{ArtifactContent.HostLibraryPrefix}");
-            }
-
-            foreach (var (name, value) in ArtifactResponsePolicy.Build([], origin))
-            {
-                // The page has no origin: a rule that keeps a file to the origin of the server would keep the page from
-                // its own files.
-                if (name.Equals("Cross-Origin-Resource-Policy", StringComparison.OrdinalIgnoreCase)) continue;
-                // Sandboxed by its own headers, and not only by the frame it is shown in: opened by its address, a
-                // document has no origin either, and shares nothing with another artifact of this server.
-                response.Headers[name] = name.Equals("Content-Security-Policy", StringComparison.OrdinalIgnoreCase) ? value + "; sandbox allow-scripts allow-forms" : value;
-            }
-
-            // A script of the page reads the files of its artifact: the page has no origin, and says so (`null`). A page
-            // of a site says its own, and is not answered that it may read.
-            response.Headers["Vary"] = "Origin";
-            if (request.Headers["Origin"] == "null") response.Headers["Access-Control-Allow-Origin"] = "null";
-            response.ContentType = contentType;
-            // The length of a page that is made for the answer is known once it is made.
-            if (bytes is not null) response.ContentLength64 = bytes.Length;
-            else if (!shown) response.ContentLength64 = size;
-            if (bytes is not null) response.OutputStream.Write(bytes);
+            response.StatusCode = answer.Status;
+            foreach (var (name, value) in answer.Headers) response.Headers[name] = value;
+            if (answer.ContentType is { } contentType) response.ContentType = contentType;
+            if (answer.Length is { } length) response.ContentLength64 = length;
+            if (answer.Body is { } body) response.OutputStream.Write(body);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or HttpListenerException or InvalidOperationException or ArgumentException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or HttpListenerException or InvalidOperationException or ArgumentException
+            or OperationCanceledException)
         {
-            try { response.StatusCode = 500; }
+            try { response.StatusCode = exception is OperationCanceledException ? 504 : 500; }
             catch (InvalidOperationException) { /* the answer had started */ }
         }
         finally
@@ -311,34 +267,31 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
         }
     }
 
-    // The page of CodeAlta around an artifact: nothing but a frame on its entry, which may run scripts and submit forms
-    // and has no origin of the server. The page itself loads nothing else and runs no script.
-    private static void Wrapper(HttpListenerResponse response, string folder, string pages, bool head)
+    // What another machine answered, kept apart by this server whatever that machine says: of its headers, those a page
+    // of an artifact has and no other, and a policy of this server beside the machine's own (a browser applies each
+    // policy of the list): every document is sandboxed, so that a page has no origin here and reaches no other view, and
+    // loads and calls nothing but this server, so that it reaches no other program or site from this computer.
+    private static ArtifactPageAnswer Apart(ArtifactPageAnswer answer)
     {
-        // The entry is a document a page may load, as the manifest of an artifact that reads names it: nothing else is framed.
-        var path = Path.Combine(folder, ArtifactManifest.FileName);
-        var read = File.Exists(path) && new FileInfo(path).Length <= ArtifactManifest.MaximumBytes ? ArtifactManifestFile.Read(File.ReadAllBytes(path)) : null;
-        if (read is not { State: not ArtifactManifestState.Invalid, Manifest: { } manifest }
-            || ArtifactContent.Resolve(folder, manifest.Entry ?? ArtifactContent.IndexDocument) is not { } document)
+        var headers = new List<KeyValuePair<string, string>>();
+        string? policy = null;
+        foreach (var (name, value) in answer.Headers)
         {
-            response.StatusCode = 404;
-            return;
+            if (name.Equals("Content-Security-Policy", StringComparison.OrdinalIgnoreCase)) policy = policy is null ? value : policy + ", " + value;
+            else if (RemoteHeaders.Contains(name)) headers.Add(new(name, value));
         }
 
-        var title = WebUtility.HtmlEncode(manifest.Card?.Title is { Length: > 0 } named ? named : Path.GetFileName(folder));
-        var entry = string.Join('/', document.Path.Split('/').Select(Uri.EscapeDataString));
-        var html = Encoding.UTF8.GetBytes($$"""
-            <!doctype html>
-            <html><head><meta charset="utf-8"><title>{{title}}</title>
-            <style>html, body { height: 100%; margin: 0; } iframe { display: block; width: 100%; height: 100%; border: 0; }</style></head>
-            <body><iframe src="{{PagePrefix}}{{entry}}" title="{{title}}" sandbox="allow-scripts allow-forms" allow="" referrerpolicy="no-referrer"></iframe></body></html>
-            """);
-        response.ContentType = "text/html; charset=utf-8";
-        // The frame shows the documents of this artifact and goes nowhere else, this page included.
-        response.Headers["Content-Security-Policy"] = $"default-src 'none'; frame-src {pages}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-        response.ContentLength64 = html.Length;
-        if (!head) response.OutputStream.Write(html);
+        headers.Add(new("Content-Security-Policy", policy is null ? RemoteSandbox : policy + ", " + RemoteSandbox));
+        return answer with { Headers = headers };
     }
+
+    private const string RemoteSandbox = "default-src 'self' 'unsafe-inline' data: blob:; form-action 'none'; sandbox allow-scripts allow-forms";
+    private static readonly TimeSpan RemoteAnswerLimit = TimeSpan.FromMinutes(2);
+    private static readonly FrozenSet<string> RemoteHeaders = FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
+        "Permissions-Policy", "Cross-Origin-Opener-Policy", "X-DNS-Prefetch-Control", "Vary", "Access-Control-Allow-Origin");
+
+    // What a view answers from: the folder of an artifact of this computer, or what asks another machine.
+    private readonly record struct View(string? Folder, ArtifactPageSource? Source);
 
     private static bool OpenInBrowser(Uri address) => CodeAlta.Core.Processes.ProcessLauncher.TryOpen(address.AbsoluteUri);
 
@@ -355,9 +308,6 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
             listener.Stop();
         }
     }
-
-    // Under the address of a view, the files of its artifact are below `page/`: the frame shows them, the wrapper is above.
-    private const string PagePrefix = "page/";
 
     [GeneratedRegex("^/a/([0-9a-f]{32})/(.*)$", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex ViewPath();
