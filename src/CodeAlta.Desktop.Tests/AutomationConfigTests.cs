@@ -13,6 +13,23 @@ public sealed class AutomationConfigTests
     private static readonly AutomationSource Project = new("project/.alta/config.toml", "project-id", "project");
 
     [TestMethod]
+    public void ExplicitSpace_RoundTripsOnlyInUserOrAssignedDefinitions_AndChangesTheFingerprint()
+    {
+        var automatic = new AutomationDefinition(First, "Review") { Prompt = "Review." };
+        Assert.IsFalse(AutomationConfig.Write(string.Empty, automatic).Contains("space =", StringComparison.Ordinal));
+        var selected = automatic with { Space = "work" };
+        var text = AutomationConfig.Write(string.Empty, selected);
+        StringAssert.Contains(text, "space = \"work\"");
+        Assert.AreEqual("work", AutomationConfig.Read(text, Global).Definitions.Single().Space);
+        Assert.AreEqual("work", AutomationConfig.Read(text, Global with { IsAssigned = true }).Definitions.Single().Space);
+        var (definitions, faults) = AutomationConfig.Read(text, Project);
+        Assert.AreEqual(0, definitions.Count);
+        StringAssert.Contains(faults.Single().Message, "own configuration");
+        Assert.AreNotEqual(automatic.Fingerprint(), selected.Fingerprint());
+        Assert.IsNotNull(AutomationConfig.Validate(selected with { Space = "" }), "a blank explicit id is not Automatic");
+    }
+
+    [TestMethod]
     public void Read_TakesEveryPartOfAnAutomation()
     {
         var (definitions, faults) = AutomationConfig.Read($$""""

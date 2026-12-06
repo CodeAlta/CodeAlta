@@ -93,10 +93,10 @@ public sealed class DesktopAutomationPlacementTests
             await using (var again = new DesktopAutomationPlacement(automations, fleet.Find, desktopFleetRoot, () => fleet.DeviceId, fleet.SignAutomation)) await again.SyncAsync(token);
             Assert.AreEqual(1, node.Puts.Count);
             var definition = automations.Snapshot.Find(Id)!.Definition;
-            Assert.IsNull(await automations.SaveAsync(definition with { Prompt = "Summarize the week." }, null, token));
+            Assert.IsNull(await automations.SaveAsync(definition with { Space = "work" }, null, token));
             await placement.SyncAsync(token);
             Assert.AreEqual(2, node.Puts.Count);
-            StringAssert.Contains(node.Puts[1].Definition, "Summarize the week.");
+            StringAssert.Contains(node.Puts[1].Definition, "space = \"work\"");
 
             // Paused here, it is paused on its machine too: given disabled, then enabled again once resumed.
             automations.Paused = true;

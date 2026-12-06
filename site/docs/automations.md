@@ -15,7 +15,7 @@ An automation is a prompt that CodeAlta Desktop sends by itself: at a time you c
 
 1. Click the bolt at the top of the window, or press `Ctrl+G` `Ctrl+M`, to open the **Automations** tab.
 2. Click **New automation**, or start from a template such as **Issue triage** or **Pull request review**.
-3. Choose where it runs: in a project, or as a chat in no project.
+3. Choose where it runs: in a project, or as a chat in no project. In **My configuration**, choose any **Space**, or leave **Automatic** to use the project’s single space (otherwise **Default**). In the file, set `space = "work"`; with `alta automation create`, use `--space work`. If the space does not exist on the machine that runs the automation, the run is refused.
 4. Add what starts it and write the prompt, or choose a [script](#run-a-script).
 5. Choose what its sessions run with in **Runs with** (see below).
 6. Click **Save**, or **Save and run** to try it right away.

@@ -79,7 +79,7 @@ public sealed class NodeServerAutomationTests
             Assert.AreEqual(Noon.AddMinutes(30), (await WaitForAsync(async () => (await desktop.ListAutomationsAsync(token)).Automations
                 .SingleOrDefault(static item => item.NextDue is not null), token)).NextDue, "the node reports when it is next due");
             var entry = automations.Engine.Snapshot.Find(Id)!;
-            Assert.IsNull(automations.Check(entry, new CodeAlta.Agent.ModelProviderDescriptor(new("scripted"), "Scripted")));
+            Assert.IsNull(automations.Check(entry, new CodeAlta.Agent.ModelProviderDescriptor(new("scripted"), "Scripted"), "default"));
 
             // A server that alters the version it delivers: the node refuses it, and keeps what it held.
             var held = automations.AssignmentOf(Id)!;
@@ -239,9 +239,9 @@ public sealed class NodeServerAutomationTests
         // The machine loses its tag: Run now, through a stale list of machines, is refused at the last check before a run.
         var entry = automations.Engine.Snapshot.Find(Id)!;
         var provider = new CodeAlta.Agent.ModelProviderDescriptor(new("scripted"), "Scripted");
-        Assert.IsNull(automations.Check(entry, provider));
+        Assert.IsNull(automations.Check(entry, provider, "default"));
         tags = [];
-        StringAssert.Contains(automations.Check(entry, provider), "no longer has the tag gpu");
+        StringAssert.Contains(automations.Check(entry, provider, "default"), "no longer has the tag gpu");
         Assert.AreEqual(AutomationPoolClaim.Later, (await claims.ClaimEventAsync(Id, "event:issue:0123456789abcdef#44", "run-5", clock.Now, token)).Outcome);
     }
 
@@ -434,12 +434,12 @@ public sealed class NodeServerAutomationTests
         Assert.IsTrue(outcome.Applied, outcome.Message);
         var entry = automations.Engine.Snapshot.Find(Id)!;
         var provider = new CodeAlta.Agent.ModelProviderDescriptor(new("scripted"), "Scripted");
-        Assert.IsNull(automations.Check(entry, provider));
+        Assert.IsNull(automations.Check(entry, provider, "default"));
 
         // The tablet is removed from the device list: what it gave stops running.
         var removed = DeviceList(laptop, tablet, self, removeTablet: true);
         automations.ServerDevices = _ => removed;
-        StringAssert.Contains(automations.Check(entry, provider), "no longer a controller device");
+        StringAssert.Contains(automations.Check(entry, provider, "default"), "no longer a controller device");
         // Nor does it give anything more.
         var again = await automations.AcceptFromServerAsync("link-1", removed, "org", Sign(tablet, list, "org", self.DeviceId, 2), _ => (null, "unused"), token);
         Assert.IsFalse(again.Applied);
@@ -492,14 +492,14 @@ public sealed class NodeServerAutomationTests
         var plan = new CodeAlta.Agent.ModelProviderDescriptor(new("plan"), "Plan");
 
         // Without a service identity of the team on, an automation of the team does not run.
-        StringAssert.Contains(automations.Check(entry, account), "service identit");
+        StringAssert.Contains(automations.Check(entry, account, "default"), "service identit");
         access = access with { Teams = access.Teams.SetItem("infra", team with { Services = ["svc-infra"] }) };
-        Assert.IsNull(automations.Check(entry, account), "it runs as the service identity of the team");
+        Assert.IsNull(automations.Check(entry, account, "default"), "it runs as the service identity of the team");
         // A personal plan never runs on a machine of a team, whatever the machine's own policy says.
-        StringAssert.Contains(automations.Check(entry, plan), "account credentials only");
+        StringAssert.Contains(automations.Check(entry, plan, "default"), "account credentials only");
         // The machine leaves the team: an automation of the team no longer runs there.
         access = access with { Machines = access.Machines.Remove(self.DeviceId) };
-        Assert.IsNotNull(automations.Check(entry, account));
+        Assert.IsNotNull(automations.Check(entry, account, "default"));
     }
 
     [TestMethod]
@@ -552,7 +552,7 @@ public sealed class NodeServerAutomationTests
             version => FleetAutomationSigning.TryOpen(version.Sealed, version.AutomationId, version.Number, version.MachineId, self, list, access, out var content, out var reason)
                 ? (content, null) : (null, reason), token);
         Assert.IsTrue(outcome.Applied, outcome.Message);
-        Assert.IsNull(automations.Check(automations.Engine.Snapshot.Find(Id)!, new CodeAlta.Agent.ModelProviderDescriptor(new("gateway"), "Gateway")));
+        Assert.IsNull(automations.Check(automations.Engine.Snapshot.Find(Id)!, new CodeAlta.Agent.ModelProviderDescriptor(new("gateway"), "Gateway"), "default"));
 
         FleetSignedAutomationRunRequest Ask(DeviceIdentity device) => FleetAutomationSigning.SignRun(device, new FleetAutomationRunRequest(FleetAutomationRunRequest.CurrentVersion,
             "org", Id, self.DeviceId, Guid.NewGuid().ToString("N"), string.Empty, string.Empty, Noon));
@@ -631,12 +631,12 @@ public sealed class NodeServerAutomationTests
         Assert.IsTrue(outcome.Applied, outcome.Message);
         var entry = automations.Engine.Snapshot.Find(Id)!;
         var account = new CodeAlta.Agent.ModelProviderDescriptor(new("gateway"), "Gateway");
-        StringAssert.Contains(automations.Check(entry, account), "service identit");
+        StringAssert.Contains(automations.Check(entry, account, "default"), "service identit");
         Assert.IsNull(automations.ActingAs("link-1", Id), "without one, it acts as nobody");
         access = access with { OrganizationServices = ["svc-org"] };
-        Assert.IsNull(automations.Check(entry, account));
+        Assert.IsNull(automations.Check(entry, account, "default"));
         Assert.AreEqual("svc-org", automations.ActingAs("link-1", Id), "its runs say they acted as the service identity of the organization");
-        StringAssert.Contains(automations.Check(entry, new CodeAlta.Agent.ModelProviderDescriptor(new("plan"), "Plan")), "account credentials only");
+        StringAssert.Contains(automations.Check(entry, new CodeAlta.Agent.ModelProviderDescriptor(new("plan"), "Plan"), "default"), "account credentials only");
     }
 
     [TestMethod]
@@ -706,11 +706,11 @@ public sealed class NodeServerAutomationTests
         Assert.IsTrue((await automations.AcceptFromServerAsync("link-1", list, "org", Sign(tablet, list, "org", self.DeviceId, 1), Open, token)).Applied);
         var entry = automations.Engine.Snapshot.Find(Id)!;
         var provider = new CodeAlta.Agent.ModelProviderDescriptor(new("gateway"), "Gateway");
-        Assert.IsNull(automations.Check(entry, provider));
+        Assert.IsNull(automations.Check(entry, provider, "default"));
 
         // The signed document says p1 gave it to p2: it stops here, and p1 gives it no new version, only its removal.
         access = access with { Automations = access.Automations.Add(Id, new FleetAccessAutomation(Id, FleetPrincipalKinds.Person, "p2", true)) };
-        StringAssert.Contains(automations.Check(entry, provider), "another owner");
+        StringAssert.Contains(automations.Check(entry, provider, "default"), "another owner");
         var again = await automations.AcceptFromServerAsync("link-1", list, "org", Sign(tablet, list, "org", self.DeviceId, 2), Open, token);
         Assert.IsFalse(again.Applied);
         StringAssert.Contains(again.Message, "another owner");

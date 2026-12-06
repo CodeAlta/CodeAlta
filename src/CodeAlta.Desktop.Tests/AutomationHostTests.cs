@@ -117,7 +117,7 @@ public sealed class AutomationHostTests
         Assert.AreEqual(("ok", false, true, 0), (empty.Status, empty.Paused, empty.Scanned, empty.Items.Count));
 
         // In the configuration of the user, running in a project.
-        var saved = await fixture.Rpc.SaveAsync(new(Epoch, Input("  Morning brief  ") with { ProjectId = fixture.Project.Id, Provider = "codex", Model = "gpt", Effort = "High",
+        var saved = await fixture.Rpc.SaveAsync(new(Epoch, Input("  Morning brief  ") with { Space = "work", ProjectId = fixture.Project.Id, Provider = "codex", Model = "gpt", Effort = "High",
             PermissionMode = " acceptEdits ", ReviewBeforeCommit = true, Sandbox = "off" }, null), default);
         Assert.AreEqual("ok", saved.Status, saved.Message);
         Assert.IsTrue(AutomationDefinition.IsId(saved.Id));
@@ -129,6 +129,7 @@ public sealed class AutomationHostTests
 
         var listed = await fixture.Rpc.ListAsync(new(Epoch), default);
         var item = listed.Items.Single();
+        Assert.AreEqual("work", item.Space);
         Assert.AreEqual((saved.Id, "Morning brief", true, "Do the thing.", fixture.Project.Id, fixture.Project.DisplayName, fixture.Project.ProjectPath),
             (item.Id, item.Name, item.Enabled, item.Prompt, item.ProjectId, item.ProjectName, item.ProjectFolder));
         Assert.AreEqual((null, fixture.GlobalPath, "codex", "gpt", "High", null, false), (item.StoreProjectId, item.File, item.Provider, item.Model, item.Effort, item.Agent, item.CatchUp));
@@ -399,7 +400,8 @@ public sealed class AutomationHostTests
         Assert.IsTrue(fixture.Service.Snapshot.Find(id)!.Definition.CatchUp);
 
         // On a tier of models, or on Adaptive, in place of a model: one or the other.
-        var tiered = await fixture.One("alta.automation.created", "automation", "create", "--name", "On a tier", "--tier", "Adaptive:High", "--content", "Review.");
+        var tiered = await fixture.One("alta.automation.created", "automation", "create", "--name", "On a tier", "--space", "work", "--tier", "Adaptive:High", "--content", "Review.");
+        Assert.AreEqual("work", Text(tiered, "space"));
         Assert.AreEqual(("adaptive:high", null), (Text(tiered, "tier"), tiered.TryGetProperty("model", out var noModel) && noModel.ValueKind != JsonValueKind.Null ? noModel.GetString() : null));
         Assert.AreEqual("adaptive:high", fixture.Service.Snapshot.Find(Text(tiered, "id")!)!.Definition.Tier!.Name);
         Assert.AreEqual("adaptive:high", Text(await fixture.One("alta.automation", "automation", "show", Text(tiered, "id")!), "tier"));
@@ -972,6 +974,7 @@ public sealed class AutomationHostTests
                          (Entry(new(Id, "x") { Model = new("missing", null, null) }), "The provider 'missing' is not enabled."),
                          (Entry(new(Id, "x") { Model = new(provider.Descriptor.ProviderId.Value, "other-model", null) }), "The provider 'automation-fixture' does not offer the model 'other-model'."),
                          (Entry(new(Id, "x") { Model = new(provider.Descriptor.ProviderId.Value, "fixture-model", AgentReasoningEffort.XHigh) }), "The model 'fixture-model' has no reasoning effort 'xhigh'."),
+                         (Entry(new(Id, "x") { Space = "gone" }), "The configured space 'gone' does not exist on this machine."),
                          (Entry(new(Id, "x") { Agent = "nobody" }), "There is no agent prompt 'nobody' in the space 'business'."),
                          (Entry(new(Id, "x") { PermissionMode = "nowhere" }), "The provider 'automation-fixture' does not offer the permission mode 'nowhere'."),
                          (new(new(Id, "x"), source, "unknown-project", projectPath, null), "Its project is no longer one of the projects of CodeAlta."),
@@ -1527,6 +1530,10 @@ public sealed class AutomationHostTests
                 [providers.business-account]
                 type = "codex"
                 spaces = ["business"]
+                [skills.spaces]
+                review = ["personal"]
+                [plugins.mcp.servers.shop]
+                spaces = ["business"]
                 """);
             var personal = new RunnerProvider();
             var business = new RunnerProvider("business-account");
@@ -1536,6 +1543,7 @@ public sealed class AutomationHostTests
             {
                 GlobalRoot = global, CurrentProjectPath = projectPath, DiscoveryScope = new(home, root), BuiltInSkillRoot = builtin,
                 PluginEnvironment = FrozenDictionary<string, string?>.Empty, StartPlugins = false, IsHeadless = true, OwnsLogging = false,
+                AppliesSpaceIdentities = true,
                 ConfigureModelProviders = registry =>
                 {
                     registry.RegisterOrReplace(personal.Descriptor, () => new RunnerRuntime(personal));
@@ -1559,6 +1567,38 @@ public sealed class AutomationHostTests
             var named = await runner.StartAsync(new(new(Id, "Review") { Model = new("automation-fixture", null, null) }, source, project.Id, project.ProjectPath, null), "run-2", "Review.", null, default);
             Assert.AreEqual("The provider 'automation-fixture' is not available in the space 'business'.", named.Problem);
             Assert.IsNull(named.SessionId);
+
+            // The project belongs only to Business. An explicit Personal run uses its account and labels, even for this project.
+            var label = await host.SpaceCatalog.Labels.CreateAsync("Selected", space: "personal", target: LabelTarget.Sessions);
+            Assert.IsTrue(label.Succeeded, label.Message);
+            var selected = new AutomationDefinition(Id, "Selected") { Space = "personal" };
+            var outside = await runner.StartAsync(new(selected, source, project.Id, project.ProjectPath, null), "outside", "Review.", null, default);
+            Assert.IsNull(outside.Problem);
+            Assert.AreEqual("personal", (await host.RuntimeService.GetSessionSpaceAsync(outside.SessionId!))!.SpaceId);
+            Assert.AreEqual("automation-fixture", await ProviderOf(outside.SessionId));
+            var labeled = (await workspace.SnapshotAsync(new(), default)).Sessions.Single(session => session.Id == outside.SessionId);
+            Assert.AreEqual(label.Label!.Id, labeled.Labels?.Single());
+
+            // A direct chat script has no session: its invocation itself gets the space's tools and identity.
+            Assert.IsTrue((await host.SpaceCatalog.UpdateSettingsAsync("personal", settings => settings with
+            {
+                Identity = new SpaceIdentity(Git: new SpaceGitIdentity(Email: "personal@example.test")),
+            })).Succeeded);
+            AutomationScriptRun? invocation = null;
+            runner.Unattended = (call, _) =>
+            {
+                invocation = call;
+                return Task.FromResult(new AutomationScriptOutcome(true, null, null, []));
+            };
+            var script = selected with { Script = "review", ScriptMode = "direct" };
+            var direct = await runner.StartAsync(new(script, source, null, null, null), "direct", "", null, default);
+            Assert.IsNull(direct.Problem);
+            Assert.AreEqual(AutomationRun.Completed, (await direct.Completion!).Status);
+            Assert.IsNotNull(invocation?.Spaces);
+            Assert.AreEqual("personal", invocation.Spaces.SpaceId);
+            Assert.IsTrue(invocation.Spaces.Allows(SpaceResourceKind.Skill, "review"));
+            Assert.IsFalse(invocation.Spaces.Allows(SpaceResourceKind.McpServer, "shop"));
+            Assert.AreEqual("personal@example.test", invocation.Environment?.Get("GIT_AUTHOR_EMAIL"));
 
             // Work started from the window is in the space shown, with a provider of it.
             var shown = "business";

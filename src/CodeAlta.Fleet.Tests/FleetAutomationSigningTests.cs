@@ -104,10 +104,12 @@ public sealed class FleetAutomationSigningTests
         var guarded = FleetAutomationSigning.Sign(devices.Laptop, Version(devices.Node.DeviceId, 5) with { Version = FleetAutomationVersion.VersionFor(autonomy: true) });
         Assert.IsTrue(FleetAutomationVersionDocuments.TryVerify(guarded, list, "org", devices.Node.DeviceId, out var version, out reason), reason);
         Assert.AreEqual(2, version.Version);
-        Assert.ThrowsExactly<ArgumentException>(() => FleetAutomationSigning.Sign(devices.Laptop, Version(devices.Node.DeviceId, 6) with { Version = 4 }));
+        Assert.ThrowsExactly<ArgumentException>(() => FleetAutomationSigning.Sign(devices.Laptop, Version(devices.Node.DeviceId, 6) with { Version = 5 }));
 
         // A version of a pool is of a format of its own, which a machine that reads versions 1 and 2 only refuses rather than run
         // alone what every machine of the pool holds; it names the tags it signs, and nothing else names them.
+        Assert.AreEqual(4, FleetAutomationVersion.VersionFor(autonomy: false, pooled: false, hasSpace: true));
+        Assert.AreEqual(4, FleetAutomationVersion.VersionFor(autonomy: true, pooled: true, hasSpace: true));
         Assert.AreEqual(3, FleetAutomationVersion.VersionFor(autonomy: true, pooled: true));
         Assert.AreEqual(2, FleetAutomationVersion.VersionFor(autonomy: true, pooled: false));
         var pooled = FleetAutomationSigning.Sign(devices.Laptop, Version(devices.Node.DeviceId, 7) with { Version = FleetAutomationVersion.PoolVersion, Tags = ["gpu", "os:linux"] });
@@ -156,7 +158,7 @@ public sealed class FleetAutomationSigningTests
         StringAssert.Contains(FleetAutomationVersionDocuments.Check(Version("node", 1) with { Removed = true }), "holds nothing else");
         Assert.IsNull(FleetAutomationVersionDocuments.Check(Version("node", 1) with { Removed = true, Definition = null }));
         StringAssert.Contains(FleetAutomationVersionDocuments.Check(Version("node", 1) with { Triggers = ["Hourly Now"] }), "short word");
-        StringAssert.Contains(FleetAutomationVersionDocuments.Check(Version("node", 1) with { Version = 4 }), "not known");
+        StringAssert.Contains(FleetAutomationVersionDocuments.Check(Version("node", 1) with { Version = 5 }), "not known");
         StringAssert.Contains(FleetAutomationVersionDocuments.Check(Version("node", 1) with { Definition = null, Sealed = "x", Repository = "github.com/a/b" }), "in clear beside");
     }
 

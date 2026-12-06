@@ -73,6 +73,12 @@ test("a run that waits for the person is taken over from the list, a try lists i
       assert.deepEqual((await page.evaluate(calls) as unknown[])[3], { openTeam: "nightly" });
       assert.equal(await page.evaluate(`document.querySelector('.automation-editor input')?.value`), "Nightly builds");
       assert.equal(await page.evaluate(`document.querySelector('[data-team-automation]')`), null, "taken here, it is no longer offered");
+      assert.deepEqual(await page.evaluate(`[...document.querySelector('#automation-space').options].map(option => [option.value, option.text, option.selected])`), [
+        ["", "Automatic", false], ["removed", "Unavailable space: removed", true], ["default", "Default", false], ["work", "Work", false],
+      ]);
+      await page.evaluate(`const select = document.querySelector('#automation-space'); select.value = 'work'; select.dispatchEvent(new Event('change', { bubbles: true }));`);
+      await page.clickText(".automation-editor .bp6-button", "Save");
+      await page.until(`window.automationsFixture.calls.some(call => JSON.parse(call).space === 'work')`, "saved the chosen space");
       assert.deepEqual(page.problems, []);
     }, options);
   });

@@ -130,6 +130,9 @@ public sealed record AltaAutomation(string Id, string Name, bool Enabled, string
     /// </summary>
     public string? Tier { get; init; }
 
+    /// <summary>The space the automation runs in; null to use its project’s single space or the default space.</summary>
+    public string? Space { get; init; }
+
     /// <summary>Gets the script of the library it runs in place of a prompt; null when it sends its prompt.</summary>
     public string? Script { get; init; }
 
@@ -201,6 +204,9 @@ public sealed record AltaAutomationRequest(string Name, string Prompt)
     /// <c>adaptive</c> or <c>adaptive:&lt;level&gt;</c>; null for a model.
     /// </summary>
     public string? Tier { get; init; }
+
+    /// <summary>The space the automation runs in; null to use its project’s single space or the default space.</summary>
+    public string? Space { get; init; }
 
     /// <summary>Gets the agent prompt it asks for.</summary>
     public string? Agent { get; init; }

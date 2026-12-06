@@ -260,7 +260,7 @@ internal sealed partial class DesktopAutomationPlacement
             var sealedText = await route.SealAsync(new FleetAutomationContent(AutomationConfig.Write(string.Empty, copy), repository), entry.Id, number, machineId, scope,
                 cancellationToken).ConfigureAwait(false);
             // A version of a pool is of a format a machine that does not know pools refuses, rather than run it without the claim of its server.
-            var signed = _sign(new FleetAutomationVersion(FleetAutomationVersion.VersionFor(copy.Autonomy is not null, pooled: true), route.OrganizationId, entry.Id, number, machineId, false,
+            var signed = _sign(new FleetAutomationVersion(FleetAutomationVersion.VersionFor(copy.Autonomy is not null, pooled: true, hasSpace: copy.Space is not null), route.OrganizationId, entry.Id, number, machineId, false,
                 copy.Enabled, TriggerKinds(copy), null, null, sealedText, _deviceId(), string.Empty, DateTimeOffset.UtcNow)
             {
                 Scope = scope, Provider = scope is null ? null : copy.Model.Provider, Tags = tags,

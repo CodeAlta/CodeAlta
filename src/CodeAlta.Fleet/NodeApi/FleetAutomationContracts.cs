@@ -117,6 +117,9 @@ public sealed record FleetAutomationInfo(string Id, string Name, bool Enabled, s
     /// <summary>Gets the folder of its project on the node; null for a chat.</summary>
     public string? Project { get; init; }
 
+    /// <summary>Gets the configured space on the node; null for an automatic selection.</summary>
+    public string? Space { get; init; }
+
     /// <summary>Gets the next time a schedule of it is due on the node; null without one, or while it cannot start.</summary>
     public DateTimeOffset? NextDue { get; init; }
 

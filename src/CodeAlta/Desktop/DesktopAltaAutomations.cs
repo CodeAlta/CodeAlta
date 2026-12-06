@@ -120,6 +120,7 @@ internal sealed class DesktopAltaAutomations(AutomationService automations, Proj
             ScriptAccess = request.Script is null ? null : request.ScriptAccess,
             Sandbox = string.IsNullOrWhiteSpace(request.Sandbox) ? null : request.Sandbox.Trim(),
             Enabled = request.Enabled,
+            Space = request.Space,
             Project = request.StoreInProject ? null : folder,
             Model = model,
             Tier = tier,
@@ -154,6 +155,7 @@ internal sealed class DesktopAltaAutomations(AutomationService automations, Proj
             entry.Definition.Model.Format(), entry.Definition.Agent, [.. entry.Definition.Triggers.Select(AutomationTriggerText.Format)], entry.Problem,
             automations.NextDue(entry.Id), automations.IsRunning(entry.Id), automations.IsAllowed(entry))
             {
+                Space = entry.Definition.Space,
                 Tier = entry.Definition.Tier?.Name,
                 Script = entry.Definition.Script,
                 Autonomy = entry.Definition.Autonomy is { } autonomy

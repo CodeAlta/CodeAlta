@@ -324,15 +324,15 @@ internal sealed partial class NodeAutomations : IFleetNodeAutomations, IAutomati
     internal DateTimeOffset? LastPolicyRefusal { get; private set; }
 
     /// <inheritdoc />
-    public string? Check(AutomationEntry entry, ModelProviderDescriptor provider)
+    public string? Check(AutomationEntry entry, ModelProviderDescriptor provider, string spaceId)
     {
-        var refused = CheckPolicy(entry, provider);
+        var refused = CheckPolicy(entry, provider, spaceId);
         // A policy that refuses runs is a problem of the machine its owner hears of (its health).
         if (refused is not null) LastPolicyRefusal = DateTimeOffset.UtcNow;
         return refused;
     }
 
-    private string? CheckPolicy(AutomationEntry entry, ModelProviderDescriptor provider)
+    private string? CheckPolicy(AutomationEntry entry, ModelProviderDescriptor provider, string spaceId)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(provider);
@@ -357,13 +357,13 @@ internal sealed partial class NodeAutomations : IFleetNodeAutomations, IAutomati
         if (organizationScope && organizationServices.Count == 0)
             return "The automations of the organization run as one of its service identities: an admin turns one on in People and access, and a signer signs it for machines.";
 
-        return CredentialRefusal(entry, provider, null, policy);
+        return CredentialRefusal(entry, provider, spaceId, policy);
     }
 
     // Why a run of an automation may not use a provider by the credential it runs with: one that cannot be told, or a personal plan
     // where account credentials are required (a machine of a team or of the organization, this machine's policy, and, with a space,
     // the signed policy that applies there). An automation no longer known here keeps to account credentials.
-    private string? CredentialRefusal(AutomationEntry? entry, ModelProviderDescriptor provider, string? spaceId, NodeAutomationPolicy? policy = null)
+    private string? CredentialRefusal(AutomationEntry? entry, ModelProviderDescriptor provider, string spaceId, NodeAutomationPolicy? policy = null)
     {
         var kind = CredentialKindOf(provider);
         if (kind == AutomationCredentialKind.Unknown)
@@ -376,7 +376,7 @@ internal sealed partial class NodeAutomations : IFleetNodeAutomations, IAutomati
         policy ??= NodeAutomationPolicy.Load(_fleetRoot);
         if (policy.Problem is not null || policy.Credentials != NodeAutomationPolicy.AnyCredentials)
             return $"The provider '{provider.ProviderId.Value}' runs with a personal plan, and this machine runs automations with account credentials only.";
-        if (spaceId is not null && RulesOf(entry, spaceId)?.AccountCredentials == true)
+        if (RulesOf(entry, spaceId)?.AccountCredentials == true)
             return $"The provider '{provider.ProviderId.Value}' runs with a personal plan, and the policy of the organization runs every automation with account credentials.";
         return null;
     }
@@ -503,15 +503,13 @@ internal sealed partial class NodeAutomations : IFleetNodeAutomations, IAutomati
         if (Policy is null && ServerPolicy is null) return [];
         var now = _options.TimeProvider.GetUtcNow();
         var stopped = new List<string>();
-        IReadOnlyList<SpaceDescriptor>? spaces = null;
         foreach (var run in Engine.Runs(null, 500))
         {
             if (run.Status is not (AutomationRun.Running or AutomationRun.Waiting or AutomationRun.Held or AutomationRun.Queued) || run.SessionId is not { } sessionId) continue;
             if (Engine.Snapshot.Find(run.AutomationId) is not { } entry) continue;
-            // The space of the run, as its runner chose it: the one of its project, the default one otherwise.
-            spaces ??= await _host.SpaceCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
-            var project = entry.ProjectId is { } projectId ? await _host.ProjectCatalog.GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false) : null;
-            var spaceId = SpaceCatalog.ResolveSessionSpace(null, project, spaces);
+            // Enforce the space this session started in, even after the automation or project changes.
+            var session = await _host.RuntimeService.GetSessionSpaceAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            var spaceId = session?.SpaceId ?? entry.Definition.Space ?? SpaceDescriptor.DefaultId;
             if (RulesOf(entry, spaceId)?.MaxSessionMinutes is not { } minutes || now - run.StartedAt <= TimeSpan.FromMinutes(minutes)) continue;
             if (await StopAsync(sessionId, "The policy of the organization stops a run after the longest time of a session.", cancellationToken).ConfigureAwait(false))
                 stopped.Add(sessionId);
@@ -856,6 +854,8 @@ internal sealed partial class NodeAutomations : IFleetNodeAutomations, IAutomati
             if (definitions.Count != 1) throw Invalid("The automation is one table of a configuration file.");
             var definition = definitions[0];
             if (!string.Equals(definition.Id, version.AutomationId, StringComparison.Ordinal)) throw Invalid("The signed version names another automation than its definition.");
+            if (definition.Space is not null && version.Version < FleetAutomationVersion.SpaceVersion)
+                throw Invalid("An automation with a configured space requires a version that supports spaces.");
             if (definition.Enabled != version.Enabled) throw Invalid("The signed version says another state than its definition.");
             // A command of a trigger runs on this machine without anybody to approve it: only its owner writes one here.
             if (definition.Triggers.Any(static trigger => trigger.IsCommand))
@@ -1002,7 +1002,7 @@ internal sealed partial class NodeAutomations : IFleetNodeAutomations, IAutomati
         => new(entry.Id, entry.Definition.Name, entry.Definition.Enabled, entry.Definition.Fingerprint())
         {
             AssignedBy = assignment?.DeviceId, AssignedByName = assignment?.DeviceName, AssignedAt = assignment?.AssignedAt,
-            Project = entry.ProjectPath, NextDue = Engine.NextDue(entry.Id), Running = Engine.IsRunning(entry.Id), Problem = entry.Problem ?? PoolProblem(entry.Id),
+            Space = entry.Definition.Space, Project = entry.ProjectPath, NextDue = Engine.NextDue(entry.Id), Running = Engine.IsRunning(entry.Id), Problem = entry.Problem ?? PoolProblem(entry.Id),
         };
 
     /// <summary>Tells the credential kind a provider runs with on this machine, as the check before a run does.</summary>

@@ -6,7 +6,7 @@ import type { AutomationTriggerItem } from "#neoastra";
 import { locales, translate } from "../localization";
 import { ShellLanguageContext } from "../shellLanguage";
 import { TriggerRow } from "./AutomationEditor";
-import { newTrigger } from "./automations";
+import { emptyForm, inputOf, newTrigger } from "./automations";
 import type { AutomationsHub } from "./automationsHub";
 
 const never = () => assert.fail("rendering must not act");
@@ -17,6 +17,16 @@ function row(trigger: AutomationTriggerItem, change: { chat?: boolean; locale?: 
   return renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale, choice: locale, setLanguage: never } },
     createElement(TriggerRow, { hub, trigger, chat: change.chat ?? false, disabled: false, onChange: never, onRemove: never })));
 }
+
+test("the editor sends only a user automation's selected space and localizes the picker", () => {
+  const form = { ...emptyForm("p"), space: "work" };
+  assert.equal(inputOf(form).space, "work");
+  assert.equal(inputOf({ ...form, storeInProject: true }).space, null);
+  for (const locale of locales.filter(locale => locale !== "en")) {
+    for (const key of ["Space", "Automatic", "Unavailable space: {id}"] as const)
+      assert.notEqual(translate(locale, key, { id: "gone" }), translate("en", key, { id: "gone" }), locale);
+  }
+});
 
 test("a command trigger is written as a command and the folder it runs in", () => {
   const html = row({ ...newTrigger("command"), command: "gh run watch 123 --exit-status", folder: "tools" });

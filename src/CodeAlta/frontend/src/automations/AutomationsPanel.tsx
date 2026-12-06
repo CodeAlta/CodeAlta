@@ -82,15 +82,17 @@ function Timeline({ upcoming, items, now, selected, onSelect }: {
   </section>;
 }
 
-function ScopeTag({ item }: { item: AutomationItem }) {
+function ScopeTag({ item, spaces }: { item: AutomationItem; spaces: readonly Space[] | null }) {
   const { t } = useShellLanguage();
   const chat = item.projectId === null && !item.projectFolder;
-  return <span className="automation-scope" data-kind={chat ? "chat" : "project"} title={chat ? t("Runs as a chat, in no project") : item.projectFolder ?? undefined}>
-    <AppIcon name={chat ? "chat" : "folder"} size={13} /><span>{chat ? t("Chat") : item.projectName ?? item.projectFolder}</span></span>;
+  const space = item.space ? spaces?.find(candidate => candidate.id === item.space)?.name ?? t("Unavailable space: {id}", { id: item.space }) : t("Automatic");
+  return <><span className="automation-scope" data-kind={chat ? "chat" : "project"} title={chat ? t("Runs as a chat, in no project") : item.projectFolder ?? undefined}>
+    <AppIcon name={chat ? "chat" : "folder"} size={13} /><span>{chat ? t("Chat") : item.projectName ?? item.projectFolder}</span></span>
+    <span className="automation-chip"><span>{t("Space: {name}", { name: space })}</span></span></>;
 }
 
-function AutomationCard({ item, paused, selected, busy, now, onSelect, onRun, onEdit, onToggle, onAllow, onStartPlaced, onDuplicate, onDelete }: {
-  item: AutomationItem; paused: boolean; selected: boolean; busy: boolean; now: number;
+function AutomationCard({ item, spaces, paused, selected, busy, now, onSelect, onRun, onEdit, onToggle, onAllow, onStartPlaced, onDuplicate, onDelete }: {
+  item: AutomationItem; spaces: readonly Space[] | null; paused: boolean; selected: boolean; busy: boolean; now: number;
   onSelect: () => void; onRun: () => void; onEdit: () => void; onToggle: (enabled: boolean) => void; onAllow: () => void; onStartPlaced: () => void; onDuplicate: () => void; onDelete: () => void;
 }) {
   const { t, locale } = useShellLanguage();
@@ -124,7 +126,7 @@ function AutomationCard({ item, paused, selected, busy, now, onSelect, onRun, on
     </button>
     {item.triggers.length > 0 && <Switch className="automation-card-switch" checked={item.enabled} disabled={busy} aria-label={t("Enabled")} title={t(item.enabled ? "Enabled" : "Disabled")}
       onChange={event => onToggle(event.currentTarget.checked)} />}
-    <div className="automation-card-meta"><ScopeTag item={item} />
+    <div className="automation-card-meta"><ScopeTag item={item} spaces={spaces} />
       {placed && <span className="automation-chip" title={item.placement?.message ?? undefined}><AppIcon name="server" size={12} /><span>{placed}</span></span>}
       {item.tier && <span className="automation-chip"><span>{sessionTierLabel(item.tier, t)}</span></span>}
       {item.provider && <span className="automation-chip"><ModelIcon modelId={item.model} providerKey={item.provider} size={12} /><span>{item.model ?? item.provider}</span></span>}</div>
@@ -193,8 +195,8 @@ function RunList({ runs, sessions, now, named, busy, onOpen, onTakeOver, machine
   </ul>;
 }
 
-function AutomationDetail({ hub, item, paused, busy, taking, now, sessions, epoch, providers, onRun, onTry, onEdit, onAllow, onOpen, onTakeOver }: {
-  hub: AutomationsHub; item: AutomationItem; paused: boolean; busy: boolean; taking: ReadonlySet<string>; now: number; sessions: ReadonlyMap<string, WorkspaceSession>;
+function AutomationDetail({ hub, item, spaces, paused, busy, taking, now, sessions, epoch, providers, onRun, onTry, onEdit, onAllow, onOpen, onTakeOver }: {
+  hub: AutomationsHub; item: AutomationItem; spaces: readonly Space[] | null; paused: boolean; busy: boolean; taking: ReadonlySet<string>; now: number; sessions: ReadonlyMap<string, WorkspaceSession>;
   epoch: string | null | undefined; providers: readonly RunProvider[];
   onRun: () => void; onTry: () => void; onEdit: () => void; onAllow: () => void; onOpen: (sessionId: string, projectId: string | null) => void;
   onTakeOver: (run: AutomationRunItem) => void;
@@ -222,7 +224,7 @@ function AutomationDetail({ hub, item, paused, busy, taking, now, sessions, epoc
   return <section className="automation-detail" aria-label={item.name}>
     <header>
       <span className="automation-card-glyph" data-file-tone={triggerTone(item.triggers[0]?.type)}><TriggerIcon type={item.triggers[0]?.type} size={20} /></span>
-      <div><h3>{item.name}</h3><ScopeTag item={item} /></div>
+      <div><h3>{item.name}</h3><ScopeTag item={item} spaces={spaces} /></div>
       <Button intent="primary" disabled={busy || !!item.problem} loading={busy} icon={<AppIcon name="play" size={14} />} onClick={onRun}>{t("Run now")}</Button>
       {/* A try of an automation with autonomy makes none of the calls it would make by itself: it records them on its run. */}
       <Button icon={<AppIcon name="edit" size={14} />} onClick={onEdit}>{t("Edit")}</Button>
@@ -446,7 +448,7 @@ export function AutomationsPanel({ hub, projects, sessions, projectId, providers
                   aria-label={t("Search automations")} onChange={event => setQuery(event.target.value)} />
               </div>
               {shown.length === 0 ? <p className="automation-empty">{t("No automation matches.")}</p>
-                : <ul className="automation-cards">{shown.map(item => <AutomationCard key={item.id} item={item} paused={state.paused} selected={item.id === selected}
+                : <ul className="automation-cards">{shown.map(item => <AutomationCard key={item.id} item={item} spaces={spaces} paused={state.paused} selected={item.id === selected}
                     busy={busy.has(item.id)} now={now} onSelect={() => setSelected(item.id === selected ? null : item.id)} onRun={() => void run(item.id)}
                     onEdit={() => setEditing(formOf(item))} onToggle={enabled => void toggle(item, enabled)} onAllow={() => void allow(item)}
                     onStartPlaced={() => void startPlaced(item)} onDuplicate={() => create({ ...formOf(item), id: null, name: t("{name} (copy)", { name: item.name }) })} onDelete={() => setDeleting(item)} />)}</ul>}
@@ -464,7 +466,7 @@ export function AutomationsPanel({ hub, projects, sessions, projectId, providers
       </div>
       {state.items.length > 0 && <aside className="automations-side">
         {current
-          ? <AutomationDetail hub={hub} item={current} paused={state.paused} busy={busy.has(current.id)} taking={busy} now={now} sessions={byId} epoch={epoch} providers={providers}
+          ? <AutomationDetail hub={hub} item={current} spaces={spaces} paused={state.paused} busy={busy.has(current.id)} taking={busy} now={now} sessions={byId} epoch={epoch} providers={providers}
               onRun={() => void run(current.id)} onTry={() => void dryRun(current.id)} onEdit={() => setEditing(formOf(current))} onAllow={() => void allow(current)}
               onOpen={onOpenSession} onTakeOver={run => void takeOver(run)} />
           : <section className="automation-detail" aria-label={t("Recent runs")}>

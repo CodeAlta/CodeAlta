@@ -198,7 +198,7 @@ public sealed class NodeAutomationTests
 
         // The device loses the permission to give automations: what it gave stops running, and it cannot give more.
         fixture.Fleet.Service.TrustedDevices.SetPermissions(fixture.ViewerIdentity.DeviceId, DevicePermissions.View | DevicePermissions.Start);
-        StringAssert.Contains(fixture.Node.Automations.Check(fixture.Node.Automations.Engine.Snapshot.Find(Id)!, new CodeAlta.Agent.ModelProviderDescriptor(new("scripted"), "Scripted")),
+        StringAssert.Contains(fixture.Node.Automations.Check(fixture.Node.Automations.Engine.Snapshot.Find(Id)!, new CodeAlta.Agent.ModelProviderDescriptor(new("scripted"), "Scripted"), "default"),
             "may no longer give automations");
         var forbidden = await Assert.ThrowsExactlyAsync<FleetException>(() => client.PutAutomationAsync(fixture.Signed(Definition("Again", "x"), 3), cancellationToken: token));
         Assert.AreEqual(FleetErrorCodes.Forbidden, forbidden.Error.Code);
@@ -410,10 +410,16 @@ public sealed class NodeAutomationTests
         await using var fixture = await AutomationFixture.StartAsync(root, provider, clock, token);
         var machine = await fixture.PairAsync(DevicePermissions.View | DevicePermissions.Start | DevicePermissions.Automate, token);
         await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
-        await client.PutAutomationAsync(fixture.Signed(Definition("Long", "Work a while."), 1), cancellationToken: token);
+        var definition = Definition("Long", "Work a while.") + "\nspace = \"work\"";
+        var assigned = await client.PutAutomationAsync(fixture.Signed(definition, 1, format: FleetAutomationVersion.SpaceVersion), cancellationToken: token);
+        Assert.AreEqual("work", assigned.Space);
+        var missing = await client.RunAutomationAsync(Id, cancellationToken: token);
+        Assert.AreEqual((AutomationRun.Failed, null), (missing.Status, missing.SessionId));
+        StringAssert.Contains(missing.Message, "space 'work' does not exist on this machine");
+        Assert.IsTrue((await fixture.Node.Host.SpaceCatalog.CreateAsync("Work", cancellationToken: token)).Succeeded);
         var policy = FleetPolicyState.Empty with { Number = 1, LastHash = "h1", Rules = new FleetPolicyRules(MaxSessionMinutes: 1) };
         var automations = fixture.Node.Automations!;
-        automations.Policy = new FleetPolicyGuard(fixture.Fleet.DeviceId, () => [new FleetPolicySource("https://fleet.example", policy, null, static _ => true)]);
+        automations.Policy = new FleetPolicyGuard(fixture.Fleet.DeviceId, () => [new FleetPolicySource("https://fleet.example", policy, null, static space => space == "work")]);
 
         async Task<string> RunUnderWayAsync()
         {
@@ -529,12 +535,12 @@ public sealed class NodeAutomationTests
         // The run checks the signature again: a version stored without one, or whose signature was changed, does not run.
         var entry = fixture.Node.Automations.Engine.Snapshot.Find(Id)!;
         var provider = new CodeAlta.Agent.ModelProviderDescriptor(new("scripted"), "Scripted");
-        Assert.IsNull(fixture.Node.Automations.Check(entry, provider));
+        Assert.IsNull(fixture.Node.Automations.Check(entry, provider, "default"));
         var file = Path.Combine(fixture.Node.Host.CatalogOptions.FleetRoot, NodeAutomations.AssignmentsFileName);
         var kept = File.ReadAllText(file);
         File.WriteAllText(file, kept.Replace("\"sig\": \"", "\"sig\": \"AAAA", StringComparison.Ordinal));
         await using (var restarted = new NodeAutomations(fixture.Node.Host, new NodeAutomationOptions { WatchRepositories = false }) { DeviceId = fixture.Fleet.DeviceId })
-            StringAssert.Contains(restarted.Check(entry, provider), "signature of this automation no longer holds");
+            StringAssert.Contains(restarted.Check(entry, provider, "default"), "signature of this automation no longer holds");
     }
 
     [TestMethod]
@@ -622,9 +628,9 @@ public sealed class NodeAutomationTests
         }
 
         /// <summary>The parameters of automations.put with a version of the automation the viewer signed for the node.</summary>
-        public FleetAutomationPutParams Signed(string definition, long number, string? repository = null, DeviceIdentity? signer = null, string? machine = null)
+        public FleetAutomationPutParams Signed(string definition, long number, string? repository = null, DeviceIdentity? signer = null, string? machine = null, int format = FleetAutomationVersion.CurrentVersion)
         {
-            var version = new FleetAutomationVersion(FleetAutomationVersion.CurrentVersion, null, Id, number, machine ?? Fleet.DeviceId, false, true, ["hourly"], definition,
+            var version = new FleetAutomationVersion(format, null, Id, number, machine ?? Fleet.DeviceId, false, true, ["hourly"], definition,
                 repository, null, string.Empty, string.Empty, DateTimeOffset.UtcNow);
             return new FleetAutomationPutParams(definition, repository) { Signed = CodeAlta.Fleet.Server.FleetAutomationSigning.Sign(signer ?? ViewerIdentity, version) };
         }

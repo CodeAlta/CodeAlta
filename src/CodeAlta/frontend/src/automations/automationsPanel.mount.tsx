@@ -4,6 +4,7 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AutomationItem, AutomationRunItem } from "#neoastra";
+import { defaultSpace } from "../spaces/spaces";
 import { ShellLanguageContext } from "../shellLanguage";
 import { AutomationsPanel } from "./AutomationsPanel";
 import type { AutomationsHub, AutomationsState } from "./automationsHub";
@@ -14,7 +15,7 @@ document.documentElement.dataset.theme = "dark";
 const calls: string[] = [];
 const item: AutomationItem = {
   id: "0199f4c2-6d1e-7c3a-b5f0-2f9c8e4a1d77", name: "Incident diagnosis", enabled: true, prompt: "Diagnose the incident of the shop.", projectId: null, projectName: null,
-  projectFolder: null, storeProjectId: null, file: "C:/Users/me/.alta/config.toml", provider: null, model: null, effort: null, tier: null, agent: null, permissionMode: null,
+  projectFolder: null, space: "removed", storeProjectId: null, file: "C:/Users/me/.alta/config.toml", provider: null, model: null, effort: null, tier: null, agent: null, permissionMode: null,
   reviewBeforeCommit: null, sandbox: null, catchUp: false, triggers: [], problem: null, nextRunAt: null, running: true, lastRun: null, repository: null, watchProblem: null,
   allowed: true, script: null, scriptArguments: null, scriptMode: null, scriptAccess: null, options: null, runsOn: null, runsOnTags: null, maxRuns: null, notify: null, placement: null, publishTo: null,
   autonomy: { allowedTools: ["k8s_get_deployment", "k8s_restart_pod"], maxCallsPerHour: 3, approvalTimeout: 30, onTimeout: "stop", approvers: "oncall", onCall: null,
@@ -44,10 +45,11 @@ const hub = {
     : [{ linkId: "link-1", id: "nightly", machineId: "box", machineName: "Build box", name: "Nightly builds", scope: "team:infra", scopeName: "Infra" }],
   openTeamAutomation: async (team: { id: string }) => {
     calls.push(JSON.stringify({ openTeam: team.id }));
-    state = { ...state, items: [...state.items, { ...item, id: "nightly", name: "Nightly builds", autonomy: null, runsOn: "box", publishTo: "team:infra" }] };
+    state = { ...state, items: [...state.items, { ...item, id: "nightly", name: "Nightly builds", provider: "gateway", autonomy: null, runsOn: "box", publishTo: "team:infra" }] };
     for (const listener of listeners) listener();
     return { ok: true, id: "nightly", message: null };
   },
+  save: async (input: AutomationItem) => { calls.push(JSON.stringify({ space: input.space })); return { ok: true, id: input.id }; },
   scripts: async () => [], triggerTypes: async () => [], publishTargets: async () => [{ scope: "team:infra", name: "Infra" }],
   preview: async () => ({ ok: true, message: null, times: [] }),
   takeOver: async (id: string, runId: string) => {
@@ -62,7 +64,7 @@ function Fixture() {
   const [width, setWidth] = useState(1600);
   Object.assign(window, { automationsFixture: { calls, setWidth } });
   return <div className="ide-shell" style={{ width, height: "100%" }}>
-    <AutomationsPanel hub={hub} projects={[]} sessions={[]} projectId={null} providers={[]} epoch={null} visible
+    <AutomationsPanel hub={hub} spaces={[defaultSpace, { ...defaultSpace, id: "work", name: "Work", isDefault: false }]} projects={[]} sessions={[]} projectId={null} providers={[]} epoch={null} visible
       onActivate={() => { }} onOpenSession={(sessionId) => calls.push(JSON.stringify({ open: sessionId }))} />
   </div>;
 }

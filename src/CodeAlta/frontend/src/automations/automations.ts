@@ -235,6 +235,7 @@ export type AutomationForm = Readonly<{
   writes: boolean;
   /** The project it runs in; null for a chat. */
   projectId: string | null;
+  space: string | null;
   /** Whether it is written in the configuration of its project rather than of the user. */
   storeInProject: boolean;
   provider: string; model: string; effort: string; agent: string; catchUp: boolean;
@@ -293,14 +294,14 @@ export const toolNames = (text: string): readonly string[] => [...new Set(text.s
 
 /** The form of a new automation, in a project or as a chat. */
 export function emptyForm(projectId: string | null): AutomationForm {
-  return { id: null, name: "", enabled: true, prompt: "", script: "", scriptArguments: "", withoutModel: false, writes: false, projectId, storeInProject: false, provider: "", model: "", effort: "", tier: "", agent: "", catchUp: false,
+  return { id: null, name: "", enabled: true, prompt: "", script: "", scriptArguments: "", withoutModel: false, writes: false, projectId, space: null, storeInProject: false, provider: "", model: "", effort: "", tier: "", agent: "", catchUp: false,
     permissionMode: "", reviewBeforeCommit: null, sandbox: "", options: null, runsOn: null, runsOnTags: null, maxRuns: null, notify: "", publishTo: null, triggers: [], autonomy: null };
 }
 
 /** The form of an automation that exists. */
 export function formOf(item: AutomationItem): AutomationForm {
   return { id: item.id, name: item.name, enabled: item.enabled, prompt: item.prompt, script: item.script ?? "", scriptArguments: item.scriptArguments ?? "",
-    withoutModel: item.scriptMode === "direct", writes: item.scriptMode === "direct" && item.scriptAccess === "write", projectId: item.projectId, storeInProject: item.storeProjectId !== null,
+    withoutModel: item.scriptMode === "direct", writes: item.scriptMode === "direct" && item.scriptAccess === "write", projectId: item.projectId, space: item.space ?? null, storeInProject: item.storeProjectId !== null,
     provider: item.provider ?? "", model: item.model ?? "", effort: item.effort ?? "", tier: item.tier ?? "", agent: item.agent ?? "", catchUp: item.catchUp,
     permissionMode: item.permissionMode ?? "", reviewBeforeCommit: item.reviewBeforeCommit, sandbox: item.sandbox ?? "", options: storedSessionOptions(item.options),
     runsOn: item.runsOn ?? null, runsOnTags: item.runsOnTags ?? null, maxRuns: item.maxRuns ?? null, notify: notifyOf(item.notify), publishTo: item.publishTo ?? null, ...item.label ? { label: item.label } : {}, triggers: item.triggers,
@@ -417,7 +418,7 @@ export function inputOf(form: AutomationForm): AutomationInput {
   return { id: form.id, name: form.name.trim(), enabled: form.enabled, prompt: script ? "" : form.prompt, script: script || null,
     scriptArguments: script ? form.scriptArguments.trim() || null : null,
     // A script without a model runs alone: what it may do is said here, and read only otherwise.
-    scriptMode: script && form.withoutModel ? "direct" : null, scriptAccess: script && form.withoutModel && form.writes ? "write" : null, projectId: form.projectId,
+    scriptMode: script && form.withoutModel ? "direct" : null, scriptAccess: script && form.withoutModel && form.writes ? "write" : null, projectId: form.projectId, space: form.storeInProject ? null : form.space,
     provider: provider || null, model: model || null, effort: model && form.effort ? form.effort : null, tier: tier || null, agent: form.agent.trim() || null,
     permissionMode: form.permissionMode.trim() || null, reviewBeforeCommit: form.reviewBeforeCommit, sandbox: form.sandbox.trim() || null,
     options: storedSessionOptions(form.options),

@@ -608,6 +608,9 @@ internal sealed record AutomationDefinition(string Id, string Name)
     /// <summary>In the configuration of the user only: the folder of the project it runs in. Without one it runs as a chat.</summary>
     public string? Project { get; init; }
 
+    /// <summary>The space the automation runs in; null to use its project’s single space or the default space.</summary>
+    public string? Space { get; init; }
+
     /// <summary>The longest name of a machine kept.</summary>
     internal const int MaximumMachineLength = 128;
 
@@ -773,6 +776,8 @@ internal sealed record AutomationDefinition(string Id, string Name)
         if (Environment is not null) text += "\nenvironment\n" + Environment;
         // Nor without autonomy.
         if (Autonomy is not null) text += "\nautonomy\n" + Autonomy.Key;
+        // Separate explicit spaces from the legacy fingerprint (which starts with the name), not with a suffix a prompt could contain.
+        if (Space is not null) text = "\0space:" + Space + "\0" + text;
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
 

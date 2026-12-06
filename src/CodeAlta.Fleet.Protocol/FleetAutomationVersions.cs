@@ -76,6 +76,12 @@ public sealed record FleetAutomationVersion(
     /// <returns><see cref="PoolVersion"/> for a pool, else as <see cref="VersionFor(bool)"/>.</returns>
     public static int VersionFor(bool autonomy, bool pooled) => pooled ? PoolVersion : VersionFor(autonomy);
 
+    /// <summary>A version with an explicit run space: older machines must not run it in their default space.</summary>
+    public const int SpaceVersion = 4;
+
+    /// <summary>Gets the least format version that enforces every requirement of this definition.</summary>
+    public static int VersionFor(bool autonomy, bool pooled, bool hasSpace) => hasSpace ? SpaceVersion : VersionFor(autonomy, pooled);
+
     /// <summary>The most tags a version of a pool names.</summary>
     public const int MaxTags = 8;
 
@@ -221,11 +227,11 @@ public static class FleetAutomationVersionDocuments
     public static string? Check(FleetAutomationVersion version)
     {
         ArgumentNullException.ThrowIfNull(version);
-        if (version.Version is not (FleetAutomationVersion.CurrentVersion or FleetAutomationVersion.AutonomyVersion or FleetAutomationVersion.PoolVersion))
+        if (version.Version is not (FleetAutomationVersion.CurrentVersion or FleetAutomationVersion.AutonomyVersion or FleetAutomationVersion.PoolVersion or FleetAutomationVersion.SpaceVersion))
             return $"version {version.Version.ToString(CultureInfo.InvariantCulture)} of the format is not known";
         if (version.Tags is { } tags)
         {
-            if (version.Version != FleetAutomationVersion.PoolVersion) return $"a version given to a pool is of version {FleetAutomationVersion.PoolVersion} of the format";
+            if (version.Version < FleetAutomationVersion.PoolVersion) return $"a version given to a pool is of version {FleetAutomationVersion.PoolVersion} of the format";
             if (version.OrganizationId is null) return "a version given to a pool goes through a server, which claims its runs";
             if (tags.Count is 0 or > FleetAutomationVersion.MaxTags || tags.Any(static tag => !IsTag(tag)) || tags.Distinct(StringComparer.OrdinalIgnoreCase).Count() != tags.Count)
                 return $"a version given to a pool names 1 to {FleetAutomationVersion.MaxTags} tags, each letters, digits, -, _, . and :";

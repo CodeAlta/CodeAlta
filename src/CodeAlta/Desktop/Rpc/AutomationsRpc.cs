@@ -527,6 +527,7 @@ internal sealed class AutomationsService
                 ScriptMode = definition.ScriptMode,
                 ScriptAccess = definition.ScriptAccess,
                 Options = SessionOptionsChoice.Of(definition.SessionOptions),
+                Space = definition.Space,
                 RunsOn = definition.RunsOn,
                 RunsOnTags = definition.RunsOnTags,
                 MaxRuns = definition.MaxRuns,
@@ -682,6 +683,7 @@ internal sealed class AutomationsService
             PermissionMode = Blank(input.PermissionMode),
             ReviewBeforeCommit = input.ReviewBeforeCommit,
             Sandbox = Blank(input.Sandbox),
+            Space = input.Space,
             RunsOn = Blank(input.RunsOn),
             RunsOnTags = input.RunsOnTags is { Count: > 0 } tags ? [.. tags.Select(static tag => tag?.Trim() ?? string.Empty)] : null,
             MaxRuns = input.MaxRuns,
@@ -926,6 +928,9 @@ internal sealed record AutomationItem(string Id, string Name, bool Enabled, stri
 
     /// <summary>The paired machine it runs on (its device id); null when it runs on this computer.</summary>
     public string? RunsOn { get; init; }
+
+    /// <summary>The space the automation runs in; null to use its project’s single space or the default space.</summary>
+    public string? Space { get; init; }
 
     /// <summary>The tags of the machines it runs on (a pool); null when it runs on this computer or on one machine.</summary>
     public IReadOnlyList<string>? RunsOnTags { get; init; }
@@ -1210,6 +1215,9 @@ internal sealed record AutomationInput(string? Id, string Name, bool Enabled, st
 
     /// <summary>The paired machine it runs on (its device id); null to run it on this computer. Only for an automation of the user.</summary>
     public string? RunsOn { get; init; }
+
+    /// <summary>The space the automation runs in; null to use its project’s single space or the default space.</summary>
+    public string? Space { get; init; }
 
     /// <summary>The tags of the machines it runs on, in place of <see cref="RunsOn"/>; null for none. Only for an automation of the user.</summary>
     public IReadOnlyList<string>? RunsOnTags { get; init; }

@@ -47,7 +47,7 @@ public sealed class AutomationServerTests
         // Offline, the machine gets the newer version when it connects again; the same or an older one is refused.
         await connection.DisposeAsync();
         await WaitOfflineAsync(fixture, node.DeviceId);
-        var second = Sign(owner, Version(organization, node.DeviceId, 2) with { Enabled = false });
+        var second = Sign(owner, Version(organization, node.DeviceId, 2) with { Version = FleetAutomationVersion.SpaceVersion, Enabled = false });
         Assert.AreEqual(HttpStatusCode.OK, (await fixture.SendAsync(owner, HttpMethod.Put, $"/api/v1/automations/{Id}", new PutAutomationRequest(second))).Status);
         var again = await fixture.SendAsync(owner, HttpMethod.Put, $"/api/v1/automations/{Id}", new PutAutomationRequest(second));
         Assert.AreEqual((HttpStatusCode.Conflict, "automation.conflict"), (again.Status, again.Code));

@@ -1,5 +1,6 @@
 // English source keys; translations in es, fr, de, ja, zh-CN order.
 export const automationPlacementMessages = {
+  "Unavailable space: {id}": ["Espacio no disponible: {id}", "Espace indisponible : {id}", "Nicht verfügbarer Bereich: {id}", "利用できないスペース: {id}", "不可用的空间：{id}"],
   "Runs on": ["Se ejecuta en", "S’exécute sur", "Läuft auf", "実行場所", "运行于"],
   "Publish to": ["Publicar para", "Publier pour", "Veröffentlichen für", "公開先", "发布给"],
   "Unavailable team or organization": ["Equipo u organización no disponible", "Équipe ou organisation indisponible", "Team oder Organisation nicht verfügbar",

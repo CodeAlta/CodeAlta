@@ -161,6 +161,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         command.Add("sandbox=", "The sandbox it runs in: a profile, or `off`. Defaults to what the settings give.", value => options.Sandbox = value);
         command.Add("trigger=", "A trigger; repeat the option for several. Without one the automation is run by hand.", value => { if (value is not null) options.Triggers.Add(value); });
         command.Add("project=", "The project it runs in: id, slug or path. Defaults to the caller's project.", value => options.Project = value);
+        command.Add("space=", "Run in this space id (user configuration only). Without it, use the project’s single space or the default.", value => options.Space = value);
         command.Add("chat", "Run as a chat, in no project.", value => options.Chat = value is not null);
         command.Add("store=", "Where it is written: `user` (default, the configuration of the user) or `project` (the .alta/config.toml of its project, shared with the repository).", value => options.Store = value);
         command.Add("model=", "Model ref `provider[:model][@effort]`. Defaults to the default provider and its first model.", value => options.Model = value);
@@ -593,6 +594,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             ScriptAccess = scriptAccess == "read" ? null : scriptAccess,
             Sandbox = NormalizeOptionalText(options.Sandbox),
             ProjectId = projectId,
+            Space = options.Space,
             StoreInProject = store == "project",
             Model = NormalizeOptionalText(options.Model),
             Tier = tier?.Name,
@@ -722,6 +724,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         runsIn = automation.ProjectId is null ? "chat" : "project",
         projectId = automation.ProjectId,
         projectPath = automation.ProjectPath,
+        space = automation.Space,
         triggers = automation.Triggers,
         model = automation.Model,
         tier = automation.Tier,
@@ -778,6 +781,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         public string? Model { get; set; }
 
+        public string? Space { get; set; }
         public string? Tier { get; set; }
 
         public string? Agent { get; set; }

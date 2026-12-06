@@ -190,13 +190,13 @@ export function AutomationEditor({ hub, initial, projects, providers, spaces = n
   const machineProviders = form.runsOn ? machineRunProviders(machine) : null;
   const runProviders = machineProviders ?? providers;
   const elsewhere = placedElsewhere(form);
-  // An automation runs in the space of its project when it is in one, else in the default space: the host reads its catalogs there.
+  const spaceId = form.space ?? (spaces ? unattendedSessionSpace(spaces, project?.id ?? null) : null);
   const api = useMemo(() => {
-    const base = epoch ? sessionSettingsApi(epoch, project?.id ?? null, project?.path ?? null, null) : null;
+    const base = epoch ? sessionSettingsApi(epoch, project?.id ?? null, project?.path ?? null, spaceId) : null;
     if (base && form.runsOn && machine && machineProviders) return onMachine(base, form.runsOn, machine);
     // The tiers of models are those of this computer, in the space of its runs: placed elsewhere, the form offers none.
-    return base && { ...base, tiers: elsewhere ? null : { epoch: epoch!, spaceId: spaces ? unattendedSessionSpace(spaces, project?.id ?? null) : null } };
-  }, [epoch, project?.id, project?.path, form.runsOn, machine, elsewhere, spaces]);
+    return base && elsewhere ? { ...base, tiers: null } : base;
+  }, [epoch, project?.id, project?.path, form.runsOn, machine, elsewhere, spaceId]);
   const settings = sessionSettingsOf(form);
   const choices = useSessionSettingsChoices(api, runProviders, null, settings);
   const [kind, setKind] = useState<"prompt" | "script">(initial.script ? "script" : "prompt");
@@ -281,8 +281,17 @@ export function AutomationEditor({ hub, initial, projects, providers, spaces = n
               {projects.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
             </HTMLSelect>
           </FormGroup>
+          {!form.storeInProject && <FormGroup label={t("Space")} labelFor="automation-space">
+            <HTMLSelect id="automation-space" fill value={form.space ?? ""} disabled={busy}
+              onChange={event => edit({ space: event.target.value || null, agent: "" })}>
+              <option value="">{t("Automatic")}</option>
+              {form.space && !spaces?.some(candidate => candidate.id === form.space) &&
+                <option value={form.space}>{t("Unavailable space: {id}", { id: form.space })}</option>}
+              {spaces?.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+            </HTMLSelect>
+          </FormGroup>}
           {project && <FormGroup label={t("Stored in")}>
-            <SegmentedControl size="small" value={form.storeInProject ? "project" : "user"} disabled={busy} onValueChange={value => edit({ storeInProject: value === "project" })}
+            <SegmentedControl size="small" value={form.storeInProject ? "project" : "user"} disabled={busy} onValueChange={value => edit({ storeInProject: value === "project", space: value === "project" ? null : form.space })}
               options={[{ value: "user", label: t("My configuration") }, { value: "project", label: t("The project") }]} />
           </FormGroup>}
           {/* Another machine, or the machines with some tags, run it while this computer is closed; always shown, so that it is found. */}

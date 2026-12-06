@@ -102,6 +102,7 @@ internal static class AutomationConfig
         if (definition.Prompt.Length > AutomationDefinition.MaximumPromptLength) return $"The prompt of an automation has at most {AutomationDefinition.MaximumPromptLength} characters.";
         if (definition.Prompt.Any(static character => char.IsControl(character) && character is not ('\n' or '\t')) || !IsWellFormed(definition.Prompt))
             return "The prompt of an automation is plain text.";
+        if (definition.Space is { } space && !SpaceDescriptor.IsValidId(space)) return $"'{space}' is not the identifier of a space.";
         if (definition.Project is { } project && (project.Length is 0 or > 4096 || project.Any(char.IsControl))) return "The project of an automation is the path of its folder.";
         if (definition.RunsOn is { } machine && (machine.Length is 0 or > AutomationDefinition.MaximumMachineLength || machine.Any(static character => char.IsControl(character) || char.IsWhiteSpace(character))))
             return "The machine an automation runs on is the id of a paired machine.";
@@ -295,7 +296,7 @@ internal static class AutomationConfig
             || !TryText(table, "publish_to", out var publishTo, out problem) || !TryText(table, "script_mode", out var scriptMode, out problem)
             || !TryText(table, "script_access", out var scriptAccess, out problem) || !TryText(table, "time_zone", out var timeZone, out problem)
             || !TryText(table, "tier", out var tierName, out problem) || !TryText(table, "notify", out var notify, out problem)
-            || !TryText(table, "label", out var label, out problem)) return false;
+            || !TryText(table, "label", out var label, out problem) || !TryText(table, "space", out var space, out problem)) return false;
         int? maxRuns = null;
         if (table.TryGetValue("max_runs", out var maxRunsValue))
         {
@@ -368,6 +369,7 @@ internal static class AutomationConfig
             ScriptArguments = Blank(scriptArguments),
             ScriptMode = Blank(scriptMode)?.ToLowerInvariant(),
             ScriptAccess = Blank(scriptAccess)?.ToLowerInvariant(),
+            Space = space,
             // The folder a project automation runs in is the one of its file.
             Project = source.IsGlobal ? Blank(project) : null,
             // Only an automation of the user is placed on another machine; one a device assigned here runs here.
@@ -399,6 +401,7 @@ internal static class AutomationConfig
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(source);
+        if (!source.IsGlobal && definition.Space is not null) return "Only an automation in your own configuration can choose its space.";
         // Edits and commands without a sandbox, with nobody to approve them, are what the user says in their own file only.
         if (!source.IsGlobal && definition is { IsDirect: true, ScriptAccess: AutomationDefinition.WriteAccess }
             && (definition.Sandbox is null || string.Equals(definition.Sandbox, "off", StringComparison.OrdinalIgnoreCase)))
@@ -631,6 +634,7 @@ internal static class AutomationConfig
         builder.Append("enabled = ").Append(definition.Enabled ? "true" : "false").Append(newline);
         // A folder of Windows is written with the slashes every system reads, which need no escape.
         if (definition.Project is { } project) builder.Append("project = ").Append(Quote(OperatingSystem.IsWindows() ? project.Replace('\\', '/') : project)).Append(newline);
+        if (definition.Space is { } space) builder.Append("space = ").Append(Quote(space)).Append(newline);
         if (definition.RunsOn is { } machine) builder.Append("runs_on = ").Append(Quote(machine)).Append(newline);
         if (definition.RunsOnTags is { } tags) builder.Append("runs_on = { tags = [").Append(string.Join(", ", tags.Select(Quote))).Append("] }").Append(newline);
         if (definition.MaxRuns is { } maxRuns) builder.Append("max_runs = ").Append(maxRuns.ToString(CultureInfo.InvariantCulture)).Append(newline);

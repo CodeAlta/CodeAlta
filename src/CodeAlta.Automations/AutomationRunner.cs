@@ -82,8 +82,9 @@ internal interface IAutomationRunGate
     /// <summary>Whether a run may start here with a provider.</summary>
     /// <param name="entry">The automation.</param>
     /// <param name="provider">The provider the run would start with.</param>
+    /// <param name="spaceId">The space of the run.</param>
     /// <returns>Why the run may not start; null when it may.</returns>
-    string? Check(AutomationEntry entry, ModelProviderDescriptor provider);
+    string? Check(AutomationEntry entry, ModelProviderDescriptor provider, string spaceId);
 
     /// <summary>
     /// Whether a run may start in its space with a provider and a model, once both are known: what the work in that space must
@@ -460,9 +461,10 @@ internal sealed class AutomationRunner : IAutomationRunner
             }
 
             var definition = entry.Definition;
-            // Nothing of the window decides where a run goes: the space of its project when the project is in
-            // exactly one, the default space otherwise.
-            var spaceId = SpaceCatalog.ResolveSessionSpace(null, project, await _host.SpaceCatalog.LoadAsync(cancellationToken).ConfigureAwait(false));
+            var spaces = await _host.SpaceCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
+            if (definition.Space is { } selected && !spaces.Any(space => space.Id == selected))
+                return Refuse(MissingSpace(selected));
+            var spaceId = definition.Space ?? SpaceCatalog.ResolveSessionSpace(null, project, spaces);
             // A run starts with a provider of its space: the one the automation names, which must be there, else the
             // default provider of the configuration when it is, else the first enabled provider of the space.
             var inSpace = new SpaceFilter(new CachedSpaceAssignments(new CodeAltaConfigStore(_host.CatalogOptions)).Current(), spaceId);
@@ -514,7 +516,7 @@ internal sealed class AutomationRunner : IAutomationRunner
             }
 
             // What the host itself requires of a run (a node: its policy, the credential kind), before anything is created.
-            if (_gate?.Check(entry, provider) is { } refused) return Refuse(refused);
+            if (_gate?.Check(entry, provider, spaceId) is { } refused) return Refuse(refused);
             // An environment admits the run before anything is created: its rules, then its approval, which may wait.
             EnvironmentAdmission? admitted = null;
             if (definition.Environment is { } environment)
@@ -569,7 +571,7 @@ internal sealed class AutomationRunner : IAutomationRunner
             cancellationToken.ThrowIfCancellationRequested();
             // What the host requires is checked again after the admissions that may wait (an approval, a budget, a seat): a stop of
             // the kill switch that came meanwhile reaches the run before anything is created.
-            if (_gate?.Check(entry, provider) is { } stopped) return Refuse(stopped);
+            if (_gate?.Check(entry, provider, spaceId) is { } stopped) return Refuse(stopped);
             // The host keeps a bounded number of pending commands: a prompt that would be refused starts no session.
             if (!_host.Commands.HasCapacity) return Refuse(NoCapacity);
             // The tools the policy turns off are off from the creation of the session, as for a session started from another device.
@@ -591,6 +593,9 @@ internal sealed class AutomationRunner : IAutomationRunner
             SessionViewDescriptor session;
             try
             {
+                // Admissions can wait for a person. Do not let a space deleted meanwhile resolve to default at creation.
+                if (definition.Space is not null && await _host.SpaceCatalog.GetAsync(spaceId, cancellationToken).ConfigureAwait(false) is null)
+                    throw new InvalidOperationException(MissingSpace(spaceId));
                 session = await _host.Commands.CreateDraftSessionAsync(project, provider, SessionTitle(definition.Name, detail), new AltaActorProvenance
                 {
                     Kind = AltaActorProvenance.AutomationKind,
@@ -692,6 +697,7 @@ internal sealed class AutomationRunner : IAutomationRunner
             if (seated) _gate?.ReleaseSeat(runId);
         }
 
+        static string MissingSpace(string id) => $"The configured space '{id}' does not exist on this machine.";
         static AutomationStart Refuse(string problem) => new(null, problem, null);
     }
 

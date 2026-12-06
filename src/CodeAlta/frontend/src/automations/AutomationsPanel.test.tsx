@@ -14,7 +14,7 @@ const never = () => assert.fail("rendering must not act");
 const trigger = (type: string, change: Partial<AutomationTriggerItem> = {}): AutomationTriggerItem =>
   ({ type, minute: 0, every: 1, at: [], days: [], expression: null, event: "opened", authors: "trusted", command: null, folder: null, integration: null, source: null, ...change });
 const item = (id: string, change: Partial<AutomationItem> = {}): AutomationItem => ({
-  id, name: `Automation ${id}`, enabled: true, prompt: "Do the thing.", projectId: "p", projectName: "Alpha", projectFolder: "/p", storeProjectId: null, file: "/home/config.toml",
+  id, name: `Automation ${id}`, enabled: true, prompt: "Do the thing.", projectId: "p", projectName: "Alpha", projectFolder: "/p", storeProjectId: null, space: null, file: "/home/config.toml",
   provider: null, model: null, effort: null, tier: null, agent: null, permissionMode: null, reviewBeforeCommit: null, sandbox: null, catchUp: false, triggers: [], problem: null, nextRunAt: null, running: false, lastRun: null, repository: null, watchProblem: null, allowed: true, script: null, scriptArguments: null, scriptMode: null, scriptAccess: null, options: null, runsOn: null, runsOnTags: null, maxRuns: null, notify: null, publishTo: null, placement: null, autonomy: null, ...change,
 });
 const run = (id: string, change: Partial<AutomationRunItem> = {}): AutomationRunItem =>
@@ -61,7 +61,7 @@ test("without automations the tab invites to write one, in every language; templ
 test("a card says what starts its automation, where it runs and what it waits for", () => {
   const html = render({ items: [
     item("daily", { name: "Morning", triggers: [trigger("daily", { at: ["09:00"] })], nextRunAt: new Date(Date.now() + 3 * 3600_000 + 60_000).toISOString(), provider: "codex", model: "gpt" }),
-    item("chat", { name: "Brief", projectId: null, projectName: null, projectFolder: null, triggers: [] }),
+    item("chat", { name: "Brief", space: "deleted", projectId: null, projectName: null, projectFolder: null, triggers: [] }),
     item("event", { name: "Review", triggers: [trigger("pull_request")], repository: "org/repo" }),
     item("blind", { name: "Triage", triggers: [trigger("issue")], watchProblem: "GitHub asks to sign in." }),
     item("off", { name: "Off", enabled: false, triggers: [trigger("hourly")] }),
@@ -75,6 +75,8 @@ test("a card says what starts its automation, where it runs and what it waits fo
   assert.match(daily, /automation-card-switch"><input[^>]*aria-label="Enabled"[^>]*checked=""/);
   // A chat that is run by hand: no switch, since it has no trigger to turn off.
   assert.match(chat, /Manual[\s\S]*data-kind="chat"[\s\S]*<span>Chat<\/span>[\s\S]*Run it when you need it/);
+  assert.match(daily, /Space: Automatic/);
+  assert.match(chat, /Unavailable space: deleted/);
   assert.doesNotMatch(chat, /automation-card-switch/);
   assert.match(event, /When a pull request is opened[\s\S]*class="automation-card-state"[^>]*>Watches org\/repo</);
   // What keeps a trigger from seeing its repository is said in place of what it waits for; it still runs by hand.
