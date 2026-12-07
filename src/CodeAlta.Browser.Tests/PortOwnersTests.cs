@@ -1,3 +1,4 @@
+using CodeAlta.Core.Processes;
 using CodeAlta.Plugin.Browser;
 
 namespace CodeAlta.Browser.Tests;
@@ -42,16 +43,16 @@ public sealed class PortOwnersTests
     [TestMethod]
     public void TheListeningSocketsOfLsof_AreReadWithTheirAddresses()
     {
-        var listeners = SystemPortOwners.ParseLsof(LsofOutput.ReplaceLineEndings("\n"));
+        var listeners = PortListeners.ParseLsof(LsofOutput.ReplaceLineEndings("\n"));
         CollectionAssert.AreEqual(new[]
         {
             new PortListener(662, "*", 59351), new PortListener(10196, "127.0.0.1", 8780), new PortListener(18445, "[::1]", 42050),
             new PortListener(25722, "127.0.0.1", 9741), new PortListener(25722, "[::1]", 9741), new PortListener(30228, "*", 9500),
             new PortListener(31000, "192.168.1.20", 5173),
         }, listeners.ToArray());
-        Assert.IsNull(SystemPortOwners.SplitAddress("*:x"));
-        Assert.IsNull(SystemPortOwners.SplitAddress("127.0.0.1:0"));
-        Assert.AreEqual(("[::]", 3000), SystemPortOwners.SplitAddress("[::]:3000"));
+        Assert.IsNull(PortListeners.SplitAddress("*:x"));
+        Assert.IsNull(PortListeners.SplitAddress("127.0.0.1:0"));
+        Assert.AreEqual(("[::]", 3000), PortListeners.SplitAddress("[::]:3000"));
     }
 
     [TestMethod]
@@ -59,20 +60,20 @@ public sealed class PortOwnersTests
     {
         foreach (var host in new[] { "localhost", "127.0.0.1", "[::1]", "127.0.0.2" })
         {
-            foreach (var any in new[] { "*", "0.0.0.0", "[::]" }) Assert.IsTrue(SystemPortOwners.Reaches(any, host), $"{any} for {host}");
-            Assert.IsFalse(SystemPortOwners.Reaches("192.168.1.20", host), $"an address of the network only, for {host}");
-            Assert.IsFalse(SystemPortOwners.Reaches("10.0.0.5", host), host);
+            foreach (var any in new[] { "*", "0.0.0.0", "[::]" }) Assert.IsTrue(PortListeners.Reaches(any, host), $"{any} for {host}");
+            Assert.IsFalse(PortListeners.Reaches("192.168.1.20", host), $"an address of the network only, for {host}");
+            Assert.IsFalse(PortListeners.Reaches("10.0.0.5", host), host);
         }
 
-        Assert.IsTrue(SystemPortOwners.Reaches("127.0.0.1", "localhost"));
-        Assert.IsTrue(SystemPortOwners.Reaches("[::1]", "localhost"));
-        Assert.IsTrue(SystemPortOwners.Reaches("127.0.0.1", "127.0.0.1"));
-        Assert.IsTrue(SystemPortOwners.Reaches("[::1]", "[::1]"));
-        Assert.IsTrue(SystemPortOwners.Reaches("[::ffff:127.0.0.1]", "127.0.0.1"));
-        Assert.IsFalse(SystemPortOwners.Reaches("127.0.0.1", "[::1]"));
-        Assert.IsFalse(SystemPortOwners.Reaches("[::1]", "127.0.0.1"));
-        Assert.IsFalse(SystemPortOwners.Reaches("127.0.0.2", "localhost"));
-        Assert.IsFalse(SystemPortOwners.Reaches("127.0.0.2", "127.0.0.1"));
+        Assert.IsTrue(PortListeners.Reaches("127.0.0.1", "localhost"));
+        Assert.IsTrue(PortListeners.Reaches("[::1]", "localhost"));
+        Assert.IsTrue(PortListeners.Reaches("127.0.0.1", "127.0.0.1"));
+        Assert.IsTrue(PortListeners.Reaches("[::1]", "[::1]"));
+        Assert.IsTrue(PortListeners.Reaches("[::ffff:127.0.0.1]", "127.0.0.1"));
+        Assert.IsFalse(PortListeners.Reaches("127.0.0.1", "[::1]"));
+        Assert.IsFalse(PortListeners.Reaches("[::1]", "127.0.0.1"));
+        Assert.IsFalse(PortListeners.Reaches("127.0.0.2", "localhost"));
+        Assert.IsFalse(PortListeners.Reaches("127.0.0.2", "127.0.0.1"));
     }
 
     [TestMethod]
@@ -81,21 +82,21 @@ public sealed class PortOwnersTests
         const int Own = 1;
         // A server of the project on an address of the network, and another program on the loopback, on the same port.
         PortListener[] shared = [new(100, "192.168.1.20", 5173), new(200, "127.0.0.1", 5173)];
-        Assert.AreEqual(200, SystemPortOwners.OwnerOf(shared, "localhost", 5173, Own));
-        Assert.AreEqual(200, SystemPortOwners.OwnerOf(shared, "127.0.0.1", 5173, Own));
-        Assert.IsNull(SystemPortOwners.OwnerOf(shared, "[::1]", 5173, Own), "nothing listens on ::1");
-        Assert.IsNull(SystemPortOwners.OwnerOf([new PortListener(100, "192.168.1.20", 5173)], "localhost", 5173, Own), "a page of the loopback never reaches it");
+        Assert.AreEqual(200, PortListeners.OwnerOf(shared, "localhost", 5173, Own));
+        Assert.AreEqual(200, PortListeners.OwnerOf(shared, "127.0.0.1", 5173, Own));
+        Assert.IsNull(PortListeners.OwnerOf(shared, "[::1]", 5173, Own), "nothing listens on ::1");
+        Assert.IsNull(PortListeners.OwnerOf([new PortListener(100, "192.168.1.20", 5173)], "localhost", 5173, Own), "a page of the loopback never reaches it");
 
         // One process on both loopbacks is the owner; two processes where the page could connect are none.
-        Assert.AreEqual(300, SystemPortOwners.OwnerOf([new PortListener(300, "127.0.0.1", 3000), new PortListener(300, "[::1]", 3000)], "localhost", 3000, Own));
-        Assert.IsNull(SystemPortOwners.OwnerOf([new PortListener(300, "127.0.0.1", 3000), new PortListener(400, "[::1]", 3000)], "localhost", 3000, Own));
-        Assert.AreEqual(400, SystemPortOwners.OwnerOf([new PortListener(300, "127.0.0.1", 3000), new PortListener(400, "[::1]", 3000)], "[::1]", 3000, Own));
-        Assert.IsNull(SystemPortOwners.OwnerOf([new PortListener(300, "*", 3000), new PortListener(400, "127.0.0.1", 3000)], "127.0.0.1", 3000, Own));
-        Assert.IsNull(SystemPortOwners.OwnerOf([new PortListener(300, "*", 3000)], "localhost", 3001, Own), "another port");
+        Assert.AreEqual(300, PortListeners.OwnerOf([new PortListener(300, "127.0.0.1", 3000), new PortListener(300, "[::1]", 3000)], "localhost", 3000, Own));
+        Assert.IsNull(PortListeners.OwnerOf([new PortListener(300, "127.0.0.1", 3000), new PortListener(400, "[::1]", 3000)], "localhost", 3000, Own));
+        Assert.AreEqual(400, PortListeners.OwnerOf([new PortListener(300, "127.0.0.1", 3000), new PortListener(400, "[::1]", 3000)], "[::1]", 3000, Own));
+        Assert.IsNull(PortListeners.OwnerOf([new PortListener(300, "*", 3000), new PortListener(400, "127.0.0.1", 3000)], "127.0.0.1", 3000, Own));
+        Assert.IsNull(PortListeners.OwnerOf([new PortListener(300, "*", 3000)], "localhost", 3001, Own), "another port");
 
         // CodeAlta itself is never the server of a page of a project, and with it there, nothing is.
-        Assert.IsNull(SystemPortOwners.OwnerOf([new PortListener(Own, "127.0.0.1", 3000)], "localhost", 3000, Own));
-        Assert.IsNull(SystemPortOwners.OwnerOf([new PortListener(Own, "*", 3000), new PortListener(300, "[::1]", 3000)], "[::1]", 3000, Own));
+        Assert.IsNull(PortListeners.OwnerOf([new PortListener(Own, "127.0.0.1", 3000)], "localhost", 3000, Own));
+        Assert.IsNull(PortListeners.OwnerOf([new PortListener(Own, "*", 3000), new PortListener(300, "[::1]", 3000)], "[::1]", 3000, Own));
     }
 
     [TestMethod]
@@ -176,15 +177,15 @@ public sealed class PortOwnersTests
     [TestMethod]
     public void TheListeningSocketsOfNetstat_AreReadWhateverTheLanguageOfWindows()
     {
-        var listeners = SystemPortOwners.ParseNetstat(NetstatOutput.ReplaceLineEndings("\r\n"));
+        var listeners = PortListeners.ParseNetstat(NetstatOutput.ReplaceLineEndings("\r\n"));
         CollectionAssert.AreEqual(new[]
         {
             new PortListener(1060, "0.0.0.0", 135), new PortListener(12345, "127.0.0.1", 5173), new PortListener(4711, "192.168.1.20", 5173),
             new PortListener(1060, "[::]", 135), new PortListener(12345, "[::1]", 5173), new PortListener(777, "[fe80::1%12]", 7680),
             new PortListener(5150, "0.0.0.0", 3000),
         }, listeners.ToArray());
-        Assert.AreEqual(12345, SystemPortOwners.OwnerOf(listeners, "localhost", 5173, 1), "the server of both loopbacks, not the one of the network");
-        Assert.AreEqual(5150, SystemPortOwners.OwnerOf(listeners, "127.0.0.1", 3000, 1));
+        Assert.AreEqual(12345, PortListeners.OwnerOf(listeners, "localhost", 5173, 1), "the server of both loopbacks, not the one of the network");
+        Assert.AreEqual(5150, PortListeners.OwnerOf(listeners, "127.0.0.1", 3000, 1));
     }
 
     [TestMethod]

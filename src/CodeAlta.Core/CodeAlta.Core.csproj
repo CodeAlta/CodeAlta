@@ -20,5 +20,6 @@
     <InternalsVisibleTo Include="CodeAlta.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Desktop.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Node.Tests" />
+    <InternalsVisibleTo Include="CodeAlta.Browser.Tests" />
   </ItemGroup>
 </Project>
