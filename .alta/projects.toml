@@ -8,4 +8,4 @@ path = "src/CodeAlta.Catalog/BuiltinSkills/artifact-slides/samples/codealta-pres
 path = "src/CodeAlta.Catalog/BuiltinSkills/artifact-slides/samples/quarterly-review"
 
 [artifacts.meridian-design-system]
-path = "src/CodeAlta.Catalog/BuiltinSkills/artifact-design-system/samples/meridian-design-system"
+path = "src/CodeAlta.Catalog/BuiltinSkills/artifact-design-system/samples/meridian"
