@@ -221,10 +221,22 @@ internal sealed partial class BuiltInAltaCommandContributor
             return AltaExitCodes.ServiceUnavailable;
         }
 
+        // A sandboxed session shows what is in the checkout it works in, or what it keeps apart, and only as the preview
+        // of the session: a tab of the window and a browser are driven outside its sandbox. What is elsewhere is to it
+        // what a reference that names nothing is: this command does not say what is there.
+        var sandbox = await AltaSandboxGate.OfCallerAsync(context).ConfigureAwait(false);
+        if (sandbox is not null)
+        {
+            if (context.Services.Get<SessionPreviews>() is null)
+                return PermissionDenied(context, "sandbox.refused", AltaSandboxGate.Refusal(sandbox, "show an artifact in the window or in a browser of this computer"));
+            (view, server, browser) = (null, null, false);
+        }
+
         // A plain HTML file is no artifact: the window shows it as a page of its own, when it is a file of a project, and
         // a host without a window keeps it as a preview of the session. One that is not is what any reference that names
         // nothing is: this command does not say what files exist elsewhere.
         if ((view is not null || server is null) && !browser && PlainDocumentOf(context, reference) is { } document
+            && (sandbox is null || IsOwnFolder(await ArtifactCallerAsync(context).ConfigureAwait(false), Path.GetDirectoryName(document)!))
             && await ProjectOfDocumentAsync(context, document).ConfigureAwait(false) is { } holder)
         {
             if (view is not null)
@@ -257,8 +269,9 @@ internal sealed partial class BuiltInAltaCommandContributor
             return AltaExitCodes.Success;
         }
 
-        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
+        if (sandbox is not null && !IsOwnFolder(caller, target.Folder)) return ArtifactNotFound(context, reference!.Trim());
         var read = ManifestOf(target.Folder);
         var record = ArtifactRecord(context, "alta.artifact.opened", target, read);
         if (view is not null && !(browser && server is not null))
@@ -344,6 +357,14 @@ internal sealed partial class BuiltInAltaCommandContributor
         AltaJsonlWriter.WriteRecord(context.Stdout, record);
         return AltaExitCodes.Success;
     }
+
+    // Whether a folder is in the checkout the caller works in, or among what its session keeps apart: what a sandboxed
+    // session reaches. Where the caller works comes from the host, never from the command (ArtifactCallerAsync).
+    private static bool IsOwnFolder(ArtifactCaller caller, string folder)
+        => (caller.CheckoutRoot is { } checkout && IsInsideFolder(folder, checkout)) || (caller.ScratchRoot is { } scratch && IsInsideFolder(folder, scratch));
+
+    private static int ArtifactNotFound(AltaCommandContext context, string reference)
+        => NotFound(context, "artifact.notFound", $"No artifact has the id, the key or the folder '{reference}'. List them with `alta artifact list --all`.");
 
     // What a session showed is kept as its preview, for the people who follow it from another computer: a plain document
     // when it is one a page may load. Nothing is kept on a host that keeps none, nor for a command no session calls.
@@ -991,7 +1012,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         return named.Length switch
         {
             1 => (named[0], caller, AltaExitCodes.Success),
-            0 => (null, caller, NotFound(context, "artifact.notFound", $"No artifact has the id, the key or the folder '{text}'. List them with `alta artifact list --all`.")),
+            0 => (null, caller, ArtifactNotFound(context, text)),
             _ => (null, caller, UsageError(context, "usage.ambiguousArtifact",
                 $"Several artifacts are named '{text}': {string.Join(", ", named.Select(static target => target.Project?.Id ?? target.Folder))}. Use the project id or the path of the folder.", commandPath)),
         };

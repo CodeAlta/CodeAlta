@@ -52,7 +52,7 @@ public sealed partial class AltaSpaceCommandsTests
     private const string PageInput = """{ "format": "html", "content": "<!doctype html><title>Q4</title><h1>Q4</h1>" }""";
 
     [TestMethod]
-    public async Task Artifact_CommandsExistWhereTheServiceIs_AndASandboxGetsNone()
+    public async Task Artifact_CommandsExistWhereTheServiceIs_AndASandboxGetsOnlyTheOneThatShows()
     {
         using var fixture = await Fixture.CreateAsync(artifacts: true);
         var tools = (await fixture.RunAsync("tool", "list")).Stdout;
@@ -60,8 +60,9 @@ public sealed partial class AltaSpaceCommandsTests
         {
             Assert.IsTrue((await fixture.RunAsync(["artifact", .. leaf, "--help"])).IsHelp, string.Join(' ', leaf));
             StringAssert.Contains(tools, $"artifact {string.Join(' ', leaf)}");
-            // Outside the sandbox of a session, with the rights of the user: a sandboxed session runs none of them yet.
-            Assert.IsFalse(AltaSandboxGate.Allows($"alta artifact {string.Join(' ', leaf)}"), string.Join(' ', leaf));
+            // Outside the sandbox of a session, with the rights of the user: a sandboxed session runs none of them yet, but
+            // `open`, which keeps it to the folder it works in and to the preview of its session.
+            Assert.AreEqual(leaf is ["open"], AltaSandboxGate.Allows($"alta artifact {string.Join(' ', leaf)}"), string.Join(' ', leaf));
         }
 
         Assert.IsTrue(AltaCommandRegistryOptions.CliBuiltInRoots.Contains("artifact"));
@@ -671,6 +672,55 @@ public sealed partial class AltaSpaceCommandsTests
         var window = desktop.Single(await desktop.OkAsync(["artifact", "open", copy], caller: agent), "alta.artifact.opened");
         Assert.IsFalse(window.TryGetProperty("preview", out _));
         Assert.AreEqual(1, desktop.Previews.Of("session-2").Count);
+    }
+
+    [TestMethod]
+    public async Task Artifact_ASandboxedSession_ShowsWhatIsInItsOwnCheckout_AsAPreviewOnly()
+    {
+        // A desktop, with a window and a browser: a sandboxed session drives neither.
+        using var fixture = await Fixture.CreateAsync(artifacts: true, browser: true, previews: true, sandboxed: true);
+        await using var server = fixture.Browser!;
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var fabrikam = await fixture.AddProjectAsync("fabrikam");
+        var own = fixture.Single(await fixture.OkAsync(["artifact", "create", "report", "--type", "page", "--project", contoso.Slug, "--title", "Q4 report", "--stdin"], stdin: PageInput),
+            "alta.artifact.created").GetProperty("path").GetString()!;
+        var elsewhere = fixture.Single(await fixture.OkAsync(["artifact", "create", "plan", "--type", "page", "--project", fabrikam.Slug, "--stdin"], stdin: PageInput),
+            "alta.artifact.created").GetProperty("path").GetString()!;
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+
+        foreach (var arguments in new[] { new[] { "artifact", "open", own }, ["artifact", "open", own, "--browser"] })
+        {
+            var opened = fixture.Single(await fixture.OkAsync(arguments, caller: session), "alta.artifact.opened");
+            Assert.AreEqual(("preview", fixture.Previews!.Of("session-1").Single().Id), (opened.GetProperty("shownIn").GetString(), opened.GetProperty("preview").GetString()));
+            Assert.IsFalse(opened.TryGetProperty("url", out _));
+        }
+
+        var plain = Path.Combine(contoso.ProjectPath, "notes.html");
+        File.WriteAllText(plain, "<h1>Notes</h1>");
+        Assert.AreEqual("preview", fixture.Single(await fixture.OkAsync(["artifact", "open", plain], caller: session), "alta.artifact.opened").GetProperty("shownIn").GetString());
+        Assert.AreEqual((0, 0, 2), (fixture.ArtifactView.Shown.Count, fixture.Launched.Count, fixture.Previews!.Of("session-1").Count));
+
+        // What is in another folder is to it what a reference that names nothing is: nothing says it is there, and nothing is kept.
+        var outside = Path.Combine(fabrikam.ProjectPath, "notes.html");
+        File.WriteAllText(outside, "<h1>Elsewhere</h1>");
+        foreach (var reference in new[] { elsewhere, outside, Path.Combine(fabrikam.ProjectPath, "none.html") })
+        {
+            var refused = await fixture.RunAsync(["artifact", "open", reference], session);
+            Assert.AreEqual((AltaExitCodes.NotFound, "artifact.notFound"), (refused.ExitCode, fixture.Single(refused, "alta.error").GetProperty("code").GetString()), reference);
+        }
+
+        Assert.AreEqual(2, fixture.Previews.Of("session-1").Count);
+        // The user, who is not sandboxed, is shown the same artifacts in the window.
+        Assert.AreEqual("window", fixture.Single(await fixture.OkAsync("artifact", "open", elsewhere), "alta.artifact.opened").GetProperty("shownIn").GetString());
+
+        // On a host that keeps no preview, a sandboxed session has nothing to show with.
+        using var windowOnly = await Fixture.CreateAsync(artifacts: true, sandboxed: true);
+        var project = await windowOnly.AddProjectAsync("contoso");
+        var made = windowOnly.Single(await windowOnly.OkAsync(["artifact", "create", "report", "--type", "page", "--project", project.Slug, "--stdin"], stdin: PageInput), "alta.artifact.created")
+            .GetProperty("path").GetString()!;
+        var denied = await windowOnly.RunAsync(["artifact", "open", made], new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = project.Id });
+        Assert.AreEqual((AltaExitCodes.PolicyDenied, "sandbox.refused"), (denied.ExitCode, windowOnly.Single(denied, "alta.error").GetProperty("code").GetString()));
+        Assert.AreEqual(0, windowOnly.ArtifactView.Shown.Count);
     }
 
     [TestMethod]
