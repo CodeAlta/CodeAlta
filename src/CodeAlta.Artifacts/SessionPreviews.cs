@@ -2,23 +2,42 @@ using System.Security.Cryptography;
 
 namespace CodeAlta.Artifacts;
 
-/// <summary>What a session showed its user: an artifact, or a plain document of a project.</summary>
+/// <summary>A web app a session showed: the server one of its background jobs runs on the loopback of this computer.</summary>
+/// <param name="Scheme"><c>http</c> or <c>https</c>.</param>
+/// <param name="Host">The host the session named: <c>localhost</c> or an address of the loopback.</param>
+/// <param name="Port">The port the server listens on.</param>
+/// <param name="Entry">The path and the query the app starts at, from <c>/</c>.</param>
+/// <param name="JobId">The background job that served the port when the session showed it.</param>
+public sealed record SessionWebApp(string Scheme, string Host, int Port, string Entry, string JobId)
+{
+    /// <summary>The longest path and query an app starts at.</summary>
+    public const int MaximumEntryLength = 2048;
+
+    /// <summary>Gets the origin of the app, as a browser of this computer names it: <c>http://localhost:5173</c>.</summary>
+    public string Origin => $"{Scheme}://{(Host.Contains(':', StringComparison.Ordinal) ? $"[{Host}]" : Host)}:{Port.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+}
+
+/// <summary>What a session showed its user: an artifact, a plain document of a project, or a web app.</summary>
 /// <param name="Id">The id of the preview: 128 random bits in hexadecimal.</param>
 /// <param name="SessionId">The session that showed it.</param>
-/// <param name="Folder">The folder of the artifact, or the one of the plain document.</param>
+/// <param name="Folder">The folder of the artifact, or the one of the plain document; empty for a web app.</param>
 /// <param name="Document">The name of the plain document; null for an artifact.</param>
 /// <param name="Title">What it is called.</param>
 /// <param name="ShownAt">When the session showed it last.</param>
 /// <param name="PhysicalFolder">Where the folder really was when the session showed it, every link followed.</param>
 public sealed record SessionPreview(string Id, string SessionId, string Folder, string? Document, string Title, DateTimeOffset ShownAt, string PhysicalFolder)
 {
+    /// <summary>Gets the web app the preview is; null for the files of a folder.</summary>
+    public SessionWebApp? WebApp { get; init; }
+
     /// <summary>
     /// Tells whether the folder is still the one the session showed: a folder that leads elsewhere since (it, or a folder
-    /// above it, became a link) is not what was shown, and nothing of it is given.
+    /// above it, became a link) is not what was shown, and nothing of it is given. A web app has no folder.
     /// </summary>
     /// <returns><see langword="true"/> when it is.</returns>
     public bool IsStillThere()
     {
+        if (WebApp is not null) return false;
         try
         {
             return string.Equals(CodeAlta.Core.IO.PhysicalPath.Resolve(Folder), PhysicalFolder, StringComparison.Ordinal);
@@ -77,15 +96,40 @@ public sealed class SessionPreviews
         var physical = CodeAlta.Core.IO.PhysicalPath.Resolve(full);
         lock (_gate)
         {
-            var known = _previews.FindIndex(preview => preview.SessionId == sessionId && preview.Folder == full && preview.Document == document);
-            var shown = new SessionPreview(known >= 0 ? _previews[known].Id : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)), sessionId, full, document, title,
-                _time.GetUtcNow(), physical);
-            if (known >= 0) _previews.RemoveAt(known);
-            _previews.Add(shown);
-            while (_previews.Count(preview => preview.SessionId == sessionId) > MaximumPerSession) _previews.RemoveAt(_previews.FindIndex(preview => preview.SessionId == sessionId));
-            if (_previews.Count > Maximum) _previews.RemoveRange(0, _previews.Count - Maximum);
-            return shown;
+            var known = _previews.FindIndex(preview => preview.SessionId == sessionId && preview.WebApp is null && preview.Folder == full && preview.Document == document);
+            return Keep(known, new SessionPreview(known >= 0 ? _previews[known].Id : NewId(), sessionId, full, document, title, _time.GetUtcNow(), physical));
         }
+    }
+
+    /// <summary>Records a web app a session showed.</summary>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="app">The app.</param>
+    /// <param name="title">What it is called.</param>
+    /// <returns>The preview: the one the session already had of that server, or a new one.</returns>
+    /// <exception cref="ArgumentException">A value is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="app"/> is null.</exception>
+    public SessionPreview ShowWebApp(string sessionId, SessionWebApp app, string title)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(sessionId);
+        ArgumentNullException.ThrowIfNull(app);
+        ArgumentException.ThrowIfNullOrEmpty(title);
+        lock (_gate)
+        {
+            var known = _previews.FindIndex(preview => preview.SessionId == sessionId && preview.WebApp?.Origin == app.Origin);
+            return Keep(known, new SessionPreview(known >= 0 ? _previews[known].Id : NewId(), sessionId, "", null, title, _time.GetUtcNow(), "") { WebApp = app });
+        }
+    }
+
+    private static string NewId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+
+    // Puts a preview last, in the place of the one it renews, and drops the oldest beyond the limits. Under the gate.
+    private SessionPreview Keep(int known, SessionPreview shown)
+    {
+        if (known >= 0) _previews.RemoveAt(known);
+        _previews.Add(shown);
+        while (_previews.Count(preview => preview.SessionId == shown.SessionId) > MaximumPerSession) _previews.RemoveAt(_previews.FindIndex(preview => preview.SessionId == shown.SessionId));
+        if (_previews.Count > Maximum) _previews.RemoveRange(0, _previews.Count - Maximum);
+        return shown;
     }
 
     /// <summary>Lists what a session showed, the last first.</summary>

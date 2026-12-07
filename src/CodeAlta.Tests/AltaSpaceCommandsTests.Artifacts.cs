@@ -624,6 +624,86 @@ public sealed partial class AltaSpaceCommandsTests
     }
 
     [TestMethod]
+    public async Task Artifact_AWebApp_IsShownFromTheServerOfAJobOfItsSession_AndFromNothingElse()
+    {
+        var token = TestContext.CancellationToken;
+        using var node = await Fixture.CreateAsync(artifacts: true, window: false, previews: true, jobs: true);
+        var contoso = await node.AddProjectAsync("contoso");
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+        var port = FreeLoopbackPort();
+        // The server of the session: a program its background job runs, which listens on the loopback.
+        var listen = OperatingSystem.IsWindows()
+            ? $"$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, {port}); $l.Start(); Start-Sleep -Seconds 300"
+            : $"python3 -c \"import socket, time; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', {port})); s.listen(5); time.sleep(300)\"";
+        var job = node.Jobs!.Start(new CodeAlta.Orchestration.Jobs.SessionJobRequest { SessionId = "session-1", Command = listen, Folder = contoso.ProjectPath }).Job!;
+        // Another program of this computer that listens: no job of the session started it.
+        using var other = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        other.Start();
+        var otherPort = ((System.Net.IPEndPoint)other.LocalEndpoint).Port;
+        try
+        {
+            var deadline = DateTime.UtcNow + TestTime.Seconds(30);
+            while ((await CodeAlta.Core.Processes.PortListeners.ListAsync(port, token)).Count == 0)
+            {
+                if (node.Jobs.Get(job.Id)?.State != CodeAlta.Orchestration.Jobs.SessionJobState.Running)
+                    Assert.Inconclusive("The listener of the test did not start here: " + node.Jobs.ReadOutput(job.Id)?.Text);
+                if (DateTime.UtcNow > deadline) Assert.Inconclusive("This computer does not tell who listens on a port (lsof or netstat).");
+                await Task.Delay(100, token);
+            }
+
+            var opened = node.Single(await node.OkAsync(["artifact", "open", $"http://localhost:{port}/admin?tab=2#top"], caller: session), "alta.artifact.opened");
+            var kept = node.Previews!.Of("session-1").Single();
+            Assert.AreEqual(("preview", kept.Id, job.Id, $"http://localhost:{port}/admin?tab=2"),
+                (opened.GetProperty("shownIn").GetString(), opened.GetProperty("preview").GetString(), opened.GetProperty("job").GetString(), opened.GetProperty("address").GetString()));
+            Assert.AreEqual(new CodeAlta.Artifacts.SessionWebApp("http", "localhost", port, "/admin?tab=2", job.Id), kept.WebApp);
+            Assert.AreEqual(($"localhost:{port}/admin?tab=2", "", false), (kept.Title, kept.Folder, kept.IsStillThere()));
+            // Shown again at another page, it is the same preview: a page opened elsewhere goes on.
+            var again = node.Single(await node.OkAsync(["artifact", "open", $"http://localhost:{port}/"], caller: session), "alta.artifact.opened");
+            Assert.AreEqual(kept.Id, again.GetProperty("preview").GetString());
+            Assert.AreEqual(($"localhost:{port}", "/"), (node.Previews.Of("session-1").Single().Title, node.Previews.Of("session-1").Single().WebApp!.Entry));
+
+            // What no job of the session serves is not shown: a program of the computer, the server of another session,
+            // a port nothing listens on.
+            foreach (var (address, caller) in new[]
+            {
+                ($"http://localhost:{otherPort}/", session),
+                ($"http://localhost:{port}/", new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = contoso.Id }),
+                ($"http://localhost:{FreeLoopbackPort()}/", session),
+            })
+            {
+                await node.FailsWithAsync(AltaExitCodes.NotFound, "preview.noJob", ["artifact", "open", address], caller: caller);
+            }
+
+            // Only the loopback of this computer, by an address without a user.
+            foreach (var address in new[] { "http://example.com/", "https://192.168.1.20:5173/", $"http://user:secret@localhost:{port}/" })
+                await node.FailsWithAsync(AltaExitCodes.Usage, "preview.notLoopback", ["artifact", "open", address], caller: session);
+            // A preview belongs to a session: a command no session calls shows no web app.
+            await node.FailsAsync(AltaExitCodes.ServiceUnavailable, "view.unavailable", "artifact", "open", $"http://localhost:{port}/");
+            Assert.AreEqual(1, node.Previews.Of("session-1").Count);
+
+            // A sandboxed session shows none, on any system.
+            using var sandboxed = await Fixture.CreateAsync(artifacts: true, window: false, previews: true, jobs: true, sandboxed: true);
+            var refused = await sandboxed.FailsWithAsync(AltaExitCodes.PolicyDenied, "sandbox.refused", ["artifact", "open", $"http://localhost:{port}/"], caller: session);
+            StringAssert.Contains(refused.GetProperty("message").GetString(), "without a sandbox");
+            await sandboxed.Jobs!.DisposeAsync();
+        }
+        finally
+        {
+            await node.Jobs.CancelAsync(job.Id, cancellationToken: CancellationToken.None);
+            await node.Jobs.DisposeAsync();
+        }
+    }
+
+    public TestContext TestContext { get; set; } = null!;
+
+    private static int FreeLoopbackPort()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    [TestMethod]
     public async Task Artifact_WhatASessionShows_IsKeptAsItsPreview_ForWhoFollowsItFromAnotherComputer()
     {
         // A machine with neither a window nor a browser: the preview of the session is how the artifact is shown.

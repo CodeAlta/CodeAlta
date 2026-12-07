@@ -619,6 +619,9 @@ public sealed partial class AltaSpaceCommandsTests
         /// <summary>What the sessions showed, kept for the people who follow them from another computer.</summary>
         public CodeAlta.Artifacts.SessionPreviews? Previews { get; private set; }
 
+        /// <summary>The background jobs of the sessions, when the fixture has some.</summary>
+        public CodeAlta.Orchestration.Jobs.SessionJobService? Jobs { get; private set; }
+
         /// <summary>Stands for a drive a plugin brings: it keeps every revision, and gives an address for each artifact.</summary>
         public MemoryDrive Drive { get; } = new();
 
@@ -634,7 +637,7 @@ public sealed partial class AltaSpaceCommandsTests
         private AltaCommandDispatcher Dispatcher { get; set; } = null!;
 
         public static Task<Fixture> CreateAsync(bool spaces = true, bool view = true, bool sessions = false, bool artifacts = false, bool window = true, bool browser = false,
-            bool previews = false, bool sandboxed = false)
+            bool previews = false, bool sandboxed = false, bool jobs = false)
         {
             var root = Path.Combine(Path.GetTempPath(), "CodeAlta.AltaSpaceCommandsTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(root, "home"));
@@ -661,6 +664,8 @@ public sealed partial class AltaSpaceCommandsTests
                 if (window) services.Add<IAltaArtifactView>(fixture.ArtifactView);
                 if (browser) services.Add(fixture.Browser = new CodeAlta.Artifacts.ArtifactBrowserServer { Launcher = address => { fixture.Launched.Add(address); return true; } });
                 if (previews) services.Add(fixture.Previews = new CodeAlta.Artifacts.SessionPreviews());
+                // The background jobs of the sessions, whose servers a session shows as web apps.
+                if (jobs) services.Add(fixture.Jobs = new CodeAlta.Orchestration.Jobs.SessionJobService());
                 // Every session that calls is sandboxed, as a host tells it.
                 if (sandboxed) services.Add(new AltaSandboxedSessions((_, _) => Task.FromResult<AltaSessionSandbox?>(new AltaSessionSandbox("workspace", []))));
                 // The sessions as a host tells them, with the worktree each works in: what says where a session writes.

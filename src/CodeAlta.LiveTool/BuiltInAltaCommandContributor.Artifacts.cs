@@ -4,6 +4,7 @@ using CodeAlta.Artifacts;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Worktrees;
 using CodeAlta.Core.IO;
+using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime;
 using XenoAtom.CommandLine;
 // The contracts of plugins have a `Command` of their own: only the two types of artifacts used here are named.
@@ -192,7 +193,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         var command = Leaf("open", window ? "Show an artifact to the user, in a tab of the CodeAlta window."
             : elsewhere ? "Show an artifact to the user, who opens it from the computer they follow this session on."
             : "Show an artifact to the user, in the web browser of this computer.");
-        command.Add("<ref>", window || elsewhere ? "Artifact id, key, project id or slug, or folder path; or the path of a plain `.html` file of a project." : "Artifact id, key, project id or slug, or folder path.", value => reference = value);
+        command.Add("<ref>", (window || elsewhere ? "Artifact id, key, project id or slug, or folder path; or the path of a plain `.html` file of a project" : "Artifact id, key, project id or slug, or folder path")
+            + (previews ? "; or the address of a web app a background job of this session serves." : "."), value => reference = value);
         if (window && context.Services.Get<ArtifactBrowserServer>() is not null)
             command.Add("browser", "Show it in the web browser of this computer instead of a tab of the window.", value => browser = value is not null);
         if (window && liveViews)
@@ -206,6 +208,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             "In the browser, CodeAlta serves the page from this computer only (`url` of the answer), for as long as it runs; the page keeps nothing from one visit to the next. A copy that came from outside the projects is not given to a browser (`artifact.fromOutside`): it is shown in the window.",
             .. window ? new[] { "A plain `.html` file of a project is shown in a tab the same way, read only: it is no artifact, has no review, and nothing of it is exported; its page reaches no network." } : [],
             .. previews ? new[] { "What a session shows is also kept as a preview of the session (`preview` of the answer): a person who follows the session from another computer opens it there with **Open preview**, in the browser of that computer, served by this machine for as long as it runs. A copy that came from outside the projects is not kept." } : [],
+            .. previews ? new[] { "A web app is shown by its address on the loopback of this computer (`alta artifact open http://localhost:5173/`), as a preview of the session too: its server must be one a background job of this session runs (`alta job start`), and a sandboxed session shows none." } : [],
             "Example: `alta artifact open q4-metrics`."]);
         return command;
     }
@@ -220,6 +223,10 @@ internal sealed partial class BuiltInAltaCommandContributor
             AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "service.unavailable", AltaExitCodes.ServiceUnavailable, "Nothing of this host shows an artifact.");
             return AltaExitCodes.ServiceUnavailable;
         }
+
+        // The address of a web app is no artifact: it is the server of a background job of the session.
+        if (Uri.TryCreate(reference?.Trim(), UriKind.Absolute, out var webApp) && webApp.Scheme is "http" or "https")
+            return await HandleWebAppOpenAsync(context, webApp, CommandPath).ConfigureAwait(false);
 
         // A sandboxed session shows what is in the checkout it works in, or what it keeps apart, and only as the preview
         // of the session: a tab of the window and a browser are driven outside its sandbox. What is elsewhere is to it
@@ -382,6 +389,58 @@ internal sealed partial class BuiltInAltaCommandContributor
             // A folder that cannot be followed to where it really is: there is nothing to keep.
             return null;
         }
+    }
+
+    // A web app is shown from the server a background job of the calling session runs on the loopback of this computer,
+    // as a preview of the session: the port is tied to the job, so that a session shows what it started and nothing else
+    // that listens here. Never from a sandbox: its programs are not reached the same way on every system, and a sandboxed
+    // session stays as closed as it is.
+    private static async ValueTask<int> HandleWebAppOpenAsync(AltaCommandContext context, Uri address, string commandPath)
+    {
+        // A host gives the jobs with its runtime; a host that has no runtime may give them alone.
+        var jobs = context.Services.Get<SessionRuntimeService>()?.Jobs ?? context.Services.Get<SessionJobService>();
+        if (context.Services.Get<SessionPreviews>() is not { } previews || context.Caller.SourceSessionId is not { Length: > 0 } session || jobs is null)
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
+                "A web app is shown as the preview of a session, to who follows it from another computer: this host keeps none, or no session calls.", commandPath);
+            return AltaExitCodes.ServiceUnavailable;
+        }
+
+        if (await AltaSandboxGate.OfCallerAsync(context).ConfigureAwait(false) is { } sandbox)
+        {
+            return PermissionDenied(context, "sandbox.refused",
+                $"This session is sandboxed (profile '{sandbox.Profile}'): the web app of a sandboxed session is not shown to another computer. A session without a sandbox shows it.");
+        }
+
+        var host = address.Host.Trim('[', ']');
+        var entry = address.PathAndQuery;
+        if (!address.IsLoopback || address.UserInfo.Length > 0 || address.Port is <= 0 or > 65535 || entry.Length > SessionWebApp.MaximumEntryLength)
+        {
+            return UsageError(context, "preview.notLoopback",
+                "A web app is shown from the loopback of this computer, by its address there: `alta artifact open http://localhost:5173/`.", commandPath);
+        }
+
+        var port = address.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (await SessionJobPorts.FindAsync(jobs, session, host, address.Port, context.CancellationToken).ConfigureAwait(false) is not { } job)
+        {
+            return NotFound(context, "preview.noJob",
+                $"No background job of this session listens on {host}:{port}. Start the server with `alta job start` and show it once it listens: a server started another way is not shown.");
+        }
+
+        var app = new SessionWebApp(address.Scheme, host, address.Port, entry, job.Id);
+        var title = app.Origin[(address.Scheme.Length + 3)..] + (entry == "/" ? "" : entry);
+        var kept = previews.ShowWebApp(session, app, title.Length <= SessionPreviews.MaximumTitleLength ? title : title[..SessionPreviews.MaximumTitleLength]);
+        AltaJsonlWriter.WriteRecord(context.Stdout, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["type"] = "alta.artifact.opened",
+            ["version"] = 1,
+            ["correlationId"] = context.CorrelationId,
+            ["address"] = app.Origin + entry,
+            ["shownIn"] = "preview",
+            ["preview"] = kept.Id,
+            ["job"] = job.Id,
+        });
+        return AltaExitCodes.Success;
     }
 
     // What a plain page is called among the previews of its session: its path in the checkout the caller works in, which
