@@ -9,7 +9,26 @@ namespace CodeAlta.Artifacts;
 /// <param name="Document">The name of the plain document; null for an artifact.</param>
 /// <param name="Title">What it is called.</param>
 /// <param name="ShownAt">When the session showed it last.</param>
-public sealed record SessionPreview(string Id, string SessionId, string Folder, string? Document, string Title, DateTimeOffset ShownAt);
+/// <param name="PhysicalFolder">Where the folder really was when the session showed it, every link followed.</param>
+public sealed record SessionPreview(string Id, string SessionId, string Folder, string? Document, string Title, DateTimeOffset ShownAt, string PhysicalFolder)
+{
+    /// <summary>
+    /// Tells whether the folder is still the one the session showed: a folder that leads elsewhere since (it, or a folder
+    /// above it, became a link) is not what was shown, and nothing of it is given.
+    /// </summary>
+    /// <returns><see langword="true"/> when it is.</returns>
+    public bool IsStillThere()
+    {
+        try
+        {
+            return string.Equals(CodeAlta.Core.IO.PhysicalPath.Resolve(Folder), PhysicalFolder, StringComparison.Ordinal);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+}
 
 /// <summary>
 /// What the sessions of this host showed with <c>alta artifact open</c>, kept so that a person who follows a session
@@ -45,17 +64,19 @@ public sealed class SessionPreviews
     /// <param name="title">What it is called.</param>
     /// <returns>The preview: the one the session already had of it, or a new one.</returns>
     /// <exception cref="ArgumentException">A value is empty.</exception>
+    /// <exception cref="IOException">The folder cannot be reached.</exception>
     public SessionPreview Show(string sessionId, string folder, string? document, string title)
     {
         ArgumentException.ThrowIfNullOrEmpty(sessionId);
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentException.ThrowIfNullOrEmpty(title);
         var full = Path.GetFullPath(folder);
+        var physical = CodeAlta.Core.IO.PhysicalPath.Resolve(full);
         lock (_gate)
         {
             var known = _previews.FindIndex(preview => preview.SessionId == sessionId && preview.Folder == full && preview.Document == document);
             var shown = new SessionPreview(known >= 0 ? _previews[known].Id : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)), sessionId, full, document, title,
-                _time.GetUtcNow());
+                _time.GetUtcNow(), physical);
             if (known >= 0) _previews.RemoveAt(known);
             _previews.Add(shown);
             while (_previews.Count(preview => preview.SessionId == sessionId) > MaximumPerSession) _previews.RemoveAt(_previews.FindIndex(preview => preview.SessionId == sessionId));

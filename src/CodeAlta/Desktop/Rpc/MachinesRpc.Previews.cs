@@ -30,32 +30,48 @@ internal sealed partial class MachinesService
         try
         {
             var shown = await host.ManageAsync((client, token) => client.ListPreviewsAsync(sessionId, token), changes: false, cancellationToken).ConfigureAwait(false);
-            if (shown.Previews is not [var preview, ..]) return new("no_preview", null, null, null);
-            return new("ok", browser.Show(PreviewSource(host, preview.Id)).AbsoluteUri, preview.Title, null);
+            // The last one that has a document to start at: the others are of a folder that is gone, or changed since.
+            if (shown.Previews.FirstOrDefault(static preview => preview.Entry is { Length: > 0 and <= MaximumLinkLength } && preview.Title is { Length: > 0 and <= MaximumNameLength }) is not { } preview)
+                return new("no_preview", null, null, null);
+            return new("ok", browser.Show(PreviewSource(host, preview.Id), new(preview.Entry!, preview.Title)).AbsoluteUri, preview.Title, null);
         }
         catch (ObjectDisposedException) { return new(RemoteSessionHost.Describe(host.State), null, null, null); }
         catch (FleetException exception) { return new(exception.Error.Code is FleetErrorCodes.Forbidden ? "not_allowed" : exception.Error.Code, null, null, exception.Error.Message); }
         catch (Exception exception) when (exception is IOException or TimeoutException or HttpListenerException) { return new(RemoteSessionHost.MachineOfflineCode, null, null, exception.Message); }
     }
 
-    // What answers the browser for a preview of a machine: each request goes to the machine, whose answer is read whole (a
-    // machine sends at most the largest file a page is served). What goes wrong is a status the browser shows.
+    // What gives the browser the files of a preview of a machine: each one is asked of the machine and read whole, up to
+    // the largest file a page is served: a machine that sends more is not read further. What goes wrong is a status.
     internal static ArtifactPageSource PreviewSource(RemoteSessionHost host, string previewId)
-        => async (request, origin, viewPath, cancellationToken) =>
+        => async (head, path, accept, viewPath, cancellationToken) =>
         {
             try
             {
-                using var answer = await host.ManageAsync((client, token) => client.SendPreviewRequestAsync(previewId, request.Head, request.Path, origin, viewPath, request.Accept,
-                    request.Origin, token), changes: false, cancellationToken).ConfigureAwait(false);
-                var body = request.Head ? null : await answer.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-                return new((int)answer.StatusCode, answer.Content.Headers.ContentType?.ToString(),
-                    [.. answer.Headers.SelectMany(static header => header.Value.Select(value => new KeyValuePair<string, string>(header.Key, value)))],
-                    body, answer.Content.Headers.ContentLength ?? body?.Length);
+                using var answer = await host.ManageAsync((client, token) => client.SendPreviewRequestAsync(previewId, head, path, viewPath, accept, token), changes: false,
+                    cancellationToken).ConfigureAwait(false);
+                if (answer.Content.Headers.ContentLength > ArtifactContent.MaximumServedBytes) return ArtifactPageFile.Of(502);
+                byte[]? body = null;
+                if (!head)
+                {
+                    await using var stream = await answer.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                    using var read = new MemoryStream();
+                    var buffer = new byte[81920];
+                    int count;
+                    while ((count = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                    {
+                        if (read.Length + count > ArtifactContent.MaximumServedBytes) return ArtifactPageFile.Of(502);
+                        read.Write(buffer, 0, count);
+                    }
+
+                    body = read.ToArray();
+                }
+
+                return new((int)answer.StatusCode, answer.Content.Headers.ContentType?.ToString(), body, body?.Length ?? answer.Content.Headers.ContentLength);
             }
-            catch (ObjectDisposedException) { return ArtifactPageAnswer.Of(503); }
+            catch (ObjectDisposedException) { return ArtifactPageFile.Of(503); }
             catch (FleetException exception)
             {
-                return ArtifactPageAnswer.Of(exception.Error.Code switch
+                return ArtifactPageFile.Of(exception.Error.Code switch
                 {
                     FleetPreviewMethods.NotFound => 404,
                     FleetErrorCodes.Forbidden or FleetErrorCodes.Revoked or FleetErrorCodes.Unauthenticated => 403,
@@ -63,7 +79,7 @@ internal sealed partial class MachinesService
                     _ => 502,
                 });
             }
-            catch (Exception exception) when (exception is IOException or TimeoutException or FleetConnectionClosedException) { return ArtifactPageAnswer.Of(502); }
+            catch (Exception exception) when (exception is IOException or TimeoutException or FleetConnectionClosedException) { return ArtifactPageFile.Of(502); }
         };
 }
 

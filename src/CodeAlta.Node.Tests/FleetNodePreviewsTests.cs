@@ -13,7 +13,6 @@ namespace CodeAlta.Node.Tests;
 [TestClass]
 public sealed class FleetNodePreviewsTests
 {
-    private const string Origin = "http://127.0.0.1:5173";
     private const string View = "/a/0123456789abcdef0123456789abcdef/";
 
     public TestContext TestContext { get; set; } = null!;
@@ -45,58 +44,75 @@ public sealed class FleetNodePreviewsTests
             var refused = await Assert.ThrowsExactlyAsync<FleetException>(() => client.ListPreviewsAsync(created.SessionId, token));
             Assert.AreEqual(FleetErrorCodes.Forbidden, refused.Error.Code);
             StringAssert.Contains(refused.Error.Message, "preview");
-            refused = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(preview.Id, false, "", Origin, View, null, null, token));
+            refused = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(preview.Id, false, "home.html", View, null, token));
             Assert.AreEqual(FleetErrorCodes.Forbidden, refused.Error.Code);
 
             fixture.Fleet.Service.TrustedDevices.SetPermissions(fixture.ViewerIdentity.DeviceId, DevicePermissions.View | DevicePermissions.Preview);
             var listed = (await client.ListPreviewsAsync(created.SessionId, token)).Previews.Single();
-            Assert.AreEqual((preview.Id, created.SessionId, "home.html", "document"), (listed.Id, listed.SessionId, listed.Title, listed.Kind));
+            Assert.AreEqual((preview.Id, created.SessionId, "home.html", "document", "home.html"), (listed.Id, listed.SessionId, listed.Title, listed.Kind, listed.Entry));
 
-            using (var wrapper = await client.SendPreviewRequestAsync(preview.Id, false, "", Origin, View, "text/html", null, token))
+            using (var page = await client.SendPreviewRequestAsync(preview.Id, false, "home.html", View, "text/html", token))
             {
-                Assert.AreEqual(HttpStatusCode.OK, wrapper.StatusCode);
-                StringAssert.Contains(await wrapper.Content.ReadAsStringAsync(token), "<iframe src=\"page/home.html\"");
-                StringAssert.Contains(string.Join(", ", wrapper.Headers.GetValues("Content-Security-Policy")), $"frame-src {Origin}{View}page/");
+                Assert.AreEqual((HttpStatusCode.OK, "text/html; charset=utf-8"), (page.StatusCode, page.Content.Headers.ContentType?.ToString()));
+                StringAssert.Contains(await page.Content.ReadAsStringAsync(token), "<h1>Home</h1>");
             }
 
-            using (var style = await client.SendPreviewRequestAsync(preview.Id, false, "page/css/site.css", Origin, View, null, "null", token))
+            using (var style = await client.SendPreviewRequestAsync(preview.Id, false, "css/site.css", View, null, token))
             {
                 Assert.AreEqual((HttpStatusCode.OK, "text/css; charset=utf-8", "h1 { color: red }"),
                     (style.StatusCode, style.Content.Headers.ContentType?.ToString(), await style.Content.ReadAsStringAsync(token)));
-                Assert.AreEqual("null", string.Join(", ", style.Headers.GetValues("Access-Control-Allow-Origin")));
             }
 
-            using (var large = await client.SendPreviewRequestAsync(preview.Id, false, "page/large.png", Origin, View, null, null, token))
+            using (var large = await client.SendPreviewRequestAsync(preview.Id, false, "large.png", View, null, token))
             {
                 Assert.AreEqual((HttpStatusCode.OK, "image/png", 700_000L), (large.StatusCode, large.Content.Headers.ContentType?.ToString(), large.Content.Headers.ContentLength));
                 CollectionAssert.AreEqual(picture, await large.Content.ReadAsByteArrayAsync(token));
             }
 
-            using (var head = await client.SendPreviewRequestAsync(preview.Id, true, "page/large.png", Origin, View, null, null, token))
+            using (var head = await client.SendPreviewRequestAsync(preview.Id, true, "large.png", View, null, token))
                 Assert.AreEqual((HttpStatusCode.OK, 700_000L, 0), (head.StatusCode, head.Content.Headers.ContentLength, (await head.Content.ReadAsByteArrayAsync(token)).Length));
 
-            // Nothing outside what the session showed, and nothing to a page of a site.
-            using (var outside = await client.SendPreviewRequestAsync(preview.Id, false, "page/../outside.txt", Origin, View, null, null, token))
-                Assert.AreEqual(HttpStatusCode.NotFound, outside.StatusCode);
-            using (var site = await client.SendPreviewRequestAsync(preview.Id, false, "page/css/site.css", Origin, View, null, "https://site.example", token))
-                Assert.AreEqual(HttpStatusCode.Forbidden, site.StatusCode);
-
-            // The caller names a preview and the loopback of its own computer: no other address is written into an answer.
-            foreach (var (origin, view) in new[] { ("http://site.example", View), ("http://127.0.0.1:5173/x", View), (Origin, "/a/short/"), (Origin, "/../") })
+            // Nothing outside what the session showed, by a path that climbs, written or encoded.
+            foreach (var climbing in new[] { "../outside.txt", "%2e%2e/outside.txt", "css/..%2F..%2Foutside.txt" })
             {
-                var invalid = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(preview.Id, false, "", origin, view, null, null, token));
-                Assert.AreEqual(FleetErrorCodes.InvalidParams, invalid.Error.Code, origin + view);
+                using var outside = await client.SendPreviewRequestAsync(preview.Id, false, climbing, View, null, token);
+                Assert.AreEqual(HttpStatusCode.NotFound, outside.StatusCode, climbing);
             }
 
-            var unknown = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(new string('0', 32), false, "", Origin, View, null, null, token));
+            // The caller names a preview and a view of its own computer: no other path is written into a page of the machine.
+            foreach (var view in new[] { "/a/short/", "/../", View + "\n", View + "x", "/a/0123456789ABCDEF0123456789abcdef/" })
+            {
+                var invalid = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(preview.Id, false, "home.html", view, null, token));
+                Assert.AreEqual(FleetErrorCodes.InvalidParams, invalid.Error.Code, view);
+            }
+
+            var unknown = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(new string('0', 32), false, "home.html", View, null, token));
             Assert.AreEqual(FleetPreviewMethods.NotFound, unknown.Error.Code);
             var none = await Assert.ThrowsExactlyAsync<FleetException>(() => client.ListPreviewsAsync("no-such-session", token));
             Assert.AreEqual(FleetNodeErrorCodes.SessionNotFound, none.Error.Code);
 
+            // A folder that leads elsewhere since the session showed it is not what was shown: nothing of it is given.
+            var elsewhere = Directory.CreateDirectory(Path.Combine(root, "elsewhere")).FullName;
+            File.WriteAllText(Path.Combine(elsewhere, "home.html"), "<h1>Elsewhere</h1>");
+            Directory.Move(folder, Path.Combine(root, "moved"));
+            var linked = true;
+            try { Directory.CreateSymbolicLink(folder, elsewhere); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { linked = false; } // Windows without the right to make links.
+            if (linked)
+            {
+                var moved = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(preview.Id, false, "home.html", View, null, token));
+                Assert.AreEqual(FleetPreviewMethods.NotFound, moved.Error.Code);
+                Assert.IsNull((await client.ListPreviewsAsync(created.SessionId, token)).Previews.Single().Entry);
+                Directory.Delete(folder);
+            }
+
+            Directory.Move(Path.Combine(root, "moved"), folder);
+            using (var back = await client.SendPreviewRequestAsync(preview.Id, false, "home.html", View, null, token)) Assert.AreEqual(HttpStatusCode.OK, back.StatusCode);
+
             // A session that is deleted shows nothing any more.
             fixture.Fleet.Service.TrustedDevices.SetPermissions(fixture.ViewerIdentity.DeviceId, DevicePermissions.View | DevicePermissions.Start | DevicePermissions.Preview);
             _ = await client.DeleteSessionAsync(new FleetDeleteSessionParams(created.SessionId, "Shows a page"), cancellationToken: token);
-            var gone = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(preview.Id, false, "", Origin, View, null, null, token));
+            var gone = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(preview.Id, false, "home.html", View, null, token));
             Assert.AreEqual(FleetPreviewMethods.NotFound, gone.Error.Code);
         }
         finally

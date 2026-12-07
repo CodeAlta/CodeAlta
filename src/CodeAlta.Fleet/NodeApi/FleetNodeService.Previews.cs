@@ -13,7 +13,7 @@ public static class FleetPreviewMethods
     /// <summary>What a session showed (<see cref="FleetPreviewList"/>). View and Preview.</summary>
     public const string List = "preview.list";
 
-    /// <summary>A request of a browser to a preview; its body comes back as <see cref="HttpChunkEvent"/> then <see cref="HttpEndEvent"/>. View and Preview.</summary>
+    /// <summary>A file of the page of a preview; its body comes back as <see cref="HttpChunkEvent"/> then <see cref="HttpEndEvent"/>. View and Preview.</summary>
     public const string Http = "preview.http";
 
     /// <summary>Stops a request.</summary>
@@ -39,34 +39,30 @@ public sealed record FleetPreviewListParams(string SessionId);
 /// <param name="Title">What it is called.</param>
 /// <param name="Kind"><c>artifact</c>, or <c>document</c> for a plain document of a project.</param>
 /// <param name="ShownAt">When the session showed it last.</param>
-public sealed record FleetPreviewInfo(string Id, string SessionId, string Title, string Kind, DateTimeOffset ShownAt);
+/// <param name="Entry">The document its page starts at, as a path below the page with forward slashes; null when there is none a page may load now.</param>
+public sealed record FleetPreviewInfo(string Id, string SessionId, string Title, string Kind, DateTimeOffset ShownAt, string? Entry);
 
 /// <summary>What a session showed, the last first.</summary>
 /// <param name="Previews">The previews.</param>
 public sealed record FleetPreviewList(IReadOnlyList<FleetPreviewInfo> Previews);
 
-/// <summary>A request of a browser to a preview.</summary>
+/// <summary>Asks for a file of the page of a preview.</summary>
 /// <param name="RequestId">Its id, chosen by the caller.</param>
 /// <param name="PreviewId">The preview.</param>
 /// <param name="Method"><c>GET</c> or <c>HEAD</c>.</param>
-/// <param name="Path">What follows the address of the view on the computer of the browser, still encoded; empty for the page around the preview.</param>
-/// <param name="Origin">The origin the browser asks at on its computer: <c>http://127.0.0.1:&lt;port&gt;</c>.</param>
-/// <param name="ViewPath">The path of the view at that origin: <c>/a/&lt;token&gt;/</c>.</param>
+/// <param name="Path">The path of the file below the page, still encoded as the browser sent it.</param>
+/// <param name="ViewPath">
+/// The path of the view on the computer of the browser, <c>/a/&lt;token&gt;/</c>: a page the machine makes for the answer
+/// (a Markdown file shown as a page) loads the libraries of the host below it.
+/// </param>
 /// <param name="Accept">The <c>Accept</c> header of the request, or null.</param>
-/// <param name="PageOrigin">The <c>Origin</c> header of the request, or null.</param>
-public sealed record FleetPreviewHttpRequest(string RequestId, string PreviewId, string Method, string Path, string Origin, string ViewPath, string? Accept, string? PageOrigin);
+public sealed record FleetPreviewHttpRequest(string RequestId, string PreviewId, string Method, string Path, string ViewPath, string? Accept);
 
-/// <summary>A header of an answer.</summary>
-/// <param name="Name">Its name.</param>
-/// <param name="Value">Its value.</param>
-public sealed record FleetPreviewHeader(string Name, string Value);
-
-/// <summary>The start of the answer of a request: its body follows as events.</summary>
-/// <param name="Status">The HTTP status.</param>
-/// <param name="ContentType">The type of the body, or null.</param>
-/// <param name="Headers">The headers of the answer, beside its type and its length.</param>
-/// <param name="Length">The length of the body when it is known, or null.</param>
-public sealed record FleetPreviewHttpResponse(int Status, string? ContentType, IReadOnlyList<FleetPreviewHeader> Headers, long? Length);
+/// <summary>The start of the answer of a request: its body follows as events. The computer that asked gives the file its headers.</summary>
+/// <param name="Status">200 with the file, else why there is none.</param>
+/// <param name="ContentType">The type of the file, or null.</param>
+/// <param name="Length">The length of the file when it is known, or null.</param>
+public sealed record FleetPreviewHttpResponse(int Status, string? ContentType, long? Length);
 
 /// <summary>A part of the body of an answer.</summary>
 /// <param name="RequestId">The request.</param>
@@ -97,18 +93,20 @@ public sealed record FleetPreviewHttpCancel(string RequestId);
 public sealed partial class FleetPreviewJsonContext : JsonSerializerContext;
 
 // The previews of the sessions of the machine: what a session showed with `alta artifact open` (CodeAltaHost.Previews), which a
-// device that may see the session and has Preview opens in the browser of its computer. That computer sends each request of
-// its browser as preview.http; the machine answers it from the folder the session showed, as it answers the browser of this
-// computer (ArtifactBrowserPages): the files a page may load, and nothing a session did not show. No port is opened, and the
-// caller names a preview, never a path of the machine. The body streams back as events, in parts that fit a frame.
+// device that may see the session and has Preview opens in the browser of its computer. That computer makes the page around
+// the preview and the headers of every file itself, and asks the machine for the files only, as preview.http: the machine reads
+// them from the folder the session showed, as it does for a browser of its own (ArtifactBrowserPages.FileOf): the files a
+// page may load, and nothing a session did not show. No port is opened, and the caller names a preview, never a path of the
+// machine. The body streams back as events, in parts that fit a frame.
 public sealed partial class FleetNodeService
 {
     private const int PreviewChunkBytes = 256 * 1024;
     private const int MaxPreviewPathLength = 4096;
 
-    // The most requests of one channel under way at once: beyond this, the caller retries later.
+    // The most requests of one channel under way at once, the reading of their files included: beyond this, the caller retries later.
     internal const int MaxPreviewRequestsPerChannel = 16;
 
+    private readonly Lock _previewGate = new();
     private readonly ConcurrentDictionary<(FleetConnection, string), CancellationTokenSource> _previewRequests = new();
     private readonly string? _previewLibraries = ArtifactLibraries.ShippedFolder();
 
@@ -126,45 +124,60 @@ public sealed partial class FleetNodeService
     {
         var sessionId = (await RequireViewedSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false)).SessionId;
         if (!await MaySeeAsync(call, sessionId, cancellationToken).ConfigureAwait(false)) throw SessionNotFound(sessionId);
-        return new([.. _host.Previews.Of(sessionId).Select(static preview =>
-            new FleetPreviewInfo(preview.Id, preview.SessionId, preview.Title, preview.Document is null ? "artifact" : "document", preview.ShownAt))]);
+        return new([.. _host.Previews.Of(sessionId).Select(static preview => new FleetPreviewInfo(preview.Id, preview.SessionId, preview.Title,
+            preview.Document is null ? "artifact" : "document", preview.ShownAt, preview.IsStillThere() ? ArtifactBrowserPages.Entry(preview.Folder, preview.Document)?.Path : null))]);
     }
 
     private async Task<FleetPreviewHttpResponse> PreviewHttpAsync(FleetNodeCall call, FleetPreviewHttpRequest parameters, CancellationToken cancellationToken)
     {
-        if (parameters.RequestId is not { Length: > 0 and <= 64 }) throw new FleetException(FleetErrorCodes.InvalidParams, null, "A request needs an id of 1 to 64 characters.");
+        if (parameters.RequestId is not { Length: > 0 and <= 64 } requestId) throw new FleetException(FleetErrorCodes.InvalidParams, null, "A request needs an id of 1 to 64 characters.");
         if (parameters.Method is not ("GET" or "HEAD")) throw new FleetException(FleetErrorCodes.Forbidden, null, "A preview answers GET and HEAD only.");
-        // What is written into the headers of the answer is the loopback of the computer that asks, and nothing else.
-        if (parameters.Path is not { Length: <= MaxPreviewPathLength } path || parameters.Origin is not { } origin || !PreviewOrigin().IsMatch(origin)
-            || parameters.ViewPath is not { } viewPath || !PreviewViewPath().IsMatch(viewPath))
-        {
+        // The view path is written into a page the machine makes: the path of a view of the computer that asks, and nothing else.
+        if (parameters.Path is not { Length: <= MaxPreviewPathLength } path || parameters.ViewPath is not { } viewPath || !PreviewViewPath().IsMatch(viewPath))
             throw new FleetException(FleetErrorCodes.InvalidParams, null, "The address of the request is not one of a preview.");
-        }
 
-        // A preview of a session the caller does not see is not shown to exist.
-        if (_host.Previews.Find(parameters.PreviewId) is not { } preview
-            || (call.Device is { OwnSessionsOnly: true } member && !Principals.Owns(preview.SessionId, member.PersonId, member.OrganizationId))
-            || !await MaySeeAsync(call, preview.SessionId, cancellationToken).ConfigureAwait(false))
-        {
-            throw new FleetException(FleetPreviewMethods.NotFound, null, "No session of this machine shows this preview any more: ask its session to show it again.");
-        }
-
+        // The request holds its place from here on, the reading of its file included, and a stop that comes meanwhile finds it.
         var connection = call.Caller.Connection;
-        if (_previewRequests.Keys.Count(key => ReferenceEquals(key.Item1, connection)) >= MaxPreviewRequestsPerChannel)
-            throw new FleetException(FleetErrorCodes.ServerBusy, FleetErrorHints.Retry, $"This computer already has {MaxPreviewRequestsPerChannel} requests of previews under way: try again in a moment.");
-        // The files are read off the handler of the channel, which serves the other calls meanwhile.
-        var answer = await Task.Run(() => ArtifactBrowserPages.Answer(preview.Folder, preview.Document, _previewLibraries, origin, viewPath,
-            new(parameters.Method == "HEAD", path, parameters.Accept, parameters.PageOrigin)), cancellationToken).ConfigureAwait(false);
         var stop = new CancellationTokenSource();
-        if (!_previewRequests.TryAdd((connection, parameters.RequestId), stop))
+        lock (_previewGate)
         {
-            stop.Dispose();
-            throw new FleetException(FleetErrorCodes.InvalidParams, null, "A request with this id is under way.");
+            var refused = _previewRequests.Keys.Count(key => ReferenceEquals(key.Item1, connection)) >= MaxPreviewRequestsPerChannel
+                ? new FleetException(FleetErrorCodes.ServerBusy, FleetErrorHints.Retry, $"This computer already has {MaxPreviewRequestsPerChannel} requests of previews under way: try again in a moment.")
+                : !_previewRequests.TryAdd((connection, requestId), stop) ? new FleetException(FleetErrorCodes.InvalidParams, null, "A request with this id is under way.") : null;
+            if (refused is not null)
+            {
+                stop.Dispose();
+                throw refused;
+            }
         }
 
-        // A channel that closes ends the answer by itself: its next part cannot be sent.
-        _ = Task.Run(() => PumpPreviewAnswerAsync(connection, parameters.RequestId, answer.Body ?? [], stop), CancellationToken.None);
-        return new(answer.Status, answer.ContentType, [.. answer.Headers.Select(static header => new FleetPreviewHeader(header.Key, header.Value))], answer.Length);
+        ArtifactPageFile file;
+        try
+        {
+            // A preview of a session the caller does not see is not shown to exist; one whose folder leads elsewhere since
+            // the session showed it is not what was shown.
+            if (_host.Previews.Find(parameters.PreviewId) is not { } preview
+                || (call.Device is { OwnSessionsOnly: true } member && !Principals.Owns(preview.SessionId, member.PersonId, member.OrganizationId))
+                || !await MaySeeAsync(call, preview.SessionId, cancellationToken).ConfigureAwait(false)
+                || !preview.IsStillThere())
+            {
+                throw new FleetException(FleetPreviewMethods.NotFound, null, "No session of this machine shows this preview any more: ask its session to show it again.");
+            }
+
+            // The file is read off the handler of the channel, which serves the other calls meanwhile.
+            file = await Task.Run(() => ArtifactBrowserPages.FileOf(preview.Folder, preview.Document, _previewLibraries, viewPath, parameters.Method == "HEAD", path, parameters.Accept),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _previewRequests.TryRemove((connection, requestId), out _);
+            stop.Dispose();
+            throw;
+        }
+
+        // A channel that closes, or a stop that came while the file was read, ends the answer at its first part.
+        _ = Task.Run(() => PumpPreviewAnswerAsync(connection, requestId, file.Body ?? [], stop), CancellationToken.None);
+        return new(file.Status, file.ContentType, file.Length);
     }
 
     private async Task PumpPreviewAnswerAsync(FleetConnection connection, string requestId, byte[] body, CancellationTokenSource stop)
@@ -173,6 +186,7 @@ public sealed partial class FleetNodeService
         string? error = null;
         try
         {
+            stop.Token.ThrowIfCancellationRequested();
             for (var offset = 0; offset < body.Length; offset += PreviewChunkBytes)
             {
                 var chunk = new FleetPreviewHttpChunk(requestId, sequence++, Convert.ToBase64String(body, offset, Math.Min(PreviewChunkBytes, body.Length - offset)));
@@ -215,9 +229,7 @@ public sealed partial class FleetNodeService
         return Task.FromResult(new FleetEmpty());
     }
 
-    [GeneratedRegex(@"^http://127\.0\.0\.1:[0-9]{1,5}$", RegexOptions.CultureInvariant)]
-    private static partial Regex PreviewOrigin();
-
-    [GeneratedRegex("^/a/[0-9a-f]{32}/$", RegexOptions.CultureInvariant)]
+    // The whole value, and no line end after it.
+    [GeneratedRegex(@"\A/a/[0-9a-f]{32}/\z", RegexOptions.CultureInvariant)]
     private static partial Regex PreviewViewPath();
 }

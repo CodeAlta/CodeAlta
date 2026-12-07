@@ -159,7 +159,7 @@ follows carries the state.
 | `moves` | `offer`, `accept`, `transfer`, `commit`, `abort` |
 | `automations` | `put` (an automation as one table of `config.toml`, with the repository key of its project), `remove`, `list`, `run` (with `dryRun` for a try), `runs`: the automations a paired device assigns to the node (**Runs on**), with the `automate` permission |
 | `terminal` | `open` (a setup terminal, owner only, audited), `input`, `resize`, `close` |
-| `preview` | `list(session)`, `http` (one request of a browser to what a session showed; the body follows as `http.chunk` then `http.end` events), `http.cancel`, with the `preview` permission |
+| `preview` | `list(session)`, `http` (a file of the page of what a session showed; the body follows as `http.chunk` then `http.end` events), `http.cancel`, with the `preview` permission |
 
 **`sessions.read` and `sessions.act`** (feature `sessions.read`, announced in `node.info`). A device reads a session the
 way its person reads it on the machine, in the sequence numbers of `alta session events`, `tail`, `status`, `tool`,
@@ -181,14 +181,15 @@ refuses the call; a client never falls back to running it as the person.
   nothing is mapped onto history for it.
 
 **`preview.*`** lets a person who follows a session from another computer open what it showed with `alta artifact open` (an
-artifact, a plain document of its project) in the browser of that computer. The computer listens on its loopback and sends
-each request of its browser as `preview.http`: the id of the preview, `GET` or `HEAD`, the path below its view, and the
-loopback origin and view path its browser asks at (`http://127.0.0.1:<port>`, `/a/<token>/`, nothing else is accepted, since
-they are written into the policy of the answer). The machine answers from the folder the session showed, as it answers a
-browser of its own (the files a page may load, under the headers of an artifact); the body comes back in parts of 256 KiB,
-base64. No port of the machine is opened and the caller never names a path of the machine: this is HTTP for what a session
-showed, not a tunnel. The computer that shows the page sandboxes every document itself and keeps only the headers of a page
-of an artifact, whatever the machine answers.
+artifact, a plain document of its project) in the browser of that computer. `preview.list` names what a session showed, with
+the document each page starts at. The computer listens on its loopback, makes the page around the preview and the headers of
+every file itself, as for an artifact of its own, and asks the machine for the files only, as `preview.http`: the id of the
+preview, `GET` or `HEAD`, the path of the file below the page, and the path of its view (`/a/<token>/`, nothing else is
+accepted, since a Markdown file shown as a page loads the libraries of the host below it). The machine reads the file from the
+folder the session showed, as it does for a browser of its own (the files a page may load), and gives nothing once that folder
+leads elsewhere; the body comes back in parts of 256 KiB, base64. No port of the machine is opened and the caller never names
+a path of the machine: this is HTTP for what a session showed, not a tunnel. Of the machine, the computer takes a status, a
+type and at most the bytes of the largest file a page is served: no header, and no page of its own.
 
 They map onto what the desktop's RPC services already call (owned commands, the display projection, history
 windows, asks, permissions, jobs); the node API is that surface, made remote, plus moves and readiness.

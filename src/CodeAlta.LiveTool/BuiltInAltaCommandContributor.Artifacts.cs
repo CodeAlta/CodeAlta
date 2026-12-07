@@ -351,7 +351,15 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         if (context.Services.Get<SessionPreviews>() is not { } previews || context.Caller.SourceSessionId is not { Length: > 0 } session) return null;
         if (document is not null && ArtifactContent.Resolve(folder, document, plain: true) is not { IsDocument: true }) return null;
-        return previews.Show(session, folder, document, title);
+        try
+        {
+            return previews.Show(session, folder, document, title);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A folder that cannot be followed to where it really is: there is nothing to keep.
+            return null;
+        }
     }
 
     private static int NoPreview(AltaCommandContext context, string commandPath)

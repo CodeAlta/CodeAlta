@@ -1,4 +1,3 @@
-using System.Collections.Frozen;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -86,23 +85,26 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
     public Uri Show(string folder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        return Show(new View(Path.GetFullPath(folder), null));
+        return Show(new View(Path.GetFullPath(folder), null, null));
     }
 
     /// <summary>
-    /// Shows what another machine shows: the requests of the browser are given to <paramref name="source"/>, which asks
-    /// that machine. What it answers is not trusted to keep the page apart: this server sandboxes every document itself,
-    /// and keeps of its headers only those a page of an artifact has.
+    /// Shows what another machine shows: the files of the page are asked of <paramref name="source"/>, which asks that
+    /// machine. Nothing else is taken from it: the page around the frame is made here, and every file is served under
+    /// the headers of this server, as a file of an artifact of this computer is. Whatever the machine answers, its page
+    /// is in a sandboxed frame that goes nowhere but to the files of this view.
     /// </summary>
-    /// <param name="source">Answers a request of the view; it gives a status for what goes wrong, and throws only when it is cancelled.</param>
+    /// <param name="source">Gives a file of the page; it gives a status for what goes wrong, and throws only when it is cancelled.</param>
+    /// <param name="entry">The document the frame starts at, and the name of the page, as the machine says them.</param>
     /// <returns>The address to open in a browser of this computer.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ObjectDisposedException">The server is stopped.</exception>
     /// <exception cref="HttpListenerException">The server could not start.</exception>
-    public Uri Show(ArtifactPageSource source)
+    public Uri Show(ArtifactPageSource source, ArtifactPageEntry entry)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return Show(new View(null, source));
+        ArgumentNullException.ThrowIfNull(entry);
+        return Show(new View(null, source, entry));
     }
 
     private Uri Show(View view)
@@ -240,13 +242,9 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
 
             var (origin, viewPath) = ($"http://127.0.0.1:{port}", $"/a/{match.Groups[1].Value}/");
             var asked = new ArtifactPageRequest(head, match.Groups[2].Value, request.Headers["Accept"], request.Headers["Origin"]);
-            ArtifactPageAnswer answer;
-            if (view.Folder is { } folder) answer = ArtifactBrowserPages.Answer(folder, null, _hostLibraries, origin, viewPath, asked);
-            else
-            {
-                using var limit = new CancellationTokenSource(RemoteAnswerLimit);
-                answer = Apart(await view.Source!(asked, origin, viewPath, limit.Token).ConfigureAwait(false));
-            }
+            var answer = view.Folder is { } folder
+                ? ArtifactBrowserPages.Answer(folder, null, _hostLibraries, origin, viewPath, asked)
+                : await AnswerFromAsync(view.Source!, view.Entry!, origin, viewPath, asked).ConfigureAwait(false);
 
             response.StatusCode = answer.Status;
             foreach (var (name, value) in answer.Headers) response.Headers[name] = value;
@@ -267,31 +265,25 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
         }
     }
 
-    // What another machine answered, kept apart by this server whatever that machine says: of its headers, those a page
-    // of an artifact has and no other, and a policy of this server beside the machine's own (a browser applies each
-    // policy of the list): every document is sandboxed, so that a page has no origin here and reaches no other view, and
-    // loads and calls nothing but this server, so that it reaches no other program or site from this computer.
-    private static ArtifactPageAnswer Apart(ArtifactPageAnswer answer)
+    // A view of what another machine shows: the page around the frame is this server's, and so are the headers of every
+    // file; of the machine come the status of a file, its type and its bytes. A status this server does not know of a
+    // file is a failure of the machine.
+    private static async Task<ArtifactPageAnswer> AnswerFromAsync(ArtifactPageSource source, ArtifactPageEntry entry, string origin, string viewPath, ArtifactPageRequest asked)
     {
-        var headers = new List<KeyValuePair<string, string>>();
-        string? policy = null;
-        foreach (var (name, value) in answer.Headers)
-        {
-            if (name.Equals("Content-Security-Policy", StringComparison.OrdinalIgnoreCase)) policy = policy is null ? value : policy + ", " + value;
-            else if (RemoteHeaders.Contains(name)) headers.Add(new(name, value));
-        }
-
-        headers.Add(new("Content-Security-Policy", policy is null ? RemoteSandbox : policy + ", " + RemoteSandbox));
-        return answer with { Headers = headers };
+        if (ArtifactBrowserPages.IsFromASite(asked.Origin)) return ArtifactPageAnswer.Of(403);
+        if (asked.Path.Length == 0) return ArtifactBrowserPages.Frame(entry, $"{origin}{viewPath}{ArtifactBrowserPages.PagePrefix}", asked.Head);
+        if (!asked.Path.StartsWith(ArtifactBrowserPages.PagePrefix, StringComparison.Ordinal)) return ArtifactPageAnswer.Of(404);
+        using var limit = new CancellationTokenSource(RemoteAnswerLimit);
+        var file = await source(asked.Head, asked.Path[ArtifactBrowserPages.PagePrefix.Length..], asked.Accept, viewPath, limit.Token).ConfigureAwait(false);
+        return file.Status == 200
+            ? new(200, file.ContentType, ArtifactBrowserPages.PageHeaders(origin, asked.Origin), asked.Head ? null : file.Body ?? [], file.Length)
+            : ArtifactPageAnswer.Of(file.Status is 403 or 404 or 503 or 504 ? file.Status : 502);
     }
 
-    private const string RemoteSandbox = "default-src 'self' 'unsafe-inline' data: blob:; form-action 'none'; sandbox allow-scripts allow-forms";
     private static readonly TimeSpan RemoteAnswerLimit = TimeSpan.FromMinutes(2);
-    private static readonly FrozenSet<string> RemoteHeaders = FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
-        "Permissions-Policy", "Cross-Origin-Opener-Policy", "X-DNS-Prefetch-Control", "Vary", "Access-Control-Allow-Origin");
 
     // What a view answers from: the folder of an artifact of this computer, or what asks another machine.
-    private readonly record struct View(string? Folder, ArtifactPageSource? Source);
+    private readonly record struct View(string? Folder, ArtifactPageSource? Source, ArtifactPageEntry? Entry);
 
     private static bool OpenInBrowser(Uri address) => CodeAlta.Core.Processes.ProcessLauncher.TryOpen(address.AbsoluteUri);
 
