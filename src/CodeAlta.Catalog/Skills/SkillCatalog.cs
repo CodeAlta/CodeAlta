@@ -27,17 +27,12 @@ public sealed class SkillCatalog
         .staging/
         """);
 
-    // Claude Code reserves dot-folders (.trash, .staging, .replaced-*) for internal housekeeping under Claude skill roots,
-    // and reserves ~/.claude/skills/synced/ as its multi-account claude.ai synced-skills cache (skipped by Claude Code's
-    // own user-skills scanner).
-    private static readonly IgnoreRuleSet ClaudeProjectExclusionRules = IgnoreRuleSet.ParseGitIgnore(
+    // Claude Code reserves `~/.claude/skills/synced/` as its multi-account claude.ai synced-skills cache
+    // (excluded by Claude Code's own user-skills scanner). Anchored to the walk root when outside a git repo;
+    // `IsIgnoredClaudeInternalSkill` enforces the same exclusion (plus dot-folders under Claude roots) relative to
+    // `root.RootPath` regardless of whether the root sits inside a git repository.
+    private static readonly IgnoreRuleSet ClaudeUserSyncedExclusionRules = IgnoreRuleSet.ParseGitIgnore(
         """
-        .*/
-        """);
-
-    private static readonly IgnoreRuleSet ClaudeUserExclusionRules = IgnoreRuleSet.ParseGitIgnore(
-        """
-        .*/
         /synced/
         """);
 
@@ -423,12 +418,7 @@ public sealed class SkillCatalog
     }
 
     private static IgnoreRuleSet? GetExtraExclusionRules(SkillSourceKind sourceKind)
-        => sourceKind switch
-        {
-            SkillSourceKind.UserClaude => ClaudeUserExclusionRules,
-            SkillSourceKind.ProjectClaude => ClaudeProjectExclusionRules,
-            _ => null,
-        };
+        => sourceKind == SkillSourceKind.UserClaude ? ClaudeUserSyncedExclusionRules : null;
 
     // The SKILL.md files of a root, as its last walk found them while nothing that walk read changed since: the folders
     // it went through (a folder changes when an entry is added, removed or renamed in it), the ignore files that
@@ -537,7 +527,7 @@ public sealed class SkillCatalog
         CancellationToken cancellationToken)
     {
         IReadOnlyList<IgnoreRuleSet> ruleSets = repository is not null
-            ? (extraExclusions is null ? [FixedExclusionRules] : [FixedExclusionRules, extraExclusions])
+            ? [FixedExclusionRules]
             : BuildNonGitRuleSets(rootPath, extraExclusions, cancellationToken);
         // The walk that finds the skills also tells the folders it went through: the cache of that walk checks them.
         // Links are followed, so that a library of skills shared with other tools can be linked into a root: the walker

@@ -176,6 +176,8 @@ public sealed class SkillCatalogTests
         using var temp = TempDirectory.Create();
         var projectRoot = Path.Combine(temp.Path, "project");
         var userHome = Path.Combine(temp.Path, "home");
+        // Exercise discovery inside a git repository so ignore rules anchored to the repo root cannot mask `.claude/`.
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".git"));
         // A skill written for Copilot: fields of its own, and the tools as a list.
         Directory.CreateDirectory(Path.Combine(projectRoot, ".github", "skills", "release-notes"));
         await File.WriteAllTextAsync(Path.Combine(projectRoot, ".github", "skills", "release-notes", "SKILL.md"),
@@ -222,6 +224,8 @@ public sealed class SkillCatalogTests
         using var temp = TempDirectory.Create();
         var projectRoot = Path.Combine(temp.Path, "project");
         var userHome = Path.Combine(temp.Path, "home");
+        // Exercise discovery inside a git repository so ignore rules anchored to the repo root cannot mask `.claude/`.
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".git"));
 
         // Claude project skill without frontmatter `name`: defaults to folder name.
         Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "summarize-changes"));
