@@ -24,6 +24,21 @@ public sealed class SkillCatalog
         .jj/
         .sl/
         .trash/
+        .staging/
+        """);
+
+    // Claude Code reserves dot-folders (.trash, .staging, .replaced-*) for internal housekeeping under Claude skill roots,
+    // and reserves ~/.claude/skills/synced/ as its multi-account claude.ai synced-skills cache (skipped by Claude Code's
+    // own user-skills scanner).
+    private static readonly IgnoreRuleSet ClaudeProjectExclusionRules = IgnoreRuleSet.ParseGitIgnore(
+        """
+        .*/
+        """);
+
+    private static readonly IgnoreRuleSet ClaudeUserExclusionRules = IgnoreRuleSet.ParseGitIgnore(
+        """
+        .*/
+        /synced/
         """);
 
     // The fields of the Agent Skills format, then what skill tools such as `npx skills`, GitHub Copilot and Claude Code
@@ -69,7 +84,7 @@ public sealed class SkillCatalog
     private static readonly TimeSpan RootWalkSettleTime = TimeSpan.FromSeconds(5);
 
     // What the last walk of each root found, with what it read to find it.
-    private readonly ConcurrentDictionary<string, RootWalk> _rootWalks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string RootPath, IgnoreRuleSet? ExtraRules), RootWalk> _rootWalks = new();
     private long _rootWalkCount;
 
     /// <summary>
@@ -354,10 +369,11 @@ public sealed class SkillCatalog
             return [];
         }
 
+        var extraExclusions = GetExtraExclusionRules(root.SourceKind);
         IReadOnlyList<string> skillFilePaths;
         try
         {
-            skillFilePaths = DiscoverSkillFilesOnce(root.RootPath, cancellationToken);
+            skillFilePaths = DiscoverSkillFilesOnce(root.RootPath, extraExclusions, cancellationToken);
         }
         catch (Exception exception) when (root.SourceKind.IsAddedFolder() && exception is UnauthorizedAccessException or IOException or System.Security.SecurityException)
         {
@@ -372,9 +388,7 @@ public sealed class SkillCatalog
         var descriptors = new List<SkillDescriptor>(skillFilePaths.Count);
         foreach (var skillFilePath in skillFilePaths)
         {
-            // Claude Code reserves `<root>/synced/` as the container for synced claude.ai skills and skips a skill authored
-            // directly at `<root>/synced/SKILL.md`. Skills inside `<root>/synced/<name>/SKILL.md` are still discovered.
-            if (root.SourceKind.IsClaude() && IsReservedClaudeSyncedRootSkill(root.RootPath, skillFilePath))
+            if (IsIgnoredClaudeInternalSkill(root, skillFilePath))
             {
                 continue;
             }
@@ -408,37 +422,46 @@ public sealed class SkillCatalog
         return descriptors;
     }
 
+    private static IgnoreRuleSet? GetExtraExclusionRules(SkillSourceKind sourceKind)
+        => sourceKind switch
+        {
+            SkillSourceKind.UserClaude => ClaudeUserExclusionRules,
+            SkillSourceKind.ProjectClaude => ClaudeProjectExclusionRules,
+            _ => null,
+        };
+
     // The SKILL.md files of a root, as its last walk found them while nothing that walk read changed since: the folders
     // it went through (a folder changes when an entry is added, removed or renamed in it), the ignore files that
     // applied, and the repository the root is in. A walk that read something changed a moment before it may have
     // missed that change: it is not taken again, the next one is.
-    private IReadOnlyList<string> DiscoverSkillFilesOnce(string rootPath, CancellationToken cancellationToken)
+    private IReadOnlyList<string> DiscoverSkillFilesOnce(string rootPath, IgnoreRuleSet? extraExclusions, CancellationToken cancellationToken)
     {
         var normalizedRoot = Path.GetFullPath(rootPath);
+        var walkKey = (normalizedRoot, extraExclusions);
         var repository = RepositoryDiscovery.TryDiscover(normalizedRoot, out var repositoryContext) ? repositoryContext : null;
         var repositoryKey = RepositoryKey.Of(repository);
-        if (_rootWalks.TryGetValue(normalizedRoot, out var cached) && cached.Repository == repositoryKey && cached.IsCurrent())
+        if (_rootWalks.TryGetValue(walkKey, out var cached) && cached.Repository == repositoryKey && cached.IsCurrent())
         {
             return cached.SkillFiles;
         }
 
         var startedUtc = DateTime.UtcNow;
         var directories = new List<string>();
-        var skillFiles = DiscoverSkillFiles(normalizedRoot, repository, directories, cancellationToken);
+        var skillFiles = DiscoverSkillFiles(normalizedRoot, repository, extraExclusions, directories, cancellationToken);
         Interlocked.Increment(ref _rootWalkCount);
         var walk = RootWalk.TryCreate(normalizedRoot, repository, repositoryKey, directories, skillFiles);
         if (walk is not null && walk.SettledBefore(startedUtc - RootWalkSettleTime))
         {
-            if (_rootWalks.Count >= MaxCachedRoots && !_rootWalks.ContainsKey(normalizedRoot))
+            if (_rootWalks.Count >= MaxCachedRoots && !_rootWalks.ContainsKey(walkKey))
             {
                 _rootWalks.Clear();
             }
 
-            _rootWalks[normalizedRoot] = walk;
+            _rootWalks[walkKey] = walk;
         }
         else
         {
-            _rootWalks.TryRemove(normalizedRoot, out _);
+            _rootWalks.TryRemove(walkKey, out _);
         }
 
         return skillFiles;
@@ -447,11 +470,12 @@ public sealed class SkillCatalog
     private IReadOnlyList<string> DiscoverSkillFiles(
         string normalizedRoot,
         RepositoryContext? repository,
+        IgnoreRuleSet? extraExclusions,
         List<string> directories,
         CancellationToken cancellationToken)
     {
         var discovered = new List<string>();
-        var walkOptions = CreateWalkOptions(normalizedRoot, repository, includeDirectories: true, cancellationToken);
+        var walkOptions = CreateWalkOptions(normalizedRoot, repository, extraExclusions, includeDirectories: true, cancellationToken);
 
         directories.Add(normalizedRoot);
         foreach (var entry in _walker.Enumerate(normalizedRoot, walkOptions))
@@ -501,18 +525,20 @@ public sealed class SkillCatalog
         => CreateWalkOptions(
             rootPath,
             RepositoryDiscovery.TryDiscover(rootPath, out var repositoryContext) ? repositoryContext : null,
+            extraExclusions: null,
             includeDirectories: false,
             cancellationToken);
 
     private FileTreeWalkOptions CreateWalkOptions(
         string rootPath,
         RepositoryContext? repository,
+        IgnoreRuleSet? extraExclusions,
         bool includeDirectories,
         CancellationToken cancellationToken)
     {
         IReadOnlyList<IgnoreRuleSet> ruleSets = repository is not null
-            ? [FixedExclusionRules]
-            : BuildNonGitRuleSets(rootPath, cancellationToken);
+            ? (extraExclusions is null ? [FixedExclusionRules] : [FixedExclusionRules, extraExclusions])
+            : BuildNonGitRuleSets(rootPath, extraExclusions, cancellationToken);
         // The walk that finds the skills also tells the folders it went through: the cache of that walk checks them.
         // Links are followed, so that a library of skills shared with other tools can be linked into a root: the walker
         // skips broken links and does not go again into a folder it is already in, so a cycle of links ends.
@@ -534,13 +560,16 @@ public sealed class SkillCatalog
             };
     }
 
-    private IReadOnlyList<IgnoreRuleSet> BuildNonGitRuleSets(string rootPath, CancellationToken cancellationToken)
+    private IReadOnlyList<IgnoreRuleSet> BuildNonGitRuleSets(string rootPath, IgnoreRuleSet? extraExclusions, CancellationToken cancellationToken)
     {
-        var ruleSets = new List<IgnoreRuleSet> { FixedExclusionRules };
+        var baseRules = extraExclusions is null
+            ? new IgnoreRuleSet[] { FixedExclusionRules }
+            : new IgnoreRuleSet[] { FixedExclusionRules, extraExclusions };
+        var ruleSets = new List<IgnoreRuleSet>(baseRules);
         var discoveryOptions = new FileTreeWalkOptions
         {
             CancellationToken = cancellationToken,
-            AdditionalRuleSets = [FixedExclusionRules],
+            AdditionalRuleSets = baseRules,
             FollowSymbolicLinks = true,
         };
 
@@ -1184,14 +1213,44 @@ public sealed class SkillCatalog
         return null;
     }
 
-    private static bool IsReservedClaudeSyncedRootSkill(string rootPath, string skillFilePath)
+    private static bool IsIgnoredClaudeInternalSkill(SkillRootRegistration root, string skillFilePath)
     {
+        if (!root.SourceKind.IsClaude())
+        {
+            return false;
+        }
+
         var skillRoot = Path.GetDirectoryName(skillFilePath);
-        if (string.IsNullOrEmpty(skillRoot)) return false;
-        var parent = Path.GetDirectoryName(skillRoot);
-        return parent is not null
-            && AddedSkillFolders.PathComparer.Equals(Path.TrimEndingDirectorySeparator(parent), Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath)))
-            && string.Equals(Path.GetFileName(skillRoot), "synced", StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(skillRoot))
+        {
+            return false;
+        }
+
+        var normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root.RootPath));
+        var relativeDir = Path.GetRelativePath(normalizedRoot, skillRoot);
+        if (string.IsNullOrEmpty(relativeDir) || relativeDir == "." || relativeDir.StartsWith("..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var segments = relativeDir.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var segment in segments)
+        {
+            if (segment.StartsWith('.'))
+            {
+                return true;
+            }
+        }
+
+        if (segments.Length > 0 && string.Equals(segments[0], "synced", StringComparison.OrdinalIgnoreCase))
+        {
+            // `~/.claude/skills/synced/` is Claude Code's private multi-account claude.ai sync cache
+            // (`synced/<org>_<account>/<skill>/` plus `.staging/`), excluded by Claude Code's own user-skills scanner.
+            // In project roots, only a top-level `<root>/synced/SKILL.md` is skipped.
+            return root.SourceKind == SkillSourceKind.UserClaude || segments.Length == 1;
+        }
+
+        return false;
     }
 
     private static string? ParseFallbackDescription(string markdown)

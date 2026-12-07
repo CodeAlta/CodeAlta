@@ -243,13 +243,23 @@ public sealed class SkillCatalogTests
         await File.WriteAllTextAsync(Path.Combine(userHome, ".claude", "skills", "legacy-context", "SKILL.md"),
             "---\ndescription: Background context for legacy module.\nuser-invocable: false\n---\nDetails.\n");
 
-        // Synced skills inside ~/.claude/skills/synced/<name>/SKILL.md are discovered, while reserved top-level synced/SKILL.md and .trash/ are skipped.
-        Directory.CreateDirectory(Path.Combine(userHome, ".claude", "skills", "synced", "pdf"));
-        await File.WriteAllTextAsync(Path.Combine(userHome, ".claude", "skills", "synced", "pdf", "SKILL.md"),
+        // `~/.claude/skills/synced/` (multi-account claude.ai sync cache and its `.staging/` copies), `.trash/`,
+        // dot-prefixed folders under Claude roots, and `<project>/.claude/skills/synced/SKILL.md` are skipped.
+        Directory.CreateDirectory(Path.Combine(userHome, ".claude", "skills", "synced", "org1_acct1", "pdf"));
+        await File.WriteAllTextAsync(Path.Combine(userHome, ".claude", "skills", "synced", "org1_acct1", "pdf", "SKILL.md"),
             "---\ndescription: Work with PDF files.\n---\nPDF instructions.\n");
+        Directory.CreateDirectory(Path.Combine(userHome, ".claude", "skills", "synced", "org1_acct1", ".staging", "22824", ".replaced-22824-abc"));
+        await File.WriteAllTextAsync(Path.Combine(userHome, ".claude", "skills", "synced", "org1_acct1", ".staging", "22824", ".replaced-22824-abc", "SKILL.md"),
+            "---\nname: pdf\ndescription: Staged copy.\n---\nStaged.\n");
         Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "synced"));
         await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "synced", "SKILL.md"),
             "---\ndescription: Should be ignored because synced is reserved.\n---\nIgnored.\n");
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", ".staging", "999", "summarize-changes"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", ".staging", "999", "summarize-changes", "SKILL.md"),
+            "---\ndescription: Staged copy in project Claude root.\n---\nStaged.\n");
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", ".hidden-draft"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", ".hidden-draft", "SKILL.md"),
+            "---\ndescription: Dot-folder under Claude root.\n---\nHidden.\n");
         Directory.CreateDirectory(Path.Combine(userHome, ".claude", "skills", ".trash", "2026-12-01", "deleted-skill"));
         await File.WriteAllTextAsync(Path.Combine(userHome, ".claude", "skills", ".trash", "2026-12-01", "deleted-skill", "SKILL.md"),
             "---\ndescription: Deleted skill in trash.\n---\nGone.\n");
@@ -300,8 +310,11 @@ public sealed class SkillCatalogTests
         var legacy = descriptors.Single(static s => s.Name == "legacy-context");
         Assert.AreEqual((SkillSourceKind.UserClaude, true, true, false), (legacy.SourceKind, legacy.IsValid, legacy.IsModelVisible, legacy.Frontmatter.UserInvocable));
 
-        Assert.IsTrue(descriptors.Any(static s => s.Name == "pdf" && s.SourceKind == SkillSourceKind.UserClaude && s.IsValid));
+        Assert.AreEqual(1, descriptors.Count(static s => s.Name == "summarize-changes"), ".staging copy must not duplicate or shadow summarize-changes");
+        Assert.IsFalse(summarize.IsShadowed);
+        Assert.IsFalse(descriptors.Any(static s => s.Name == "pdf"), "~/.claude/skills/synced/ cache is excluded");
         Assert.IsFalse(descriptors.Any(static s => s.Name == "synced"), "top-level synced/SKILL.md is skipped");
+        Assert.IsFalse(descriptors.Any(static s => s.Name == ".hidden-draft"), "dot-folders under Claude roots are excluded");
         Assert.IsFalse(descriptors.Any(static s => s.Name == "deleted-skill"), ".trash/ is excluded");
 
         var reserved = descriptors.Single(static s => s.Name == "anthropic-skills");

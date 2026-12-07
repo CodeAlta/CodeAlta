@@ -8400,6 +8400,12 @@
   fr: "projet .agents/skills"
   ja: "プロジェクト.エージェント/スキル"
   zh: "项目 .agents/skills"
+"project .claude/skills (Claude)":
+  de: "Projekt .claude/skills (Claude)"
+  es: "proyecto .claude/skills (Claude)"
+  fr: "projet .claude/skills (Claude)"
+  ja: "プロジェクト .claude/skills (Claude)"
+  zh: "项目 .claude/skills (Claude)"
 "project .github/skills (Copilot)":
   de: "Projekt .github/skills (Copilot)"
   es: "proyecto .github/skills (Copilot)"
@@ -8814,6 +8820,12 @@
   fr: "utilisateur ~/.agents/skills"
   ja: "ユーザー ~/.エージェント/スキル"
   zh: "用户 ~/.agents/skills"
+"user ~/.claude/skills (Claude)":
+  de: "Benutzer ~/.claude/skills (Claude)"
+  es: "usuario ~/.claude/skills (Claude)"
+  fr: "utilisateur ~/.claude/skills (Claude)"
+  ja: "ユーザー ~/.claude/skills (Claude)"
+  zh: "用户 ~/.claude/skills (Claude)"
 "user ~/.copilot/skills (Copilot)":
   de: "Benutzer ~/.copilot/skills (Copilot)"
   es: "usuario ~/.copilot/skills (Copilot)"
