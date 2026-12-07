@@ -37,6 +37,20 @@ The page is read from the machine over the connection the session is driven on, 
 
 A preview lasts while the machine runs CodeAlta: after a restart, ask the session to show the page again. **Preview** is on for a computer once it is paired; the owner of the machine turns it off on the page of the machine (see [Manage a machine from CodeAlta Desktop](machines.md#manage-a-machine-from-codealta-desktop)).
 
+### Open a web app a session runs
+
+A session of another machine also shows you a web app it runs there, such as the dev server of a frontend or an API with its pages:
+
+1. Ask the session to start the app and show it, for example "start the dev server and show me the app". It starts the server as a background job and shows its address on that machine, such as `http://localhost:5173/`.
+2. In the menu of the session, click **Open preview** and choose the app, listed by its address. It opens in your browser at the same address, `http://localhost:5173/`, when that port is free on your computer, else on another port.
+
+Your computer listens on that port and gives each request of your browser to the machine, which asks the server of the session: every method, the headers and the bodies, as they come. It is a port of the machine forwarded to your computer, for that server alone, over the connection the session is driven on. The page runs as a page of `localhost` of your computer, with its cookies and its storage: open the apps of sessions you trust.
+
+- **Only a server the session started as a background job** is shown, while that job runs: not another program of the machine, a server started by hand, or a port a container publishes.
+- **Only from a session without a sandbox.** A [sandboxed](../sessions/sandbox.md) session shows no web app, on any system. A node runs its sessions in a sandbox unless its owner turned it off.
+- **No WebSocket yet**: a page loads and works, but what needs one does not (the live reload of a dev server, a hub of SignalR).
+- **Up to 8 web apps** are open at once on your computer; the one opened longest ago stops for a new one.
+
 ## Start a session on it
 
 1. Open a new session in a project, or in **Chats**.

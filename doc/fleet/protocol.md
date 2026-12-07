@@ -159,7 +159,7 @@ follows carries the state.
 | `moves` | `offer`, `accept`, `transfer`, `commit`, `abort` |
 | `automations` | `put` (an automation as one table of `config.toml`, with the repository key of its project), `remove`, `list`, `run` (with `dryRun` for a try), `runs`: the automations a paired device assigns to the node (**Runs on**), with the `automate` permission |
 | `terminal` | `open` (a setup terminal, owner only, audited), `input`, `resize`, `close` |
-| `preview` | `list(session)`, `http` (a file of the page of what a session showed; the body follows as `http.chunk` then `http.end` events), `http.cancel`, with the `preview` permission |
+| `preview` | `list(session)`, `http` (a file of the page of what a session showed; the body follows as `http.chunk` then `http.end` events), `http.cancel`; `web.request` (a request to the web app a session showed; the answer follows as `web.head`, `web.chunk` then `web.end` events), `web.body`, `web.ack`; with the `preview` permission |
 
 **`sessions.read` and `sessions.act`** (feature `sessions.read`, announced in `node.info`). A device reads a session the
 way its person reads it on the machine, in the sequence numbers of `alta session events`, `tail`, `status`, `tool`,
@@ -192,6 +192,20 @@ a path of the machine: this is HTTP for what a session showed, not a tunnel. Of 
 type and at most the bytes of the largest file a page is served: no header, and no page of its own. The libraries of the
 host (what shows a Markdown file, the charts) are those of the computer that shows the page, since a node ships none; a
 library the artifact carries comes from the machine.
+
+**`preview.web.*`** does the same for a web app: the server a background job of a session runs on the loopback of the
+machine, which the session showed with `alta artifact open http://localhost:<port>/` (`preview.list` names it with the kind
+`web`, its origin and the path it starts at). This is a port forwarded, for that server alone. `preview.web.request` carries
+a method (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`), the path and the query, and the headers of the browser
+without those of its connection; it is answered at once, and the answer of the app follows as events: `preview.web.head`
+(status and headers), `preview.web.chunk` (parts of at most 64 KiB, base64) and `preview.web.end`, with an error and no head
+when the app did not answer. A request body follows the request as `preview.web.body` calls, each answered when the app took
+it. The machine sends at most 16 parts beyond those the caller said it read (`preview.web.ack`), so that an answer is sent no
+faster than it is read; `preview.http.cancel` stops a request. The machine asks the address the session showed and nothing
+else: the caller names a preview and a path. It follows no redirect, keeps no cookie, and checks before a request that a
+running job of the session still serves the port (the listening process descends from the shell of the job), which another
+program may have taken since. A sandboxed session shows no web app. The computer that asked listens on a port of its own
+loopback per app, the port of the app when it is free, and refuses a page of a site and a WebSocket.
 
 They map onto what the desktop's RPC services already call (owned commands, the display projection, history
 windows, asks, permissions, jobs); the node API is that surface, made remote, plus moves and readiness.
