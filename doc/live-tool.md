@@ -32,7 +32,7 @@ flowchart TD
 | `AltaSessionToolFactory` | The agent tool named `alta`: `args`, optional `stdin`, `cwd`, output caps and timeout. |
 | `AltaCommandDispatcher` | Runs one invocation: captures output, applies the caps, returns the transcript. |
 | `AltaCommandRegistry` | Creates a fresh `XenoAtom.CommandLine.CommandApp` per invocation from the contributors, with the built-in roots its `AltaCommandRegistryOptions` allow. |
-| `BuiltInAltaCommandContributor` | The built-in groups, one partial file per group (`.Spaces.cs`, `.Jobs.cs`, `.Windows.cs`...). |
+| `BuiltInAltaCommandContributor` | The built-in groups, one partial file per group (`.Spaces.cs`, `.Jobs.cs`, `.Memory.cs`, `.Windows.cs`...). |
 | `PluginAltaCommandContributor` | Adapts plugin command roots and enforces reserved roots. |
 | `AltaServiceCollection` | The host services the commands use; a group exists only when its service is registered. |
 | `AltaCallerIdentity` (Orchestration) | Who calls: `agent` (with its source session), `plugin`, `mcp`, `cli`, `host`. |

@@ -41,13 +41,13 @@ flowchart LR
 | `CodeAlta.Tui` | Terminal executable. |
 | `CodeAlta.Cli` | Headless executable: `run` (text, or ACP notifications as JSON Lines, with exit codes), `acp` (an ACP agent over stdio), `alta`. It writes journals and markers, never the shared database, the settings or the instance lock. See [runtime](runtime.md#headless-runs). |
 | `CodeAlta.Node`, `CodeAlta.Server`, `CodeAlta.Fleet*` | Headless agent host, fleet coordinator and their libraries. See [fleet architecture](fleet/architecture.md#components). |
-| `CodeAlta.Orchestration` | Headless runtime: `SessionRuntimeService`, `AgentHub`, session actors, queues, skills, plugin bridges, `CodeAltaHost`. See [runtime](runtime.md). |
-| `CodeAlta.Agent` | Provider-neutral contracts and the agent runtime: sessions, events, tools, journals, compaction, provider contracts, the harness for agents that run their own loop. |
+| `CodeAlta.Orchestration` | Headless runtime: `SessionRuntimeService`, `AgentHub`, session actors, queues, skills, plugin bridges, `MemoryBackgroundService`, `CodeAltaHost`. See [runtime](runtime.md). |
+| `CodeAlta.Agent` | Provider-neutral contracts and the agent runtime: sessions, events, tools, journals, compaction, unified project instruction loader (`InstructionDocumentLoader`), provider contracts, the harness for agents that run their own loop. |
 | `CodeAlta.Agent.*` | One package per provider family (OpenAI, Anthropic, Google, Mistral, Copilot, xAI, Claude Code). See [providers](providers.md). |
 | `CodeAlta.CodexAppServer` | Codex app-server protocol, consumed by the Codex CLI plugin. See [Codex CLI](providers.md#codex-cli). |
 | `CodeAlta.Automations` | The automation engine: definitions in the configuration files, schedules, triggers, runs and their state, for any host (CodeAlta Desktop, CodeAlta Node). It starts runs through the runtime and knows no window and no network; a host adds what is its own: what it checks before a run starts, who claims a due time, where an automation placed on another machine runs. |
-| `CodeAlta.Hosting` | Composition only: registering configured providers, their defaults, sign-in flows the frontends share, and the export of traces (OpenTelemetry). |
-| `CodeAlta.Catalog` | `~/.alta` and project `.alta`: config, projects, spaces, session views, skills, the application database. See [catalog and config](catalog-and-config.md). |
+| `CodeAlta.Hosting` | Composition only: registering configured providers, their defaults, sign-in flows and importers (`ClaudeMemoryImporter`) the frontends share, and the export of traces (OpenTelemetry). |
+| `CodeAlta.Catalog` | `~/.alta` and project `.alta`: config, projects, spaces, session views, skills, glass-box cross-provider memory store (`Memory/`), the application database. See [catalog and config](catalog-and-config.md). |
 | `CodeAlta.LiveTool` | The `alta` tool agents call: command registry and dispatcher. See [live tool](live-tool.md). |
 | `CodeAlta.Plugins`, `.Abstractions` | Plugin runtime and the public authoring API. See [plugins](plugins.md). |
 | `CodeAlta.Plugin.*` | Built-in plugins. |
@@ -60,7 +60,7 @@ flowchart LR
 | `CodeAlta.Sandbox` | The optional OS sandbox of sessions: profiles, the policy of a session, the mxc backend. See [sandbox](sandbox.md). |
 | `CodeAlta.CodeMode` | The engine of Code Mode: runs the JavaScript of agents (Jint, one engine per run), with the functions its host binds; prepares sources, reads descriptors, renders declarations and results. See [code mode](codemode.md). |
 | `CodeAlta.Acp` | Agent Client Protocol types, the client (ACP agents as providers) and the agent server (`altacli acp`). |
-| `CodeAlta.Core` | The lowest layer, which references no other project: the file operations the processes of one profile share (a whole file replaced while others read it, the read of a file being replaced, lock files) and the lock of a path within a process. |
+| `CodeAlta.Core` | The lowest layer, which references no other project: shared text secret scanning (`SecretTextScanner`), the file operations the processes of one profile share (a whole file replaced while others read it, the read of a file being replaced, lock files) and the lock of a path within a process. |
 
 Dependencies point down: frontends → Automations/Orchestration/LiveTool/Hosting → Agent, Catalog, Plugins → Core; the server and the self-update of the fleet reference Core too. Nothing below a frontend references a frontend; `CodeAlta.Search`, `CodeAlta.NativeEngines`, `CodeAlta.Sandbox`, `CodeAlta.CodeMode` and `CodeAlta.Browser` know neither the host nor a window. `ArchitectureGuardrailTests` checks the main boundaries.
 

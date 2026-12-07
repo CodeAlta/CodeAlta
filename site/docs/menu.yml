@@ -8,6 +8,7 @@ doc:
   - {path: secrets/readme.md, title: "<i class='bi bi-key' aria-hidden='true'></i> Secrets and Variables", folder: true}
   - {path: model-tiers.md, title: "<i class='bi bi-layers' aria-hidden='true'></i> Model Tiers"}
   - {path: prompts.md, title: "<i class='bi bi-chat-square-text' aria-hidden='true'></i> Agent Prompts"}
+  - {path: memory.md, title: "<i class='bi bi-journal-bookmark' aria-hidden='true'></i> Memory & Instructions"}
   - {path: workspace/readme.md, title: "<i class='bi bi-display' aria-hidden='true'></i> Workspace", folder: true}
   - {path: sessions/readme.md, title: "<i class='bi bi-diagram-3' aria-hidden='true'></i> Sessions", folder: true}
   - {path: spaces.md, title: "<i class='bi bi-collection' aria-hidden='true'></i> Spaces"}

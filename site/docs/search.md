@@ -161,6 +161,7 @@ alta search status
 - Each hit gives its `ref`, a snippet, how it was found (`words`, `meaning` or `both`), and `next`: the command that uses it, such as `alta skill activate …` or `alta documentation read …`.
 - `--kind setting` finds the settings of CodeAlta by what they do; `next` reads one with `alta settings get`, and `alta settings open` shows it to you in Settings.
 - `--kind script` finds the [scripts of the library](sessions/code-mode.md#scripts-of-the-library) by their name, their description and when to use them.
+- `--kind memory` searches persistent [memories](memory.md) strictly within the calling session's authorized scopes (its project, its space, and user scope; never confidential sessions or foreign scopes).
 - `--prefix` also matches the start of a word with the last word, as the search box does while you type: `pars` finds `parser`.
 - Repeat `--project` or `--space` to search several projects or recorded space ids, without going outside the calling session's scope. Use `--stdin` to read only search text, not a command such as `status`.
 - An agent sees what its space and project can see, never what is excluded, and not its own session unless it asks with `--include-current`.

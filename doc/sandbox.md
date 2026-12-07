@@ -161,6 +161,7 @@ is therefore limited where they run:
   when the hook says they follow the sandbox. The MCP plugin gives the tools of the servers the profile lists
   (`SandboxMcpServers`) and refuses the others in its commands.
 - **The window** (`alta ui`, its tools) is refused.
+- **Persistent memory** (`alta memory`) is narrowed to `list`, `read`, `search`, and `save` in the session's project scope only; saves always route to `pending/` for human review, and `delete` / `promote` / foreign scopes are refused.
 - **Other machines** are never a way out ([remote execution](fleet/security-and-privacy.md#remote-execution), rule 8).
   `SessionRuntimeService.GetFleetFloorAsync` gives what a session carries to the work it starts or drives elsewhere:
   its permission mode, its profile and what that profile confines (`SandboxConfinement`, compared with

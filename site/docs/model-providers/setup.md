@@ -62,7 +62,7 @@ When Claude Code has no answer for the key, a session does not start, and its er
 
 A session of this provider is a Claude Code session shown in CodeAlta:
 
-- Claude Code keeps its own system prompt, tools (`Read`, `Edit`, `Bash`...), settings, permission rules, hooks, skills and `CLAUDE.md` files. CodeAlta adds its own instructions (agent prompt, skills, `AGENTS.md`) to the prompt, and gives what changed with your next prompt when they change.
+- Claude Code keeps its own system prompt, tools (`Read`, `Edit`, `Bash`...), settings, permission rules, hooks, skills and `CLAUDE.md` files. CodeAlta adds its own instructions (agent prompt, skills, `AGENTS.md`, `.alta/rules/`) without duplicating `CLAUDE.md` unless `disable_claude_mds = true`, disables Claude Code's native auto-memory while CodeAlta [Memory](../memory.md) is active unless `use_native_memory = true`, and gives what changed with your next prompt when instructions change.
 - CodeAlta's tools reach it as MCP tools named `mcp__codealta__<name>`: the `alta` tool, plugin tools and the tools of the MCP servers you activated.
 - What it delegates is a [sub-agent](../sessions/delegation.md#sub-agents) of CodeAlta, which you can open, follow and stop. Claude Code's own subagent tool and workflows are not used: the subagents of `.claude/agents` and `~/.claude/agents` are [agent prompts](../prompts.md#claude-code-subagents) of CodeAlta, which a session can select or give to a sub-agent.
 - Its tool calls, output and diffs appear in the timeline; the session is saved, resumed, queued and steered like any other. Claude Code keeps the conversation in its transcript under `projects` of the account folder; when that transcript is gone, the session goes on in a new conversation that starts with the history CodeAlta recorded.
@@ -87,6 +87,8 @@ config_dir = "~/.claude-work"    # optional: the folder of the account (default:
 command = "~/.local/bin/claude"  # optional: a Claude Code of your own
 permission_mode = "default"      # optional: default, acceptEdits, plan, auto, dontAsk, bypassPermissions
 anthropic_api_key = "ignore"     # optional: use or ignore ANTHROPIC_API_KEY (default: your answer in Claude Code)
+disable_claude_mds = false       # optional: set CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 so CodeAlta injects all instructions
+use_native_memory = false        # optional: keep Claude Code's native auto-memory instead of disabling it when CodeAlta Memory is on
 args = ["--add-dir", "/specs"]   # optional: more arguments for the CLI
 
 [providers.claude-code.env]      # optional: variables the CLI starts with (Environment in the editor)

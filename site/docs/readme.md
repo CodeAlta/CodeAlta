@@ -28,6 +28,7 @@ This guide applies to the two apps. Screenshots have a **Desktop / TUI** switch,
 ## Working with agents
 
 - [Agent Prompts](prompts.md): Default and Plan modes, and prompts of your own.
+- [Memory and Instructions](memory.md): glass-box cross-provider memory, review triage, promotion, and unified project instructions (`AGENTS.md`, `CLAUDE.md`, rules, `@import`).
 - [Model Tiers](model-tiers.md): run a session on Complex, Standard or Quick, fall back to the next model when a provider runs out of quota, and resume when the limit resets.
 - [Spaces](spaces.md): a setup for each kind of work, with its projects, providers, tools and identity.
 - [Worktrees](worktrees.md): sessions that work in a git worktree of their own.
