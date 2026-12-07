@@ -189,7 +189,9 @@ accepted, since a Markdown file shown as a page loads the libraries of the host 
 folder the session showed, as it does for a browser of its own (the files a page may load), and gives nothing once that folder
 leads elsewhere; the body comes back in parts of 256 KiB, base64. No port of the machine is opened and the caller never names
 a path of the machine: this is HTTP for what a session showed, not a tunnel. Of the machine, the computer takes a status, a
-type and at most the bytes of the largest file a page is served: no header, and no page of its own.
+type and at most the bytes of the largest file a page is served: no header, and no page of its own. The libraries of the
+host (what shows a Markdown file, the charts) are those of the computer that shows the page, since a node ships none; a
+library the artifact carries comes from the machine.
 
 They map onto what the desktop's RPC services already call (owned commands, the display projection, history
 windows, asks, permissions, jobs); the node API is that surface, made remote, plus moves and readiness.

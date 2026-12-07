@@ -220,6 +220,30 @@ public static class ArtifactBrowserPages
         }
     }
 
+    /// <summary>
+    /// Reads a file of a library of the set of the host: what the computer that shows a page gives it, whatever the
+    /// machine the page comes from has.
+    /// </summary>
+    /// <param name="hostLibraries">The folder of the set of the host; null when it has none.</param>
+    /// <param name="path">What follows the prefix of the libraries in the request: <c>&lt;name&gt;@&lt;major&gt;/&lt;file&gt;</c>.</param>
+    /// <param name="head">Whether the browser asks about the file without reading it.</param>
+    /// <returns>The file, or 404 when the host has no such file.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>
+    public static ArtifactPageFile HostLibraryFile(string? hostLibraries, string path, bool head)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        try
+        {
+            if (hostLibraries is null || ArtifactContent.ResolveHostLibrary(path, hostLibraries) is not { } file) return ArtifactPageFile.Of(404);
+            if (head) return new(200, file.ContentType, null, new FileInfo(file.FullPath).Length);
+            return ArtifactContent.Read(hostLibraries, file) is { } bytes ? new(200, file.ContentType, bytes, bytes.Length) : ArtifactPageFile.Of(404);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return ArtifactPageFile.Of(404);
+        }
+    }
+
     /// <summary>Builds the headers a file of a page is served with by the server of this computer.</summary>
     /// <param name="origin">The origin the browser asks at: the only one that may show the page in a frame.</param>
     /// <param name="requestOrigin">The <c>Origin</c> header of the request, or null.</param>

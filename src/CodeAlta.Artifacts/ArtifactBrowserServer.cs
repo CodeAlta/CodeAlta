@@ -244,7 +244,7 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
             var asked = new ArtifactPageRequest(head, match.Groups[2].Value, request.Headers["Accept"], request.Headers["Origin"]);
             var answer = view.Folder is { } folder
                 ? ArtifactBrowserPages.Answer(folder, null, _hostLibraries, origin, viewPath, asked)
-                : await AnswerFromAsync(view.Source!, view.Entry!, origin, viewPath, asked).ConfigureAwait(false);
+                : await AnswerFromAsync(view.Source!, view.Entry!, _hostLibraries, origin, viewPath, asked).ConfigureAwait(false);
 
             response.StatusCode = answer.Status;
             foreach (var (name, value) in answer.Headers) response.Headers[name] = value;
@@ -267,14 +267,39 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
 
     // A view of what another machine shows: the page around the frame is this server's, and so are the headers of every
     // file; of the machine come the status of a file, its type and its bytes. A status this server does not know of a
-    // file is a failure of the machine.
-    private static async Task<ArtifactPageAnswer> AnswerFromAsync(ArtifactPageSource source, ArtifactPageEntry entry, string origin, string viewPath, ArtifactPageRequest asked)
+    // file is a failure of the machine. The libraries of the host are those of this computer: a machine without a window
+    // ships none, and what renders or sanitizes a text is never taken from elsewhere. A library a page asks its host for
+    // is the one its artifact carries, which the machine has, else the one of this computer.
+    private static async Task<ArtifactPageAnswer> AnswerFromAsync(ArtifactPageSource source, ArtifactPageEntry entry, string? hostLibraries, string origin, string viewPath,
+        ArtifactPageRequest asked)
     {
         if (ArtifactBrowserPages.IsFromASite(asked.Origin)) return ArtifactPageAnswer.Of(403);
         if (asked.Path.Length == 0) return ArtifactBrowserPages.Frame(entry, $"{origin}{viewPath}{ArtifactBrowserPages.PagePrefix}", asked.Head);
         if (!asked.Path.StartsWith(ArtifactBrowserPages.PagePrefix, StringComparison.Ordinal)) return ArtifactPageAnswer.Of(404);
-        using var limit = new CancellationTokenSource(RemoteAnswerLimit);
-        var file = await source(asked.Head, asked.Path[ArtifactBrowserPages.PagePrefix.Length..], asked.Accept, viewPath, limit.Token).ConfigureAwait(false);
+        var path = asked.Path[ArtifactBrowserPages.PagePrefix.Length..];
+        string decoded;
+        try
+        {
+            decoded = Uri.UnescapeDataString(path);
+        }
+        catch (UriFormatException)
+        {
+            return ArtifactPageAnswer.Of(404);
+        }
+
+        ArtifactPageFile file;
+        if (decoded.StartsWith(ArtifactContent.HostLibraryPrefix, StringComparison.Ordinal))
+        {
+            file = ArtifactBrowserPages.HostLibraryFile(hostLibraries, decoded[ArtifactContent.HostLibraryPrefix.Length..], asked.Head);
+        }
+        else
+        {
+            using var limit = new CancellationTokenSource(RemoteAnswerLimit);
+            file = await source(asked.Head, path, asked.Accept, viewPath, limit.Token).ConfigureAwait(false);
+            if (file.Status == 404 && decoded.StartsWith(ArtifactContent.LibraryPrefix, StringComparison.Ordinal))
+                file = ArtifactBrowserPages.HostLibraryFile(hostLibraries, decoded[ArtifactContent.LibraryPrefix.Length..], asked.Head);
+        }
+
         return file.Status == 200
             ? new(200, file.ContentType, ArtifactBrowserPages.PageHeaders(origin, asked.Origin), asked.Head ? null : file.Body ?? [], file.Length)
             : ArtifactPageAnswer.Of(file.Status is 403 or 404 or 503 or 504 ? file.Status : 502);

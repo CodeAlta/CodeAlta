@@ -105,7 +105,7 @@ public sealed class ArtifactBrowserServerTests
     [TestMethod]
     public async Task OfAnotherMachine_ThisServerTakesTheFilesOnly_ThePageAroundThemAndEveryHeaderAreItsOwn()
     {
-        await using var server = new ArtifactBrowserServer();
+        await using var server = new ArtifactBrowserServer(Path.Combine(_root, "host-libraries"));
         using var client = new HttpClient();
         var asked = new List<(bool Head, string Path, string? Accept, string ViewPath)>();
         var address = server.Show((head, path, accept, viewPath, cancellationToken) =>
@@ -115,6 +115,9 @@ public sealed class ArtifactBrowserServerTests
             {
                 "slow.html" => Task.FromCanceled<ArtifactPageFile>(new CancellationToken(canceled: true)),
                 "none.html" => Task.FromResult(ArtifactPageFile.Of(404)),
+                // A library the artifact carries is on the machine; the machine has no set of a host.
+                "_codealta/lib/charts@2/charts.js" => Task.FromResult(new ArtifactPageFile(200, "text/javascript; charset=utf-8", "// carried"u8.ToArray(), 10)),
+                _ when path.StartsWith("_codealta/", StringComparison.Ordinal) => Task.FromResult(ArtifactPageFile.Of(404)),
                 "odd.html" => Task.FromResult(ArtifactPageFile.Of(302)),
                 _ => Task.FromResult(new ArtifactPageFile(200, "text/html; charset=utf-8", head ? null : "<p>remote</p>"u8.ToArray(), 13)),
             };
@@ -154,6 +157,17 @@ public sealed class ArtifactBrowserServerTests
         using (var odd = await client.GetAsync(new Uri(address, "page/odd.html"))) Assert.AreEqual(HttpStatusCode.BadGateway, odd.StatusCode);
         // A machine that does not answer in time is a status, not a page that loads forever.
         using (var slow = await client.GetAsync(new Uri(address, "page/slow.html"))) Assert.AreEqual(HttpStatusCode.GatewayTimeout, slow.StatusCode);
+
+        // The libraries of the host are those of this computer, and the machine is not asked for them: what shows a Markdown file comes from here.
+        var before = asked.Count;
+        Assert.AreEqual("// tables of the host", await client.GetStringAsync(new Uri(address, "page/_codealta/host/tables@1/tables.js")));
+        using (var missing = await client.GetAsync(new Uri(address, "page/_codealta/host/none@1/none.js"))) Assert.AreEqual(HttpStatusCode.NotFound, missing.StatusCode);
+        using (var climbing = await client.GetAsync(new Uri(address, "page/_codealta/host/tables@1/..%2F..%2F..%2Foutside.txt"))) Assert.AreEqual(HttpStatusCode.NotFound, climbing.StatusCode);
+        Assert.AreEqual(before, asked.Count);
+        // A library a page asks its host for: the one its artifact carries, on the machine, else the one of this computer.
+        Assert.AreEqual("// carried", await client.GetStringAsync(new Uri(address, "page/_codealta/lib/charts@2/charts.js")));
+        Assert.AreEqual("// tables of the host", await client.GetStringAsync(new Uri(address, "page/_codealta/lib/tables@1/tables.js")));
+        Assert.AreEqual(before + 2, asked.Count);
     }
 
     [TestMethod]
