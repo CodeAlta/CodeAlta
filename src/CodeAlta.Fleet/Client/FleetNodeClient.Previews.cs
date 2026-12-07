@@ -40,19 +40,7 @@ public sealed partial class FleetNodeClient
         // The parts may come before the answer of the call: they wait here.
         var parts = Channel.CreateUnbounded<FleetPreviewHttpChunk>(new UnboundedChannelOptions { SingleReader = true });
         _previewAnswers[id] = parts;
-        // A channel that closes ends the answers under way with an error: the browser is told, instead of waiting forever.
-        // Asked once for the channel, not at each request, which would each stay with the channel until it closes.
-        if (Interlocked.Exchange(ref _previewAnswersEndWithChannel, 1) == 0)
-        {
-            _ = _channel.Connection.Completion.ContinueWith(_ =>
-            {
-                foreach (var key in _previewAnswers.Keys)
-                {
-                    if (_previewAnswers.TryRemove(key, out var orphan)) orphan.Writer.TryComplete(new IOException("The channel to the machine of the preview closed."));
-                }
-            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        }
-
+        EndPreviewAnswersWithTheChannel();
         FleetPreviewHttpResponse answer;
         try
         {
@@ -79,6 +67,26 @@ public sealed partial class FleetNodeClient
         return response;
     }
 
+    // A channel that closes ends the answers under way with an error: the browser is told, instead of waiting forever.
+    // Asked once for the channel, not at each request, which would each stay with the channel until it closes.
+    private void EndPreviewAnswersWithTheChannel()
+    {
+        if (Interlocked.Exchange(ref _previewAnswersEndWithChannel, 1) != 0) return;
+        _ = _channel.Connection.Completion.ContinueWith(_ =>
+        {
+            var closed = new IOException("The channel to the machine of the preview closed.");
+            foreach (var key in _previewAnswers.Keys)
+            {
+                if (_previewAnswers.TryRemove(key, out var orphan)) orphan.Writer.TryComplete(closed);
+            }
+
+            foreach (var key in _webAnswers.Keys)
+            {
+                if (_webAnswers.TryRemove(key, out var orphan)) orphan.Fail(closed);
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     // Whether the event was one of a preview.
     private bool OnPreviewEvent(FleetEvent fleetEvent)
     {
@@ -97,7 +105,7 @@ public sealed partial class FleetNodeClient
 
                 return true;
             default:
-                return false;
+                return OnWebPreviewEvent(fleetEvent);
         }
     }
 

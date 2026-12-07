@@ -37,10 +37,14 @@ public sealed record FleetPreviewListParams(string SessionId);
 /// <param name="Id">The id of the preview.</param>
 /// <param name="SessionId">The session.</param>
 /// <param name="Title">What it is called.</param>
-/// <param name="Kind"><c>artifact</c>, or <c>document</c> for a plain document of a project.</param>
+/// <param name="Kind"><c>artifact</c>, <c>document</c> for a plain document of a project, or <c>web</c> for a web app.</param>
 /// <param name="ShownAt">When the session showed it last.</param>
-/// <param name="Entry">The document its page starts at, as a path below the page with forward slashes; null when there is none a page may load now.</param>
-public sealed record FleetPreviewInfo(string Id, string SessionId, string Title, string Kind, DateTimeOffset ShownAt, string? Entry);
+/// <param name="Entry">
+/// The document its page starts at, as a path below the page with forward slashes; null when there is none a page may load
+/// now. For a web app, the path and the query it starts at, from <c>/</c>.
+/// </param>
+/// <param name="Origin">The origin of a web app on the machine, such as <c>http://localhost:5173</c>; null for the others.</param>
+public sealed record FleetPreviewInfo(string Id, string SessionId, string Title, string Kind, DateTimeOffset ShownAt, string? Entry, string? Origin = null);
 
 /// <summary>What a session showed, the last first.</summary>
 /// <param name="Previews">The previews.</param>
@@ -89,6 +93,10 @@ public sealed record FleetPreviewHttpCancel(string RequestId);
 [JsonSerializable(typeof(FleetPreviewHttpChunk))]
 [JsonSerializable(typeof(FleetPreviewHttpEnd))]
 [JsonSerializable(typeof(FleetPreviewHttpCancel))]
+[JsonSerializable(typeof(FleetWebPreviewRequest))]
+[JsonSerializable(typeof(FleetWebPreviewBody))]
+[JsonSerializable(typeof(FleetWebPreviewAck))]
+[JsonSerializable(typeof(FleetWebPreviewHead))]
 [JsonSerializable(typeof(FleetEmpty))]
 public sealed partial class FleetPreviewJsonContext : JsonSerializerContext;
 
@@ -118,14 +126,17 @@ public sealed partial class FleetNodeService
         // A channel stops its own requests only, whatever its rights now.
         On(caller, FleetPreviewMethods.HttpCancel, Access.Paired, FleetPreviewJsonContext.Default.FleetPreviewHttpCancel, FleetPreviewJsonContext.Default.FleetEmpty,
             PreviewHttpCancelAsync);
+        RegisterWebPreviews(caller);
     }
 
     private async Task<FleetPreviewList> PreviewListAsync(FleetNodeCall call, FleetPreviewListParams parameters, CancellationToken cancellationToken)
     {
         var sessionId = (await RequireViewedSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false)).SessionId;
         if (!await MaySeeAsync(call, sessionId, cancellationToken).ConfigureAwait(false)) throw SessionNotFound(sessionId);
-        return new([.. _host.Previews.Of(sessionId).Select(static preview => new FleetPreviewInfo(preview.Id, preview.SessionId, preview.Title,
-            preview.Document is null ? "artifact" : "document", preview.ShownAt, preview.IsStillThere() ? ArtifactBrowserPages.Entry(preview.Folder, preview.Document)?.Path : null))]);
+        return new([.. _host.Previews.Of(sessionId).Select(static preview => preview.WebApp is { } app
+            ? new FleetPreviewInfo(preview.Id, preview.SessionId, preview.Title, "web", preview.ShownAt, app.Entry, app.Origin)
+            : new FleetPreviewInfo(preview.Id, preview.SessionId, preview.Title, preview.Document is null ? "artifact" : "document", preview.ShownAt,
+                preview.IsStillThere() ? ArtifactBrowserPages.Entry(preview.Folder, preview.Document)?.Path : null))]);
     }
 
     private async Task<FleetPreviewHttpResponse> PreviewHttpAsync(FleetNodeCall call, FleetPreviewHttpRequest parameters, CancellationToken cancellationToken)
@@ -138,19 +149,7 @@ public sealed partial class FleetNodeService
 
         // The request holds its place from here on, the reading of its file included, and a stop that comes meanwhile finds it.
         var connection = call.Caller.Connection;
-        var stop = new CancellationTokenSource();
-        lock (_previewGate)
-        {
-            var refused = _previewRequests.Keys.Count(key => ReferenceEquals(key.Item1, connection)) >= MaxPreviewRequestsPerChannel
-                ? new FleetException(FleetErrorCodes.ServerBusy, FleetErrorHints.Retry, $"This computer already has {MaxPreviewRequestsPerChannel} requests of previews under way: try again in a moment.")
-                : !_previewRequests.TryAdd((connection, requestId), stop) ? new FleetException(FleetErrorCodes.InvalidParams, null, "A request with this id is under way.") : null;
-            if (refused is not null)
-            {
-                stop.Dispose();
-                throw refused;
-            }
-        }
-
+        var stop = ReservePreviewRequest(connection, requestId);
         ArtifactPageFile file;
         try
         {
@@ -178,6 +177,21 @@ public sealed partial class FleetNodeService
         // A channel that closes, or a stop that came while the file was read, ends the answer at its first part.
         _ = Task.Run(() => PumpPreviewAnswerAsync(connection, requestId, file.Body ?? [], stop), CancellationToken.None);
         return new(file.Status, file.ContentType, file.Length);
+    }
+
+    // Gives a request its place among those of its channel, and what stops it: a file of a page or a request to a web app.
+    private CancellationTokenSource ReservePreviewRequest(FleetConnection connection, string requestId)
+    {
+        var stop = new CancellationTokenSource();
+        lock (_previewGate)
+        {
+            var refused = _previewRequests.Keys.Count(key => ReferenceEquals(key.Item1, connection)) >= MaxPreviewRequestsPerChannel
+                ? new FleetException(FleetErrorCodes.ServerBusy, FleetErrorHints.Retry, $"This computer already has {MaxPreviewRequestsPerChannel} requests of previews under way: try again in a moment.")
+                : !_previewRequests.TryAdd((connection, requestId), stop) ? new FleetException(FleetErrorCodes.InvalidParams, null, "A request with this id is under way.") : null;
+            if (refused is null) return stop;
+            stop.Dispose();
+            throw refused;
+        }
     }
 
     private async Task PumpPreviewAnswerAsync(FleetConnection connection, string requestId, byte[] body, CancellationTokenSource stop)
