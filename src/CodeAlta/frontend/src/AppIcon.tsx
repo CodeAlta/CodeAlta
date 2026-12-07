@@ -175,6 +175,7 @@ import {
   CircleCheckBig,
   HardDrive,
   Heart,
+  BrainCircuit,
 } from "lucide-react";
 
 const icons = {
@@ -233,6 +234,7 @@ const icons = {
   trash: Trash2,
   assistant: Bot,
   brain: Brain,
+  memory: BrainCircuit,
   check: Check,
   checked: CheckCheck,
   compact: Archive,

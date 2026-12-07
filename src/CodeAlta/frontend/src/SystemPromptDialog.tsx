@@ -10,6 +10,7 @@ import { useShellLanguage } from "./shellLanguage";
 import { changedParts, promptDocument, promptProblem, promptTokens, shortHash, type PromptRow } from "./systemPrompt";
 import type { PromptDiffLook, PromptDiffProps } from "./SystemPromptDiff";
 import type { SystemPromptRead, SystemPromptReader } from "./systemPromptReader";
+import { SystemPromptReceipts } from "./SystemPromptReceipts";
 import type { TimelineItem } from "./timeline";
 import { CopyButton } from "./ToolCallChrome";
 
@@ -166,6 +167,7 @@ export function SystemPromptDialog({ item, current, onClose }: { item: TimelineI
           {t(problem === "lossy" ? "Adapted for the provider" : "Not sent to the provider")}</Tag>
           : <span className="tool-fact prompt-delivery"><AppIcon name="check" size={13} />{t("Sent as written")}</span>}
       </div>
+      {record && record.receipts.length > 0 && <SystemPromptReceipts receipts={record.receipts} />}
       {comparable ? <Tabs id={`${id}-tabs`} className="tool-tabs prompt-tabs" selectedTabId={view} onChange={value => setChosen(value === "prompt" ? "prompt" : "changes")} renderActiveTabPanelOnly>
         <Tab id="changes" disabled={false} title={t("Changes")} panel={changesView} />
         <Tab id="prompt" disabled={false} title={t("Prompt")} panel={promptView} />

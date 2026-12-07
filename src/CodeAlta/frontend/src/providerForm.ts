@@ -22,6 +22,13 @@ export type ProviderForm = Readonly<{
    * of its account (CLAUDE_CODE_OAUTH_TOKEN), which a sandbox on macOS needs.
    */
   environment: string;
+  /**
+   * For a provider that runs Claude Code: whether CodeAlta gives it CLAUDE.md and .claude/rules itself, the CLI told not
+   * to load them (`disable_claude_mds`); off, the CLI loads them and CodeAlta leaves them out of what it sends.
+   */
+  disableClaudeMds: boolean;
+  /** For a provider that runs Claude Code: whether the CLI keeps its own auto-memory beside the memory of CodeAlta (`use_native_memory`). */
+  useNativeMemory: boolean;
   /** The order of the models (`provider`, `name`, `name_version`); blank for the order of its type. */
   modelsOrder: string;
   /** The rules that hide some of its models (`models_hide`), and those that show some again (`models_show`). */
@@ -41,11 +48,13 @@ export function providerForm(provider: GlobalConfigProvider | null, defaultProvi
       reasoningEffort: provider.reasoningEffort ?? "", apiUrl: provider.apiUrl ?? "", apiKeyEnv: provider.apiKeyEnv ?? "", apiKey: "",
       clearApiKey: false, makeDefault: provider.key === defaultProvider, icon: provider.icon ?? "", color: provider.color ?? "",
       anthropicApiKey: provider.anthropicApiKey ?? "", permissionMode: provider.permissionMode ?? "",
-      configDir: provider.configDir ?? "", environment: environmentText(provider.environment), modelsOrder: provider.modelsOrder ?? "",
+      configDir: provider.configDir ?? "", environment: environmentText(provider.environment),
+      disableClaudeMds: provider.disableClaudeMds === true, useNativeMemory: provider.useNativeMemory === true, modelsOrder: provider.modelsOrder ?? "",
       modelsHide: (provider.modelsHide ?? []).map(parseModelRule), modelsShow: (provider.modelsShow ?? []).map(parseModelRule),
       contextSize: provider.contextSize ?? null, maxConcurrentRequests: provider.maxConcurrentRequests?.toString() ?? "", plugin: pluginFieldValues(provider) }
     : { key: "", type: types[0] ?? "openai-chat", enabled: true, displayName: "", model: "", reasoningEffort: "", apiUrl: "", apiKeyEnv: "",
-      apiKey: "", clearApiKey: false, makeDefault: false, icon: "", color: "", anthropicApiKey: "", permissionMode: "", configDir: "", environment: "", modelsOrder: "",
+      apiKey: "", clearApiKey: false, makeDefault: false, icon: "", color: "", anthropicApiKey: "", permissionMode: "", configDir: "", environment: "",
+      disableClaudeMds: false, useNativeMemory: false, modelsOrder: "",
       modelsHide: [], modelsShow: [], contextSize: null, maxConcurrentRequests: "", plugin: {} };
 }
 
@@ -110,6 +119,8 @@ export function providerEdit(form: ProviderForm, baseline: ProviderForm | null =
     configDir: cli ? optional(form.configDir) : null,
     // And the variables its CLI starts with: an empty list removes them.
     environment: cli ? environmentEntries(form.environment) : null, modelsOrder: optional(form.modelsOrder),
+    // Who loads the instruction files of Claude Code and who keeps its memory; another type takes neither (null leaves the file as it is).
+    disableClaudeMds: cli ? form.disableClaudeMds : null, useNativeMemory: cli ? form.useNativeMemory : null,
     ...providerRules(form, baseline), contextSize: form.contextSize, maxConcurrentRequests: requestLimit(form.maxConcurrentRequests) };
 }
 

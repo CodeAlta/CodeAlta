@@ -682,7 +682,7 @@ function BuildDetails({ row, busy, run, time, onPolicy, onUpdateAt }: { row: Bui
   const libraries = status.hardware.libraries;
   const facts: [MessageKey, ReactNode][] = [
     ["System", `${status.hardware.os} ${status.hardware.architecture}${status.hardware.cpuName ? ` · ${status.hardware.cpuName}` : ""}`],
-    ["Memory", formatBytes(status.hardware.memoryBytes ?? null, locale)],
+    ["System memory", formatBytes(status.hardware.memoryBytes ?? null, locale)],
     ["GPUs", status.hardware.gpus.length === 0 ? t("No GPU") : status.hardware.gpus.map(gpu => `${gpu.name}${gpu.architecture ? ` (${gpu.architecture})` : ""}${gpu.memoryBytes ? `, ${formatBytes(gpu.memoryBytes, locale)}` : ""}${gpu.integrated ? ` · ${t("integrated")}` : ""}`).join("; ")],
     ["Libraries", [libraries.cudaDriverVersion && `CUDA ${libraries.cudaDriverVersion}`, libraries.rocmVersion && `${status.hardware.os === "windows" ? "HIP SDK" : "ROCm"} ${libraries.rocmVersion}${libraries.rocmPath ? ` (${libraries.rocmPath})` : ""}`,
       libraries.vulkan && "Vulkan", libraries.glibc && `glibc ${libraries.glibc}`].filter(Boolean).join(" · ") || "—"],

@@ -123,6 +123,9 @@ import { PermissionModeSelect } from "./PermissionModeSelect";
 import { permissionModeName } from "./permissionModes";
 import { SessionSettings } from "./SessionSettings";
 import { CodeModeSettings } from "./CodeModeSettings";
+import { MemorySettings } from "./memory/MemorySettings";
+import { memoryPageLink, readMemoryPageLink, type MemoryTabFocus } from "./memory/memoryTabs";
+import { MemorySpaceContext, OpenMemorySettingsContext } from "./memory/memoryTimeline";
 import { verifiedReminderCountTarget } from "./reminderListObservation";
 import { applyCatalogNextSend, createNextSendSelectionStore } from "./nextSendSelection";
 import { createMutationCapability, createOwnedSubmissions, noOutgoing } from "./sessionOperations";
@@ -448,6 +451,7 @@ import "./windows/windows.css";
 import "./explorer/explorer.css";
 import "./explorer/sessionCards.css";
 import "./labels/labels.css";
+import "./memory/memory.css";
 import "./terminal/terminal.css";
 import "./browser/browser.css";
 import "./automations/automations.css";
@@ -898,6 +902,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The tab Settings > Models opens on: its first one, or the one a link, the search of Settings or `alta settings open` asks for.
   const [modelsFocus, setModelsFocus] = useState<ModelsTabFocus | null>(null);
   const modelsTicket = useRef(0);
+  // The tab Settings > Memory opens on, from a link, the search of Settings or `alta settings open`; each request is a new ticket.
+  const [memoryFocus, setMemoryFocus] = useState<MemoryTabFocus | null>(null);
+  const memoryTicket = useRef(0);
   const [labelFocus, setLabelFocus] = useState<Readonly<{ target: "projects" | "sessions"; ticket: number }> | null>(null);
   const labelTicket = useRef(0);
   const [providerTabFocus, setProviderTabFocus] = useState<Readonly<{ tab: ProviderFormTab; setting?: string | null; ticket: number }> | null>(null);
@@ -934,6 +941,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setProviderTabFocus(null);
     setMachineFocus(null);
     setSecretsFocus(null);
+    setMemoryFocus(null);
     setLabelFocus(null);
     setModelServersFocus(null);
     setFleetAccessFocus(null);
@@ -984,6 +992,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       // `models/<tab>`, or `models` with a setting of a tab, opens Models on that tab.
       navigate("models");
       setModelsFocus({ tab: readModelsPageLink(page, setting)!, ticket: ++modelsTicket.current });
+    } else if (readMemoryPageLink(page, setting) !== undefined) {
+      // `memory/<tab>`, or `memory` with a setting of a tab, opens Memory on that tab: a setting of [memory] is on its Settings tab.
+      navigate("memory");
+      setMemoryFocus({ tab: readMemoryPageLink(page, setting)!, ticket: ++memoryTicket.current });
     } else if (page === "spaces") {
       const activeSpaceId = spacePage?.spaceId ?? spaceId;
       navigate("spaces");
@@ -3609,6 +3621,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const showTerminalLatest = useRef(showTerminal); showTerminalLatest.current = showTerminal;
   const navigateLatest = useRef(navigate); navigateLatest.current = navigate;
   const [openPullRequestSettings] = useState(() => () => navigateLatest.current("pullRequests"));
+  // What a memory note of the timeline, an alta memory call and the Agent chip open: the memories of Settings > Memory.
+  const [openMemorySettings] = useState(() => () => settingsNavigation.open(memoryPageLink("memories")));
   // What a message between agents needs of the sessions: the title of the one it names, and a way to open it.
   const openLinkedSession = useRef<(id: string) => void>(() => { });
   // A message can name a session of a project that is in another space: every session of the catalog has its title here.
@@ -4643,7 +4657,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     }
     // Settings is a modal window: only commands that move to another Settings page run while it is open.
     const pages: Partial<Record<CommandId, View>> = { settings: "appearance", about: "about", skills: "skills", plugins: "plugins", mcp: "mcp",
-      config: "config", prompts: "prompts", providers: "providers", models: "models", logs: "logs", spaces: "spaces" };
+      config: "config", prompts: "prompts", providers: "providers", models: "models", logs: "logs", spaces: "spaces", memory: "memory" };
     if (pages[command]) { navigate(pages[command]!); return; }
     if (settingsVisible.current) return;
     switch (command) {
@@ -6929,7 +6943,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (snapshot) pruneSessionPaneOwners(sessionPaneOwners, wholeCatalog ?? snapshot, status?.hostEpoch, [...tabView.open, ...backgroundTabs ?? []], paneRewinds,
       owner => owner.composer.mutations.abort());
   });
-  return <ShellLanguageContext.Provider value={language}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
+  return <ShellLanguageContext.Provider value={language}><OpenMemorySettingsContext.Provider value={owned ? openMemorySettings : null}><MemorySpaceContext.Provider value={spaceId}><DiagramSourceEditorContext.Provider value={DiagramSourceEditor}><HostReadsContext.Provider value={hostReads}><SpeechContext.Provider value={speech}><ProviderBrandsContext.Provider value={providerLogos}><PluginUiContext.Provider value={pluginUiValue}><PluginHostBridgeContext.Provider value={pluginHostBridge}><PluginButtonsContext.Provider value={pluginButtonsHost}><PluginButtonsActiveContext.Provider value={fileTabs.active ?? null}><PullRequestSettingsContext.Provider value={owned ? openPullRequestSettings : null}><SessionLinksContext.Provider value={sessionLinks}><SessionLinkHostContext.Provider value={sessionLinkHost}><ReferenceSourcesContext.Provider value={referenceSources}><TaskReferencesContext.Provider value={taskReferences}><ArtifactTypesContext.Provider value={artifactTypes}><ArtifactShellContext.Provider value={artifactShell}><SkillChoicesContext.Provider value={skillChoices}><MessageLinksContext.Provider value={messageLinkEpoch ? openMessageLink : null}><MarkdownImagesContext.Provider value={markdownImages}><MarkdownChartDataContext.Provider value={markdownChartData}><MarkdownLinkFilesContext.Provider value={markdownLinkFiles}><SessionWidthContext.Provider value={sessionWidthControl}><ShowChangesContext.Provider value={owned ? showProjectChanges : null}><OpenTerminalContext.Provider value={owned ? openSessionTerminal : null}><TerminalPasteContext.Provider value={owned ? pasteSessionTerminal : null}><OpenEditorContext.Provider value={owned ? openSessionEditor : null}><OpenBrowserContext.Provider value={owned && browserSupported === true ? openBuiltInBrowser : null}><OpenRunContext.Provider value={owned ? openRun : null}><ExternalOpenerContext.Provider value={owned ? externalOpener : null}><SessionListRefreshContext.Provider value={owned ? refreshSessionList : null}><SessionFolderSwitchContext.Provider value={owned ? switchSessionFolder : null}><NewSessionBesideContext.Provider value={owned && !secondary ? newSessionBeside : null}><LocalSearchContext.Provider value={owned ? localSearchHub : null}><ReviewsHubContext.Provider value={owned ? reviewsHub : null}><ReviewOpenerContext.Provider value={owned ? reviewOpener : null}><ReviewsListOpenerContext.Provider value={owned ? openReviewsList : null}><ShellAppearance appearance={appearance} preview={appearancePreview} /><EditMenu editors={monacoEditTarget} /><div className={`app-shell ide-shell${secondary ? " secondary-window" : ""}`}
       data-developer={status?.developerMode ? "" : undefined} data-window-zoom={!secondary && shellPreferences ? "" : undefined}
       style={secondary && windowsState.current?.color ? { "--window-color": windowsState.current.color } as CSSProperties : undefined}>
     <TabSwitcher key={spaceId} ref={tabSwitcher} current={dockReady && !settingsOpen && !searchOpen && !dialog ? frontTab : null} items={switcherItems} show={showRecentDockTab} />
@@ -7750,6 +7764,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "sandbox" ? <SandboxSettings epoch={owned ? status?.hostEpoch ?? null : null} onOpenScope={openSandboxScope} />
       : settingsSection === "codeMode" ? <CodeModeSettings epoch={owned ? status!.hostEpoch : null} onOpenFile={owned ? closeSettings : undefined}
         onOpenScope={scope => { navigate("providers"); setProviderFocus(scope.providerKey); }} />
+      : settingsSection === "memory" ? <MemorySettings epoch={owned ? status!.hostEpoch : null} spaceId={spaceId} project={settingsProject} focus={memoryFocus}
+        onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "spaces" ? <SpaceSettings hub={spacesHub} spaces={spacesState.spaces} projects={catalog.current?.projects ?? []} shownId={spaceId}
         chats={spaceChatCounts(catalog.current?.sessions ?? [])} showOthers={showOthers} onShowOthers={setShowOthers}
         activity={spacesState.activity} canEdit={owned && !!mutation?.capability.canMutate()} onShow={id => { showSpace(id); }} onCreate={() => setSpaceDialog(true)}
@@ -8073,7 +8089,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       }}
       onDraft={request => { void withPluginComposer(request.sessionId ?? null, () => askPluginComposer("draft", request.sessionId ?? null, request.text ?? "")); }}
       onOpenSession={sessionId => showHostSession.current(sessionId)} />
-  </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></ShellLanguageContext.Provider>;
+  </div></ReviewsListOpenerContext.Provider></ReviewOpenerContext.Provider></ReviewsHubContext.Provider></LocalSearchContext.Provider></NewSessionBesideContext.Provider></SessionFolderSwitchContext.Provider></SessionListRefreshContext.Provider></ExternalOpenerContext.Provider></OpenRunContext.Provider></OpenBrowserContext.Provider></OpenEditorContext.Provider></TerminalPasteContext.Provider></OpenTerminalContext.Provider></ShowChangesContext.Provider></SessionWidthContext.Provider></MarkdownLinkFilesContext.Provider></MarkdownChartDataContext.Provider></MarkdownImagesContext.Provider></MessageLinksContext.Provider></SkillChoicesContext.Provider></ArtifactShellContext.Provider></ArtifactTypesContext.Provider></TaskReferencesContext.Provider></ReferenceSourcesContext.Provider></SessionLinkHostContext.Provider></SessionLinksContext.Provider></PullRequestSettingsContext.Provider></PluginButtonsActiveContext.Provider></PluginButtonsContext.Provider></PluginHostBridgeContext.Provider></PluginUiContext.Provider></ProviderBrandsContext.Provider></SpeechContext.Provider></HostReadsContext.Provider></DiagramSourceEditorContext.Provider></MemorySpaceContext.Provider></OpenMemorySettingsContext.Provider></ShellLanguageContext.Provider>;
 }
 
 // The archived sessions of a catalog, as a text that tells two sets of them apart.

@@ -20,7 +20,7 @@ test("a prompt is read once with the one it replaced, kept, and found by the off
     timestamp: "2026-10-13T09:50:36Z", tokens: 30, systemTokens: 10, developerTokens: 20, applied: true, lossy: false,
     system: { text: "System", partial: false }, developer: { text: "Developer two", partial: false },
     previous: { timestamp: "2026-10-13T09:49:40Z", system: { text: "System", partial: false }, developer: { text: "Developer", partial: false } },
-    change: { added: 1, removed: 1 } } });
+    change: { added: 1, removed: 1 }, receipts: [] } });
   assert.deepEqual(requests, [{ expectedEpoch: "epoch", sessionId: "session", offset: "90", part: null, position: 0 }]);
   assert.equal(reader.peek("90"), first);
   await reader.read("90");

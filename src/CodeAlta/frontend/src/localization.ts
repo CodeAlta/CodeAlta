@@ -95,6 +95,7 @@ import { fleetAuditMessages } from "./fleet/audit/auditMessages";
 import { fleetPoliciesMessages } from "./fleet/policies/policiesMessages";
 import { signInMessages } from "./fleet/signInMessages";
 import { managedPolicyMessages } from "./managedPolicy/messages";
+import { memoryMessages } from "./memory/messages";
 // English source keys follow SR's fallback convention. Order: es, fr, de, ja, zh-CN.
 type Row = readonly [string, string, string, string, string];
 function dictionary<T extends Record<string, Row>>(rows: T): Readonly<T> {
@@ -3258,6 +3259,7 @@ export const messages = dictionary({
   ...settingsSearchMessages,
   ...startPromptMessages,
   ...managedPolicyMessages,
+  ...memoryMessages,
 } satisfies Record<string, Row>);
 
 export type MessageKey = keyof typeof messages;

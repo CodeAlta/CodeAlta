@@ -133,7 +133,7 @@ export const modelServersMessages = {
   "Stable": ["Estable", "Stable", "Stabil", "安定版", "稳定版"],
   "Every build": ["Cada versión", "Chaque version", "Jeder Build", "すべてのビルド", "每个版本"],
   "This build": ["Esta versión", "Cette version", "Dieser Build", "このビルド", "此版本"],
-  "Memory": ["Memoria", "Mémoire", "Arbeitsspeicher", "メモリ", "内存"],
+  "System memory": ["Memoria del sistema", "Mémoire système", "Arbeitsspeicher", "システムメモリ", "系统内存"],
   "Libraries": ["Bibliotecas", "Bibliothèques", "Bibliotheken", "ライブラリ", "库"],
   "integrated": ["integrada", "intégré", "integriert", "内蔵", "集成"],
   "Builds for this machine": ["Versiones para esta máquina", "Versions pour cette machine", "Builds für diese Maschine", "このマシン用のビルド", "适用于此机器的版本"],

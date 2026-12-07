@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PromptChange } from "./systemPrompt";
+import { readPromptReceipts, type PromptReceipt } from "./SystemPromptReceipts";
 import type { ToolText } from "./toolCall";
 
 type ReadRequest = { expectedEpoch: string; sessionId: string; offset: string; part: string | null; position: number };
@@ -15,6 +16,8 @@ export type SystemPromptRecord = PromptTexts & Readonly<{
   previous: (PromptTexts & Readonly<{ timestamp: string }>) | null;
   /** The lines the prompt added to and removed from `previous`, when the host counted them. */
   change: PromptChange | null;
+  /** What became of each instruction file the prompt was built from; empty for a record that keeps none. */
+  receipts: readonly PromptReceipt[];
 }>;
 
 /** What a read of a prompt gives: its record, or nothing when the host does not serve it. */
@@ -144,7 +147,7 @@ export function createSystemPromptCache(invoke: Invoke, limits: { maximumEntries
     const record: SystemPromptRecord = { changed: prompt.changed, hash: optional(prompt.hash) ?? "", name: optional(prompt.name), sourcePath: optional(prompt.sourcePath),
       timestamp: optional(prompt.timestamp) ?? "", tokens: count(prompt.totalTokens), systemTokens: count(prompt.systemTokens), developerTokens: count(prompt.developerTokens),
       applied: prompt.applied !== false, lossy: prompt.lossy === true,
-      system: await complete(request, "system", system), developer: await complete(request, "developer", developer), previous, change: change(prompt.change) };
+      system: await complete(request, "system", system), developer: await complete(request, "developer", developer), previous, change: change(prompt.change), receipts: readPromptReceipts(prompt.receipts) };
     const read: SystemPromptRead = { status: "ready", record };
     remember(key, read);
     // What the window read is what the row asks for.

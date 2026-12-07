@@ -64,6 +64,8 @@ import { PermissionModeSelect } from "./PermissionModeSelect";
 import { ReviewBeforeCommitSelect } from "./ReviewBeforeCommitSelect";
 import { followScopes, nextSessionSandbox, sessionSandboxSummary, type SessionSandboxState } from "./sandbox/sandboxChoices";
 import { SessionSandboxSelect } from "./sandbox/SessionSandboxSelect";
+import { SessionMemoryModeSelect, useSessionMemoryMode } from "./memory/SessionMemoryModeSelect";
+import { MemorySpaceContext, OpenMemorySettingsContext } from "./memory/memoryTimeline";
 import { chosenPermissionMode, offeredPermissionModes, permissionModeName } from "./permissionModes";
 import { dispatchComposerKey, dispatchTransientComposerKey } from "./composerKeyboard";
 import { ExpandedPromptEditor } from "./ExpandedPromptEditor";
@@ -1453,6 +1455,11 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
 
     setReview({ key: reviewKey, own: result.own ?? null, effective: result.effective, setting: result.setting });
   }
+  // The memory mode of the session: read with the session, again after each turn (the turn may have read text from
+  // outside, which holds what it saves), and changed at once from the form of the Agent chip.
+  const sessionMemory = useSessionMemoryMode({ epoch, sessionId, enabled: !headless && !invalidEpoch, refresh: composerBusy });
+  const openMemorySettings = useContext(OpenMemorySettingsContext);
+  const memorySpace = useContext(MemorySpaceContext);
   // The options of the session (sub-sessions): read with the session, and changed from the form of the Agent chip. Its
   // tools and its instructions follow them from its next prompt.
   const [sessionOptions, setSessionOptions] = useState<Readonly<{ key: string; options: SessionOptionsChoice }> | null>(null);
@@ -1759,7 +1766,7 @@ ${value}` : value);
           : (activeChoices?.adaptive ? `${t("Adaptive")} · ` : "")
             + (selected?.modelId ? activeChoices?.models.find(m => m.id === selected.modelId)?.name ?? selected.modelId : t(loadingChoices ? "Loading…" : "No model")),
         reasoning: reasoning.effort ?? (loadingChoices ? t("Loading…") : null), permission: permissionSummary, review: shownReview?.effective ?? null,
-        sandbox: sessionSandboxSummary(shownSandbox?.reply), subSessions: shownOptions?.subSessions ?? null,
+        sandbox: sessionSandboxSummary(shownSandbox?.reply), subSessions: shownOptions?.subSessions ?? null, memory: sessionMemory.state?.effective ?? null,
         fastMode: sessionFastMode(selectedModel, shownOptions, reportedFastMode),
         fastModeFellBack: sessionFastModeFellBack(selectedModel, shownOptions, reportedFastMode),
         reasoningNote: reasoning.note === "none" ? t("{model} has no reasoning effort", { model: selectedModel!.name })
@@ -1808,6 +1815,8 @@ ${value}` : value);
         disabled={invalidEpoch} onChange={value => void applyReview(value)} />}
       sandbox={shownSandbox && <SessionSandboxSelect id={`composer-sandbox-${sessionId}`} own={shownSandbox.reply.own} inherited={shownSandbox.inherited}
         choices={shownSandbox.reply.choices} disabled={invalidEpoch} onChange={value => void applySandbox(value)} />}
+      memory={sessionMemory.state && <SessionMemoryModeSelect id={`composer-memory-${sessionId}`} state={sessionMemory.state} disabled={invalidEpoch || sessionMemory.busy}
+        onChange={mode => void sessionMemory.change(mode)} onForget={() => void sessionMemory.forget(memorySpace, projectId)} onOpenSettings={openMemorySettings ?? undefined} />}
       options={shownOptions && { changed: changedSessionOptions(shownOptions, selectedModel),
         content: <SessionOptionsFields id={sessionId} value={shownOptions} context={selectedModel} reportedFastMode={reportedFastMode} disabled={invalidEpoch}
           onChange={value => void applyOptions(value)} /> }}

@@ -4,6 +4,7 @@ import { AppIcon } from "./AppIcon";
 import { modelBrand } from "./brands";
 import { ModelIcon, ProviderIcon } from "./ProviderIcon";
 import { permissionModeTone } from "./permissionModes";
+import { modeName } from "./memory/memoryModel";
 import { sandboxSources, type SessionSandboxSummary } from "./sandbox/sandboxChoices";
 import { useShellLanguage } from "./shellLanguage";
 
@@ -24,6 +25,8 @@ export type ComposerSelectionSummary = Readonly<{ agent: string; provider: strin
   sandbox?: SessionSandboxSummary | null;
   /** Whether the session can start sessions of its own, marked on the chip when it cannot; null where it is not known. */
   subSessions?: boolean | null;
+  /** The memory mode that applies to the session (`read_write`, `read_only`, `off`), marked on the chip when it does not learn; null where it is not known. */
+  memory?: string | null;
   /** Whether the model runs in fast mode, at a higher price: a colored lightning before its name; null where it has none. */
   fastMode?: boolean | null;
   /** Whether the last turn of a session in fast mode ran at standard speed, as its provider reported: the lightning is dimmed. */
@@ -49,7 +52,7 @@ export type ComposerSelectionOptions = Readonly<{ content: ReactNode; changed: n
 // places that start a session of their own (an automation, a task, an issue), with the switch of the defaults.
 // Supplied controls retain their own catalog/selection authority; `locked` keeps the form
 // open while a control owns an admitted change (a provider switch) that must not be orphaned.
-export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provider, model, reasoning, modelOptions, permission, review, sandbox, options = null, summary, locked = false, openRequest = 0, notice = null,
+export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provider, model, reasoning, modelOptions, permission, review, sandbox, memory, options = null, summary, locked = false, openRequest = 0, notice = null,
   defaults = null, disabled = false }: {
   sessionId: string;
   /** Opens a page of the catalog; the links to it are left out without it. */
@@ -63,6 +66,8 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
   review?: ReactNode;
   /** The sandbox the commands and the file tools of the session run in, where the host has one. */
   sandbox?: ReactNode;
+  /** The memory mode of the session, where the host keeps memories. */
+  memory?: ReactNode;
   /** The options of the session (sub-sessions), under More options; left out where they cannot be chosen. */
   options?: ComposerSelectionOptions | null;
   summary: ComposerSelectionSummary; locked?: boolean;
@@ -99,6 +104,8 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
       labelFor={`composer-sandbox-${sessionId}`} intent={summary.sandbox?.problem ? "danger" : "none"}
       helperText={summary.sandbox?.problem ? <span className="composer-selection-notice" role="alert">{summary.sandbox.problem}</span>
         : summary.sandbox ? sandboxSourceText(t, summary.sandbox) : undefined}>{sandbox}</FormGroup>}
+    {memory && <FormGroup label={<span className="composer-selection-label"><AppIcon name="memory" size={14} />{t("Memory")}</span>}
+      labelFor={`composer-memory-${sessionId}`}>{memory}</FormGroup>}
     {options && <ComposerMoreOptions sessionId={sessionId} options={options} />}
     {onOpenCatalog && <div className="composer-selection-links">
       <Button variant="minimal" size="small" icon={<AppIcon name="assistant" size={14} />} onClick={() => onOpenCatalog("prompts")}>{t("Browse agent prompts")}</Button>
@@ -117,6 +124,7 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
         summary.permission && `${t("Permissions")}: ${summary.permission.name}`,
         summary.review != null && `${t("Review before commit")}: ${t(summary.review ? "On" : "Off")}`,
         summary.sandbox && sandboxTitle(t, summary.sandbox),
+        summary.memory && `${t("Memory")}: ${modeName(summary.memory, t)}`,
         summary.subSessions === false && `${t("Sub-sessions")}: ${t("Off")}`].filter(Boolean).join("\n")}
       endIcon={<AppIcon name="chevronDown" size={14} />}>
       <span className="composer-selection-part composer-selection-agent"><AppIcon name="assistant" size={14} /><span>{summary.agent}</span></span>
@@ -146,6 +154,9 @@ export function ComposerSelectionFields({ sessionId, onOpenCatalog, agent, provi
       {/* The commands of the session run in a sandbox: a small box, marked when its profile cannot be used. */}
       {summary.sandbox?.profile && <span className="composer-selection-part composer-selection-sandbox" data-problem={summary.sandbox.problem ? "true" : undefined}
         title={sandboxTitle(t, summary.sandbox)}><AppIcon name="sandbox" size={14} /></span>}
+      {/* The session does not learn, or reads no memory: a small mark, as the form says it. */}
+      {summary.memory && summary.memory !== "read_write" && <span className="composer-selection-part composer-selection-memory" data-mode={summary.memory}
+        title={`${t("Memory")}: ${modeName(summary.memory, t)}`}><AppIcon name="memory" size={14} /></span>}
       {/* The session starts no session of its own: the mark of the sub-agents, struck through. */}
       {summary.subSessions === false && <span className="composer-selection-part composer-selection-no-sub-sessions" title={`${t("Sub-sessions")}: ${t("Off")}`}>
         <AppIcon name="subAgents" size={14} /></span>}

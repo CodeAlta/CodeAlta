@@ -58,6 +58,28 @@ public sealed class DesktopHistoryTests
     }
 
     [TestMethod]
+    public void UserMessage_CarriesWhatTheHostSaidOfMemory_AndNeverTheRecalledContent()
+    {
+        var input = new AgentInput(
+        [
+            new AgentInputItem.Text("Reset the staging database."),
+            new AgentInputItem.HostContext(PromptMemoryHistory.ModeKind, "<codealta-context>Memory mode: read_only. You may inspect memories.</codealta-context>"),
+            new AgentInputItem.HostContext(PromptMemoryHistory.RecallKind,
+                "<codealta-context>Recalled relevant memories:\n- `feedback-seed-a1b2` (project/feedback) — Seed: RECALLED-BODY\n</codealta-context>"),
+        ]);
+        using var details = JsonDocument.Parse(input.ToJson());
+        var prompt = new AgentContentCompletedEvent(new("provider"), "session", DateTimeOffset.UnixEpoch, new("run"),
+            AgentContentKind.User, "content", null, "Reset the staging database.", details.RootElement.Clone());
+        var plain = prompt with { Details = null };
+
+        var rows = WorkspaceService.ProjectHistory(new([new AgentSessionHistoryEntry(0, prompt), new AgentSessionHistoryEntry(1, plain)], null, false)).Entries;
+
+        Assert.AreEqual(new HistoryMemoryNote("read_only", 1), rows[0].Memory);
+        Assert.IsNull(rows[1].Memory);
+        Assert.IsFalse(JsonSerializer.Serialize(rows[0].Memory).Contains("RECALLED-BODY", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     public void ToolProjection_CountsTheLinesOfAnEdit_AndGivesItsDiffFirst()
     {
         const string diff = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n one\n-two\n+TWO\n+three\n";

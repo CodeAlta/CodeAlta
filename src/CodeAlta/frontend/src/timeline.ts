@@ -10,6 +10,7 @@ import { projectTimelineImages, type TimelineImage } from "./timelineImages";
 import { projectTimelineAttachments, type TimelineAttachment } from "./timelineAttachments";
 import { promptRow, promptTokens, type PromptRow } from "./systemPrompt";
 import { parseWorkflowResult, type WorkflowResult } from "./workflows/scriptResult";
+import { readMemoryNote, type MemoryNote } from "./memory/memoryNote";
 
 export type HistoryEntry = HistoryResponse["entries"][number];
 
@@ -47,6 +48,8 @@ export type TimelineItem = Readonly<{
   attachments?: ReadonlyArray<TimelineAttachment>;
   /** The skills the host gave the model with a user message (the `/name` it expanded): the message shows them as skills. */
   skills?: ReadonlyArray<string>;
+  /** What the host told the model about memory with a user message: a change of mode, the memories it recalled. */
+  memoryNote?: MemoryNote;
   /** The identity of the Send of a user message, by which the composer recognizes the prompt it sent. */
   clientRequestId?: string;
   /** What names a tool call: its row, its details and its live output are found by it. */
@@ -757,6 +760,7 @@ function toTimelineItem(entry: HistoryEntry, streaming: boolean): TimelineItem {
     images: category === "user" ? projectTimelineImages(entry.images) : category === "image" ? toolImages : undefined,
     attachments: category === "user" ? projectTimelineAttachments(entry.attachments) : undefined,
     skills: category === "user" && entry.skills?.length ? entry.skills : undefined,
+    memoryNote: category === "user" ? readMemoryNote(entry.memory) : undefined,
     clientRequestId: category === "user" && typeof entry.clientRequestId === "string" ? entry.clientRequestId : undefined,
     toolCall: entry.eventType === "activity" && entry.activityId && category === "tool" ? { providerId: entry.providerId, runId: entry.runId,
       activityId: entry.activityId, kind, name: entry.name, offset: /^\d+$/.test(entry.offset) ? entry.offset : null, outputOffset: null,

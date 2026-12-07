@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Text.Json;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Logging;
+using CodeAlta.Catalog.Memory;
 using CodeAlta.Catalog.Network;
 using CodeAlta.Catalog.Storage;
 using CodeAlta.Catalog.WorkItems;
@@ -121,6 +122,35 @@ internal static class DesktopSettingBindings
         Add("tools.disabled", () => SettingValues.Of(config.LoadGlobalDisabledTools().Order(StringComparer.Ordinal)),
             value => Do(() => config.SaveGlobalDisabledTools(value.EnumerateArray().Select(static item => item.GetString()!))));
         Add("sandbox.all_sessions", () => SettingValues.Of(config.LoadGlobalSandbox().AllSessions ?? "off"), null);
+
+        // Memory ([memory]): each field is read and saved under the lock of the file, with the bounds of the catalog.
+        Bool("memory.enabled", () => config.LoadGlobalMemorySettings().Enabled, value => SaveMemory(config, settings => settings with { Enabled = value }));
+        Add("memory.default_session_mode", () => SettingValues.Of(MemoryModes.Format(config.LoadGlobalMemorySettings().DefaultSessionMode)),
+            value => MemoryModes.Parse(value.GetString()) is { } mode ? Do(() => SaveMemory(config, settings => settings with { DefaultSessionMode = mode })) : "Unknown memory mode.");
+        void MemoryNumber(string id, Func<MemorySettings, int> read, Func<MemorySettings, int, MemorySettings> write)
+            => Add(id, () => SettingValues.Of(read(config.LoadGlobalMemorySettings())), value => Do(() => SaveMemory(config, settings => write(settings, value.GetInt32()))));
+        void MemoryBool(string id, Func<MemorySettings, bool> read, Func<MemorySettings, bool, MemorySettings> write)
+            => Bool(id, () => read(config.LoadGlobalMemorySettings()), value => SaveMemory(config, settings => write(settings, value)));
+        MemoryNumber("memory.index_max_lines", static settings => settings.IndexMaxLines, static (settings, value) => settings with { IndexMaxLines = value });
+        MemoryNumber("memory.index_max_bytes", static settings => settings.IndexMaxBytes, static (settings, value) => settings with { IndexMaxBytes = value });
+        MemoryBool("memory.auto_recall", static settings => settings.AutoRecall, static (settings, value) => settings with { AutoRecall = value });
+        MemoryNumber("memory.auto_recall_max_items", static settings => settings.AutoRecallMaxItems, static (settings, value) => settings with { AutoRecallMaxItems = value });
+        MemoryBool("memory.ignore_external_context", static settings => settings.IgnoreExternalContext, static (settings, value) => settings with { IgnoreExternalContext = value });
+        Add("memory.trusted_mcp_servers", () => SettingValues.Of(config.LoadGlobalMemorySettings().TrustedMcpServers.Order(StringComparer.OrdinalIgnoreCase)),
+            value => Do(() => SaveMemory(config, settings => settings with
+            {
+                TrustedMcpServers = value.EnumerateArray().Select(static item => item.GetString()?.Trim() ?? "").Where(static name => name.Length > 0)
+                    .ToFrozenSet(StringComparer.OrdinalIgnoreCase),
+            })));
+        MemoryBool("memory.auto_extract", static settings => settings.AutoExtract, static (settings, value) => settings with { AutoExtract = value });
+        MemoryNumber("memory.extract_idle_minutes", static settings => settings.ExtractIdleMinutes, static (settings, value) => settings with { ExtractIdleMinutes = value });
+        MemoryNumber("memory.extract_min_turns", static settings => settings.ExtractMinTurns, static (settings, value) => settings with { ExtractMinTurns = value });
+        MemoryBool("memory.auto_consolidate", static settings => settings.AutoConsolidate, static (settings, value) => settings with { AutoConsolidate = value });
+        MemoryNumber("memory.consolidate_min_hours", static settings => settings.ConsolidateMinHours, static (settings, value) => settings with { ConsolidateMinHours = value });
+        MemoryNumber("memory.consolidate_min_sessions", static settings => settings.ConsolidateMinSessions, static (settings, value) => settings with { ConsolidateMinSessions = value });
+        MemoryBool("memory.allow_cross_provider_background", static settings => settings.AllowCrossProviderBackground,
+            static (settings, value) => settings with { AllowCrossProviderBackground = value });
+        MemoryNumber("memory.max_background_runs_per_day", static settings => settings.MaxBackgroundRunsPerDay, static (settings, value) => settings with { MaxBackgroundRunsPerDay = value });
 
         Add("worktrees.location", () => SettingValues.Of(WorktreeLocation(config)), value => Locked(config, () => SaveWorktrees(config, value.GetString(), WorktreeFolder(config))));
         Add("worktrees.folder", () => SettingValues.Of(WorktreeFolder(config) ?? ""), value => Locked(config, () =>
@@ -312,6 +342,10 @@ internal static class DesktopSettingBindings
             var settings = config.LoadGlobalModelSettings();
             config.SaveGlobalModelSettings(settings with { Fallback = change(settings.Fallback) });
         });
+
+    // One field of [memory], changed under the lock of the file: two changes at once keep both.
+    private static void SaveMemory(CodeAltaConfigStore config, Func<MemorySettings, MemorySettings> change)
+        => config.UpdateGlobal(() => config.SaveGlobalMemorySettings(change(config.LoadGlobalMemorySettings())));
 
     private static string? SaveAttribution(CodeAltaConfigStore config, Func<AttributionSettings, AttributionSettings> change)
         => Do(() => config.UpdateGlobal(() => config.SaveGlobalAttributionSettings(change(config.LoadGlobalAttributionSettings()))));

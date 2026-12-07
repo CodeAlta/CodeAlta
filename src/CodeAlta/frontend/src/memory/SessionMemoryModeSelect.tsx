@@ -1,0 +1,100 @@
+import { useEffect, useState } from "react";
+import { Button, HTMLSelect, PopoverNext } from "@blueprintjs/core";
+import { memory, type MemorySessionModeResponse } from "#neoastra";
+import { AppIcon } from "../AppIcon";
+import { showToast } from "../appToaster";
+import { useShellLanguage } from "../shellLanguage";
+import { memoryModes, modeHelp, modeLabels, modeName, type SessionMemoryApi } from "./memoryModel";
+
+/** The memory mode of a session as the page shows it: what was asked, what applies, and why they may differ. */
+export type SessionMemoryState = Readonly<{ key: string; requested: string; effective: string; confidential: boolean; tainted: boolean }>;
+
+const stateOf = (key: string, reply: MemorySessionModeResponse): SessionMemoryState =>
+  ({ key, requested: reply.requestedMode, effective: reply.effectiveMode, confidential: reply.isConfidential, tainted: reply.isTainted });
+
+/**
+ * The memory mode of one session, read from the host and changed there. `refresh` changes when the session did
+ * something that may have changed what applies (a turn ended: it may have read text from outside).
+ */
+export function useSessionMemoryMode({ epoch, sessionId, enabled, refresh, api = memory }: {
+  epoch: string; sessionId: string; enabled: boolean; refresh?: unknown; api?: SessionMemoryApi;
+}) {
+  const { t } = useShellLanguage();
+  const key = `${epoch}:${sessionId}`;
+  const [state, setState] = useState<SessionMemoryState | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    void api.getSessionMode({ expectedEpoch: epoch, sessionId }, { signal: controller.signal, timeoutMilliseconds: 8000 }).then(reply => {
+      if (!controller.signal.aborted && reply.status === "ok") setState(stateOf(key, reply));
+    }).catch(() => { /* The row is shown once the mode is known. */ });
+    return () => controller.abort();
+  }, [api, key, enabled, refresh]);
+  async function change(mode: string) {
+    setBusy(true);
+    try {
+      const reply = await api.setSessionMode({ expectedEpoch: epoch, sessionId, mode }, { timeoutMilliseconds: 30_000 }).catch(() => null);
+      if (reply?.status !== "ok") {
+        showToast({ message: t("The memory mode was not changed ({status}).", { status: reply?.status ?? "no_answer" }), intent: "warning", icon: "warning-sign", timeout: 6000 });
+        return;
+      }
+      setState(stateOf(key, reply));
+    } finally { setBusy(false); }
+  }
+  async function forget(spaceId: string | null, projectId: string | null) {
+    setBusy(true);
+    try {
+      const reply = await api.forgetSession({ expectedEpoch: epoch, sessionId, spaceId, projectId, permanent: null }, { timeoutMilliseconds: 30_000 }).catch(() => null);
+      if (reply?.status !== "ok") showToast({ message: t("The memories of this session were not forgotten ({status}).", { status: reply?.status ?? "no_answer" }), intent: "warning", icon: "warning-sign", timeout: 6000 });
+      else showToast({ message: reply.removedCount === 0 ? t("This session saved no memory.")
+        : reply.removedCount === 1 ? t("1 memory of this session was moved to the Trash.") : t("{count} memories of this session were moved to the Trash.", { count: reply.removedCount }),
+        intent: reply.removedCount > 0 ? "success" : "none", icon: "info-sign", timeout: 6000 });
+    } finally { setBusy(false); }
+  }
+  return { state: state?.key === key ? state : null, busy, change, forget };
+}
+
+/** What the form says under the mode of a session: why something else applies, or what the mode does. */
+export function sessionMemoryNote(state: Pick<SessionMemoryState, "requested" | "effective" | "confidential" | "tainted">, t: ReturnType<typeof useShellLanguage>["t"]): Readonly<{ text: string; warning: boolean }> {
+  if (state.confidential) return { text: t("Private session: memory is off, whatever is chosen here."), warning: true };
+  if (state.effective !== state.requested) return { text: t("{mode} applies here: memory is narrowed by the settings, the space, the project or the session that started this one.", { mode: modeName(state.effective, t) }), warning: true };
+  if (state.tainted && state.effective === "read_write") return { text: t("This session read text from outside: what it wants to remember waits for your review."), warning: true };
+  return { text: t(modeHelp[state.effective] ?? modeHelp.read_write), warning: false };
+}
+
+/**
+ * The memory mode of a session, a row of the form of the Agent chip: Read & learn, Read only or Off, with what applies
+ * when it is something else (a Private session, a space or a project where memory is off), and the action that forgets
+ * what the session saved. A change applies with the next prompt; what earlier turns already read stays in the
+ * conversation, which Off says.
+ */
+export function SessionMemoryModeSelect({ id, state, disabled = false, onChange, onForget, onOpenSettings }: {
+  id: string; state: SessionMemoryState; disabled?: boolean;
+  onChange: (mode: string) => void;
+  /** Moves the memories this session saved to the Trash; left out where it cannot. */
+  onForget?: () => void;
+  /** Opens Settings > Memory; left out where it cannot. */
+  onOpenSettings?: () => void;
+}) {
+  const { t } = useShellLanguage();
+  const note = sessionMemoryNote(state, t);
+  return <div className="composer-memory" data-effective={state.effective} data-confidential={state.confidential || undefined} data-tainted={state.tainted || undefined}>
+    <HTMLSelect fill id={id} className="composer-memory-mode" value={state.requested} disabled={disabled || state.confidential}
+      aria-label={`${t("Memory")}: ${modeName(state.effective, t)}`} onChange={event => { if (event.target.value !== state.requested) onChange(event.target.value); }}>
+      {memoryModes.map(mode => <option key={mode} value={mode}>{t(modeLabels[mode])}</option>)}
+      {!(memoryModes as readonly string[]).includes(state.requested) && <option value={state.requested}>{state.requested}</option>}
+    </HTMLSelect>
+    <p className="composer-memory-note" data-warning={note.warning || undefined} role={note.warning ? "note" : undefined}>
+      {note.warning && <AppIcon name={state.confidential ? "lock" : "warning"} size={12} />}<span>{note.text}</span></p>
+    {state.requested === "off" && !state.confidential && <p className="composer-memory-note">{t("What earlier turns read stays in this conversation: start a new session to leave it behind.")}</p>}
+    <div className="composer-memory-actions">
+      {onForget && <PopoverNext placement="top-start" content={<div className="provider-settings-confirm">
+        <p>{t("Move the memories this session saved to the Trash? They can be restored in Settings.")}</p>
+        <Button className="bp6-popover-dismiss" intent="danger" disabled={disabled} onClick={onForget}>{t("Forget")}</Button></div>}>
+        <Button variant="minimal" size="small" className="composer-memory-forget" icon={<AppIcon name="eraser" size={13} />} disabled={disabled}>{t("Forget memories from this session")}</Button>
+      </PopoverNext>}
+      {onOpenSettings && <Button variant="minimal" size="small" className="composer-memory-settings" icon={<AppIcon name="memory" size={13} />} onClick={onOpenSettings}>{t("Open Memory")}</Button>}
+    </div>
+  </div>;
+}

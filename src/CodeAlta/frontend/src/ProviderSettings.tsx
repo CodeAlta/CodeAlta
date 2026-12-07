@@ -610,6 +610,19 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                   helperText={t("Variables the CLI of this provider starts with. In a sandbox on macOS, a token of its account (CLAUDE_CODE_OAUTH_TOKEN, made with claude setup-token) signs it in: keep it as a secret, with the key button of its row.")}>
                   <ProviderEnvironment id="provider-environment" epoch={epoch} value={form.environment} disabled={busy} namePlaceholder="CLAUDE_CODE_OAUTH_TOKEN"
                     onChange={environment => edit({ environment })} /></FormGroup>
+                {/* Who loads the instruction files of Claude Code, and who keeps its memory: CodeAlta or the CLI, never both. */}
+                <div className="provider-settings-wide provider-claude-ownership" data-setting="providers.claude_cli">
+                  <FormGroup helperText={t(form.disableClaudeMds
+                    ? "CodeAlta reads CLAUDE.md, CLAUDE.local.md and .claude/rules and gives them to the session with the other instructions of the project, as it does for every provider. The CLI is told not to load them."
+                    : "The CLI loads CLAUDE.md, CLAUDE.local.md and .claude/rules itself, and CodeAlta leaves them out of what it sends, so they are read once. CodeAlta still gives AGENTS.md and .alta/rules.")}>
+                    <Switch id="provider-disable-claude-mds" checked={form.disableClaudeMds} disabled={busy} label={t("CodeAlta loads the CLAUDE.md files")}
+                      onChange={event => edit({ disableClaudeMds: event.currentTarget.checked })} /></FormGroup>
+                  <FormGroup helperText={t(form.useNativeMemory
+                    ? "The CLI keeps its own auto-memory in the folder of its account, beside the memory of CodeAlta. What it remembers there is not shown in Settings > Memory and is not given to other providers."
+                    : "The memory of CodeAlta (Settings > Memory) is the memory of these sessions, shared with every provider. The auto-memory of the CLI is turned off while CodeAlta's is on.")}>
+                    <Switch id="provider-use-native-memory" checked={form.useNativeMemory} disabled={busy} label={t("Keep the auto-memory of Claude Code")}
+                      onChange={event => edit({ useNativeMemory: event.currentTarget.checked })} /></FormGroup>
+                </div>
               </FormSection>}
               {formPlugin && pluginSettingsOf(formPlugin, "advanced").length > 0 && <FormSection icon="terminal" title={formPlugin.name}
                 setting={form.type === "codex-cli" ? "providers.codex_cli" : form.type === "acp" ? "providers.acp_agent" : undefined}>

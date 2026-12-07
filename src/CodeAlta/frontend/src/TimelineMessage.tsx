@@ -9,6 +9,8 @@ import { externalOriginSubtitles, notSentSubtitle, wholeMessageBody, writeMarkdo
 import { SessionReference } from "./SessionReference";
 import { useShellLanguage } from "./shellLanguage";
 import { timelineTime } from "./sessionTime";
+import { isMemoryCommand } from "./memory/memoryNote";
+import { MemoryNoteLine, MemorySettingsLink } from "./memory/memoryTimeline";
 import { FileChangeInspection } from "./FileChangeInspection";
 import type { HistorySourceTarget } from "./HistorySource";
 import { TimelineDetails } from "./TimelineDetails";
@@ -318,6 +320,8 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
         {live && live.total > 0 ? <span className="tool-output-stats">{live.lines}L · {formatSize(live.total)}</span>
           : item.toolOutputBytes != null && item.toolOutputLines != null && <span className="tool-output-stats">{item.toolOutputLines}L · {(item.toolOutputBytes / 1024).toFixed(1)} KB</span>}
         {toolOutput && <span className="tool-result-preview" title={toolOutput.slice(0, 512)}>{commandPreview(toolOutput)}</span>}
+        {/* A call of alta memory: what it saved or read is in Settings > Memory. */}
+        {isMemoryCommand(item.title, item.summary) && <MemorySettingsLink label={t("Memory")} title={t("Open Memory in Settings")} />}
       </div>}
       {toolTile && item.scriptRun && !workflowBlock && <ScriptRunView run={item.scriptRun} title={item.scriptTitle ?? null} />}
       {toolTile && item.scriptCalls && !workflowBlock && <ScriptCalls calls={item.scriptCalls} />}
@@ -342,6 +346,7 @@ export const TimelineMessage = memo(function TimelineMessage({ item, canInspect,
       {shortened && !compact && <WholeMessageNote state={whole.state} load={whole.load} />}
       {item.images && <TimelineImages images={item.images} source={imageSource} />}
       {item.attachments && <AttachedFileChips attachments={item.attachments} />}
+      {item.memoryNote && <MemoryNoteLine note={item.memoryNote} />}
       {item.missingCliProvider && <TimelineClaudeCli providerKey={item.missingCliProvider} />}
       {item.resumeOffer && <TimelineResumeCard offer={item.resumeOffer} />}
       {item.fileChanges && <FileChangeInspection key={item.fileChanges.source} changes={item.fileChanges} canInspect={canInspect} />}

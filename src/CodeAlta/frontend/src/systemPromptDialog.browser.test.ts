@@ -28,7 +28,11 @@ const lost = { offset: "50", kind: "changed", name: "Reviewer", timestamp: "2026
 const record = { changed: false, hash: first.prompt.hash, name: "Default", sourcePath: facts.sourcePath, timestamp: first.timestamp, totalTokens: 11354, systemTokens: 1564,
   developerTokens: 9790, applied: true, lossy: false, system: text(system), developer: text(developer), previous: null, change: null };
 const changedRecord = { ...record, changed: true, hash: facts.hash, timestamp: second.timestamp, totalTokens: 11239, developerTokens: 9675, developer: text(changed),
-  previous: { offset: "10", timestamp: first.timestamp, system: text(system), developer: text(developer) }, change: { added: 4, removed: 1 } };
+  previous: { offset: "10", timestamp: first.timestamp, system: text(system), developer: text(developer) }, change: { added: 4, removed: 1 },
+  // What became of the instruction files the prompt was built from.
+  receipts: [{ displayPath: "AGENTS.md", kind: "shared", status: "loaded", reason: null, bytes: 5120 },
+    { displayPath: "CLAUDE.md", kind: "shared", status: "delegated", reason: "native Claude Code loader", bytes: 0 },
+    { displayPath: "docs/huge.md", kind: "rule", status: "skipped", reason: "exceeds 262144 byte limit", bytes: 0 }] };
 const title = (value: string) => `${value}\n${"=".repeat(value.length)}\n\n`;
 const whole = `${title("System message")}${system.trim()}\n\n${title("Developer instructions")}${changed.trim()}\n`;
 
@@ -138,6 +142,12 @@ test("the row of a system prompt opens its window: what changed for a prompt tha
     assert.equal(await wait(`!${shown(modified)}.includes('You are CodeAlta')`), true, "The part that did not change is folded away.");
     assert.equal(await reads("90|"), 1, "The window reads its prompt once, with the one before it.");
     assert.deepEqual(await evaluate(header), facts90, "The record says what the row said.");
+    // The instruction files of the prompt, under its facts: closed while none was blocked, with a count per outcome.
+    assert.deepEqual(await evaluate(`[${dialog}.querySelector('.prompt-receipts').open,${dialog}.querySelector('.prompt-receipts > summary strong').textContent,
+      [...${dialog}.querySelectorAll('.prompt-receipts-counts .bp6-tag')].map(tag=>tag.textContent).join('|')]`), [false, "Instruction files", "1 · Skipped|1 · Left to the provider|1 · Loaded"]);
+    assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll('.prompt-receipt')].map(row=>[row.dataset.status,row.querySelector('.prompt-receipt-path').textContent,row.querySelector('.prompt-receipt-kind').textContent,
+      row.querySelector('.prompt-receipt-reason').textContent,row.querySelector('.prompt-receipt-size').textContent].join('|'))`),
+    ["loaded|AGENTS.md|Project instructions||5 KiB", "delegated|CLAUDE.md|Project instructions|native Claude Code loader|", "skipped|docs/huge.md|Rule|exceeds 262144 byte limit|"]);
     // The controls of a diff: the next change, one column or two, the unchanged lines.
     const control = (label: string) => `${dialog}.querySelector('.prompt-diff-header button[aria-label="${label}"]')`;
     await evaluate(`${control("Next change")}.click()`);

@@ -460,6 +460,27 @@ export const plugins = Object.freeze({
   create: async () => ({ status: "unavailable", message: null, folder: null, path: null, name: null }),
   delete: async () => ({ status: "unavailable", message: null, applied: false }),
 });
+// The demo keeps no memory: its page says so, and a session has no mode to choose.
+const noMemory = async () => ({ status: "unavailable", errorMessage: null });
+export const memory = Object.freeze({
+  overview: async () => ({ status: "unavailable", settings: null, spaceId: "personal", spaceEnabled: true, projectKey: null, projectDisabled: false, activeCount: 0, pendingCount: 0,
+    trashCount: 0, snapshotLines: 0, snapshotMaxLines: 60, snapshotBytes: 0, snapshotMaxBytes: 6144, snapshotTruncated: false, proposals: [], recentLog: [],
+    claudeImportAvailable: false, diagnostics: [] }),
+  list: async () => ({ status: "unavailable", items: [], diagnostics: [] }),
+  save: async () => ({ status: "unavailable", record: null, errorMessage: null }), acceptPending: async () => ({ status: "unavailable", record: null, errorMessage: null }),
+  delete: noMemory, restore: noMemory, rejectPending: noMemory, acceptProposal: noMemory, rejectProposal: noMemory,
+  previewPromotion: async () => ({ status: "unavailable", relativeTargetPath: null, sourceRevision: null, targetHashBefore: null, unifiedDiff: null, errorMessage: null }),
+  applyPromotion: async () => ({ status: "unavailable", relativeTargetPath: null, localMemoryMovedToTrash: false, errorMessage: null }),
+  consolidateNow: async () => ({ status: "unavailable", proposalsCreated: 0, summary: "" }),
+  previewClaudeImport: async () => ({ status: "unavailable", found: false, sourceDirectory: null, candidateCount: 0, importedOrNewCount: 0, duplicateCount: 0, rejectedCount: 0,
+    rejectedReasons: [], errorMessage: null }),
+  applyClaudeImport: async () => ({ status: "unavailable", found: false, sourceDirectory: null, candidateCount: 0, importedOrNewCount: 0, duplicateCount: 0, rejectedCount: 0,
+    rejectedReasons: [], errorMessage: null }),
+  saveSettings: async () => ({ status: "unavailable", settings: null, errorMessage: null }),
+  getSessionMode: async () => ({ status: "unavailable", requestedMode: "off", effectiveMode: "off", isConfidential: false, isTainted: false, errorMessage: null }),
+  setSessionMode: async () => ({ status: "unavailable", requestedMode: "off", effectiveMode: "off", isConfidential: false, isTainted: false, errorMessage: null }),
+  forgetSession: async () => ({ status: "unavailable", removedCount: 0, errorMessage: null }),
+});
 export const settingsFiles = Object.freeze({
   list: async () => ({ status: "unavailable", locations: [], platform: null }),
   open: async () => ({ status: "unavailable" }),

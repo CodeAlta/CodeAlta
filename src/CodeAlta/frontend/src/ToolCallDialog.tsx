@@ -16,6 +16,8 @@ import { CodeBlock, DetailsView, EditView, GenericView, ReadView, ShellView, Too
 import { ScriptCalls } from "./scriptCard/ScriptCalls";
 import { ScriptRunView } from "./scriptCard/ScriptRunView";
 import { ToolStateTag } from "./ToolCallChrome";
+import { isMemoryCommand } from "./memory/memoryNote";
+import { MemorySettingsLink } from "./memory/memoryTimeline";
 
 /** The icon that stands for a call: what it does when that is known, a tool otherwise. */
 export function toolIcon(call: Pick<ToolCall, "name" | "kind">, family: ToolFamily): IconName {
@@ -127,6 +129,8 @@ export function ToolCallDialog({ item, reader, outputs, imageSource, current, on
   const error = failure && !(exitCode !== null && /exited with code/.test(failure)) && (onlyFailure || !call.output?.text.includes(failure)) ? failure : null;
   const shown = onlyFailure && error ? { ...call, output: null } : call;
   const images = identity?.images?.length ? <ToolImages images={identity.images} source={imageSource} /> : undefined;
+  // A call of alta memory: what it saved or read is in Settings > Memory.
+  const memoryCall = isMemoryCommand(call.name, call.command);
 
   return <dialog ref={dialog} className="app-dialog tool-call-dialog" aria-labelledby={id} data-tool-family={family} data-tool-state={call.state}
     onClick={event => { if (!composing.current && isDialogBackdrop(event)) onClose(); }}
@@ -141,7 +145,7 @@ export function ToolCallDialog({ item, reader, outputs, imageSource, current, on
           {t(background === "running" ? "Running in the background" : background === "failed" ? "Failed in the background" : "Stopped in the background")}</Tag>}</span>}
       preferredSize={viewport => ({ width: Math.min(980, viewport.width - 40), height: Math.min(700, viewport.height - 40) })}
       onClose={onClose} closeLabel={t("Close")} closeRef={closeButton}>
-      {(duration !== null || exitCode !== null || directory || timeout !== null || written || files.length > 0) && <div className="tool-summary">
+      {(duration !== null || exitCode !== null || directory || timeout !== null || written || files.length > 0 || memoryCall) && <div className="tool-summary">
         {duration !== null && <span className="tool-fact" title={t("Duration")}><AppIcon name="reminder" size={13} />{formatDuration(duration)}</span>}
         {exitCode !== null && <Tag minimal intent={exitCode === 0 ? "success" : "danger"} className="tool-exit">{t("Exit code {code}", { code: exitCode })}</Tag>}
         {shell?.sandbox?.outside && <Tag minimal intent="warning" className="tool-outside-sandbox" icon={<AppIcon name="warning" size={12} />}
@@ -151,6 +155,7 @@ export function ToolCallDialog({ item, reader, outputs, imageSource, current, on
         {files.length > 0 && <span className="file-counts"><b>+{added}</b> <em>−{removed}</em></span>}
         {timeout !== null && <span className="tool-fact">{t("Timeout {duration}", { duration: formatDuration(timeout) })}</span>}
         {directory && <span className="tool-fact tool-fact-path" title={`${t("Working directory")}: ${directory}`}><AppIcon name="folder" size={13} /><bdi>{directory}</bdi></span>}
+        {memoryCall && <MemorySettingsLink label={t("Open Memory")} title={t("Open Memory in Settings")} />}
       </div>}
       {error && <Callout compact intent="danger" className="tool-error">{error}</Callout>}
       <Tabs id={`${id}-tabs`} className="tool-tabs" selectedTabId={tab} onChange={value => setTab(String(value))} renderActiveTabPanelOnly>
