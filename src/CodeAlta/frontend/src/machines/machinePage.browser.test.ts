@@ -358,7 +358,7 @@ test("This computer lets its owner set the agent policy without turning on pairi
     await page.until(`document.querySelector('${work}')`, "the agent policy of This computer");
     const tag = `${section} .machine-section-head .bp6-tag`;
     assert.equal(await page.evaluate(`document.querySelector('${tag}').textContent`), "Off");
-    assert.equal(await page.evaluate(`document.querySelector('.this-computer > .bp6-switch input').checked`), false);
+    assert.equal(await page.evaluate(`document.querySelector('.this-computer [data-setting="machines.this_computer.visible"] input').checked`), false);
     assert.ok(await page.evaluate(`(() => { const section = document.querySelector('${section}'); return section.scrollWidth <= section.clientWidth; })()`));
 
     await page.evaluate(`document.querySelector('${work}').click()`);
