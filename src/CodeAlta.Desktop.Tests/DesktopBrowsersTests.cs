@@ -243,6 +243,44 @@ public sealed class DesktopBrowsersTests
     }
 
     [TestMethod]
+    public async Task EmbeddedPage_CapturesOffscreenAndResizesViewport_AndNamesHeadlessFallbackOnCaptureFailure()
+    {
+        var views = new FakeViews();
+        await using var browsers = new DesktopBrowsers(views);
+        var pageId = (await browsers.OpenAsync(Session, "https://example.com")).PageId!;
+        var fakeDriver = new FakeDriver();
+        views.Of(pageId).AttachedDriver = fakeDriver;
+        await using var page = new CodeAlta.Desktop.Browser.Embedded.EmbeddedPage(browsers, Session, pageId);
+
+        // 1. Resize delegates to driver.ResizeViewportAsync and returns the resulting viewport dimensions.
+        var resized = await page.ResizeAsync(1440, 900, CancellationToken.None);
+        Assert.AreEqual((1440, 900), resized);
+        Assert.AreEqual((1440, 900), fakeDriver.LastResize);
+
+        // 2. Screenshot delegates to driver.CaptureOffscreenAsync (including fullPage) even when the tab is hidden.
+        var pngBytes = new byte[] { 0x89, 0x50, 0x4E, 0x47 };
+        fakeDriver.CaptureResult = pngBytes;
+        var shot = await page.ScreenshotAsync(new CodeAlta.Browser.Drivers.ScreenshotRequest { Format = "png", FullPage = true }, CancellationToken.None);
+        CollectionAssert.AreEqual(pngBytes, shot);
+        Assert.IsTrue(fakeDriver.LastCaptureOptions?.FullPage);
+
+        // 3. Unsupported fullPage falls back with an actionable headless external browser hint.
+        fakeDriver.CaptureFailure = new NotSupportedException("no fullPage");
+        var unsupported = await Assert.ThrowsExactlyAsync<CodeAlta.Browser.Tools.BrowserToolException>(() =>
+            page.ScreenshotAsync(new CodeAlta.Browser.Drivers.ScreenshotRequest { Format = "png", FullPage = true }, CancellationToken.None));
+        Assert.AreEqual("not-supported", unsupported.Code);
+        StringAssert.Contains(unsupported.Message, "--browser edge --headless");
+
+        // 4. Hidden capture failure also names the headless external browser fallback.
+        fakeDriver.CaptureFailure = new InvalidOperationException("hidden");
+        fakeDriver.HiddenOnFailure = true;
+        var failed = await Assert.ThrowsExactlyAsync<CodeAlta.Browser.Tools.BrowserToolException>(() =>
+            page.ScreenshotAsync(new CodeAlta.Browser.Drivers.ScreenshotRequest { Format = "png", FullPage = false }, CancellationToken.None));
+        Assert.AreEqual("screenshot", failed.Code);
+        StringAssert.Contains(failed.Message, "--browser edge --headless");
+    }
+
+    [TestMethod]
     public async Task TheSweep_RemovesWhatSessionsThatAreGoneKept_ButNotOfABrowserOpenNow()
     {
         var views = new FakeViews();
@@ -658,7 +696,9 @@ public sealed class DesktopBrowsersTests
 
         public List<(bool Accept, string? Text)> Answers { get; } = [];
 
-        public IBrowserViewDriver? Driver => null;
+        public IBrowserViewDriver? AttachedDriver { get; set; }
+
+        public IBrowserViewDriver? Driver => AttachedDriver;
 
         public event Action? Changed;
 
@@ -733,6 +773,54 @@ public sealed class DesktopBrowsersTests
             string[] gone;
             lock (_records) gone = [.. _records.Keys.Where(sessionId => !kept(sessionId))];
             foreach (var sessionId in gone) Delete(sessionId);
+        }
+    }
+
+    private sealed class FakeDriver : IBrowserViewDriver
+    {
+        public global::NeoAstra.NeoAstra View => null!;
+
+        public BrowserScriptWorld? AgentWorld => null;
+
+        public BrowserScriptWorld? ToolbarWorld => null;
+
+        public long Navigations => 0;
+
+        public global::NeoAstra.NeoScriptDialogRequest? Dialog => null;
+
+        public Func<global::NeoAstra.NeoScriptDialogRequest, (bool Accept, string? Text)?>? DialogPolicy { get; set; }
+
+        public event Action? Loaded { add { } remove { } }
+
+        public bool AnswerDialog(bool accept, string? text) => false;
+
+        public bool Once(string key) => true;
+
+        public void Forget(string key) { }
+
+        public (int Width, int Height)? LastResize { get; private set; }
+
+        public global::NeoAstra.NeoCaptureOptions? LastCaptureOptions { get; private set; }
+
+        public byte[]? CaptureResult { get; set; }
+
+        public Exception? CaptureFailure { get; set; }
+
+        public bool HiddenOnFailure { get; set; }
+
+        public bool IsVisible => !HiddenOnFailure;
+
+        public Task<byte[]> CaptureOffscreenAsync(global::NeoAstra.NeoCaptureOptions options, CancellationToken cancellationToken)
+        {
+            LastCaptureOptions = options;
+            if (CaptureFailure is not null) return Task.FromException<byte[]>(CaptureFailure);
+            return Task.FromResult(CaptureResult!);
+        }
+
+        public Task<(int Width, int Height)?> ResizeViewportAsync(int width, int height, CancellationToken cancellationToken)
+        {
+            LastResize = (width, height);
+            return Task.FromResult<(int Width, int Height)?>((width, height));
         }
     }
 }

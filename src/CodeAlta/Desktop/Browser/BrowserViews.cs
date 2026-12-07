@@ -98,6 +98,23 @@ internal interface IBrowserViewDriver
     /// <summary>Forgets that something was done, so that it is done again: what failed the first time.</summary>
     /// <param name="key">What was done.</param>
     void Forget(string key);
+
+    /// <summary>Gets whether the underlying native view is currently visible.</summary>
+    bool IsVisible => View?.IsVisible ?? false;
+
+    /// <summary>
+    /// Captures the view for a tool call, temporarily parking a hidden view offscreen when needed so engines that draw
+    /// no hidden view produce a fresh frame without moving or covering the user's visible tabs.
+    /// </summary>
+    async Task<byte[]> CaptureOffscreenAsync(global::NeoAstra.NeoCaptureOptions options, CancellationToken cancellationToken)
+        => (await View.CaptureAsync(options, cancellationToken).ConfigureAwait(true)).Data.ToArray();
+
+    /// <summary>
+    /// Resizes the viewport of this view to the requested CSS pixel dimensions: full requested dimensions when hidden
+    /// or parked, or bounded by the tab slot when visibly shown. Returns the resulting size, or null when unsupported.
+    /// </summary>
+    Task<(int Width, int Height)?> ResizeViewportAsync(int width, int height, CancellationToken cancellationToken)
+        => Task.FromResult<(int Width, int Height)?>(null);
 }
 
 /// <summary>

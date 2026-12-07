@@ -272,6 +272,9 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
         private readonly HashSet<string> _done = new(StringComparer.Ordinal);
         private BrowserPlacement? _placement;
         private BrowserCapture? _lastPicture;
+        private (double Width, double Height) _lastHostSize = (HiddenWidth, HiddenHeight);
+        private (double Width, double Height)? _overrideHostSize;
+        private int _offscreenCaptures;
         private long _placing;
         private NeoWindow? _followed;
         private TaskCompletionSource<NeoScriptDialogDecision>? _dialogAnswer;
@@ -436,17 +439,21 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
             if (placement is null || page is null)
             {
                 _placement = null;
-                if (_view.IsVisible) _ = HideAfterPictureAsync(placing);
+                if (_view.IsVisible && _offscreenCaptures == 0) _ = HideAfterPictureAsync(placing);
                 return;
             }
 
             _lastPicture = null;
+            if (!placement.Parked) _overrideHostSize = null;
+            var width = placement.Parked && _overrideHostSize is { } parkedOverride ? parkedOverride.Width : placement.Width;
+            var height = placement.Parked && _overrideHostSize is { } parkedOverrideH ? parkedOverrideH.Height : placement.Height;
+            _lastHostSize = (width, height);
             // A covered place keeps the view visible at its size, left of the window: a hidden view draws nothing on
             // Windows (WebView2 refuses to capture it), and the window shows pictures of it that stay current.
-            var x = placement.Parked ? -(placement.Width + ParkedGap) : placement.X;
+            var x = placement.Parked ? -(width + ParkedGap) : placement.X;
             Do(() =>
             {
-                _view.PlaceOver(page, x, placement.Y, placement.Width, placement.Height);
+                _view.PlaceOver(page, x, placement.Y, width, height);
                 _view.IsVisible = true;
             });
             _placement = placement;
@@ -517,9 +524,141 @@ internal sealed class NeoBrowserViews : IBrowserViews, IAsyncDisposable
                 // A view that does not draw in time is hidden without a picture.
             }
 
-            if (_disposed || placing != _placing) return;
+            if (_disposed || placing != _placing || _offscreenCaptures > 0) return;
             _lastPicture = picture;
             Do(() => _view.IsVisible = false);
+        }
+
+        public async Task<byte[]> CaptureOffscreenAsync(NeoCaptureOptions options, CancellationToken cancellationToken)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_placement is not null && _view.IsVisible)
+            {
+                return (await _view.CaptureAsync(options, cancellationToken).ConfigureAwait(true)).Data.ToArray();
+            }
+
+            var anchor = _owner.MainPage() ?? throw new InvalidOperationException("No open application window is available to draw the hidden browser view.");
+            var (w, h) = _overrideHostSize ?? _lastHostSize;
+            ++_placing;
+            var wasVisible = _view.IsVisible;
+            _offscreenCaptures++;
+            try
+            {
+                if (!wasVisible || _placement is null)
+                {
+                    _view.PlaceOver(anchor, -(w + ParkedGap), 0, w, h);
+                    _view.IsVisible = true;
+                    // Give the compositor a brief beat to present a frame after transitioning from hidden to offscreen.
+                    await Task.Delay(60, cancellationToken).ConfigureAwait(true);
+                }
+
+                try
+                {
+                    return (await _view.CaptureAsync(options, cancellationToken).ConfigureAwait(true)).Data.ToArray();
+                }
+                catch (Exception exception) when (!wasVisible && (exception is InvalidOperationException or NeoAstraException))
+                {
+                    // WebView2 can reject the first capture while its offscreen surface finishes initializing; retry once.
+                    await Task.Delay(120, cancellationToken).ConfigureAwait(true);
+                    return (await _view.CaptureAsync(options, cancellationToken).ConfigureAwait(true)).Data.ToArray();
+                }
+            }
+            finally
+            {
+                _offscreenCaptures--;
+                // Reconcile visibility with current placement when the last offscreen capture finishes so a hide
+                // deferred while a capture was active never leaves the native view visible over another tab.
+                if (_offscreenCaptures == 0 && !_disposed && _placement is null)
+                {
+                    Do(() => _view.IsVisible = false);
+                }
+            }
+        }
+
+        public async Task<(int Width, int Height)?> ResizeViewportAsync(int width, int height, CancellationToken cancellationToken)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var targetW = Math.Clamp(width, 160, 4096);
+            var targetH = Math.Clamp(height, 120, 4096);
+
+            var anchor = _placement is null ? _owner.MainPage() : _owner.PageOf(_placement.Window);
+            if (anchor is null) return null;
+
+            var anchorZoom = SafeZoom(anchor.ZoomFactor);
+            var viewZoom = SafeZoom(_view.ZoomFactor);
+            var ratio = viewZoom / anchorZoom;
+            var desiredHostW = targetW * ratio;
+            var desiredHostH = targetH * ratio;
+
+            double hostW, hostH, x, y;
+            bool show;
+            if (_placement is null)
+            {
+                hostW = Math.Clamp(desiredHostW, 1, BrowserPlacement.Maximum);
+                hostH = Math.Clamp(desiredHostH, 1, BrowserPlacement.Maximum);
+                x = -(hostW + ParkedGap);
+                y = 0;
+                show = false;
+            }
+            else if (_placement.Parked)
+            {
+                hostW = Math.Clamp(desiredHostW, 1, BrowserPlacement.Maximum);
+                hostH = Math.Clamp(desiredHostH, 1, BrowserPlacement.Maximum);
+                x = -(hostW + ParkedGap);
+                y = _placement.Y;
+                show = true;
+            }
+            else
+            {
+                // A visibly shown browser tab cannot exceed its pane slot without covering the rest of the window.
+                hostW = Math.Clamp(Math.Min(desiredHostW, _placement.Width), 1, BrowserPlacement.Maximum);
+                hostH = Math.Clamp(Math.Min(desiredHostH, _placement.Height), 1, BrowserPlacement.Maximum);
+                x = _placement.X;
+                y = _placement.Y;
+                show = true;
+            }
+
+            try
+            {
+                _view.PlaceOver(anchor, x, y, hostW, hostH);
+                if (show) _view.IsVisible = true;
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or NeoAstraException or ObjectDisposedException or ArgumentOutOfRangeException)
+            {
+                return null;
+            }
+
+            _overrideHostSize = (hostW, hostH);
+            _lastHostSize = (hostW, hostH);
+            Refresh();
+
+            var actualW = Math.Max(1, (int)Math.Round(hostW / ratio));
+            var actualH = Math.Max(1, (int)Math.Round(hostH / ratio));
+            if (Dialog is null)
+            {
+                try
+                {
+                    using var readLimit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    readLimit.CancelAfter(TimeSpan.FromMilliseconds(400));
+                    var json = await _view.EvaluateScriptAsync("JSON.stringify([window.innerWidth, window.innerHeight])", readLimit.Token).ConfigureAwait(true);
+                    if (json is not null
+                        && System.Text.Json.JsonSerializer.Deserialize<string>(json) is { } inner
+                        && System.Text.Json.JsonSerializer.Deserialize<double[]>(inner) is { Length: 2 } dims
+                        && double.IsFinite(dims[0]) && dims[0] >= 1
+                        && double.IsFinite(dims[1]) && dims[1] >= 1)
+                    {
+                        return ((int)Math.Round(dims[0]), (int)Math.Round(dims[1]));
+                    }
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    // Fall back to the zoom-adjusted calculation when the page cannot run a script right now.
+                }
+            }
+
+            return (actualW, actualH);
+
+            static double SafeZoom(double zoom) => double.IsFinite(zoom) && zoom > 0 ? zoom : 1.0;
         }
 
         public async ValueTask DisposeAsync()
