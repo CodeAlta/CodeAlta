@@ -48,6 +48,9 @@ public sealed class SessionPreviews
     /// <summary>The most previews the host keeps.</summary>
     public const int Maximum = 256;
 
+    /// <summary>The longest title another computer lists a preview under.</summary>
+    public const int MaximumTitleLength = 256;
+
     private readonly Lock _gate = new();
     // Oldest first.
     private readonly List<SessionPreview> _previews = [];

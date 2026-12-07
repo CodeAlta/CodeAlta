@@ -646,7 +646,12 @@ public sealed partial class AltaSpaceCommandsTests
         var file = node.Single(await node.OkAsync(["artifact", "open", plain], caller: session), "alta.artifact.opened");
         Assert.AreEqual("preview", file.GetProperty("shownIn").GetString());
         var page = node.Previews.Find(file.GetProperty("preview").GetString())!;
-        Assert.AreEqual((Path.GetFullPath(contoso.ProjectPath), "notes.html"), (page.Folder, page.Document));
+        Assert.AreEqual((Path.GetFullPath(contoso.ProjectPath), "notes.html", "notes.html"), (page.Folder, page.Document, page.Title));
+        // It is called by its path in the project: two pages of the same name in different folders are told apart.
+        var nested = Path.Combine(Directory.CreateDirectory(Path.Combine(contoso.ProjectPath, "mockups", "home")).FullName, "index.html");
+        File.WriteAllText(nested, "<h1>Home</h1>");
+        var deeper = node.Single(await node.OkAsync(["artifact", "open", nested], caller: session), "alta.artifact.opened");
+        Assert.AreEqual("mockups/home/index.html", node.Previews.Find(deeper.GetProperty("preview").GetString())!.Title);
 
         // A preview belongs to a session: a command no session calls shows nothing on such a machine.
         await node.FailsAsync(AltaExitCodes.ServiceUnavailable, "view.unavailable", "artifact", "open", "report");
@@ -656,7 +661,7 @@ public sealed partial class AltaSpaceCommandsTests
         foreach (var name in new[] { "artifact.json", "index.html" }) File.Copy(Path.Combine(folder, name), Path.Combine(outside, name));
         var refused = await node.RunAsync(["artifact", "open", outside], caller: session);
         Assert.AreEqual((AltaExitCodes.PolicyDenied, "artifact.fromOutside"), (refused.ExitCode, node.Single(refused, "alta.error").GetProperty("code").GetString()));
-        Assert.AreEqual(2, node.Previews.Of("session-1").Count);
+        Assert.AreEqual(3, node.Previews.Of("session-1").Count);
 
         // With a window, the artifact is shown in its tab, and kept as a preview too; a copy from outside is shown, not kept.
         using var desktop = await Fixture.CreateAsync(artifacts: true, previews: true);

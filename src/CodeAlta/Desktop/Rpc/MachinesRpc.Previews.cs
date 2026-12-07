@@ -69,7 +69,7 @@ internal sealed partial class MachinesService
     {
         var shown = await host.ManageAsync((client, token) => client.ListPreviewsAsync(sessionId, token), changes: false, cancellationToken).ConfigureAwait(false);
         return [.. (shown.Previews ?? []).Where(static preview => preview is { Id: { Length: > 0 and <= 64 }, Entry: { Length: > 0 and <= MaximumLinkLength },
-            Title: { Length: > 0 and <= MaximumNameLength }, Kind: { Length: > 0 and <= 32 } })];
+            Title: { Length: > 0 and <= SessionPreviews.MaximumTitleLength }, Kind: { Length: > 0 and <= 32 } })];
     }
 
     // What gives the browser the files of a preview of a machine: each one is asked of the machine and read whole, up to

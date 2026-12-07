@@ -254,7 +254,8 @@ internal sealed partial class BuiltInAltaCommandContributor
                 }
             }
 
-            var kept = KeepPreview(context, Path.GetDirectoryName(document)!, Path.GetFileName(document), Path.GetFileName(document));
+            var kept = KeepPreview(context, Path.GetDirectoryName(document)!, Path.GetFileName(document),
+                PlainPreviewTitle(await ArtifactCallerAsync(context).ConfigureAwait(false), document));
             if (view is null && kept is null) return NoPreview(context, CommandPath);
             var opened = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -381,6 +382,17 @@ internal sealed partial class BuiltInAltaCommandContributor
             // A folder that cannot be followed to where it really is: there is nothing to keep.
             return null;
         }
+    }
+
+    // What a plain page is called among the previews of its session: its path in the checkout the caller works in, which
+    // tells two `index.html` of different folders apart. Its file name when it is elsewhere, or when the path is longer
+    // than the title another computer lists.
+    private static string PlainPreviewTitle(ArtifactCaller caller, string document)
+    {
+        var name = Path.GetFileName(document);
+        if (caller.CheckoutRoot is not { } checkout || !IsInsideFolder(Path.GetDirectoryName(document)!, checkout)) return name;
+        var path = Path.GetRelativePath(NormalizePath(checkout), NormalizePath(document)).Replace(Path.DirectorySeparatorChar, '/');
+        return path.Length <= SessionPreviews.MaximumTitleLength ? path : name;
     }
 
     private static int NoPreview(AltaCommandContext context, string commandPath)
