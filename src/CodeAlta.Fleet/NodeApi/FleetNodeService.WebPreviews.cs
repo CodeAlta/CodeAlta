@@ -202,36 +202,75 @@ public sealed partial class FleetNodeService
             throw new IOException("No session of this machine shows this web app any more.");
         }
 
-        // The address the session named, or for `localhost` each family in turn: the one a server answers at.
+        // The address the session named, or for `localhost` both families at once and the one that answers first: a server
+        // of `localhost` listens on one of them or on both, and Windows takes two seconds to say that nothing listens on
+        // the other. One that answers and is of no job of the session is left for the next.
         IPAddress[] addresses = IPAddress.TryParse(app.Host, out var named) ? [named] : [IPAddress.Loopback, IPAddress.IPv6Loopback];
+        var attempts = addresses.Where(IPAddress.IsLoopback).Select(address => ConnectToLoopbackAsync(address, app.Port, cancellationToken)).ToList();
         Exception? failure = null;
-        foreach (var address in addresses)
+        try
         {
-            if (!IPAddress.IsLoopback(address)) continue;
-            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-            try
+            while (attempts.Count > 0)
             {
-                await socket.ConnectAsync(new IPEndPoint(address, app.Port), cancellationToken).ConfigureAwait(false);
-                var at = address.ToString();
-                var served = WebAppServedBy is { } servedBy
-                    ? await servedBy(preview.SessionId, at, app.Port, cancellationToken).ConfigureAwait(false)
-                    : await SessionJobPorts.FindAsync(_host.RuntimeService.Jobs, preview.SessionId, at, app.Port, cancellationToken).ConfigureAwait(false) is not null;
-                if (!served) throw new IOException("No background job of its session serves the port of this web app any more: its server ended, or another program took its port.");
-                return new NetworkStream(socket, ownsSocket: true);
+                var first = await Task.WhenAny(attempts).ConfigureAwait(false);
+                attempts.Remove(first);
+                Socket socket;
+                try
+                {
+                    socket = await first.ConfigureAwait(false);
+                }
+                catch (SocketException exception)
+                {
+                    failure = exception;
+                    continue;
+                }
+
+                try
+                {
+                    var at = ((IPEndPoint)socket.RemoteEndPoint!).Address.ToString();
+                    var served = WebAppServedBy is { } servedBy
+                        ? await servedBy(preview.SessionId, at, app.Port, cancellationToken).ConfigureAwait(false)
+                        : await SessionJobPorts.FindAsync(_host.RuntimeService.Jobs, preview.SessionId, at, app.Port, cancellationToken).ConfigureAwait(false) is not null;
+                    if (served) return new NetworkStream(socket, ownsSocket: true);
+                    failure = new IOException("No background job of its session serves the port of this web app any more: its server ended, or another program took its port.");
+                    socket.Dispose();
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
             }
-            catch (Exception exception) when (exception is SocketException or IOException)
+        }
+        finally
+        {
+            // What still tries to connect is not waited for: its socket goes once it ends.
+            foreach (var attempt in attempts)
             {
-                socket.Dispose();
-                failure = exception;
-            }
-            catch
-            {
-                socket.Dispose();
-                throw;
+                _ = attempt.ContinueWith(static ended =>
+                {
+                    if (ended.IsCompletedSuccessfully) ended.Result.Dispose();
+                    else _ = ended.Exception;
+                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
 
         throw failure ?? new IOException("The web app has no address of the loopback.");
+    }
+
+    private static async Task<Socket> ConnectToLoopbackAsync(IPAddress address, int port, CancellationToken cancellationToken)
+    {
+        var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(new IPEndPoint(address, port), cancellationToken).ConfigureAwait(false);
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
     }
 
     // Ends a request once its caller may no longer see the session of the app or open its previews: a stream that goes on

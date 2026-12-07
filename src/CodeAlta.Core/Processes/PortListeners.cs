@@ -10,8 +10,8 @@ namespace CodeAlta.Core.Processes;
 public sealed record PortListener(int ProcessId, string Address, int Port);
 
 /// <summary>
-/// The sockets of TCP that listen on this computer and their processes, as <c>lsof</c> tells on macOS and Linux and
-/// <c>netstat</c> on Windows.
+/// The sockets of TCP that listen on this computer and their processes, as <c>lsof</c> tells on macOS and Linux, and on
+/// Windows the table of the system (<see cref="WindowsTcpListeners"/>), or <c>netstat</c> when it gives none.
 /// </summary>
 /// <remarks>Nothing is remembered: a port can change hands at any time.</remarks>
 public static class PortListeners
@@ -26,6 +26,7 @@ public static class PortListeners
     {
         if (OperatingSystem.IsWindows())
         {
+            if (WindowsTcpListeners.List() is { } listed) return [.. listed.Where(item => port is null || item.Port == port)];
             var table = await ProcessOutput.ReadAsync("netstat", ["-ano"], Timeout, cancellationToken).ConfigureAwait(false);
             return table is null ? [] : [.. ParseNetstat(table).Where(item => port is null || item.Port == port)];
         }
