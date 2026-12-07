@@ -343,6 +343,9 @@ public sealed class AgentInstructionTemplateProvider
         // The tiers and the fallback of the space (its own, or the global ones), with the providers it has.
         var tiers = ModelTierScope.Of(models, space, spaceResources.Assignments);
         var attribution = _configStore?.LoadGlobalAttributionSettings() ?? AttributionSettings.Default;
+        var instructionSettings = _configStore?.LoadGlobalInstructionSettings() ?? InstructionSettings.Default;
+        var resolvedProviderKey = providerKey ?? session.ResolvedProviderKey;
+        var excludeClaudeNative = ShouldDelegateClaudeNativeInstructions(resolvedProviderKey, session.ProviderId);
         return _promptBuilder.Build(new SystemPromptBuildRequest
         {
             ProviderKey = session.ResolvedProviderKey,
@@ -384,7 +387,40 @@ public sealed class AgentInstructionTemplateProvider
             // The provider and the model of this send, as its tools resolve them.
             CodeMode = CodeModeOf?.Invoke(session.SessionId, session.ResolvedProviderKey, model) ?? "off",
             RunDeadline = RunDeadline?.Invoke(),
+            InstructionSettings = instructionSettings,
+            ExcludeClaudeNativeInstructions = excludeClaudeNative,
+            ApprovedExternalInstructionImports = instructionSettings.GetApprovedImportsForProject(project?.ProjectPath ?? session.WorkingDirectory),
         });
+    }
+
+    private bool ShouldDelegateClaudeNativeInstructions(string? providerKey, string? providerId)
+    {
+        var isClaude = string.Equals(providerId, "claude-code", StringComparison.OrdinalIgnoreCase);
+        CodeAltaProviderDocument? definition = null;
+        if (_configStore is not null && !string.IsNullOrWhiteSpace(providerKey))
+        {
+            try
+            {
+                definition = _configStore.LoadGlobalProviderDefinitions(includeDisabled: true)
+                    .FirstOrDefault(p => string.Equals(p.ProviderKey, providerKey, StringComparison.OrdinalIgnoreCase));
+                if (definition is not null)
+                {
+                    isClaude = string.Equals(definition.ProviderType, "claude-code", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+            {
+            }
+        }
+
+        if (!isClaude) return false;
+        if (definition?.Env is { } env && env.TryGetValue("CLAUDE_CODE_DISABLE_CLAUDE_MDS", out var envVal))
+        {
+            return !string.Equals(envVal?.Trim(), "1", StringComparison.Ordinal) &&
+                   !string.Equals(envVal?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return definition?.DisableClaudeMds != true;
     }
 
     /// <summary>

@@ -151,6 +151,16 @@ internal static class CodeAltaConfigDocumentCopy
                         : null,
                 }
                 : null,
+            Instructions = document.Instructions is { } instructions
+                ? new CodeAltaInstructionSettingsDocument
+                {
+                    MaxBytes = instructions.MaxBytes,
+                    StripHtmlComments = instructions.StripHtmlComments,
+                    EnableImports = instructions.EnableImports,
+                    IncludeClaudeUserFile = instructions.IncludeClaudeUserFile,
+                    ApprovedExternalImports = Copy(instructions.ApprovedExternalImports, static list => list is null ? [] : [.. list]),
+                }
+                : null,
             Identity = Copy(document.Identity),
             Env = Copy(document.Env),
             Links = Copy(document.Links),
@@ -182,6 +192,8 @@ internal static class CodeAltaConfigDocumentCopy
         Sandbox = provider.Sandbox,
         CodeMode = provider.CodeMode,
         AnthropicApiKey = provider.AnthropicApiKey,
+        DisableClaudeMds = provider.DisableClaudeMds,
+        UseNativeMemory = provider.UseNativeMemory,
         RefusalFallback = provider.RefusalFallback,
         PromptCacheTtl = provider.PromptCacheTtl,
         ConfigDir = provider.ConfigDir,

@@ -194,6 +194,13 @@ public class AgentSessionCreateOptions
     /// </remarks>
     public bool InstructionsAlreadyComposed { get; init; }
 
+    /// <summary>
+    /// Gets or initializes whether the host already handled project instruction discovery for this session, even when
+    /// no project context section was emitted (for example, when delegated to a provider's native loader or when no
+    /// project instruction files exist).
+    /// </summary>
+    public bool ProjectInstructionsHandled { get; init; }
+
     /// <summary>Filesystem skills already supplied in the agent prompt, not manual activations to persist.</summary>
     public IReadOnlyList<string> BoundSkillNames { get; init; } = [];
 

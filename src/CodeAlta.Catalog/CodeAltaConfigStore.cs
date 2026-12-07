@@ -2019,6 +2019,21 @@ public sealed partial class CodeAltaConfigStore
     }
 
     /// <summary>
+    /// Reads global project instruction processing settings (<c>[instructions]</c>) from the user's configuration file.
+    /// </summary>
+    public InstructionSettings LoadGlobalInstructionSettings()
+    {
+        try
+        {
+            return InstructionSettings.FromDocument(ReadSharedGlobalDocument().Instructions);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
+        {
+            return InstructionSettings.Default;
+        }
+    }
+
+    /// <summary>
     /// Persists how agents say that CodeAlta took part in what they write. The defaults are not written: a switch
     /// that is on, a text that is empty or the one of CodeAlta.
     /// </summary>
@@ -3507,6 +3522,8 @@ public sealed partial class CodeAltaConfigStore
             RejectUnsupportedField(definition, "args", definition.Arguments is { Count: > 0 } ? definition.Arguments : null);
             RejectUnsupportedField(definition, "permission_mode", definition.PermissionMode);
             RejectUnsupportedField(definition, "anthropic_api_key", definition.AnthropicApiKey);
+            RejectUnsupportedField(definition, "disable_claude_mds", definition.DisableClaudeMds);
+            RejectUnsupportedField(definition, "use_native_memory", definition.UseNativeMemory);
             RejectUnsupportedField(definition, "config_dir", definition.ConfigDir);
             RejectUnsupportedField(definition, "env", definition.Env is { Count: > 0 } ? definition.Env : null);
         }
@@ -4222,6 +4239,8 @@ public sealed partial class CodeAltaConfigStore
                !string.IsNullOrWhiteSpace(definition.PermissionMode) ||
                !string.IsNullOrWhiteSpace(definition.Sandbox) ||
                !string.IsNullOrWhiteSpace(definition.AnthropicApiKey) ||
+               definition.DisableClaudeMds is not null ||
+               definition.UseNativeMemory is not null ||
                definition.RefusalFallback is not null ||
                !string.IsNullOrWhiteSpace(definition.PromptCacheTtl) ||
                !string.IsNullOrWhiteSpace(definition.ConfigDir) ||
@@ -4339,6 +4358,8 @@ public sealed partial class CodeAltaConfigStore
             Sandbox = definition.Sandbox,
             CodeMode = definition.CodeMode,
             AnthropicApiKey = definition.AnthropicApiKey,
+            DisableClaudeMds = definition.DisableClaudeMds,
+            UseNativeMemory = definition.UseNativeMemory,
             RefusalFallback = definition.RefusalFallback,
             PromptCacheTtl = definition.PromptCacheTtl,
             ConfigDir = definition.ConfigDir,

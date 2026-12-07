@@ -26,10 +26,44 @@ internal sealed class AgentInstructionFileReader
     internal IReadOnlyList<AgentInstructionFileDiagnostic> Diagnostics => _diagnostics;
 
     internal string? SelectLargestFile(string directory)
+        => SelectSharedFile(directory, excludeClaudeFiles: false);
+
+    internal string? SelectSharedFile(string directory, bool excludeClaudeFiles)
+    {
+        ReadOnlySpan<string> candidates = excludeClaudeFiles
+            ? ["AGENTS.md", Path.Combine(".github", "copilot-instructions.md")]
+            : ["AGENTS.md", "CLAUDE.md", Path.Combine(".claude", "CLAUDE.md"), Path.Combine(".github", "copilot-instructions.md")];
+        return SelectLargestFromCandidates(directory, candidates);
+    }
+
+    internal string? SelectLocalOverrideFile(string directory, bool excludeClaudeFiles)
+    {
+        ReadOnlySpan<string> candidates = excludeClaudeFiles
+            ? ["AGENTS.local.md"]
+            : ["AGENTS.local.md", "CLAUDE.local.md"];
+        return SelectLargestFromCandidates(directory, candidates);
+    }
+
+    internal IReadOnlyList<string> FindExistingClaudeInstructionFiles(string directory)
+    {
+        List<string>? found = null;
+        foreach (var relative in new[] { "CLAUDE.md", Path.Combine(".claude", "CLAUDE.md"), "CLAUDE.local.md" })
+        {
+            var path = Path.Combine(directory, relative);
+            if (GetLength(path) is not null)
+            {
+                (found ??= []).Add(path);
+            }
+        }
+
+        return found ?? [];
+    }
+
+    private string? SelectLargestFromCandidates(string directory, ReadOnlySpan<string> relativeCandidates)
     {
         string? selected = null;
         long selectedLength = -1;
-        foreach (var relative in new[] { "AGENTS.md", "CLAUDE.md", Path.Combine(".github", "copilot-instructions.md") })
+        foreach (var relative in relativeCandidates)
         {
             var path = Path.Combine(directory, relative);
             var length = GetLength(path);

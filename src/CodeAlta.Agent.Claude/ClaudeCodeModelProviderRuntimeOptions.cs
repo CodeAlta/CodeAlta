@@ -85,6 +85,18 @@ public sealed class ClaudeCodeModelProviderRuntimeOptions
     public ClaudeCodeApiKeyPolicy ApiKeyPolicy { get; init; }
 
     /// <summary>
+    /// Gets or initializes whether the CLI is started with <c>CLAUDE_CODE_DISABLE_CLAUDE_MDS=1</c> so CodeAlta owns
+    /// project instruction loading identically across providers. False by default (native-compatible).
+    /// </summary>
+    public bool DisableClaudeMds { get; init; }
+
+    /// <summary>
+    /// Gets or initializes whether Claude Code's native auto-memory stays enabled instead of deferring to CodeAlta
+    /// Memory (<c>CLAUDE_CODE_DISABLE_AUTO_MEMORY=1</c>). False by default.
+    /// </summary>
+    public bool UseNativeMemory { get; init; }
+
+    /// <summary>
     /// Reads the <c>anthropic_api_key</c> setting of a provider: <c>use</c>, <c>ignore</c>, or empty to follow the
     /// answer Claude Code saved.
     /// </summary>

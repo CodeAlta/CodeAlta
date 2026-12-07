@@ -388,6 +388,20 @@ public sealed class CodeAltaProviderDocument
     public string? AnthropicApiKey { get; set; }
 
     /// <summary>
+    /// Gets or sets whether a <c>claude-code</c> provider sets <c>CLAUDE_CODE_DISABLE_CLAUDE_MDS=1</c> so CodeAlta
+    /// owns project instructions identically across every provider. False when absent (native-compatible default).
+    /// </summary>
+    [JsonPropertyName("disable_claude_mds")]
+    public bool? DisableClaudeMds { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether a <c>claude-code</c> provider keeps Claude Code's native auto-memory active instead of
+    /// deferring to CodeAlta Memory (<c>CLAUDE_CODE_DISABLE_AUTO_MEMORY=1</c>). False when absent.
+    /// </summary>
+    [JsonPropertyName("use_native_memory")]
+    public bool? UseNativeMemory { get; set; }
+
+    /// <summary>
     /// Gets or sets whether an <c>anthropic</c> provider asks the Claude API to run a request its safety classifiers
     /// decline again on another model (<c>fallbacks: "default"</c>), for the models that take it; true when absent.
     /// </summary>

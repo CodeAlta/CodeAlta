@@ -2465,6 +2465,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             DeveloperInstructions = finalDeveloperInstructions,
             SessionInstructions = sessionInstructions,
             InstructionsAlreadyComposed = instructionsAlreadyComposed,
+            ProjectInstructionsHandled = instructions.PromptBundle?.Manifest.Composition.PartOptions.ProjectContext == true,
             BoundSkillNames = instructions.PromptBundle?.BoundSkillNames ?? [],
             InstructionTransformations = instructionTransformations,
             AgentPromptId = NormalizeOptionalText(session.AgentPromptId) ?? AgentPromptCatalog.DefaultPromptName,

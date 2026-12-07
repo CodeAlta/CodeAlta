@@ -127,6 +127,10 @@ public sealed class CodeAltaConfigDocument
     [JsonPropertyName("network")]
     public CodeAltaNetworkSettingsDocument? Network { get; set; }
 
+    /// <summary>Gets or sets instruction discovery and processing choices (<c>[instructions]</c>). Read from the user's file only.</summary>
+    [JsonPropertyName("instructions")]
+    public CodeAltaInstructionSettingsDocument? Instructions { get; set; }
+
     /// <summary>
     /// Gets or sets what the sessions of a project work under over the identity of their space: its CLI profiles,
     /// <c>[identity.cli.&lt;name&gt;]</c> with <c>env</c>, <c>check</c> and <c>login</c>. Read from a project file only, as a

@@ -891,6 +891,8 @@ public static class ConfiguredModelProviderRegistryBuilder
             ExtraArguments = definition.Arguments is { Count: > 0 } arguments ? [.. arguments] : [],
             PermissionMode = NormalizeText(definition.PermissionMode),
             ApiKeyPolicy = ClaudeCodeModelProviderRuntimeOptions.ParseApiKeyPolicy(definition.AnthropicApiKey),
+            DisableClaudeMds = definition.DisableClaudeMds == true,
+            UseNativeMemory = definition.UseNativeMemory == true,
             SingleModelId = NormalizeText(definition.SingleModelId),
             ModelsIncludeRegex = NormalizeText(definition.ModelsIncludeRegex),
             DefaultModelId = NormalizeText(definition.Model),

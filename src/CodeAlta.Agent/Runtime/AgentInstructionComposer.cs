@@ -34,7 +34,7 @@ internal static class AgentInstructionComposer
             developerSections.Add(developerInstructionsInput);
         }
 
-        if (!options.InstructionsAlreadyComposed && !ContainsSection(developerInstructionsInput, "# Project Context"))
+        if (!options.InstructionsAlreadyComposed && !options.ProjectInstructionsHandled && !ContainsSection(developerInstructionsInput, "# Project Context"))
         {
             // The folders above a worktree are not the project's: the files are looked for from the folder the session
             // belongs to, as for a session that works there.

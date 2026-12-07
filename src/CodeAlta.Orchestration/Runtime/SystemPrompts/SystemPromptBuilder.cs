@@ -207,12 +207,22 @@ public sealed class SystemPromptBuilder
 
         if (composition.PartOptions.ProjectContext)
         {
-            var projectContext = BuildProjectContext(request, projectRoot, diagnostics, instructionFiles, out var projectContextFiles);
+            var projectContext = BuildProjectContext(request, projectRoot, diagnostics, instructionFiles, out var projectContextFiles, out var projectContextReceipts);
             if (!string.IsNullOrWhiteSpace(projectContext))
             {
                 var projectPart = AddGeneratedPart(developerParts, parts, "project.context", "project_context", "Project Context", 600, projectContext);
-                projectPart = projectPart with { SourcePaths = projectContextFiles };
+                projectPart = projectPart with { SourcePaths = projectContextFiles, Receipts = projectContextReceipts };
                 parts[^1] = projectPart;
+            }
+            else if (projectContextReceipts.Count > 0)
+            {
+                // Preserve audit receipts (for example, delegated native files or blocked imports) even when no text was injected.
+                parts.Add(new SystemPromptManifestPart(
+                    "project.context", "project_context", "Project Context", "developer", 600, "generated", null,
+                    HashText(string.Empty), 0, "delegated", null, projectContextFiles)
+                {
+                    Receipts = projectContextReceipts,
+                });
             }
         }
 
@@ -1099,89 +1109,291 @@ public sealed class SystemPromptBuilder
         }
     }
 
-    private static string? BuildProjectContext(SystemPromptBuildRequest request, string? projectRoot, List<SystemPromptDiagnostic> diagnostics, AgentInstructionFileReader instructionFiles, out IReadOnlyList<string> files)
+    private sealed record SelectedInstructionEntry(string Path, string Kind, bool IsUserFile);
+
+    private static string? BuildProjectContext(
+        SystemPromptBuildRequest request,
+        string? projectRoot,
+        List<SystemPromptDiagnostic> diagnostics,
+        AgentInstructionFileReader instructionFiles,
+        out IReadOnlyList<string> files,
+        out IReadOnlyList<InstructionSourceReceipt> receipts)
     {
+        var settings = request.InstructionSettings ?? InstructionSettings.Default;
+        var excludeClaude = request.ExcludeClaudeNativeInstructions;
         var projectRoots = request.ProjectRoots.Count > 0 ? request.ProjectRoots : projectRoot is null ? [] : [projectRoot];
-        var selectedFiles = InWorktree(
-            EnumerateProjectInstructionFiles(request.Session.WorkingDirectory ?? request.WorkingDirectory, projectRoots, request.DiscoveryScope, instructionFiles),
-            request.Session).ToList();
-        // The layout of GitHub Copilot beside CodeAlta's own: the instructions of the user for every project, and the
-        // instructions of a project that are for some of its files only.
-        if (CopilotUserInstructions(request, instructionFiles) is { } personal && !selectedFiles.Contains(personal, StringComparer.OrdinalIgnoreCase))
+        var activeWorktree = ExistingWorktree(request.Session);
+        var effectiveRoots = activeWorktree is not null ? new[] { activeWorktree } : projectRoots;
+        var root = activeWorktree ?? projectRoot ?? NormalizeOptionalRoot(request.Session.WorkingDirectory ?? request.WorkingDirectory);
+        string FormatPath(string path) => FromRoot(path, root);
+
+        var receiptList = new List<InstructionSourceReceipt>();
+        receipts = receiptList;
+
+        var entries = new List<SelectedInstructionEntry>();
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. User-global instruction files (most-shared first).
+        foreach (var userFile in EnumerateUserInstructionFiles(request, settings, excludeClaude, instructionFiles, FormatPath, receiptList))
         {
-            selectedFiles.Insert(0, personal);
+            if (seenPaths.Add(userFile))
+            {
+                entries.Add(new(userFile, "user", IsUserFile: true));
+            }
         }
 
-        var scoped = CopilotPathInstructions(ExistingWorktree(request.Session) is { } worktree ? [worktree] : projectRoots, instructionFiles);
+        // 2. Project & ancestor instruction files (worktree-first, shared + local override per directory).
+        foreach (var entry in EnumerateProjectInstructionEntries(
+            request.Session.WorkingDirectory ?? request.WorkingDirectory,
+            projectRoots,
+            request.Session,
+            request.DiscoveryScope,
+            excludeClaude,
+            instructionFiles,
+            FormatPath,
+            receiptList))
+        {
+            if (seenPaths.Add(entry.Path))
+            {
+                entries.Add(entry);
+            }
+        }
+
+        // 3. Unified recursive rules (.alta/rules, .claude/rules, .github/instructions).
+        var rules = InstructionDocumentLoader.DiscoverRules(
+            effectiveRoots,
+            excludeClaude,
+            PromptFileFormat.SplitFrontmatter,
+            instructionFiles,
+            FormatPath,
+            receiptList);
+
         var includedFiles = new List<string>();
         files = includedFiles;
-        if (selectedFiles.Count == 0 && scoped.Count == 0)
+        if (entries.Count == 0 && rules.EagerRules.Count == 0 && rules.ScopedRules.Count == 0)
         {
             return null;
         }
 
-        // A file of the project is named from its root, which the Session Context names: the text is then the same for
-        // the sessions of the project in other folders (its worktrees).
-        var root = ExistingWorktree(request.Session) ?? projectRoot ?? NormalizeOptionalRoot(request.Session.WorkingDirectory ?? request.WorkingDirectory);
-        var builder = new StringBuilder();
-        foreach (var path in selectedFiles)
+        var allowedRepoRoots = new List<string>();
+        if (activeWorktree is not null) allowedRepoRoots.Add(activeWorktree);
+        if (projectRoot is not null) allowedRepoRoots.Add(projectRoot);
+        foreach (var r in projectRoots)
         {
-            var length = instructionFiles.GetLength(path, required: true);
+            if (!string.IsNullOrWhiteSpace(r)) allowedRepoRoots.Add(r);
+        }
+
+        var importPolicy = new InstructionImportPolicy
+        {
+            Enabled = settings.EnableImports,
+            StripHtmlComments = settings.StripHtmlComments,
+            ReadsUserHome = request.ReadsUserHome,
+            UserProfileRoot = UserHomeOf(request),
+            AllowedRepoRoots = allowedRepoRoots,
+            ApprovedExternalImports = request.ApprovedExternalInstructionImports ?? [],
+        };
+
+        var loaderDiagnostics = new List<InstructionDocumentDiagnostic>();
+        var includedPhysicalImports = new HashSet<string>(PathComparer);
+        var renderedBlocks = new List<(string Path, string Kind, string Rendered, int Bytes, bool IsHighPriority)>();
+
+        foreach (var entry in entries)
+        {
+            var length = instructionFiles.GetLength(entry.Path, required: true);
             if (length is null)
             {
                 continue;
             }
 
-            var content = instructionFiles.ReadAllText(path);
+            var content = instructionFiles.ReadAllText(entry.Path);
             if (content is null)
             {
                 continue;
             }
 
-            includedFiles.Add(path);
+            includedFiles.Add(entry.Path);
             if (length > 64 * 1024)
             {
-                diagnostics.Add(SystemPromptDiagnostic.Warning("large_project_context_file", $"Project instruction/context file '{path}' is unusually large.", path));
+                diagnostics.Add(SystemPromptDiagnostic.Warning("large_project_context_file", $"Project instruction/context file '{entry.Path}' is unusually large.", entry.Path));
             }
 
+            if (settings.StripHtmlComments)
+            {
+                content = InstructionDocumentLoader.StripHtmlComments(content);
+            }
+
+            if (settings.EnableImports && content.Length > 0)
+            {
+                content = InstructionDocumentLoader.ExpandImports(
+                    entry.Path,
+                    content,
+                    entry.IsUserFile,
+                    importPolicy,
+                    instructionFiles,
+                    FormatPath,
+                    loaderDiagnostics,
+                    receiptList,
+                    includedPhysicalImports);
+            }
+
+            content = content.Trim();
             if (content.Length == 0)
             {
                 continue;
             }
 
-            if (builder.Length > 0)
-            {
-                builder.AppendLine().AppendLine();
-            }
-
-            builder.AppendLine($"File: {MarkdownCode(FromRoot(path, root))}");
-            builder.AppendLine();
-            builder.AppendLine("<INSTRUCTIONS>");
-            builder.AppendLine();
-            builder.AppendLine(content);
-            builder.AppendLine();
-            builder.Append("</INSTRUCTIONS>");
+            var displayPath = FormatPath(entry.Path);
+            var rendered = RenderInstructionBlock(displayPath, content);
+            var byteCount = Encoding.UTF8.GetByteCount(rendered);
+            receiptList.Add(new(displayPath, entry.Kind, "loaded", null, byteCount, InstructionDocumentLoader.ComputeSha256(content)));
+            renderedBlocks.Add((entry.Path, entry.Kind, rendered, byteCount, IsHighPriority: entry.Kind is "local" or "rule"));
         }
 
-        if (scoped.Count > 0)
+        foreach (var eagerRule in rules.EagerRules)
         {
-            includedFiles.AddRange(scoped.Select(static item => item.Path));
-            if (builder.Length > 0)
+            var content = eagerRule.Body;
+            if (settings.StripHtmlComments)
             {
-                builder.AppendLine().AppendLine();
+                content = InstructionDocumentLoader.StripHtmlComments(content);
             }
 
+            if (settings.EnableImports && content.Length > 0)
+            {
+                content = InstructionDocumentLoader.ExpandImports(
+                    eagerRule.Path,
+                    content,
+                    originIsUserFile: false,
+                    importPolicy,
+                    instructionFiles,
+                    FormatPath,
+                    loaderDiagnostics,
+                    receiptList,
+                    includedPhysicalImports);
+            }
+
+            content = content.Trim();
+            if (content.Length == 0) continue;
+
+            includedFiles.Add(eagerRule.Path);
+            var displayPath = FormatPath(eagerRule.Path);
+            var rendered = RenderInstructionBlock(displayPath, content);
+            var byteCount = Encoding.UTF8.GetByteCount(rendered);
+            receiptList.Add(new(displayPath, "rule", "loaded", null, byteCount, InstructionDocumentLoader.ComputeSha256(content)));
+            renderedBlocks.Add((eagerRule.Path, "rule", rendered, byteCount, IsHighPriority: true));
+        }
+
+        foreach (var diag in loaderDiagnostics)
+        {
+            diagnostics.Add(SystemPromptDiagnostic.Warning(diag.Code, diag.Message, diag.Path));
+        }
+
+        string? scopedBlock = null;
+        if (rules.ScopedRules.Count > 0)
+        {
+            includedFiles.AddRange(rules.ScopedRules.Select(static item => item.Path));
+            var sb = new StringBuilder();
+            var folders = string.Join(", ", rules.ScopedRules.Select(static r => $"`{r.SourceFolder}`").Distinct(StringComparer.Ordinal));
             // They are named, not included: an agent reads the ones of the files it is about to change.
-            builder.AppendLine("Instructions for some files only (`.github/instructions`). Before you change a file that matches a pattern, read the file of instructions and follow it:");
-            foreach (var (path, applyTo) in scoped)
+            sb.AppendLine($"Instructions for some files only ({folders}). Before you change a file that matches a pattern, read the file of instructions and follow it:");
+            foreach (var rule in rules.ScopedRules)
             {
-                builder.AppendLine($"- {MarkdownCode(FromRoot(path, root))} applies to {MarkdownCode(applyTo)}");
+                sb.AppendLine($"- {MarkdownCode(FormatPath(rule.Path))} applies to {MarkdownCode(rule.Patterns)}");
             }
 
-            builder.Length -= Environment.NewLine.Length;
+            sb.Length -= Environment.NewLine.Length;
+            scopedBlock = sb.ToString();
+        }
+
+        if (renderedBlocks.Count == 0 && scopedBlock is null)
+        {
+            return null;
+        }
+
+        var separator = Environment.NewLine + Environment.NewLine;
+        var separatorBytes = Encoding.UTF8.GetByteCount(separator);
+        var scopedBytes = scopedBlock is null ? 0 : Encoding.UTF8.GetByteCount(scopedBlock) + (renderedBlocks.Count > 0 ? separatorBytes : 0);
+        var totalBytes = renderedBlocks.Sum(static b => b.Bytes) + Math.Max(0, renderedBlocks.Count - 1) * separatorBytes + scopedBytes;
+
+        if (settings.MaxBytes > 0 && totalBytes > settings.MaxBytes)
+        {
+            // Keep the most-specific files (later blocks, local overrides, rules) by trimming/omitting lower-priority earlier blocks first.
+            var truncationNotice = $"[... truncated to fit [instructions] max_bytes ({settings.MaxBytes} bytes); increase max_bytes or move rules into path-scoped files ...]";
+            var noticeBytes = Encoding.UTF8.GetByteCount(Environment.NewLine + truncationNotice);
+            var remaining = Math.Max(0, settings.MaxBytes - scopedBytes);
+            var kept = new string?[renderedBlocks.Count];
+            var anyTruncated = false;
+
+            for (var index = renderedBlocks.Count - 1; index >= 0; index--)
+            {
+                var block = renderedBlocks[index];
+                var sepCost = kept.Any(static k => k is not null) ? separatorBytes : 0;
+                if (block.Bytes + sepCost <= remaining)
+                {
+                    kept[index] = block.Rendered;
+                    remaining -= block.Bytes + sepCost;
+                }
+                else if (remaining > sepCost + noticeBytes + 64)
+                {
+                    var allowed = remaining - sepCost - noticeBytes;
+                    var cut = InstructionDocumentLoader.TruncateUtf8OnLineBoundary(block.Rendered, allowed, out _);
+                    kept[index] = cut + Environment.NewLine + truncationNotice;
+                    remaining = 0;
+                    anyTruncated = true;
+                    receiptList.Add(new(FormatPath(block.Path), block.Kind, "truncated", $"capped to {settings.MaxBytes} bytes", Encoding.UTF8.GetByteCount(kept[index]!)));
+                }
+                else
+                {
+                    anyTruncated = true;
+                    receiptList.Add(new(FormatPath(block.Path), block.Kind, "truncated", $"omitted to fit {settings.MaxBytes} bytes", 0));
+                }
+            }
+
+            if (anyTruncated)
+            {
+                diagnostics.Add(SystemPromptDiagnostic.Warning("instruction_budget_exceeded",
+                    $"Project instructions exceeded [instructions] max_bytes ({totalBytes} > {settings.MaxBytes} bytes) and were truncated.",
+                    root));
+            }
+
+            var finalParts = kept.Where(static k => k is not null).Cast<string>().ToList();
+            if (scopedBlock is not null) finalParts.Add(scopedBlock);
+            return finalParts.Count == 0 ? null : string.Join(separator, finalParts);
+        }
+
+        if (settings.MaxBytes == 0 && totalBytes > InstructionDocumentLoader.AggregateWarningBytes)
+        {
+            diagnostics.Add(SystemPromptDiagnostic.Warning("large_project_context_aggregate",
+                $"Combined project instructions total {totalBytes} bytes (over {InstructionDocumentLoader.AggregateWarningBytes} bytes). Consider moving specialized guidance into path-scoped rules under `.alta/rules/`.",
+                root));
+        }
+
+        var builder = new StringBuilder();
+        foreach (var block in renderedBlocks)
+        {
+            if (builder.Length > 0) builder.Append(separator);
+            builder.Append(block.Rendered);
+        }
+
+        if (scopedBlock is not null)
+        {
+            if (builder.Length > 0) builder.Append(separator);
+            builder.Append(scopedBlock);
         }
 
         return builder.Length == 0 ? null : builder.ToString();
+    }
+
+    private static string RenderInstructionBlock(string displayPath, string content)
+    {
+        var sb = new StringBuilder(content.Length + displayPath.Length + 64);
+        sb.AppendLine($"File: {MarkdownCode(displayPath)}");
+        sb.AppendLine();
+        sb.AppendLine("<INSTRUCTIONS>");
+        sb.AppendLine();
+        sb.AppendLine(content);
+        sb.AppendLine();
+        sb.Append("</INSTRUCTIONS>");
+        return sb.ToString();
     }
 
     // A path inside a root as a path from that root, with forward slashes (`AGENTS.md`, `src/AGENTS.md`); any other path whole.
@@ -1198,54 +1410,48 @@ public sealed class SystemPromptBuilder
     private static string? UserHomeOf(SystemPromptBuildRequest request)
         => request.ReadsUserHome ? request.DiscoveryScope?.UserProfileRoot ?? request.UserProfileRoot : null;
 
-    // What the user wrote for GitHub Copilot in every project: `~/.copilot/copilot-instructions.md`.
-    private static string? CopilotUserInstructions(SystemPromptBuildRequest request, AgentInstructionFileReader instructionFiles)
+    // User-global instruction files: `~/.alta/AGENTS.md`, `~/.copilot/copilot-instructions.md`, and optionally `~/.claude/CLAUDE.md`.
+    private static IReadOnlyList<string> EnumerateUserInstructionFiles(
+        SystemPromptBuildRequest request,
+        InstructionSettings settings,
+        bool excludeClaude,
+        AgentInstructionFileReader instructionFiles,
+        Func<string, string> formatPath,
+        List<InstructionSourceReceipt> receipts)
     {
-        // The profile the host names: a request that names none is given no file of the real one.
-        if (NormalizeOptionalRoot(UserHomeOf(request)) is not { } profile) return null;
-        var path = Path.Combine(profile, ".copilot", "copilot-instructions.md");
-        return instructionFiles.GetLength(path) is not null ? path : null;
-    }
+        var found = new List<string>();
+        var seen = new HashSet<string>(PathComparer);
 
-    private const int MaximumPathInstructions = 50;
-
-    // The `*.instructions.md` files of `.github/instructions` that say which files they are for (`applyTo`), as GitHub
-    // Copilot reads them. One that is not for a coding agent (`excludeAgent: coding-agent`) is left out.
-    private static IReadOnlyList<(string Path, string ApplyTo)> CopilotPathInstructions(IReadOnlyList<string> roots, AgentInstructionFileReader instructionFiles)
-    {
-        var found = new List<(string Path, string ApplyTo)>();
-        foreach (var root in roots)
+        void TryAdd(string? path)
         {
-            if (string.IsNullOrWhiteSpace(root)) continue;
-            var folder = Path.Combine(root, ".github", "instructions");
-            string[] candidates;
-            try
+            if (string.IsNullOrWhiteSpace(path)) return;
+            if (instructionFiles.GetLength(path) is not null && seen.Add(path))
             {
-                if (!Directory.Exists(folder)) continue;
-                candidates = Directory.GetFiles(folder, "*.instructions.md", SearchOption.AllDirectories);
+                found.Add(path);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                instructionFiles.ReportFailure(folder, "inspected", exception);
-                continue;
-            }
+        }
 
-            foreach (var file in candidates.OrderBy(static file => file, StringComparer.OrdinalIgnoreCase))
+        if (NormalizeOptionalRoot(request.UserCodeAltaRoot) is { } altaRoot)
+        {
+            TryAdd(Path.Combine(altaRoot, "AGENTS.md"));
+        }
+
+        if (NormalizeOptionalRoot(UserHomeOf(request)) is { } profile)
+        {
+            TryAdd(Path.Combine(profile, ".copilot", "copilot-instructions.md"));
+            var claudeUser = Path.Combine(profile, ".claude", "CLAUDE.md");
+            if (settings.IncludeClaudeUserFile)
             {
-                if (found.Count >= MaximumPathInstructions) return found;
-                try
+                if (excludeClaude)
                 {
-                    var info = new FileInfo(file);
-                    if (info.LinkTarget is not null || info.Length > 256 * 1024) continue;
-                    var (frontmatter, _) = PromptFileFormat.SplitFrontmatter(File.ReadAllText(file));
-                    if (!frontmatter.TryGetValue("applyTo", out var applyTo) || string.IsNullOrWhiteSpace(applyTo)) continue;
-                    if (frontmatter.TryGetValue("excludeAgent", out var excluded) && excluded.Contains("coding-agent", StringComparison.OrdinalIgnoreCase)) continue;
-                    var patterns = string.Join(", ", applyTo.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-                    if (patterns.Length is > 0 and <= 400 && !patterns.Any(char.IsControl) && !patterns.Contains('`')) found.Add((file, patterns));
+                    if (instructionFiles.GetLength(claudeUser) is not null)
+                    {
+                        receipts.Add(new(formatPath(claudeUser), "user", "delegated", "native Claude Code loader"));
+                    }
                 }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                else
                 {
-                    instructionFiles.ReportFailure(file, "read", exception);
+                    TryAdd(claudeUser);
                 }
             }
         }
@@ -1253,20 +1459,22 @@ public sealed class SystemPromptBuilder
         return found;
     }
 
-    // A session in a git worktree reads the instruction files of that checkout: a file of the project's own
-    // checkout gives way to the same file of the worktree, when the worktree has it (a file that git does not
-    // track is only in the main checkout). The files above the repository stay as they are.
-    private static IReadOnlyList<string> InWorktree(IReadOnlyList<string> files, SessionViewDescriptor session)
+    private static StringComparison PathComparison
+        => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    private static StringComparer PathComparer
+        => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    // The worktree a session works in: the one it records, while its folder is there.
+    private static string? ExistingWorktree(SessionViewDescriptor session)
+        => NormalizeOptionalRoot(session.WorktreeDirectory) is { } worktree && Directory.Exists(worktree) ? worktree : null;
+
+    private static (string FromPrefix, string ToRoot)? WorktreeDirectoryMap(SessionViewDescriptor session)
     {
         var worktree = ExistingWorktree(session);
         var project = NormalizeOptionalRoot(session.WorkingDirectory);
-        if (worktree is null || project is null || files.Count == 0)
-        {
-            return files;
-        }
+        if (worktree is null || project is null) return null;
 
-        // The worktree folder of a session is the folder of its project in another checkout: the same path leads
-        // from the root of each checkout to it.
         var (from, to) = (project, worktree);
         var checkout = CodeAlta.Catalog.Worktrees.GitWorktreeService.FindCheckoutRoot(worktree);
         var below = checkout is null ? "." : Path.GetRelativePath(checkout, worktree);
@@ -1275,29 +1483,27 @@ public sealed class SystemPromptBuilder
             (from, to) = (project[..^(below.Length + 1)], checkout);
         }
 
-        var mapped = new List<string>(files.Count);
-        var prefix = from + Path.DirectorySeparatorChar;
-        foreach (var file in files)
-        {
-            var candidate = file.StartsWith(prefix, PathComparison) ? Path.Combine(to, file[prefix.Length..]) : file;
-            candidate = File.Exists(candidate) ? candidate : file;
-            if (!mapped.Contains(candidate, StringComparer.OrdinalIgnoreCase))
-            {
-                mapped.Add(candidate);
-            }
-        }
-
-        return mapped;
+        return (from, to);
     }
 
-    private static StringComparison PathComparison
-        => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    private static string? MapDirectoryToWorktree(string directory, (string FromRoot, string ToRoot)? map)
+    {
+        if (map is not { } m) return null;
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (string.Equals(normalized, m.FromRoot, PathComparison)) return m.ToRoot;
+        var prefix = m.FromRoot + Path.DirectorySeparatorChar;
+        return normalized.StartsWith(prefix, PathComparison) ? Path.Combine(m.ToRoot, normalized[prefix.Length..]) : null;
+    }
 
-    // The worktree a session works in: the one it records, while its folder is there.
-    private static string? ExistingWorktree(SessionViewDescriptor session)
-        => NormalizeOptionalRoot(session.WorktreeDirectory) is { } worktree && Directory.Exists(worktree) ? worktree : null;
-
-    private static IReadOnlyList<string> EnumerateProjectInstructionFiles(string? workingDirectory, IReadOnlyList<string> projectRoots, SessionDiscoveryScope? discoveryScope, AgentInstructionFileReader instructionFiles)
+    private static IReadOnlyList<SelectedInstructionEntry> EnumerateProjectInstructionEntries(
+        string? workingDirectory,
+        IReadOnlyList<string> projectRoots,
+        SessionViewDescriptor session,
+        SessionDiscoveryScope? discoveryScope,
+        bool excludeClaude,
+        AgentInstructionFileReader instructionFiles,
+        Func<string, string> formatPath,
+        List<InstructionSourceReceipt> receipts)
     {
         if (discoveryScope is not null)
         {
@@ -1312,8 +1518,9 @@ public sealed class SystemPromptBuilder
             }
         }
 
-        var files = new List<string>();
+        var entries = new List<SelectedInstructionEntry>();
         var seenDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var worktreeMap = WorktreeDirectoryMap(session);
 
         void AddWalk(string? root)
         {
@@ -1325,10 +1532,40 @@ public sealed class SystemPromptBuilder
             foreach (var directory in SessionDiscoveryScope.GetInstructionAncestors(root, discoveryScope))
             {
                 if (!seenDirectories.Add(directory)) continue;
-                var selectedFile = instructionFiles.SelectLargestFile(directory);
-                if (selectedFile is not null)
+                var mappedDir = MapDirectoryToWorktree(directory, worktreeMap);
+                var searchDir = mappedDir is not null && Directory.Exists(mappedDir) ? mappedDir : directory;
+
+                if (excludeClaude)
                 {
-                    files.Add(selectedFile);
+                    foreach (var claudeFile in instructionFiles.FindExistingClaudeInstructionFiles(searchDir))
+                    {
+                        receipts.Add(new(formatPath(claudeFile), "shared", "delegated", "native Claude Code loader"));
+                    }
+                }
+
+                // Worktree-first selection: rank candidates in the worktree directory first; fall back to main checkout
+                // only when the worktree directory has no shared file (for example an untracked project-root AGENTS.md).
+                var selectedShared = instructionFiles.SelectSharedFile(searchDir, excludeClaude);
+                if (selectedShared is null && !string.Equals(searchDir, directory, PathComparison))
+                {
+                    selectedShared = instructionFiles.SelectSharedFile(directory, excludeClaude);
+                }
+
+                if (selectedShared is not null)
+                {
+                    entries.Add(new(selectedShared, "shared", IsUserFile: false));
+                }
+
+                // Personal local override (`AGENTS.local.md`, `CLAUDE.local.md`) appended after the directory's shared file.
+                var selectedLocal = instructionFiles.SelectLocalOverrideFile(searchDir, excludeClaude);
+                if (selectedLocal is null && !string.Equals(searchDir, directory, PathComparison))
+                {
+                    selectedLocal = instructionFiles.SelectLocalOverrideFile(directory, excludeClaude);
+                }
+
+                if (selectedLocal is not null)
+                {
+                    entries.Add(new(selectedLocal, "local", IsUserFile: false));
                 }
             }
         }
@@ -1339,7 +1576,7 @@ public sealed class SystemPromptBuilder
             AddWalk(projectRoot);
         }
 
-        return files;
+        return entries;
     }
 
     private static IEnumerable<PromptRoot> EnumerateExistingRoots(SystemPromptContentRoots roots, IReadOnlyList<string>? pluginPromptRoots = null)
@@ -1730,6 +1967,19 @@ public sealed class SystemPromptBuildRequest
     /// Null for none, as in CodeAlta Desktop and TUI.
     /// </summary>
     public IReadOnlySet<string>? DisabledFeatures { get; init; }
+
+    /// <summary>Gets instruction processing settings (<c>[instructions]</c>); defaults apply when null.</summary>
+    public InstructionSettings? InstructionSettings { get; init; }
+
+    /// <summary>
+    /// Gets whether Claude Code's native instruction files (<c>CLAUDE.md</c>, <c>.claude/CLAUDE.md</c>,
+    /// <c>CLAUDE.local.md</c>, <c>.claude/rules/</c>, <c>~/.claude/CLAUDE.md</c>) are delegated to the CLI's own
+    /// loader and omitted from CodeAlta's <c># Project Context</c>.
+    /// </summary>
+    public bool ExcludeClaudeNativeInstructions { get; init; }
+
+    /// <summary>Gets user-level approved external <c>@import</c> targets for the active project.</summary>
+    public IReadOnlyList<string>? ApprovedExternalInstructionImports { get; init; }
 }
 
 /// <summary>
@@ -1869,7 +2119,11 @@ public sealed record SystemPromptManifestPart(
     int ApproxTokens,
     string Status,
     string? Replaces,
-    IReadOnlyList<string> SourcePaths);
+    IReadOnlyList<string> SourcePaths)
+{
+    /// <summary>Compact audit receipts describing instruction sources considered for this part.</summary>
+    public IReadOnlyList<InstructionSourceReceipt> Receipts { get; init; } = [];
+}
 
 /// <summary>
 /// Approximate prompt size statistics.

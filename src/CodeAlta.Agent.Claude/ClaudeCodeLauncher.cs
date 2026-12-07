@@ -14,7 +14,7 @@ namespace CodeAlta.Agent.Claude;
 /// </summary>
 internal sealed record ClaudeCodeLaunchKey(string? WorkingDirectory, string? Model, string? Effort,
     AgentProcessEnvironment? Environment = null, bool WithoutShell = false, string? WithoutWebTools = null, string? ProcessHost = null,
-    long? ContextSize = null)
+    long? ContextSize = null, bool DisableClaudeMds = false, bool DisableAutoMemory = false)
 {
     /// <summary>Gets the web tools of the CLI a session does without, separated by commas, or null for none.</summary>
     /// <param name="disabledTools">The tools the session does without.</param>
@@ -230,6 +230,16 @@ internal static class ClaudeCodeLauncher
             environment[DisableExtendedContextVariable] = "1";
         }
 
+        if ((key.DisableClaudeMds || options.DisableClaudeMds) && !options.EnvironmentVariables.ContainsKey(DisableClaudeMdsVariable))
+        {
+            environment[DisableClaudeMdsVariable] = "1";
+        }
+
+        if (key.DisableAutoMemory && !options.UseNativeMemory && !options.EnvironmentVariables.ContainsKey(DisableAutoMemoryVariable))
+        {
+            environment[DisableAutoMemoryVariable] = "1";
+        }
+
         // The CLI tells this side when a session is idle again, and names CodeAlta in its user agent.
         environment["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1";
         // A start the CLI refuses for a known reason (a conversation a background session runs, ...) ends with a result
@@ -268,6 +278,12 @@ internal static class ClaudeCodeLauncher
             environment[ClaudeCodeApiKey.Variable] = null;
         }
 
+        // Provider-level instruction toggle (overridable by an explicit entry in options.EnvironmentVariables below).
+        if (options.DisableClaudeMds)
+        {
+            environment[DisableClaudeMdsVariable] = "1";
+        }
+
         // The variables the user gave the provider (a token of its account), over those inherited.
         foreach (var (name, value) in options.EnvironmentVariables)
         {
@@ -288,6 +304,12 @@ internal static class ClaudeCodeLauncher
 
     /// <summary>The variable that keeps the models of 1M tokens to 200K in the CLI.</summary>
     public const string DisableExtendedContextVariable = "CLAUDE_CODE_DISABLE_1M_CONTEXT";
+
+    /// <summary>The variable that disables Claude Code's native CLAUDE.md and auto-memory loading.</summary>
+    public const string DisableClaudeMdsVariable = "CLAUDE_CODE_DISABLE_CLAUDE_MDS";
+
+    /// <summary>The variable that disables Claude Code's native auto-memory while preserving CLAUDE.md files.</summary>
+    public const string DisableAutoMemoryVariable = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
 
     // The hosts of Anthropic the CLI reaches: the API, and the sign-in and refresh of a subscription.
     private static readonly string[] VendorHosts = ["api.anthropic.com", "console.anthropic.com", "platform.claude.com", "claude.ai", "*.claude.ai"];

@@ -522,6 +522,7 @@ internal sealed partial class GlobalConfigService
                             Bound(definition?.ApiUrl), Bound(effective.ApiUrl), Bound(definition?.ApiKeyEnv),
                             !string.IsNullOrEmpty(definition?.ApiKey), defaults.For(effective))
                         { Icon = Bound(definition?.Icon), Color = Bound(definition?.Color), AnthropicApiKey = Bound(definition?.AnthropicApiKey), PermissionMode = Bound(definition?.PermissionMode),
+                          DisableClaudeMds = definition?.DisableClaudeMds, UseNativeMemory = definition?.UseNativeMemory,
                           ConfigDir = Bound(definition?.ConfigDir), Command = Bound(definition?.Command), ModelsOrder = ConfiguredModelsOrder(definition?.ModelsOrder, definition?.SortModels),
                           ModelsHide = ModelRules(definition?.ModelsHide), ModelsShow = ModelRules(definition?.ModelsShow),
                           ContextSize = ContextSizeContract.Of(definition?.ContextSize),
@@ -657,6 +658,12 @@ internal sealed partial class GlobalConfigService
             definition.ApiKeyEnv = Optional(edit.ApiKeyEnv);
             // Only the CLI of Claude Code reads that variable by itself.
             definition.AnthropicApiKey = definition.ProviderType == "claude-code" ? anthropicApiKey : null;
+            definition.DisableClaudeMds = definition.ProviderType == "claude-code"
+                ? (edit.DisableClaudeMds is { } disableClaudeMds ? (disableClaudeMds ? true : null) : definition.DisableClaudeMds)
+                : null;
+            definition.UseNativeMemory = definition.ProviderType == "claude-code"
+                ? (edit.UseNativeMemory is { } useNativeMemory ? (useNativeMemory ? true : null) : definition.UseNativeMemory)
+                : null;
             // So is its configuration folder: the account it runs with.
             definition.ConfigDir = definition.ProviderType == "claude-code" ? Optional(edit.ConfigDir) : null;
             // And the variables it starts with: a token of the account, which a sandbox on macOS needs.
@@ -1467,6 +1474,14 @@ internal sealed record GlobalConfigProvider(string Key, string Type, bool Enable
     /// </summary>
     public string? AnthropicApiKey { get; init; }
 
+    /// <summary>Whether a <c>claude-code</c> provider disables native CLAUDE.md files (<c>disable_claude_mds</c>); null when off.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DisableClaudeMds { get; init; }
+
+    /// <summary>Whether a <c>claude-code</c> provider keeps native auto-memory active (<c>use_native_memory</c>); null when off.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? UseNativeMemory { get; init; }
+
     /// <summary>
     /// The permission mode the file gives a provider that runs the Claude Code CLI; null when it leaves the mode
     /// to the settings of the CLI, and always null for the other provider types.
@@ -1546,6 +1561,14 @@ internal sealed record GlobalConfigProviderEdit(string? Key, string? Type, bool 
 
     /// <summary><c>use</c> or <c>ignore</c> for <c>ANTHROPIC_API_KEY</c>; blank to follow Claude Code. Kept for <c>claude-code</c> only.</summary>
     public string? AnthropicApiKey { get; init; }
+
+    /// <summary>Whether a <c>claude-code</c> provider disables native CLAUDE.md files (<c>disable_claude_mds</c>); null leaves the existing value.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DisableClaudeMds { get; init; }
+
+    /// <summary>Whether a <c>claude-code</c> provider keeps native auto-memory active (<c>use_native_memory</c>); null leaves the existing value.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? UseNativeMemory { get; init; }
     /// <summary>
     /// The permission mode of a provider that runs the Claude Code CLI; blank to leave it to the settings of the
     /// CLI. A provider of another type sends null: the configuration file takes the field for no other type.
