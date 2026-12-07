@@ -345,12 +345,21 @@ internal sealed class CdpBrowserContext : IBrowserContext
             // Only the tab targets say which tab is the active one of its window, and no event tells when that changes:
             // the tabs are read when it is needed. The focus emulation of the tabs makes each page believe it is the
             // visible one, so the pages cannot tell.
-            var tabs = await Connection.Browser.Target.GetTargetsAsync(new TargetGetTargetsParams { Filter = [new TargetFilterEntry { Type = "tab" }] }, cancellationToken).ConfigureAwait(false);
-            foreach (var gone in _tabPages.Keys.Except(tabs.TargetInfos.Select(static tab => tab.TargetId), StringComparer.Ordinal)) _tabPages.TryRemove(gone, out _);
+            var targets = await Connection.Browser.Target.GetTargetsAsync(
+                new TargetGetTargetsParams { Filter = [new TargetFilterEntry { Type = "tab" }, new TargetFilterEntry { Type = "page" }] }, cancellationToken).ConfigureAwait(false);
+            var tabIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var target in targets.TargetInfos)
+            {
+                if (target.Type == "page" && _pages.TryGetValue(target.TargetId, out var tracked)) tracked.UpdateInfo(target);
+                else if (target.Type == "tab") tabIds.Add(target.TargetId);
+            }
+
+            foreach (var gone in _tabPages.Keys.Except(tabIds, StringComparer.Ordinal)) _tabPages.TryRemove(gone, out _);
             HashSet<int>? windows = null;
             List<IBrowserPage> front = [];
-            foreach (var tab in tabs.TargetInfos)
+            foreach (var tab in targets.TargetInfos)
             {
+                if (tab.Type != "tab") continue;
                 if (!(tab.EmbedderData is { ValueKind: JsonValueKind.Object } data && data.TryGetProperty("tabActive", out var active) && active.ValueKind == JsonValueKind.True)) continue;
                 if (!_tabPages.TryGetValue(tab.TargetId, out var pageId))
                 {

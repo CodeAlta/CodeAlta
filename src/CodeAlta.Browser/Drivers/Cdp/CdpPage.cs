@@ -33,7 +33,8 @@ internal sealed partial class CdpPage : IChromiumPage
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string _mainFrameId;
     private string _url = "about:blank";
-    private string _title = string.Empty;
+    private sealed record TitleState(string Title, string Url);
+    private TitleState _title = new(string.Empty, string.Empty);
     private long _started;
     private long _stopped;
     private PageDialog? _dialog;
@@ -61,7 +62,7 @@ internal sealed partial class CdpPage : IChromiumPage
     public string Url => Volatile.Read(ref _url);
 
     /// <inheritdoc />
-    public string Title => Volatile.Read(ref _title);
+    public string Title => Volatile.Read(ref _title).Title;
 
     /// <inheritdoc />
     public bool IsClosed => Volatile.Read(ref _closed) != 0 || _session.Completed.IsCompleted;
@@ -93,8 +94,34 @@ internal sealed partial class CdpPage : IChromiumPage
 
     internal void UpdateInfo(TargetTargetInfo info)
     {
-        Volatile.Write(ref _title, info.Title);
+        var url = !string.IsNullOrEmpty(info.Url) ? info.Url : Volatile.Read(ref _url);
+        var current = Volatile.Read(ref _title);
+        // Do not let a stale commit-time URL fallback overwrite a real title already recorded for the same URL.
+        if (!string.IsNullOrEmpty(url) && string.Equals(current.Url, url, StringComparison.Ordinal)
+            && !IsUrlFallbackTitle(current.Title, url) && IsUrlFallbackTitle(info.Title, url))
+        {
+            return;
+        }
+
+        Volatile.Write(ref _title, new(info.Title, url));
         if (!string.IsNullOrEmpty(info.Url)) Volatile.Write(ref _url, info.Url);
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="title"/> is empty or Chromium's pre-title URL fallback (the URL itself, or its
+    /// host/path without the scheme) for <paramref name="url"/>.
+    /// </summary>
+    internal static bool IsUrlFallbackTitle(string title, string url)
+    {
+        if (string.IsNullOrEmpty(title)) return true;
+        if (string.IsNullOrEmpty(url)) return false;
+        if (string.Equals(title, url, StringComparison.Ordinal)) return true;
+        var schemeEnd = url.IndexOf("://", StringComparison.Ordinal);
+        if (schemeEnd < 0) return false;
+        var withoutScheme = url.AsSpan(schemeEnd + 3);
+        var titleSpan = title.AsSpan();
+        return titleSpan.Equals(withoutScheme, StringComparison.Ordinal)
+            || (withoutScheme.EndsWith("/") && titleSpan.Equals(withoutScheme[..^1], StringComparison.Ordinal));
     }
 
     internal void MarkClosed()
@@ -435,7 +462,35 @@ internal sealed partial class CdpPage : IChromiumPage
         try
         {
             var info = await _owner.Connection.Browser.Target.GetTargetInfoAsync(new TargetGetTargetInfoParams { TargetId = TargetId }, cancellationToken).ConfigureAwait(false);
-            UpdateInfo(info.TargetInfo);
+            var target = info.TargetInfo;
+            // Target.getTargetInfo can still report Chromium's URL fallback right after frameStoppedLoading before the
+            // renderer's title update commits, and Chromium does not always send a follow-up Target.targetInfoChanged.
+            if (!IsClosed && Dialog is null && IsUrlFallbackTitle(target.Title, target.Url))
+            {
+                try
+                {
+                    using var limit = Limit(TimeSpan.FromSeconds(2), cancellationToken, out var token);
+                    var evaluated = await _session.Runtime.EvaluateAsync(
+                        new RuntimeEvaluateParams { Expression = "document.URL === " + Json(target.Url) + " ? document.title : ''", ReturnByValue = true, Silent = true }, token).ConfigureAwait(false);
+                    if (evaluated.ExceptionDetails is null && evaluated.Result.Value is { ValueKind: JsonValueKind.String } titleValue
+                        && titleValue.GetString() is { Length: > 0 } documentTitle)
+                    {
+                        target = target with { Title = documentTitle };
+                    }
+                }
+                catch (CdpException)
+                {
+                    // Non-HTML page, crashed renderer, or frame navigated again: keep TargetInfo's title.
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // The document is busy: keep TargetInfo's title.
+                }
+            }
+
+            // Drain earlier Target.targetInfoChanged events queued on the browser session before writing the fresh info.
+            await _owner.Connection.Browser.FlushAsync(cancellationToken).ConfigureAwait(false);
+            UpdateInfo(target);
         }
         catch (CdpException)
         {

@@ -182,4 +182,15 @@ public sealed class CdpConnectionTests
         StringAssert.Contains((await Assert.ThrowsExactlyAsync<CdpException>(() => waiting.WithinAsync(TestTime.Seconds(10)))).Message, "it was closed here");
         StringAssert.Contains((await Assert.ThrowsExactlyAsync<CdpException>(() => connection.Browser.Page.EnableAsync(cancellationToken: CancellationToken.None))).Message, "it was closed here");
     }
+
+    [TestMethod]
+    public void UrlFallbackTitle_IsRecognized()
+    {
+        Assert.IsTrue(Drivers.Cdp.CdpPage.IsUrlFallbackTitle("", "http://127.0.0.1:51810/styled"));
+        Assert.IsTrue(Drivers.Cdp.CdpPage.IsUrlFallbackTitle("http://127.0.0.1:51810/styled", "http://127.0.0.1:51810/styled"));
+        Assert.IsTrue(Drivers.Cdp.CdpPage.IsUrlFallbackTitle("127.0.0.1:51810/styled", "http://127.0.0.1:51810/styled"));
+        Assert.IsTrue(Drivers.Cdp.CdpPage.IsUrlFallbackTitle("127.0.0.1:51810", "http://127.0.0.1:51810/"));
+        Assert.IsFalse(Drivers.Cdp.CdpPage.IsUrlFallbackTitle("Styled", "http://127.0.0.1:51810/styled"));
+        Assert.IsFalse(Drivers.Cdp.CdpPage.IsUrlFallbackTitle("CodeAlta browser", "http://127.0.0.1:51810/"));
+    }
 }
