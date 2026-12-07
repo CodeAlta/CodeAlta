@@ -1,4 +1,5 @@
-// Disposable page: a prompt (a text area) with the `/` skill picker of the composers and three skills. Driven by
+// Disposable page: a prompt (a text area) with the `/` skill picker of the composers and three skills, one of a folder of
+// Claude Code and one whose SKILL.md hints what goes with it. Driven by
 // skillPicker.browser.test.ts through the keyboard; `#refreshes` counts the times the picker asked for the skills again.
 // The text area holds its own text, as the editor of the composer does: the picker writes in it, React does not.
 import { StrictMode, useMemo, useRef, useState } from "react";
@@ -10,8 +11,8 @@ import { dismissDialogsOnOutsidePress } from "./modalDialogs";
 
 const skills = [
   { name: "grilling", title: "Grilling", description: "Grill the user about a plan.", source: "UserCommon" },
-  { name: "grill-me", title: "Grill me", description: "A relentless interview.", source: "UserCommon" },
-  { name: "tdd", title: "TDD", description: "Test-driven development.", source: "Builtin" },
+  { name: "grill-me", title: "Grill me", description: "A relentless interview.", source: "UserClaude" },
+  { name: "tdd", title: "TDD", description: "Test-driven development.", source: "Builtin", argumentHint: "[feature]" },
 ];
 
 document.documentElement.classList.add("bp6-dark");

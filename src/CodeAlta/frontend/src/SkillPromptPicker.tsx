@@ -4,13 +4,34 @@ import { ActivitySpinner } from "./ActivitySpinner";
 import { AppIcon } from "./AppIcon";
 import { AppWindowSurface } from "./AppWindow";
 import { usePromptPicker } from "./promptPicker";
-import { searchSkills } from "./search/skillResults";
+import { BrandIcon } from "./BrandIcon";
+import { claudeSkillSource } from "./ClaudeTag";
+import { copilotSkillSource } from "./CopilotTag";
+import { searchSkills, type SkillChoice } from "./search/skillResults";
 import { activeSkillReference, insertSkillCall, SkillChoicesContext, skillTokenAllowed, typedSkillQuery } from "./skillMentions";
 import { skillSourceLabels } from "./skillSources";
 import { useShellLanguage } from "./shellLanguage";
 import type { PromptInput } from "./PromptEditor";
 
 const pageStep = 8;
+
+/**
+ * What a row of the picker says of a skill: `/name` as it is written in the prompt, then the hint of what goes with it
+ * when its SKILL.md gives one (`argument-hint`), its description, and where it comes from, with the logo of Claude Code
+ * or of GitHub Copilot for a skill of their folders.
+ */
+export function SkillChoiceCells({ skill }: { skill: SkillChoice }) {
+  const { t } = useShellLanguage();
+  return <>
+    <span className="plugin-picker-label"><code className="global-search-skill-name">/{skill.name}</code>
+      {skill.argumentHint && <span className="skill-picker-hint">{skill.argumentHint}</span>}</span>
+    <span className="plugin-picker-description">{skill.description}</span>
+    <span className="skill-picker-source">
+      {claudeSkillSource(skill.source) && <BrandIcon name="claudecode" size={13} title={t("From the Claude Code layout")} />}
+      {copilotSkillSource(skill.source) && <BrandIcon name="githubcopilot" size={13} title={t("From the GitHub Copilot layout")} />}
+      <span className="global-search-tag">{t(skillSourceLabels[skill.source] ?? "Plugin")}</span></span>
+  </>;
+}
 
 /**
  * The `/` picker of a prompt editor: typing `/` at a word start of a prompt that has text opens a search window listing
@@ -82,10 +103,9 @@ export function SkillPromptPicker({ edit, input }: { edit: (text: string) => voi
         }} />
       <div id={listId} ref={list} role="listbox" aria-label={t("Skills")} className="reference-list">
         {found.map(({ skill }, at) => <div role="option" id={`${listId}-${at}`} key={skill.name} aria-selected={at === index} className="plugin-picker-row skill-picker-row"
-          title={`/${skill.name}\n${skill.description}`} onMouseMove={() => { if (at !== index) setSelected(at); }} onClick={() => choose(at)}>
-          <span className="plugin-picker-label"><code className="global-search-skill-name">/{skill.name}</code></span>
-          <span className="plugin-picker-description">{skill.description}</span>
-          <span className="global-search-tag">{t(skillSourceLabels[skill.source] ?? "Plugin")}</span>
+          title={`/${skill.name}${skill.argumentHint ? ` ${skill.argumentHint}` : ""}\n${skill.description}`}
+          onMouseMove={() => { if (at !== index) setSelected(at); }} onClick={() => choose(at)}>
+          <SkillChoiceCells skill={skill} />
         </div>)}
         {skills && count === 0 && <p className="reference-empty">{t("No skill matches.")}</p>}
       </div>

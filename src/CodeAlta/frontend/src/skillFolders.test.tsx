@@ -6,6 +6,7 @@ import type { SkillsEntry, SkillsFolder } from "#neoastra";
 import { locales, translate } from "./localization";
 import { SkillFolderList, SkillRows, spacelessSkillSource } from "./SkillSettings";
 import { skillFolderNotice, skillFolderScopes, skillFolderStateLabel } from "./skillFolders";
+import type { SettingsFiles } from "./SettingsFileLocation";
 import { skillSourceLabels } from "./skillSources";
 import { skillReadOnly } from "./fileTabs";
 import { ShellLanguageContext } from "./shellLanguage";
@@ -93,4 +94,35 @@ test("a skill of an added folder says where it comes from, is edited in the code
   assert.ok(rows[0].includes("space-scope-button"), rows[0]);
   assert.ok(!rows[1].includes("space-scope-button"), rows[1]);
   assert.ok(rows[1].includes(">Space<"), rows[1]);
+});
+
+test("the folders are one panel that folds to its heading: it counts the folders CodeAlta reads and those added, and is unfolded when some were added", () => {
+  const location = (scope: string, id: string, path: string): SettingsFiles["locations"][number] => ({ kind: "skills", scope, id, path, folder: true, exists: true, canOpen: true, readOnly: false });
+  const files: SettingsFiles = { platform: "windows", reveal: never, locations: [location("Global", "UserAlta", "/home/.alta/skills"), location("Global", "UserClaude", "/home/.claude/skills"),
+    location("Project", "ProjectAlta", "/app/.alta/skills"), location("Project", "ProjectCopilot", "/app/.github/skills"), location("Project", "ProjectCommon", "/app/.agents/skills")] };
+  const panel = (folders: readonly SkillsFolder[], locale: typeof locales[number], withFiles = true) => renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale, choice: locale, setLanguage: never } },
+    createElement(SkillFolderList, { folders, space: null, project: { id: "p1", name: "app" }, showSpace: false, disabled: false, onAdd: never, onRemove: never, files: withFiles ? files : undefined })));
+  const summary = (html: string) => [.../<span class="skill-folders-summary bp6-text-muted">(.*?)<\/span><span class="bp6-popover-target"/.exec(html)![1].matchAll(/<span>([^<]*)<\/span>/g)].map(match => match[1]);
+  for (const locale of locales) {
+    // Nothing added: one line, which says so and still adds a folder.
+    const folded = panel([], locale);
+    assert.ok(folded.includes('data-setting="skills.folders"') && !folded.includes("data-open") && !folded.includes('id="skill-folders-body"'), folded);
+    assert.ok(folded.includes(`aria-expanded="false" aria-controls="skill-folders-body" aria-label="${translate(locale, "Show the skill folders")}"`), folded);
+    assert.deepEqual(summary(folded), [translate(locale, "Read by CodeAlta: {count}", { count: 5 }), translate(locale, "No folder added.")]);
+    assert.ok(folded.includes(`aria-label="${translate(locale, "Add a folder of skills")}"`) && !folded.includes("settings-file-location"), folded);
+    // Some added: unfolded, with the folders CodeAlta reads first, each with the icon of the tool whose folder it is.
+    const open = panel([folder("Global", "/libs/all"), folder("Project", "tools/skills")], locale);
+    assert.ok(open.includes('data-open="true"') && open.includes(`aria-expanded="true" aria-controls="skill-folders-body" aria-label="${translate(locale, "Hide the skill folders")}"`), open);
+    assert.deepEqual(summary(open), [translate(locale, "Read by CodeAlta: {count}", { count: 5 }), translate(locale, "Added: {count}", { count: 2 })]);
+    const [standard, added] = open.split(`role="list" aria-label="${translate(locale, "Skill folders")}"`);
+    const rows = standard.split('class="settings-file-location"').slice(1);
+    assert.deepEqual(rows.map(row => [/<code title="([^"]*)"/.exec(row)?.[1], /data-brand="([^"]*)"/.exec(row.slice(0, row.indexOf("<code")))?.[1] ?? null, row.slice(0, row.indexOf("<code")).includes("<svg")]), [
+      ["/home/.alta/skills", null, true], ["/home/.claude/skills", "claudecode", true], ["/app/.alta/skills", null, true], ["/app/.github/skills", "githubcopilot", true], ["/app/.agents/skills", null, true]]);
+    assert.deepEqual(rows.map(row => />([^<]*)<\/span><\/span><\/span><code/.exec(row)?.[1]), ["Global", "Global", "Project", "Project", "Project"].map(key => translate(locale, key as "Global")));
+    assert.equal(added.split('role="listitem"').length - 1, 2);
+    assert.ok(open.includes(translate(locale, "Skills are read where they are, from the folders added here, besides the folders CodeAlta reads by itself. Sandboxed sessions read them and never write them.")), open);
+  }
+  // A page that names no folder of CodeAlta counts the added ones alone.
+  assert.deepEqual(summary(panel([folder("Global", "/libs/all")], "en", false)), ["Added: 1"]);
+  assert.deepEqual(summary(panel([], "en", false)), ["No folder added."]);
 });

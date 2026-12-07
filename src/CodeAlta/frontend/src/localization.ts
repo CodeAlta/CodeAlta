@@ -40,6 +40,7 @@ import { pluginCardMessages } from "./plugins/messages";
 import { spaceIdentityMessages } from "./spaces/spaceIdentityMessages";
 import { disabledToolMessages } from "./disabledToolMessages";
 import { skillFolderMessages } from "./skillFolderMessages";
+import { skillUiMessages } from "./skillUiMessages";
 import { promptSurfaceMessages } from "./promptSurface/messages";
 import { externalEditorMessages } from "./externalEditors/messages";
 import { windowMessages } from "./windows/messages";
@@ -3193,6 +3194,7 @@ export const messages = dictionary({
   ...spaceIdentityMessages,
   ...disabledToolMessages,
   ...skillFolderMessages,
+  ...skillUiMessages,
   ...promptSurfaceMessages,
   ...externalEditorMessages,
   ...windowMessages,

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { Button, Tag } from "@blueprintjs/core";
 import type { SettingsFileLocation as HostLocation } from "#neoastra";
 import { AppIcon } from "./AppIcon";
@@ -65,13 +65,18 @@ export type SettingsFiles = Readonly<{
   reveal: (target: SettingsFileTarget) => void;
 }>;
 
-/** The files and the folders of a page, one row each, with the scope they belong to before the path. */
-export function SettingsFileLocations({ files, disabled, copy }: { files: SettingsFiles; disabled?: boolean; copy?: (path: string) => void }) {
+/**
+ * The files and the folders of a page, one row each, with the scope they belong to before the path. With `icon`, the
+ * scope of a row has the icon the page gives for it: what it is the file or the folder of.
+ */
+export function SettingsFileLocations({ files, disabled, copy, icon }: {
+  files: SettingsFiles; disabled?: boolean; copy?: (path: string) => void; icon?: (location: HostLocation) => ReactElement | undefined;
+}) {
   const { t } = useShellLanguage();
   if (files.locations.length === 0) return null;
   return <div className="settings-file-locations" role="group" aria-label={t("Files")}>
     {files.locations.map(location => <SettingsFileLocation key={`${location.kind}:${location.scope}:${location.id ?? ""}`} path={location.path}
-      label={<Tag minimal round>{t(scopeLabel(location))}</Tag>} missing={!location.exists} readOnly={location.readOnly} platform={files.platform}
+      label={<Tag minimal round icon={icon?.(location)}>{t(scopeLabel(location))}</Tag>} missing={!location.exists} readOnly={location.readOnly} platform={files.platform}
       disabled={disabled} copy={copy} onOpen={files.open && location.canOpen ? () => files.open!(targetOf(location)) : undefined}
       onReveal={() => files.reveal(targetOf(location))} />)}
   </div>;

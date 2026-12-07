@@ -2263,23 +2263,69 @@ dialog .copy-value, .copy-value { display: grid; place-items: center; width: 26p
 
 /* Skills: the list beside the selected skill's details. */
 .settings-dialog-content > .skill-settings.configuration-page { height: 100%; min-height: 0; box-sizing: border-box; }
-/* The folders of skills the user added: a heading with its button, then a row each. */
-.skill-folders { display: grid; gap: 6px; }
-.skill-folders-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.skill-folders-heading h2 { margin: 0; font-size: 14px; }
-.skill-folders-heading p { margin: 2px 0 0; font-size: 12.5px; }
+/* The folders skills are read from: a panel that folds to one line, its heading, with what it counts and its button. */
+.skill-folders { display: grid; gap: 6px; padding: 3px 6px 3px 4px; border: 1px solid var(--line); border-radius: 6px; }
+.skill-folders[data-open] { padding-bottom: 8px; }
+.skill-folders-heading { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 26px; }
+.skill-folders-heading h2 { flex: none; margin: 0; font-size: 13px; font-weight: 600; cursor: pointer; }
 .skill-folders-heading > .bp6-popover-target, .skill-folders-heading > .bp6-button { flex: none; }
-.skill-folders-none { margin: 0; font-size: 12.5px; }
+.skill-folders-toggle, .skill-group-toggle { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px;
+  color: var(--muted); background: transparent; cursor: pointer; }
+.skill-folders-toggle:hover, .skill-group-toggle:hover { color: var(--text); background: color-mix(in srgb, var(--text) 9%, transparent); }
+.skill-folders-toggle:focus-visible, .skill-group-toggle:focus-visible, .skill-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.skill-folders-summary { flex: 1 1 auto; min-width: 0; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.skill-folders-summary > span + span::before { content: "·"; margin: 0 6px; }
+.skill-folders-body { display: grid; gap: 6px; min-width: 0; padding: 0 2px 0 26px; }
+.skill-folders-body > p { margin: 0; font-size: 12.5px; }
+.skill-folders-relative { display: block; margin-top: 3px; }
 .skill-folder { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .skill-folder > .settings-file-location { flex: 1 1 auto; }
 /* The count of skills, or why none is read, in a column of its own: the buttons of the rows stay aligned. */
 .skill-folder-state { flex: none; display: inline-flex; justify-content: flex-end; min-width: 96px; font-size: 12px; white-space: nowrap; }
 .skill-folders-popover { width: 380px; }
 .skill-folders-scope { flex-wrap: wrap; }
-.skill-settings-layout { flex: 1 1 0; grid-template-columns: minmax(280px, 2fr) minmax(0, 3fr); align-items: stretch; }
+/* The overview: the origins of the skills, then their states. Each count is a filter of the list. */
+.skill-overview { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; min-width: 0; }
+.skill-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.skill-chip { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted);
+  background: transparent; font: inherit; font-size: 12px; line-height: 1; white-space: nowrap; cursor: pointer; }
+.skill-chip:hover { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
+.skill-chip[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); color: var(--text); background: var(--accent-soft); }
+.skill-chip-count { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
+/* The states are said quietly, as figures: their outline shows when one filters the list. */
+.skill-chips-state > .skill-chip { padding: 0 7px; border-color: transparent; }
+.skill-chips-state > .skill-chip[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.skill-chip-dot { flex: none; box-sizing: border-box; width: 8px; height: 8px; border: 1.5px solid var(--muted); border-radius: 50%; }
+.skill-chip-dot[data-state="enabled"] { border-color: var(--green); background: var(--green); }
+.skill-chip[data-skill-status="issues"] > svg { color: var(--bp-palette-gold-4); }
+:root[data-theme="light"] .skill-chip[data-skill-status="issues"] > svg { color: var(--bp-palette-gold-2); }
+.skill-arrangement.bp6-html-select select { height: 24px; padding: 0 22px 0 8px; font-size: 12px; }
+.skill-arrangement.bp6-html-select .bp6-icon { top: 4px; right: 4px; }
+.skill-settings-bulk { display: inline-flex; gap: 8px; }
+/* The heading of a group of the list: where its skills come from, and how many of them are enabled. */
+.settings-editor-list > .skill-group-heading { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 12px; border-bottom: 1px solid var(--line); color: var(--muted); background: var(--panel-2); }
+.settings-editor-list > .skill-group-heading[data-collapsible] { padding-left: 6px; cursor: pointer; user-select: none; }
+.skill-group-heading .settings-editor-group { flex: 1 1 auto; min-width: 0; padding: 0; border: 0; background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.skill-group-heading[data-collapsible]:hover .settings-editor-group { color: var(--text); }
+.skill-group-icon { display: inline-flex; flex: none; }
+.skill-group-count { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; }
+/* A row: the icon of the folder the skill is read from, then whose it is, said quietly before its marks. */
+.skill-row-logo { margin-inline-end: -4px; }
+.skill-row-cue { max-width: 12em; overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.skill-row-uses { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+/* The list keeps a height that shows a few rows: in a short window the page scrolls instead of the list alone. */
+.skill-settings { container-type: inline-size; }
+.skill-settings-layout { flex: 1 1 0; min-height: 300px; grid-template-columns: minmax(280px, 2fr) minmax(0, 3fr); align-items: stretch; }
 /* The local skills, then the skills of the MCP servers: the column scrolls as one. */
 .skill-settings-layout > .skill-settings-lists { display: flex; flex-direction: column; gap: 12px; align-self: start; min-width: 0; max-height: 100%; overflow: auto; }
 .skill-settings-lists > * { flex: none; }
+/* A narrow page: the origins and the states are one run of counts, and the details go under the list. */
+@container (max-width: 640px) {
+  .skill-overview { justify-content: flex-start; gap: 4px; }
+  .skill-overview > .skill-chips { display: contents; }
+  .skill-settings-layout { flex: none; min-height: 0; grid-template-columns: minmax(0, 1fr); }
+  .skill-settings-layout > .skill-settings-lists { max-height: min(60vh, 420px); }
+}
 .skill-settings-mcp-failed { margin: 0; }
 .skill-mcp-files { flex-direction: column; }
 .skill-mcp-files > span { overflow-wrap: anywhere; }
@@ -2289,7 +2335,17 @@ dialog .copy-value, .copy-value { display: grid; place-items: center; width: 26p
 .skill-settings-omitted { margin: 0; }
 .skill-detail { min-width: 0; min-height: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: auto; }
 .skill-detail > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
-.skill-detail h2 { margin: 0; font-size: 16px; }
+.skill-detail h2 { min-width: 0; margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+/* The header: the icon of where the skill comes from and its name, its actions, then its marks on a line of their own. */
+.skill-detail-title { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; }
+.skill-detail-logo { display: inline-flex; flex: none; color: var(--muted); }
+.skill-detail-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; margin-inline-start: auto; }
+.skill-detail-actions:empty { display: none; }
+.skill-detail-badges { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.skill-detail-badges > .bp6-tag { max-width: 100%; }
+.skill-detail-pair { white-space: nowrap; }
+/* The paths a skill applies to: a tag each, so that two patterns do not read as one. */
+.skill-detail-facts [data-skill-fact="paths"] code { padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; }
 .skill-detail-description { margin: 6px 0 12px; color: var(--muted); }
 .skill-detail-facts { display: block; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 6px; font-size: 12.5px; }
 .skill-detail-facts > div { display: grid; grid-template-columns: minmax(110px, 24%) minmax(0, 1fr); gap: 12px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
@@ -2459,6 +2515,10 @@ button.project-context-pull:hover, button.project-context-pull:focus-visible, bu
 .plugin-picker-label, .plugin-picker-description { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugin-picker-description { color: var(--muted); font-size: 12px; text-align: right; }
 .skill-picker-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+.skill-picker-row > .plugin-picker-label { max-width: 28em; }
+/* What goes with a skill, as its SKILL.md hints it, and where the skill comes from. */
+.skill-picker-hint { margin-left: 8px; color: var(--muted); font: 400 12px var(--code-font); }
+.skill-picker-source { display: inline-flex; align-items: center; gap: 6px; }
 /* A skill a prompt names as `/name`, in the prompt and in the message sent: it is given to the model with the prompt. */
 .skill-mention { color: var(--green); font-weight: 550; }
 /* In the editor, over the color its tokens give the text. */

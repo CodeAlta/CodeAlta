@@ -65,6 +65,12 @@ test("typing / opens the skill picker, a choice writes /name, and a deletion, a 
     await slash();
     assert.equal(await until(`!!${dialog} && ${query} === ''`), true, "the picker opens on the / typed");
     assert.equal(await evaluate("document.querySelector('#refreshes').textContent"), "1", "the picker asks for the skills again");
+    // Each row names its skill as it is written, with the hint of what goes with it, and says where it comes from, with
+    // the logo of Claude Code for a skill of its folders.
+    assert.deepEqual(await evaluate(`[...${dialog}.querySelectorAll('[role=option]')].map(row => [row.querySelector('code').textContent, row.querySelector('.skill-picker-hint')?.textContent ?? null,
+      row.querySelector('.skill-picker-source .brand-icon')?.dataset.brand ?? null, row.querySelector('.global-search-tag').textContent, row.title])`), [
+      ["/grill-me", null, "claudecode", "User", "/grill-me\nA relentless interview."], ["/grilling", null, null, "User", "/grilling\nGrill the user about a plan."],
+      ["/tdd", "[feature]", null, "Built-in", "/tdd [feature]\nTest-driven development."]]);
     await command("Input.insertText", { text: "tdd" });
     await key("Enter", "Enter", 13);
     assert.equal(await until(`!${dialog} && ${prompt} === 'ask /tdd '`), true, "the chosen skill is written with a space after it");

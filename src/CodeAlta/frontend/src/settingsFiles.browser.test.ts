@@ -184,7 +184,10 @@ test("a settings page says where its files are, and opens, copies and shows them
     // and the file is named in red above the list, where it is opened in the code editor.
     await command("Page.navigate", { url: pathToFileURL(page).href + "?skills" });
     await until(`document.querySelectorAll('.skill-settings .settings-editor-rows .bp6-card').length === 2`, "the skills are listed although a configuration file was not read");
-    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.skill-settings .settings-editor-rows .bp6-card strong')].map(value => value.textContent)`), ["release-notes", "triage"]);
+    // The list is in groups by origin, the project first: each heading counts the skills of its group that are enabled.
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.skill-settings .settings-editor-rows .bp6-card strong')].map(value => value.textContent)`), ["triage", "release-notes"]);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.skill-settings .skill-group-heading')].map(value => [value.querySelector('h3').textContent, value.querySelector('.skill-group-count').textContent])`),
+      [["Project", "1/1"], ["User", "1/1"]]);
     assert.equal(await evaluate("document.querySelector('.skill-settings .bp6-non-ideal-state')"), null, "the page is not blank");
     assert.equal(await evaluate(`[...${problem}.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("")`),
       translate("en", "The configuration file {path} could not be read.", { path: "C:\\Users\\someone\\.alta\\config.toml" }) + " (1,8): expected ]");
@@ -214,7 +217,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     const bulk = (text: string) => `[...document.querySelectorAll('.settings-editor-toolbar button')].find(value => value.textContent === ${JSON.stringify(text)})`;
     await act(`${bulk("Disable all")}.click()`);
     await until(`${calls("skills.setMatchingEnabled")}.length === 1`);
-    assert.deepEqual(await evaluate(calls("skills.setMatchingEnabled")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "", enabled: false, spaceId: null }]);
+    assert.deepEqual(await evaluate(calls("skills.setMatchingEnabled")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "", enabled: false, spaceId: null, sources: null, state: null }]);
     assert.deepEqual(await evaluate(calls("skills.setAllEnabled")), []);
     assert.deepEqual(await evaluate(calls("skills.setEnabled")), []);
     const filter = (text: string) => `(() => { const input = document.querySelector('input[type=search]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(text)}); input.dispatchEvent(new Event('input', { bubbles: true })); })()`;
@@ -270,11 +273,12 @@ test("a settings page says where its files are, and opens, copies and shows them
     assert.equal(await evaluate("document.querySelector('.skill-settings-omitted')?.textContent"),
       "30 more skills are not listed here. Enable all and Disable all act on them too when they match the filter.");
     assert.equal(await evaluate("[...document.querySelectorAll('.skill-settings, .skill-settings .settings-editor-rows, .skill-settings-lists')].some(value => value.scrollWidth > value.clientWidth + 1)"), false, "nothing overflows sideways");
-    // Down to the end, whichever element scrolls: the list itself or the dialog around it.
-    for (let step = 0; step < 40 && !(await evaluate(names) as string[]).includes("skill-0999"); step++) {
+    // Down to the end, whichever element scrolls: the list itself or the dialog around it. The last row is the last skill
+    // of the last group, the skills of the user.
+    for (let step = 0; step < 40 && !(await evaluate(names) as string[]).includes("skill-0998"); step++) {
       await act("for (const value of [document.querySelector('.skill-settings .settings-editor-rows'), document.querySelector('.skill-settings-lists'), document.querySelector('.settings-dialog-content')]) value.scrollTop += 4000");
     }
-    assert.ok((await evaluate(names) as string[]).includes("skill-0999"), "the last listed skill is reached");
+    assert.ok((await evaluate(names) as string[]).includes("skill-0998"), "the last listed skill is reached");
     assert.ok(await drawn() < 120, `the end draws only the rows in view: ${await drawn()}`);
     // Back to the top, and the rows drawn there again.
     await act("for (const value of [document.querySelector('.skill-settings .settings-editor-rows'), document.querySelector('.skill-settings-lists'), document.querySelector('.settings-dialog-content')]) value.scrollTop = 0");
@@ -285,7 +289,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     await until(`${skillRows}.length === 11`, "skill 12 and skills 120 to 129");
     await act(`${bulk("Disable all")}.click()`);
     await until(`${calls("skills.setMatchingEnabled")}.length === 1`);
-    assert.deepEqual(await evaluate(`${calls("skills.setMatchingEnabled")}.at(-1)`), { expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "task 12", enabled: false, spaceId: null });
+    assert.deepEqual(await evaluate(`${calls("skills.setMatchingEnabled")}.at(-1)`), { expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "task 12", enabled: false, spaceId: null, sources: null, state: null });
     assert.equal(await evaluate(`${fixture}.state.skills.filter(value => !value.enabled).length`), 11);
     // Without a filter, every skill: the thirty left out of the listing too.
     await act(filter(""));
@@ -293,7 +297,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     await until(`${calls("skills.setMatchingEnabled")}.length === 2`);
     assert.equal(await evaluate(`${fixture}.state.skills.filter(value => !value.enabled).length`), 1030);
 
-    // The skills of the MCP servers, below the local ones: a group per server, each skill with the tag of its server, a
+    // The skills of the MCP servers, below the local ones: a group per server, which its heading names, each skill with a
     // mark when it has the name of a local skill, and its switch, which writes to the scope chosen on the page.
     await command("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
     await command("Page.navigate", { url: pathToFileURL(page).href + "?skills=mcp" });
@@ -306,9 +310,9 @@ test("a settings page says where its files are, and opens, copies and shows them
       ["From the MCP server billing", "From the MCP server docs-server-with-a-long-name"]);
     assert.deepEqual(await evaluate(`${mcpRows}.map(row => [row.querySelector('strong').textContent, [...row.querySelectorAll('.bp6-tag')].map(tag => tag.textContent),
       row.querySelector('input').getAttribute('aria-label'), row.querySelector('input').checked])`), [
-      ["refunds", ["MCP · billing"], "Enable refunds from billing", true],
-      ["release-notes", ["MCP · billing", "Named like a local skill"], "Enable release-notes from billing", true],
-      ["live-search", ["MCP · docs-server-with-a-long-name"], "Enable live-search from docs-server-with-a-long-name", false]]);
+      ["refunds", [], "Enable refunds from billing", true],
+      ["release-notes", ["Named like a local skill"], "Enable release-notes from billing", true],
+      ["live-search", [], "Enable live-search from docs-server-with-a-long-name", false]]);
     assert.equal(await evaluate("document.querySelector('.skill-settings-mcp-problem')?.textContent"), "skill://docs/broken/SKILL.md: the frontmatter has no name.");
     assert.equal(await evaluate("(document.querySelector('.skill-settings .settings-editor-rows:not(.skill-settings-mcp)').compareDocumentPosition(document.querySelector('.skill-settings-mcp')) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0"), true,
       "the skills of the servers come after the local ones");
@@ -395,7 +399,133 @@ test("a settings page says where its files are, and opens, copies and shows them
       [null, "The skills of the MCP servers could not be read."]);
     await act(`${localRows}[0].querySelector('input').click()`);
     await until(`${calls("skills.setEnabled")}.length === 1`);
-    assert.deepEqual(await evaluate(calls("skills.setEnabled")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", name: "release-notes", enabled: false }]);
+    assert.deepEqual(await evaluate(calls("skills.setEnabled")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", name: "triage", enabled: false }]);
+
+    // Skills of every origin: the overview counts them by origin and by state, and each count filters the list.
+    await command("Page.navigate", { url: pathToFileURL(page).href + "?skills=origins" });
+    const chips = (group: string) => `[...document.querySelectorAll('.skill-overview .skill-chip[data-skill-${group}]')]`;
+    const chip = (group: string, value: string) => `document.querySelector('.skill-overview .skill-chip[data-skill-${group}=${JSON.stringify(value)}]')`;
+    const headings = "[...document.querySelectorAll('.skill-settings-lists .skill-group-heading')]";
+    const shownNames = `${localRows}.map(row => row.querySelector('strong').textContent)`;
+    await until(`${mcpRows}.length === 3 && ${localRows}.length === 9`, "the skills of every origin are listed");
+    assert.deepEqual(await evaluate(`${chips("origin")}.map(value => [value.dataset.skillOrigin, value.textContent, value.getAttribute('aria-pressed')])`), [
+      ["all", "All12", "true"], ["project", "Project3", "false"], ["user", "User1", "false"], ["claude", "Claude Code2", "false"], ["copilot", "GitHub Copilot1", "false"],
+      ["plugin", "Plugins1", "false"], ["builtin", "Built-in1", "false"], ["mcp", "MCP3", "false"]]);
+    assert.deepEqual(await evaluate(`[...${chips("status")}, ...${chips("arrangement")}].map(value => value.textContent)`),
+      ["Enabled10", "Disabled2", "Manual only1", "Needs attention1", "Used recently2"]);
+    assert.deepEqual(await evaluate(`${headings}.map(value => [value.querySelector('h3').textContent, value.querySelector('.skill-group-count').textContent, !!value.querySelector('.brand-icon')])`), [
+      ["Project", "2/3", false], ["User", "1/1", false], ["Claude Code", "2/2", true], ["GitHub Copilot", "1/1", true], ["Plugins", "1/1", false], ["Built-in", "1/1", false],
+      ["From the MCP server billing", "2/2", false], ["From the MCP server docs-server-with-a-long-name", "0/1", false]]);
+    // A row has the icon of the folder its skill is read from, which says where that is, and whose the skill is when its heading does not.
+    assert.deepEqual(await evaluate(`${localRows}.map(row => [row.querySelector('strong').textContent, row.querySelector('.skill-row-logo').dataset.skillLayout, row.querySelector('.skill-row-logo').title,
+      row.querySelector('.skill-row-cue')?.textContent ?? null])`), [
+      ["triage", "alta", "Skill of the project, read from .alta/skills", null], ["house-style", "agents", "Skill of the project, read from .agents/skills", null],
+      ["deploy", "folder", "Skill of an added folder: tools/skills", null], ["release-notes", "alta", "Skill of the user, read from ~/.alta/skills", null],
+      ["commit", "claude", "Skill of the project, read from .claude/skills", "Project"], ["review", "claude", "Skill of the user, read from ~/.claude/skills", "User"],
+      ["pr-summary", "copilot", "Skill of the user, read from ~/.copilot/skills", "User"], ["jira-triage", "plugin", "Skill of the plugin jira", "jira"],
+      ["artifact-page", "builtin", "Skill that ships with CodeAlta", null]]);
+    // A group folds away its rows, and unfolds them.
+    const foldGroup = (group: string) => `document.querySelector('.skill-group-heading[data-skill-group=${JSON.stringify(group)}] .skill-group-toggle')`;
+    await act(`${foldGroup("#group:project")}.click()`);
+    assert.deepEqual(await evaluate(`[${localRows}.length, ${foldGroup("#group:project")}.getAttribute('aria-expanded'), ${foldGroup("#group:project")}.getAttribute('aria-label')]`), [6, "false", "Expand Project"]);
+    await act(`${foldGroup("#group:project")}.click(); ${foldGroup("mcp:billing")}.click()`);
+    assert.deepEqual(await evaluate(`[${localRows}.length, ${mcpRows}.length, ${foldGroup("mcp:billing")}.getAttribute('aria-expanded')]`), [9, 1, "false"]);
+    await act(`${foldGroup("mcp:billing")}.click()`);
+    // An origin: its skills alone, and the bulk switches name its sources to the host.
+    await act(`${chip("origin", "claude")}.click()`);
+    assert.deepEqual(await evaluate(`[${shownNames}, ${mcpRows}.length, ${chip("origin", "claude")}.getAttribute('aria-pressed'), ${chip("origin", "all")}.getAttribute('aria-pressed')]`),
+      [["commit", "review"], 0, "true", "false"]);
+    await act(`${bulk("Disable all")}.click()`);
+    await until(`${calls("skills.setMatchingEnabled")}.length === 1`);
+    assert.deepEqual(await evaluate(`${calls("skills.setMatchingEnabled")}.at(-1)`),
+      { expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "", enabled: false, spaceId: null, sources: ["ProjectClaude", "UserClaude"], state: null });
+    await until(`${chip("status", "disabled")}.textContent === 'Disabled4'`, "the overview counts again once the host switched them");
+    // A state with an origin: both go to the host. The same count clicked again lists every state.
+    await act(`${chip("status", "issues")}.click()`);
+    assert.deepEqual(await evaluate(shownNames), ["review"]);
+    await act(`${bulk("Enable all")}.click()`);
+    await until(`${calls("skills.setMatchingEnabled")}.length === 2`);
+    assert.deepEqual(await evaluate(`${calls("skills.setMatchingEnabled")}.at(-1)`),
+      { expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "", enabled: true, spaceId: null, sources: ["ProjectClaude", "UserClaude"], state: "issues" });
+    await act(`${chip("status", "issues")}.click()`);
+    assert.deepEqual(await evaluate(`[${shownNames}, ${chip("status", "issues")}.getAttribute('aria-pressed')]`), [["commit", "review"], "false"]);
+    // The MCP servers alone: no local row, and no bulk switch, which says why.
+    await act(`${chip("origin", "mcp")}.click()`);
+    assert.deepEqual(await evaluate(`[document.querySelector('.skill-settings .settings-editor-rows:not(.skill-settings-mcp)'), ${mcpRows}.length, ${bulk("Enable all")}.disabled, ${bulk("Disable all")}.disabled,
+      document.querySelector('.skill-settings-bulk').title, document.querySelector('.skill-mcp-detail h2').textContent]`),
+      [null, 3, true, true, "Enable all and Disable all switch local skills: a skill of an MCP server is switched in its row.", "refunds"]);
+    await act(`${chip("origin", "mcp")}.click()`);
+    await until(`${localRows}.length === 9`, "the same origin clicked again lists every origin");
+    // A text finds a skill by where it comes from too: the host would not, so the bulk switches name the skills shown.
+    await act(filter("jira"));
+    assert.deepEqual(await evaluate(shownNames), ["jira-triage"]);
+    await act(filter("tools/skills"));
+    assert.deepEqual(await evaluate(shownNames), ["deploy"]);
+    await act(`${bulk("Disable all")}.click()`);
+    await until(`${calls("skills.setAllEnabled")}.length === 1`);
+    assert.deepEqual(await evaluate(`[${calls("skills.setAllEnabled")}.at(-1), ${calls("skills.setMatchingEnabled")}.length]`),
+      [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", names: ["deploy"], enabled: false }, 2]);
+    await act(filter(""));
+    // The list by name, then the most used first, without headings; the choice is kept for the next time.
+    const arrangement = "document.querySelector('.skill-arrangement select')";
+    const arrangeBy = (value: string) => `(() => { const select = ${arrangement}; select.value = ${JSON.stringify(value)}; select.dispatchEvent(new Event('change', { bubbles: true })); })()`;
+    await act(arrangeBy("name"));
+    assert.deepEqual(await evaluate(`[${shownNames}, document.querySelectorAll('.skill-settings .settings-editor-rows:not(.skill-settings-mcp) .skill-group-heading').length]`),
+      [["artifact-page", "commit", "deploy", "house-style", "jira-triage", "pr-summary", "release-notes", "review", "triage"], 0]);
+    // Without headings every row says whose its skill is, and how often it was used.
+    assert.deepEqual(await evaluate(`${localRows}.slice(0, 2).map(row => [row.querySelector('.skill-row-cue').textContent, row.querySelector('.skill-row-uses')?.textContent ?? null])`),
+      [["Built-in", null], ["Project", "3×"]]);
+    await act(`${chip("arrangement", "used")}.click()`);
+    assert.deepEqual(await evaluate(`[(${shownNames}).slice(0, 3), ${arrangement}.value, ${chip("arrangement", "used")}.getAttribute('aria-pressed'), localStorage.getItem('codealta.desktop.skills.arrangement.v1')]`),
+      [["release-notes", "commit", "artifact-page"], "used", "true", "used"]);
+    await act(arrangeBy("grouped"));
+    assert.equal(await evaluate(`${headings}.length`), 8);
+    // The details of a skill of Claude Code: where it comes from, how it is called, and the fields of its SKILL.md.
+    await act(`${localRows}.find(row => row.querySelector('strong').textContent === 'commit').querySelector('strong').click()`);
+    await until(`${skillDetail}?.querySelector('.skill-detail-instructions')?.textContent.includes('Instructions for commit')`);
+    assert.deepEqual(await evaluate(`[${skillDetail}.querySelector('.skill-detail-logo .brand-icon').dataset.brand, ${skillDetail}.querySelector('.skill-detail-logo').title,
+      [...${skillDetail}.querySelectorAll('.skill-detail-badges .bp6-tag')].map(tag => tag.textContent)]`),
+      ["claudecode", "Skill of the project, read from .claude/skills", ["Claude Code · Project", "Disabled", "Manual only", "Used 3×"]]);
+    assert.deepEqual(await evaluate(`[...${skillDetail}.querySelectorAll('.skill-detail-facts > div[data-skill-fact]')].map(row => [row.querySelector('dt').textContent, [...row.querySelectorAll('dd code')].map(code => code.textContent)])`), [
+      ["Argument hint", ["[message]"]], ["When to use", []], ["Applies to", ["src/**/*.ts", "docs/**"]], ["Execution", ["fork", "Explore", "sonnet", "high"]]]);
+    assert.equal(await evaluate(`${skillDetail}.querySelectorAll('dl.skill-detail-facts > div > dd > .settings-file-location').length`), 2, "the folder and the file of the skill keep their rows");
+    // The folders skills are read from are one folded line, which counts them; unfolded, each has the icon of its tool.
+    const folders = "document.querySelector('.skill-folders')";
+    assert.deepEqual(await evaluate(`[${folders}.dataset.setting, ${folders}.querySelector('.skill-folders-body'), ${folders}.querySelector('.skill-folders-summary').textContent,
+      ${folders}.querySelector('.skill-folders-toggle').getAttribute('aria-expanded')]`), ["skills.folders", null, "Read by CodeAlta: 4No folder added.", "false"]);
+    await act(`${folders}.querySelector('.skill-folders-toggle').click()`);
+    assert.deepEqual(await evaluate(`[...${folders}.querySelectorAll('.settings-file-locations > .settings-file-location')].map(row => [row.querySelector('.settings-file-label').textContent,
+      row.querySelector('.settings-file-label .brand-icon')?.dataset.brand ?? null, row.querySelector('code').textContent])`), [
+      ["Global", null, "C:\\Users\\someone\\.alta\\skills"], ["Global", "claudecode", "C:\\Users\\someone\\.claude\\skills"],
+      ["Project", null, "D:\\work\\a-project\\.alta\\skills"], ["Project", "githubcopilot", "D:\\work\\a-project\\.github\\skills"]]);
+    // A folder added for the project can be relative to it: the popover says so once the project is chosen.
+    const addFolder = `${folders}.querySelector('button[aria-label="Add a folder of skills"]')`;
+    const hint = "document.querySelector('.skill-folders-popover [data-skill-folder-hint]')";
+    await act(`${addFolder}.click()`);
+    await until("!!document.querySelector('.skill-folders-popover')", "the popover that adds a folder is shown");
+    assert.deepEqual(await evaluate(`[${hint}, document.querySelector('#skill-folder-path').placeholder]`), [null, "Full path of a folder of skills"]);
+    await act("[...document.querySelectorAll('.skill-folders-scope button')].find(value => value.textContent === 'Project: a-project').click()");
+    assert.deepEqual(await evaluate(`[${hint}.textContent, ${hint}.querySelector('code').textContent, document.querySelector('#skill-folder-path').placeholder]`),
+      ["For a project, a path relative to its folder works too, such as tools/skills.", "tools/skills", "Full path, or relative to the project folder"]);
+    await act(`${addFolder}.click()`);
+    await until("!document.querySelector('.skill-folders-popover')", "the popover closed");
+    // In a window of 900×650 the overview and the toolbar wrap: nothing is wider than the page.
+    await command("Emulation.setDeviceMetricsOverride", { width: 900, height: 650, deviceScaleFactor: 1, mobile: false });
+    await act(`${fixture}.setHeight(650)`);
+    assert.deepEqual(await evaluate(`(() => { const page = document.querySelector('main'), edge = page.getBoundingClientRect().right - parseFloat(getComputedStyle(page).paddingRight);
+      return [...page.querySelectorAll('*')].filter(value => value.getBoundingClientRect().right > edge + 1 && value.getBoundingClientRect().width > 0)
+        .map(value => value.tagName.toLowerCase() + '.' + value.className).slice(0, 6); })()`), [], "the page does not scroll sideways");
+    await act(`${folders}.querySelector('.skill-folders-toggle').click()`);
+    assert.equal(await evaluate("localStorage.getItem('codealta.desktop.skills.folders.v1')"), "hidden");
+    // In a page narrower still, as in a small Settings window, the details go under the list, which keeps a height of
+    // its own, and the page scrolls: neither is squeezed beside the other.
+    assert.equal(await evaluate("document.querySelector('.skill-settings-lists').getBoundingClientRect().right <= document.querySelector('.skill-detail').getBoundingClientRect().left"), true, "side by side at 900");
+    await act(`${fixture}.setWidth(600)`);
+    assert.deepEqual(await evaluate(`(() => { const list = document.querySelector('.skill-settings-lists').getBoundingClientRect(), detail = document.querySelector('.skill-detail').getBoundingClientRect();
+      return [list.bottom <= detail.top, Math.round(list.width) === Math.round(detail.width), list.height >= 200, getComputedStyle(document.querySelector('.skill-overview .skill-chips')).display]; })()`),
+      [true, true, true, "contents"]);
+    assert.equal(await evaluate("[...document.querySelectorAll('.skill-settings, .skill-settings-lists, .skill-detail, .settings-editor-toolbar')].some(value => value.scrollWidth > value.clientWidth + 1)"), false, "nothing overflows sideways");
+    await act(`${fixture}.setWidth(900)`);
 
     // The list of the Agent prompts page, in its column of 300 px: the tags of a row with spaces go under its name, which
     // keeps the width of the row; a row with a single tag keeps it beside its name.
@@ -582,7 +712,7 @@ test("a settings page says where its files are, and opens, copies and shows them
       assert.deepEqual(await evaluate(`[${bulk("Enable all")}.disabled, ${bulk("Disable all")}.disabled]`), [false, false], "The global setting is independent.");
       await act(`${bulk("Disable all")}.click()`);
       await until(`${calls("skills.setMatchingEnabled")}.length === 1`);
-      assert.deepEqual(await evaluate(calls("skills.setMatchingEnabled")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "", enabled: false, spaceId: null }]);
+      assert.deepEqual(await evaluate(calls("skills.setMatchingEnabled")), [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "", enabled: false, spaceId: null, sources: null, state: null }]);
       await act("[...document.querySelectorAll('.settings-scope button')].find(value => value.textContent === 'Project: a-project').click()");
       assert.deepEqual(await evaluate(`[${bulk("Enable all")}.disabled, ${bulk("Disable all")}.disabled]`), [true, true]);
     });
