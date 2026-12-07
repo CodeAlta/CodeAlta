@@ -361,6 +361,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
     /// <summary>Gets the host-owned text-send and abort admission service; completion is not transcript completion.</summary>
     public OwnedSessionCommandService Commands { get; }
 
+    /// <summary>Gets the opt-in background memory extraction and hygiene consolidation service.</summary>
+    public Runtime.Memory.MemoryBackgroundService MemoryBackground { get; private set; } = null!;
+
     /// <summary>
     /// Lists the sessions that wait for a person: a question a session asked, a command or a file change to allow, a form to
     /// fill, a conversation held by another process, a send a budget holds. A session that waits for several is listed once.
@@ -950,6 +953,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
             host.Commands.Fallback.Time = options.TimeProvider ?? TimeProvider.System;
             host.Commands.Fallback.ResumeStore = new SessionResumeStore(applicationDatabase);
             _ = host.Commands.Fallback.RestoreResumesAsync();
+            host.MemoryBackground = new Runtime.Memory.MemoryBackgroundService(
+                runtimeService,
+                isPrimaryInstance: !readOnlyGlobalState && !catalogOptions.HasSeparateStateRoot,
+                readProviderStates: _ => Task.FromResult(modelProviderInitializationService.CurrentStates),
+                timeProvider: options.TimeProvider);
+            host.MemoryBackground.Start();
             return host;
         }
         catch (Exception creationFailure)
@@ -1133,6 +1142,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
     private async ValueTask DisposeModelProvidersAsync()
     {
+        if (MemoryBackground is not null) await MemoryBackground.DisposeAsync().ConfigureAwait(false);
         await ModelProviderInitializationService.DrainAsync().ConfigureAwait(false);
         await ModelProviderRegistry.DisposeAsync().ConfigureAwait(false);
         // The code of the artifacts, which was built with the plugin runtime, stops before the runtime does.

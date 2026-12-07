@@ -528,4 +528,65 @@ public sealed partial class SessionRuntimeService
             _ = MarkSessionMemoryTaintedAsync(session.SessionId, CancellationToken.None);
         }
     }
+
+    internal async Task<SessionViewLocalState?> ReadSessionLocalStateForMemoryAsync(SessionViewDescriptor session, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(session.SessionId)) return null;
+        return await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task UpdateSessionExtractionWatermarkAsync(SessionViewDescriptor session, int nextWatermark, CancellationToken cancellationToken)
+    {
+        var sessionId = NormalizeOptionalText(session.SessionId);
+        if (sessionId is null) return;
+        try
+        {
+            await GetActorForWork(sessionId).QueryAsync(async actorToken =>
+            {
+                var localState = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, actorToken).ConfigureAwait(false)
+                    ?? new SessionViewLocalState();
+                if (localState.LastExtractedMessageCount != nextWatermark)
+                {
+                    localState.LastExtractedMessageCount = nextWatermark;
+                    await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, actorToken).ConfigureAwait(false);
+                }
+
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException or OperationCanceledException)
+        {
+        }
+    }
+
+    internal async Task<IReadOnlyList<(SessionViewDescriptor Session, ProjectDescriptor? Project)>> ListRecentRootSessionsForMemoryAsync(CancellationToken cancellationToken)
+    {
+        var sessions = await _sessionViewCatalog.LoadInternalAsync(cancellationToken).ConfigureAwait(false);
+        var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var projectsById = projects.ToDictionary(static p => p.Id, StringComparer.OrdinalIgnoreCase);
+
+        var results = new List<(SessionViewDescriptor, ProjectDescriptor?)>();
+        foreach (var session in sessions.OrderByDescending(static s => s.LastActiveAt).Take(25))
+        {
+            if (!string.IsNullOrWhiteSpace(session.ParentSessionId) || !string.IsNullOrWhiteSpace(session.CreatedBy?.SourceSessionId))
+            {
+                continue;
+            }
+
+            if (_entries.TryGetValue(session.SessionId, out var active) && active.HasActiveRun)
+            {
+                continue;
+            }
+
+            ProjectDescriptor? project = null;
+            if (!string.IsNullOrWhiteSpace(session.ProjectRef))
+            {
+                projectsById.TryGetValue(session.ProjectRef, out project);
+            }
+
+            results.Add((session, project));
+        }
+
+        return results;
+    }
 }
