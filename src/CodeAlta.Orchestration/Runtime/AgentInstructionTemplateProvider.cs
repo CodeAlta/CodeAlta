@@ -91,6 +91,15 @@ public sealed class AgentInstructionTemplateProvider
     // When the headless run of the runtime ends (SessionRuntimeService.RunDeadline); null without a runtime or a limit.
     internal Func<DateTimeOffset?>? RunDeadline { get; set; }
 
+    // Per-session frozen memory index snapshot (SessionRuntimeService.EnsureSessionMemorySnapshotAsync); null without a runtime.
+    internal Func<SessionViewDescriptor, ProjectDescriptor?, string?, string?, CancellationToken, Task<string?>>? MemoryIndexOf { get; set; }
+
+    // Optional repository key resolver for approved external instruction imports.
+    internal Func<string?, CancellationToken, Task<string?>>? RepositoryKeyOf { get; set; }
+
+    // Optional session process environment lookup for accurate Claude native instruction ownership resolution.
+    internal Func<SessionViewDescriptor, ProjectDescriptor?, CancellationToken, Task<CodeAlta.Agent.AgentProcessEnvironment?>>? SessionEnvironmentOf { get; set; }
+
     /// <summary>Gets an optional provider of plugin-contributed agent prompt root folders.</summary>
     public Func<IReadOnlyList<string>>? PluginPromptRoots { get; init; }
 
@@ -254,7 +263,17 @@ public sealed class AgentInstructionTemplateProvider
         ValidateDiscoveryPaths(session, project);
         var context = ResolvePromptContext(session, project);
         var skills = await ListSessionSkillsAsync(project, selectedPromptName ?? session.AgentPromptId, session.SessionKind, context, cancellationToken).ConfigureAwait(false);
-        var bundle = BuildPromptBundle(session, project, model, selectedPromptName, context, skills, sessionScratchpad, providerKey);
+        var resolvedProviderKey = providerKey ?? session.ResolvedProviderKey;
+        var memoryIndexMarkdown = MemoryIndexOf is { } readMemory
+            ? await readMemory(session, project, resolvedProviderKey, model, cancellationToken).ConfigureAwait(false)
+            : null;
+        var repositoryKey = RepositoryKeyOf is { } resolveRepoKey
+            ? await resolveRepoKey(project?.ProjectPath ?? session.WorkingDirectory, cancellationToken).ConfigureAwait(false)
+            : null;
+        var sessionEnv = SessionEnvironmentOf is { } resolveEnv
+            ? await resolveEnv(session, project, cancellationToken).ConfigureAwait(false)
+            : null;
+        var bundle = BuildPromptBundle(session, project, model, selectedPromptName, context, skills, sessionScratchpad, providerKey, memoryIndexMarkdown, repositoryKey, sessionEnv);
         session.AgentPromptId = bundle.Manifest.Composition.AgentPromptName;
         return new AgentInstructionBundle
         {
@@ -334,7 +353,10 @@ public sealed class AgentInstructionTemplateProvider
         PromptContext context,
         SessionSkills skills,
         string? sessionScratchpad = null,
-        string? providerKey = null)
+        string? providerKey = null,
+        string? memoryIndexMarkdown = null,
+        string? repositoryKey = null,
+        CodeAlta.Agent.AgentProcessEnvironment? sessionEnv = null)
     {
         var projectRoots = string.IsNullOrWhiteSpace(project?.ProjectPath)
             ? Array.Empty<string>()
@@ -345,7 +367,7 @@ public sealed class AgentInstructionTemplateProvider
         var attribution = _configStore?.LoadGlobalAttributionSettings() ?? AttributionSettings.Default;
         var instructionSettings = _configStore?.LoadGlobalInstructionSettings() ?? InstructionSettings.Default;
         var resolvedProviderKey = providerKey ?? session.ResolvedProviderKey;
-        var excludeClaudeNative = ShouldDelegateClaudeNativeInstructions(resolvedProviderKey, session.ProviderId);
+        var excludeClaudeNative = ShouldDelegateClaudeNativeInstructions(resolvedProviderKey, session.ProviderId, sessionEnv);
         return _promptBuilder.Build(new SystemPromptBuildRequest
         {
             ProviderKey = session.ResolvedProviderKey,
@@ -389,11 +411,12 @@ public sealed class AgentInstructionTemplateProvider
             RunDeadline = RunDeadline?.Invoke(),
             InstructionSettings = instructionSettings,
             ExcludeClaudeNativeInstructions = excludeClaudeNative,
-            ApprovedExternalInstructionImports = instructionSettings.GetApprovedImportsForProject(project?.ProjectPath ?? session.WorkingDirectory),
+            ApprovedExternalInstructionImports = instructionSettings.GetApprovedImportsForProject(project?.ProjectPath ?? session.WorkingDirectory, repositoryKey),
+            MemoryIndexMarkdown = memoryIndexMarkdown,
         });
     }
 
-    private bool ShouldDelegateClaudeNativeInstructions(string? providerKey, string? providerId)
+    private bool ShouldDelegateClaudeNativeInstructions(string? providerKey, string? providerId, CodeAlta.Agent.AgentProcessEnvironment? sessionEnvironment = null)
     {
         var isClaude = string.Equals(providerId, "claude-code", StringComparison.OrdinalIgnoreCase);
         CodeAltaProviderDocument? definition = null;
@@ -414,13 +437,10 @@ public sealed class AgentInstructionTemplateProvider
         }
 
         if (!isClaude) return false;
-        if (definition?.Env is { } env && env.TryGetValue("CLAUDE_CODE_DISABLE_CLAUDE_MDS", out var envVal))
-        {
-            return !string.Equals(envVal?.Trim(), "1", StringComparison.Ordinal) &&
-                   !string.Equals(envVal?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
-        }
-
-        return definition?.DisableClaudeMds != true;
+        return !CodeAlta.Agent.Runtime.ClaudeInstructionOwnership.IsNativeClaudeMdsDisabled(
+            disableClaudeMdsToggle: definition?.DisableClaudeMds == true,
+            providerEnvironment: definition?.Env,
+            sessionEnvironment: sessionEnvironment);
     }
 
     /// <summary>

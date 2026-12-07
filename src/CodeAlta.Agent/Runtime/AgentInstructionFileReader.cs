@@ -11,8 +11,11 @@ internal sealed class AgentInstructionFileReader
     private readonly List<AgentInstructionFileDiagnostic> _diagnostics = [];
     private readonly HashSet<string> _reportedPaths = new(StringComparer.OrdinalIgnoreCase);
 
+    internal bool IsDefaultDiskReader { get; }
+
     internal AgentInstructionFileReader() : this(static path => new FileInfo(path).Length, File.ReadAllText)
     {
+        IsDefaultDiskReader = true;
     }
 
     internal AgentInstructionFileReader(Func<string, long> getLength, Func<string, string> readAllText)
@@ -21,6 +24,7 @@ internal sealed class AgentInstructionFileReader
         ArgumentNullException.ThrowIfNull(readAllText);
         _getLength = getLength;
         _readAllText = readAllText;
+        IsDefaultDiskReader = false;
     }
 
     internal IReadOnlyList<AgentInstructionFileDiagnostic> Diagnostics => _diagnostics;

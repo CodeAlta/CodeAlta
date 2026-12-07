@@ -19,20 +19,21 @@ namespace CodeAlta.Catalog;
 /// <param name="Skills">The folders of skills the sessions of the space read besides the others; <see langword="null"/> for none.</param>
 /// <param name="Fleet">The CodeAlta Server the space is linked to; <see langword="null"/> for none.</param>
 /// <param name="Links">The browser and the profile the links of the space open in; <see langword="null"/> for the default browser.</param>
+/// <param name="Memory">CodeAlta Memory enablement override for sessions in this space; <see langword="null"/> to inherit global settings.</param>
 public sealed record SpaceSettings(SpaceNewSessions? NewSessions = null, SpaceIdentity? Identity = null, SpaceTools? Tools = null, SpaceSkills? Skills = null,
-    SpaceFleet? Fleet = null, SpaceLinks? Links = null)
+    SpaceFleet? Fleet = null, SpaceLinks? Links = null, SpaceMemory? Memory = null)
 {
     /// <summary>Gets settings that set nothing.</summary>
     public static SpaceSettings Empty { get; } = new();
 
     /// <summary>Gets whether nothing is set.</summary>
     public bool IsEmpty => (NewSessions?.IsEmpty ?? true) && (Identity?.IsEmpty ?? true) && (Tools?.IsEmpty ?? true) && (Skills?.IsEmpty ?? true)
-        && (Fleet?.IsEmpty ?? true) && (Links?.IsEmpty ?? true);
+        && (Fleet?.IsEmpty ?? true) && (Links?.IsEmpty ?? true) && (Memory?.IsEmpty ?? true);
 
     /// <summary>Tells what is wrong with the settings.</summary>
     /// <returns>The first problem found, or <see langword="null"/> when they are valid.</returns>
     public string? Problem()
-        => NewSessions?.Problem() ?? Identity?.Problem() ?? Tools?.Problem() ?? Skills?.Problem() ?? Fleet?.Problem() ?? Links?.Problem();
+        => NewSessions?.Problem() ?? Identity?.Problem() ?? Tools?.Problem() ?? Skills?.Problem() ?? Fleet?.Problem() ?? Links?.Problem() ?? Memory?.Problem();
 
     /// <summary>
     /// Keeps what is valid of settings read from a file: a value that is not valid is left out, so that one wrong
@@ -40,7 +41,7 @@ public sealed record SpaceSettings(SpaceNewSessions? NewSessions = null, SpaceId
     /// </summary>
     /// <returns>The settings without their invalid values.</returns>
     public SpaceSettings Sanitized()
-        => new(NewSessions?.Sanitized(), Identity?.Sanitized(), Tools?.Sanitized(), Skills?.Sanitized(), Fleet?.Sanitized(), Links?.Sanitized());
+        => new(NewSessions?.Sanitized(), Identity?.Sanitized(), Tools?.Sanitized(), Skills?.Sanitized(), Fleet?.Sanitized(), Links?.Sanitized(), Memory?.Sanitized());
 
     // Text on one line, without control characters, of at most the length given.
     internal static bool IsLine([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] string? value, int maximum)
@@ -794,4 +795,18 @@ public sealed record SpaceSkills(IReadOnlyList<string> Folders)
             .Distinct(StringComparer.Ordinal).Take(Skills.AddedSkillFolders.MaximumFolders).ToArray();
         return kept.Length == 0 ? null : new SpaceSkills(kept);
     }
+}
+
+/// <summary>Per-space CodeAlta Memory override.</summary>
+/// <param name="Enabled">Whether memory is enabled for sessions in this space; <see langword="null"/> inherits global settings.</param>
+public sealed record SpaceMemory(bool? Enabled = null)
+{
+    /// <summary>Gets whether nothing is overridden.</summary>
+    public bool IsEmpty => Enabled is null;
+
+    /// <summary>Validates the setting.</summary>
+    public string? Problem() => null;
+
+    /// <summary>Returns sanitized settings or null when empty.</summary>
+    public SpaceMemory? Sanitized() => IsEmpty ? null : this;
 }

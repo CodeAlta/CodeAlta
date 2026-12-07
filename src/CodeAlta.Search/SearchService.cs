@@ -383,6 +383,16 @@ public sealed class SearchService
         foreach (var (itemId, fused) in byItem)
         {
             if (!items.TryGetValue(itemId, out var item)) continue;
+            // Independent authorization re-check for SearchKind.Memory before scoring or returning.
+            if (item.Kind == SearchKind.Memory)
+            {
+                var memScope = CodeAlta.Catalog.Memory.MemoryTaxonomy.TryExtractScopeKeyFromRef(item.Ref);
+                if (memScope is null || scope.AuthorizedMemoryScopeKeys is null || !scope.AuthorizedMemoryScopeKeys.Contains(memScope))
+                {
+                    continue;
+                }
+            }
+
             var score = fused.Score;
             // A title that has the words of the query is what was looked for (a tool, a skill, a page): it counts as a
             // first rank by words, and a title that has some of them as part of one.
@@ -482,11 +492,31 @@ public sealed class SearchService
     /// <param name="full">True for every message of the turns, read from the journal.</param>
     /// <param name="cancellationToken">Cancels.</param>
     /// <returns>The hit, or null when the index does not hold it.</returns>
-    public async Task<SearchShowResult?> ShowAsync(string reference, int context, bool full, CancellationToken cancellationToken = default)
+    public Task<SearchShowResult?> ShowAsync(string reference, int context, bool full, CancellationToken cancellationToken = default)
+        => ShowAsync(reference, context, full, authorizedMemoryScopeKeys: null, cancellationToken);
+
+    /// <summary>
+    /// Reads a hit whole with explicit memory scope authorization. Fail-closed: a <see cref="SearchKind.Memory"/>
+    /// reference returns <see langword="null"/> unless its scope key is in <paramref name="authorizedMemoryScopeKeys"/>.
+    /// </summary>
+    public async Task<SearchShowResult?> ShowAsync(
+        string reference,
+        int context,
+        bool full,
+        IReadOnlySet<string>? authorizedMemoryScopeKeys,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(reference);
         if (await _store.GetItemAsync(reference, cancellationToken).ConfigureAwait(false) is not { } found) return null;
         var (item, text) = found;
+        if (item.Kind == SearchKind.Memory)
+        {
+            var memScope = CodeAlta.Catalog.Memory.MemoryTaxonomy.TryExtractScopeKeyFromRef(item.Ref);
+            if (memScope is null || authorizedMemoryScopeKeys is null || !authorizedMemoryScopeKeys.Contains(memScope))
+            {
+                return null;
+            }
+        }
         var hit = new SearchHit
         {
             Kind = item.Kind, Ref = item.Ref, Title = item.Title, Snippet = SearchText.Window(text, "", 200), At = item.At, SpaceId = item.SpaceId,

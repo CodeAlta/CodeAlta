@@ -509,9 +509,24 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
             where.Append(" AND i.kind IN (").Append(string.Join(',', kinds.Select(static kind => (int)kind))).Append(')');
         }
 
+        // Fail-closed principal authorization for SearchKind.Memory (kind = 14):
+        // memory rows match ONLY when their ref's scope key is explicitly in AuthorizedMemoryScopeKeys.
+        const int MemoryKind = (int)SearchKind.Memory;
+        if (scope.AuthorizedMemoryScopeKeys is { Count: > 0 } memoryScopes)
+        {
+            where.Append(" AND (i.kind <> ").Append(MemoryKind)
+                .Append(" OR (i.ref LIKE 'memory:%/%' AND substr(i.ref, 8, instr(substr(i.ref, 8), '/') - 1) IN (");
+            AppendIds(command, where, "$ms", memoryScopes);
+            where.Append(")))");
+        }
+        else
+        {
+            where.Append(" AND i.kind <> ").Append(MemoryKind);
+        }
+
         if (scope.SpaceId is { } space)
         {
-            where.Append(" AND (i.space_id IS NULL OR i.space_id = $space COLLATE NOCASE)");
+            where.Append(" AND (i.kind = ").Append(MemoryKind).Append(" OR i.space_id IS NULL OR i.space_id = $space COLLATE NOCASE)");
             command.Parameters.AddWithValue("$space", space);
         }
 
@@ -520,23 +535,23 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
             if (spaces.Count == 0) where.Append(" AND 0");
             else
             {
-                where.Append(" AND i.space_id COLLATE NOCASE IN (");
+                where.Append(" AND (i.kind = ").Append(MemoryKind).Append(" OR i.space_id COLLATE NOCASE IN (");
                 AppendIds(command, where, "$s", spaces);
-                where.Append(')');
+                where.Append("))");
             }
         }
 
         if (scope.ProjectId is { } project)
         {
-            where.Append(" AND i.project_id = $project COLLATE NOCASE");
+            where.Append(" AND (i.kind = ").Append(MemoryKind).Append(" OR i.project_id = $project COLLATE NOCASE)");
             command.Parameters.AddWithValue("$project", project);
         }
         else if (scope.Projects is { } projects)
         {
-            if (scope.RequireProject && projects.Count == 0) where.Append(" AND 0");
+            if (scope.RequireProject && projects.Count == 0) where.Append(" AND i.kind = ").Append(MemoryKind);
             else
             {
-                where.Append(" AND (");
+                where.Append(" AND (i.kind = ").Append(MemoryKind).Append(" OR ");
                 if (!scope.RequireProject) where.Append("i.project_id IS NULL");
                 if (projects.Count > 0)
                 {
@@ -787,6 +802,12 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
     internal static SqliteCommand ChunkCountCommand(SqliteConnection connection, SearchScope scope)
     {
         var command = connection.CreateCommand();
+        if (IsWholeIndexScope(scope))
+        {
+            command.CommandText = "SELECT count(*) FROM search_chunk";
+            return command;
+        }
+
         var conditions = new StringBuilder();
         AppendScope(command, conditions, scope);
         command.CommandText = conditions.Length == 0
@@ -794,6 +815,20 @@ public sealed partial class SearchIndexStore : IAsyncDisposable
             : $"SELECT count(*) FROM search_chunk c JOIN search_item i ON i.id = c.item_id WHERE 1 = 1{conditions}";
         return command;
     }
+
+    private static bool IsWholeIndexScope(SearchScope scope)
+        => scope.Kinds is null
+           && scope.SpaceId is null
+           && scope.Spaces is null
+           && scope.ProjectId is null
+           && scope.Projects is null
+           && !scope.RequireProject
+           && scope.SessionId is null
+           && scope.ExceptSessionId is null
+           && scope.Since is null
+           && scope.Until is null
+           && scope.Role == SearchRole.None
+           && scope.AuthorizedMemoryScopeKeys is null;
 
     /// <summary>Lists the items of a scope, the newest first and then by title, each with the start of its text: what is indexed, kind by kind.</summary>
     internal async ValueTask<IReadOnlyList<(IndexedItem Item, string Text)>> ListItemsAsync(SearchScope scope, int limit, CancellationToken cancellationToken)

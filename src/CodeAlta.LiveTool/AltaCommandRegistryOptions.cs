@@ -43,6 +43,7 @@ public sealed record AltaCommandRegistryOptions
         "issues",
         "notes",
         "note",
+        "memory",
         "secret",
         "credential");
 

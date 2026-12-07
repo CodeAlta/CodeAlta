@@ -43,6 +43,9 @@ public enum SearchKind : byte
 
     /// <summary>A setting of CodeAlta, built in or of a plugin: what it is, never its value.</summary>
     Setting = 13,
+
+    /// <summary>A durable CodeAlta memory topic file (user, space, or repository scope).</summary>
+    Memory = 14,
 }
 
 /// <summary>Who wrote a message.</summary>
@@ -105,15 +108,16 @@ public static class SearchNames
         ["doc"] = SearchKind.Doc, ["docs"] = SearchKind.Doc,
         ["script"] = SearchKind.Script, ["scripts"] = SearchKind.Script,
         ["setting"] = SearchKind.Setting, ["settings"] = SearchKind.Setting,
+        ["memory"] = SearchKind.Memory, ["memories"] = SearchKind.Memory,
     }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Gets every kind, in the order they are listed.</summary>
     public static IReadOnlyList<SearchKind> AllKinds { get; } =
         [SearchKind.Message, SearchKind.Session, SearchKind.Note, SearchKind.Plan, SearchKind.Task, SearchKind.Skill,
-            SearchKind.Tool, SearchKind.Mcp, SearchKind.Plugin, SearchKind.Command, SearchKind.Doc, SearchKind.Script, SearchKind.Setting];
+            SearchKind.Tool, SearchKind.Mcp, SearchKind.Plugin, SearchKind.Command, SearchKind.Doc, SearchKind.Script, SearchKind.Setting, SearchKind.Memory];
 
     /// <summary>Gets the kinds that are content of sessions and projects, which exclusions remove.</summary>
-    public static IReadOnlyList<SearchKind> ContentKinds { get; } = [SearchKind.Message, SearchKind.Session, SearchKind.Note, SearchKind.Plan, SearchKind.Task];
+    public static IReadOnlyList<SearchKind> ContentKinds { get; } = [SearchKind.Message, SearchKind.Session, SearchKind.Note, SearchKind.Plan, SearchKind.Task, SearchKind.Memory];
 
     /// <summary>Gets the kinds that describe what is installed, which tool search serves.</summary>
     public static IReadOnlyList<SearchKind> CatalogKinds { get; } = [SearchKind.Skill, SearchKind.Tool, SearchKind.Mcp, SearchKind.Plugin, SearchKind.Command, SearchKind.Doc, SearchKind.Script, SearchKind.Setting];
@@ -136,6 +140,7 @@ public static class SearchNames
         SearchKind.Doc => "doc",
         SearchKind.Script => "script",
         SearchKind.Setting => "setting",
+        SearchKind.Memory => "memory",
         _ => "unknown",
     };
 
@@ -256,6 +261,12 @@ public sealed record SearchScope
 
     /// <summary>Gets whether an item of a catalog kind (a skill, a tool…) may be returned to the caller, or null for all.</summary>
     public Func<SearchHit, bool>? CatalogFilter { get; init; }
+
+    /// <summary>
+    /// Gets the exact canonical memory scope keys (<c>user</c>, <c>space:&lt;id&gt;</c>, <c>project:&lt;key&gt;</c>)
+    /// authorized for this query. Fail-closed: when null or empty, zero <see cref="SearchKind.Memory"/> items match.
+    /// </summary>
+    public IReadOnlySet<string>? AuthorizedMemoryScopeKeys { get; init; }
 
     /// <summary>Gets whether a kind is in the scope.</summary>
     /// <param name="kind">The kind.</param>

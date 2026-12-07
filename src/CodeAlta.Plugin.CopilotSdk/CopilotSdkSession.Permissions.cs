@@ -61,6 +61,7 @@ internal sealed partial class CopilotSdkSession
         var turn = _turn;
         if (standalone || request is null || turn is null) return PermissionDecision.UserNotAvailable();
         if (permission is PermissionRequestShell && request.DisabledTools?.Contains("shell_command") == true) return PermissionDecision.Reject("Shell commands are disabled.");
+        if (permission is PermissionRequestMemory && request.DisableNativeMemory) return PermissionDecision.Reject("CodeAlta Memory manages persistent memories for this session; use `alta memory` instead.");
         if (permission is PermissionRequestWrite file && request.WriteGuard is { } guard && guard.Check(Path.GetFullPath(file.ResolvedPath ?? file.FileName, request.WorkingDirectory ?? options.ProbeDirectory)) is { } refusal) return PermissionDecision.Reject(refusal);
         var assessment = invocation.AssistedApprovalAssessment;
         var bypass = permission is PermissionRequestShell { RequestSandboxBypass: true } or PermissionRequestRead { RequestSandboxBypass: true }

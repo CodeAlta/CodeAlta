@@ -201,6 +201,12 @@ public class AgentSessionCreateOptions
     /// </summary>
     public bool ProjectInstructionsHandled { get; init; }
 
+    /// <summary>
+    /// Gets or initializes whether CodeAlta manages persistent memory for this session, asking providers with native
+    /// auto-memory to disable it so learnings remain in CodeAlta Memory.
+    /// </summary>
+    public bool DisableNativeMemory { get; init; }
+
     /// <summary>Filesystem skills already supplied in the agent prompt, not manual activations to persist.</summary>
     public IReadOnlyList<string> BoundSkillNames { get; init; } = [];
 

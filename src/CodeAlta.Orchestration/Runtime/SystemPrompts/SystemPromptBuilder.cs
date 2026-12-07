@@ -229,10 +229,20 @@ public sealed class SystemPromptBuilder
         diagnostics.AddRange(instructionFiles.Diagnostics.Select(static diagnostic =>
             SystemPromptDiagnostic.Warning("unreadable_project_context_file", diagnostic.Message, diagnostic.Path)));
 
+        // Per-session persisted memory index snapshot goes in the session-specific suffix (order 950, after session.context)
+        // so the shared developer prefix (orders 100..600) remains byte-identical across all sessions of a project.
+        if (!string.IsNullOrWhiteSpace(request.MemoryIndexMarkdown))
+        {
+            var memoryPart = AddGeneratedPart(sessionParts, parts, "memory.index", "memory_index", "Memory", 950, request.MemoryIndexMarkdown!);
+            parts[^1] = memoryPart with { Target = "session" };
+        }
+
         var developerInstructions = developerParts.Count == 0
             ? null
             : string.Join(Environment.NewLine + Environment.NewLine, developerParts.Select(static part => part.Markdown.Trim()));
-        var sessionInstructions = sessionParts.Count == 0 ? null : sessionParts[0].Markdown.Trim();
+        var sessionInstructions = sessionParts.Count == 0
+            ? null
+            : string.Join(Environment.NewLine + Environment.NewLine, sessionParts.Select(static part => part.Markdown.Trim()));
         var allDeveloperInstructions = sessionInstructions is null ? developerInstructions
             : developerInstructions is null ? sessionInstructions
             : developerInstructions + Environment.NewLine + Environment.NewLine + sessionInstructions;
@@ -1166,7 +1176,8 @@ public sealed class SystemPromptBuilder
             PromptFileFormat.SplitFrontmatter,
             instructionFiles,
             FormatPath,
-            receiptList);
+            receiptList,
+            request.UserCodeAltaRoot);
 
         var includedFiles = new List<string>();
         files = includedFiles;
@@ -1183,36 +1194,145 @@ public sealed class SystemPromptBuilder
             if (!string.IsNullOrWhiteSpace(r)) allowedRepoRoots.Add(r);
         }
 
+        // Include the verified checkout root for subproject worktrees (and git repo root when a project is a subproject)
+        // so ancestor instructions discovered within the checkout can import sibling docs inside the same repository.
+        if (WorktreeDirectoryMap(request.Session) is { } worktreeMap)
+        {
+            allowedRepoRoots.Add(worktreeMap.ToRoot);
+            allowedRepoRoots.Add(worktreeMap.FromPrefix);
+        }
+
+        foreach (var candidateRoot in effectiveRoots)
+        {
+            if (string.IsNullOrWhiteSpace(candidateRoot)) continue;
+            var checkoutRoot = CodeAlta.Catalog.Worktrees.GitWorktreeService.FindCheckoutRoot(candidateRoot);
+            if (!string.IsNullOrWhiteSpace(checkoutRoot))
+            {
+                allowedRepoRoots.Add(checkoutRoot);
+            }
+        }
+
+        // Any directory from which a repo entry was legitimately discovered (bounded by git root / DiscoveryScope) is allowed
+        // only when it is inside an existing repo root or checkout root — never widening to arbitrary parent folders.
+        var resolvedAllowedRepoRoots = InstructionDocumentLoader.ResolveRoots(allowedRepoRoots);
+        var resolvedApprovedExternal = InstructionDocumentLoader.ResolveRoots(request.ApprovedExternalInstructionImports ?? []);
+
         var importPolicy = new InstructionImportPolicy
         {
             Enabled = settings.EnableImports,
             StripHtmlComments = settings.StripHtmlComments,
             ReadsUserHome = request.ReadsUserHome,
             UserProfileRoot = UserHomeOf(request),
+            UserCodeAltaRoot = request.UserCodeAltaRoot,
             AllowedRepoRoots = allowedRepoRoots,
             ApprovedExternalImports = request.ApprovedExternalInstructionImports ?? [],
         };
 
         var loaderDiagnostics = new List<InstructionDocumentDiagnostic>();
-        var includedPhysicalImports = new HashSet<string>(PathComparer);
-        var renderedBlocks = new List<(string Path, string Kind, string Rendered, int Bytes, bool IsHighPriority)>();
+        var importState = new InstructionImportState();
+        var renderedBlocks = new List<(string Path, string Kind, string DisplayPath, string Body, string Rendered, int Bytes, bool IsHighPriority)>();
 
         foreach (var entry in entries)
         {
-            var length = instructionFiles.GetLength(entry.Path, required: true);
-            if (length is null)
+            string? content;
+            long rawBytes;
+            if (instructionFiles.IsDefaultDiskReader)
             {
-                continue;
+                // Single-open handle-verified read: enforces physical containment for repo entries (within the
+                // verified project/checkout roots or the entry's own bounded discovery directory so symlinks
+                // escaping to external or protected files are always blocked), protected-file denylist,
+                // binary rejection, and bounded byte read without pathname TOCTOU.
+                IReadOnlyList<string>? entryAllowedRoots = null;
+                if (!entry.IsUserFile)
+                {
+                    var entryDir = Path.GetDirectoryName(entry.Path);
+                    if (!string.IsNullOrWhiteSpace(entryDir) && InstructionDocumentLoader.TryResolvePhysical(entryDir, out var physEntryDir))
+                    {
+                        entryAllowedRoots = [.. resolvedAllowedRepoRoots, physEntryDir];
+                    }
+                    else
+                    {
+                        entryAllowedRoots = resolvedAllowedRepoRoots;
+                    }
+                }
+
+                var readResult = InstructionDocumentLoader.TryReadSafeTextFile(
+                    entry.Path,
+                    resolvedAllowedRoots: entryAllowedRoots,
+                    resolvedApprovedRoots: entry.IsUserFile ? null : resolvedApprovedExternal,
+                    requireContainment: !entry.IsUserFile,
+                    maxBytes: InstructionDocumentLoader.MaximumTopLevelInstructionBytes,
+                    userCodeAltaRoot: request.UserCodeAltaRoot,
+                    checkProtectedPolicy: true);
+
+                switch (readResult.Status)
+                {
+                    case SafeFileReadStatus.Ok:
+                        content = readResult.Text?.Trim();
+                        rawBytes = readResult.RawBytes;
+                        break;
+                    case SafeFileReadStatus.NotFound:
+                        continue;
+                    case SafeFileReadStatus.OutsideRoot:
+                        diagnostics.Add(SystemPromptDiagnostic.Warning("instruction_file_blocked",
+                            $"Blocked instruction file '{FormatPath(entry.Path)}': symlink or physical path escapes the project root.",
+                            entry.Path));
+                        receiptList.Add(new(FormatPath(entry.Path), entry.Kind, "blocked", "outside project root"));
+                        continue;
+                    case SafeFileReadStatus.ProtectedFile:
+                        diagnostics.Add(SystemPromptDiagnostic.Warning("instruction_file_blocked",
+                            $"Blocked instruction file '{FormatPath(entry.Path)}': resolves to a protected sensitive file.",
+                            entry.Path));
+                        receiptList.Add(new(FormatPath(entry.Path), entry.Kind, "blocked", "protected sensitive file"));
+                        continue;
+                    case SafeFileReadStatus.NetworkOrDevice:
+                        diagnostics.Add(SystemPromptDiagnostic.Warning("instruction_file_blocked",
+                            $"Blocked instruction file '{FormatPath(entry.Path)}': network or device paths are not permitted.",
+                            entry.Path));
+                        receiptList.Add(new(FormatPath(entry.Path), entry.Kind, "blocked", "network or device path"));
+                        continue;
+                    case SafeFileReadStatus.Binary:
+                        diagnostics.Add(SystemPromptDiagnostic.Warning("instruction_file_blocked",
+                            $"Blocked instruction file '{FormatPath(entry.Path)}': binary files cannot be loaded as instructions.",
+                            entry.Path));
+                        receiptList.Add(new(FormatPath(entry.Path), entry.Kind, "blocked", "binary file"));
+                        continue;
+                    case SafeFileReadStatus.TooLarge:
+                        diagnostics.Add(SystemPromptDiagnostic.Warning("instruction_file_blocked",
+                            $"Blocked instruction file '{FormatPath(entry.Path)}': exceeds {InstructionDocumentLoader.MaximumTopLevelInstructionBytes} byte limit.",
+                            entry.Path));
+                        receiptList.Add(new(FormatPath(entry.Path), entry.Kind, "blocked", $"exceeds {InstructionDocumentLoader.MaximumTopLevelInstructionBytes} bytes"));
+                        continue;
+                    case SafeFileReadStatus.IoError:
+                        if (readResult.Error is not null) instructionFiles.ReportFailure(entry.Path, "read", readResult.Error);
+                        continue;
+                    default:
+                        diagnostics.Add(SystemPromptDiagnostic.Warning("instruction_file_blocked",
+                            $"Blocked instruction file '{FormatPath(entry.Path)}': physical path could not be verified safely.",
+                            entry.Path));
+                        receiptList.Add(new(FormatPath(entry.Path), entry.Kind, "blocked", "unresolvable physical path"));
+                        continue;
+                }
+            }
+            else
+            {
+                var length = instructionFiles.GetLength(entry.Path, required: true);
+                if (length is null)
+                {
+                    continue;
+                }
+
+                content = instructionFiles.ReadAllText(entry.Path);
+                rawBytes = length.Value;
             }
 
-            var content = instructionFiles.ReadAllText(entry.Path);
             if (content is null)
             {
                 continue;
             }
 
             includedFiles.Add(entry.Path);
-            if (length > 64 * 1024)
+            if (rawBytes > 64 * 1024)
             {
                 diagnostics.Add(SystemPromptDiagnostic.Warning("large_project_context_file", $"Project instruction/context file '{entry.Path}' is unusually large.", entry.Path));
             }
@@ -1233,7 +1353,7 @@ public sealed class SystemPromptBuilder
                     FormatPath,
                     loaderDiagnostics,
                     receiptList,
-                    includedPhysicalImports);
+                    importState);
             }
 
             content = content.Trim();
@@ -1246,7 +1366,7 @@ public sealed class SystemPromptBuilder
             var rendered = RenderInstructionBlock(displayPath, content);
             var byteCount = Encoding.UTF8.GetByteCount(rendered);
             receiptList.Add(new(displayPath, entry.Kind, "loaded", null, byteCount, InstructionDocumentLoader.ComputeSha256(content)));
-            renderedBlocks.Add((entry.Path, entry.Kind, rendered, byteCount, IsHighPriority: entry.Kind is "local" or "rule"));
+            renderedBlocks.Add((entry.Path, entry.Kind, displayPath, content, rendered, byteCount, IsHighPriority: entry.Kind is "local" or "rule"));
         }
 
         foreach (var eagerRule in rules.EagerRules)
@@ -1268,7 +1388,7 @@ public sealed class SystemPromptBuilder
                     FormatPath,
                     loaderDiagnostics,
                     receiptList,
-                    includedPhysicalImports);
+                    importState);
             }
 
             content = content.Trim();
@@ -1279,7 +1399,7 @@ public sealed class SystemPromptBuilder
             var rendered = RenderInstructionBlock(displayPath, content);
             var byteCount = Encoding.UTF8.GetByteCount(rendered);
             receiptList.Add(new(displayPath, "rule", "loaded", null, byteCount, InstructionDocumentLoader.ComputeSha256(content)));
-            renderedBlocks.Add((eagerRule.Path, "rule", rendered, byteCount, IsHighPriority: true));
+            renderedBlocks.Add((eagerRule.Path, "rule", displayPath, content, rendered, byteCount, IsHighPriority: true));
         }
 
         foreach (var diag in loaderDiagnostics)
@@ -1287,22 +1407,23 @@ public sealed class SystemPromptBuilder
             diagnostics.Add(SystemPromptDiagnostic.Warning(diag.Code, diag.Message, diag.Path));
         }
 
-        string? scopedBlock = null;
+        string? scopedHeader = null;
+        var scopedRows = new List<(string Path, string Line)>();
         if (rules.ScopedRules.Count > 0)
         {
             includedFiles.AddRange(rules.ScopedRules.Select(static item => item.Path));
-            var sb = new StringBuilder();
             var folders = string.Join(", ", rules.ScopedRules.Select(static r => $"`{r.SourceFolder}`").Distinct(StringComparer.Ordinal));
             // They are named, not included: an agent reads the ones of the files it is about to change.
-            sb.AppendLine($"Instructions for some files only ({folders}). Before you change a file that matches a pattern, read the file of instructions and follow it:");
+            scopedHeader = $"Instructions for some files only ({folders}). Before you change a file that matches a pattern, read the file of instructions and follow it:";
             foreach (var rule in rules.ScopedRules)
             {
-                sb.AppendLine($"- {MarkdownCode(FormatPath(rule.Path))} applies to {MarkdownCode(rule.Patterns)}");
+                scopedRows.Add((rule.Path, $"- {MarkdownCode(FormatPath(rule.Path))} applies to {MarkdownCode(rule.Patterns)}"));
             }
-
-            sb.Length -= Environment.NewLine.Length;
-            scopedBlock = sb.ToString();
         }
+
+        string? scopedBlock = scopedHeader is null
+            ? null
+            : scopedHeader + Environment.NewLine + string.Join(Environment.NewLine, scopedRows.Select(static r => r.Line));
 
         if (renderedBlocks.Count == 0 && scopedBlock is null)
         {
@@ -1316,35 +1437,109 @@ public sealed class SystemPromptBuilder
 
         if (settings.MaxBytes > 0 && totalBytes > settings.MaxBytes)
         {
-            // Keep the most-specific files (later blocks, local overrides, rules) by trimming/omitting lower-priority earlier blocks first.
-            var truncationNotice = $"[... truncated to fit [instructions] max_bytes ({settings.MaxBytes} bytes); increase max_bytes or move rules into path-scoped files ...]";
-            var noticeBytes = Encoding.UTF8.GetByteCount(Environment.NewLine + truncationNotice);
-            var remaining = Math.Max(0, settings.MaxBytes - scopedBytes);
-            var kept = new string?[renderedBlocks.Count];
+            var truncationNotice = $"[... truncated to fit [instructions] max_bytes ({settings.MaxBytes} bytes) ...]";
             var anyTruncated = false;
 
-            for (var index = renderedBlocks.Count - 1; index >= 0; index--)
+            // 1. Fit the scoped manifest first within settings.MaxBytes, trimming rows if the manifest alone exceeds the cap.
+            string? fittedScoped = null;
+            var fittedScopedBytes = 0;
+            if (scopedHeader is not null)
             {
-                var block = renderedBlocks[index];
-                var sepCost = kept.Any(static k => k is not null) ? separatorBytes : 0;
-                if (block.Bytes + sepCost <= remaining)
+                var fullScopedBytes = Encoding.UTF8.GetByteCount(scopedBlock!);
+                if (fullScopedBytes <= settings.MaxBytes)
                 {
-                    kept[index] = block.Rendered;
-                    remaining -= block.Bytes + sepCost;
-                }
-                else if (remaining > sepCost + noticeBytes + 64)
-                {
-                    var allowed = remaining - sepCost - noticeBytes;
-                    var cut = InstructionDocumentLoader.TruncateUtf8OnLineBoundary(block.Rendered, allowed, out _);
-                    kept[index] = cut + Environment.NewLine + truncationNotice;
-                    remaining = 0;
-                    anyTruncated = true;
-                    receiptList.Add(new(FormatPath(block.Path), block.Kind, "truncated", $"capped to {settings.MaxBytes} bytes", Encoding.UTF8.GetByteCount(kept[index]!)));
+                    fittedScoped = scopedBlock;
+                    fittedScopedBytes = fullScopedBytes;
                 }
                 else
                 {
                     anyTruncated = true;
-                    receiptList.Add(new(FormatPath(block.Path), block.Kind, "truncated", $"omitted to fit {settings.MaxBytes} bytes", 0));
+                    var newlineBytes = Encoding.UTF8.GetByteCount(Environment.NewLine);
+                    var noticeCost = newlineBytes + Encoding.UTF8.GetByteCount(truncationNotice);
+                    var headerBytes = Encoding.UTF8.GetByteCount(scopedHeader);
+                    if (headerBytes + noticeCost <= settings.MaxBytes)
+                    {
+                        var sb = new StringBuilder(scopedHeader);
+                        var used = headerBytes;
+                        var omitted = 0;
+                        foreach (var row in scopedRows)
+                        {
+                            var rowCost = newlineBytes + Encoding.UTF8.GetByteCount(row.Line);
+                            if (used + rowCost + noticeCost <= settings.MaxBytes)
+                            {
+                                sb.Append(Environment.NewLine).Append(row.Line);
+                                used += rowCost;
+                            }
+                            else
+                            {
+                                omitted++;
+                                receiptList.Add(new(FormatPath(row.Path), "scoped_rule", "truncated", $"omitted to fit {settings.MaxBytes} bytes", 0));
+                            }
+                        }
+
+                        if (omitted > 0)
+                        {
+                            sb.Append(Environment.NewLine).Append(truncationNotice);
+                        }
+
+                        fittedScoped = sb.ToString();
+                        fittedScopedBytes = Encoding.UTF8.GetByteCount(fittedScoped);
+                    }
+                    else
+                    {
+                        foreach (var row in scopedRows)
+                        {
+                            receiptList.Add(new(FormatPath(row.Path), "scoped_rule", "truncated", $"omitted to fit {settings.MaxBytes} bytes", 0));
+                        }
+
+                        var cutNotice = InstructionDocumentLoader.TruncateUtf8OnLineBoundary(truncationNotice, settings.MaxBytes, out _);
+                        if (cutNotice.Length > 0)
+                        {
+                            fittedScoped = cutNotice;
+                            fittedScopedBytes = Encoding.UTF8.GetByteCount(fittedScoped);
+                        }
+                    }
+                }
+            }
+
+            // 2. Fit instruction blocks from most-specific (latest, local overrides, rules) backwards within the remaining budget.
+            var remaining = Math.Max(0, settings.MaxBytes - fittedScopedBytes);
+            var kept = new string?[renderedBlocks.Count];
+            var keptAnyBlock = false;
+
+            for (var index = renderedBlocks.Count - 1; index >= 0; index--)
+            {
+                var block = renderedBlocks[index];
+                var sepCost = (keptAnyBlock || fittedScoped is not null) ? separatorBytes : 0;
+                if (block.Bytes + sepCost <= remaining)
+                {
+                    kept[index] = block.Rendered;
+                    remaining -= block.Bytes + sepCost;
+                    keptAnyBlock = true;
+                }
+                else
+                {
+                    // Try to emit a balanced <INSTRUCTIONS>...</INSTRUCTIONS> block with truncated body + notice.
+                    var wrapperOverhead = Encoding.UTF8.GetByteCount(RenderInstructionBlock(block.DisplayPath, Environment.NewLine + truncationNotice));
+                    var availableForBody = remaining - sepCost - wrapperOverhead;
+                    if (availableForBody >= 32)
+                    {
+                        var cutBody = InstructionDocumentLoader.TruncateUtf8OnLineBoundary(block.Body, availableForBody, out _);
+                        var truncatedBlock = RenderInstructionBlock(block.DisplayPath, cutBody + Environment.NewLine + truncationNotice);
+                        var truncatedBytes = Encoding.UTF8.GetByteCount(truncatedBlock);
+                        if (truncatedBytes + sepCost <= remaining)
+                        {
+                            kept[index] = truncatedBlock;
+                            remaining -= truncatedBytes + sepCost;
+                            keptAnyBlock = true;
+                            anyTruncated = true;
+                            receiptList.Add(new(block.DisplayPath, block.Kind, "truncated", $"capped to {settings.MaxBytes} bytes", truncatedBytes));
+                            continue;
+                        }
+                    }
+
+                    anyTruncated = true;
+                    receiptList.Add(new(block.DisplayPath, block.Kind, "truncated", $"omitted to fit {settings.MaxBytes} bytes", 0));
                 }
             }
 
@@ -1356,8 +1551,21 @@ public sealed class SystemPromptBuilder
             }
 
             var finalParts = kept.Where(static k => k is not null).Cast<string>().ToList();
-            if (scopedBlock is not null) finalParts.Add(scopedBlock);
-            return finalParts.Count == 0 ? null : string.Join(separator, finalParts);
+            if (fittedScoped is not null) finalParts.Add(fittedScoped);
+            if (finalParts.Count == 0)
+            {
+                var fallback = InstructionDocumentLoader.TruncateUtf8OnLineBoundary(truncationNotice, settings.MaxBytes, out _);
+                return fallback.Length == 0 ? null : fallback;
+            }
+
+            var combined = string.Join(separator, finalParts);
+            // Final hard guarantee: emitted UTF-8 bytes never exceed settings.MaxBytes.
+            if (Encoding.UTF8.GetByteCount(combined) > settings.MaxBytes)
+            {
+                combined = InstructionDocumentLoader.TruncateUtf8OnLineBoundary(combined, settings.MaxBytes, out _);
+            }
+
+            return combined.Length == 0 ? null : combined;
         }
 
         if (settings.MaxBytes == 0 && totalBytes > InstructionDocumentLoader.AggregateWarningBytes)
@@ -1980,6 +2188,12 @@ public sealed class SystemPromptBuildRequest
 
     /// <summary>Gets user-level approved external <c>@import</c> targets for the active project.</summary>
     public IReadOnlyList<string>? ApprovedExternalInstructionImports { get; init; }
+
+    /// <summary>
+    /// Gets the persisted per-session memory index markdown (built by <c>MemoryPromptHelper</c>) placed in the
+    /// session-specific suffix (order 950); null when memory is off or confidential.
+    /// </summary>
+    public string? MemoryIndexMarkdown { get; init; }
 }
 
 /// <summary>

@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Text.Json.Serialization;
+using CodeAlta.Core.IO;
 
 namespace CodeAlta.Catalog;
 
@@ -29,7 +30,7 @@ public sealed class CodeAltaInstructionSettingsDocument
     public bool? IncludeClaudeUserFile { get; set; }
 
     /// <summary>
-    /// Gets or sets explicit user-approved external <c>@import</c> targets keyed by normalized project path or
+    /// Gets or sets explicit user-approved external <c>@import</c> targets keyed by canonical project path or
     /// repository key. Read from the user's global configuration file only — never from a repository's config.
     /// </summary>
     [JsonPropertyName("approved_external_imports")]
@@ -49,6 +50,9 @@ public sealed record InstructionSettings(
     bool IncludeClaudeUserFile,
     IReadOnlyDictionary<string, IReadOnlyList<string>> ApprovedExternalImports)
 {
+    private static readonly StringComparer PathKeyComparer =
+        OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> EmptyApprovals =
         FrozenDictionary<string, IReadOnlyList<string>>.Empty;
 
@@ -60,14 +64,17 @@ public sealed record InstructionSettings(
     {
         if (document is null) return Default;
         var maxBytes = document.MaxBytes is > 0 ? document.MaxBytes.Value : 0;
-        var approvals = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        var approvals = new Dictionary<string, IReadOnlyList<string>>(PathKeyComparer);
         if (document.ApprovedExternalImports is { Count: > 0 })
         {
             foreach (var (key, list) in document.ApprovedExternalImports)
             {
                 if (string.IsNullOrWhiteSpace(key) || list is not { Count: > 0 }) continue;
-                var cleaned = list.Where(static p => !string.IsNullOrWhiteSpace(p)).Select(static p => p.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                if (cleaned.Length > 0) approvals[key.Trim()] = cleaned;
+                var cleaned = list.Where(static p => !string.IsNullOrWhiteSpace(p)).Select(static p => p.Trim()).Distinct(PathKeyComparer).ToArray();
+                if (cleaned.Length == 0) continue;
+                var trimmedKey = key.Trim();
+                var normalizedKey = NormalizeApprovalKey(trimmedKey);
+                approvals[normalizedKey] = cleaned;
             }
         }
 
@@ -91,17 +98,38 @@ public sealed record InstructionSettings(
 
         if (!string.IsNullOrWhiteSpace(projectPath))
         {
-            var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectPath));
-            if (ApprovedExternalImports.TryGetValue(normalized, out var byPath))
+            var canonical = NormalizeApprovalKey(projectPath);
+            if (ApprovedExternalImports.TryGetValue(canonical, out var byCanonical))
             {
-                (matches ??= []).AddRange(byPath);
+                (matches ??= []).AddRange(byCanonical);
             }
-            else if (ApprovedExternalImports.TryGetValue(normalized.Replace('\\', '/'), out var bySlash))
+            else
             {
-                (matches ??= []).AddRange(bySlash);
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectPath));
+                if (ApprovedExternalImports.TryGetValue(full, out var byPath))
+                {
+                    (matches ??= []).AddRange(byPath);
+                }
+                else if (ApprovedExternalImports.TryGetValue(full.Replace('\\', '/'), out var bySlash))
+                {
+                    (matches ??= []).AddRange(bySlash);
+                }
             }
         }
 
-        return matches is null ? [] : [.. matches.Distinct(StringComparer.OrdinalIgnoreCase)];
+        return matches is null ? [] : [.. matches.Distinct(PathKeyComparer)];
+    }
+
+    private static string NormalizeApprovalKey(string rawKey)
+    {
+        if (!Path.IsPathRooted(rawKey)) return rawKey;
+        try
+        {
+            return PhysicalPath.Canonical(rawKey);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            return Path.TrimEndingDirectorySeparator(rawKey);
+        }
     }
 }

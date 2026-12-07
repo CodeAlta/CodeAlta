@@ -188,6 +188,12 @@ public sealed partial class SessionViewJournalStore
             // A fork of a confidential session continues a history that must not go in clear: it is confidential too.
             Confidential = sourceLocal?.Confidential,
             ReviewNoted = sourceLocal?.ReviewNoted,
+            MemoryMode = string.IsNullOrWhiteSpace(target.MemoryMode) ? sourceLocal?.MemoryMode : target.MemoryMode,
+            MemoryModeNoted = sourceLocal?.MemoryModeNoted,
+            // A fork inherits the exact memory index snapshot and taint lineage of its source so cache prefixes and trust boundaries hold.
+            MemoryIndexSnapshot = sourceLocal?.MemoryIndexSnapshot,
+            MemoryTainted = sourceLocal?.MemoryTainted,
+            AutoRecalledMemoryIds = sourceLocal?.AutoRecalledMemoryIds is { Count: > 0 } recalled ? [.. recalled] : null,
             // A fork keeps the options of its source, narrowed by those of the session that forks it, which the runtime gave it.
             Options = CodeAlta.Agent.AgentSessionOptions.Stored(CodeAlta.Agent.AgentSessionOptions.Of(sourceLocal?.Options).Within(target.Options)),
             // The sandbox of a fork can be another than its source's: its agent is told again at its first prompt.

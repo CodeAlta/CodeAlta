@@ -151,6 +151,19 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         instructionTemplateProvider.SessionToolPatterns = GetDisabledToolPatterns;
         instructionTemplateProvider.CodeModeOf = (sessionId, providerKey, modelId) => ScriptRuns?.CodeModeOf(sessionId, providerKey, modelId) ?? "off";
         instructionTemplateProvider.RunDeadline = () => RunDeadline;
+        instructionTemplateProvider.MemoryIndexOf = EnsureSessionMemorySnapshotAsync;
+        instructionTemplateProvider.RepositoryKeyOf = ResolveSessionRepositoryKeyAsync;
+        instructionTemplateProvider.SessionEnvironmentOf = async (s, p, ct) =>
+        {
+            try
+            {
+                return (await Identities.ResolveAsync(s.SpaceId, p?.Id ?? s.ProjectRef, s.SessionId, s.ParentSessionId, ct).ConfigureAwait(false)).Environment;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+            {
+                return null;
+            }
+        };
         _events.Published = PulseSettlement;
         _managedPolicies.Changed += OnManagedPolicyChanged;
     }
@@ -2427,6 +2440,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var hookScope = await CreateHookScopeAsync(session, project, options.WorkingDirectory, cancellationToken).ConfigureAwait(false);
         var toolInterceptor = CreateToolInterceptor(hookScope);
         var providerBoundary = await CreateProviderBoundarySourceAsync(session, hookScope, cancellationToken).ConfigureAwait(false);
+        var disableNativeMemory = await ShouldDisableNativeMemoryAsync(session, project, providerKey, cancellationToken).ConfigureAwait(false);
         var sessionOptions = new AgentSessionResumeOptions
         {
             SessionId = requestedSessionId,
@@ -2465,7 +2479,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             DeveloperInstructions = finalDeveloperInstructions,
             SessionInstructions = sessionInstructions,
             InstructionsAlreadyComposed = instructionsAlreadyComposed,
-            ProjectInstructionsHandled = instructions.PromptBundle?.Manifest.Composition.PartOptions.ProjectContext == true,
+            ProjectInstructionsHandled = instructions.PromptBundle is not null,
+            DisableNativeMemory = disableNativeMemory,
             BoundSkillNames = instructions.PromptBundle?.BoundSkillNames ?? [],
             InstructionTransformations = instructionTransformations,
             AgentPromptId = NormalizeOptionalText(session.AgentPromptId) ?? AgentPromptCatalog.DefaultPromptName,
@@ -2560,6 +2575,21 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             await _agentSessionCatalog.NotifySessionResumedAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
         }
 
+        if (startNewSession && !string.IsNullOrWhiteSpace(session.SessionId) && _initialMemorySnapshots.TryGetValue(session.SessionId, out var initialSnapshot))
+        {
+            await actor.QueryAsync(async actorToken =>
+            {
+                var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, actorToken).ConfigureAwait(false);
+                if (localState is not null && localState.MemoryIndexSnapshot is null)
+                {
+                    localState.MemoryIndexSnapshot = initialSnapshot;
+                    await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, actorToken).ConfigureAwait(false);
+                }
+
+                return true;
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+
         PublishSessionCatalogEvent(session);
         PublishSessionLifecycleEvent(session.SessionId);
 
@@ -2567,7 +2597,12 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var projector = new EventProjector(
             session.SessionId,
             runtimeEvent => _events.TryPublish(runtimeEvent),
-            @event => entry?.ObserveEvent(@event));
+            @event =>
+            {
+                if (entry is null) return;
+                entry.ObserveEvent(@event);
+                ObserveSessionMemoryEvent(session, entry, @event);
+            });
         entry = new RuntimeSessionEntry(
             session.SessionId,
             sessionHandleId,
@@ -2612,6 +2647,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ReviewNoted = startNewSession ? null : savedLocalState?.ReviewNoted,
             SandboxNoted = startNewSession ? null : savedLocalState?.SandboxNoted,
             AdaptiveNoted = startNewSession ? null : savedLocalState?.AdaptiveNoted,
+            MemoryModeNoted = startNewSession ? null : savedLocalState?.MemoryModeNoted,
+            MemoryTainted = !startNewSession && savedLocalState?.MemoryTainted == true,
             DisabledTools = instructions.PromptBundle?.DisabledTools ?? System.Collections.Frozen.FrozenSet<string>.Empty,
             DisabledToolPatterns = toolPatterns,
             PublishedBy = ticket,
@@ -2856,6 +2893,18 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     sendOptions = sendOptions.WithInput(new AgentInput([.. sendOptions.Input.Items, new AgentInputItem.HostContext("adaptive", adaptiveTold.Text)]));
                 }
 
+                // And Memory mode changes (plus opt-in turn-level auto-recall), carried as turn context to preserve prompt cache.
+                var memoryNotes = await MemoryNoteForAsync(session, candidate, sendOptions.Input, execution.Token).ConfigureAwait(false);
+                if (memoryNotes?.ModeNote is { } memoryModeText)
+                {
+                    sendOptions = sendOptions.WithInput(new AgentInput([.. sendOptions.Input.Items, new AgentInputItem.HostContext("memory", memoryModeText)]));
+                }
+
+                if (memoryNotes?.AutoRecallNote is { } memoryRecallText)
+                {
+                    sendOptions = sendOptions.WithInput(new AgentInput([.. sendOptions.Input.Items, new AgentInputItem.HostContext("memory-recall", memoryRecallText)]));
+                }
+
                 // And the folder it works in, once it changed: what it read and ran before names the old one.
                 sendOptions = WithWorkFolderNote(session.SessionId, sendOptions, out var workFolderNoted);
                 // And the artifact the user has open beside it, when that differs from what it was told.
@@ -2881,6 +2930,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 if (adaptiveNote is { } adaptiveNoted)
                 {
                     await RecordAdaptiveNotedAsync(session, candidate, adaptiveNoted.Noted).ConfigureAwait(false);
+                }
+
+                if (memoryNotes is not null)
+                {
+                    await RecordMemoryNotedAsync(session, candidate, memoryNotes).ConfigureAwait(false);
                 }
             }
             catch (Exception failure)
@@ -4832,6 +4886,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 if (handleUse is null) continue;
                 using var execution = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, entry.Attachment.Cancellation.Token);
                 outcome = await AwaitRetentionAwareAsync(_agentHub.CompactAsync(entry.SessionHandleId, compaction, execution.Token)).ConfigureAwait(false);
+                if (outcome?.Success != false)
+                {
+                    await ClearSessionMemorySnapshotAsync(session, CancellationToken.None).ConfigureAwait(false);
+                }
+
                 if (outcome is not null && ShouldPublishHostCompactionOutcome(outcome))
                 {
                     _events.TryPublish(new SessionHostEvent(
@@ -6950,6 +7009,23 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             set => Volatile.Write(ref _adaptiveNoted, value);
         }
 
+        private string? _memoryModeNoted;
+        private int _memoryTainted;
+
+        /// <summary>Last memory mode noted to the agent on this attachment; cleared on compaction.</summary>
+        public string? MemoryModeNoted
+        {
+            get => Volatile.Read(ref _memoryModeNoted);
+            set => Volatile.Write(ref _memoryModeNoted, value);
+        }
+
+        /// <summary>Sticky external-context taint flag for this session.</summary>
+        public bool MemoryTainted
+        {
+            get => Volatile.Read(ref _memoryTainted) != 0;
+            set => Volatile.Write(ref _memoryTainted, value ? 1 : 0);
+        }
+
         public string? Model { get; }
 
         public AgentReasoningEffort? ReasoningEffort { get; }
@@ -7097,6 +7173,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 ReviewNoted = null;
                 SandboxNoted = null;
                 AdaptiveNoted = null;
+                MemoryModeNoted = null;
             }
 
             if (@event.RunId is { } runId && ShouldTrackRunId(@event))

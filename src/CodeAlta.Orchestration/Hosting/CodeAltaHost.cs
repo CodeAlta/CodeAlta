@@ -889,6 +889,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
                     }
                     : SessionIdentityResolver.None,
                 AskWhenConversationHeld = options.AskWhenConversationHeld,
+                ReadOnlyGlobalState = readOnlyGlobalState,
+                ReadKnownSecrets = new CodeAlta.Catalog.Secrets.LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
                 SandboxBackend = options.SandboxBackend,
                 ReservedLocalPorts = ReservedPortsOf(options),
                 SandboxWithheldValues = shellSecrets.Given,

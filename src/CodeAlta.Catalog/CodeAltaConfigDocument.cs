@@ -132,6 +132,13 @@ public sealed class CodeAltaConfigDocument
     public CodeAltaInstructionSettingsDocument? Instructions { get; set; }
 
     /// <summary>
+    /// Gets or sets CodeAlta Memory choices (<c>[memory]</c>). The global file holds all settings; a project file
+    /// may only set <c>enabled = false</c> to turn memory off for that project.
+    /// </summary>
+    [JsonPropertyName("memory")]
+    public Memory.CodeAltaMemorySettingsDocument? Memory { get; set; }
+
+    /// <summary>
     /// Gets or sets what the sessions of a project work under over the identity of their space: its CLI profiles,
     /// <c>[identity.cli.&lt;name&gt;]</c> with <c>env</c>, <c>check</c> and <c>login</c>. Read from a project file only, as a
     /// table, so that a value of another type is left out without making the rest of the file unreadable

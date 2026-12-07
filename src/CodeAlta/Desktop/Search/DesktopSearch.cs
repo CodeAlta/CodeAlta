@@ -161,6 +161,13 @@ internal sealed class DesktopSearch : IAsyncDisposable
             },
         };
         var search = new DesktopSearch(host, relay, searchHost, sources, store, indexer, service);
+        host.RuntimeService.ReadKnownSecrets ??= new CodeAlta.Catalog.Secrets.LocalSecretStore(host.CatalogOptions.GlobalRoot).GetSecretValues;
+        host.RuntimeService.MemorySearchProvider = new DesktopMemorySearchProvider(service);
+        host.RuntimeService.OnMemoryScopeChanged = scopeKey =>
+        {
+            indexer.Signal("memory:" + scopeKey);
+            indexer.SignalPass();
+        };
         // The searches of the window and of agents go to the activity, never their text.
         search._activity = new SearchActivityRecorder(store, TimeProvider.System, SearchActivityRecorder.DefaultSettle, log);
         service.Recorded = search._activity.RecordAsync;

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Catalog;
+using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Search;
 using XenoAtom.CommandLine;
 
@@ -37,7 +38,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             if (value is not null) words.Add(value);
         });
-        command.Add("kind=", "Kinds, separated by commas: message, session, note, plan, task, skill, tool, mcp, plugin, command, doc, script, setting. Every kind when left out.", value => kinds = value);
+        command.Add("kind=", "Kinds, separated by commas: message, session, note, plan, task, skill, tool, mcp, plugin, command, doc, script, setting, memory. Every kind when left out.", value => kinds = value);
         command.Add("project=", "A project: its id, name, folder, or `.` for the project of this session. Repeat to search several.", value =>
         {
             if (NormalizeOptionalText(value) is { } project) projects.Add(project);
@@ -90,7 +91,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         const string CommandPath = "alta search";
         if (!TryGetSearch(context, out var search)) return AltaExitCodes.ServiceUnavailable;
         if (string.IsNullOrWhiteSpace(query)) return UsageError(context, "usage.missingQuery", "Give what to look for: `alta search \"<words or a question>\"`.", CommandPath);
-        if (!TryParseKinds(kindsText, out var kinds, out var unknown)) return UsageError(context, "usage.invalidKind", $"Unknown kind '{unknown}': use message, session, note, plan, task, skill, tool, mcp, plugin, command, doc, script or setting.", CommandPath);
+        if (!TryParseKinds(kindsText, out var kinds, out var unknown)) return UsageError(context, "usage.invalidKind", $"Unknown kind '{unknown}': use message, session, note, plan, task, skill, tool, mcp, plugin, command, doc, script, setting or memory.", CommandPath);
         var limit = SearchDefaultLimit;
         if (NormalizeOptionalText(limitText) is { } limitValue && (!int.TryParse(limitValue, NumberStyles.None, CultureInfo.InvariantCulture, out limit) || limit < 1 || limit > SearchMaximumLimit))
             return UsageError(context, "usage.invalidLimit", $"The limit must be from 1 to {SearchMaximumLimit.ToString(CultureInfo.InvariantCulture)}.", CommandPath);
@@ -244,6 +245,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             SearchKind.Plugin => "alta plugin list",
             SearchKind.Setting when Value("id") is { } setting => $"alta settings get {setting} (show it to the user: alta settings open {setting})",
             SearchKind.Script when Value("name") is { } name => $"alta script show {name} --declarations (run it with workflow(\"{name}\", args) in exec, or alta script run {name} --arg <key>=<value>)",
+            SearchKind.Memory when Value("id") is { } id => Value("scope") is { } memScope ? $"alta memory read {id} --scope {memScope}" : $"alta memory read {id}",
             _ => $"alta search show {hit.Ref}",
         };
     }
@@ -267,41 +269,52 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         var scope = new SearchScope { Kinds = kinds };
         var caller = NormalizeOptionalText(context.Caller.SourceSessionId);
-        if (caller is null) return scope;
-        if (!includeCurrent) scope = scope with { ExceptSessionId = caller };
-        if (context.Services.Get<SpaceCatalog>() is { } spaces && await CallerSpaceAsync(context, spaces).ConfigureAwait(false) is { } space)
+        if (caller is not null)
         {
-            scope = scope with { SpaceId = space.Id };
-            if (!string.Equals(space.Id, SpaceDescriptor.DefaultId, StringComparison.Ordinal) && context.Services.Get<ProjectCatalog>() is { } projects)
+            if (!includeCurrent) scope = scope with { ExceptSessionId = caller };
+            if (context.Services.Get<SpaceCatalog>() is { } spaces && await CallerSpaceAsync(context, spaces).ConfigureAwait(false) is { } space)
             {
-                var all = await projects.LoadAsync(context.CancellationToken).ConfigureAwait(false);
-                scope = scope with { Projects = all.Where(project => project.Spaces.Contains(space.Id, StringComparer.Ordinal)).Select(static project => project.Id).ToHashSet(StringComparer.OrdinalIgnoreCase) };
+                scope = scope with { SpaceId = space.Id };
+                if (!string.Equals(space.Id, SpaceDescriptor.DefaultId, StringComparison.Ordinal) && context.Services.Get<ProjectCatalog>() is { } projects)
+                {
+                    var all = await projects.LoadAsync(context.CancellationToken).ConfigureAwait(false);
+                    scope = scope with { Projects = all.Where(project => project.Spaces.Contains(space.Id, StringComparer.Ordinal)).Select(static project => project.Id).ToHashSet(StringComparer.OrdinalIgnoreCase) };
+                }
+            }
+
+            if (await CallerSpaceFilterAsync(context).ConfigureAwait(false) is { } filter)
+            {
+                scope = scope with
+                {
+                    CatalogFilter = hit =>
+                    {
+                        var extra = ParseExtra(hit.Extra);
+                        return hit.Kind switch
+                        {
+                            // A skill of a folder added for a space is in that space alone.
+                            SearchKind.Skill when extra.TryGetValue("name", out var name) => filter.Allows(SpaceResourceKind.Skill, name)
+                                && (!extra.TryGetValue("space", out var skillSpace) || string.Equals(skillSpace, filter.SpaceId, StringComparison.Ordinal)),
+                            SearchKind.Mcp when extra.TryGetValue("server", out var server) => filter.Allows(SpaceResourceKind.McpServer, server),
+                            SearchKind.Plugin when extra.TryGetValue("id", out var id) => filter.Allows(SpaceResourceKind.Plugin, id),
+                            // A setting of a plugin is in the spaces of its plugin.
+                            SearchKind.Setting when extra.TryGetValue("plugin", out var plugin) => filter.Allows(SpaceResourceKind.Plugin, plugin),
+                            // A script of a project is in the spaces of its sessions; yours and the samples as the user assigned them.
+                            SearchKind.Script when extra.TryGetValue("name", out var name) && !(extra.TryGetValue("scope", out var where) && where == "project")
+                                => filter.Allows(SpaceResourceKind.Script, name),
+                            _ => true,
+                        };
+                    },
+                };
             }
         }
 
-        if (await CallerSpaceFilterAsync(context).ConfigureAwait(false) is { } filter)
+        if (context.Services.Get<SessionRuntimeService>() is { } runtime)
         {
-            scope = scope with
+            var (principal, _, _) = await ResolveMemoryPrincipalAsync(context, runtime).ConfigureAwait(false);
+            if (principal is not null)
             {
-                CatalogFilter = hit =>
-                {
-                    var extra = ParseExtra(hit.Extra);
-                    return hit.Kind switch
-                    {
-                        // A skill of a folder added for a space is in that space alone.
-                        SearchKind.Skill when extra.TryGetValue("name", out var name) => filter.Allows(SpaceResourceKind.Skill, name)
-                            && (!extra.TryGetValue("space", out var skillSpace) || string.Equals(skillSpace, filter.SpaceId, StringComparison.Ordinal)),
-                        SearchKind.Mcp when extra.TryGetValue("server", out var server) => filter.Allows(SpaceResourceKind.McpServer, server),
-                        SearchKind.Plugin when extra.TryGetValue("id", out var id) => filter.Allows(SpaceResourceKind.Plugin, id),
-                        // A setting of a plugin is in the spaces of its plugin.
-                        SearchKind.Setting when extra.TryGetValue("plugin", out var plugin) => filter.Allows(SpaceResourceKind.Plugin, plugin),
-                        // A script of a project is in the spaces of its sessions; yours and the samples as the user assigned them.
-                        SearchKind.Script when extra.TryGetValue("name", out var name) && !(extra.TryGetValue("scope", out var where) && where == "project")
-                            => filter.Allows(SpaceResourceKind.Script, name),
-                        _ => true,
-                    };
-                },
-            };
+                scope = scope with { AuthorizedMemoryScopeKeys = principal.AuthorizedReadScopeKeys() };
+            }
         }
 
         return scope;
@@ -377,10 +390,10 @@ internal sealed partial class BuiltInAltaCommandContributor
         var around = 0;
         if (NormalizeOptionalText(aroundText) is { } aroundValue && (!int.TryParse(aroundValue, NumberStyles.None, CultureInfo.InvariantCulture, out around) || around > 10))
             return UsageError(context, "usage.invalidContext", "--context is a number of turns from 0 to 10.", CommandPath);
-        var shown = await search.ShowAsync(value, around, full, context.CancellationToken).ConfigureAwait(false);
-        if (shown is null) return NotFound(context, "search.notFound", $"The index holds nothing named '{value}'. Search again: refs change when a journal is rewritten.");
-        // An agent only reads what it may reach: another space's sessions and skills are refused like a miss.
         var scope = await SearchScopeAsync(context, null, includeCurrent: true).ConfigureAwait(false);
+        var shown = await search.ShowAsync(value, around, full, scope.AuthorizedMemoryScopeKeys, context.CancellationToken).ConfigureAwait(false);
+        if (shown is null) return NotFound(context, "search.notFound", $"The index holds nothing named '{value}'. Search again: refs change when a journal is rewritten.");
+        // An agent only reads what it may reach: another space's sessions, memories, and skills are refused like a miss.
         if (!await IsVisibleAsync(scope, shown.Hit, await SandboxSearchFilterAsync(context).ConfigureAwait(false)).ConfigureAwait(false)) return NotFound(context, "search.notFound", $"The index holds nothing named '{value}' in your space.");
         var hit = shown.Hit;
         var record = HitRecord(context, hit, 0);
@@ -434,7 +447,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         {
             var item = new Dictionary<string, object?>(StringComparer.Ordinal) { ["ref"] = reference };
             items.Add(item);
-            var shown = await search.ShowAsync(reference, 0, false, context.CancellationToken).ConfigureAwait(false);
+            var shown = await search.ShowAsync(reference, 0, false, scope.AuthorizedMemoryScopeKeys, context.CancellationToken).ConfigureAwait(false);
             if (shown is null || !IsVisible(scope, shown.Hit))
             {
                 item["status"] = "not_found";
@@ -688,6 +701,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         SearchKind.Doc => key == "docs",
         SearchKind.Script => key == "scripts",
         SearchKind.Setting => key == "settings",
+        SearchKind.Memory => key.StartsWith("memory:", StringComparison.Ordinal),
         _ => false,
     };
 

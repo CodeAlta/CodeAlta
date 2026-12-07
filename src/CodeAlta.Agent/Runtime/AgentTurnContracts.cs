@@ -532,6 +532,12 @@ public sealed record AgentTurnRequest
     public string? CompactionInstructions { get; init; }
 
     /// <summary>
+    /// Gets or initializes whether CodeAlta manages persistent memory for this session, asking providers with their own
+    /// native auto-memory (such as Claude Code or Copilot SDK) to turn native auto-memory off so learnings stay in one place.
+    /// </summary>
+    public bool DisableNativeMemory { get; init; }
+
+    /// <summary>
     /// Gets or initializes the replayable conversation.
     /// </summary>
     public required IReadOnlyList<AgentConversationMessage> Conversation { get; init; }

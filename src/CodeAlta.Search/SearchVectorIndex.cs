@@ -10,7 +10,8 @@ namespace CodeAlta.Search;
 /// <param name="SpaceId">Its space, or null.</param>
 /// <param name="ProjectId">Its project, or null.</param>
 /// <param name="SessionId">Its session, or null.</param>
-public readonly record struct SearchVectorRowInfo(SearchKind Kind, SearchRole Role, DateTimeOffset At, string? SpaceId, string? ProjectId, string? SessionId);
+/// <param name="MemoryScopeKey">Canonical memory scope key for <see cref="SearchKind.Memory"/> items, or null.</param>
+public readonly record struct SearchVectorRowInfo(SearchKind Kind, SearchRole Role, DateTimeOffset At, string? SpaceId, string? ProjectId, string? SessionId, string? MemoryScopeKey = null);
 
 /// <summary>
 /// The 8-bit vectors of one vector set in memory, kept as columns in insertion order: the codes of every row one after
@@ -45,6 +46,7 @@ public sealed class SearchVectorIndex
     private readonly Interner _spaces = new(StringComparer.OrdinalIgnoreCase);
     private readonly Interner _projects = new(StringComparer.OrdinalIgnoreCase);
     private readonly Interner _sessions = new(StringComparer.Ordinal);
+    private readonly Interner _memoryScopes = new(StringComparer.Ordinal);
     private readonly Dictionary<long, int> _rows = new();
     private Columns _columns;
     private int _used;
@@ -137,6 +139,7 @@ public sealed class SearchVectorIndex
             columns.Spaces[row] = _spaces.Intern(info.SpaceId);
             columns.Projects[row] = _projects.Intern(info.ProjectId);
             columns.Sessions[row] = _sessions.Intern(info.SessionId);
+            columns.MemoryScopes[row] = _memoryScopes.Intern(info.MemoryScopeKey);
             columns.Kinds[row] = (byte)info.Kind;
             _rows[chunkId] = row;
             _used++;
@@ -215,7 +218,7 @@ public sealed class SearchVectorIndex
         if (count <= 0) return [];
         var snapshot = Volatile.Read(ref _snapshot);
         // Built after the snapshot is read: every interned id of its rows is known to the filter.
-        if (Filter.Create(scope, _spaces, _projects, _sessions) is not { } filter) return [];
+        if (Filter.Create(scope, _spaces, _projects, _sessions, _memoryScopes) is not { } filter) return [];
         var codes = new sbyte[Dimensions];
         var queryScale = SearchVectorKernels.Quantize(query, codes);
         var rows = snapshot.Rows;
@@ -275,6 +278,7 @@ public sealed class SearchVectorIndex
             Spaces = new int[capacity];
             Projects = new int[capacity];
             Sessions = new int[capacity];
+            MemoryScopes = new int[capacity];
         }
 
         public int Dimensions { get; }
@@ -288,8 +292,9 @@ public sealed class SearchVectorIndex
         public int[] Spaces { get; }
         public int[] Projects { get; }
         public int[] Sessions { get; }
+        public int[] MemoryScopes { get; }
 
-        public long Bytes => (long)Capacity * (Dimensions + sizeof(float) + sizeof(long) + 2 + sizeof(long) + 3 * sizeof(int));
+        public long Bytes => (long)Capacity * (Dimensions + sizeof(float) + sizeof(long) + 2 + sizeof(long) + 4 * sizeof(int));
 
         public void CopyFrom(Columns source, int from, int to, int rows)
         {
@@ -302,6 +307,7 @@ public sealed class SearchVectorIndex
             Array.Copy(source.Spaces, from, Spaces, to, rows);
             Array.Copy(source.Projects, from, Projects, to, rows);
             Array.Copy(source.Sessions, from, Sessions, to, rows);
+            Array.Copy(source.MemoryScopes, from, MemoryScopes, to, rows);
         }
     }
 
@@ -363,9 +369,10 @@ public sealed class SearchVectorIndex
         private bool[]? _spaces;
         private bool[]? _excludedProjects;
         private bool[]? _excludedSpaces;
+        private bool[]? _memoryScopes;
 
         // Null when no row can match (a project or a session no row has).
-        public static Filter? Create(SearchScope scope, Interner spaces, Interner projects, Interner sessions)
+        public static Filter? Create(SearchScope scope, Interner spaces, Interner projects, Interner sessions, Interner memoryScopes)
         {
             var filter = new Filter();
             if (scope.Kinds is { } kinds)
@@ -380,6 +387,17 @@ public sealed class SearchVectorIndex
                 filter._kinds = ~1UL;
             }
 
+            // Fail-closed: zero Memory rows match unless AuthorizedMemoryScopeKeys is explicitly non-empty.
+            const ulong MemoryBit = 1UL << (byte)SearchKind.Memory;
+            if (scope.AuthorizedMemoryScopeKeys is { Count: > 0 } authorizedMemory)
+            {
+                filter._memoryScopes = memoryScopes.Flags(authorizedMemory, nullValue: false);
+            }
+            else
+            {
+                filter._kinds &= ~MemoryBit;
+            }
+
             filter._role = (byte)scope.Role;
             if (scope.Since is { } since) filter._since = since.ToUnixTimeMilliseconds();
             if (scope.Until is { } until) filter._until = until.ToUnixTimeMilliseconds();
@@ -388,7 +406,7 @@ public sealed class SearchVectorIndex
             if (scope.ProjectId is { } project)
             {
                 filter._project = projects.Find(project);
-                if (filter._project < 0) return null;
+                if (filter._project < 0 && (filter._kinds & MemoryBit) == 0) return null;
             }
             else
             {
@@ -406,7 +424,8 @@ public sealed class SearchVectorIndex
             filter._excludedSpaces = spaces.Flags(scope.ExcludedSpaces, nullValue: false);
             filter._simple = filter._role == 0 && filter._since == long.MinValue && filter._until == long.MaxValue && filter._space == Any
                 && filter._project == Any && filter._session == Any && filter._except <= 0 && filter._projects is null
-                && filter._spaces is null && filter._excludedProjects is null && filter._excludedSpaces is null;
+                && filter._spaces is null && filter._excludedProjects is null && filter._excludedSpaces is null
+                && filter._memoryScopes is null;
             return filter;
         }
 
@@ -414,7 +433,17 @@ public sealed class SearchVectorIndex
         public bool Matches(Columns columns, int row)
         {
             // A removed row has kind 0, which no mask holds.
-            if (((_kinds >> columns.Kinds[row]) & 1) == 0) return false;
+            var kind = columns.Kinds[row];
+            if (((_kinds >> kind) & 1) == 0) return false;
+            if (kind == (byte)SearchKind.Memory)
+            {
+                if (_memoryScopes is not { } mem) return false;
+                var memScope = columns.MemoryScopes[row];
+                if (memScope <= 0 || memScope >= mem.Length || !mem[memScope]) return false;
+                var memAt = columns.At[row];
+                return memAt >= _since && memAt <= _until;
+            }
+
             if (_simple) return true;
             if (_role != 0 && columns.Roles[row] != _role) return false;
             var at = columns.At[row];

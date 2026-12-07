@@ -161,6 +161,17 @@ public sealed class CatalogYamlSerializer
         [JsonPropertyName("links")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public SpaceLinksFrontMatter? Links { get; set; }
+
+        [JsonPropertyName("memory")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public SpaceMemoryFrontMatter? Memory { get; set; }
+    }
+
+    private sealed class SpaceMemoryFrontMatter
+    {
+        [JsonPropertyName("enabled")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? Enabled { get; set; }
     }
 
     private sealed class SpaceLinksFrontMatter
@@ -525,7 +536,8 @@ public sealed class CatalogYamlSerializer
             frontMatter.Tools is { } tools ? new SpaceTools([.. (tools.Disabled ?? []).Select(static name => name?.Trim() ?? string.Empty)]) : null,
             frontMatter.Skills is { } skills ? new SpaceSkills([.. (skills.Folders ?? []).Select(static folder => folder?.Trim() ?? string.Empty)]) : null,
             frontMatter.Fleet is { } fleet && Text(fleet.Server) is { } server ? new SpaceFleet(server, Text(fleet.Organization)) : null,
-            frontMatter.Links is { } links ? new SpaceLinks(Text(links.Browser), Text(links.Profile)) : null);
+            frontMatter.Links is { } links ? new SpaceLinks(Text(links.Browser), Text(links.Profile)) : null,
+            frontMatter.Memory is { Enabled: not null } memory ? new SpaceMemory(memory.Enabled) : null);
     }
 
     // What the file writes of the settings: nothing for what is not set.
@@ -597,6 +609,11 @@ public sealed class CatalogYamlSerializer
         if (settings.Links is { IsEmpty: false } links)
         {
             frontMatter.Links = new SpaceLinksFrontMatter { Browser = links.Browser, Profile = links.Profile };
+        }
+
+        if (settings.Memory is { IsEmpty: false } memory)
+        {
+            frontMatter.Memory = new SpaceMemoryFrontMatter { Enabled = memory.Enabled };
         }
     }
 

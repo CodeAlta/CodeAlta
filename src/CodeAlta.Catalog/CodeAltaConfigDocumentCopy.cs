@@ -161,6 +161,27 @@ internal static class CodeAltaConfigDocumentCopy
                     ApprovedExternalImports = Copy(instructions.ApprovedExternalImports, static list => list is null ? [] : [.. list]),
                 }
                 : null,
+            Memory = document.Memory is { } memory
+                ? new Memory.CodeAltaMemorySettingsDocument
+                {
+                    Enabled = memory.Enabled,
+                    DefaultSessionMode = memory.DefaultSessionMode,
+                    IndexMaxLines = memory.IndexMaxLines,
+                    IndexMaxBytes = memory.IndexMaxBytes,
+                    AutoRecall = memory.AutoRecall,
+                    AutoRecallMaxItems = memory.AutoRecallMaxItems,
+                    AutoExtract = memory.AutoExtract,
+                    ExtractIdleMinutes = memory.ExtractIdleMinutes,
+                    ExtractMinTurns = memory.ExtractMinTurns,
+                    AutoConsolidate = memory.AutoConsolidate,
+                    ConsolidateMinHours = memory.ConsolidateMinHours,
+                    ConsolidateMinSessions = memory.ConsolidateMinSessions,
+                    IgnoreExternalContext = memory.IgnoreExternalContext,
+                    TrustedMcpServers = Copy(memory.TrustedMcpServers),
+                    AllowCrossProviderBackground = memory.AllowCrossProviderBackground,
+                    MaxBackgroundRunsPerDay = memory.MaxBackgroundRunsPerDay,
+                }
+                : null,
             Identity = Copy(document.Identity),
             Env = Copy(document.Env),
             Links = Copy(document.Links),

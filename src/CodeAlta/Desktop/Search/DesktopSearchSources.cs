@@ -46,6 +46,7 @@ internal sealed class DesktopSearchSources
     private IReadOnlyList<SearchDocument>? _commands;
     private IReadOnlyList<SearchDocument> _windowCommands = [];
     private readonly Dictionary<string, FolderSearchSource> _plans = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FolderSearchSource> _memories = new(StringComparer.Ordinal);
     // The body of each SKILL.md as last read, by path: read again only when its length or its write time changes.
     private readonly Dictionary<string, (long Length, DateTime Written, string Body)> _skillBodies = new(StringComparer.Ordinal);
 
@@ -109,9 +110,54 @@ internal sealed class DesktopSearchSources
 
                 sources.Add(source);
             }
+
+            foreach (var (memScope, scopeId, scopeKey, dir) in _host.RuntimeService.MemoryStore.EnumerateExistingScopes())
+            {
+                var key = "memory:" + scopeKey;
+                if (!_memories.TryGetValue(key, out var source))
+                {
+                    source = MemoryOf(_host.RuntimeService.MemoryStore, memScope, scopeId, scopeKey, dir);
+                    _memories[key] = source;
+                }
+
+                sources.Add(source);
+            }
         }
 
         return sources;
+    }
+
+    internal static FolderSearchSource MemoryOf(
+        CodeAlta.Catalog.Memory.MemoryStore store,
+        CodeAlta.Catalog.Memory.MemoryScope scope,
+        string? scopeId,
+        string scopeKey,
+        string directory)
+    {
+        return new FolderSearchSource("memory:" + scopeKey,
+            [(directory, SearchKind.Memory, "memory")],
+            (path, _, _) =>
+            {
+                var record = store.TryReadForIndexing(path, scope, scopeId);
+                if (record is null) return null;
+                var body = string.IsNullOrWhiteSpace(record.Description)
+                    ? record.Body
+                    : record.Description + "\n\n" + record.Body;
+                return new SearchDocument(record.SearchRef, SearchKind.Memory, record.Name, body, record.Modified)
+                {
+                    SpaceId = scope == CodeAlta.Catalog.Memory.MemoryScope.Space ? scopeId : null,
+                    Extra = Extra(
+                        ("id", record.Id),
+                        ("scope", CodeAlta.Catalog.Memory.MemoryTaxonomy.FormatScope(scope)),
+                        ("scopeKey", scopeKey),
+                        ("memoryType", CodeAlta.Catalog.Memory.MemoryTaxonomy.FormatType(record.Type)),
+                        ("origin", CodeAlta.Catalog.Memory.MemoryTaxonomy.FormatOrigin(record.Origin)),
+                        ("description", record.Description)),
+                    EmbeddingTitle = string.IsNullOrWhiteSpace(record.Description)
+                        ? record.Name
+                        : record.Name + " · " + record.Description,
+                };
+            });
     }
 
     internal static FolderSearchSource PlansOf(SearchProjectInfo project)

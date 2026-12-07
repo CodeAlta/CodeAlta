@@ -585,6 +585,74 @@ internal static class AltaScriptAnnotations
         ["artifact inputs bind"] = new() { Required = ["ref", "slot", "provider"], Stdin = AltaStdinKind.None },
         ["artifact inputs update"] = new() { Required = ["ref", "slot"], Stdin = AltaStdinKind.None },
         ["artifact inputs detach"] = new() { Required = ["ref", "slot"], Stdin = AltaStdinKind.None },
+
+        ["memory list"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "user"),
+                ["type"] = AltaValue.Enum("user", "feedback", "project", "reference"),
+            },
+            Stdin = AltaStdinKind.None,
+            Result = "(MemoryItem | MemorySummary)[]",
+        },
+        ["memory read"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "user"),
+            },
+            Required = ["id"],
+            Stdin = AltaStdinKind.None,
+            Result = "MemoryRecord",
+        },
+        ["memory search"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "user"),
+                ["type"] = AltaValue.Enum("user", "feedback", "project", "reference"),
+                ["limit"] = AltaValue.Integer,
+            },
+            Required = ["query"],
+            Defaults = new Dictionary<string, string>(StringComparer.Ordinal) { ["limit"] = "10" },
+            Stdin = AltaStdinKind.None,
+            Result = "(MemorySearchHit | MemorySearchSummary)[]",
+        },
+        ["memory save"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "user"),
+                ["type"] = AltaValue.Enum("user", "feedback", "project", "reference"),
+            },
+            Required = ["type", "name", "description"],
+            Defaults = new Dictionary<string, string>(StringComparer.Ordinal) { ["scope"] = "project" },
+            Stdin = AltaStdinKind.Text,
+            StdinDescription = "Markdown body of the memory (in place of `body`).",
+            Result = "MemorySaved",
+        },
+        ["memory delete"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "user"),
+            },
+            Required = ["id"],
+            Stdin = AltaStdinKind.None,
+            Result = "MemoryDeleted",
+        },
+        ["memory promote"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["scope"] = AltaValue.Enum("project", "space", "user"),
+                ["target"] = AltaValue.Enum("agents", "claude", "alta-rule", "claude-rule"),
+            },
+            Required = ["id", "target"],
+            Stdin = AltaStdinKind.None,
+            Result = "MemoryPromotionPreview | MemoryPromoted",
+        },
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>The TypeScript declarations of the records.</summary>
@@ -1335,6 +1403,108 @@ internal static class AltaScriptAnnotations
           unknownAutomations?: string[];
           /** The command that takes the change back. */
           undo?: string;
+        }
+
+        type MemoryScope = "project" | "space" | "user";
+        type MemoryType = "user" | "feedback" | "project" | "reference";
+        type MemoryOrigin = "user" | "agent" | "extracted" | "imported";
+
+        interface MemoryItem extends AltaRecord {
+          type: "alta.memory.item";
+          id: string;
+          scope: MemoryScope;
+          scopeKey: string;
+          memoryType: MemoryType;
+          origin: MemoryOrigin;
+          bucket: "active" | "pending";
+          name: string;
+          description: string;
+          created: string;
+          ref: string;
+        }
+
+        interface MemorySummary extends AltaRecord {
+          type: "alta.memory.summary";
+          count: number;
+          bucket: "active" | "pending";
+          mode: string;
+          diagnosticCount: number;
+        }
+
+        interface MemoryRecord extends AltaRecord {
+          type: "alta.memory.record";
+          id: string;
+          scope: MemoryScope;
+          scopeKey: string;
+          memoryType: MemoryType;
+          origin: MemoryOrigin;
+          name: string;
+          description: string;
+          created: string;
+          body: string;
+          sourceSessions?: string[];
+          promotedTo?: string;
+          ref: string;
+        }
+
+        interface MemorySearchHit extends AltaRecord {
+          type: "alta.memory.search.hit";
+          rank: number;
+          id: string;
+          scope: MemoryScope;
+          scopeKey: string;
+          memoryType: MemoryType;
+          origin: MemoryOrigin;
+          name: string;
+          description: string;
+          snippet: string;
+          score: number;
+          next: string;
+        }
+
+        interface MemorySearchSummary extends AltaRecord {
+          type: "alta.memory.search.summary";
+          query: string;
+          count: number;
+        }
+
+        interface MemorySaved extends AltaRecord {
+          type: "alta.memory.saved";
+          id: string;
+          scope: MemoryScope;
+          scopeKey: string;
+          memoryType: MemoryType;
+          origin: MemoryOrigin;
+          name: string;
+          description: string;
+          pending: boolean;
+          ref: string;
+          note: string;
+        }
+
+        interface MemoryDeleted extends AltaRecord {
+          type: "alta.memory.deleted";
+          id: string;
+          scope?: MemoryScope;
+          trashed: boolean;
+        }
+
+        interface MemoryPromotionPreview extends AltaRecord {
+          type: "alta.memory.promotion_preview";
+          id: string;
+          applied: false;
+          targetPath: string;
+          baseHash?: string;
+          diff?: string;
+          note: string;
+        }
+
+        interface MemoryPromoted extends AltaRecord {
+          type: "alta.memory.promoted";
+          id: string;
+          applied: true;
+          targetPath: string;
+          diff?: string;
         }
         """;
 }

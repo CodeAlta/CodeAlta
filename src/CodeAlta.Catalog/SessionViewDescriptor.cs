@@ -174,6 +174,13 @@ public sealed class SessionViewDescriptor
     public bool? ReviewBeforeCommit { get; set; }
 
     /// <summary>
+    /// Gets or sets the CodeAlta Memory mode chosen for this session (<c>read_write</c>, <c>read_only</c>, or <c>off</c>),
+    /// or <see langword="null"/> when the session inherits the setting.
+    /// </summary>
+    [JsonPropertyName("memory_mode")]
+    public string? MemoryMode { get; set; }
+
+    /// <summary>
     /// Gets or sets the options of the session (<see cref="CodeAlta.Agent.AgentSessionOptions"/>), such as whether it can
     /// start sessions of its own; <see langword="null"/> for the defaults, every option on.
     /// </summary>

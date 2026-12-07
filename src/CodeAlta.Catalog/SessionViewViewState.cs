@@ -324,6 +324,46 @@ public sealed class SessionViewLocalState
     public bool? ReviewNoted { get; set; }
 
     /// <summary>
+    /// Gets or sets the session's CodeAlta Memory mode override (<c>read_write</c>, <c>read_only</c>, or <c>off</c>),
+    /// or <see langword="null"/> when inheriting settings.
+    /// </summary>
+    [JsonPropertyName("memory_mode")]
+    public string? MemoryMode { get; set; }
+
+    /// <summary>
+    /// Gets or sets the last memory mode communicated to the agent via a host-context note, or <see langword="null"/>
+    /// when none was sent yet.
+    /// </summary>
+    [JsonPropertyName("memory_mode_noted")]
+    public string? MemoryModeNoted { get; set; }
+
+    /// <summary>
+    /// Gets or sets the persisted bounded memory index snapshot captured when the session's current context window
+    /// started, keeping prompt caches byte-identical across turns and restarts until compaction.
+    /// </summary>
+    [JsonPropertyName("memory_index_snapshot")]
+    public string? MemoryIndexSnapshot { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether this session (or its forked parent) received untrusted external context (web/browser/non-allowlisted MCP).
+    /// Sticky once true.
+    /// </summary>
+    [JsonPropertyName("memory_tainted")]
+    public bool? MemoryTainted { get; set; }
+
+    /// <summary>
+    /// Gets or sets the journal message count / watermark last processed by background memory extraction.
+    /// </summary>
+    [JsonPropertyName("memory_extracted_messages")]
+    public int? LastExtractedMessageCount { get; set; }
+
+    /// <summary>
+    /// Gets or sets the memory IDs already injected by turn-level auto-recall in the current context window.
+    /// </summary>
+    [JsonPropertyName("memory_auto_recalled")]
+    public List<string>? AutoRecalledMemoryIds { get; set; }
+
+    /// <summary>
     /// Gets or sets the options of the session (<see cref="CodeAlta.Agent.AgentSessionOptions"/>), or <see langword="null"/>
     /// for the defaults, every option on. A journal written before the options existed has none.
     /// </summary>

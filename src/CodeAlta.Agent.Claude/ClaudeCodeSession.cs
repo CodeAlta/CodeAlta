@@ -532,7 +532,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             // Without a size the CLI runs the model as it does by default.
             request.ContextSize,
             _options.DisableClaudeMds,
-            DisableAutoMemory: false);
+            DisableAutoMemory: request.DisableNativeMemory);
         var permissionMode = ClaudeCodeLauncher.PermissionMode(NormalizePermissionMode(request.PermissionMode) ?? NormalizePermissionMode(_options.PermissionMode), key.WithoutShell);
         lock (_gate)
         {

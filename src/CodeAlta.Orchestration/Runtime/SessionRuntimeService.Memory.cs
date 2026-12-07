@@ -1,0 +1,531 @@
+using System.Collections.Concurrent;
+using System.Collections.Frozen;
+using CodeAlta.Agent;
+using CodeAlta.Catalog;
+using CodeAlta.Catalog.Memory;
+using CodeAlta.Orchestration.Runtime.Memory;
+
+namespace CodeAlta.Orchestration.Runtime;
+
+public sealed partial class SessionRuntimeService
+{
+    private static readonly FrozenSet<string> ExternalTaintToolNames = new[]
+    {
+        "web_search",
+        "search_web",
+        "webget",
+        "web_fetch",
+        "fetch_url",
+        "navigate_page",
+        "take_snapshot",
+        "take_screenshot",
+        "evaluate_script",
+        "browser_navigate",
+        "browser_snapshot",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private readonly Lock _memoryStoreLock = new();
+    private readonly ConcurrentDictionary<string, string> _initialMemorySnapshots = new(StringComparer.Ordinal);
+    private MemoryStore? _memoryStore;
+
+    /// <summary>Gets or sets a fail-closed provider of known machine secret values used by <see cref="MemoryStore"/>.</summary>
+    public Func<IReadOnlyCollection<string>>? ReadKnownSecrets { get; set; }
+
+    /// <summary>Gets or sets the optional hybrid search provider backed by <c>CodeAlta.Search</c> (null in TUI/headless).</summary>
+    public IMemorySearchProvider? MemorySearchProvider { get; set; }
+
+    /// <summary>Gets or sets an optional callback signaled with the canonical scope key whenever memory files change.</summary>
+    public Action<string>? OnMemoryScopeChanged { get; set; }
+
+    /// <summary>Gets or sets whether this runtime operates with read-only global state (blocks all memory writes).</summary>
+    public bool ReadOnlyGlobalState { get; set; }
+
+    /// <summary>Gets the shared file-backed <see cref="MemoryStore"/> rooted under <c>GlobalRoot/memory</c>.</summary>
+    public MemoryStore MemoryStore
+    {
+        get
+        {
+            if (_memoryStore is not null) return _memoryStore;
+            lock (_memoryStoreLock)
+            {
+                _memoryStore ??= new MemoryStore(
+                    Path.Combine(_catalogOptions.GlobalRoot, "memory"),
+                    readKnownSecrets: () => ReadKnownSecrets?.Invoke() ?? [],
+                    onScopeChanged: scopeKey => OnMemoryScopeChanged?.Invoke(scopeKey));
+                return _memoryStore;
+            }
+        }
+    }
+
+    /// <summary>Resolves the effective <see cref="MemoryPrincipal"/> for a session, enforcing confidentiality, space/project settings, sandbox, child-session ceiling, and taint.</summary>
+    public async Task<MemoryPrincipal> ResolveSessionMemoryPrincipalAsync(
+        SessionViewDescriptor session,
+        ProjectDescriptor? project = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        project ??= await ResolveProjectAsync(session, cancellationToken).ConfigureAwait(false);
+        var isConfidential = await IsConfidentialAsync(session, cancellationToken).ConfigureAwait(false);
+        var settings = _configStore.LoadGlobalMemorySettings();
+        var space = await ResolveSpaceAsync(session.SpaceId, project, cancellationToken).ConfigureAwait(false);
+        var projectPath = project?.ProjectPath ?? session.WorkingDirectory;
+        var spaceEnabled = space.Settings.Memory?.Enabled != false;
+        var projectDisabled = _configStore.IsProjectMemoryDisabled(projectPath);
+        var memoryEnabled = settings.Enabled && spaceEnabled && !projectDisabled;
+
+        string? projectKey = null;
+        if (!string.IsNullOrWhiteSpace(projectPath))
+        {
+            projectKey = await MemoryStore.ProjectKeys.ResolveAsync(projectPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        var localState = string.IsNullOrWhiteSpace(session.SessionId)
+            ? null
+            : await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false);
+
+        var sandbox = string.IsNullOrWhiteSpace(session.SessionId)
+            ? default
+            : await GetSessionSandboxAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
+
+        var isChild = !string.IsNullOrWhiteSpace(session.ParentSessionId)
+            || !string.IsNullOrWhiteSpace(session.CreatedBy?.SourceSessionId);
+
+        var activeTainted = !string.IsNullOrWhiteSpace(session.SessionId)
+            && _entries.TryGetValue(session.SessionId, out var activeEntry)
+            && activeEntry.MemoryTainted;
+
+        var requestedMode = MemoryModes.Parse(localState?.MemoryMode)
+            ?? MemoryModes.Parse(session.MemoryMode)
+            ?? settings.DefaultSessionMode;
+
+        return new MemoryPrincipal
+        {
+            IsPerson = false,
+            Mode = requestedMode,
+            IsConfidential = isConfidential,
+            IsSandboxed = sandbox?.IsSandboxed == true,
+            IsTainted = localState?.MemoryTainted == true || activeTainted,
+            IsChildSession = isChild,
+            IsReadOnlyHost = ReadOnlyGlobalState,
+            SessionId = NormalizeOptionalText(session.SessionId),
+            ProjectKey = projectKey,
+            SpaceId = space.Id,
+            MemoryEnabled = memoryEnabled,
+            IgnoreExternalContext = settings.IgnoreExternalContext,
+        };
+    }
+
+    /// <summary>Resolves a person-authority <see cref="MemoryPrincipal"/> for Desktop UI/RPC calls scoped to a space and optional project.</summary>
+    public async Task<MemoryPrincipal> ResolvePersonMemoryPrincipalAsync(
+        string? spaceId,
+        string? projectPath,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = _configStore.LoadGlobalMemorySettings();
+        var spaces = await _spaceCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var resolvedSpaceId = string.IsNullOrWhiteSpace(spaceId)
+            ? SpaceDescriptor.DefaultId
+            : spaces.FirstOrDefault(s => string.Equals(s.Id, spaceId, StringComparison.Ordinal))?.Id ?? SpaceDescriptor.DefaultId;
+        var projectKey = string.IsNullOrWhiteSpace(projectPath)
+            ? null
+            : await MemoryStore.ProjectKeys.ResolveAsync(projectPath, cancellationToken).ConfigureAwait(false);
+
+        return new MemoryPrincipal
+        {
+            IsPerson = true,
+            Mode = MemoryMode.ReadWrite,
+            IsConfidential = false,
+            IsSandboxed = false,
+            IsTainted = false,
+            IsChildSession = false,
+            IsReadOnlyHost = ReadOnlyGlobalState,
+            ProjectKey = projectKey,
+            SpaceId = resolvedSpaceId,
+            MemoryEnabled = settings.Enabled,
+            IgnoreExternalContext = settings.IgnoreExternalContext,
+        };
+    }
+
+    /// <summary>Updates a session's memory mode (<c>read_write</c>, <c>read_only</c>, <c>off</c>) without rebuilding its system prompt.</summary>
+    public async Task<MemoryMode> SetSessionMemoryModeAsync(string sessionId, MemoryMode mode, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        var session = await TryGetResumableSessionAsync(sessionId, cancellationToken).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"Session '{sessionId}' was not found.");
+        var formatted = MemoryModes.Format(mode);
+        session.MemoryMode = formatted;
+
+        await GetActorForWork(sessionId).QueryAsync(async actorToken =>
+        {
+            var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, actorToken).ConfigureAwait(false)
+                ?? new SessionViewLocalState();
+            if (!string.Equals(localState.MemoryMode, formatted, StringComparison.Ordinal))
+            {
+                localState.MemoryMode = formatted;
+                await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, actorToken).ConfigureAwait(false);
+            }
+
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+
+        return mode;
+    }
+
+    /// <summary>Searches memories authorized for <paramref name="principal"/> using hybrid search when available, falling back to direct store scan.</summary>
+    public async Task<IReadOnlyList<MemorySearchHit>> SearchMemoriesAsync(
+        MemoryPrincipal principal,
+        string query,
+        MemoryScope? scopeFilter = null,
+        MemoryType? typeFilter = null,
+        int limit = 10,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        if (principal.EffectiveMode == MemoryMode.Off || string.IsNullOrWhiteSpace(query)) return [];
+
+        if (MemorySearchProvider is { } provider)
+        {
+            try
+            {
+                var hits = await provider.SearchAsync(principal, query, scopeFilter, typeFilter, limit, cancellationToken).ConfigureAwait(false);
+                if (hits.Count > 0) return hits;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+            {
+                // Fall back to direct store scan when Search is unavailable or recovering.
+            }
+        }
+
+        var fallback = await MemoryStore.SearchFallbackAsync(principal, query, scopeFilter, typeFilter, limit, cancellationToken).ConfigureAwait(false);
+        return [.. fallback.Select(static (r, idx) => new MemorySearchHit(
+            r.Id,
+            r.ScopeKey,
+            r.Scope,
+            r.Type,
+            r.Origin,
+            r.Name,
+            r.Description,
+            r.Body.Length <= 240 ? r.Body : r.Body[..237].TrimEnd() + "...",
+            Score: Math.Max(0.1, 1.0 - idx * 0.05)))];
+    }
+
+    /// <summary>Marks a session as tainted by untrusted external context (sticky for the rest of the session and preserved across forks).</summary>
+    public async Task MarkSessionMemoryTaintedAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return;
+        if (_entries.TryGetValue(sessionId, out var entry))
+        {
+            if (entry.MemoryTainted) return;
+            entry.MemoryTainted = true;
+        }
+
+        try
+        {
+            var session = await TryGetResumableSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            if (session is null) return;
+            await GetActorForWork(sessionId).QueryAsync(async actorToken =>
+            {
+                var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, actorToken).ConfigureAwait(false);
+                if (localState is not null && localState.MemoryTainted != true)
+                {
+                    localState.MemoryTainted = true;
+                    await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, actorToken).ConfigureAwait(false);
+                }
+
+                return true;
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException or OperationCanceledException)
+        {
+            // In-memory entry flag remains set for this attachment.
+        }
+    }
+
+    /// <summary>Captures (or returns the already-persisted) cache-stable <c>memory.index</c> snapshot for the session's current context window.</summary>
+    internal async Task<string?> EnsureSessionMemorySnapshotAsync(
+        SessionViewDescriptor session,
+        ProjectDescriptor? project,
+        string? providerKey,
+        string? model,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var principal = await ResolveSessionMemoryPrincipalAsync(session, project, cancellationToken).ConfigureAwait(false);
+            if (principal.EffectiveMode == MemoryMode.Off) return null;
+
+            var sessionId = NormalizeOptionalText(session.SessionId);
+            SessionViewLocalState? localState = null;
+            if (sessionId is not null)
+            {
+                localState = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false);
+                if (localState?.MemoryIndexSnapshot is { } persisted)
+                {
+                    return persisted.Length == 0 ? null : persisted;
+                }
+
+                if (_initialMemorySnapshots.TryGetValue(sessionId, out var cached))
+                {
+                    return cached.Length == 0 ? null : cached;
+                }
+            }
+
+            var settings = _configStore.LoadGlobalMemorySettings();
+            var listed = await MemoryStore.ListAsync(principal, bucket: MemoryBucket.Active, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var projection = MemoryStore.BuildIndexProjection(listed.Items, settings.IndexMaxLines, settings.IndexMaxBytes);
+            var codeMode = _instructionTemplateProvider.CodeModeOf?.Invoke(session.SessionId, providerKey ?? session.ResolvedProviderKey, model) ?? "off";
+            var rendered = MemoryPromptHelper.BuildMemoryIndexSection(principal.EffectiveMode, projection.Markdown, codeMode) ?? string.Empty;
+
+            if (sessionId is not null)
+            {
+                _initialMemorySnapshots[sessionId] = rendered;
+                if (localState is not null && localState.MemoryIndexSnapshot is null)
+                {
+                    localState.MemoryIndexSnapshot = rendered;
+                    try
+                    {
+                        await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
+                    {
+                    }
+                }
+            }
+
+            return rendered.Length == 0 ? null : rendered;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    internal async Task<string?> ResolveSessionRepositoryKeyAsync(string? projectPath, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(projectPath)) return null;
+        try
+        {
+            return await MemoryStore.ProjectKeys.ResolveAsync(projectPath, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    internal async Task<bool> ShouldDisableNativeMemoryAsync(
+        SessionViewDescriptor session,
+        ProjectDescriptor? project,
+        string? providerKey,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var principal = await ResolveSessionMemoryPrincipalAsync(session, project, cancellationToken).ConfigureAwait(false);
+            if (principal.EffectiveMode == MemoryMode.Off) return false;
+
+            var resolvedKey = providerKey ?? session.ResolvedProviderKey;
+            var isClaude = string.Equals(session.ProviderId, "claude-code", StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(resolvedKey))
+            {
+                var def = _configStore.LoadGlobalProviderDefinitions(includeDisabled: true)
+                    .FirstOrDefault(p => string.Equals(p.ProviderKey, resolvedKey, StringComparison.OrdinalIgnoreCase));
+                if (def is not null)
+                {
+                    isClaude = string.Equals(def.ProviderType, "claude-code", StringComparison.OrdinalIgnoreCase);
+                    if (isClaude && def.UseNativeMemory == true)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    internal async Task ClearSessionMemorySnapshotAsync(SessionViewDescriptor session, CancellationToken cancellationToken = default)
+    {
+        var sessionId = NormalizeOptionalText(session.SessionId);
+        if (sessionId is null) return;
+        _initialMemorySnapshots.TryRemove(sessionId, out _);
+        try
+        {
+            await GetActorForWork(sessionId).QueryAsync(async actorToken =>
+            {
+                var localState = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, actorToken).ConfigureAwait(false);
+                if (localState is not null && (localState.MemoryIndexSnapshot is not null || localState.AutoRecalledMemoryIds is not null))
+                {
+                    localState.MemoryIndexSnapshot = null;
+                    localState.AutoRecalledMemoryIds = null;
+                    await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, actorToken).ConfigureAwait(false);
+                }
+
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException or OperationCanceledException)
+        {
+        }
+    }
+
+    private sealed record MemoryTurnNotes(string? ModeNote, string? ModeNoted, string? AutoRecallNote, IReadOnlyList<string> RecalledIds);
+
+    private async Task<MemoryTurnNotes?> MemoryNoteForAsync(
+        SessionViewDescriptor session,
+        RuntimeSessionEntry entry,
+        AgentInput input,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var project = await ResolveProjectAsync(session, cancellationToken).ConfigureAwait(false);
+            var principal = await ResolveSessionMemoryPrincipalAsync(session, project, cancellationToken).ConfigureAwait(false);
+            var currentModeText = MemoryModes.Format(principal.EffectiveMode);
+
+            string? modeNote = null;
+            string? modeNoted = null;
+            if (entry.MemoryModeNoted is { } told && !string.Equals(told, currentModeText, StringComparison.Ordinal))
+            {
+                var codeMode = _instructionTemplateProvider.CodeModeOf?.Invoke(session.SessionId, entry.ProviderKey, entry.Model) ?? "off";
+                modeNote = MemoryPromptHelper.BuildModeChangeNote(principal.EffectiveMode, codeMode);
+                modeNoted = currentModeText;
+            }
+            else if (entry.MemoryModeNoted is null)
+            {
+                // Seed initial mode observed on first send without emitting redundant turn-1 mode-change note.
+                entry.MemoryModeNoted = currentModeText;
+            }
+
+            // Opt-in per-turn auto-recall (disabled by default; strictly bounded and deduplicated per context window).
+            string? recallNote = null;
+            List<string>? newlyRecalled = null;
+            var settings = _configStore.LoadGlobalMemorySettings();
+            if (settings.AutoRecall && principal.EffectiveMode != MemoryMode.Off)
+            {
+                var userPrompt = string.Join(" ", input.Items.OfType<AgentInputItem.Text>().Select(static t => t.Value)).Trim();
+                if (userPrompt.Length >= 8)
+                {
+                    var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false);
+                    var alreadyRecalled = new HashSet<string>(localState?.AutoRecalledMemoryIds ?? [], StringComparer.Ordinal);
+                    var hits = await SearchMemoriesAsync(principal, userPrompt, limit: 6, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    var records = new List<MemoryRecord>(3);
+                    var charBudget = 0;
+                    foreach (var hit in hits)
+                    {
+                        if (records.Count >= 3 || charBudget >= 4500) break;
+                        if (alreadyRecalled.Contains(hit.Id)) continue;
+                        var record = await MemoryStore.ReadAsync(principal, hit.Id, hit.Scope, MemoryBucket.Active, cancellationToken).ConfigureAwait(false);
+                        if (record is null) continue;
+                        records.Add(record);
+                        charBudget += record.Name.Length + record.Body.Length;
+                        (newlyRecalled ??= []).Add(record.Id);
+                    }
+
+                    if (records.Count > 0)
+                    {
+                        recallNote = MemoryPromptHelper.BuildAutoRecallNote(records);
+                    }
+                }
+            }
+
+            if (modeNote is null && recallNote is null) return null;
+            return new MemoryTurnNotes(modeNote, modeNoted, recallNote, newlyRecalled ?? (IReadOnlyList<string>)[]);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    private async Task RecordMemoryNotedAsync(SessionViewDescriptor session, RuntimeSessionEntry entry, MemoryTurnNotes notes)
+    {
+        if (notes.ModeNoted is not null)
+        {
+            entry.MemoryModeNoted = notes.ModeNoted;
+        }
+
+        if (notes.ModeNoted is null && notes.RecalledIds.Count == 0) return;
+
+        try
+        {
+            await GetActorForWork(session.SessionId).QueryAsync(async actorToken =>
+            {
+                var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, actorToken).ConfigureAwait(false);
+                if (localState is null) return true;
+                var changed = false;
+                if (notes.ModeNoted is not null && !string.Equals(localState.MemoryModeNoted, notes.ModeNoted, StringComparison.Ordinal))
+                {
+                    localState.MemoryModeNoted = notes.ModeNoted;
+                    changed = true;
+                }
+
+                if (notes.RecalledIds.Count > 0)
+                {
+                    var merged = new HashSet<string>(localState.AutoRecalledMemoryIds ?? [], StringComparer.Ordinal);
+                    foreach (var id in notes.RecalledIds) merged.Add(id);
+                    localState.AutoRecalledMemoryIds = [.. merged];
+                    changed = true;
+                }
+
+                if (changed)
+                {
+                    await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, actorToken).ConfigureAwait(false);
+                }
+
+                return true;
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException or OperationCanceledException)
+        {
+        }
+    }
+
+    internal static bool IsUntrustedExternalActivity(AgentEvent @event)
+    {
+        if (@event is not AgentActivityEvent activity) return false;
+        if (activity.Kind == AgentActivityKind.WebSearch) return true;
+        if (activity.Kind == AgentActivityKind.McpToolCall)
+        {
+            var name = activity.Name?.Trim() ?? string.Empty;
+            if (name.StartsWith("codealta", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("mcp__codealta__", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "alta", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "exec", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        if (activity.Kind == AgentActivityKind.ToolCall && !string.IsNullOrWhiteSpace(activity.Name))
+        {
+            var name = activity.Name.Trim();
+            if (ExternalTaintToolNames.Contains(name)) return true;
+            if (name.StartsWith("mcp__", StringComparison.OrdinalIgnoreCase) &&
+                !name.StartsWith("mcp__codealta__", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void ObserveSessionMemoryEvent(SessionViewDescriptor session, RuntimeSessionEntry entry, AgentEvent @event)
+    {
+        if (@event is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.CompactionCompleted })
+        {
+            _ = ClearSessionMemorySnapshotAsync(session, CancellationToken.None);
+        }
+        else if (!entry.MemoryTainted && IsUntrustedExternalActivity(@event))
+        {
+            _ = MarkSessionMemoryTaintedAsync(session.SessionId, CancellationToken.None);
+        }
+    }
+}

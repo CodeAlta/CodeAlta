@@ -577,7 +577,7 @@ public sealed partial class SearchIndexStore
         => ExecuteAsync(connection, "PRAGMA cache_size = -65536", cancellationToken);
 
     private const string VectorRowSelect = """
-        SELECT c.id, i.kind, i.role, i.at, i.space_id, i.project_id, i.session_id, v.scale, v.code
+        SELECT c.id, i.kind, i.role, i.at, i.space_id, i.project_id, i.session_id, v.scale, v.code, i.ref
         FROM search_chunk c JOIN search_item i ON i.id = c.item_id
         JOIN search_vector v ON v.set_id = $set AND v.embed_hash = c.embed_hash
         """;
@@ -593,8 +593,12 @@ public sealed partial class SearchIndexStore
             // A code of another width cannot be compared: it is left out (a damaged row).
             if (reader.GetBytes(8, 0, null, 0, 0) != dimensions) continue;
             reader.GetBytes(8, 0, bytes, 0, dimensions);
-            var info = new SearchVectorRowInfo((SearchKind)reader.GetInt32(1), (SearchRole)reader.GetInt32(2), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)),
-                reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6));
+            var kind = (SearchKind)reader.GetInt32(1);
+            var memoryScope = kind == SearchKind.Memory && !reader.IsDBNull(9)
+                ? CodeAlta.Catalog.Memory.MemoryTaxonomy.TryExtractScopeKeyFromRef(reader.GetString(9))
+                : null;
+            var info = new SearchVectorRowInfo(kind, (SearchRole)reader.GetInt32(2), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)),
+                reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6), memoryScope);
             if ((byte)info.Kind is 0 or >= 64) continue;
             add(reader.GetInt64(0), MemoryMarshal.Cast<byte, sbyte>(bytes.AsSpan()), (float)reader.GetDouble(7), info);
         }
@@ -604,7 +608,7 @@ public sealed partial class SearchIndexStore
     // CROSS JOIN keeps in that order: written as a filter of the rows (`c.id IN (…) OR c.embed_hash IN (…)`), SQLite walks
     // every vector of the set, the whole of their codes, to find the few that changed.
     internal const string VectorChangeRowsSelect = """
-        SELECT c.id, i.kind, i.role, i.at, i.space_id, i.project_id, i.session_id, v.scale, v.code
+        SELECT c.id, i.kind, i.role, i.at, i.space_id, i.project_id, i.session_id, v.scale, v.code, i.ref
         FROM (SELECT chunk_id AS id FROM search_change WHERE seq > $since AND seq <= $last AND chunk_id IS NOT NULL
               UNION
               SELECT h_chunk.id FROM search_change h JOIN search_chunk h_chunk ON h_chunk.embed_hash = h.embed_hash

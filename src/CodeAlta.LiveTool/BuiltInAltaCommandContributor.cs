@@ -166,6 +166,10 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         yield return CreateAskCommand(context.Invocation);
         yield return CreateNotesCommand(context.Invocation, "notes");
         yield return CreateNotesCommand(context.Invocation, "note");
+        if (context.Invocation.Services.Get<SessionRuntimeService>() is not null)
+        {
+            yield return CreateMemoryCommand(context.Invocation);
+        }
         yield return CreateProjectCommand(context.Invocation);
         // The spaces that group the projects, in a host that keeps them.
         if (context.Invocation.Services.Get<SpaceCatalog>() is not null)
@@ -355,6 +359,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var secrets = context.Services.Get<ProjectCatalog>() is not null;
         var llama = context.Services.Get<IAltaModelServers>() is not null;
         var policies = new List<AltaCommandPolicy>(Policies);
+        if (context.Services.Get<SessionRuntimeService>() is not null) policies.AddRange(MemoryPolicies);
         if (spaces) policies.AddRange(SpacePolicies);
         if (spaces) policies.AddRange(LabelPolicies);
         if (context.Services.Get<CodeAlta.Artifacts.ArtifactService>() is not null) policies.AddRange(ArtifactPolicies);

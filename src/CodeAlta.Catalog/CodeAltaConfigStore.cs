@@ -2033,6 +2033,48 @@ public sealed partial class CodeAltaConfigStore
         }
     }
 
+    /// <summary>Reads global CodeAlta Memory settings (<c>[memory]</c>) from the user's configuration file.</summary>
+    public Memory.MemorySettings LoadGlobalMemorySettings()
+    {
+        try
+        {
+            return Memory.MemorySettings.FromDocument(ReadSharedGlobalDocument().Memory);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
+        {
+            return Memory.MemorySettings.Default;
+        }
+    }
+
+    /// <summary>Saves global CodeAlta Memory settings (<c>[memory]</c>) to the user's configuration file.</summary>
+    public void SaveGlobalMemorySettings(Memory.MemorySettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ThrowIfReadOnly();
+        UpdateGlobal(() =>
+        {
+            using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
+            var document = LoadDocument(_options.ConfigPath);
+            NormalizeDocument(document);
+            document.Memory = settings.ToDocument();
+            SaveDocument(_options.ConfigPath, document);
+        });
+    }
+
+    /// <summary>Returns whether a project's own <c>.alta/config.toml</c> explicitly disables memory (<c>[memory] enabled = false</c>).</summary>
+    public bool IsProjectMemoryDisabled(string? projectRoot)
+    {
+        if (string.IsNullOrWhiteSpace(projectRoot)) return false;
+        try
+        {
+            return ReadEffectiveProjectDocument(projectRoot).Memory?.Enabled == false;
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Persists how agents say that CodeAlta took part in what they write. The defaults are not written: a switch
     /// that is on, a text that is empty or the one of CodeAlta.

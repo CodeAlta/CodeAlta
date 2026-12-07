@@ -172,7 +172,7 @@ public sealed class CodeAltaConfigDocumentCopyTests
                 return dictionary;
             }
 
-            if (type.IsClass && type.Namespace == typeof(CodeAltaConfigDocument).Namespace) return Fill(type, path);
+            if (type.IsClass && (type.Namespace == typeof(CodeAltaConfigDocument).Namespace || type == typeof(CodeAlta.Catalog.Memory.CodeAltaMemorySettingsDocument))) return Fill(type, path);
             Assert.Fail($"{path}: the test does not know how to fill a {type}; teach it, and the copy, that type.");
             return null!;
         }

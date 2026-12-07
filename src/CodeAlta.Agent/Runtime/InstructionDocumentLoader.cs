@@ -3,6 +3,7 @@ using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Security;
 
 namespace CodeAlta.Agent.Runtime;
 
@@ -27,6 +28,41 @@ public sealed record InstructionSourceReceipt(
 /// <param name="Path">Optional offending path.</param>
 public sealed record InstructionDocumentDiagnostic(string Code, string Message, string? Path);
 
+/// <summary>Outcome of opening, validating, and reading an instruction or import file from a single file handle.</summary>
+internal enum SafeFileReadStatus
+{
+    Ok,
+    NotFound,
+    NetworkOrDevice,
+    ProtectedFile,
+    OutsideRoot,
+    TooLarge,
+    Binary,
+    Unresolvable,
+    IoError,
+}
+
+/// <summary>Result of a handle-verified bounded text file read.</summary>
+internal sealed record SafeFileReadResult(
+    SafeFileReadStatus Status,
+    string? Text = null,
+    string? PhysicalPath = null,
+    int RawBytes = 0,
+    Exception? Error = null);
+
+/// <summary>Shared mutable state carried across all <c>@import</c> expansions in one prompt build.</summary>
+internal sealed class InstructionImportState
+{
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
+    /// <summary>Canonical physical paths already included in this prompt build (diamond deduplication).</summary>
+    public HashSet<string> IncludedPhysicalPaths { get; } = new(PathComparer);
+
+    /// <summary>Total imported files expanded across all instruction sources in this prompt build.</summary>
+    public int ImportedCount { get; set; }
+}
+
 /// <summary>Policy governing safe <c>@import</c> expansion inside instruction documents.</summary>
 public sealed class InstructionImportPolicy
 {
@@ -50,6 +86,9 @@ public sealed class InstructionImportPolicy
 
     /// <summary>Gets the user profile root used for <c>~/</c> expansion.</summary>
     public string? UserProfileRoot { get; init; }
+
+    /// <summary>Gets the user CodeAlta root (e.g. <c>~/.alta</c>), guarded by <see cref="SensitivePathPolicy"/>.</summary>
+    public string? UserCodeAltaRoot { get; init; }
 
     /// <summary>Gets the canonical physical project/worktree roots within which repository imports are allowed.</summary>
     public IReadOnlyList<string> AllowedRepoRoots { get; init; } = [];
@@ -90,24 +129,30 @@ public sealed record DiscoveredScopedRule(string Path, string Patterns, string S
 
 /// <summary>
 /// Pure, provider-neutral processor for instruction documents: HTML comment stripping, safe <c>@import</c> expansion,
-/// unified recursive rule discovery, and UTF-8 line-boundary budgeting.
+/// unified recursive rule discovery, handle-verified bounded file reads, and UTF-8 line-boundary budgeting.
 /// </summary>
 public static class InstructionDocumentLoader
 {
     /// <summary>Maximum scoped or eager rules loaded per prompt.</summary>
     public const int MaximumRules = 50;
 
+    /// <summary>Maximum filesystem entries visited during rule tree traversal before stopping.</summary>
+    public const int MaximumVisitedRuleEntries = 2048;
+
     /// <summary>Maximum raw size of a single rule file (256 KiB).</summary>
     public const int MaximumRuleFileBytes = 256 * 1024;
+
+    /// <summary>Maximum raw size of a single top-level instruction file (2 MiB).</summary>
+    public const int MaximumTopLevelInstructionBytes = 2 * 1024 * 1024;
 
     /// <summary>Warning threshold when aggregate instruction bytes exceed this value with no hard cap.</summary>
     public const int AggregateWarningBytes = 128 * 1024;
 
     private static readonly StringComparison PathComparison =
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
     private static readonly StringComparer PathComparer =
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
     private static readonly FrozenSet<string> KnownTextImportExtensions = new[]
     {
@@ -119,20 +164,9 @@ public static class InstructionDocumentLoader
         ".css", ".scss", ".less", ".html", ".htm", ".svg",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly FrozenSet<string> ProtectedImportFileNames = new[]
-    {
-        ".env", ".npmrc", ".netrc", ".pypirc", "credentials.json", "secrets.json", "secrets.toml",
-        "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
-    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
-
-    private static readonly FrozenSet<string> ProtectedImportExtensions = new[]
-    {
-        ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore",
-    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
-
     /// <summary>
-    /// Strips HTML comments (<c>&lt;!-- ... --&gt;</c>) outside fenced code blocks and inline backtick spans.
-    /// Unclosed comments are left untouched to avoid silently dropping trailing instructions.
+    /// Strips HTML comments (<c>&lt;!-- ... --&gt;</c>) outside fenced code blocks and matched inline backtick spans.
+    /// Unclosed comments and unmatched backticks are left untouched so trailing instructions are never poisoned.
     /// </summary>
     /// <param name="text">Instruction markdown text.</param>
     /// <returns>The text with comments removed.</returns>
@@ -149,12 +183,10 @@ public static class InstructionDocumentLoader
         var atLineStart = true;
         char? fenceChar = null;
         var fenceLen = 0;
-        var inlineBackticks = 0;
 
         while (i < text.Length)
         {
-            // Check for fenced code block open/close at line start (when not in inline code).
-            if (atLineStart && inlineBackticks == 0 && TryMatchFence(text, i, out var leadEnd, out var matchedChar, out var matchedCount, out var lineEnd))
+            if (atLineStart && TryMatchFence(text, i, out var leadEnd, out var matchedChar, out var matchedCount, out var lineEnd))
             {
                 if (fenceChar is null)
                 {
@@ -185,32 +217,42 @@ public static class InstructionDocumentLoader
                 continue;
             }
 
+            // Backslash escape outside code spans: emit literally so `\` followed by `` ` `` does not open a code span.
+            if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] == '`')
+            {
+                result.Append(text, i, 2);
+                i += 2;
+                atLineStart = false;
+                continue;
+            }
+
             if (text[i] == '`')
             {
                 var runStart = i;
                 while (i < text.Length && text[i] == '`') i++;
                 var runLen = i - runStart;
-                if (inlineBackticks == 0)
+                if (TryFindMatchingInlineCodeClose(text, i, runLen, out var closeEnd))
                 {
-                    inlineBackticks = runLen;
+                    result.Append(text, runStart, closeEnd - runStart);
+                    atLineStart = text[closeEnd - 1] == '\n';
+                    i = closeEnd;
                 }
-                else if (inlineBackticks == runLen)
+                else
                 {
-                    inlineBackticks = 0;
+                    // Unmatched backtick run: emit literally without entering code-span mode.
+                    result.Append(text, runStart, runLen);
+                    atLineStart = false;
                 }
 
-                result.Append(text, runStart, runLen);
-                atLineStart = false;
                 continue;
             }
 
-            if (inlineBackticks == 0 && i + 3 < text.Length && text[i] == '<' && text[i + 1] == '!' && text[i + 2] == '-' && text[i + 3] == '-')
+            if (i + 3 < text.Length && text[i] == '<' && text[i + 1] == '!' && text[i + 2] == '-' && text[i + 3] == '-')
             {
                 var close = text.IndexOf("-->", i + 4, StringComparison.Ordinal);
                 if (close >= 0)
                 {
                     var afterClose = close + 3;
-                    // If the comment occupied its own line(s), also swallow the single trailing newline so we don't leave ghost blank lines.
                     if (atLineStart && afterClose < text.Length)
                     {
                         if (text[afterClose] == '\r' && afterClose + 1 < text.Length && text[afterClose + 1] == '\n')
@@ -237,8 +279,165 @@ public static class InstructionDocumentLoader
     }
 
     /// <summary>
+    /// Opens <paramref name="logicalPath"/> once, validates the kernel-resolved physical path of the opened handle
+    /// against containment and <see cref="SensitivePathPolicy"/>, enforces <paramref name="maxBytes"/> while
+    /// streaming from that same handle, rejects binary files, and decodes UTF-8 text.
+    /// </summary>
+    internal static SafeFileReadResult TryReadSafeTextFile(
+        string logicalPath,
+        IReadOnlyList<string>? resolvedAllowedRoots,
+        IReadOnlyList<string>? resolvedApprovedRoots,
+        bool requireContainment,
+        int maxBytes,
+        string? userCodeAltaRoot,
+        bool checkProtectedPolicy = true)
+    {
+        if (string.IsNullOrWhiteSpace(logicalPath))
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.NotFound);
+        }
+
+        if (IsNetworkOrDevicePath(logicalPath))
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.NetworkOrDevice);
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(logicalPath));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.Unresolvable, Error: ex);
+        }
+
+        if (IsNetworkOrDevicePath(fullPath))
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.NetworkOrDevice);
+        }
+
+        if (checkProtectedPolicy && SensitivePathPolicy.IsProtectedInstructionPath(fullPath, userCodeAltaRoot))
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.ProtectedFile);
+        }
+
+        // Pre-open physical resolution: never even open a symlink pointing to a network/device/protected/outside file.
+        if (!TryResolvePhysical(fullPath, out var prePhysical))
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.Unresolvable);
+        }
+
+        if (IsNetworkOrDevicePath(prePhysical))
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.NetworkOrDevice, PhysicalPath: prePhysical);
+        }
+
+        if (checkProtectedPolicy && SensitivePathPolicy.IsProtectedInstructionPath(prePhysical, userCodeAltaRoot))
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.ProtectedFile, PhysicalPath: prePhysical);
+        }
+
+        if (requireContainment && !IsAllowedByRoots(prePhysical, resolvedAllowedRoots, resolvedApprovedRoots))
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.OutsideRoot, PhysicalPath: prePhysical);
+        }
+
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.NotFound, PhysicalPath: prePhysical);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return new SafeFileReadResult(SafeFileReadStatus.IoError, PhysicalPath: prePhysical, Error: ex);
+        }
+
+        using (stream)
+        {
+            // Validate the exact file opened by the OS kernel handle to prevent symlink-swap TOCTOU.
+            string openedPhysical;
+            try
+            {
+                var handlePath = PhysicalPath.PathOf(stream.SafeFileHandle);
+                openedPhysical = !string.IsNullOrWhiteSpace(handlePath)
+                    ? Path.TrimEndingDirectorySeparator(handlePath)
+                    : prePhysical;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new SafeFileReadResult(SafeFileReadStatus.Unresolvable, Error: ex);
+            }
+
+            if (IsNetworkOrDevicePath(openedPhysical))
+            {
+                return new SafeFileReadResult(SafeFileReadStatus.NetworkOrDevice, PhysicalPath: openedPhysical);
+            }
+
+            if (checkProtectedPolicy && SensitivePathPolicy.IsProtectedInstructionPath(openedPhysical, userCodeAltaRoot))
+            {
+                return new SafeFileReadResult(SafeFileReadStatus.ProtectedFile, PhysicalPath: openedPhysical);
+            }
+
+            if (requireContainment && !IsAllowedByRoots(openedPhysical, resolvedAllowedRoots, resolvedApprovedRoots))
+            {
+                return new SafeFileReadResult(SafeFileReadStatus.OutsideRoot, PhysicalPath: openedPhysical);
+            }
+
+            try
+            {
+                if (stream.CanSeek && stream.Length > maxBytes)
+                {
+                    return new SafeFileReadResult(SafeFileReadStatus.TooLarge, PhysicalPath: openedPhysical, RawBytes: (int)Math.Min(stream.Length, int.MaxValue));
+                }
+
+                using var ms = new MemoryStream();
+                var buffer = new byte[Math.Min(8192, Math.Max(1024, maxBytes + 1))];
+                var totalRead = 0;
+                while (true)
+                {
+                    var remainingAllowance = (maxBytes + 1) - totalRead;
+                    if (remainingAllowance <= 0)
+                    {
+                        return new SafeFileReadResult(SafeFileReadStatus.TooLarge, PhysicalPath: openedPhysical, RawBytes: totalRead);
+                    }
+
+                    var read = stream.Read(buffer, 0, Math.Min(buffer.Length, remainingAllowance));
+                    if (read == 0) break;
+
+                    // Reject binary files immediately on NUL byte detection.
+                    if (buffer.AsSpan(0, read).Contains((byte)0))
+                    {
+                        return new SafeFileReadResult(SafeFileReadStatus.Binary, PhysicalPath: openedPhysical, RawBytes: totalRead + read);
+                    }
+
+                    totalRead += read;
+                    if (totalRead > maxBytes)
+                    {
+                        return new SafeFileReadResult(SafeFileReadStatus.TooLarge, PhysicalPath: openedPhysical, RawBytes: totalRead);
+                    }
+
+                    ms.Write(buffer, 0, read);
+                }
+
+                var bytes = ms.ToArray();
+                var text = DecodeUtf8StripBom(bytes);
+                return new SafeFileReadResult(SafeFileReadStatus.Ok, Text: text, PhysicalPath: openedPhysical, RawBytes: bytes.Length);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                return new SafeFileReadResult(SafeFileReadStatus.IoError, PhysicalPath: openedPhysical, Error: ex);
+            }
+        }
+    }
+
+    /// <summary>
     /// Expands safe <c>@path</c> directives inside <paramref name="content"/> while enforcing recursion depth,
-    /// cycle detection, physical-path containment, protected-file denylist, and file-count caps.
+    /// cycle detection, physical-path containment, protected-file denylist, and prompt-wide file-count caps.
     /// </summary>
     internal static string ExpandImports(
         string filePath,
@@ -249,7 +448,7 @@ public static class InstructionDocumentLoader
         Func<string, string> displayPathFormatter,
         List<InstructionDocumentDiagnostic> diagnostics,
         List<InstructionSourceReceipt> receipts,
-        HashSet<string>? includedPhysicalPaths = null)
+        InstructionImportState? state = null)
     {
         ArgumentNullException.ThrowIfNull(filePath);
         ArgumentNullException.ThrowIfNull(content);
@@ -263,26 +462,26 @@ public static class InstructionDocumentLoader
 
         var resolvedAllowedRoots = ResolveRoots(policy.AllowedRepoRoots);
         var resolvedApprovedExternal = ResolveRoots(policy.ApprovedExternalImports);
+        var resolvedUserConfigRoots = ResolveUserConfigRoots(policy);
         var activeStack = new HashSet<string>(PathComparer);
-        var included = includedPhysicalPaths ?? new HashSet<string>(PathComparer);
+        var importState = state ?? new InstructionImportState();
         if (TryResolvePhysical(filePath, out var rootPhysical))
         {
             activeStack.Add(rootPhysical);
-            included.Add(rootPhysical);
+            importState.IncludedPhysicalPaths.Add(rootPhysical);
         }
 
-        var importedCount = 0;
         return ExpandRecursive(
             filePath,
             content,
-            originIsUserFile,
+            declaringFileIsUserOwned: originIsUserFile,
             depth: 0,
             policy,
             resolvedAllowedRoots,
             resolvedApprovedExternal,
+            resolvedUserConfigRoots,
             activeStack,
-            included,
-            ref importedCount,
+            importState,
             reader,
             displayPathFormatter,
             diagnostics,
@@ -290,8 +489,9 @@ public static class InstructionDocumentLoader
     }
 
     /// <summary>
-    /// Discovers rules across <c>.alta/rules</c>, <c>.claude/rules</c>, and <c>.github/instructions</c> recursively,
-    /// applying physical containment, size, symlink, exclusion, and glob validation guards uniformly.
+    /// Discovers rules across <c>.alta/rules</c>, <c>.claude/rules</c>, and <c>.github/instructions</c> using a bounded
+    /// iterative directory walk that rejects symlinked/junctioned directories before descending and enforces
+    /// handle-verified physical containment, size, exclusion, and glob validation guards uniformly.
     /// </summary>
     internal static DiscoveredRuleSet DiscoverRules(
         IReadOnlyList<string> roots,
@@ -299,7 +499,8 @@ public static class InstructionDocumentLoader
         Func<string, (Dictionary<string, string> Frontmatter, string Body)> parseFrontmatter,
         AgentInstructionFileReader reader,
         Func<string, string> displayPathFormatter,
-        List<InstructionSourceReceipt> receipts)
+        List<InstructionSourceReceipt> receipts,
+        string? userCodeAltaRoot = null)
     {
         ArgumentNullException.ThrowIfNull(roots);
         ArgumentNullException.ThrowIfNull(parseFrontmatter);
@@ -310,16 +511,16 @@ public static class InstructionDocumentLoader
         var seenPhysical = new HashSet<string>(PathComparer);
 
         var specs = excludeClaudeFiles
-            ? new (string Subdir, string Pattern, string Label, bool AllowEager, bool IsClaude)[]
+            ? new (string Subdir, string Suffix, string Label, bool AllowEager)[]
             {
-                (Path.Combine(".alta", "rules"), "*.md", ".alta/rules", true, false),
-                (Path.Combine(".github", "instructions"), "*.instructions.md", ".github/instructions", false, false),
+                (Path.Combine(".alta", "rules"), ".md", ".alta/rules", true),
+                (Path.Combine(".github", "instructions"), ".instructions.md", ".github/instructions", false),
             }
-            : new (string Subdir, string Pattern, string Label, bool AllowEager, bool IsClaude)[]
+            : new (string Subdir, string Suffix, string Label, bool AllowEager)[]
             {
-                (Path.Combine(".alta", "rules"), "*.md", ".alta/rules", true, false),
-                (Path.Combine(".claude", "rules"), "*.md", ".claude/rules", true, true),
-                (Path.Combine(".github", "instructions"), "*.instructions.md", ".github/instructions", false, false),
+                (Path.Combine(".alta", "rules"), ".md", ".alta/rules", true),
+                (Path.Combine(".claude", "rules"), ".md", ".claude/rules", true),
+                (Path.Combine(".github", "instructions"), ".instructions.md", ".github/instructions", false),
             };
 
         foreach (var root in roots)
@@ -327,96 +528,102 @@ public static class InstructionDocumentLoader
             if (string.IsNullOrWhiteSpace(root)) continue;
             if (!TryResolvePhysical(root, out var physicalRoot)) continue;
 
-            // When Claude files are delegated to Claude CLI natively, still record delegated receipts if `.claude/rules` has files.
             if (excludeClaudeFiles)
             {
                 RecordDelegatedClaudeRules(root, physicalRoot, displayPathFormatter, receipts);
             }
 
-            foreach (var (subdir, pattern, label, allowEager, _) in specs)
+            var rootAllowed = new[] { physicalRoot };
+            foreach (var (subdir, suffix, label, allowEager) in specs)
             {
                 var folder = Path.Combine(root, subdir);
-                string[] candidates;
-                try
+                if (!Directory.Exists(folder)) continue;
+
+                var candidates = EnumerateSafeFilesBounded(
+                    folder,
+                    physicalRoot,
+                    suffix,
+                    MaximumVisitedRuleEntries,
+                    MaximumRules * 2,
+                    reader,
+                    displayPathFormatter,
+                    receipts,
+                    recordBlockedReceipts: true);
+
+                foreach (var file in candidates)
                 {
-                    if (!Directory.Exists(folder)) continue;
-                    // Reject symlinked rule directories escaping the root.
-                    if (!TryResolvePhysical(folder, out var physicalFolder) || !IsPathInside(physicalFolder, physicalRoot))
+                    if (scoped.Count >= MaximumRules && eager.Count >= MaximumRules) break;
+                    var info = new FileInfo(file);
+                    if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
                     {
-                        receipts.Add(new(displayPathFormatter(folder), "rule", "blocked", "symlink escapes project root"));
+                        receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "symlink rejected"));
                         continue;
                     }
 
-                    candidates = Directory.GetFiles(folder, pattern, SearchOption.AllDirectories);
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
-                {
-                    reader.ReportFailure(folder, "inspected", exception);
-                    continue;
-                }
+                    var readResult = TryReadSafeTextFile(
+                        file,
+                        resolvedAllowedRoots: rootAllowed,
+                        resolvedApprovedRoots: null,
+                        requireContainment: true,
+                        maxBytes: MaximumRuleFileBytes,
+                        userCodeAltaRoot: userCodeAltaRoot,
+                        checkProtectedPolicy: true);
 
-                foreach (var file in candidates.OrderBy(static f => f, StringComparer.OrdinalIgnoreCase))
-                {
-                    if (scoped.Count >= MaximumRules && eager.Count >= MaximumRules) break;
-                    try
+                    switch (readResult.Status)
                     {
-                        var info = new FileInfo(file);
-                        if (info.LinkTarget is not null)
-                        {
-                            receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "symlink rejected"));
-                            continue;
-                        }
-
-                        if (!TryResolvePhysical(file, out var physicalFile) || !IsPathInside(physicalFile, physicalRoot))
-                        {
-                            receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "path escapes project root"));
-                            continue;
-                        }
-
-                        if (!seenPhysical.Add(physicalFile)) continue;
-
-                        if (info.Length > MaximumRuleFileBytes)
-                        {
+                        case SafeFileReadStatus.Ok:
+                            break;
+                        case SafeFileReadStatus.TooLarge:
                             receipts.Add(new(displayPathFormatter(file), "rule", "skipped", $"exceeds {MaximumRuleFileBytes} byte limit"));
                             continue;
-                        }
-
-                        var raw = File.ReadAllText(file);
-                        var (frontmatter, body) = parseFrontmatter(raw);
-                        if (frontmatter.TryGetValue("excludeAgent", out var excluded) &&
-                            excluded.Contains("coding-agent", StringComparison.OrdinalIgnoreCase))
-                        {
-                            receipts.Add(new(displayPathFormatter(file), "rule", "skipped", "excludeAgent: coding-agent"));
+                        case SafeFileReadStatus.OutsideRoot:
+                            receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "path escapes project root"));
                             continue;
-                        }
+                        case SafeFileReadStatus.ProtectedFile:
+                            receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "protected sensitive file"));
+                            continue;
+                        case SafeFileReadStatus.Binary:
+                            receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "binary file"));
+                            continue;
+                        case SafeFileReadStatus.IoError:
+                            if (readResult.Error is not null) reader.ReportFailure(file, "read", readResult.Error);
+                            continue;
+                        default:
+                            continue;
+                    }
 
-                        var rawPatterns = ExtractRulePatterns(frontmatter);
-                        if (rawPatterns is not null)
+                    if (readResult.PhysicalPath is not null && !seenPhysical.Add(readResult.PhysicalPath)) continue;
+
+                    var (frontmatter, body) = parseFrontmatter(readResult.Text ?? string.Empty);
+                    if (frontmatter.TryGetValue("excludeAgent", out var excluded) &&
+                        excluded.Contains("coding-agent", StringComparison.OrdinalIgnoreCase))
+                    {
+                        receipts.Add(new(displayPathFormatter(file), "rule", "skipped", "excludeAgent: coding-agent"));
+                        continue;
+                    }
+
+                    var rawPatterns = ExtractRulePatterns(frontmatter);
+                    if (rawPatterns is not null)
+                    {
+                        if (scoped.Count >= MaximumRules) continue;
+                        if (rawPatterns.Length is > 0 and <= 400 && !rawPatterns.Any(char.IsControl) && !rawPatterns.Contains('`'))
                         {
-                            if (scoped.Count >= MaximumRules) continue;
-                            if (rawPatterns.Length is > 0 and <= 400 && !rawPatterns.Any(char.IsControl) && !rawPatterns.Contains('`'))
-                            {
-                                scoped.Add(new(file, rawPatterns, label));
-                                receipts.Add(new(displayPathFormatter(file), "scoped_rule", "loaded", rawPatterns, Encoding.UTF8.GetByteCount(rawPatterns)));
-                            }
-                            else
-                            {
-                                receipts.Add(new(displayPathFormatter(file), "scoped_rule", "skipped", "invalid path glob pattern"));
-                            }
+                            scoped.Add(new(file, rawPatterns, label));
+                            receipts.Add(new(displayPathFormatter(file), "scoped_rule", "loaded", rawPatterns, Encoding.UTF8.GetByteCount(rawPatterns)));
                         }
-                        else if (allowEager)
+                        else
                         {
-                            if (eager.Count >= MaximumRules) continue;
-                            var trimmedBody = body.Trim();
-                            if (trimmedBody.Length > 0)
-                            {
-                                eager.Add(new(file, trimmedBody));
-                            }
+                            receipts.Add(new(displayPathFormatter(file), "scoped_rule", "skipped", "invalid path glob pattern"));
                         }
                     }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+                    else if (allowEager)
                     {
-                        reader.ReportFailure(file, "read", exception);
+                        if (eager.Count >= MaximumRules) continue;
+                        var trimmedBody = body.Trim();
+                        if (trimmedBody.Length > 0)
+                        {
+                            eager.Add(new(file, trimmedBody));
+                        }
                     }
                 }
             }
@@ -469,31 +676,143 @@ public static class InstructionDocumentLoader
     public static string ComputeSha256(string text)
         => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
-    private static string? ExtractRulePatterns(Dictionary<string, string> frontmatter)
+    /// <summary>Resolves a list of roots to canonical physical paths.</summary>
+    internal static List<string> ResolveRoots(IReadOnlyList<string> roots)
     {
-        string? value = null;
-        if (frontmatter.TryGetValue("paths", out var paths) && !string.IsNullOrWhiteSpace(paths))
+        var result = new List<string>(roots.Count);
+        foreach (var root in roots)
         {
-            value = paths;
-        }
-        else if (frontmatter.TryGetValue("applyTo", out var applyTo) && !string.IsNullOrWhiteSpace(applyTo))
-        {
-            value = applyTo;
-        }
-
-        if (value is null) return null;
-        var trimmed = value.Trim();
-        if (trimmed.StartsWith('[') && trimmed.EndsWith(']') && trimmed.Length >= 2)
-        {
-            trimmed = trimmed[1..^1];
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            if (TryResolvePhysical(root, out var resolved))
+            {
+                result.Add(resolved);
+            }
         }
 
-        var items = trimmed
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(static item => item.Trim('"', '\''))
-            .Where(static item => item.Length > 0)
-            .ToArray();
-        return items.Length == 0 ? null : string.Join(", ", items);
+        return result;
+    }
+
+    /// <summary>Resolves <paramref name="path"/> to its physical target without throwing.</summary>
+    internal static bool TryResolvePhysical(string path, out string resolved)
+    {
+        resolved = string.Empty;
+        try
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            resolved = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(full));
+            return resolved.Length > 0;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private static List<string> EnumerateSafeFilesBounded(
+        string rootFolder,
+        string physicalProjectRoot,
+        string requiredSuffix,
+        int maxVisitedEntries,
+        int maxMatchedFiles,
+        AgentInstructionFileReader? reader,
+        Func<string, string> displayPathFormatter,
+        List<InstructionSourceReceipt> receipts,
+        bool recordBlockedReceipts)
+    {
+        var matched = new List<string>();
+        try
+        {
+            var rootInfo = new DirectoryInfo(rootFolder);
+            if (!rootInfo.Exists) return matched;
+            if (rootInfo.LinkTarget is not null || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                !TryResolvePhysical(rootFolder, out var physicalFolder) ||
+                !IsPathInside(physicalFolder, physicalProjectRoot))
+            {
+                if (recordBlockedReceipts)
+                {
+                    receipts.Add(new(displayPathFormatter(rootFolder), "rule", "blocked", "symlink escapes project root"));
+                }
+
+                return matched;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            reader?.ReportFailure(rootFolder, "inspected", exception);
+            return matched;
+        }
+
+        var stack = new Stack<string>();
+        stack.Push(rootFolder);
+        var visited = 0;
+
+        while (stack.Count > 0 && visited < maxVisitedEntries && matched.Count < maxMatchedFiles)
+        {
+            var current = stack.Pop();
+            string[] files;
+            string[] subdirs;
+            try
+            {
+                files = Directory.GetFiles(current);
+                subdirs = Directory.GetDirectories(current);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                reader?.ReportFailure(current, "inspected", exception);
+                continue;
+            }
+
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            foreach (var file in files)
+            {
+                if (++visited > maxVisitedEntries || matched.Count >= maxMatchedFiles) break;
+                if (file.EndsWith(requiredSuffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched.Add(file);
+                }
+            }
+
+            // Push in reverse sorted order so stack pops alphabetically.
+            Array.Sort(subdirs, StringComparer.OrdinalIgnoreCase);
+            for (var i = subdirs.Length - 1; i >= 0; i--)
+            {
+                if (visited >= maxVisitedEntries) break;
+                var dir = subdirs[i];
+                visited++;
+                try
+                {
+                    var dirInfo = new DirectoryInfo(dir);
+                    if (dirInfo.LinkTarget is not null || dirInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                    {
+                        if (recordBlockedReceipts)
+                        {
+                            receipts.Add(new(displayPathFormatter(dir), "rule", "blocked", "symlinked rule directory rejected"));
+                        }
+
+                        continue;
+                    }
+
+                    if (!TryResolvePhysical(dir, out var physDir) || !IsPathInside(physDir, physicalProjectRoot))
+                    {
+                        if (recordBlockedReceipts)
+                        {
+                            receipts.Add(new(displayPathFormatter(dir), "rule", "blocked", "rule directory escapes project root"));
+                        }
+
+                        continue;
+                    }
+
+                    stack.Push(dir);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+                {
+                    reader?.ReportFailure(dir, "inspected", exception);
+                }
+            }
+        }
+
+        matched.Sort(StringComparer.OrdinalIgnoreCase);
+        return matched;
     }
 
     private static void RecordDelegatedClaudeRules(
@@ -503,31 +822,34 @@ public static class InstructionDocumentLoader
         List<InstructionSourceReceipt> receipts)
     {
         var folder = Path.Combine(root, ".claude", "rules");
-        try
+        if (!Directory.Exists(folder)) return;
+        var files = EnumerateSafeFilesBounded(
+            folder,
+            physicalRoot,
+            ".md",
+            MaximumVisitedRuleEntries,
+            MaximumRules,
+            reader: null,
+            displayPathFormatter,
+            receipts,
+            recordBlockedReceipts: false);
+        foreach (var file in files)
         {
-            if (!Directory.Exists(folder)) return;
-            if (!TryResolvePhysical(folder, out var physicalFolder) || !IsPathInside(physicalFolder, physicalRoot)) return;
-            foreach (var file in Directory.GetFiles(folder, "*.md", SearchOption.AllDirectories).OrderBy(static f => f, StringComparer.OrdinalIgnoreCase))
-            {
-                receipts.Add(new(displayPathFormatter(file), "rule", "delegated", "native Claude Code loader"));
-            }
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
-        {
+            receipts.Add(new(displayPathFormatter(file), "rule", "delegated", "native Claude Code loader"));
         }
     }
 
     private static string ExpandRecursive(
         string currentFilePath,
         string content,
-        bool originIsUserFile,
+        bool declaringFileIsUserOwned,
         int depth,
         InstructionImportPolicy policy,
         List<string> resolvedAllowedRoots,
         List<string> resolvedApprovedExternal,
+        List<string> resolvedUserConfigRoots,
         HashSet<string> activeStack,
-        HashSet<string> included,
-        ref int importedCount,
+        InstructionImportState importState,
         AgentInstructionFileReader reader,
         Func<string, string> displayPathFormatter,
         List<InstructionDocumentDiagnostic> diagnostics,
@@ -538,11 +860,10 @@ public static class InstructionDocumentLoader
         var atLineStart = true;
         char? fenceChar = null;
         var fenceLen = 0;
-        var inlineBackticks = 0;
 
         while (i < content.Length)
         {
-            if (atLineStart && inlineBackticks == 0 && TryMatchFence(content, i, out var leadEnd, out var matchedChar, out var matchedCount, out var lineEnd))
+            if (atLineStart && TryMatchFence(content, i, out var leadEnd, out var matchedChar, out var matchedCount, out var lineEnd))
             {
                 if (fenceChar is null)
                 {
@@ -573,33 +894,49 @@ public static class InstructionDocumentLoader
                 continue;
             }
 
+            if (content[i] == '\\' && i + 1 < content.Length && content[i + 1] == '`')
+            {
+                output.Append(content, i, 2);
+                i += 2;
+                atLineStart = false;
+                continue;
+            }
+
             if (content[i] == '`')
             {
                 var runStart = i;
                 while (i < content.Length && content[i] == '`') i++;
                 var runLen = i - runStart;
-                if (inlineBackticks == 0) inlineBackticks = runLen;
-                else if (inlineBackticks == runLen) inlineBackticks = 0;
-                output.Append(content, runStart, runLen);
-                atLineStart = false;
+                if (TryFindMatchingInlineCodeClose(content, i, runLen, out var closeEnd))
+                {
+                    output.Append(content, runStart, closeEnd - runStart);
+                    atLineStart = content[closeEnd - 1] == '\n';
+                    i = closeEnd;
+                }
+                else
+                {
+                    output.Append(content, runStart, runLen);
+                    atLineStart = false;
+                }
+
                 continue;
             }
 
-            if (inlineBackticks == 0 && content[i] == '@' && IsValidImportStart(content, i)
+            if (content[i] == '@' && IsValidImportStart(content, i)
                 && TryReadImportToken(content, i + 1, out var rawTarget, out var tokenEnd)
                 && LooksLikeImportPath(rawTarget))
             {
                 var expanded = TryResolveAndLoadImport(
                     currentFilePath,
                     rawTarget,
-                    originIsUserFile,
+                    declaringFileIsUserOwned,
                     depth,
                     policy,
                     resolvedAllowedRoots,
                     resolvedApprovedExternal,
+                    resolvedUserConfigRoots,
                     activeStack,
-                    included,
-                    ref importedCount,
+                    importState,
                     reader,
                     displayPathFormatter,
                     diagnostics,
@@ -611,7 +948,6 @@ public static class InstructionDocumentLoader
                 }
                 else
                 {
-                    // Preserve original token when skipped/blocked so diagnostics have clear context.
                     output.Append(content, i, tokenEnd - i);
                 }
 
@@ -631,14 +967,14 @@ public static class InstructionDocumentLoader
     private static string? TryResolveAndLoadImport(
         string currentFilePath,
         string rawTarget,
-        bool originIsUserFile,
+        bool declaringFileIsUserOwned,
         int depth,
         InstructionImportPolicy policy,
         List<string> resolvedAllowedRoots,
         List<string> resolvedApprovedExternal,
+        List<string> resolvedUserConfigRoots,
         HashSet<string> activeStack,
-        HashSet<string> included,
-        ref int importedCount,
+        InstructionImportState importState,
         AgentInstructionFileReader reader,
         Func<string, string> displayPathFormatter,
         List<InstructionDocumentDiagnostic> diagnostics,
@@ -653,7 +989,7 @@ public static class InstructionDocumentLoader
             return null;
         }
 
-        if (importedCount >= policy.MaxImportedFiles)
+        if (importState.ImportedCount >= policy.MaxImportedFiles)
         {
             diagnostics.Add(new("instruction_import_limit_exceeded",
                 $"Skipped '@{rawTarget}': maximum imported file limit ({policy.MaxImportedFiles}) reached.",
@@ -701,58 +1037,82 @@ public static class InstructionDocumentLoader
             return null;
         }
 
-        if (IsNetworkOrDevicePath(candidateFullPath))
+        // Pre-check cycle / diamond dedup on pre-resolved path before opening.
+        if (TryResolvePhysical(candidateFullPath, out var prePhysical))
         {
-            diagnostics.Add(new("instruction_import_network_path",
-                $"Blocked '@{rawTarget}': resolved to a network or device path.",
-                candidateFullPath));
-            receipts.Add(new(rawTarget, "import", "blocked", "network or device path"));
-            return null;
-        }
-
-        if (IsProtectedImportFile(candidateFullPath))
-        {
-            diagnostics.Add(new("instruction_import_protected_file",
-                $"Blocked '@{rawTarget}' in '{displayPathFormatter(currentFilePath)}': sensitive/credential files cannot be imported into prompts.",
-                candidateFullPath));
-            receipts.Add(new(displayPathFormatter(candidateFullPath), "import", "blocked", "protected sensitive file"));
-            return null;
-        }
-
-        if (!TryResolvePhysical(candidateFullPath, out var physicalTarget))
-        {
-            diagnostics.Add(new("instruction_import_unresolvable",
-                $"Blocked '@{rawTarget}': physical path could not be verified safely.",
-                candidateFullPath));
-            receipts.Add(new(rawTarget, "import", "blocked", "unresolvable physical path"));
-            return null;
-        }
-
-        if (IsProtectedImportFile(physicalTarget))
-        {
-            diagnostics.Add(new("instruction_import_protected_file",
-                $"Blocked '@{rawTarget}': symlink points to a protected sensitive file.",
-                candidateFullPath));
-            receipts.Add(new(rawTarget, "import", "blocked", "protected sensitive file"));
-            return null;
-        }
-
-        // Containment check: repository-originated files cannot escape project roots unless explicitly approved at user level.
-        if (!originIsUserFile)
-        {
-            var insideRepo = resolvedAllowedRoots.Any(root => IsPathInside(physicalTarget, root));
-            var explicitlyApproved = !insideRepo && resolvedApprovedExternal.Any(approved =>
-                string.Equals(physicalTarget, approved, PathComparison) || IsPathInside(physicalTarget, approved));
-            if (!insideRepo && !explicitlyApproved)
+            if (activeStack.Contains(prePhysical))
             {
+                diagnostics.Add(new("instruction_import_cycle",
+                    $"Skipped circular import '@{rawTarget}' in '{displayPathFormatter(currentFilePath)}'.",
+                    candidateFullPath));
+                receipts.Add(new(displayPathFormatter(candidateFullPath), "import", "skipped", "import cycle"));
+                return null;
+            }
+
+            if (importState.IncludedPhysicalPaths.Contains(prePhysical))
+            {
+                receipts.Add(new(displayPathFormatter(candidateFullPath), "import", "skipped", "already included"));
+                return string.Empty;
+            }
+        }
+
+        var read = TryReadSafeTextFile(
+            candidateFullPath,
+            resolvedAllowedRoots,
+            resolvedApprovedExternal,
+            requireContainment: !declaringFileIsUserOwned,
+            maxBytes: policy.MaxFileBytes,
+            userCodeAltaRoot: policy.UserCodeAltaRoot,
+            checkProtectedPolicy: true);
+
+        switch (read.Status)
+        {
+            case SafeFileReadStatus.Ok:
+                break;
+            case SafeFileReadStatus.NotFound:
+                return null;
+            case SafeFileReadStatus.NetworkOrDevice:
+                diagnostics.Add(new("instruction_import_network_path",
+                    $"Blocked '@{rawTarget}': resolved to a network or device path.",
+                    candidateFullPath));
+                receipts.Add(new(rawTarget, "import", "blocked", "network or device path"));
+                return null;
+            case SafeFileReadStatus.ProtectedFile:
+                diagnostics.Add(new("instruction_import_protected_file",
+                    $"Blocked '@{rawTarget}' in '{displayPathFormatter(currentFilePath)}': sensitive/credential files cannot be imported into prompts.",
+                    candidateFullPath));
+                receipts.Add(new(displayPathFormatter(candidateFullPath), "import", "blocked", "protected sensitive file"));
+                return null;
+            case SafeFileReadStatus.OutsideRoot:
                 diagnostics.Add(new("external_instruction_import_blocked",
                     $"Blocked external import '@{rawTarget}' from '{displayPathFormatter(currentFilePath)}': target resolves outside the project root. Approve it in user-level [instructions.approved_external_imports] if intended.",
                     candidateFullPath));
                 receipts.Add(new(rawTarget, "import", "blocked", "outside project root"));
                 return null;
-            }
+            case SafeFileReadStatus.TooLarge:
+                diagnostics.Add(new("instruction_import_too_large",
+                    $"Blocked '@{rawTarget}': file exceeds {policy.MaxFileBytes} bytes.",
+                    candidateFullPath));
+                receipts.Add(new(displayPathFormatter(candidateFullPath), "import", "blocked", $"exceeds {policy.MaxFileBytes} bytes"));
+                return null;
+            case SafeFileReadStatus.Binary:
+                diagnostics.Add(new("instruction_import_binary",
+                    $"Blocked '@{rawTarget}': binary files cannot be imported into instructions.",
+                    candidateFullPath));
+                receipts.Add(new(displayPathFormatter(candidateFullPath), "import", "blocked", "binary file"));
+                return null;
+            case SafeFileReadStatus.Unresolvable:
+                diagnostics.Add(new("instruction_import_unresolvable",
+                    $"Blocked '@{rawTarget}': physical path could not be verified safely.",
+                    candidateFullPath));
+                receipts.Add(new(rawTarget, "import", "blocked", "unresolvable physical path"));
+                return null;
+            case SafeFileReadStatus.IoError:
+                if (read.Error is not null) reader.ReportFailure(candidateFullPath, "read", read.Error);
+                return null;
         }
 
+        var physicalTarget = read.PhysicalPath ?? candidateFullPath;
         if (activeStack.Contains(physicalTarget))
         {
             diagnostics.Add(new("instruction_import_cycle",
@@ -762,66 +1122,39 @@ public static class InstructionDocumentLoader
             return null;
         }
 
-        // Diamond dedup: already included via another route.
-        if (included.Contains(physicalTarget))
+        if (importState.IncludedPhysicalPaths.Contains(physicalTarget))
         {
             receipts.Add(new(displayPathFormatter(candidateFullPath), "import", "skipped", "already included"));
             return string.Empty;
         }
 
-        var length = reader.GetLength(physicalTarget, required: false);
-        if (length is null)
-        {
-            // Target file does not exist (or failed metadata probe, already reported by reader).
-            return null;
-        }
-
-        if (length > policy.MaxFileBytes)
-        {
-            diagnostics.Add(new("instruction_import_too_large",
-                $"Blocked '@{rawTarget}': file exceeds {policy.MaxFileBytes} bytes.",
-                candidateFullPath));
-            receipts.Add(new(displayPathFormatter(candidateFullPath), "import", "blocked", $"exceeds {policy.MaxFileBytes} bytes"));
-            return null;
-        }
-
-        var importedText = reader.ReadAllText(physicalTarget);
-        if (importedText is null)
-        {
-            return null;
-        }
-
-        if (importedText.Contains('\0'))
-        {
-            diagnostics.Add(new("instruction_import_binary",
-                $"Blocked '@{rawTarget}': binary files cannot be imported into instructions.",
-                candidateFullPath));
-            receipts.Add(new(displayPathFormatter(candidateFullPath), "import", "blocked", "binary file"));
-            return null;
-        }
-
+        var importedText = read.Text ?? string.Empty;
         if (policy.StripHtmlComments)
         {
             importedText = StripHtmlComments(importedText);
         }
 
-        importedCount++;
-        included.Add(physicalTarget);
+        // Determine child trust strictly from the imported file's own physical provenance — NEVER propagate user trust
+        // into repository documents or arbitrary external files.
+        var insideAnyRepo = resolvedAllowedRoots.Any(root => IsPathInside(physicalTarget, root));
+        var childIsUserOwned = !insideAnyRepo && resolvedUserConfigRoots.Any(userRoot => IsPathInside(physicalTarget, userRoot));
+
+        importState.ImportedCount++;
+        importState.IncludedPhysicalPaths.Add(physicalTarget);
         activeStack.Add(physicalTarget);
         try
         {
-            // Trust is non-transitive: imports from repo files stay repo-originated even if the intermediate file was approved.
             importedText = ExpandRecursive(
                 physicalTarget,
                 importedText,
-                originIsUserFile,
+                childIsUserOwned,
                 depth + 1,
                 policy,
                 resolvedAllowedRoots,
                 resolvedApprovedExternal,
+                resolvedUserConfigRoots,
                 activeStack,
-                included,
-                ref importedCount,
+                importState,
                 reader,
                 displayPathFormatter,
                 diagnostics,
@@ -838,6 +1171,122 @@ public static class InstructionDocumentLoader
         return importedText;
     }
 
+    private static List<string> ResolveUserConfigRoots(InstructionImportPolicy policy)
+    {
+        var roots = new List<string>();
+        if (!string.IsNullOrWhiteSpace(policy.UserCodeAltaRoot) && TryResolvePhysical(policy.UserCodeAltaRoot, out var alta))
+        {
+            roots.Add(alta);
+        }
+
+        if (policy.ReadsUserHome && !string.IsNullOrWhiteSpace(policy.UserProfileRoot))
+        {
+            if (TryResolvePhysical(Path.Combine(policy.UserProfileRoot, ".claude"), out var claude)) roots.Add(claude);
+            if (TryResolvePhysical(Path.Combine(policy.UserProfileRoot, ".copilot"), out var copilot)) roots.Add(copilot);
+        }
+
+        return roots;
+    }
+
+    private static bool IsAllowedByRoots(
+        string physicalTarget,
+        IReadOnlyList<string>? resolvedAllowedRoots,
+        IReadOnlyList<string>? resolvedApprovedRoots)
+    {
+        if (resolvedAllowedRoots is { Count: > 0 } && resolvedAllowedRoots.Any(root => IsPathInside(physicalTarget, root)))
+        {
+            return true;
+        }
+
+        if (resolvedApprovedRoots is { Count: > 0 } && resolvedApprovedRoots.Any(approved =>
+            string.Equals(physicalTarget, approved, PathComparison) || IsPathInside(physicalTarget, approved)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Searches forward from <paramref name="afterOpenRun"/> for a closing backtick run of exact length
+    /// <paramref name="backtickCount"/> within the current paragraph (before a blank line).
+    /// </summary>
+    private static bool TryFindMatchingInlineCodeClose(string text, int afterOpenRun, int backtickCount, out int closeEnd)
+    {
+        closeEnd = afterOpenRun;
+        var i = afterOpenRun;
+        while (i < text.Length)
+        {
+            // CommonMark inline code spans cannot cross a blank line (paragraph break).
+            if (text[i] == '\n')
+            {
+                var next = i + 1;
+                if (next < text.Length && text[next] == '\r') next++;
+                if (next < text.Length && text[next] == '\n')
+                {
+                    return false;
+                }
+
+                i++;
+                continue;
+            }
+
+            if (text[i] == '`')
+            {
+                var runStart = i;
+                while (i < text.Length && text[i] == '`') i++;
+                if (i - runStart == backtickCount)
+                {
+                    closeEnd = i;
+                    return true;
+                }
+
+                continue;
+            }
+
+            i++;
+        }
+
+        return false;
+    }
+
+    private static string DecodeUtf8StripBom(byte[] bytes)
+    {
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        }
+
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    private static string? ExtractRulePatterns(Dictionary<string, string> frontmatter)
+    {
+        string? value = null;
+        if (frontmatter.TryGetValue("paths", out var paths) && !string.IsNullOrWhiteSpace(paths))
+        {
+            value = paths;
+        }
+        else if (frontmatter.TryGetValue("applyTo", out var applyTo) && !string.IsNullOrWhiteSpace(applyTo))
+        {
+            value = applyTo;
+        }
+
+        if (value is null) return null;
+        var trimmed = value.Trim();
+        if (trimmed.StartsWith('[') && trimmed.EndsWith(']') && trimmed.Length >= 2)
+        {
+            trimmed = trimmed[1..^1];
+        }
+
+        var items = trimmed
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(static item => item.Trim('"', '\''))
+            .Where(static item => item.Length > 0)
+            .ToArray();
+        return items.Length == 0 ? null : string.Join(", ", items);
+    }
+
     private static bool IsValidImportStart(string text, int atIndex)
     {
         if (atIndex == 0) return true;
@@ -850,7 +1299,6 @@ public static class InstructionDocumentLoader
         path = string.Empty;
         end = start;
         if (start >= text.Length) return false;
-        // Quoted tokens are not imports.
         if (text[start] is '"' or '\'' or '`') return false;
 
         var builder = new StringBuilder();
@@ -874,7 +1322,6 @@ public static class InstructionDocumentLoader
             i++;
         }
 
-        // Trim trailing sentence punctuation like `.`, `,`, `;`, `:` that are not part of a path.
         while (builder.Length > 0 && (builder[^1] is ',' or ';' or ':' or '!' or '?' ||
             (builder[^1] == '.' && builder.Length >= 2 && builder[^2] != '.')))
         {
@@ -904,58 +1351,18 @@ public static class InstructionDocumentLoader
             return true;
         }
 
-        if (IsProtectedImportFile(rawTarget))
+        if (SensitivePathPolicy.IsProtectedInstructionPath(rawTarget))
         {
             return true;
         }
 
         var ext = Path.GetExtension(rawTarget);
-        return !string.IsNullOrEmpty(ext) && (KnownTextImportExtensions.Contains(ext) || ProtectedImportExtensions.Contains(ext));
+        return !string.IsNullOrEmpty(ext) && (KnownTextImportExtensions.Contains(ext) || SensitivePathPolicy.SecretExtensions.Contains(ext));
     }
 
     private static bool IsNetworkOrDevicePath(string path)
         => path.StartsWith(@"\\", StringComparison.Ordinal) ||
            path.StartsWith("//", StringComparison.Ordinal);
-
-    private static bool IsProtectedImportFile(string path)
-    {
-        var fileName = Path.GetFileName(path);
-        if (string.IsNullOrEmpty(fileName)) return false;
-        if (ProtectedImportFileNames.Contains(fileName)) return true;
-        if (fileName.StartsWith(".env.", StringComparison.OrdinalIgnoreCase)) return true;
-        var ext = Path.GetExtension(fileName);
-        return !string.IsNullOrEmpty(ext) && ProtectedImportExtensions.Contains(ext);
-    }
-
-    private static List<string> ResolveRoots(IReadOnlyList<string> roots)
-    {
-        var result = new List<string>(roots.Count);
-        foreach (var root in roots)
-        {
-            if (string.IsNullOrWhiteSpace(root)) continue;
-            if (TryResolvePhysical(root, out var resolved))
-            {
-                result.Add(resolved);
-            }
-        }
-
-        return result;
-    }
-
-    private static bool TryResolvePhysical(string path, out string resolved)
-    {
-        resolved = string.Empty;
-        try
-        {
-            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-            resolved = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(full));
-            return resolved.Length > 0;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return false;
-        }
-    }
 
     private static bool IsPathInside(string candidate, string root)
     {
@@ -994,7 +1401,6 @@ public static class InstructionDocumentLoader
         while (end < text.Length && text[end] != '\n') end++;
         if (end < text.Length && text[end] == '\n') end++;
 
-        // Backtick info strings cannot contain backticks in CommonMark.
         if (ch == '`' && text.AsSpan(i, end - i).Contains('`'))
         {
             return false;
