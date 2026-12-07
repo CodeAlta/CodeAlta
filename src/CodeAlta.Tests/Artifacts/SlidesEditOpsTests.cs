@@ -256,7 +256,9 @@ public sealed class SlidesEditOpsTests
             var del = await RunOpAsync(svc, folder, "delete-nodes", """{"slideId":"s1","nodeIds":["outer","inner"]}""", rev);
             var afterDel = File.ReadAllText(Path.Combine(folder, "deck.md"));
             Assert.IsFalse(afterDel.Contains("Inside frame text", StringComparison.Ordinal));
-            StringAssert.Contains(afterDel, "Following paragraph stays intact.\n\n---\n\n<!-- slide id=\"s2\"");
+            StringAssert.Contains(
+                afterDel.Replace("\r\n", "\n", StringComparison.Ordinal),
+                "Following paragraph stays intact.\n\n---\n\n<!-- slide id=\"s2\"");
             // Undo restores exact frame with rotation=5 & step=1!
             var undoDel = await svc.RunOperationAsync(folder, del.Undo!.Operation, del.Undo.Input, del.Revision, null, CancellationToken.None);
             StringAssert.Contains(File.ReadAllText(Path.Combine(folder, "deck.md")), "::: frame {#outer x=100 y=120 w=400 h=200 layer=2 rotation=5 step=1}");
