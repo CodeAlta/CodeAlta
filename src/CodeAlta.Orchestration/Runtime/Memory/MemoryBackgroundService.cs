@@ -47,6 +47,7 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
     private readonly bool _isPrimaryInstance;
     private readonly CancellationTokenSource _disposeCts = new();
     private volatile bool _disposed;
+    private int _disposeFinalized;
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
 
@@ -626,11 +627,11 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
 
     private async Task RunLoopAsync(CancellationToken cancellationToken)
     {
-        using var timer = new PeriodicTimer(BackgroundSweepInterval, _timeProvider);
         try
         {
-            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            while (!cancellationToken.IsCancellationRequested)
             {
+                await Task.Delay(BackgroundSweepInterval, _timeProvider, cancellationToken).ConfigureAwait(false);
                 await SweepOnceAsync(cancellationToken).ConfigureAwait(false);
             }
         }
@@ -773,9 +774,17 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         _ => "provider_error",
     };
 
+    /// <summary>Synchronously signals shutdown so no new background work starts and in-flight work cancels immediately.</summary>
+    internal void BeginShutdown()
+    {
+        _disposed = true;
+        try { _disposeCts.Cancel(); } catch (ObjectDisposedException) { }
+        try { _loopCts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
+        if (Interlocked.Exchange(ref _disposeFinalized, 1) != 0) return;
         _disposed = true;
         try { await _disposeCts.CancelAsync().ConfigureAwait(false); } catch (ObjectDisposedException) { }
 

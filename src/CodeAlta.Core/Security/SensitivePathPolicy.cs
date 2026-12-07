@@ -85,7 +85,7 @@ public static class SensitivePathPolicy
             }
 
             // `.alta` contains credentials, sessions, config.toml, and local secrets:
-            // allow ONLY intended instruction locations (`.alta/rules/...`, `.alta/AGENTS.md`, or inside `.alta/worktrees/<repo>/<name>/...`).
+            // allow ONLY intended instruction locations (`.alta/rules/...`, `.alta/AGENTS.md`, `.alta/AGENTS.local.md`, or inside `.alta/worktrees/<repo>/<name>/...`).
             if (string.Equals(segment, ".alta", StringComparison.OrdinalIgnoreCase))
             {
                 if (IsWorktreeSegment(parts, i))
@@ -100,7 +100,9 @@ public static class SensitivePathPolicy
                     continue;
                 }
 
-                if (i + 1 == parts.Length - 1 && string.Equals(parts[i + 1], "AGENTS.md", StringComparison.OrdinalIgnoreCase))
+                if (i + 1 == parts.Length - 1 &&
+                    (string.Equals(parts[i + 1], "AGENTS.md", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(parts[i + 1], "AGENTS.local.md", StringComparison.OrdinalIgnoreCase)))
                 {
                     continue;
                 }
@@ -129,7 +131,7 @@ public static class SensitivePathPolicy
                 var rel = Path.GetRelativePath(root, full);
                 var relParts = rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
                 var isAllowedUserInstruction =
-                    (relParts.Length == 1 && string.Equals(relParts[0], "AGENTS.md", StringComparison.OrdinalIgnoreCase)) ||
+                    (relParts.Length == 1 && (string.Equals(relParts[0], "AGENTS.md", StringComparison.OrdinalIgnoreCase) || string.Equals(relParts[0], "AGENTS.local.md", StringComparison.OrdinalIgnoreCase))) ||
                     (relParts.Length >= 2 && string.Equals(relParts[0], "rules", StringComparison.OrdinalIgnoreCase)) ||
                     (relParts.Length >= 4 && string.Equals(relParts[0], "worktrees", StringComparison.OrdinalIgnoreCase));
                 if (!isAllowedUserInstruction) return true;

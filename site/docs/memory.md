@@ -61,7 +61,7 @@ CodeAlta loads project and user instructions through one deterministic pipeline 
 | `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `.github/copilot-instructions.md` | Shared per directory | Discovered worktree-first from the ancestor root to the working directory; largest file per directory wins. |
 | `AGENTS.local.md`, `CLAUDE.local.md` | Local personal override | Appended after that directory's shared file. |
 | `.alta/rules/**/*.md`, `.claude/rules/**/*.md`, `.github/instructions/**/*.instructions.md` | Rules | Files with `paths:` or `applyTo:` globs appear in a path-scoped manifest; files without globs load eagerly. |
-| `~/.alta/AGENTS.md`, `~/.copilot/copilot-instructions.md`, `~/.claude/CLAUDE.md` | User global | Loaded when the session reads the user home (`include_claude_user_file` controls `~/.claude/CLAUDE.md`). |
+| `~/.alta/AGENTS.local.md`, `~/.copilot/copilot-instructions.md`, `~/.claude/CLAUDE.md` | User global | Loaded when the session reads the user home (`include_claude_user_file` controls `~/.claude/CLAUDE.md`; `~/.alta/AGENTS.md` stays scoped to Global Coordinator sessions). |
 
 - **HTML comments and `@import`**: block-level `<!-- ... -->` comments outside code fences are stripped (`strip_html_comments = true`), and `@path/to/file` imports inside the repository expand automatically (bounded to depth 4, max 32 files, secret-path denied). Imports outside the project root are blocked by default unless explicitly approved in your user `~/.alta/config.toml` under `[instructions.approved_external_imports]`.
 - **Instruction receipts**: open **System Prompt** in a session to inspect exactly which instruction files were loaded, imported, delegated natively, truncated, or blocked.

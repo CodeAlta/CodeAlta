@@ -56,7 +56,8 @@ public sealed class InstructionDocumentLoaderTests
         Directory.CreateDirectory(altaGlobal);
         WritePromptFixtures(appBase);
 
-        File.WriteAllText(Path.Combine(altaGlobal, "AGENTS.md"), "Global alta instructions.");
+        File.WriteAllText(Path.Combine(altaGlobal, "AGENTS.md"), "Coordinator-only instructions with alta session create.");
+        File.WriteAllText(Path.Combine(altaGlobal, "AGENTS.local.md"), "Global alta instructions.");
         File.WriteAllText(Path.Combine(home, ".claude", "CLAUDE.md"), "Global claude instructions.");
         File.WriteAllText(Path.Combine(project, ".claude", "CLAUDE.md"), "Dot claude shared instructions.");
         File.WriteAllText(Path.Combine(project, "AGENTS.local.md"), "Personal local override.");
@@ -93,6 +94,7 @@ public sealed class InstructionDocumentLoaderTests
         var eagerRulePos = text.IndexOf("Eager alta rule body.", StringComparison.Ordinal);
 
         Assert.IsTrue(globalAltaPos >= 0 && globalClaudePos > globalAltaPos, text);
+        Assert.IsFalse(text.Contains("Coordinator-only instructions", StringComparison.Ordinal), "Coordinator ~/.alta/AGENTS.md must not leak into project sessions.");
         Assert.IsTrue(sharedPos > globalClaudePos && localPos > sharedPos && eagerRulePos > localPos, text);
         StringAssert.Contains(text, "- `.alta/rules/sql.md` applies to `**/*.sql, db/**`");
         StringAssert.Contains(text, "- `.claude/rules/nested/react.md` applies to `**/*.tsx`");
@@ -324,7 +326,7 @@ public sealed class InstructionDocumentLoaderTests
         var repoDoc = Path.Combine(project, "repo-doc.md");
         File.WriteAllText(outsideFile, "OUTSIDE_SECRET_CONTENT");
         File.WriteAllText(repoDoc, $"Repo body.\n@{outsideFile}");
-        File.WriteAllText(Path.Combine(altaGlobal, "AGENTS.md"), $"User root.\n@{repoDoc}");
+        File.WriteAllText(Path.Combine(altaGlobal, "AGENTS.local.md"), $"User root.\n@{repoDoc}");
 
         var builder = new SystemPromptBuilder(new FileSystemPromptContentLocator(appBase));
         var bundle = builder.Build(new SystemPromptBuildRequest

@@ -956,8 +956,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
             host.MemoryBackground = new Runtime.Memory.MemoryBackgroundService(
                 runtimeService,
                 isPrimaryInstance: !readOnlyGlobalState && !catalogOptions.HasSeparateStateRoot,
-                readProviderStates: _ => Task.FromResult(modelProviderInitializationService.CurrentStates),
-                timeProvider: options.TimeProvider);
+                readProviderStates: _ => Task.FromResult(modelProviderInitializationService.CurrentStates));
             host.MemoryBackground.Start();
             return host;
         }
@@ -1160,6 +1159,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
     public void BeginShutdownControls()
     {
         PluginRuntime.ThrowIfAgentEventSelfJoin();
+        MemoryBackground?.BeginShutdown();
         _earlyReadShutdown.Launch();
         _earlyCommandShutdown.Launch();
     }
@@ -1200,13 +1200,6 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
     private async ValueTask DisposeCommandsAndRuntimeAsync()
     {
-        // Stop background memory extraction/hygiene first so admitted work cancels before runtime/hub/provider shutdown.
-        if (MemoryBackground is not null)
-        {
-            try { await MemoryBackground.DisposeAsync().ConfigureAwait(false); }
-            catch (Exception) { }
-        }
-
         // Stop any background startup scratchpad cleanup and join its worker so its handles and ownership hold unwind cleanly.
         if (_scratchpadCleanupCts is { } scratchpadCts)
         {
@@ -1238,6 +1231,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
         if (_managedPolicySources is { } sources) await sources.DisposeAsync().ConfigureAwait(false);
         Credentials?.Dispose();
         BeginShutdownControls();
+        // Join background memory extraction/hygiene after shutdown controls close synchronously, before runtime/provider disposal.
+        if (MemoryBackground is not null)
+        {
+            try { await MemoryBackground.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception) { }
+        }
         await DisposeOwnedWorkAsync(
             () => _earlyCommandShutdown.Reported,
             () => _earlyReadShutdown.Reported,

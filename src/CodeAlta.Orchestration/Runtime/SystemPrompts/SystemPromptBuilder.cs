@@ -1625,7 +1625,8 @@ public sealed class SystemPromptBuilder
     private static string? UserHomeOf(SystemPromptBuildRequest request)
         => request.ReadsUserHome ? request.DiscoveryScope?.UserProfileRoot ?? request.UserProfileRoot : null;
 
-    // User-global instruction files: `~/.alta/AGENTS.md`, `~/.copilot/copilot-instructions.md`, and optionally `~/.claude/CLAUDE.md`.
+    // User-global instruction files: `~/.alta/AGENTS.local.md` (personal global overrides; `~/.alta/AGENTS.md` is reserved
+    // for the Global Coordinator workspace), `~/.copilot/copilot-instructions.md`, and optionally `~/.claude/CLAUDE.md`.
     private static IReadOnlyList<string> EnumerateUserInstructionFiles(
         SystemPromptBuildRequest request,
         InstructionSettings settings,
@@ -1648,7 +1649,7 @@ public sealed class SystemPromptBuilder
 
         if (NormalizeOptionalRoot(request.UserCodeAltaRoot) is { } altaRoot)
         {
-            TryAdd(Path.Combine(altaRoot, "AGENTS.md"));
+            TryAdd(Path.Combine(altaRoot, "AGENTS.local.md"));
         }
 
         if (NormalizeOptionalRoot(UserHomeOf(request)) is { } profile)
