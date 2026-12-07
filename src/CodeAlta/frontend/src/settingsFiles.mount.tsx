@@ -235,13 +235,13 @@ Instructions read from ${request.uri}.`, verified: state.mcpContentVerified, tru
     state.skills = state.skills.map(skill => request.names.includes(skill.name) ? { ...skill, enabled: request.enabled } : skill);
     return { status: "ok", changed: request.names.length, message: null };
   }),
-  // As the host does: every skill whose name, title or description has the text, of the sources and in the state the
-  // request names, those it left out of the listing included.
+  // As the host does: every non-shadowed skill matching provenance-aware text, sources, and state, including omitted rows.
   setMatchingEnabled: called("skills.setMatchingEnabled", request => {
     const text = (request.query ?? "").trim().toLowerCase();
     const inState = (value: SkillsEntry) => request.state === "enabled" ? value.enabled : request.state === "disabled" ? !value.enabled
       : request.state === "issues" ? !value.valid || value.shadowed : request.state === "manual" ? value.disableModelInvocation : true;
-    const matches = (value: SkillsEntry) => !!value.name && (!text || `${value.name} ${value.title} ${value.description}`.toLowerCase().includes(text))
+    const matches = (value: SkillsEntry) => !!value.name && !value.shadowed
+      && (!text || `${value.name} ${value.title} ${value.description} ${value.origin ?? ""} ${value.source}`.toLowerCase().includes(text))
       && (!request.sources || request.sources.includes(value.source)) && inState(value);
     const names = new Set(state.skills.filter(matches).map(value => value.name));
     state.skills = state.skills.map(value => names.has(value.name) ? { ...value, enabled: request.enabled } : value);

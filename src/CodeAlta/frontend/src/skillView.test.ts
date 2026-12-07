@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { SkillsEntry, SkillsMcpEntry, SkillsMcpServer } from "#neoastra";
 import { arrangeSkills, filterMcpServers, filterSkills, groupSkills, localSkillOrigins, originSources, persistSkillArrangement, restoreSkillArrangement, skillInStatus, skillLayout,
-  skillMatchesText, skillOrigin, skillOrigins, skillStats, textWidensHostFilter, type SkillFilter } from "./skillView";
+  skillMatchesText, skillOrigin, skillOrigins, skillStats, type SkillFilter } from "./skillView";
 
 const entry = (name: string, source: string, change: Partial<SkillsEntry> = {}): SkillsEntry => ({ id: `${source}-${name}`, name, title: name, description: `What ${name} is for.`, source,
   scope: source.startsWith("Project") ? "Project" : "User", enabledGlobal: true, enabledProject: true, enabled: true, valid: true, shadowed: false, trusted: true,
@@ -78,19 +78,13 @@ test("the filter keeps the skills of an origin, in a state, that have the text, 
   assert.deepEqual(names(filterSkills([entry("a", "UserAlta", { title: "Weekly digest" }), entry("b", "UserAlta", { description: "Writes the digest." })], all({ text: "digest" }))), ["a", "b"]);
 });
 
-test("a text finds a skill by where it comes from too, which the host would not: the bulk switches then name the skills", () => {
+test("a text finds a skill by where it comes from too, matching the host filter", () => {
   // By the plugin or the folder the host names, and by the source.
   assert.deepEqual(names(filterSkills(skills, all({ text: "atlassian" }))), ["jira"]);
   assert.deepEqual(names(filterSkills(skills, all({ text: "tools/skills" }))), ["deploy"]);
   assert.deepEqual(names(filterSkills(skills, all({ text: "claude" }))), ["commit", "review"]);
   assert.deepEqual(names(filterSkills(skills, all({ text: "copilot" }))), ["summary"]);
   assert.equal(skillMatchesText(skills[0], ""), true);
-  for (const [text, widens] of [["", false], ["release", false], ["what", false], ["atlassian", true], ["claude", true]] as const)
-    assert.equal(textWidensHostFilter(filterSkills(skills, all({ text })), text), widens, text);
-  // A text found in the name of one skill and in the origin of another widens what the host would find.
-  const mixed = [entry("claude-notes", "UserAlta"), entry("commit", "UserClaude")];
-  assert.equal(textWidensHostFilter(filterSkills(mixed, all({ text: "claude" })), "claude"), true);
-  assert.equal(textWidensHostFilter([mixed[0]], "claude"), false);
 });
 
 test("the skills of the MCP servers are filtered by text and by enabled or not, and listed with every origin or alone", () => {

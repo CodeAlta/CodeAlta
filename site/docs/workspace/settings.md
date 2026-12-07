@@ -263,7 +263,7 @@ Open it with `Ctrl+G Ctrl+K` or `/skills`. CodeAlta finds Agent Skills `SKILL.md
 
 Inspect skills, create one with **New skill**, and enable or disable each for every project (`~/.alta/config.toml`) or the selected one (`.alta/config.toml`). A disabled skill is not offered to models. To use a skill yourself, see [Use a skill](readme.md#use-a-skill).
 
-- **Overview & filters**: clickable origin chips (**All**, **Project**, **User**, **Claude Code**, **GitHub Copilot**, **Plugins**, **Built-in**, **MCP**) and state chips (**Enabled**, **Disabled**, **Manual only**, **Needs attention**, **Used recently**) show live counts and filter the list directly.
+- **Overview & filters**: clickable origin chips (**All**, **Project**, **User**, **Claude Code**, **GitHub Copilot**, **Plugins**, **Built-in**, **MCP**) and state chips (**Enabled**, **Disabled**, **Manual only**, **Needs attention**) show live counts and filter the list directly; **Used recently** sorts the list by most used first over the last 28 days in the current space (prior days' snapshot).
 - **Grouping & sorting**: the list is **Grouped by origin** by default with collapsible headers showing `enabled/total` counts, or switch to **By name** or **Most used first** (last 28 days in the current space).
 - **Edit** (`</>`), **View files**, and **Remove**: open a skill's folder in the [code editor](code.md#code-editor) (built-in and plugin skills open read-only), or move a user or project skill to the trash after confirming.
 - **Invalid** and **Overridden** skills appear under **Needs attention** with diagnostics explaining the issue or which higher-precedence skill shadows them.

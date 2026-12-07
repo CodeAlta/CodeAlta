@@ -130,22 +130,55 @@ internal static class SkillAuthoring
             throw new ArgumentException("Skill name must be 64 characters or fewer.", nameof(name));
         }
 
-        if (normalized.StartsWith('-') || normalized.EndsWith('-') || normalized.Contains("--", StringComparison.Ordinal))
+        if (portable)
         {
-            throw new ArgumentException("Skill name may not start or end with '-' and may not contain consecutive hyphens.", nameof(name));
+            if (normalized.StartsWith('-') || normalized.EndsWith('-') || normalized.Contains("--", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Skill name may not start or end with '-' and may not contain consecutive hyphens.", nameof(name));
+            }
+
+            foreach (var rune in normalized.EnumerateRunes())
+            {
+                if (rune.Value != '-' && (!Rune.IsLetterOrDigit(rune) || (Rune.IsLetter(rune) && Rune.ToLowerInvariant(rune) != rune)))
+                {
+                    throw new ArgumentException("Skill name must contain only lowercase Unicode alphanumeric characters and hyphens.", nameof(name));
+                }
+            }
+
+            if (IsDeviceName(normalized))
+            {
+                throw new ArgumentException("Skill name must not be a reserved portable device name.", nameof(name));
+            }
+
+            return normalized;
         }
 
+        // Enablement keys accept strict slugs plus single '.' separators (e.g. dotted Claude names like `team.review`).
+        var previousJoiner = true;
         foreach (var rune in normalized.EnumerateRunes())
         {
-            if (rune.Value != '-' && (!Rune.IsLetterOrDigit(rune) || (Rune.IsLetter(rune) && Rune.ToLowerInvariant(rune) != rune)))
+            if (rune.Value is '-' or '.')
             {
-                throw new ArgumentException("Skill name must contain only lowercase Unicode alphanumeric characters and hyphens.", nameof(name));
+                if (previousJoiner)
+                {
+                    throw new ArgumentException("Skill name may not start or end with a separator or contain consecutive separators.", nameof(name));
+                }
+
+                previousJoiner = true;
+                continue;
             }
+
+            if (!Rune.IsLetterOrDigit(rune) || (Rune.IsLetter(rune) && Rune.ToLowerInvariant(rune) != rune))
+            {
+                throw new ArgumentException("Skill name must contain only lowercase Unicode alphanumeric characters and '-' or '.' separators.", nameof(name));
+            }
+
+            previousJoiner = false;
         }
 
-        if (portable && IsDeviceName(normalized))
+        if (previousJoiner)
         {
-            throw new ArgumentException("Skill name must not be a reserved portable device name.", nameof(name));
+            throw new ArgumentException("Skill name may not start or end with a separator or contain consecutive separators.", nameof(name));
         }
 
         return normalized;

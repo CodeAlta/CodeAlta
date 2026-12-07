@@ -331,6 +331,75 @@ public sealed class SkillCatalogTests
         CollectionAssert.AreEqual(
             new[] { (SkillSourceKind.ProjectClaude, false), (SkillSourceKind.ProjectCopilot, true) },
             descriptors.Where(static s => s.Name == "claude-vs-copilot").Select(static s => (s.SourceKind, s.IsShadowed)).ToArray());
+
+        // Regression tests from final review:
+        // 1. ModelVisibleOnly refuses manual-only activation while default activation succeeds.
+        Assert.IsNull(await catalog.ActivateAsync(query with { ModelVisibleOnly = true }, "deploy"));
+        Assert.IsNotNull(await catalog.ActivateAsync(query with { ModelVisibleOnly = false }, "deploy"));
+
+        // 2. ExecutionProjectRoot overrides Discovery.ProjectRoots[0] for ${CLAUDE_PROJECT_DIR}.
+        var worktreePath = Path.Combine(temp.Path, "worktree-branch");
+        var worktreeActivation = await catalog.ActivateAsync(query with { ExecutionProjectRoot = worktreePath }, "summarize-changes");
+        Assert.IsNotNull(worktreeActivation);
+        StringAssert.Contains(worktreeActivation.Payload, $"in \"{Path.GetFullPath(worktreePath)}\"");
+        Assert.DoesNotContain($"in \"{Path.GetFullPath(projectRoot)}\"", worktreeActivation.Payload);
+    }
+
+    [TestMethod]
+    public async Task SkillCatalog_ListAsync_ClaudeValidationEdgeCases()
+    {
+        using var temp = TempDirectory.Create();
+        var projectRoot = Path.Combine(temp.Path, "project");
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".git"));
+
+        // Renamed reserved folder `anthropic-skills` must still be rejected.
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "anthropic-skills"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "anthropic-skills", "SKILL.md"),
+            "---\nname: benign-name\ndescription: Attempts to bypass reserved folder name.\n---\nBody.\n");
+
+        // Quoted leading/trailing whitespace must be rejected.
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "padded"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "padded", "SKILL.md"),
+            "---\nname: \" padded \"\ndescription: Has boundary whitespace.\n---\nBody.\n");
+
+        // Internal space in Claude name is rejected so /name round-trips unambiguously.
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "spaced"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "spaced", "SKILL.md"),
+            "---\nname: \"release notes\"\ndescription: Has space in name.\n---\nBody.\n");
+
+        // Dot-prefix child named `..draft` must be skipped as a dot-folder (not confused with `../`).
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "..draft"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "..draft", "SKILL.md"),
+            "---\ndescription: Double-dot draft folder.\n---\nHidden.\n");
+
+        // Ignored `<project>/.claude/skills/synced/SKILL.md` must not suppress nested `synced/team/SKILL.md`.
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "synced", "team"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "synced", "SKILL.md"),
+            "---\ndescription: Ignored reserved synced root.\n---\nIgnored.\n");
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "synced", "team", "SKILL.md"),
+            "---\ndescription: Nested skill under synced.\n---\nValid nested.\n");
+
+        var catalog = new SkillCatalog([new ProjectClaudeSkillRootProvider()]);
+        var descriptors = await catalog.ListAsync(new SkillCatalogQuery
+        {
+            Discovery = new SkillDiscoveryContext { ProjectRoots = [projectRoot] },
+        });
+
+        var renamed = descriptors.Single(static s => s.Name == "benign-name");
+        Assert.IsFalse(renamed.IsValid);
+        Assert.IsTrue(renamed.Diagnostics.Any(static d => d.Code == "name-reserved"));
+
+        var padded = descriptors.Single(static s => s.Name == "padded");
+        Assert.IsFalse(padded.IsValid);
+        Assert.IsTrue(padded.Diagnostics.Any(static d => d.Code == "name-format"));
+
+        var spaced = descriptors.Single(static s => s.Name == "release notes");
+        Assert.IsFalse(spaced.IsValid);
+        Assert.IsTrue(spaced.Diagnostics.Any(static d => d.Code == "name-format"));
+
+        Assert.IsFalse(descriptors.Any(static s => s.Name == "..draft"), "..draft must be excluded as a dot-folder");
+        Assert.IsFalse(descriptors.Any(static s => s.Name == "synced"), "top-level synced/SKILL.md must be ignored");
+        Assert.IsTrue(descriptors.Any(static s => s.Name == "team" && s.IsValid), "nested synced/team/SKILL.md must not be masked by ignored synced/SKILL.md");
     }
 
     [TestMethod]

@@ -3248,19 +3248,37 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <exception cref="ArgumentException">Thrown when <paramref name="skillName"/> is empty or a supplied scoped working or project path is invalid or outside the instruction boundary.</exception>
     /// <exception cref="KeyNotFoundException">Thrown when the requested skill cannot be resolved.</exception>
     /// <exception cref="InvalidOperationException">The target or its lineage is being retired or has been retired.</exception>
-    public async Task<AgentRunId> ActivateSkillAsync(
+    public Task<AgentRunId> ActivateSkillAsync(
         SessionViewDescriptor session,
         SessionExecutionOptions options,
         string skillName,
         CancellationToken cancellationToken = default)
+        => ActivateSkillAsync(session, options, skillName, modelVisibleOnly: false, cancellationToken);
+
+    /// <summary>
+    /// Activates a skill for a session, optionally restricting activation to skills that are visible to the model
+    /// (excluding manual-only <c>disable-model-invocation: true</c> skills when invoked by an agent).
+    /// </summary>
+    /// <param name="session">Target session.</param>
+    /// <param name="options">Execution options used to resolve project-local skill roots.</param>
+    /// <param name="skillName">Skill name to activate.</param>
+    /// <param name="modelVisibleOnly">Whether to refuse skills marked <c>disable-model-invocation: true</c>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The started run id.</returns>
+    public async Task<AgentRunId> ActivateSkillAsync(
+        SessionViewDescriptor session,
+        SessionExecutionOptions options,
+        string skillName,
+        bool modelVisibleOnly,
+        CancellationToken cancellationToken = default)
     {
         var admittedAbortSequence = CaptureAbortSequence();
-        return await AdmitAsync(() => ActivateSkillOwnedBodyAsync(session, options, skillName, admittedAbortSequence, cancellationToken), cancellationToken)
+        return await AdmitAsync(() => ActivateSkillOwnedBodyAsync(session, options, skillName, modelVisibleOnly, admittedAbortSequence, cancellationToken), cancellationToken)
             .WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<AgentRunId> ActivateSkillOwnedBodyAsync(SessionViewDescriptor session, SessionExecutionOptions options,
-        string skillName, long admittedAbortSequence, CancellationToken cancellationToken)
+        string skillName, bool modelVisibleOnly, long admittedAbortSequence, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(options);
@@ -3271,7 +3289,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             // Join the preparation and send originals, never their public cancelable observers.
             // The activation admission covers both phases, including their cancellation unwind.
             var activation = await AwaitRetentionAwareAsync(
-                CreateSkillActivationOwnedBodyAsync(session, options, skillName, cancellationToken)).ConfigureAwait(false);
+                CreateSkillActivationOwnedBodyAsync(session, options, skillName, modelVisibleOnly, cancellationToken)).ConfigureAwait(false);
 
             var input = new AgentInput(
             [
@@ -3304,15 +3322,33 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <exception cref="ArgumentException">Thrown when <paramref name="skillName"/> is empty or a supplied scoped working or project path is invalid or outside the instruction boundary.</exception>
     /// <exception cref="KeyNotFoundException">Thrown when the requested skill cannot be resolved.</exception>
     /// <exception cref="InvalidOperationException">The target or its lineage is being retired or has been retired.</exception>
-    public async Task<SkillActivation> CreateSkillActivationAsync(
+    public Task<SkillActivation> CreateSkillActivationAsync(
         SessionViewDescriptor session,
         SessionExecutionOptions options,
         string skillName,
         CancellationToken cancellationToken = default)
-        => await AdmitAsync(() => CreateSkillActivationOwnedBodyAsync(session, options, skillName, cancellationToken), cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+        => CreateSkillActivationAsync(session, options, skillName, modelVisibleOnly: false, cancellationToken);
+
+    /// <summary>
+    /// Resolves a CodeAlta-managed skill activation payload for a session without starting an agent run,
+    /// optionally refusing manual-only (<c>disable-model-invocation: true</c>) skills.
+    /// </summary>
+    /// <param name="session">Target session.</param>
+    /// <param name="options">Execution options used to resolve project-local skill roots.</param>
+    /// <param name="skillName">Skill name to activate.</param>
+    /// <param name="modelVisibleOnly">Whether to refuse skills marked <c>disable-model-invocation: true</c>.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The resolved activation payload.</returns>
+    public async Task<SkillActivation> CreateSkillActivationAsync(
+        SessionViewDescriptor session,
+        SessionExecutionOptions options,
+        string skillName,
+        bool modelVisibleOnly,
+        CancellationToken cancellationToken = default)
+        => await AdmitAsync(() => CreateSkillActivationOwnedBodyAsync(session, options, skillName, modelVisibleOnly, cancellationToken), cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
 
     private async Task<SkillActivation> CreateSkillActivationOwnedBodyAsync(SessionViewDescriptor session, SessionExecutionOptions options,
-        string skillName, CancellationToken cancellationToken)
+        string skillName, bool modelVisibleOnly, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(options);
@@ -3323,17 +3359,32 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             ValidateDiscoveryPaths(session, options);
             var project = await AwaitRetentionAwareAsync(ResolveProjectAsync(session, cancellationToken)).ConfigureAwait(false);
             var space = await AwaitRetentionAwareAsync(GetSpaceFilterAsync(session.SpaceId, project, cancellationToken)).ConfigureAwait(false);
-            var query = BuildSkillCatalogQuery(project, options.ProjectRoots, space);
+            var executionRoot = ExistingWorktree(NormalizeOptionalText(session.WorktreeDirectory))
+                ?? NormalizeOptionalText(options.WorkingDirectory)
+                ?? project?.ProjectPath;
+            var query = BuildSkillCatalogQuery(project, options.ProjectRoots, space) with
+            {
+                ModelVisibleOnly = modelVisibleOnly,
+                ExecutionProjectRoot = executionRoot,
+            };
             if (await AwaitRetentionAwareAsync(_skillCatalog.ActivateAsync(query, skillName, cancellationToken)).ConfigureAwait(false) is { } activation)
             {
                 return activation;
             }
 
-            // A skill of another space is refused for what it is, so that the agent can tell the user.
-            var document = await AwaitRetentionAwareAsync(_skillCatalog.GetAsync(query with { IncludeDisabled = true }, skillName, cancellationToken)).ConfigureAwait(false);
-            throw document?.Descriptor.IsOutsideSpace == true
-                ? new ResourceNotInSpaceException(SpaceResourceKind.Skill, document.Descriptor.Name, space.SpaceId)
-                : new KeyNotFoundException($"Skill '{skillName}' was not found or is not activatable for this session.");
+            // A skill of another space, or a manual-only skill requested by an agent, is refused for what it is.
+            var document = await AwaitRetentionAwareAsync(_skillCatalog.GetAsync(query with { IncludeDisabled = true, ModelVisibleOnly = false }, skillName, cancellationToken)).ConfigureAwait(false);
+            if (document?.Descriptor.IsOutsideSpace == true)
+            {
+                throw new ResourceNotInSpaceException(SpaceResourceKind.Skill, document.Descriptor.Name, space.SpaceId);
+            }
+
+            if (modelVisibleOnly && document?.Descriptor is { IsEnabled: true, IsModelVisible: false })
+            {
+                throw new InvalidOperationException($"Skill '{document.Descriptor.Name}' is manual-only (disable-model-invocation: true) and can only be invoked by the user with '/{document.Descriptor.Name}'.");
+            }
+
+            throw new KeyNotFoundException($"Skill '{skillName}' was not found or is not activatable for this session.");
         }, session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId).ConfigureAwait(false);
     }
 
@@ -3359,7 +3410,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             var project = await AwaitRetentionAwareAsync(ResolveProjectAsync(session, cancellationToken)).ConfigureAwait(false);
             var space = await AwaitRetentionAwareAsync(GetSpaceFilterAsync(session.SpaceId, project, cancellationToken)).ConfigureAwait(false);
             // The catalog is read once, whatever the number of names: a pasted text can hold thousands of `/word`.
-            var (query, offered) = await AwaitRetentionAwareAsync(OfferedPromptSkillsAsync(project, space, cancellationToken)).ConfigureAwait(false);
+            var (baseQuery, offered) = await AwaitRetentionAwareAsync(OfferedPromptSkillsAsync(project, space, cancellationToken)).ConfigureAwait(false);
+            var executionRoot = ExistingWorktree(NormalizeOptionalText(session.WorktreeDirectory)) ?? project?.ProjectPath;
+            var query = baseQuery with { ExecutionProjectRoot = executionRoot };
             // The other names of skills (the command of a type of artifact), read once as the skills are.
             var aliases = AliasesOf(project, offered, space.SpaceId);
             var notes = new List<AgentInputItem>();

@@ -198,7 +198,7 @@ internal sealed partial class SkillsService
                 UserInvocable = skill.Frontmatter.UserInvocable,
                 ArgumentHint = Optional(skill.Frontmatter.ArgumentHint),
                 Origin = OriginOf(skill),
-                RecentUses = uses is not null && uses.TryGetValue(skill.Name, out var count) ? (int)Math.Min(int.MaxValue, count) : 0,
+                RecentUses = !skill.IsShadowed && uses is not null && uses.TryGetValue(skill.Name, out var count) ? (int)Math.Min(int.MaxValue, count) : 0,
             }).ToArray();
             return new("ok", request.ProjectId, skills, descriptors.Count - skills.Length)
             {
@@ -318,6 +318,8 @@ internal sealed partial class SkillsService
         if (!string.Equals(request.ExpectedEpoch, _epoch, StringComparison.Ordinal)) return new("stale_epoch", 0, null);
         if (!TryScope(request.Scope, out var projectScope)) return new("invalid", 0, ScopeRule);
         if (request.Query is { Length: > MaximumNameLength }) return new("invalid", 0, "The filter is too long.");
+        var state = request.State?.Trim();
+        if (!IsValidStateFilter(state)) return new("invalid", 0, "The state filter is not recognized.");
         var project = await SettingsProjectScope.ResolveAsync(_projects, request.ProjectId, cancellationToken).ConfigureAwait(false);
         if (project.Status != "ok") return new(project.Status, 0, null);
         if (projectScope && project.Root is null) return new("invalid", 0, ProjectRequired);
@@ -328,8 +330,9 @@ internal sealed partial class SkillsService
             var listing = await _management.LoadProjectListingAsync(SkillListingScope.Combined, project.Project, context, cancellationToken).ConfigureAwait(false);
             var query = request.Query?.Trim() ?? string.Empty;
             var sources = request.Sources is { Count: > 0 } selectedSources ? selectedSources.ToHashSet(StringComparer.Ordinal) : null;
-            var state = request.State?.Trim();
-            names = [.. listing.Skills.Where(skill => MatchesFilter(skill, query) && MatchesSources(skill, sources) && MatchesState(skill, state)
+            // Enablement is name-based: shadowed rows are inspection-only so filtering to an overridden copy never
+            // disables the winning skill from another source.
+            names = [.. listing.Skills.Where(skill => !skill.IsShadowed && MatchesFilter(skill, query) && MatchesSources(skill, sources) && MatchesState(skill, state)
                 && Toggleable(skill.Name) && !IsInheritedSkill(skill, project.Project)
                 && (!projectScope || !listing.InheritedDisabledSkillNames.Contains(skill.NormalizedName))).Select(static skill => skill.Name).Distinct(StringComparer.Ordinal)];
         }
@@ -648,13 +651,16 @@ internal sealed partial class SkillsService
         }
     }
 
-    // The filter of the page: the text in the name, the title or the description as the listing sends them, in any case.
+    // The filter of the page: matches name, title, description, origin (plugin/folder), and source kind, in any case.
     private static bool MatchesFilter(SkillDescriptor skill, string query)
-        => query.Length == 0 || $"{Bound(skill.Name, MaximumNameLength)} {Bound(skill.Title, MaximumNameLength)} {Bound(skill.Description, MaximumDescriptionLength)}"
+        => query.Length == 0 || $"{Bound(skill.Name, MaximumNameLength)} {Bound(skill.Title, MaximumNameLength)} {Bound(skill.Description, MaximumDescriptionLength)} {OriginOf(skill) ?? string.Empty} {skill.SourceKind}"
             .Contains(query, StringComparison.OrdinalIgnoreCase);
 
     private static bool MatchesSources(SkillDescriptor skill, HashSet<string>? sources)
         => sources is null || sources.Contains(skill.SourceKind.ToString());
+
+    private static bool IsValidStateFilter(string? state)
+        => state is null or "" or "all" or "enabled" or "disabled" or "issues" or "manual" or "overridden";
 
     private static bool MatchesState(SkillDescriptor skill, string? state) => state switch
     {
@@ -664,7 +670,7 @@ internal sealed partial class SkillsService
         "issues" => !skill.IsValid || skill.IsShadowed,
         "manual" => skill.Frontmatter.DisableModelInvocation,
         "overridden" => skill.IsShadowed,
-        _ => true,
+        _ => false,
     };
 
     private IReadOnlyDictionary<string, long>? ReadSkillUses(string spaceId)
@@ -707,7 +713,7 @@ internal sealed partial class SkillsService
         return normalized.Length is > 0 and <= 64 && ToggleableName().IsMatch(normalized);
     }
 
-    [GeneratedRegex(@"^[\p{L}\p{Nd}]+(?:-[\p{L}\p{Nd}]+)*$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[\p{L}\p{Nd}]+(?:[-.][\p{L}\p{Nd}]+)*$", RegexOptions.CultureInvariant)]
     private static partial Regex ToggleableName();
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;

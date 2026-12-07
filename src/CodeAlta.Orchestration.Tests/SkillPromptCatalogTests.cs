@@ -259,6 +259,47 @@ public sealed class SkillPromptCatalogTests
             Assert.IsFalse(offered.Any(static s => s.Name == "cs-rules"));
             var pr = offered.Single(static s => s.Name == "pr-review");
             Assert.AreEqual("[pr-number]", pr.Frontmatter.ArgumentHint);
+
+            // Manual-only skill is refused when modelVisibleOnly is true (agent caller), but still activates via `/name`
+            // and expands `${CLAUDE_PROJECT_DIR}` to the session's active git worktree instead of the primary checkout.
+            var manualSkill = Directory.CreateDirectory(Path.Combine(project, ".claude", "skills", "deploy-check")).FullName;
+            File.WriteAllText(Path.Combine(manualSkill, "SKILL.md"),
+                "---\ndescription: Deploy check.\ndisable-model-invocation: true\n---\nInspect `${CLAUDE_PROJECT_DIR}`.\n");
+            var worktree = Directory.CreateDirectory(Path.Combine(root, "worktree-feature")).FullName;
+            var projectCatalog = new ProjectCatalog(global);
+            var savedProject = await projectCatalog.UpsertFromPathAsync(project);
+            await using var runtime2 = new SessionRuntimeService(
+                hub,
+                new CodeAlta.Agent.AgentSessionCatalog(sessionViewCatalog.JournalStore.CreateSessionStore()),
+                projectCatalog,
+                sessionViewCatalog,
+                template,
+                global,
+                catalog);
+            var wtSession = new SessionViewDescriptor
+            {
+                SessionId = "s-wt", ProjectRef = savedProject.Id, ProviderId = "prov", ProviderKey = "prov",
+                Kind = SessionViewKind.ProjectSession, Status = SessionViewStatus.Active, Title = "wt",
+                WorkingDirectory = worktree, WorktreeDirectory = worktree,
+                CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow, LastActiveAt = DateTimeOffset.UtcNow,
+            };
+            var execOpts = new SessionExecutionOptions
+            {
+                ProviderId = new CodeAlta.Agent.ModelProviderId("prov"),
+                WorkingDirectory = worktree,
+                ProjectRoots = [project],
+                OnPermissionRequest = static (_, _) => Task.FromResult(new CodeAlta.Agent.AgentPermissionDecision(CodeAlta.Agent.AgentPermissionDecisionKind.Deny)),
+            };
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => runtime2.CreateSkillActivationAsync(wtSession, execOpts, "deploy-check", modelVisibleOnly: true));
+            var direct = await runtime2.CreateSkillActivationAsync(wtSession, execOpts, "deploy-check", modelVisibleOnly: false);
+            StringAssert.Contains(direct.Payload, $"Inspect `{Path.GetFullPath(worktree)}`.");
+            Assert.DoesNotContain($"Inspect `{Path.GetFullPath(project)}`.", direct.Payload);
+
+            var promptNotes = await runtime2.ResolvePromptSkillsAsync(wtSession, "Please run /deploy-check now", default);
+            Assert.HasCount(1, promptNotes);
+            var hostContext = (CodeAlta.Agent.AgentInputItem.HostContext)promptNotes[0];
+            StringAssert.Contains(hostContext.Value, $"Inspect `{Path.GetFullPath(worktree)}`.");
+            Assert.DoesNotContain($"Inspect `{Path.GetFullPath(project)}`.", hostContext.Value);
         }
         finally { Directory.Delete(root, recursive: true); }
     }

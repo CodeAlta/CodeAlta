@@ -439,16 +439,20 @@ test("a settings page says where its files are, and opens, copies and shows them
     await until(`${calls("skills.setMatchingEnabled")}.length === 1`);
     assert.deepEqual(await evaluate(`${calls("skills.setMatchingEnabled")}.at(-1)`),
       { expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "", enabled: false, spaceId: null, sources: ["ProjectClaude", "UserClaude"], state: null });
-    await until(`${chip("status", "disabled")}.textContent === 'Disabled4'`, "the overview counts again once the host switched them");
-    // A state with an origin: both go to the host. The same count clicked again lists every state.
+    await until(`${chip("status", "disabled")}.textContent === 'Disabled3'`, "the overview counts again once the host switched non-shadowed skills");
+    // A shadowed-only filter leaves bulk switches disabled so overridden rows cannot mutate winning skills elsewhere.
     await act(`${chip("status", "issues")}.click()`);
-    assert.deepEqual(await evaluate(shownNames), ["review"]);
+    assert.deepEqual(await evaluate(`[${shownNames}, ${bulk("Enable all")}.disabled, ${bulk("Disable all")}.disabled]`), [["review"], true, true]);
+    await act(`${chip("status", "issues")}.click()`);
+    // A state with an origin: both go to the host. The same count clicked again lists every state.
+    await act(`${chip("status", "manual")}.click()`);
+    assert.deepEqual(await evaluate(shownNames), ["commit"]);
     await act(`${bulk("Enable all")}.click()`);
     await until(`${calls("skills.setMatchingEnabled")}.length === 2`);
     assert.deepEqual(await evaluate(`${calls("skills.setMatchingEnabled")}.at(-1)`),
-      { expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "", enabled: true, spaceId: null, sources: ["ProjectClaude", "UserClaude"], state: "issues" });
-    await act(`${chip("status", "issues")}.click()`);
-    assert.deepEqual(await evaluate(`[${shownNames}, ${chip("status", "issues")}.getAttribute('aria-pressed')]`), [["commit", "review"], "false"]);
+      { expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "", enabled: true, spaceId: null, sources: ["ProjectClaude", "UserClaude"], state: "manual" });
+    await act(`${chip("status", "manual")}.click()`);
+    assert.deepEqual(await evaluate(`[${shownNames}, ${chip("status", "manual")}.getAttribute('aria-pressed')]`), [["commit", "review"], "false"]);
     // The MCP servers alone: no local row, and no bulk switch, which says why.
     await act(`${chip("origin", "mcp")}.click()`);
     assert.deepEqual(await evaluate(`[document.querySelector('.skill-settings .settings-editor-rows:not(.skill-settings-mcp)'), ${mcpRows}.length, ${bulk("Enable all")}.disabled, ${bulk("Disable all")}.disabled,
@@ -456,15 +460,15 @@ test("a settings page says where its files are, and opens, copies and shows them
       [null, 3, true, true, "Enable all and Disable all switch local skills: a skill of an MCP server is switched in its row.", "refunds"]);
     await act(`${chip("origin", "mcp")}.click()`);
     await until(`${localRows}.length === 9`, "the same origin clicked again lists every origin");
-    // A text finds a skill by where it comes from too: the host would not, so the bulk switches name the skills shown.
+    // A text finds a skill by where it comes from too, and the host applies the same provenance-aware filter over all rows.
     await act(filter("jira"));
     assert.deepEqual(await evaluate(shownNames), ["jira-triage"]);
     await act(filter("tools/skills"));
     assert.deepEqual(await evaluate(shownNames), ["deploy"]);
     await act(`${bulk("Disable all")}.click()`);
-    await until(`${calls("skills.setAllEnabled")}.length === 1`);
-    assert.deepEqual(await evaluate(`[${calls("skills.setAllEnabled")}.at(-1), ${calls("skills.setMatchingEnabled")}.length]`),
-      [{ expectedEpoch: "epoch", projectId: "p", scope: "Global", names: ["deploy"], enabled: false }, 2]);
+    await until(`${calls("skills.setMatchingEnabled")}.length === 3`);
+    assert.deepEqual(await evaluate(`${calls("skills.setMatchingEnabled")}.at(-1)`),
+      { expectedEpoch: "epoch", projectId: "p", scope: "Global", query: "tools/skills", enabled: false, spaceId: null, sources: null, state: null });
     await act(filter(""));
     // The list by name, then the most used first, without headings; the choice is kept for the next time.
     const arrangement = "document.querySelector('.skill-arrangement select')";
@@ -485,7 +489,7 @@ test("a settings page says where its files are, and opens, copies and shows them
     await until(`${skillDetail}?.querySelector('.skill-detail-instructions')?.textContent.includes('Instructions for commit')`);
     assert.deepEqual(await evaluate(`[${skillDetail}.querySelector('.skill-detail-logo .brand-icon').dataset.brand, ${skillDetail}.querySelector('.skill-detail-logo').title,
       [...${skillDetail}.querySelectorAll('.skill-detail-badges .bp6-tag')].map(tag => tag.textContent)]`),
-      ["claudecode", "Skill of the project, read from .claude/skills", ["Claude Code · Project", "Disabled", "Manual only", "Used 3×"]]);
+      ["claudecode", "Skill of the project, read from .claude/skills", ["Claude Code · Project", "Enabled", "Manual only", "Used 3×"]]);
     assert.deepEqual(await evaluate(`[...${skillDetail}.querySelectorAll('.skill-detail-facts > div[data-skill-fact]')].map(row => [row.querySelector('dt').textContent, [...row.querySelectorAll('dd code')].map(code => code.textContent)])`), [
       ["Argument hint", ["[message]"]], ["When to use", []], ["Applies to", ["src/**/*.ts", "docs/**"]], ["Execution", ["fork", "Explore", "sonnet", "high"]]]);
     assert.equal(await evaluate(`${skillDetail}.querySelectorAll('dl.skill-detail-facts > div > dd > .settings-file-location').length`), 2, "the folder and the file of the skill keep their rows");

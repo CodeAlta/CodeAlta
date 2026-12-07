@@ -355,7 +355,11 @@ public static class AddedSkillFolders
     {
         if (string.IsNullOrWhiteSpace(other)) return false;
         var relative = Path.GetRelativePath(folder, Path.TrimEndingDirectorySeparator(Path.GetFullPath(other)));
-        return relative == "." || (!relative.StartsWith("..", StringComparison.Ordinal) && !Path.IsPathRooted(relative));
+        return relative == "."
+            || (!Path.IsPathRooted(relative)
+                && !string.Equals(relative, "..", StringComparison.Ordinal)
+                && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                && !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal));
     }
 
     private static bool IsVolumeRoot(string full)

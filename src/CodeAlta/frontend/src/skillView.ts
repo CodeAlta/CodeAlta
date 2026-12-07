@@ -61,14 +61,8 @@ export function skillInStatus(skill: SkillsEntry, status: SkillStatus | "all"): 
 /** The text of a skill that the filter of the host reads: its name, its title and its description. */
 const hostText = (skill: SkillsEntry) => `${skill.name} ${skill.title} ${skill.description}`.toLowerCase();
 
-/** Whether a local skill has a text: in what the host reads, in the plugin or the folder it comes from, or in its source. */
+/** Whether a local skill has a text: in its name, title, description, origin (plugin or folder), or source kind. */
 export const skillMatchesText = (skill: SkillsEntry, text: string) => !text || `${hostText(skill)} ${skill.origin ?? ""} ${skill.source}`.toLowerCase().includes(text);
-
-/**
- * Whether a text finds skills that the filter of the host would not: those found by where they come from. The bulk
- * switches then name the skills shown instead of the filter.
- */
-export const textWidensHostFilter = (skills: readonly SkillsEntry[], text: string) => !!text && skills.some(skill => !hostText(skill).includes(text));
 
 /** What the list is filtered by: a text, an origin and a state. */
 export type SkillFilter = Readonly<{ text: string; origin: SkillOrigin | "all"; status: SkillStatus | "all" }>;

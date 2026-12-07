@@ -49,6 +49,12 @@ public sealed record SandboxSessionFolders
     public IReadOnlyList<string> SkillFolders { get; init; } = [];
 
     /// <summary>
+    /// Gets untrusted repository roots that own inherited skill folders in <see cref="SkillFolders"/>. A skill folder
+    /// under one of these roots cannot use a symbolic link on itself or an ancestor to escape its owning boundary.
+    /// </summary>
+    public IReadOnlyList<string> UntrustedSkillBoundaries { get; init; } = [];
+
+    /// <summary>
     /// Gets the name of a home folder of its own, kept between sessions and profiles: the one of an agent that signs in
     /// there once and that no other process of a sandbox reaches; null for the home folder of the profile.
     /// </summary>

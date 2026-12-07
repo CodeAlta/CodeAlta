@@ -51,16 +51,6 @@ public enum SkillSourceKind
     UserCopilot,
 
     /// <summary>
-    /// Project-local skill root of Claude Code (<c>.claude/skills</c>).
-    /// </summary>
-    ProjectClaude,
-
-    /// <summary>
-    /// User-level skill root of Claude Code (<c>~/.claude/skills</c>).
-    /// </summary>
-    UserClaude,
-
-    /// <summary>
     /// A folder of skills the user added for every space (<c>[skills] folders</c> of the global configuration).
     /// </summary>
     UserFolder,
@@ -74,6 +64,16 @@ public enum SkillSourceKind
     /// A folder of skills the user added for one project (<c>skill_folders</c> of the user's file of the project).
     /// </summary>
     ProjectFolder,
+
+    /// <summary>
+    /// Project-local skill root of Claude Code (<c>.claude/skills</c>).
+    /// </summary>
+    ProjectClaude,
+
+    /// <summary>
+    /// User-level skill root of Claude Code (<c>~/.claude/skills</c>).
+    /// </summary>
+    UserClaude,
 }
 
 /// <summary>What is said of a source of skills beyond its kind.</summary>

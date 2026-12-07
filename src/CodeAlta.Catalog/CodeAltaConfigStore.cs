@@ -3105,29 +3105,14 @@ public sealed partial class CodeAltaConfigStore
             return null;
         }
 
-        if (normalized.Length > 64 ||
-            normalized.StartsWith("-", StringComparison.Ordinal) ||
-            normalized.EndsWith("-", StringComparison.Ordinal) ||
-            normalized.Contains("--", StringComparison.Ordinal))
+        try
         {
-            throw new InvalidOperationException($"skills.disabled contains invalid skill name '{value}'.");
+            return Skills.SkillAuthoring.NormalizeName(normalized, portable: false);
         }
-
-        foreach (var rune in normalized.EnumerateRunes())
+        catch (ArgumentException ex)
         {
-            if (rune.Value == '-')
-            {
-                continue;
-            }
-
-            if (!Rune.IsLetterOrDigit(rune) ||
-                (Rune.IsLetter(rune) && Rune.ToLowerInvariant(rune) != rune))
-            {
-                throw new InvalidOperationException($"skills.disabled contains invalid skill name '{value}'.");
-            }
+            throw new InvalidOperationException($"skills.disabled contains invalid skill name '{value}'.", ex);
         }
-
-        return normalized;
     }
 
     private static string? NormalizeDomain(string? value)

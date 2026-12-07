@@ -92,6 +92,12 @@ public static class SandboxPolicyBuilder
         var sessionRoot = Path.Combine(Full(host.DataRoot), "sessions", SafeName(sessionKey));
         var temp = Path.Combine(sessionRoot, "temp");
         var secrets = HomeSecrets.Select(entry => Path.Combine(home, entry)).Concat(host.SecretFolders.Select(Full)).ToList();
+        // Claude Code keeps multi-account claude.ai synced skills under `~/.claude/skills/synced/`: deny it even when
+        // `~/.claude/skills` is granted read-only so another account's synced skills stay unreachable in the sandbox.
+        var claudeSkills = Path.Combine(home, ".claude", "skills");
+        secrets.Add(Path.Combine(claudeSkills, "synced"));
+        if (RealPath(claudeSkills) is { } realClaudeSkills && !comparer.Equals(realClaudeSkills, claudeSkills))
+            secrets.Add(Path.Combine(realClaudeSkills, "synced"));
         // A working directory in a folder of secrets is not granted: a global session works in the folder of CodeAlta,
         // and works in a folder of its own in the sandbox. The worktrees CodeAlta keeps there are the exception.
         var codeAltaRoots = host.SecretFolders.Select(Full).Append(Path.Combine(home, ".alta"));
@@ -126,7 +132,7 @@ public static class SandboxPolicyBuilder
         // The folders of skills: read, never written. One inside what the session writes is protected, whether it exists
         // or not: a skill the sandbox put there would be read later by sessions that are not sandboxed.
         var (skillReads, skillProtected) = SkillFolderGrants(folders.SkillFolders, home, secrets,
-            [.. readWrite, .. folders.Repositories.Select(Full)], path => readWrite.Any(grant => IsInside(grant, path)));
+            [.. readWrite, .. folders.Repositories.Select(Full), .. folders.UntrustedSkillBoundaries.Select(Full)], path => readWrite.Any(grant => IsInside(grant, path)));
         readOnly.AddRange(skillReads);
         protectedEntries.AddRange(skillProtected);
 
@@ -447,8 +453,11 @@ public static class SandboxPolicyBuilder
             }
 
             if (!Grantable(full) || !Directory.Exists(full) || RealPath(full) is not { } real) continue;
+            var fromUntrusted = untrusted.Any(root => IsInside(root, full));
             if (!PathComparer.Equals(real, full))
             {
+                // A skill root inside an untrusted repository cannot use a link on itself or an ancestor to escape that repository.
+                if (fromUntrusted && !untrusted.Any(root => IsInside(root, full) && IsInside(root, real))) continue;
                 // The folder, or a folder above it, is a link: what it leads to is checked as the target of a link.
                 if (!Grantable(real) || InSecret(real)) continue;
                 if (written(real))
@@ -461,7 +470,7 @@ public static class SandboxPolicyBuilder
             }
 
             Add(full);
-            if (untrusted.Any(root => IsInside(root, full) || IsInside(root, real))) continue;
+            if (fromUntrusted || untrusted.Any(root => IsInside(root, real))) continue;
             foreach (var target in SkillLinkTargets(real))
             {
                 // A link that leads into a folder of secrets reads none of it; one that leads where the session writes is protected.

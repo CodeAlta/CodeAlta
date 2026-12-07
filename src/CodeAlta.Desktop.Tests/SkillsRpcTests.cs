@@ -1003,7 +1003,7 @@ public sealed class SkillsRpcTests
         ]);
         var service = new SkillsService(fixture.Projects, catalog, home, Epoch, fixture.Trash)
         {
-            SkillUses = static _ => new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase) { ["deploy-app"] = 7 },
+            SkillUses = static _ => new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase) { ["deploy-app"] = 7, ["beta"] = 4 },
         };
 
         var listing = await service.ListAsync(new(Epoch, fixture.Project.Id), default);
@@ -1031,6 +1031,37 @@ public sealed class SkillsRpcTests
         Assert.IsTrue(after.Skills.Single(static s => s.Name == "alpha").Enabled);
         Assert.IsTrue(after.Skills.Single(static s => s.Name == "beta").Enabled);
         Assert.IsTrue(after.Skills.Single(static s => s.Name == "background-rules").Enabled);
+
+        // Shadowed Claude skill sharing a name with winning `.alta` skill `beta`:
+        // 1. RecentUses is shown only on the winning row, not the overridden duplicate.
+        // 2. Filtering to ProjectClaude + issues and clicking Disable all MUST NOT disable the winning `beta`.
+        // 3. Unknown state filter returns invalid.
+        // 4. Dotted Claude skill name (`team.review`) is toggleable, and provenance query matches `ProjectClaude`.
+        Directory.CreateDirectory(Path.Combine(fixture.ProjectPath, ".claude", "skills", "beta"));
+        await File.WriteAllTextAsync(Path.Combine(fixture.ProjectPath, ".claude", "skills", "beta", "SKILL.md"),
+            "---\ndescription: Overridden Claude copy of beta.\n---\nShadowed.\n");
+        Directory.CreateDirectory(Path.Combine(fixture.ProjectPath, ".claude", "skills", "team.review"));
+        await File.WriteAllTextAsync(Path.Combine(fixture.ProjectPath, ".claude", "skills", "team.review", "SKILL.md"),
+            "---\ndescription: Dotted Claude skill name.\n---\nReview.\n");
+
+        var withShadowed = await service.ListAsync(new(Epoch, fixture.Project.Id), default);
+        Assert.AreEqual(4, withShadowed.Skills.Single(static s => s.Name == "beta" && !s.Shadowed).RecentUses);
+        Assert.AreEqual(0, withShadowed.Skills.Single(static s => s.Name == "beta" && s.Shadowed).RecentUses);
+
+        var shadowBulk = await service.SetMatchingEnabledAsync(new(Epoch, fixture.Project.Id, "Project", "", false, Sources: ["ProjectClaude"], State: "issues"), default);
+        Assert.AreEqual(("ok", 0), (shadowBulk.Status, shadowBulk.Changed));
+        var afterShadowBulk = await service.ListAsync(new(Epoch, fixture.Project.Id), default);
+        Assert.IsTrue(afterShadowBulk.Skills.Single(static s => s.Name == "beta" && !s.Shadowed).Enabled, "winning .alta skill must remain enabled");
+
+        var badState = await service.SetMatchingEnabledAsync(new(Epoch, fixture.Project.Id, "Project", "", false, State: "bogus"), default);
+        Assert.AreEqual("invalid", badState.Status);
+
+        var dottedToggle = await service.SetEnabledAsync(new(Epoch, fixture.Project.Id, "Project", "team.review", false), default);
+        Assert.AreEqual(("ok", 1), (dottedToggle.Status, dottedToggle.Changed));
+
+        var provenanceBulk = await service.SetMatchingEnabledAsync(new(Epoch, fixture.Project.Id, "Project", "ProjectClaude", true), default);
+        Assert.AreEqual("ok", provenanceBulk.Status);
+        Assert.IsTrue(provenanceBulk.Changed >= 2);
     }
 
     private sealed class Fixture : IDisposable

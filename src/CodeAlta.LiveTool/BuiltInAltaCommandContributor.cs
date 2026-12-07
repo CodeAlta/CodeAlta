@@ -5215,13 +5215,14 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
 
         var sessionInfo = info.Info!;
         var executionOptions = await BuildExecutionOptionsForSessionAsync(context, sessionInfo, promptId: null).ConfigureAwait(false);
+        var modelVisibleOnly = string.Equals(context.Caller.Kind, "agent", StringComparison.OrdinalIgnoreCase);
         try
         {
             if (await runtime.HasActiveRunAsync(sessionInfo.Session, context.CancellationToken).ConfigureAwait(false))
             {
                 if (IsSameAgentSourceSession(context, sessionInfo.Session.SessionId))
                 {
-                    var activation = await runtime.CreateSkillActivationAsync(sessionInfo.Session, executionOptions, skillName, context.CancellationToken).ConfigureAwait(false);
+                    var activation = await runtime.CreateSkillActivationAsync(sessionInfo.Session, executionOptions, skillName, modelVisibleOnly, context.CancellationToken).ConfigureAwait(false);
                     WriteSkillActivated(context, activation, sessionInfo.Session.SessionId, runId: null, includePayload: true);
                     return AltaExitCodes.Success;
                 }
@@ -5232,7 +5233,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                     $"Session '{sessionInfo.Session.SessionId}' has an active run. Wait until the session is idle before activating a skill for it.");
             }
 
-            var runId = await runtime.ActivateSkillAsync(sessionInfo.Session, executionOptions, skillName, context.CancellationToken).ConfigureAwait(false);
+            var runId = await runtime.ActivateSkillAsync(sessionInfo.Session, executionOptions, skillName, modelVisibleOnly, context.CancellationToken).ConfigureAwait(false);
             WriteSkillActivated(context, activation: null, sessionInfo.Session.SessionId, runId.Value, includePayload: false, skillName);
             return AltaExitCodes.Success;
         }
@@ -6526,6 +6527,11 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var space = await CallerSpaceFilterAsync(context).ConfigureAwait(false);
         // A sub-project sees the skills of the folders it inherits from, as its sessions do.
         var query = SkillCatalogQuery.ForProject(configStore, globalRoot, UserHomeOf(context), project, otherProjectRoots: null, space);
+        if (string.Equals(context.Caller.Kind, "agent", StringComparison.OrdinalIgnoreCase))
+        {
+            query = query with { ModelVisibleOnly = true };
+        }
+
         return SkillQueryResult.Success(query);
     }
 

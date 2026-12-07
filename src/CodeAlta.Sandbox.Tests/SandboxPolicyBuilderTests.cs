@@ -341,6 +341,56 @@ public sealed class SandboxPolicyBuilderTests
     }
 
     [TestMethod]
+    public void UserClaudeSkillsGrant_DeniesSyncedCache_AndInheritedRootLinkCannotEscapeRepository()
+    {
+        using var temp = new TempTree();
+        var home = temp.Folder("home");
+        var project = temp.Folder("repo/sub");
+        var repo = temp.Folder("repo");
+        var claudeSkills = temp.Folder("home/.claude/skills");
+        var normalSkill = temp.Folder("home/.claude/skills/my-skill");
+        var syncedCache = temp.Folder("home/.claude/skills/synced/org_acct/work-skill");
+        var outside = temp.Folder("outside-secret-data");
+        var externalTarget = temp.Folder("external-library-target");
+        var externalAlias = Path.Combine(temp.Root, "external-alias");
+        var inheritedClaudeDir = temp.Folder("repo/.claude");
+        var inheritedClaudeSkillsLink = Path.Combine(inheritedClaudeDir, "skills");
+        var linkedToSynced = Path.Combine(claudeSkills, "sneaky-synced");
+        try
+        {
+            Directory.CreateSymbolicLink(inheritedClaudeSkillsLink, outside);
+            Directory.CreateSymbolicLink(externalAlias, externalTarget);
+            Directory.CreateSymbolicLink(linkedToSynced, syncedCache);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Assert.Inconclusive("This system does not let the tests create a symbolic link.");
+            return;
+        }
+
+        var policy = SandboxPolicyBuilder.Build(SandboxProfiles.Resolve("strict", []),
+            new SandboxSessionFolders
+            {
+                WorkingDirectory = project,
+                SkillFolders = [claudeSkills, inheritedClaudeSkillsLink, externalAlias],
+                UntrustedSkillBoundaries = [repo],
+            },
+            new SandboxHost { DataRoot = temp.Folder("data"), HomeDirectory = home, Environment = new Dictionary<string, string>() }, [], "s1");
+
+        var expectedSynced = Path.GetFullPath(Path.Combine(claudeSkills, "synced"));
+        CollectionAssert.Contains(policy.ReadOnly.ToList(), claudeSkills, "normal user Claude skills remain readable");
+        Assert.IsTrue(policy.Denied.Any(path => SandboxPolicyBuilder.IsInside(path, expectedSynced)),
+            "~/.claude/skills/synced must be denied in sandbox policy");
+        Assert.IsFalse(policy.ReadOnly.Any(path => SandboxPolicyBuilder.IsInside(expectedSynced, path)),
+            "a symlink targeting ~/.claude/skills/synced must not add a grant inside the denied synced folder");
+        Assert.IsFalse(policy.ReadOnly.Any(path => SandboxPolicyBuilder.IsInside(path, outside) || SandboxPolicyBuilder.IsInside(path, inheritedClaudeSkillsLink)),
+            "an inherited repository skill root symlink escaping its repository must be refused");
+        CollectionAssert.Contains(policy.ReadOnly.ToList(), externalTarget,
+            "an explicitly user-added external skill folder that is a symlink must still work");
+        Assert.IsTrue(SandboxPolicyBuilder.IsInside(claudeSkills, normalSkill));
+    }
+
+    [TestMethod]
     public void AFolderOfSkillsThatIsALink_IsCheckedWhereItLeads_AndALinkIntoWhatTheSessionWritesIsProtected()
     {
         using var temp = new TempTree();

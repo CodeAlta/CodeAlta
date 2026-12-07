@@ -41,6 +41,13 @@ public sealed record SkillCatalogQuery
     public IReadOnlySet<SkillScopeKind>? Scopes { get; init; }
 
     /// <summary>
+    /// Gets the effective execution project root (for example, a session's active git worktree) used when
+    /// substituting <c>${CLAUDE_PROJECT_DIR}</c> during activation. When omitted, activation falls back to the first
+    /// root in <see cref="SkillDiscoveryContext.ProjectRoots"/>.
+    /// </summary>
+    public string? ExecutionProjectRoot { get; init; }
+
+    /// <summary>
     /// Gets a value indicating whether disabled skills should be returned.
     /// </summary>
     public bool IncludeDisabled { get; init; }

@@ -360,6 +360,7 @@ public sealed partial class SessionRuntimeService
         // the checkout of the user as it is. The project folders are the repositories whose git folder its worktree
         // may write.
         var (writable, projectFolders) = await SandboxProjectFoldersAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        var (skillFolders, untrustedSkillBoundaries) = await SkillFoldersOfAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var folders = new SandboxSessionFolders
         {
             WorkingDirectory = Path.GetFullPath(workingDirectory),
@@ -370,7 +371,8 @@ public sealed partial class SessionRuntimeService
             Repositories = [.. projectRoots.Where(static root => !string.IsNullOrWhiteSpace(root)).Select(Path.GetFullPath)],
             Scratchpad = SandboxScratchpadOf(sessionId),
             Readable = await AttachmentGrantAsync(sessionId, cancellationToken).ConfigureAwait(false),
-            SkillFolders = await SkillFoldersOfAsync(sessionId, cancellationToken).ConfigureAwait(false),
+            SkillFolders = skillFolders,
+            UntrustedSkillBoundaries = untrustedSkillBoundaries,
             ProjectSecrets = await SandboxProjectSecretsAsync(sessionId, cancellationToken).ConfigureAwait(false),
             WithheldVariables = _entries.TryGetValue(sessionId, out var attached) ? attached.Identity.SharedSecretVariables : [],
         };
@@ -464,9 +466,10 @@ public sealed partial class SessionRuntimeService
     // SandboxSessionFolders.SkillFolders): those of the user, and those the user added for every space, for its space and for
     // its project. Only the user adds a folder, in the window, and the sandbox cannot write the files that list them. They
     // are read at each call, as the sandbox is: a folder added during a session is read from the next call.
-    private async Task<IReadOnlyList<string>> SkillFoldersOfAsync(string sessionId, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<string> Folders, IReadOnlyList<string> UntrustedBoundaries)> SkillFoldersOfAsync(string sessionId, CancellationToken cancellationToken)
     {
         var folders = new List<string> { Path.Combine(_catalogOptions.GlobalRoot, "skills") };
+        var untrustedBoundaries = new List<string>();
         if (!string.IsNullOrWhiteSpace(UserHomeRoot))
         {
             folders.Add(Path.Combine(UserHomeRoot, ".agents", "skills"));
@@ -484,14 +487,17 @@ public sealed partial class SessionRuntimeService
                 UserHomeRoot, _catalogOptions.GlobalRoot, project?.ProjectPath).Select(static root => root.RootPath));
             // The skills a sub-project inherits from the folders above it, which its sandbox may not reach otherwise.
             foreach (var root in ProjectResourceRoots.Inherited(project))
+            {
+                untrustedBoundaries.Add(root);
                 folders.AddRange([Path.Combine(root, ".alta", "skills"), Path.Combine(root, ".agents", "skills"), Path.Combine(root, ".claude", "skills"), Path.Combine(root, ".github", "skills")]);
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
         {
             // A configuration that cannot be read adds no folder: the folders of the user stay.
         }
 
-        return folders;
+        return (folders, untrustedBoundaries);
     }
 
     // A session that goes away leaves no worker behind; none is created for a runtime that never sandboxed anything.

@@ -22,7 +22,7 @@ import { useRowWindow } from "./rowWindow";
 import { skillSourceLabels } from "./skillSources";
 import { McpServerIcon, SkillOriginIcon, skillOriginName, SkillProvenanceTag, skillScopeLabel, SkillSourceIcon, skillSourceTitle } from "./skillProvenance";
 import { arrangeSkills, filterMcpServers, filterSkills, groupSkills, originSources, persistSkillArrangement, restoreSkillArrangement, skillArrangementKey, skillLayout, skillOrigins,
-  skillStats, textWidensHostFilter, type LocalSkillOrigin, type SkillArrangement, type SkillFilter, type SkillOrigin, type SkillStats, type SkillStatus } from "./skillView";
+  skillStats, type LocalSkillOrigin, type SkillArrangement, type SkillFilter, type SkillOrigin, type SkillStats, type SkillStatus } from "./skillView";
 
 /** Where a skill comes from, as its tag says it. */
 export { skillSourceLabels };
@@ -39,14 +39,15 @@ export const spacelessSkillSource = (source: string) => projectSkillSource(sourc
 /** Whether a skill is removed from here: one of a CodeAlta folder or of the common folder, of the user or of a project. */
 export const skillRemovable = (source: string) => ["UserAlta", "ProjectAlta", "UserCommon", "ProjectCommon"].includes(source);
 
-/** Enablement is still name-based: malformed metadata is inspectable/removable, but cannot write an invalid slug. */
+/** Enablement is name-based: accepts strict slugs plus dotted Claude names (e.g. `team.review`). */
 export const skillToggleable = (name: string) => {
   const normalized = name.trim().toLowerCase();
-  return normalized.length <= 64 && /^[\p{L}\p{Nd}]+(?:-[\p{L}\p{Nd}]+)*$/u.test(normalized);
+  return normalized.length <= 64 && /^[\p{L}\p{Nd}]+(?:[-.][\p{L}\p{Nd}]+)*$/u.test(normalized);
 };
 const inheritedSkill = (skill: SkillsEntry) => skill.scope === "Inherited";
+// Shadowed rows are inspection-only: toggling an overridden copy would disable the winning skill from another source.
 const canToggle = (skill: SkillsEntry, globalBulk = false) =>
-  !inheritedSkill(skill) && (globalBulk || !skill.disabledByRepository) && skillToggleable(skill.name);
+  !skill.shadowed && !inheritedSkill(skill) && (globalBulk || !skill.disabledByRepository) && skillToggleable(skill.name);
 
 /** The folder of a skill, as the code editor opens on it: the id the host gave it, its path and the name of the skill. */
 export type SkillFolder = Readonly<{ id: string; path: string; name: string }>;
@@ -600,12 +601,7 @@ export function SkillSettings({ epoch, project, space = null, onEdit, onOpenFile
   };
   const toggleAll = (enabled: boolean) => {
     if (noBulk) return;
-    // A text that finds skills by where they come from is not one the host reads so: the skills shown are named instead.
-    if (textWidensHostFilter(shown, filter.trim().toLowerCase())) {
-      const names = [...new Set(shown.filter(skill => canToggle(skill, writeScope === "Global")).map(skill => skill.name))];
-      if (names.length) void mutate(() => api.setAllEnabled({ expectedEpoch: epoch, projectId, scope: writeScope, names, enabled }, { timeoutMilliseconds: 30000 }));
-      return;
-    }
+    // The host applies the same provenance-aware text, origin, and state filter over the complete listing (including omitted rows).
     void mutate(() => api.setMatchingEnabled({ expectedEpoch: epoch, projectId, scope: writeScope, query: filter.trim(), enabled, spaceId,
       sources: origin === "all" ? null : [...originSources(origin)], state: status === "all" ? null : status }, { timeoutMilliseconds: 30000 }));
   };

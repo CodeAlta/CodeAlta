@@ -79,7 +79,7 @@ public sealed class SkillCatalog
     private static readonly TimeSpan RootWalkSettleTime = TimeSpan.FromSeconds(5);
 
     // What the last walk of each root found, with what it read to find it.
-    private readonly ConcurrentDictionary<(string RootPath, IgnoreRuleSet? ExtraRules), RootWalk> _rootWalks = new();
+    private readonly ConcurrentDictionary<(string RootPath, SkillSourceKind SourceKind), RootWalk> _rootWalks = new();
     private long _rootWalkCount;
 
     /// <summary>
@@ -302,14 +302,16 @@ public sealed class SkillCatalog
             return null;
         }
 
-        if (!document.Descriptor.IsEnabled)
+        if (!document.Descriptor.IsEnabled || (query.ModelVisibleOnly && !document.Descriptor.IsModelVisible))
         {
             return null;
         }
 
         var files = EnumerateSkillFiles(document.Descriptor.SkillRootPath, maxCount: 64, cancellationToken);
         var baseDirectoryUri = new Uri(AppendDirectorySeparator(document.Descriptor.SkillRootPath)).AbsoluteUri;
-        var projectDirectory = query.Discovery.ProjectRoots.FirstOrDefault(static path => !string.IsNullOrWhiteSpace(path));
+        var projectDirectory = !string.IsNullOrWhiteSpace(query.ExecutionProjectRoot)
+            ? query.ExecutionProjectRoot
+            : query.Discovery.ProjectRoots.FirstOrDefault(static path => !string.IsNullOrWhiteSpace(path));
         var payload = BuildActivationPayload(document, document.Descriptor, baseDirectoryUri, files, projectDirectory);
         return new SkillActivation
         {
@@ -368,7 +370,7 @@ public sealed class SkillCatalog
         IReadOnlyList<string> skillFilePaths;
         try
         {
-            skillFilePaths = DiscoverSkillFilesOnce(root.RootPath, extraExclusions, cancellationToken);
+            skillFilePaths = DiscoverSkillFilesOnce(root, extraExclusions, cancellationToken);
         }
         catch (Exception exception) when (root.SourceKind.IsAddedFolder() && exception is UnauthorizedAccessException or IOException or System.Security.SecurityException)
         {
@@ -383,11 +385,6 @@ public sealed class SkillCatalog
         var descriptors = new List<SkillDescriptor>(skillFilePaths.Count);
         foreach (var skillFilePath in skillFilePaths)
         {
-            if (IsIgnoredClaudeInternalSkill(root, skillFilePath))
-            {
-                continue;
-            }
-
             // A descriptor depends only on its root and on the SKILL.md file: it is read again when the file changes, or
             // the file it links to.
             var stamp = PathStamp.Read(skillFilePath, isDirectory: false);
@@ -424,10 +421,10 @@ public sealed class SkillCatalog
     // it went through (a folder changes when an entry is added, removed or renamed in it), the ignore files that
     // applied, and the repository the root is in. A walk that read something changed a moment before it may have
     // missed that change: it is not taken again, the next one is.
-    private IReadOnlyList<string> DiscoverSkillFilesOnce(string rootPath, IgnoreRuleSet? extraExclusions, CancellationToken cancellationToken)
+    private IReadOnlyList<string> DiscoverSkillFilesOnce(SkillRootRegistration root, IgnoreRuleSet? extraExclusions, CancellationToken cancellationToken)
     {
-        var normalizedRoot = Path.GetFullPath(rootPath);
-        var walkKey = (normalizedRoot, extraExclusions);
+        var normalizedRoot = Path.GetFullPath(root.RootPath);
+        var walkKey = (normalizedRoot, root.SourceKind);
         var repository = RepositoryDiscovery.TryDiscover(normalizedRoot, out var repositoryContext) ? repositoryContext : null;
         var repositoryKey = RepositoryKey.Of(repository);
         if (_rootWalks.TryGetValue(walkKey, out var cached) && cached.Repository == repositoryKey && cached.IsCurrent())
@@ -437,7 +434,7 @@ public sealed class SkillCatalog
 
         var startedUtc = DateTime.UtcNow;
         var directories = new List<string>();
-        var skillFiles = DiscoverSkillFiles(normalizedRoot, repository, extraExclusions, directories, cancellationToken);
+        var skillFiles = DiscoverSkillFiles(root, normalizedRoot, repository, extraExclusions, directories, cancellationToken);
         Interlocked.Increment(ref _rootWalkCount);
         var walk = RootWalk.TryCreate(normalizedRoot, repository, repositoryKey, directories, skillFiles);
         if (walk is not null && walk.SettledBefore(startedUtc - RootWalkSettleTime))
@@ -458,6 +455,7 @@ public sealed class SkillCatalog
     }
 
     private IReadOnlyList<string> DiscoverSkillFiles(
+        SkillRootRegistration root,
         string normalizedRoot,
         RepositoryContext? repository,
         IgnoreRuleSet? extraExclusions,
@@ -482,7 +480,15 @@ public sealed class SkillCatalog
                 continue;
             }
 
-            discovered.Add(Path.GetFullPath(entry.FullPath));
+            var fullPath = Path.GetFullPath(entry.FullPath);
+            // Exclude ignored Claude internal paths BEFORE outermost-root selection so an ignored
+            // `<project>/.claude/skills/synced/SKILL.md` cannot suppress a nested `<project>/.claude/skills/synced/team/SKILL.md`.
+            if (IsIgnoredClaudeInternalSkill(root, fullPath))
+            {
+                continue;
+            }
+
+            discovered.Add(fullPath);
         }
 
         discovered.Sort(static (left, right) =>
@@ -636,7 +642,10 @@ public sealed class SkillCatalog
             }
         }
 
-        var declaredName = Normalize(frontmatter.Name);
+        var rawDeclaredName = frontmatterMap is not null && frontmatterMap.TryGetValue("name", out var rawNameObj) && rawNameObj is string rawNameText
+            ? rawNameText
+            : frontmatter.Name;
+        var declaredName = Normalize(rawDeclaredName);
         var directoryName = Normalize(Path.GetFileName(skillRootPath));
         // In Claude Code, frontmatter `name` is optional and defaults to the directory name.
         var name = claude ? (declaredName ?? directoryName) : declaredName;
@@ -645,7 +654,7 @@ public sealed class SkillCatalog
         var description = Normalize(frontmatter.Description) ?? (claude ? ParseFallbackDescription(body) : null) ?? string.Empty;
         var title = ParseTitle(body) ?? normalizedName;
 
-        ValidateName(name, skillRootPath, diagnostics, skillFilePath, claude);
+        ValidateName(name, skillRootPath, diagnostics, skillFilePath, claude, rawDeclaredName);
         ValidateDescription(description, diagnostics, skillFilePath);
         ValidateCompatibility(frontmatter.Compatibility, diagnostics, skillFilePath);
         ValidateUnknownFields(frontmatter.UnknownTopLevelFields, diagnostics, skillFilePath);
@@ -1218,12 +1227,17 @@ public sealed class SkillCatalog
 
         var normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root.RootPath));
         var relativeDir = Path.GetRelativePath(normalizedRoot, skillRoot);
-        if (string.IsNullOrEmpty(relativeDir) || relativeDir == "." || relativeDir.StartsWith("..", StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(relativeDir) || relativeDir == "." || Path.IsPathRooted(relativeDir))
         {
             return false;
         }
 
         var segments = relativeDir.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0 || string.Equals(segments[0], "..", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         foreach (var segment in segments)
         {
             if (segment.StartsWith('.'))
@@ -1242,6 +1256,10 @@ public sealed class SkillCatalog
 
         return false;
     }
+
+    private static bool IsReservedClaudeSkillName(string name)
+        => string.Equals(name, "anthropic-skills", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("anthropic-skills:", StringComparison.OrdinalIgnoreCase);
 
     private static string? ParseFallbackDescription(string markdown)
     {
@@ -1262,7 +1280,8 @@ public sealed class SkillCatalog
         string skillRootPath,
         List<SkillValidationDiagnostic> diagnostics,
         string skillFilePath,
-        bool claude = false)
+        bool claude = false,
+        string? rawDeclaredName = null)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -1277,16 +1296,16 @@ public sealed class SkillCatalog
 
         if (claude)
         {
-            if (string.Equals(name, "anthropic-skills", StringComparison.OrdinalIgnoreCase)
-                || name.StartsWith("anthropic-skills:", StringComparison.OrdinalIgnoreCase))
+            if (rawDeclaredName is not null && !string.Equals(rawDeclaredName, rawDeclaredName.Trim(), StringComparison.Ordinal))
             {
-                diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-reserved", "Skill name 'anthropic-skills' is reserved by Claude Code.", "name", skillFilePath));
+                diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-format", "Skill name may not have leading or trailing whitespace.", "name", skillFilePath));
                 return;
             }
 
-            if (name.Contains("  ", StringComparison.Ordinal))
+            var folderName = Path.GetFileName(skillRootPath);
+            if (IsReservedClaudeSkillName(name) || (!string.IsNullOrEmpty(folderName) && IsReservedClaudeSkillName(folderName)))
             {
-                diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-format", "Skill name may not contain consecutive spaces.", "name", skillFilePath));
+                diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-reserved", "Skill name 'anthropic-skills' is reserved by Claude Code.", "name", skillFilePath));
                 return;
             }
 
@@ -1300,9 +1319,9 @@ public sealed class SkillCatalog
 
                 var category = Rune.GetUnicodeCategory(rune);
                 if (category is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned
-                    || (Rune.IsWhiteSpace(rune) && rune.Value != ' '))
+                    || Rune.IsWhiteSpace(rune))
                 {
-                    diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-format", "Skill name contains characters refused by Claude Code.", "name", skillFilePath));
+                    diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-format", "Skill name contains whitespace or characters refused by Claude Code.", "name", skillFilePath));
                     return;
                 }
             }
