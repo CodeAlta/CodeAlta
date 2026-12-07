@@ -142,6 +142,7 @@ export const machineManageMessages = {
     "そのセッションが表示したものを、そのコンピューターのブラウザーで開きます。",
     "在那台计算机的浏览器中打开其会话展示的内容。"],
   "Open preview": ["Abrir vista previa", "Ouvrir l’aperçu", "Vorschau öffnen", "プレビューを開く", "打开预览"],
+  "Previews of {title}": ["Vistas previas de {title}", "Aperçus de {title}", "Vorschauen von {title}", "{title} のプレビュー", "{title} 的预览"],
   "This session showed nothing there yet. Ask it to show its artifact or its page (alta artifact open).": [
     "Esta sesión aún no ha mostrado nada allí. Pídele que muestre su artefacto o su página (alta artifact open).",
     "Cette session n’a encore rien montré là-bas. Demandez-lui de montrer son artefact ou sa page (alta artifact open).",

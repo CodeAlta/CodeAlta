@@ -31,7 +31,7 @@ While a machine is offline, its sessions stay listed with what was last known of
 A session of another machine cannot show you a page in a tab: its files are on that machine. What it shows with `alta artifact open`, an [artifact](../artifacts/readme.md) or a plain `.html` file of its project, is kept as the preview of the session, and you open it here:
 
 1. Ask the session to show what it made, for example "show me the mockups".
-2. In the menu of the session, click **Open preview**. What the session showed last opens in your browser.
+2. In the menu of the session, click **Open preview**. What the session showed opens in your browser; when it showed several things, choose one in the list, the last one first.
 
 The page is read from the machine over the connection the session is driven on, direct or through your server. No port of the machine is opened, and nothing but what a session showed can be asked for. It looks as an artifact opened in a browser does: in a frame of its own, with its styles, scripts and pictures, and it reaches no network. An artifact is reviewed, commented and exported on the machine that has it.
 

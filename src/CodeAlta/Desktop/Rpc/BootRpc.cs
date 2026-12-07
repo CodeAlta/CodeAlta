@@ -651,6 +651,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(MachineLabelsRequest))]
 [JsonSerializable(typeof(MachinePreviewRequest))]
 [JsonSerializable(typeof(MachinePreviewOpened))]
+[JsonSerializable(typeof(MachinePreviewList))]
 [JsonSerializable(typeof(MachineLimitsView))]
 [JsonSerializable(typeof(MachineLimitsRequest))]
 [JsonSerializable(typeof(MachineSeatsView))]

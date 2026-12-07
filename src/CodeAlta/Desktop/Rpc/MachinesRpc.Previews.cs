@@ -19,25 +19,57 @@ internal sealed partial class MachinesService
     /// <summary>Gets what shows a preview to a browser of this computer; null when the service opens none.</summary>
     internal ArtifactBrowserServer? PreviewBrowser { get; init; }
 
-    /// <summary>Opens what a session of a machine showed last: gives the address a browser of this computer reads it at.</summary>
+    /// <summary>Lists what a session of a machine showed, the last first: the previews a browser of this computer can open.</summary>
+    [NeoRpcMethod("previews")]
+    public async Task<MachinePreviewList> PreviewsAsync(MachinePreviewRequest request, CancellationToken cancellationToken)
+    {
+        if (Refuse(request?.ExpectedEpoch) is { } refused) return new(refused, null, []);
+        if (request!.MachineId is not { Length: > 0 and <= 64 } id || request.SessionId is not { Length: > 0 and <= MaximumNameLength } sessionId) return new("invalid_request", null, []);
+        if (_fleet!.Find(id) is not { } host) return new("not_found", null, []);
+        try
+        {
+            var shown = await ShownAsync(host, sessionId, cancellationToken).ConfigureAwait(false);
+            return new("ok", null, [.. shown.Select(static preview => new MachinePreviewItem(preview.Id, preview.Title, preview.Kind))]);
+        }
+        catch (ObjectDisposedException) { return new(RemoteSessionHost.Describe(host.State), null, []); }
+        catch (FleetException exception) { return new(exception.Error.Code is FleetErrorCodes.Forbidden ? "not_allowed" : exception.Error.Code, exception.Error.Message, []); }
+        catch (Exception exception) when (exception is IOException or TimeoutException) { return new(RemoteSessionHost.MachineOfflineCode, exception.Message, []); }
+    }
+
+    /// <summary>
+    /// Opens what a session of a machine showed, the preview the request names or else the last one: gives the address a
+    /// browser of this computer reads it at.
+    /// </summary>
     [NeoRpcMethod("openPreview")]
     public async Task<MachinePreviewOpened> OpenPreviewAsync(MachinePreviewRequest request, CancellationToken cancellationToken)
     {
         if (Refuse(request?.ExpectedEpoch) is { } refused) return new(refused, null, null, null);
-        if (request!.MachineId is not { Length: > 0 and <= 64 } id || request.SessionId is not { Length: > 0 and <= MaximumNameLength } sessionId) return new("invalid_request", null, null, null);
+        if (request!.MachineId is not { Length: > 0 and <= 64 } id || request.SessionId is not { Length: > 0 and <= MaximumNameLength } sessionId
+            || request.PreviewId is { Length: 0 or > 64 })
+        {
+            return new("invalid_request", null, null, null);
+        }
+
         if (PreviewBrowser is not { } browser) return new("unavailable", null, null, null);
         if (_fleet!.Find(id) is not { } host) return new("not_found", null, null, null);
         try
         {
-            var shown = await host.ManageAsync((client, token) => client.ListPreviewsAsync(sessionId, token), changes: false, cancellationToken).ConfigureAwait(false);
-            // The last one that has a document to start at: the others are of a folder that is gone, or changed since.
-            if (shown.Previews.FirstOrDefault(static preview => preview.Entry is { Length: > 0 and <= MaximumLinkLength } && preview.Title is { Length: > 0 and <= MaximumNameLength }) is not { } preview)
-                return new("no_preview", null, null, null);
+            var shown = await ShownAsync(host, sessionId, cancellationToken).ConfigureAwait(false);
+            if ((request.PreviewId is { } asked ? shown.FirstOrDefault(preview => preview.Id == asked) : shown.FirstOrDefault()) is not { } preview) return new("no_preview", null, null, null);
             return new("ok", browser.Show(PreviewSource(host, preview.Id), new(preview.Entry!, preview.Title)).AbsoluteUri, preview.Title, null);
         }
         catch (ObjectDisposedException) { return new(RemoteSessionHost.Describe(host.State), null, null, null); }
         catch (FleetException exception) { return new(exception.Error.Code is FleetErrorCodes.Forbidden ? "not_allowed" : exception.Error.Code, null, null, exception.Error.Message); }
         catch (Exception exception) when (exception is IOException or TimeoutException or HttpListenerException) { return new(RemoteSessionHost.MachineOfflineCode, null, null, exception.Message); }
+    }
+
+    // What a session showed that has a document to start at, the last first: the others are of a folder that is gone, or
+    // changed since. What the machine says is bounded before it is shown or named in a page.
+    private static async Task<FleetPreviewInfo[]> ShownAsync(RemoteSessionHost host, string sessionId, CancellationToken cancellationToken)
+    {
+        var shown = await host.ManageAsync((client, token) => client.ListPreviewsAsync(sessionId, token), changes: false, cancellationToken).ConfigureAwait(false);
+        return [.. (shown.Previews ?? []).Where(static preview => preview is { Id: { Length: > 0 and <= 64 }, Entry: { Length: > 0 and <= MaximumLinkLength },
+            Title: { Length: > 0 and <= MaximumNameLength }, Kind: { Length: > 0 and <= 32 } })];
     }
 
     // What gives the browser the files of a preview of a machine: each one is asked of the machine and read whole, up to
@@ -87,7 +119,20 @@ internal sealed partial class MachinesService
 /// <param name="ExpectedEpoch">The host epoch the page knows.</param>
 /// <param name="MachineId">The machine.</param>
 /// <param name="SessionId">The session, as the machine names it.</param>
-internal sealed record MachinePreviewRequest(string ExpectedEpoch, string MachineId, string SessionId);
+/// <param name="PreviewId">The preview to open; null for the last one the session showed.</param>
+internal sealed record MachinePreviewRequest(string ExpectedEpoch, string MachineId, string SessionId, string? PreviewId = null);
+
+/// <summary>What a session of a machine showed.</summary>
+/// <param name="Status"><c>ok</c>, <c>not_allowed</c>, <c>machine_offline</c>, or the code the machine answered.</param>
+/// <param name="Message">What the machine said, when it refused or failed.</param>
+/// <param name="Previews">The previews, the last one first.</param>
+internal sealed record MachinePreviewList(string Status, string? Message, MachinePreviewItem[] Previews);
+
+/// <summary>One thing a session showed.</summary>
+/// <param name="Id">The id of the preview.</param>
+/// <param name="Title">What it is called.</param>
+/// <param name="Kind"><c>artifact</c>, or <c>document</c> for a plain page of a project.</param>
+internal sealed record MachinePreviewItem(string Id, string Title, string Kind);
 
 /// <summary>A preview opened for a browser of this computer.</summary>
 /// <param name="Status">
