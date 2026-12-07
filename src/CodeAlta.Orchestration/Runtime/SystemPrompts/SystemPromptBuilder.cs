@@ -1044,7 +1044,8 @@ public sealed class SystemPromptBuilder
             PluginPromptRoots = pluginRoots,
         });
 
-    internal static AgentPromptDescriptor? SelectFallback(IReadOnlyList<AgentPromptDescriptor> prompts, string? sessionKind, SpaceFilter? space)
+    /// <summary>Selects the default fallback agent prompt for <paramref name="sessionKind"/> within <paramref name="space"/>.</summary>
+    public static AgentPromptDescriptor? SelectFallback(IReadOnlyList<AgentPromptDescriptor> prompts, string? sessionKind, SpaceFilter? space)
     {
         var kind = PromptTargets.Normalize(sessionKind);
         var selectable = prompts.Where(p => p.IsSelectable(kind) && space?.Allows(SpaceResourceKind.Prompt, p.PromptName) != false).ToArray();

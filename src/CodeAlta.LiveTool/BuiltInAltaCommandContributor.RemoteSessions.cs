@@ -76,6 +76,8 @@ internal sealed partial class BuiltInAltaCommandContributor
             return UsageError(context, "usage.machineParent", "A session of another machine is the child of the calling session: leave out --no-parent.", CommandPath);
         if (options.Global && !string.IsNullOrWhiteSpace(options.Project))
             return UsageError(context, "usage.projectAndGlobal", "Use either --project or --global, not both.", CommandPath);
+        if (!string.IsNullOrWhiteSpace(options.SessionKind))
+            return UsageError(context, "usage.machineSessionKind", "A session of another machine does not take --session-kind: leave it out with --machine.", CommandPath);
         if (options.Model.Tier is not null || options.Model.SameModelAsSessionId is not null)
             return UsageError(context, "usage.machineModel", "The tiers and sessions of this computer mean nothing on another machine: name its provider and model with --model-ref, or leave them to the machine.", CommandPath);
         var parentId = NormalizeOptionalText(context.Caller.SourceSessionId);
