@@ -14,10 +14,11 @@ internal static class CliPromptFeatures
     /// <summary>
     /// What <c>altacli run</c> leaves out: a run is one request read by a program, so nobody reads its notes, its proposed
     /// tasks or a review request, answers a question or gets a reminder (their commands are not offered), nor switches it
-    /// to another mode, and the request stays in the context when it is compacted, which the scratchpad was for.
+    /// to another mode, it does not maintain persistent memory by default, and the request stays in the context when it is
+    /// compacted, which the scratchpad was for.
     /// </summary>
     public static IReadOnlyList<string> RunDefaults { get; } =
-        [PromptFeatures.Scratchpad, PromptFeatures.Notes, PromptFeatures.Tasks, PromptFeatures.Review, PromptFeatures.Reminders, PromptFeatures.Ask, PromptFeatures.ModeHandoff];
+        [PromptFeatures.Scratchpad, PromptFeatures.Memory, PromptFeatures.Notes, PromptFeatures.Tasks, PromptFeatures.Review, PromptFeatures.Reminders, PromptFeatures.Ask, PromptFeatures.ModeHandoff];
 
     /// <summary>
     /// What <c>altacli acp</c> leaves out: a user works in the editor, over several prompts, as in CodeAlta Desktop, so only

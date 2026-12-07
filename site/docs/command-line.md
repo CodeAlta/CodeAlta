@@ -52,6 +52,7 @@ A run uses the same [agent prompt](prompts.md) as CodeAlta Desktop, without the 
 | Part | What the agent is asked | `altacli run` |
 | --- | --- | --- |
 | `scratchpad` | Copy a long request to a file, to keep it through a compaction | off |
+| `memory` | Read and use persistent memories across sessions (`alta memory`, index snapshot, auto-recall) | off |
 | `notes` | Keep the progress in the sticky notes of the session | off |
 | `tasks` | Propose follow-up tasks for what it notices beside the request | off |
 | `review` | Ask you to review the changes before they are committed | off |

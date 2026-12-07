@@ -13,6 +13,9 @@ public static class PromptFeatures
     /// <summary>The scratchpad file where the agent copies a long request, and its line in the Runtime Context.</summary>
     public const string Scratchpad = "scratchpad";
 
+    /// <summary>Persistent cross-provider memories across sessions (<c>alta memory</c>, memory index snapshot, and turn-level recall).</summary>
+    public const string Memory = "memory";
+
     /// <summary>The sticky notes of the session (<c>alta notes</c>).</summary>
     public const string Notes = "notes";
 
@@ -41,7 +44,7 @@ public static class PromptFeatures
     public const string SessionTitle = "session-title";
 
     /// <summary>Every feature a host turns off, in the order the help lists them; <see cref="SubAgents"/> follows the session.</summary>
-    public static IReadOnlyList<string> All { get; } = [Scratchpad, Notes, Tasks, Review, Reminders, Ask, ModeHandoff, SessionTitle];
+    public static IReadOnlyList<string> All { get; } = [Scratchpad, Memory, Notes, Tasks, Review, Reminders, Ask, ModeHandoff, SessionTitle];
 
     private static readonly FrozenSet<string> Known = All.ToFrozenSet(StringComparer.Ordinal);
 

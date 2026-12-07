@@ -260,7 +260,7 @@ runtime context (date, platform, space, model tiers, commit trailer), tool guida
 (instruction files `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, the largest per folder, from the
 instruction boundary to the working directory, named from the project root). Orchestration then appends plugin prompt
 parts, and plugin instruction processors may rewrite the result. An unreadable instruction file is skipped with a
-warning, never a failure. A host can leave parts of the agent workflow out (`PromptFeatures`: scratchpad, notes, tasks,
+warning, never a failure. A host can leave parts of the agent workflow out (`PromptFeatures`: scratchpad, memory, notes, tasks,
 review, reminders, ask, sub-agents, mode handoff, session title) through `<!-- if-feature: x -->` blocks of the prompt files;
 `altacli run` does for what nobody reads in a headless run.
 

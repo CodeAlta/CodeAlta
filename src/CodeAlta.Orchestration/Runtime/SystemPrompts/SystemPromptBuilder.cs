@@ -231,7 +231,7 @@ public sealed class SystemPromptBuilder
 
         // Per-session persisted memory index snapshot goes in the session-specific suffix (order 950, after session.context)
         // so the shared developer prefix (orders 100..600) remains byte-identical across all sessions of a project.
-        if (!string.IsNullOrWhiteSpace(request.MemoryIndexMarkdown))
+        if (!IsOff(disabledFeatures, PromptFeatures.Memory) && !string.IsNullOrWhiteSpace(request.MemoryIndexMarkdown))
         {
             var memoryPart = AddGeneratedPart(sessionParts, parts, "memory.index", "memory_index", "Memory", 950, request.MemoryIndexMarkdown!);
             parts[^1] = memoryPart with { Target = "session" };

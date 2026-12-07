@@ -133,7 +133,7 @@ internal static class CliCommandLine
         };
         AddTools(runCommand, run, run.DisableTools);
         AddFeatures(runCommand, run,
-            "  Off by default: scratchpad, notes, tasks, review, reminders, ask,",
+            "  Off by default: scratchpad, memory, notes, tasks, review, reminders, ask,",
             "  mode-handoff; also session-title with --ephemeral.");
         AddStorage(runCommand, run);
         runCommand.Add("<>", "The words of the prompt");
@@ -303,8 +303,8 @@ internal static class CliCommandLine
             "The options of altacli below come first; the alta command starts at the",
             "first other argument, or after `--`. Its --stdin reads standard input.",
             "Offered: version, project, space, session, sandbox, job, skill, tool,",
-            "provider, model, prompt, plugin, task, plan, bookmark, issue, notes, and",
-            "the commands of plugins (mcp...). Left out: those of a user or a window",
+            "provider, model, prompt, plugin, task, plan, bookmark, issue, notes, memory,",
+            "and the commands of plugins (mcp...). Left out: those of a user or a window",
             "(ask, review, reminder, window, ui...). alta mcp server",
             "add/remove/enable/disable fail: the configuration files are not written.",
             "Exit codes: the one of the alta command (0 succeeded); 2 for an invalid",
@@ -473,9 +473,9 @@ internal static class CliCommandLine
     {
         command.Add("Agent prompt:");
         command.Add("  --enable, --disable: parts of the agent prompt, comma separated, or `all`:");
-        command.Add("  scratchpad (a copy of a long request), notes (sticky notes), tasks");
-        command.Add("  (follow-up tasks), review (by the user), reminders, ask (questions to");
-        command.Add("  the user), mode-handoff (Plan mode, the list of agent prompts),");
+        command.Add("  scratchpad (copy of a long request), memory (persistent memories), notes");
+        command.Add("  (sticky notes), tasks (follow-up tasks), review (by the user), reminders,");
+        command.Add("  ask (questions to the user), mode-handoff (Plan mode, agent prompts),");
         command.Add("  session-title. The sub-agents follow the session: --no-sub-sessions");
         command.Add("  removes them, their tools and their text.");
         foreach (var line in defaults) command.Add(line);
