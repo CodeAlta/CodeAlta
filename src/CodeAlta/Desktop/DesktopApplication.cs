@@ -1349,7 +1349,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     appUpdate ??= StartAppUpdate();
                     builder.AddAppUpdateService(appUpdate);
                     builder.AddWorkspaceService(workspace);
-                    var machinesService = fleet is null ? new MachinesService() : MachinesService.Create(fleet, epoch, host.ProjectCatalog, host.ArtifactBrowser);
+                    var machinesService = fleet is null ? new MachinesService() : MachinesService.Create(fleet, epoch, host.ProjectCatalog, host.ArtifactBrowser, host.WebPreviews);
                     // This computer as a machine of the person's other computers: visible to them, its pairing links and its paired computers.
                     machinesService.Node = desktopNode;
                     if (fleet is not null && fleetServers is not null)

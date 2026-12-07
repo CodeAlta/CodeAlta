@@ -19,6 +19,9 @@ internal sealed partial class MachinesService
     /// <summary>Gets what shows a preview to a browser of this computer; null when the service opens none.</summary>
     internal ArtifactBrowserServer? PreviewBrowser { get; init; }
 
+    /// <summary>Gets what shows the web app of a preview to a browser of this computer, on a port of its own; null when the service opens none.</summary>
+    internal WebPreviewServer? WebPreviews { get; init; }
+
     /// <summary>Lists what a session of a machine showed, the last first: the previews a browser of this computer can open.</summary>
     [NeoRpcMethod("previews")]
     public async Task<MachinePreviewList> PreviewsAsync(MachinePreviewRequest request, CancellationToken cancellationToken)
@@ -56,6 +59,13 @@ internal sealed partial class MachinesService
         {
             var shown = await ShownAsync(host, sessionId, cancellationToken).ConfigureAwait(false);
             if ((request.PreviewId is { } asked ? shown.FirstOrDefault(preview => preview.Id == asked) : shown.FirstOrDefault()) is not { } preview) return new("no_preview", null, null, null);
+            if (preview.Kind == WebKind)
+            {
+                // A web app has a port of this computer of its own: its address, its origin and its links are those of the app.
+                if (WebPreviews is not { } web) return new("unavailable", null, null, null);
+                return new("ok", web.Show($"{id}/{preview.Id}", new Uri(preview.Origin!), preview.Entry!, WebSource(host, preview.Id)).AbsoluteUri, preview.Title, null);
+            }
+
             return new("ok", browser.Show(PreviewSource(host, preview.Id), new(preview.Entry!, preview.Title)).AbsoluteUri, preview.Title, null);
         }
         catch (ObjectDisposedException) { return new(RemoteSessionHost.Describe(host.State), null, null, null); }
@@ -69,8 +79,43 @@ internal sealed partial class MachinesService
     {
         var shown = await host.ManageAsync((client, token) => client.ListPreviewsAsync(sessionId, token), changes: false, cancellationToken).ConfigureAwait(false);
         return [.. (shown.Previews ?? []).Where(static preview => preview is { Id: { Length: > 0 and <= 64 }, Entry: { Length: > 0 and <= MaximumLinkLength },
-            Title: { Length: > 0 and <= SessionPreviews.MaximumTitleLength }, Kind: { Length: > 0 and <= 32 } })];
+            Title: { Length: > 0 and <= SessionPreviews.MaximumTitleLength }, Kind: { Length: > 0 and <= 32 } } && (preview.Kind != WebKind || IsWebApp(preview)))];
     }
+
+    private const string WebKind = "web";
+
+    // A web app a machine names: an origin of its loopback and a path, and nothing else an address could hold.
+    private static bool IsWebApp(FleetPreviewInfo preview)
+        => preview.Origin is { Length: > 0 and <= 64 } origin && Uri.TryCreate(origin, UriKind.Absolute, out var address) && address.Scheme is "http" or "https" && address.IsLoopback
+           && address.UserInfo.Length == 0 && address.PathAndQuery == "/" && address.Fragment.Length == 0
+           && preview.Entry is { Length: <= SessionWebApp.MaximumEntryLength } entry && entry[0] == '/' && !entry.AsSpan().ContainsAnyInRange('\0', ' ');
+
+    // What asks the web app of a preview for a browser of this computer. What goes wrong is an answer that says so.
+    internal static WebPreviewSource WebSource(RemoteSessionHost host, string previewId)
+        => async (request, cancellationToken) =>
+        {
+            try
+            {
+                var answer = await host.ManageAsync((client, token) => client.SendWebPreviewRequestAsync(previewId, request.Method, request.Target,
+                    [.. request.Headers.Select(static header => new FleetPreviewHeader(header.Key, header.Value))], request.Body, token), changes: false, cancellationToken).ConfigureAwait(false);
+                return new WebPreviewAnswer(answer.Status, [.. answer.Headers.Select(static header => new KeyValuePair<string, string>(header.Name, header.Value))], answer.Body);
+            }
+            catch (ObjectDisposedException) { return WebPreviewAnswer.Of(503, "The machine of this web app is not connected."); }
+            catch (FleetException exception)
+            {
+                return exception.Error.Code switch
+                {
+                    FleetPreviewMethods.NotFound => WebPreviewAnswer.Of(404, "This web app is not shown any more: its server ended. Ask its session to start it and show it again."),
+                    FleetErrorCodes.Forbidden or FleetErrorCodes.Revoked or FleetErrorCodes.Unauthenticated => WebPreviewAnswer.Of(403, "This computer may not open the previews of the machine."),
+                    FleetErrorCodes.ServerBusy => WebPreviewAnswer.Of(503, "The machine has too many requests of previews under way: try again."),
+                    _ => WebPreviewAnswer.Of(502, "The machine refused the request: " + exception.Error.Message),
+                };
+            }
+            catch (Exception exception) when (exception is IOException or TimeoutException or FleetConnectionClosedException)
+            {
+                return WebPreviewAnswer.Of(502, exception.Message);
+            }
+        };
 
     // What gives the browser the files of a preview of a machine: each one is asked of the machine and read whole, up to
     // the largest file a page is served: a machine that sends more is not read further. What goes wrong is a status.
@@ -131,7 +176,7 @@ internal sealed record MachinePreviewList(string Status, string? Message, Machin
 /// <summary>One thing a session showed.</summary>
 /// <param name="Id">The id of the preview.</param>
 /// <param name="Title">What it is called.</param>
-/// <param name="Kind"><c>artifact</c>, or <c>document</c> for a plain page of a project.</param>
+/// <param name="Kind"><c>artifact</c>, <c>document</c> for a plain page of a project, or <c>web</c> for a web app.</param>
 internal sealed record MachinePreviewItem(string Id, string Title, string Kind);
 
 /// <summary>A preview opened for a browser of this computer.</summary>
