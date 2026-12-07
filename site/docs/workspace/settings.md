@@ -57,7 +57,7 @@ Most settings are files. Each page shows its paths, with **Edit in the code edit
 | **Providers**, **Sessions**, **Code Mode**, **Worktrees**, **Work items** | `~/.alta/config.toml` |
 | **MCP Servers** | `~/.alta/mcp.json`, `.alta/mcp.json` of the project, and the files of other tools CodeAlta reads |
 | **Agent prompts** | `~/.alta/prompts`, `.alta/prompts` of the project, and the selected prompt |
-| **Skills** | `~/.alta/skills`, `.alta/skills` of the project, and the selected skill |
+| **Skills** | Folded **Skill folders** panel (standard folders and added folders) and the selected skill |
 | **Plugins** | `~/.alta/plugins`, `.alta/plugins` of the project, and each source plugin |
 | **Appearance** | The folder of your color schemes |
 
@@ -257,32 +257,35 @@ Open the prompt manager with `Ctrl+G Ctrl+H` or `/prompt` (**Settings > Agent pr
 
 ## Skills management
 
-{{ alta_shot "alta-desktop-skills.webp" "alta-skills.png" "Skills management showing discovered skills" "Skills management shows discovered skill packages, their descriptions, and whether they are enabled." }}
+{{ alta_shot "alta-desktop-skills.webp" "alta-skills.png" "Skills management showing discovered skills" "Skills management shows discovered skill packages grouped by origin, with provenance icons, filter counts, and details." }}
 
-Open it with `Ctrl+G Ctrl+K` or `/skills`. CodeAlta finds Agent Skills `SKILL.md` packages in your folders and the project's. Inspect them, create one with **New skill**, and enable or disable each for every project (`~/.alta/config.toml`) or the selected one (`.alta/config.toml`). A disabled skill is not offered to models. To use a skill yourself, see [Use a skill](readme.md#use-a-skill).
+Open it with `Ctrl+G Ctrl+K` or `/skills`. CodeAlta finds Agent Skills `SKILL.md` packages in CodeAlta (`.alta/skills`, `~/.alta/skills`), shared `.agents/skills`, Claude Code (`.claude/skills`, `~/.claude/skills`), and GitHub Copilot (`.github/skills`, `~/.copilot/skills`) folders, as well as plugins, built-in skills, and MCP servers. Each row starts with its provenance icon (the Claude Code or GitHub Copilot mark, the MCP server's brand mark, or a folder/plugin/built-in mark) so you can tell at a glance where every skill comes from.
+
+Inspect skills, create one with **New skill**, and enable or disable each for every project (`~/.alta/config.toml`) or the selected one (`.alta/config.toml`). A disabled skill is not offered to models. To use a skill yourself, see [Use a skill](readme.md#use-a-skill).
+
+- **Overview & filters**: clickable origin chips (**All**, **Project**, **User**, **Claude Code**, **GitHub Copilot**, **Plugins**, **Built-in**, **MCP**) and state chips (**Enabled**, **Disabled**, **Manual only**, **Needs attention**, **Used recently**) show live counts and filter the list directly.
+- **Grouping & sorting**: the list is **Grouped by origin** by default with collapsible headers showing `enabled/total` counts, or switch to **By name** or **Most used first** (last 28 days in the current space).
+- **Edit** (`</>`), **View files**, and **Remove**: open a skill's folder in the [code editor](code.md#code-editor) (built-in and plugin skills open read-only), or move a user or project skill to the trash after confirming.
+- **Invalid** and **Overridden** skills appear under **Needs attention** with diagnostics explaining the issue or which higher-precedence skill shadows them.
+- **Enable all** and **Disable all** act on the local skills that match the active search, origin, and state filters (MCP skills are toggled per row).
+- With several spaces, a chip shows the [spaces](../spaces.md#what-a-space-has) a skill of yours is offered in.
+- The [skills of MCP servers](../plugins/mcp.md#skills-of-mcp-servers) appear in their own server groups with a brand icon and a switch each.
 
 CodeAlta comes with built-in skills: `codealta-plugin-runtime` to write [plugins](../plugins/developers.md), `codealta-fleet` to let agents use your [machines](../fleet/sessions.md#let-agents-use-the-fleet), `document-conversion` to read PDF and Office documents, `improve-codebase-health` to [review the health of a codebase](#health-review-of-a-codebase), and `ultra-profiler` to profile the CPU of a .NET or native application with [Ultra](https://github.com/xoofx/ultra), run with `dotnet dnx` of the .NET SDK 10 or later.
 
 A folder of skills can hold symbolic links, for example to a library of skills shared with other tools: CodeAlta finds the skills where the links lead, offers them to agents and sees a change made there; a broken link is skipped. Skills management lists them, shows their details with a **Linked** tag and switches them on or off, but does not edit or remove a skill through a link: change it where the link leads.
 
-- **Edit**, or the `</>` button, opens the folder of a skill in the [code editor](code.md#code-editor); built-in and plugin skills have **View files** (read-only).
-- **Remove** moves one of your skills, or one of the project, to the trash after you confirm.
-- An **Invalid** skill (unreadable YAML, a duplicate name) shows its diagnostics and can be removed.
-- **Enable all** and **Disable all** act on the skills that match the filter.
-- With several spaces, a chip shows the [spaces](../spaces.md#what-a-space-has) a skill of yours is offered in.
-- The [skills of MCP servers](../plugins/mcp.md#skills-of-mcp-servers) come after yours, read-only, with a switch each.
-
 ### Skill folders
 
-To use a library of skills you keep elsewhere, such as a repository shared with other agents, click **Add folder** under **Skill folders**, type its path or **Browse…**, and choose where it is read:
+The **Skill folders** panel at the top of **Settings > Skills** folds to a single summary line when no extra folder is added, and expands to show both the standard folders CodeAlta reads and any extra folders you added. To use a library of skills kept elsewhere, such as a shared repository or a subfolder of a project, click **Add folder**, type its path or **Browse…**, and choose where it is read:
 
 - **Every space**: saved in `~/.alta/config.toml` (`[skills] folders`);
 - **Space:** the space the window shows, when you have several: only its sessions read it;
-- **Project:** the selected project, saved in your own file of the project under `~/.alta/projects/`, never in the repository.
+- **Project:** the selected project, saved in your own file of the project under `~/.alta/projects/`, never in the repository. Project folders also accept **relative paths** from the project root (such as `tools/skills`), which resolve against the repository root for monorepo sub-projects.
 
-The folder holds skill folders, each with its `SKILL.md`, as `~/.agents/skills` does. Its skills are read where they are: they are listed, switched on or off, edited and used like the others, and a skill added, changed or removed there shows at the next **Reload**. Each folder says how many skills it brings, or **Not found** or **Cannot be read**; the other folders are read anyway. Its `×` button takes it out of the list and leaves its files where they are. A whole disk, your home folder and `~/.alta` cannot be added.
+The folder holds skill folders, each with its `SKILL.md`, as `~/.agents/skills` does. Its skills are read where they are: they are listed, switched on or off, edited and used like the others, and a skill added, changed or removed there shows at the next **Reload**. Each folder says how many skills it brings, or **Not found** or **Cannot be read**; the other folders are read anyway. Its `×` button takes it out of the list and leaves its files where they are. A whole disk, your home folder, `~/.alta`, and (for project folders) the project root or its parent folders cannot be added.
 
-Of two skills with the same name, the one closest to the work wins: the project's own folders (`.alta/skills`, `.agents/skills`, `.github/skills`), then the folders added for the project, those added for the space, your folders (`~/.alta/skills`, `~/.agents/skills`, `~/.copilot/skills`), those added for every space, then the skills of plugins and of CodeAlta. In one list, the first folder wins.
+Of two skills with the same name, the one closest to the work wins: the project's own folders (`.alta/skills`, `.agents/skills`, `.claude/skills`, `.github/skills`), then the folders added for the project, those added for the space, your folders (`~/.alta/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.copilot/skills`), those added for every space, then the skills of plugins and of CodeAlta. In one list, the first folder wins.
 
 A [sandboxed session](../sessions/sandbox.md) reads your skill folders and the ones you added, and never writes them.
 
@@ -295,7 +298,7 @@ Ask an agent of a project to review the health of its codebase, of one folder, o
 - The report is in `.alta/report/<date>-<name>/` of the project: `index.html` to read, with the evidence, what each change removes and adds, the order of work and a first step per finding; `report.md` and `report.json` for agents; the analysis of each model beside them.
 - Nothing else of the project is changed. Tell the agent what to do, defer or reject: it creates the [tasks and plans](../work-items.md) of what you chose, and keeps your decisions in `.alta/report/ledger.md`, so that the next review does not propose again what you rejected.
 
-In `SKILL.md`, `disable-model-invocation: true` makes a skill manual: it is used only with `/` and its name. `argument-hint`, `user-invocable`, `context`, `triggers` and `version` are accepted and ignored; any other unknown field makes the skill **Invalid**, except in a [GitHub Copilot](../copilot-layout.md#skills) folder.
+In `SKILL.md`, `disable-model-invocation: true` makes a skill **Manual only** (called with `/` and its name, never auto-loaded by the model), and `user-invocable: false` makes it **Model only** (offered to models, hidden from `/`). `argument-hint`, `arguments`, `when_to_use`, `paths`, `disallowed-tools`, `context`, `agent`, `background`, `model`, `effort`, `hooks`, `shell`, `triggers` and `version` are accepted in every folder (and shown in the skill detail pane and `/` picker where applicable); `${CLAUDE_SKILL_DIR}` and `${CLAUDE_PROJECT_DIR}` are substituted when activated. Any other unknown field makes the skill **Invalid**, except in a Claude Code (`.claude/skills`, `~/.claude/skills`) or [GitHub Copilot](../copilot-layout.md#skills) folder.
 
 The prompt of a session lists the skills of CodeAlta first, then those used most in the project lately; agents find the others with [`alta search`](../search.md).
 

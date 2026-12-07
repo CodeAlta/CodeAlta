@@ -45,7 +45,7 @@ CodeAlta does not put the text of these files in every prompt. It tells the sess
 
 A Copilot skill is read as Copilot writes it: `allowed-tools` can be a list, and unknown fields are ignored. Copilot's extra fields, such as `disable-model-invocation`, are accepted in every skill folder: see [Skills](workspace/settings.md#skills-management).
 
-When a project has a skill of the same name in `.alta/skills` or `.agents/skills`, that one is used and the Copilot one is shown as overridden.
+When a project has a skill of the same name in `.alta/skills`, `.agents/skills`, or `.claude/skills`, that one is used and the Copilot one is shown as overridden.
 
 You can enable, disable and edit a Copilot skill in **Settings > Skills**.
 

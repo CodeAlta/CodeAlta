@@ -10,7 +10,8 @@ A session of [Claude Code](../model-providers/setup.md#claude-code) is a convers
 - it asks before it continues a conversation that another program has open;
 - it adds to a session the turns made in the other program;
 - it opens its sessions in VS Code or a terminal in one click;
-- it [runs a session in the cloud](#run-in-the-cloud), on Anthropic's machines, and [brings it back](#continue-a-cloud-session-here).
+- it [runs a session in the cloud](#run-in-the-cloud), on Anthropic's machines, and [brings it back](#continue-a-cloud-session-here);
+- it discovers and runs Claude Code skills from `<project>/.claude/skills` and `~/.claude/skills` across every provider (see [Skills management](../workspace/settings.md#skills-management)).
 
 For Remote Control from claude.ai or the Claude app, see [Remote Control](../workspace/prompt.md#remote-control).
 

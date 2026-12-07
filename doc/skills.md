@@ -17,10 +17,11 @@ are offered for reading. CodeAlta reads the Agent Skills format, so skills writt
 
 Highest first (`SkillRootPrecedence`):
 
-1. `<project>/.alta/skills/`, then `<project>/.agents/skills/` and `<project>/.github/skills/`; for a sub-project of a
-   monorepo, then the same folders of each folder it inherits from, the nearest first (`ProjectResourceRoots`)
+1. `<project>/.alta/skills/`, then `<project>/.agents/skills/`, `<project>/.claude/skills/` and `<project>/.github/skills/`;
+   for a sub-project of a monorepo, then the same folders of each folder it inherits from, the nearest first
+   (`ProjectResourceRoots`)
 2. Folders the user added for the project, then for the space of the session, each list in its order
-3. `~/.alta/skills/`, then `~/.agents/skills/` and `~/.copilot/skills/`
+3. `~/.alta/skills/`, then `~/.agents/skills/`, `~/.claude/skills/` and `~/.copilot/skills/`
 4. Folders the user added for every space
 5. Skill roots of plugins (resource contributions), with the scope of their plugin
 6. Built-in skills
@@ -29,27 +30,40 @@ Added folders (`AddedSkillFolders`) are read in place, as `~/.agents/skills` is:
 and a folder in two lists is read once, in the more specific one. Only the window writes their lists, in files of the
 user (`[skills] folders` of the global `config.toml`, `skills.folders` of the file of a space, `skill_folders` of the
 user's file of a project): a repository never names one, so it cannot make CodeAlta, or a sandbox, read outside of it.
-A folder that is gone or cannot be read brings no skill and hides none of the others; a disk, the home folder and the
-folder of CodeAlta are refused, since walking them would read everything.
+Project-scoped added folders also accept relative paths from the project root (such as `tools/skills`), which resolve
+against the repository root when inherited by monorepo sub-projects.
+A folder that is gone or cannot be read brings no skill and hides none of the others; a disk, the home folder, the
+folder of CodeAlta, and (for project-scoped folders) the project root or its ancestors are refused, since walking them
+would read everything.
 
 A sub-project reads the skills of its repository because a monorepo shares its setup; a skill the repository disables
 stays disabled in its sub-projects, as a global disablement does in every project. The folders come from the descriptor
 the catalog computed, so a prompt walks no repository.
 
 A skill with the name of a higher one is shadowed: it stays inspectable, and only the winner can be activated. Use
-`.alta/skills/` for skills that depend on CodeAlta; the `.agents` and GitHub Copilot folders are shared with other
-agents and are read as those agents write them (the Copilot folders accept any top-level field, the others refuse an
-unknown one). Skills that MCP servers publish are a separate origin, named by server and URI, that never shadows these
-(see [MCP](mcp.md)).
+`.alta/skills/` for skills that depend on CodeAlta; the `.agents`, Claude Code (`.claude/skills/`, `~/.claude/skills/`),
+and GitHub Copilot (`.github/skills/`, `~/.copilot/skills/`) folders are shared with other agents and are read as those
+agents write them (the Claude Code and Copilot folders accept any top-level field, the others refuse an unknown one;
+Claude roots also allow omitted frontmatter, `name` differing from the folder name, and fallback descriptions from the
+first non-empty body line, while skipping dot-folders such as `.trash/` and `.staging/` and the internal
+`~/.claude/skills/synced/` sync cache). Skills that MCP servers publish are a separate origin, named by server and URI,
+that never shadows these (see [MCP](mcp.md)).
 
 ## Validation
 
-- `name` is required, matches the folder, and is lowercase letters, digits and single hyphens.
-- `description` is required.
+- `name` is required (defaults to the folder name in Claude Code folders), matches the folder outside Claude roots, and
+  is lowercase letters, digits and single hyphens. Reserved `anthropic-skills` / `anthropic-skills:*` names are rejected
+  in Claude roots.
+- `description` is required (falls back to the first non-empty body line in Claude Code folders).
 - Frontmatter fields are checked against the allowed set. The fields other skill tools add (`argument-hint`,
-  `user-invocable`, `disable-model-invocation`, `context`, `triggers`, `version`) are accepted;
-  `disable-model-invocation: true` hides the skill from the model while the user can still activate it.
-- Resource paths are relative and stay inside the skill folder; walking respects `.gitignore` and skips VCS folders.
+  `arguments`, `when_to_use`, `user-invocable`, `disable-model-invocation`, `disallowed-tools`, `context`, `agent`,
+  `background`, `model`, `effort`, `hooks`, `paths`, `shell`, `triggers`, `version`) are accepted in every folder:
+  `disable-model-invocation: true` hides the skill from the model while the user can still activate it with `/name`,
+  `user-invocable: false` hides it from `/` while keeping it offered to the model, and `when_to_use` / `paths` are
+  surfaced in the `<available_skills>` prompt entry.
+- At activation, `${CLAUDE_SKILL_DIR}` and `${CLAUDE_PROJECT_DIR}` are substituted with the skill folder and project root.
+- Resource paths are relative and stay inside the skill folder; walking respects `.gitignore` and skips VCS, `.trash/`,
+  and `.staging/` folders.
 
 ## Enablement and spaces
 
