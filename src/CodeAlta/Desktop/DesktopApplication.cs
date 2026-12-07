@@ -1270,6 +1270,14 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     (await host.RuntimeService.GetDisabledToolsAsync(sessionId, token).ConfigureAwait(false)).Contains(CodeAlta.Orchestration.Runtime.SystemPrompts.PromptToolConditions.ShellCommand);
                 // Nor does a sandboxed session: the window is outside its sandbox.
                 uiSessions.Sandboxed = async (sessionId, token) => (await host.RuntimeService.GetSessionSandboxAsync(sessionId, token).ConfigureAwait(false)).IsSandboxed;
+                // Nor does a confidential or external-context-tainted session: it must not operate person-only memory/approval controls.
+                uiSessions.ConfidentialOrTainted = async (sessionId, token) =>
+                {
+                    var session = await host.RuntimeService.TryGetResumableSessionAsync(sessionId, token).ConfigureAwait(false);
+                    if (session is null) return false;
+                    var principal = await host.RuntimeService.ResolveSessionMemoryPrincipalAsync(session, null, token).ConfigureAwait(false);
+                    return principal.IsConfidential || principal.IsTainted;
+                };
                 // The browser of a session works in its folder, keeps to its sandbox, asks its user on its card, and never
                 // reaches the ports of CodeAlta.
                 browserHost.WorkFolder = (sessionId, token) => SessionFolderAsync(host, sessionId, token);
@@ -1576,7 +1584,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     builder.AddSessionOperationsService(operations);
                     builder.AddSessionAsksService(asks);
                     builder.AddSessionNotesService(new SessionNotesService(host.WorkspaceReads, host.RuntimeService, epoch));
-                    builder.AddMemoryService(new MemoryService(host, epoch));
+                    builder.AddMemoryService(new MemoryService(host, epoch, () => uiSessions.HasActiveUiSession));
                     builder.AddSideQuestionService(new SideQuestionService(host.RuntimeService, epoch));
                     // A command of a session runs in its folder with the variables of its commands; one of the session to start,
                     // in the folder of its project with the identity of the space the window shows, as a terminal of the window.

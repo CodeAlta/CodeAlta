@@ -12,7 +12,9 @@ public sealed record ExtractedMemoryCandidate(
     MemoryType Type,
     string Name,
     string Description,
-    string Body);
+    string Body,
+    MemoryReviewTier ProposedReviewTier = MemoryReviewTier.Routine,
+    string? ProposedReviewReason = null);
 
 /// <summary>
 /// Builds incremental, secret-redacted human+assistant transcripts (never tool payloads) and parses strict JSON
@@ -34,8 +36,9 @@ public static class MemoryTranscriptExtractor
         "`project` (ongoing initiatives, deadlines, release constraints, non-code decisions), or `reference` (pointers to trackers, dashboards, runbooks). " +
         "NEVER extract code structure, file layouts, symbol locations, git history, temporary task progress, secrets, tokens, or credentials. " +
         "Normalize relative dates ('yesterday', 'next Friday') to ISO YYYY-MM-DD using the provided current date. " +
+        "Classify each candidate with `review_tier`: `routine` (clear, unambiguous, additive project fact or explicit user preference) or `needs_review` (inferred preference, potentially controversial, or updates an existing decision), plus a short `review_reason`. " +
         "If nothing genuinely durable and non-derivable was learned, return {\"memories\":[]}. " +
-        "Respond ONLY with valid JSON matching: {\"memories\":[{\"type\":\"user|feedback|project|reference\",\"name\":\"<=80 chars\",\"description\":\"<=160 chars\",\"body\":\"concise markdown\"}]} (at most 5 items).";
+        "Respond ONLY with valid JSON matching: {\"memories\":[{\"type\":\"user|feedback|project|reference\",\"name\":\"<=80 chars\",\"description\":\"<=160 chars\",\"body\":\"concise markdown\",\"review_tier\":\"routine|needs_review\",\"review_reason\":\"short reason\"}]} (at most 5 items).";
 
     private const string UserMessageEventType = "local.userMessage";
     private const string AssistantMessageEventType = "local.assistantMessage";
@@ -294,17 +297,24 @@ public static class MemoryTranscriptExtractor
                 var name = item.TryGetProperty("name", out var np) && np.ValueKind == JsonValueKind.String ? np.GetString()?.Trim() : null;
                 var desc = item.TryGetProperty("description", out var dp) && dp.ValueKind == JsonValueKind.String ? dp.GetString()?.Trim() : null;
                 var body = item.TryGetProperty("body", out var bp) && bp.ValueKind == JsonValueKind.String ? bp.GetString()?.Trim() : null;
+                var tierStr = item.TryGetProperty("review_tier", out var rtp) && rtp.ValueKind == JsonValueKind.String ? rtp.GetString() : null;
+                var reviewReason = item.TryGetProperty("review_reason", out var rrp) && rrp.ValueKind == JsonValueKind.String ? rrp.GetString()?.Trim() : null;
 
                 if (MemoryTaxonomy.ParseType(typeStr) is not { } memType) continue;
                 if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(desc) || string.IsNullOrWhiteSpace(body)) continue;
                 if (name.Length > MemoryStore.MaxNameLength) name = name[..MemoryStore.MaxNameLength].TrimEnd();
                 if (desc.Length > MemoryStore.MaxDescriptionLength) desc = desc[..MemoryStore.MaxDescriptionLength].TrimEnd();
+                if (reviewReason is { Length: > 160 }) reviewReason = reviewReason[..160].TrimEnd();
 
-                // Reject any candidate that contains secrets.
-                var findings = SecretTextScanner.ScanText(name + "\n" + desc + "\n" + body, knownSecrets ?? []);
+                // Reject any candidate that contains secrets in any model-authored field.
+                var findings = SecretTextScanner.ScanText(name + "\n" + desc + "\n" + body + "\n" + (reviewReason ?? string.Empty), knownSecrets ?? []);
                 if (findings.Count > 0) continue;
 
-                results.Add(new ExtractedMemoryCandidate(memType, name, desc, body));
+                var proposedTier = MemoryTaxonomy.TryParseReviewTier(tierStr, out var parsedTier)
+                    ? parsedTier
+                    : MemoryReviewTier.Routine;
+
+                results.Add(new ExtractedMemoryCandidate(memType, name, desc, body, proposedTier, string.IsNullOrWhiteSpace(reviewReason) ? null : reviewReason));
             }
 
             return results;

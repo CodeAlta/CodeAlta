@@ -18,16 +18,22 @@ namespace CodeAlta.Desktop.Rpc;
 [NeoRpcService("memory", Version = 1)]
 internal sealed class MemoryService
 {
+    private const string UiAutomationBlockedMessage = "Person-only memory actions are blocked while an agent has UI automation active.";
+
     private readonly CodeAltaHost _host;
     private readonly CodeAltaConfigStore _configStore;
     private readonly string _epoch;
+    private readonly Func<bool>? _isUiAutomationActive;
 
-    internal MemoryService(CodeAltaHost host, string epoch)
+    internal MemoryService(CodeAltaHost host, string epoch, Func<bool>? isUiAutomationActive = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _configStore = new CodeAltaConfigStore(host.CatalogOptions);
         _epoch = epoch ?? throw new ArgumentNullException(nameof(epoch));
+        _isUiAutomationActive = isUiAutomationActive;
     }
+
+    private bool IsUiAutomationActive() => _isUiAutomationActive?.Invoke() == true;
 
     [NeoRpcMethod("overview")]
     public async Task<MemoryOverviewResponse> OverviewAsync(MemoryOverviewRequest request, CancellationToken cancellationToken)
@@ -35,8 +41,9 @@ internal sealed class MemoryService
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return MemoryOverviewResponse.Error("stale_epoch");
 
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var (okTarget, targetStatus, _, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return MemoryOverviewResponse.Error(targetStatus);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
         var settings = _configStore.LoadGlobalMemorySettings();
         var spaces = await new SpaceCatalog(_host.ProjectCatalog).LoadAsync(cancellationToken).ConfigureAwait(false);
         var space = spaces.FirstOrDefault(s => string.Equals(s.Id, principal.SpaceId, StringComparison.Ordinal));
@@ -93,14 +100,22 @@ internal sealed class MemoryService
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", [], []);
 
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
-        var scopeFilter = string.IsNullOrWhiteSpace(request.Scope) || string.Equals(request.Scope, "all", StringComparison.OrdinalIgnoreCase)
-            ? null
-            : MemoryTaxonomy.ParseScope(request.Scope);
-        var typeFilter = string.IsNullOrWhiteSpace(request.Type) || string.Equals(request.Type, "all", StringComparison.OrdinalIgnoreCase)
-            ? null
-            : MemoryTaxonomy.ParseType(request.Type);
+        var (okTarget, targetStatus, _, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, [], []);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        MemoryScope? scopeFilter = null;
+        if (!string.IsNullOrWhiteSpace(request.Scope) && !string.Equals(request.Scope, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            if (MemoryTaxonomy.ParseScope(request.Scope) is not { } parsedScope) return new("invalid_scope", [], []);
+            scopeFilter = parsedScope;
+        }
+
+        MemoryType? typeFilter = null;
+        if (!string.IsNullOrWhiteSpace(request.Type) && !string.Equals(request.Type, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            if (MemoryTaxonomy.ParseType(request.Type) is not { } parsedType) return new("invalid_type", [], []);
+            typeFilter = parsedType;
+        }
         var bucket = (request.Bucket ?? "active").Trim().ToLowerInvariant() switch
         {
             "pending" => MemoryBucket.Pending,
@@ -132,11 +147,13 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, "Host epoch changed.");
+        if (IsUiAutomationActive()) return new("ui_automation_active", null, UiAutomationBlockedMessage);
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", null, "Invalid memory scope.");
         if (MemoryTaxonomy.ParseType(request.Type) is not { } type) return new("invalid", null, "Invalid memory type.");
 
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, null, targetErr);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
         var result = await _host.RuntimeService.MemoryStore.SaveAsync(
             principal,
             new MemorySaveRequest(scope, null, type, request.Name ?? string.Empty, request.Description ?? string.Empty, request.Body ?? string.Empty, request.Id, request.ExpectedRevision),
@@ -162,9 +179,11 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
-        var scope = MemoryTaxonomy.ParseScope(request.Scope);
+        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
+        if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, targetErr);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
         var (ok, err) = await _host.RuntimeService.MemoryStore.DeleteAsync(principal, request.Id ?? string.Empty, scope, cancellationToken).ConfigureAwait(false);
         return ok ? new("ok", null) : new("failed", err ?? "Could not delete memory.");
     }
@@ -174,9 +193,11 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, targetErr);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
         var (ok, err) = await _host.RuntimeService.MemoryStore.RestoreFromTrashAsync(principal, scope, null, request.Id ?? string.Empty, cancellationToken).ConfigureAwait(false);
         return ok ? new("ok", null) : new("failed", err ?? "Could not restore memory.");
     }
@@ -186,10 +207,14 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, "Host epoch changed.");
+        if (IsUiAutomationActive()) return new("ui_automation_active", null, UiAutomationBlockedMessage);
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", null, "Scope is required.");
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
-        var res = await _host.RuntimeService.MemoryStore.AcceptPendingAsync(principal, scope, null, request.Id ?? string.Empty, edits: null, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, null, targetErr);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var res = await _host.RuntimeService.MemoryStore.AcceptPendingAsync(
+            principal, scope, null, request.Id ?? string.Empty,
+            edits: null, expectedRevision: request.ExpectedRevision, cancellationToken: cancellationToken).ConfigureAwait(false);
         return res.Succeeded && res.Record is not null
             ? new("ok", ToRecordDto(res.Record), null)
             : new(res.ErrorCode ?? "failed", null, res.ErrorMessage ?? "Could not accept pending memory.");
@@ -200,28 +225,88 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, targetErr);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
         var (ok, err) = await _host.RuntimeService.MemoryStore.RejectPendingAsync(principal, scope, null, request.Id ?? string.Empty, cancellationToken).ConfigureAwait(false);
         return ok ? new("ok", null) : new("failed", err ?? "Could not reject pending memory.");
+    }
+
+    [NeoRpcMethod("acceptPendingBatch")]
+    public async Task<MemoryBatchActionResponse> AcceptPendingBatchAsync(MemoryBatchItemsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var parsed = ParseBatchTargetsWithRevisions(request.Items, out var invalidErrors);
+        var res = await _host.RuntimeService.MemoryStore.AcceptPendingBatchAsync(principal, parsed, routineOnly: request.RoutineOnly == true, cancellationToken).ConfigureAwait(false);
+        return ToBatchResponse(res, invalidErrors);
+    }
+
+    [NeoRpcMethod("rejectPendingBatch")]
+    public async Task<MemoryBatchActionResponse> RejectPendingBatchAsync(MemoryBatchItemsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var parsed = ParseBatchTargets(request.Items, out var invalidErrors);
+        var res = await _host.RuntimeService.MemoryStore.RejectPendingBatchAsync(principal, parsed, cancellationToken).ConfigureAwait(false);
+        return ToBatchResponse(res, invalidErrors);
+    }
+
+    [NeoRpcMethod("deleteBatch")]
+    public async Task<MemoryBatchActionResponse> DeleteBatchAsync(MemoryBatchItemsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var parsed = ParseBatchTargets(request.Items, out var invalidErrors);
+        var res = await _host.RuntimeService.MemoryStore.DeleteBatchAsync(principal, [.. parsed.Select(static x => (x.Scope, x.Id))], cancellationToken).ConfigureAwait(false);
+        return ToBatchResponse(res, invalidErrors);
+    }
+
+    [NeoRpcMethod("restoreBatch")]
+    public async Task<MemoryBatchActionResponse> RestoreBatchAsync(MemoryBatchItemsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var parsed = ParseBatchTargets(request.Items, out var invalidErrors);
+        var res = await _host.RuntimeService.MemoryStore.RestoreFromTrashBatchAsync(principal, parsed, cancellationToken).ConfigureAwait(false);
+        return ToBatchResponse(res, invalidErrors);
     }
 
     [NeoRpcMethod("previewPromotion")]
     public async Task<MemoryPromotePreviewResponse> PreviewPromotionAsync(MemoryPromoteRpcRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, null, null, null, "Host epoch changed.");
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        if (project?.ProjectPath is not { Length: > 0 } projectPath) return new("no_project", null, null, null, null, "Select a project first.");
-        if (ParsePromotionTarget(request.Target) is not { } target) return new("invalid", null, null, null, null, "Invalid promotion target.");
+        if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, null, null, null, false, "Host epoch changed.");
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, null, null, null, null, false, targetErr);
+        if (project?.ProjectPath is not { Length: > 0 } projectPath) return new("no_project", null, null, null, null, false, "Select a project first.");
+        if (ParsePromotionTarget(request.Target) is not { } target) return new("invalid", null, null, null, null, false, "Invalid promotion target.");
+        if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", null, null, null, null, false, "Scope is required.");
 
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, projectPath, cancellationToken).ConfigureAwait(false);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, projectPath, cancellationToken).ConfigureAwait(false);
         var service = new MemoryPromotionService(_host.RuntimeService.MemoryStore);
-        var preview = await service.PreviewAsync(principal, request.Id ?? string.Empty, MemoryTaxonomy.ParseScope(request.Scope), projectPath, target, request.RulePaths, cancellationToken).ConfigureAwait(false);
+        var preview = await service.PreviewAsync(principal, request.Id ?? string.Empty, scope, projectPath, target, request.RulePaths, cancellationToken).ConfigureAwait(false);
         return preview.Succeeded
-            ? new("ok", preview.RelativeTargetPath, preview.SourceRevision, preview.TargetHashBefore, preview.UnifiedDiff, null)
-            : new("failed", null, null, null, null, preview.ErrorMessage ?? "Could not prepare preview.");
+            ? new("ok", preview.RelativeTargetPath, preview.SourceRevision, preview.TargetHashBefore, preview.UnifiedDiff, preview.TargetExists, null)
+            : new("failed", null, null, null, null, false, preview.ErrorMessage ?? "Could not prepare preview.");
     }
 
     [NeoRpcMethod("applyPromotion")]
@@ -229,16 +314,19 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, false, "Host epoch changed.");
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (IsUiAutomationActive()) return new("ui_automation_active", null, false, UiAutomationBlockedMessage);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, null, false, targetErr);
         if (project?.ProjectPath is not { Length: > 0 } projectPath) return new("no_project", null, false, "Select a project first.");
         if (ParsePromotionTarget(request.Target) is not { } target) return new("invalid", null, false, "Invalid promotion target.");
+        if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", null, false, "Scope is required.");
 
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, projectPath, cancellationToken).ConfigureAwait(false);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, projectPath, cancellationToken).ConfigureAwait(false);
         var service = new MemoryPromotionService(_host.RuntimeService.MemoryStore);
         var result = await service.ApplyAsync(
             principal,
             request.Id ?? string.Empty,
-            MemoryTaxonomy.ParseScope(request.Scope),
+            scope,
             projectPath,
             target,
             request.ExpectedSourceRevision ?? string.Empty,
@@ -256,11 +344,13 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", 0, "Host epoch changed.");
+        if (IsUiAutomationActive()) return new("ui_automation_active", 0, UiAutomationBlockedMessage);
         if (_host.MemoryBackground is null) return new("unavailable", 0, "Memory background service is unavailable.");
 
         var scope = MemoryTaxonomy.ParseScope(request.Scope) ?? MemoryScope.Project;
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, 0, targetErr ?? "Invalid target.");
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
         var result = await _host.MemoryBackground.ConsolidateScopeAsync(
             principal,
             scope,
@@ -278,11 +368,13 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
         if (_host.MemoryBackground is null) return new("unavailable", "Memory hygiene service is unavailable.");
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
 
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, targetErr);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
         var scopeId = scope == MemoryScope.User ? null : (scope == MemoryScope.Space ? principal.SpaceId : principal.ProjectKey);
         var (ok, err) = await _host.MemoryBackground.HygieneStore.AcceptProposalAsync(principal, scope, scopeId, request.ProposalId ?? string.Empty, cancellationToken).ConfigureAwait(false);
         return ok ? new("ok", null) : new("failed", err ?? "Could not accept proposal.");
@@ -293,14 +385,46 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return new("ui_automation_active", UiAutomationBlockedMessage);
         if (_host.MemoryBackground is null) return new("unavailable", "Memory hygiene service is unavailable.");
         if (MemoryTaxonomy.ParseScope(request.Scope) is not { } scope) return new("invalid", "Scope is required.");
 
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, targetErr);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
         var scopeId = scope == MemoryScope.User ? null : (scope == MemoryScope.Space ? principal.SpaceId : principal.ProjectKey);
         var (ok, err) = await _host.MemoryBackground.HygieneStore.RejectProposalAsync(principal, scope, scopeId, request.ProposalId ?? string.Empty, cancellationToken).ConfigureAwait(false);
         return ok ? new("ok", null) : new("failed", err ?? "Could not reject proposal.");
+    }
+
+    [NeoRpcMethod("acceptProposalsBatch")]
+    public async Task<MemoryBatchActionResponse> AcceptProposalsBatchAsync(MemoryBatchItemsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (_host.MemoryBackground is null) return MemoryBatchActionResponse.Error("unavailable", "Memory hygiene service is unavailable.");
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var parsed = ParseBatchTargets(request.Items, out var invalidErrors, principal);
+        var res = await _host.MemoryBackground.HygieneStore.AcceptProposalsBatchAsync(principal, parsed, routineOnly: request.RoutineOnly == true, cancellationToken).ConfigureAwait(false);
+        return ToBatchResponse(res, invalidErrors);
+    }
+
+    [NeoRpcMethod("rejectProposalsBatch")]
+    public async Task<MemoryBatchActionResponse> RejectProposalsBatchAsync(MemoryBatchItemsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!ValidEpoch(request.ExpectedEpoch)) return MemoryBatchActionResponse.Error("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return MemoryBatchActionResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (_host.MemoryBackground is null) return MemoryBatchActionResponse.Error("unavailable", "Memory hygiene service is unavailable.");
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return MemoryBatchActionResponse.Error(targetStatus, targetErr ?? "Invalid target.");
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        var parsed = ParseBatchTargets(request.Items, out var invalidErrors, principal);
+        var res = await _host.MemoryBackground.HygieneStore.RejectProposalsBatchAsync(principal, parsed, cancellationToken).ConfigureAwait(false);
+        return ToBatchResponse(res, invalidErrors);
     }
 
     [NeoRpcMethod("previewClaudeImport")]
@@ -308,13 +432,14 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", false, null, 0, 0, 0, 0, [], "Host epoch changed.");
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, false, null, 0, 0, 0, 0, [], targetErr);
         if (project?.ProjectPath is not { Length: > 0 } projectPath) return new("no_project", false, null, 0, 0, 0, 0, [], "Select a project first.");
 
         var sourceDir = ClaudeMemoryImporter.ResolveDefaultSourceDirectory(projectPath);
         if (sourceDir is null) return new("not_found", false, null, 0, 0, 0, 0, [], "No Claude Code memory folder found for this project.");
 
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, projectPath, cancellationToken).ConfigureAwait(false);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, projectPath, cancellationToken).ConfigureAwait(false);
         var preview = await ClaudeMemoryImporter.PreviewAsync(_host.RuntimeService.MemoryStore, principal, sourceDir, _host.RuntimeService.ReadKnownSecrets, cancellationToken).ConfigureAwait(false);
         return new("ok", preview.Found, preview.SourceDirectory, preview.CandidateCount, preview.NewCount, preview.DuplicateCount, preview.RejectedCount, preview.RejectedReasons, null);
     }
@@ -324,13 +449,15 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", false, null, 0, 0, 0, 0, [], "Host epoch changed.");
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (IsUiAutomationActive()) return new("ui_automation_active", false, null, 0, 0, 0, 0, [], UiAutomationBlockedMessage);
+        var (okTarget, targetStatus, targetErr, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!okTarget) return new(targetStatus, false, null, 0, 0, 0, 0, [], targetErr);
         if (project?.ProjectPath is not { Length: > 0 } projectPath) return new("no_project", false, null, 0, 0, 0, 0, [], "Select a project first.");
 
         var sourceDir = ClaudeMemoryImporter.ResolveDefaultSourceDirectory(projectPath);
         if (sourceDir is null) return new("not_found", false, null, 0, 0, 0, 0, [], "No Claude Code memory folder found for this project.");
 
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, projectPath, cancellationToken).ConfigureAwait(false);
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(spaceId, projectPath, cancellationToken).ConfigureAwait(false);
         var result = await ClaudeMemoryImporter.ImportAsync(_host.RuntimeService.MemoryStore, principal, sourceDir, _host.RuntimeService.ReadKnownSecrets, cancellationToken).ConfigureAwait(false);
         return new(result.Succeeded ? "ok" : "failed", true, result.SourceDirectory, result.ImportedCount + result.SkippedDuplicateCount + result.RejectedCount,
             result.ImportedCount, result.SkippedDuplicateCount, result.RejectedCount, result.RejectedReasons, result.ErrorMessage);
@@ -341,65 +468,72 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", null, "Host epoch changed.");
+        if (IsUiAutomationActive()) return new("ui_automation_active", null, UiAutomationBlockedMessage);
         if (request.Settings is not { } dto) return new("invalid", null, "Settings payload is required.");
 
-        var settings = new MemorySettings(
-            Enabled: dto.Enabled,
-            DefaultSessionMode: MemoryModes.Parse(dto.DefaultSessionMode) ?? MemoryMode.ReadWrite,
-            IndexMaxLines: Math.Clamp(dto.IndexMaxLines, 10, 200),
-            IndexMaxBytes: Math.Clamp(dto.IndexMaxBytes, 1024, 32768),
-            AutoRecall: dto.AutoRecall,
-            AutoRecallMaxItems: Math.Clamp(dto.AutoRecallMaxItems, 1, 10),
-            AutoExtract: dto.AutoExtract,
-            ExtractIdleMinutes: Math.Clamp(dto.ExtractIdleMinutes, 1, 1440),
-            ExtractMinTurns: Math.Clamp(dto.ExtractMinTurns, 1, 20),
-            AutoConsolidate: dto.AutoConsolidate,
-            ConsolidateMinHours: Math.Clamp(dto.ConsolidateMinHours, 1, 720),
-            ConsolidateMinSessions: Math.Clamp(dto.ConsolidateMinSessions, 1, 100),
-            IgnoreExternalContext: dto.IgnoreExternalContext,
-            TrustedMcpServers: new HashSet<string>(
-                dto.TrustedMcpServers?.Where(static s => !string.IsNullOrWhiteSpace(s)).Select(static s => s.Trim()) ?? [],
-                StringComparer.OrdinalIgnoreCase),
-            AllowCrossProviderBackground: dto.AllowCrossProviderBackground,
-            MaxBackgroundRunsPerDay: Math.Clamp(dto.MaxBackgroundRunsPerDay, 1, 200));
+        // Use exact MemorySettings catalog bounds (including MaxBackgroundRunsPerDay >= 0) under the global config lock.
+        MemorySettings saved = MemorySettings.Default;
+        _configStore.UpdateGlobal(() =>
+        {
+            saved = new MemorySettings(
+                Enabled: dto.Enabled,
+                DefaultSessionMode: MemoryModes.Parse(dto.DefaultSessionMode) ?? MemoryMode.ReadWrite,
+                IndexMaxLines: Math.Clamp(dto.IndexMaxLines, 10, 400),
+                IndexMaxBytes: Math.Clamp(dto.IndexMaxBytes, 1024, 32768),
+                AutoRecall: dto.AutoRecall,
+                AutoRecallMaxItems: Math.Clamp(dto.AutoRecallMaxItems, 1, 10),
+                AutoExtract: dto.AutoExtract,
+                ExtractIdleMinutes: Math.Clamp(dto.ExtractIdleMinutes, 1, 1440),
+                ExtractMinTurns: Math.Clamp(dto.ExtractMinTurns, 1, 50),
+                AutoConsolidate: dto.AutoConsolidate,
+                ConsolidateMinHours: Math.Clamp(dto.ConsolidateMinHours, 1, 720),
+                ConsolidateMinSessions: Math.Clamp(dto.ConsolidateMinSessions, 1, 100),
+                IgnoreExternalContext: dto.IgnoreExternalContext,
+                TrustedMcpServers: new HashSet<string>(
+                    dto.TrustedMcpServers?.Where(static s => !string.IsNullOrWhiteSpace(s)).Select(static s => s.Trim()) ?? [],
+                    StringComparer.OrdinalIgnoreCase),
+                AllowCrossProviderBackground: dto.AllowCrossProviderBackground,
+                MaxBackgroundRunsPerDay: Math.Clamp(dto.MaxBackgroundRunsPerDay, 0, 200));
+            _configStore.SaveGlobalMemorySettings(saved);
+        });
 
-        _configStore.SaveGlobalMemorySettings(settings);
-        return new("ok", ToSettingsDto(settings), null);
+        return new("ok", ToSettingsDto(saved), null);
     }
 
     [NeoRpcMethod("getSessionMode")]
     public async Task<MemorySessionModeResponse> GetSessionModeAsync(MemorySessionModeGetRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "off", "off", false, false, "Host epoch changed.");
-        if (string.IsNullOrWhiteSpace(request.SessionId)) return new("invalid", "off", "off", false, false, "SessionId is required.");
+        if (!ValidEpoch(request.ExpectedEpoch)) return MemorySessionModeResponse.Error("stale_epoch", "Host epoch changed.");
+        if (string.IsNullOrWhiteSpace(request.SessionId)) return MemorySessionModeResponse.Error("invalid", "SessionId is required.");
 
         var session = await _host.RuntimeService.TryGetResumableSessionAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
-        if (session is null) return new("not_found", "off", "off", false, false, "Session was not found.");
+        if (session is null) return MemorySessionModeResponse.Error("not_found", "Session was not found.");
 
         var principal = await _host.RuntimeService.ResolveSessionMemoryPrincipalAsync(session, null, cancellationToken).ConfigureAwait(false);
-        return new("ok", MemoryModes.Format(principal.Mode), MemoryModes.Format(principal.EffectiveMode), principal.IsConfidential, principal.IsTainted, null);
+        return ToSessionModeResponse(principal);
     }
 
     [NeoRpcMethod("setSessionMode")]
     public async Task<MemorySessionModeResponse> SetSessionModeAsync(MemorySessionModeSetRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", "off", "off", false, false, "Host epoch changed.");
-        if (string.IsNullOrWhiteSpace(request.SessionId)) return new("invalid", "off", "off", false, false, "SessionId is required.");
-        if (MemoryModes.Parse(request.Mode) is not { } parsedMode) return new("invalid", "off", "off", false, false, "Invalid memory mode.");
+        if (!ValidEpoch(request.ExpectedEpoch)) return MemorySessionModeResponse.Error("stale_epoch", "Host epoch changed.");
+        if (IsUiAutomationActive()) return MemorySessionModeResponse.Error("ui_automation_active", UiAutomationBlockedMessage);
+        if (string.IsNullOrWhiteSpace(request.SessionId)) return MemorySessionModeResponse.Error("invalid", "SessionId is required.");
+        if (MemoryModes.Parse(request.Mode) is not { } parsedMode) return MemorySessionModeResponse.Error("invalid", "Invalid memory mode.");
 
         try
         {
             await _host.RuntimeService.SetSessionMemoryModeAsync(request.SessionId, parsedMode, cancellationToken).ConfigureAwait(false);
             var session = await _host.RuntimeService.TryGetResumableSessionAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
-            if (session is null) return new("not_found", "off", "off", false, false, "Session was not found.");
+            if (session is null) return MemorySessionModeResponse.Error("not_found", "Session was not found.");
             var principal = await _host.RuntimeService.ResolveSessionMemoryPrincipalAsync(session, null, cancellationToken).ConfigureAwait(false);
-            return new("ok", MemoryModes.Format(principal.Mode), MemoryModes.Format(principal.EffectiveMode), principal.IsConfidential, principal.IsTainted, null);
+            return ToSessionModeResponse(principal);
         }
         catch (KeyNotFoundException ex)
         {
-            return new("not_found", "off", "off", false, false, ex.Message);
+            return MemorySessionModeResponse.Error("not_found", ex.Message);
         }
     }
 
@@ -408,20 +542,101 @@ internal sealed class MemoryService
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ValidEpoch(request.ExpectedEpoch)) return new("stale_epoch", 0, "Host epoch changed.");
+        if (IsUiAutomationActive()) return new("ui_automation_active", 0, UiAutomationBlockedMessage);
         if (string.IsNullOrWhiteSpace(request.SessionId)) return new("invalid", 0, "SessionId is required.");
 
-        var project = await ResolveProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false);
-        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(request.SpaceId, project?.ProjectPath, cancellationToken).ConfigureAwait(false);
+        // Resolve the session's OWN scope server-side rather than trusting the window's active project/space.
+        var session = await _host.RuntimeService.TryGetResumableSessionAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
+        if (session is null) return new("not_found", 0, "Session was not found.");
+
+        string? projectPath = null;
+        if (!string.IsNullOrWhiteSpace(session.ProjectRef))
+        {
+            var proj = await _host.ProjectCatalog.GetByIdAsync(session.ProjectRef, cancellationToken).ConfigureAwait(false);
+            projectPath = proj?.ProjectPath;
+        }
+
+        projectPath ??= session.WorkingDirectory;
+        var principal = await _host.RuntimeService.ResolvePersonMemoryPrincipalAsync(session.SpaceId, projectPath, cancellationToken).ConfigureAwait(false);
+        if (principal.EffectiveMode != MemoryMode.ReadWrite)
+        {
+            return new("disabled_or_readonly", 0, "Memory is disabled or read-only.");
+        }
+
         var removed = await _host.RuntimeService.MemoryStore.ForgetBySessionAsync(principal, request.SessionId, permanent: request.Permanent == true, cancellationToken).ConfigureAwait(false);
         return new("ok", removed, null);
     }
 
     private bool ValidEpoch(string? expected) => string.Equals(expected, _epoch, StringComparison.Ordinal);
 
-    private async Task<ProjectDescriptor?> ResolveProjectAsync(string? projectId, CancellationToken cancellationToken)
+    private async Task<(bool Ok, string Status, string? Error, ProjectDescriptor? Project, string SpaceId)> TryResolveTargetAsync(
+        string? requestedSpaceId,
+        string? requestedProjectId,
+        CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(projectId)) return null;
-        return await _host.ProjectCatalog.GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false);
+        ProjectDescriptor? project = null;
+        if (!string.IsNullOrWhiteSpace(requestedProjectId))
+        {
+            var resolved = await SettingsProjectScope.ResolveAsync(_host.ProjectCatalog, requestedProjectId, allowArchived: false, cancellationToken).ConfigureAwait(false);
+            if (resolved.Status != "ok")
+            {
+                return (false, "invalid_project", "The selected project is unavailable or archived.", null, SpaceDescriptor.DefaultId);
+            }
+
+            project = resolved.Project;
+        }
+
+        var spaceId = SpaceDescriptor.DefaultId;
+        if (!string.IsNullOrWhiteSpace(requestedSpaceId))
+        {
+            var spaces = await new SpaceCatalog(_host.ProjectCatalog).LoadAsync(cancellationToken).ConfigureAwait(false);
+            var matched = spaces.FirstOrDefault(s => string.Equals(s.Id, requestedSpaceId.Trim(), StringComparison.Ordinal));
+            if (matched is null)
+            {
+                return (false, "invalid_space", $"Space '{requestedSpaceId}' was not found.", null, SpaceDescriptor.DefaultId);
+            }
+
+            spaceId = matched.Id;
+        }
+
+        return (true, "ok", null, project, spaceId);
+    }
+
+    private static MemorySessionModeResponse ToSessionModeResponse(MemoryPrincipal principal)
+    {
+        var writesPendingOnly = principal.EffectiveMode == MemoryMode.ReadWrite &&
+            (principal.IsSandboxed || (principal.IsTainted && principal.IgnoreExternalContext));
+        return new(
+            "ok",
+            MemoryModes.Format(principal.Mode),
+            MemoryModes.Format(principal.EffectiveMode),
+            principal.IsConfidential,
+            principal.IsTainted,
+            principal.IsSandboxed,
+            writesPendingOnly,
+            principal.IsSandboxed,
+            null);
+    }
+
+    private static List<(MemoryScope Scope, string? ScopeIdentifier, string Id, string? ExpectedRevision)> ParseBatchTargetsWithRevisions(
+        IReadOnlyList<MemoryBatchItemTarget>? items,
+        out List<MemoryBatchItemErrorDto> invalidErrors)
+    {
+        invalidErrors = [];
+        var parsed = new List<(MemoryScope, string?, string, string?)>();
+        if (items is null) return parsed;
+        foreach (var item in items)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Id) || MemoryTaxonomy.ParseScope(item.Scope) is not { } scope)
+            {
+                invalidErrors.Add(new(item?.Scope ?? string.Empty, item?.Id ?? string.Empty, "Invalid scope or id."));
+                continue;
+            }
+
+            parsed.Add((scope, null, item.Id.Trim(), item.ExpectedRevision));
+        }
+
+        return parsed;
     }
 
     private static MemoryPromotionTarget? ParsePromotionTarget(string? text) => text?.Trim().ToLowerInvariant() switch
@@ -451,6 +666,44 @@ internal sealed class MemoryService
         s.AllowCrossProviderBackground,
         s.MaxBackgroundRunsPerDay);
 
+    private static List<(MemoryScope Scope, string? ScopeIdentifier, string Id)> ParseBatchTargets(
+        IReadOnlyList<MemoryBatchItemTarget>? items,
+        out List<MemoryBatchItemErrorDto> invalidErrors,
+        MemoryPrincipal? principalForScopeId = null)
+    {
+        invalidErrors = [];
+        var parsed = new List<(MemoryScope, string?, string)>();
+        if (items is null) return parsed;
+        foreach (var item in items)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Id) || MemoryTaxonomy.ParseScope(item.Scope) is not { } scope)
+            {
+                invalidErrors.Add(new(item?.Scope ?? string.Empty, item?.Id ?? string.Empty, "Invalid scope or id."));
+                continue;
+            }
+
+            string? scopeId = null;
+            if (principalForScopeId is not null)
+            {
+                scopeId = scope == MemoryScope.User ? null : (scope == MemoryScope.Space ? principalForScopeId.SpaceId : principalForScopeId.ProjectKey);
+            }
+
+            parsed.Add((scope, scopeId, item.Id.Trim()));
+        }
+
+        return parsed;
+    }
+
+    private static MemoryBatchActionResponse ToBatchResponse(MemoryBatchActionResult res, List<MemoryBatchItemErrorDto> invalidErrors)
+    {
+        var allErrors = new List<MemoryBatchItemErrorDto>(invalidErrors.Count + res.Errors.Count);
+        allErrors.AddRange(invalidErrors);
+        allErrors.AddRange(res.Errors.Select(static e => new MemoryBatchItemErrorDto(e.Scope, e.Id, e.ErrorMessage)));
+        var status = allErrors.Count == 0 ? "ok" : (res.SucceededCount > 0 ? "partial" : "failed");
+        var firstErr = allErrors.FirstOrDefault()?.ErrorMessage;
+        return new(status, res.SucceededCount, allErrors.Count, [.. res.SucceededIds], allErrors, firstErr);
+    }
+
     private static MemoryRecordDto ToRecordDto(MemoryRecord r) => new(
         r.Id,
         MemoryTaxonomy.FormatScope(r.Scope),
@@ -465,7 +718,9 @@ internal sealed class MemoryService
         r.Modified.ToString("O", CultureInfo.InvariantCulture),
         r.Revision,
         [.. r.SourceSessions],
-        r.PromotedTo);
+        r.PromotedTo,
+        r.Bucket == MemoryBucket.Pending ? MemoryTaxonomy.FormatReviewTier(r.ReviewTier) : null,
+        r.Bucket == MemoryBucket.Pending ? r.ReviewReason : null);
 
     private static MemoryHygieneProposalDto ToProposalDto(MemoryHygieneProposal p) => new(
         p.Id,
@@ -478,7 +733,9 @@ internal sealed class MemoryService
         p.ProposedType is { } t ? MemoryTaxonomy.FormatType(t) : null,
         p.Rationale,
         p.CreatedAt.ToString("O", CultureInfo.InvariantCulture),
-        p.Status);
+        p.Status,
+        MemoryTaxonomy.FormatReviewTier(p.ReviewTier),
+        p.ReviewReason);
 
     private static MemoryHygieneLogDto ToLogDto(MemoryHygieneLogEntry e) => new(
         e.Timestamp.ToString("O", CultureInfo.InvariantCulture),
@@ -548,7 +805,9 @@ internal sealed record MemoryRecordDto(
     string Modified,
     string Revision,
     IReadOnlyList<string> SourceSessions,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PromotedTo = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PromotedTo = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReviewTier = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReviewReason = null);
 
 internal sealed record MemoryDiagnosticDto(string Code, string Message, string? Path);
 
@@ -563,7 +822,23 @@ internal sealed record MemoryHygieneProposalDto(
     string? ProposedType,
     string Rationale,
     string CreatedAt,
-    string Status);
+    string Status,
+    string ReviewTier = "needs_review",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReviewReason = null);
+
+internal sealed record MemoryBatchItemTarget(string Scope, string Id, string? ExpectedRevision = null);
+internal sealed record MemoryBatchItemsRequest(string ExpectedEpoch, string? SpaceId, string? ProjectId, IReadOnlyList<MemoryBatchItemTarget> Items, bool? RoutineOnly = null);
+internal sealed record MemoryBatchItemErrorDto(string Scope, string Id, string ErrorMessage);
+internal sealed record MemoryBatchActionResponse(
+    string Status,
+    int SucceededCount,
+    int FailedCount,
+    IReadOnlyList<string> SucceededIds,
+    IReadOnlyList<MemoryBatchItemErrorDto> Errors,
+    string? ErrorMessage)
+{
+    public static MemoryBatchActionResponse Error(string status, string message) => new(status, 0, 0, [], [], message);
+}
 
 internal sealed record MemoryHygieneLogDto(
     string Timestamp,
@@ -581,11 +856,11 @@ internal sealed record MemoryListRpcResponse(string Status, IReadOnlyList<Memory
 internal sealed record MemorySaveRpcRequest(string ExpectedEpoch, string? SpaceId, string? ProjectId, string Scope, string Type, string Name, string Description, string Body, string? Id = null, string? ExpectedRevision = null);
 internal sealed record MemorySaveRpcResponse(string Status, MemoryRecordDto? Record, string? ErrorMessage);
 
-internal sealed record MemoryIdActionRequest(string ExpectedEpoch, string? SpaceId, string? ProjectId, string? Scope, string Id);
+internal sealed record MemoryIdActionRequest(string ExpectedEpoch, string? SpaceId, string? ProjectId, string? Scope, string Id, string? ExpectedRevision = null);
 internal sealed record MemoryActionResponse(string Status, string? ErrorMessage);
 
 internal sealed record MemoryPromoteRpcRequest(string ExpectedEpoch, string? SpaceId, string? ProjectId, string? Scope, string Id, string Target, string? RulePaths = null);
-internal sealed record MemoryPromotePreviewResponse(string Status, string? RelativeTargetPath, string? SourceRevision, string? TargetHashBefore, string? UnifiedDiff, string? ErrorMessage);
+internal sealed record MemoryPromotePreviewResponse(string Status, string? RelativeTargetPath, string? SourceRevision, string? TargetHashBefore, string? UnifiedDiff, bool TargetExists, string? ErrorMessage);
 
 internal sealed record MemoryPromoteApplyRequest(string ExpectedEpoch, string? SpaceId, string? ProjectId, string? Scope, string Id, string Target, string ExpectedSourceRevision, string ExpectedTargetHashBefore, string? RulePaths = null, bool? MoveLocalToTrash = null);
 internal sealed record MemoryPromoteApplyResponse(string Status, string? RelativeTargetPath, bool LocalMemoryMovedToTrash, string? ErrorMessage);
@@ -603,7 +878,19 @@ internal sealed record MemorySaveSettingsResponse(string Status, MemorySettingsD
 
 internal sealed record MemorySessionModeGetRequest(string ExpectedEpoch, string SessionId);
 internal sealed record MemorySessionModeSetRequest(string ExpectedEpoch, string SessionId, string Mode);
-internal sealed record MemorySessionModeResponse(string Status, string RequestedMode, string EffectiveMode, bool IsConfidential, bool IsTainted, string? ErrorMessage);
+internal sealed record MemorySessionModeResponse(
+    string Status,
+    string RequestedMode,
+    string EffectiveMode,
+    bool IsConfidential,
+    bool IsTainted,
+    bool IsSandboxed,
+    bool WritesPendingOnly,
+    bool ProjectScopeOnly,
+    string? ErrorMessage)
+{
+    public static MemorySessionModeResponse Error(string status, string message) => new(status, "off", "off", false, false, false, false, false, message);
+}
 
 internal sealed record MemoryForgetSessionRequest(string ExpectedEpoch, string? SpaceId, string? ProjectId, string SessionId, bool? Permanent = null);
 internal sealed record MemoryForgetSessionResponse(string Status, int RemovedCount, string? ErrorMessage);

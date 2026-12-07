@@ -4,7 +4,7 @@ import { useShellLanguage } from "./shellLanguage";
 
 /**
  * What became of one instruction file when a system prompt was built: its path as the host shows it, what kind of
- * source it is, whether it was loaded, left to the provider, skipped or blocked, why, and its size in the prompt.
+ * source it is, whether it was loaded, cut to its limit, left to the provider, skipped or blocked, why, and its size in the prompt.
  */
 export type PromptReceipt = Readonly<{ path: string; kind: string; status: string; reason: string | null; bytes: number }>;
 
@@ -25,12 +25,13 @@ export function readPromptReceipts(value: unknown): readonly PromptReceipt[] {
   return receipts;
 }
 
-const statusLabels: Readonly<Record<string, MessageKey>> = Object.freeze({ loaded: "Loaded", imported: "Imported", delegated: "Left to the provider", skipped: "Skipped", blocked: "Blocked" });
-const statusIntents: Readonly<Record<string, Intent>> = Object.freeze({ loaded: "success", imported: "success", delegated: "primary", skipped: "none", blocked: "danger" });
+const statusLabels: Readonly<Record<string, MessageKey>> = Object.freeze({ loaded: "Loaded", imported: "Imported", delegated: "Left to the provider", skipped: "Skipped", blocked: "Blocked",
+  truncated: "Truncated" });
+const statusIntents: Readonly<Record<string, Intent>> = Object.freeze({ loaded: "success", imported: "success", delegated: "primary", skipped: "none", blocked: "danger", truncated: "warning" });
 const kindLabels: Readonly<Record<string, MessageKey>> = Object.freeze({ shared: "Project instructions", local: "Personal instructions", user: "User instructions",
   rule: "Rule", scoped_rule: "Rule for some paths", import: "Imported file" });
 // The order of the counts of the summary: what did not reach the prompt first.
-const statusOrder = ["blocked", "skipped", "delegated", "imported", "loaded"];
+const statusOrder = ["blocked", "skipped", "truncated", "delegated", "imported", "loaded"];
 
 /** How many receipts have each status, in the order the summary shows them; a status the page does not know comes last. */
 export function receiptCounts(receipts: readonly PromptReceipt[]): readonly Readonly<{ status: string; count: number }>[] {

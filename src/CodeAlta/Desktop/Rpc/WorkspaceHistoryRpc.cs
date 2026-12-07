@@ -142,7 +142,8 @@ internal sealed partial class WorkspaceService
                 case AgentContentCompletedEvent completed:
                     type = "contentCompleted"; kind = completed.Kind.ToString(); contentId = completed.ContentId;
                     parentId = completed.ParentActivityId; text = completed.Content;
-                    interactionId = completed.AskId; details = Json(completed.Details);
+                    interactionId = completed.AskId;
+                    var projectedDetails = completed.Details;
                     // A prompt another session of an agent sent names that session: the page shows whose it is.
                     if (completed.Kind == AgentContentKind.User)
                     {
@@ -154,9 +155,12 @@ internal sealed partial class WorkspaceService
                         skills = PromptSkillHistory.ReadSkills(completed.Details) is { Count: > 0 } given ? [.. given] : null;
                         // What the host told the model about memory with the prompt: a change of mode, the number of memories recalled.
                         memory = PromptMemoryHistory.ReadNote(completed.Details) is { } note ? new(note.Mode, note.Recalled) : null;
+                        // Strip memory/memory-recall HostContext payloads before wire projection so recalled bodies never cross RPC.
+                        projectedDetails = PromptMemoryHistory.StripMemoryHostContext(completed.Details);
                     }
+                    details = Json(projectedDetails);
                     // A user message and a tool result list their images; their text and details do not name the files.
-                    images = HistoryImageProjection.Project(completed, ref text, ref details, out attachments, out imageCost);
+                    images = HistoryImageProjection.Project(completed with { Details = projectedDetails }, ref text, ref details, out attachments, out imageCost);
                     break;
                 case AgentActivityEvent activity:
                     type = "activity"; kind = activity.Kind.ToString(); phase = activity.Phase.ToString();

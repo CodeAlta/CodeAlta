@@ -1,5 +1,5 @@
 // An isolated shell for the real Settings pages. Every mutation is recorded here, never sent to a host.
-import { desktopShell as baseShell } from "./projectFocus.neoastra.mount";
+import { desktopShell as baseShell, memory as baseMemory } from "./projectFocus.neoastra.mount";
 export * from "./projectFocus.neoastra.mount";
 
 const initial = { status: "ok", platform: "windows", canKeepRunning: true, onClose: "keep", sessionWidth: 80,
@@ -12,6 +12,15 @@ function save(kind: string, request: unknown, change: object) {
   return Promise.resolve({ ...preferences });
 }
 Object.assign(window, { settingsOrganization: { calls, preferences } });
+// Memory answers with its settings and nothing remembered: its page shows its two tabs.
+export const memory = {
+  ...baseMemory,
+  overview: async () => ({ status: "ok", settings: { enabled: true, defaultSessionMode: "read_write", indexMaxLines: 60, indexMaxBytes: 6144, autoRecall: false, autoRecallMaxItems: 3, autoExtract: false,
+    extractIdleMinutes: 10, extractMinTurns: 2, autoConsolidate: false, consolidateMinHours: 24, consolidateMinSessions: 5, ignoreExternalContext: true, trustedMcpServers: [],
+    allowCrossProviderBackground: false, maxBackgroundRunsPerDay: 20 }, spaceId: "personal", spaceEnabled: true, projectKey: null, projectDisabled: false, activeCount: 0, pendingCount: 0, trashCount: 0,
+    snapshotLines: 0, snapshotMaxLines: 60, snapshotBytes: 0, snapshotMaxBytes: 6144, snapshotTruncated: false, proposals: [], recentLog: [], claudeImportAvailable: false, diagnostics: [] }),
+  list: async () => ({ status: "ok", items: [], diagnostics: [] }),
+};
 export const desktopShell = {
   ...baseShell,
   preferences: async () => localStorage.getItem("organizationNoShell") === "true" ? { status: "unavailable" } : { ...preferences },

@@ -204,6 +204,47 @@ export const memoryMessages = {
   "The memory was rejected and deleted.": ["El recuerdo se rechazó y se eliminó.", "Le souvenir a été rejeté et supprimé.", "Die Erinnerung wurde abgelehnt und gelöscht.", "メモリを拒否して削除しました。", "已拒绝并删除该记忆。"],
   "The memory could not be rejected.": ["No se pudo rechazar el recuerdo.", "Le souvenir n’a pas pu être rejeté.", "Die Erinnerung konnte nicht abgelehnt werden.", "メモリを拒否できませんでした。", "无法拒绝该记忆。"],
 
+  // The two tiers of what waits, and what is done to the rows that are checked.
+  "Ready to accept": ["Listos para aceptar", "Prêts à accepter", "Bereit zum Annehmen", "受け入れ可能", "可直接接受"],
+  "Needs individual review": ["Requiere revisión individual", "À relire un par un", "Einzeln zu prüfen", "個別の確認が必要", "需逐条审阅"],
+  "New notes of the project from sessions that read nothing from outside. Uncheck the ones to keep waiting, then accept the rest at once.": [
+    "Notas nuevas del proyecto de sesiones que no leyeron nada externo. Desmarca las que deban seguir esperando y acepta el resto de una vez.",
+    "Nouvelles notes du projet, issues de sessions qui n’ont rien lu de l’extérieur. Décochez celles qui doivent encore attendre, puis acceptez le reste en une fois.",
+    "Neue Notizen des Projekts aus Sitzungen, die nichts Fremdes gelesen haben. Entfernen Sie das Häkchen bei denen, die weiter warten sollen, und nehmen Sie den Rest auf einmal an.",
+    "外部のテキストを読んでいないセッションによる、プロジェクトの新しいメモです。保留したいもののチェックを外し、残りをまとめて受け入れます。",
+    "来自未读取任何外部内容的会话的项目新笔记。取消勾选要继续等待的条目，然后一次接受其余条目。"],
+  "Each of these says why it is to be read by itself. Open it before you accept it.": [
+    "Cada uno indica por qué debe leerse por separado. Ábrelo antes de aceptarlo.",
+    "Chacun dit pourquoi il doit être lu à part. Ouvrez-le avant de l’accepter.",
+    "Jeder Eintrag sagt, warum er einzeln zu lesen ist. Öffnen Sie ihn, bevor Sie ihn annehmen.",
+    "それぞれに、個別に読む必要がある理由が示されています。受け入れる前に開いて確認してください。",
+    "每一条都说明了需要单独阅读的原因。接受前请先打开查看。"],
+  "Accept all routine ({count})": ["Aceptar todos los rutinarios ({count})", "Accepter tous les courants ({count})", "Alle Routinefälle annehmen ({count})", "定型のものをすべて受け入れる ({count})", "接受全部常规项 ({count})"],
+  "Accept selected ({count})": ["Aceptar seleccionados ({count})", "Accepter la sélection ({count})", "Ausgewählte annehmen ({count})", "選択したものを受け入れる ({count})", "接受所选 ({count})"],
+  "Reject selected ({count})": ["Rechazar seleccionados ({count})", "Rejeter la sélection ({count})", "Ausgewählte ablehnen ({count})", "選択したものを拒否 ({count})", "拒绝所选 ({count})"],
+  "{selected} of {count} selected": ["{selected} de {count} seleccionados", "{selected} sur {count} sélectionnés", "{selected} von {count} ausgewählt", "{count} 件中 {selected} 件を選択", "已选 {selected} / {count}"],
+  "Reject and delete the checked memories? This cannot be undone.": ["¿Rechazar y eliminar los recuerdos marcados? No se puede deshacer.", "Rejeter et supprimer les souvenirs cochés ? Cette action est irréversible.",
+    "Die markierten Erinnerungen ablehnen und löschen? Das lässt sich nicht rückgängig machen.", "チェックしたメモリを拒否して削除しますか？この操作は元に戻せません。", "拒绝并删除勾选的记忆？此操作无法撤销。"],
+  "Accept {name}": ["Aceptar {name}", "Accepter {name}", "{name} annehmen", "{name} を受け入れる", "接受 {name}"],
+  "Reject {name}": ["Rechazar {name}", "Rejeter {name}", "{name} ablehnen", "{name} を拒否", "拒绝 {name}"],
+  "{count} memories were accepted.": ["Se aceptaron {count} recuerdos.", "{count} souvenirs ont été acceptés.", "{count} Erinnerungen wurden angenommen.", "{count} 件のメモリを受け入れました。", "已接受 {count} 条记忆。"],
+  "{count} memories were rejected and deleted.": ["Se rechazaron y eliminaron {count} recuerdos.", "{count} souvenirs ont été rejetés et supprimés.", "{count} Erinnerungen wurden abgelehnt und gelöscht.",
+    "{count} 件のメモリを拒否して削除しました。", "已拒绝并删除 {count} 条记忆。"],
+  "{succeeded} done, {failed} not done.": ["{succeeded} hechos, {failed} sin hacer.", "{succeeded} faits, {failed} non faits.", "{succeeded} erledigt, {failed} nicht erledigt.", "{succeeded} 件完了、{failed} 件は未完了。", "{succeeded} 项已完成，{failed} 项未完成。"],
+  "This memory changed since it was shown. It was read again: review it before you accept it.": [
+    "Este recuerdo cambió desde que se mostró. Se ha vuelto a leer: revísalo antes de aceptarlo.",
+    "Ce souvenir a changé depuis son affichage. Il a été relu : relisez-le avant de l’accepter.",
+    "Diese Erinnerung hat sich seit der Anzeige geändert. Sie wurde neu gelesen: Prüfen Sie sie, bevor Sie sie annehmen.",
+    "このメモリは表示後に変更されました。読み込み直したので、受け入れる前に確認してください。",
+    "这条记忆在显示后已更改。已重新读取：接受前请先审阅。"],
+  "An agent is driving this window: make this change once it has stopped.": [
+    "Un agente está controlando esta ventana: haz este cambio cuando haya terminado.",
+    "Un agent pilote cette fenêtre : faites ce changement une fois qu’il aura terminé.",
+    "Ein Agent steuert dieses Fenster: Nehmen Sie diese Änderung vor, sobald er fertig ist.",
+    "エージェントがこのウィンドウを操作中です。操作が終わってからこの変更を行ってください。",
+    "智能体正在操作此窗口：请在它停止后再进行此更改。"],
+  "…and {count} more.": ["…y {count} más.", "…et {count} de plus.", "…und {count} weitere.", "…ほか {count} 件。", "…以及另外 {count} 项。"],
+
   // The explorer.
   "Trash": ["Papelera", "Corbeille", "Papierkorb", "ゴミ箱", "废纸篓"],
   "New memory": ["Nuevo recuerdo", "Nouveau souvenir", "Neue Erinnerung", "新しいメモリ", "新建记忆"],
@@ -233,6 +274,14 @@ export const memoryMessages = {
     "メモリをゴミ箱に移動できませんでした。", "无法将该记忆移到废纸篓。"],
   "The memory was restored.": ["El recuerdo se restauró.", "Le souvenir a été restauré.", "Die Erinnerung wurde wiederhergestellt.", "メモリを元に戻しました。", "已还原该记忆。"],
   "The memory could not be restored.": ["No se pudo restaurar el recuerdo.", "Le souvenir n’a pas pu être restauré.", "Die Erinnerung konnte nicht wiederhergestellt werden.", "メモリを元に戻せませんでした。", "无法还原该记忆。"],
+  "Select all ({count})": ["Seleccionar todo ({count})", "Tout sélectionner ({count})", "Alles auswählen ({count})", "すべて選択 ({count})", "全选 ({count})"],
+  "Move {count} to Trash": ["Mover {count} a la Papelera", "Déplacer {count} vers la Corbeille", "{count} in den Papierkorb verschieben", "{count} 件をゴミ箱に移動", "将 {count} 条移到废纸篓"],
+  "Newest": ["Más recientes", "Plus récents", "Neueste", "新しい順", "最新创建"],
+  "Name A–Z": ["Nombre A–Z", "Nom A–Z", "Name A–Z", "名前 A–Z", "名称 A–Z"],
+  "Best match": ["Mejor coincidencia", "Meilleure correspondance", "Beste Übereinstimmung", "関連度順", "最佳匹配"],
+  "{count} memories were moved to the Trash.": ["Se movieron {count} recuerdos a la Papelera.", "{count} souvenirs ont été déplacés vers la Corbeille.", "{count} Erinnerungen wurden in den Papierkorb verschoben.",
+    "{count} 件のメモリをゴミ箱に移動しました。", "已将 {count} 条记忆移到废纸篓。"],
+  "{count} memories were restored.": ["Se restauraron {count} recuerdos.", "{count} souvenirs ont été restaurés.", "{count} Erinnerungen wurden wiederhergestellt.", "{count} 件のメモリを元に戻しました。", "已还原 {count} 条记忆。"],
 
   // The form of a memory.
   "Edit memory": ["Editar recuerdo", "Modifier le souvenir", "Erinnerung bearbeiten", "メモリを編集", "编辑记忆"],
@@ -343,6 +392,17 @@ export const memoryMessages = {
   "The proposal could not be applied.": ["No se pudo aplicar la propuesta.", "La proposition n’a pas pu être appliquée.", "Der Vorschlag konnte nicht angewendet werden.", "提案を適用できませんでした。", "无法应用该提议。"],
   "The proposal was rejected.": ["La propuesta se rechazó.", "La proposition a été rejetée.", "Der Vorschlag wurde abgelehnt.", "提案を拒否しました。", "已拒绝该提议。"],
   "The proposal could not be rejected.": ["No se pudo rechazar la propuesta.", "La proposition n’a pas pu être rejetée.", "Der Vorschlag konnte nicht abgelehnt werden.", "提案を拒否できませんでした。", "无法拒绝该提议。"],
+  "Routine cleanups": ["Limpiezas rutinarias", "Nettoyages courants", "Routinebereinigungen", "定型の整理", "常规整理"],
+  "Apply all routine ({count})": ["Aplicar todas las rutinarias ({count})", "Appliquer tous les courants ({count})", "Alle Routinefälle anwenden ({count})", "定型のものをすべて適用 ({count})", "应用全部常规项 ({count})"],
+  "Cleanups that change no meaning and touch nothing you wrote. Uncheck the ones to keep waiting, then apply the rest at once.": [
+    "Limpiezas que no cambian el significado ni tocan nada que hayas escrito. Desmarca las que deban seguir esperando y aplica el resto de una vez.",
+    "Des nettoyages qui ne changent pas le sens et ne touchent à rien de ce que vous avez écrit. Décochez ceux qui doivent encore attendre, puis appliquez le reste en une fois.",
+    "Bereinigungen, die keine Bedeutung ändern und nichts berühren, was Sie geschrieben haben. Entfernen Sie das Häkchen bei denen, die weiter warten sollen, und wenden Sie den Rest auf einmal an.",
+    "意味を変えず、あなたが書いたものには触れない整理です。保留したいもののチェックを外し、残りをまとめて適用します。",
+    "不改变含义、也不触及你所写内容的整理。取消勾选要继续等待的条目，然后一次应用其余条目。"],
+  "Proposed text": ["Texto propuesto", "Texte proposé", "Vorgeschlagener Text", "提案された本文", "提议的正文"],
+  "{count} proposals were applied.": ["Se aplicaron {count} propuestas.", "{count} propositions ont été appliquées.", "{count} Vorschläge wurden angewendet.", "{count} 件の提案を適用しました。", "已应用 {count} 项提议。"],
+  "{count} proposals were rejected.": ["Se rechazaron {count} propuestas.", "{count} propositions ont été rejetées.", "{count} Vorschläge wurden abgelehnt.", "{count} 件の提案を拒否しました。", "已拒绝 {count} 项提议。"],
 
   // The import from Claude Code.
   "Files found": ["Archivos encontrados", "Fichiers trouvés", "Gefundene Dateien", "見つかったファイル", "找到的文件"],
@@ -367,7 +427,13 @@ export const memoryMessages = {
     "メモリモードは変更されませんでした ({status})。", "记忆模式未更改（{status}）。"],
   "The memories of this session were not forgotten ({status}).": ["Los recuerdos de esta sesión no se olvidaron ({status}).", "Les souvenirs de cette session n’ont pas été oubliés ({status}).",
     "Die Erinnerungen dieser Sitzung wurden nicht vergessen ({status}).", "このセッションのメモリは削除されませんでした ({status})。", "此会话的记忆未被忘记（{status}）。"],
-  "This session saved no memory.": ["Esta sesión no guardó ningún recuerdo.", "Cette session n’a enregistré aucun souvenir.", "Diese Sitzung hat keine Erinnerung gespeichert.", "このセッションはメモリを保存していません。", "此会话没有保存任何记忆。"],
+  "No eligible memories were moved.": ["No se movió ningún recuerdo que cumpliera las condiciones.", "Aucun souvenir éligible n’a été déplacé.", "Es wurde keine infrage kommende Erinnerung verschoben.",
+    "移動の対象となるメモリはありませんでした。", "没有符合条件的记忆被移动。"],
+  "This session is no longer known: nothing was forgotten.": ["Esta sesión ya no se conoce: no se olvidó nada.", "Cette session n’est plus connue : rien n’a été oublié.",
+    "Diese Sitzung ist nicht mehr bekannt: Nichts wurde vergessen.", "このセッションは見つかりません。何も削除されませんでした。", "已找不到此会话：未忘记任何内容。"],
+  "Memory is off or read only for this session: nothing was moved.": ["La memoria está desactivada o es de solo lectura para esta sesión: no se movió nada.",
+    "La mémoire est désactivée ou en lecture seule pour cette session : rien n’a été déplacé.", "Das Gedächtnis ist für diese Sitzung aus oder schreibgeschützt: Nichts wurde verschoben.",
+    "このセッションではメモリがオフか読み取り専用です。何も移動されませんでした。", "此会话的记忆已关闭或为只读：未移动任何内容。"],
   "1 memory of this session was moved to the Trash.": ["1 recuerdo de esta sesión se movió a la Papelera.", "1 souvenir de cette session a été déplacé vers la Corbeille.",
     "1 Erinnerung dieser Sitzung wurde in den Papierkorb verschoben.", "このセッションのメモリ 1 件をゴミ箱に移動しました。", "此会话的 1 条记忆已移到废纸篓。"],
   "{count} memories of this session were moved to the Trash.": ["{count} recuerdos de esta sesión se movieron a la Papelera.", "{count} souvenirs de cette session ont été déplacés vers la Corbeille.",
@@ -386,6 +452,18 @@ export const memoryMessages = {
     "Diese Sitzung hat fremden Text gelesen: Was sie sich merken will, wartet auf Ihre Prüfung.",
     "このセッションは外部のテキストを読み取りました。覚えようとする内容はあなたの確認を待ちます。",
     "此会话读取过外部文本：它想记住的内容等待你审阅。"],
+  "Sandboxed session: what it wants to remember waits for your review, for its project only.": [
+    "Sesión en entorno aislado: lo que quiere recordar espera tu revisión, solo para su proyecto.",
+    "Session en bac à sable : ce qu’elle veut retenir attend votre revue, pour son projet uniquement.",
+    "Sitzung in der Sandbox: Was sie sich merken will, wartet auf Ihre Prüfung, nur für ihr Projekt.",
+    "サンドボックス内のセッション: 覚えようとする内容は、そのプロジェクトに限り、あなたの確認を待ちます。",
+    "沙盒会话：它想记住的内容等待你审阅，且仅限其项目。"],
+  "Sandboxed session: it reads the memories of its project only.": [
+    "Sesión en entorno aislado: solo lee los recuerdos de su proyecto.",
+    "Session en bac à sable : elle ne lit que les souvenirs de son projet.",
+    "Sitzung in der Sandbox: Sie liest nur die Erinnerungen ihres Projekts.",
+    "サンドボックス内のセッション: そのプロジェクトのメモリのみを読み取ります。",
+    "沙盒会话：它只读取其项目的记忆。"],
   "What earlier turns read stays in this conversation: start a new session to leave it behind.": [
     "Lo que leyeron los turnos anteriores permanece en esta conversación: inicia una sesión nueva para dejarlo atrás.",
     "Ce que les tours précédents ont lu reste dans cette conversation : démarrez une nouvelle session pour le laisser derrière.",
@@ -407,6 +485,7 @@ export const memoryMessages = {
 
   // The instruction files of a system prompt.
   "Instruction files": ["Archivos de instrucciones", "Fichiers d’instructions", "Anweisungsdateien", "指示ファイル", "指令文件"],
+  "Truncated": ["Truncado", "Tronqué", "Gekürzt", "切り詰め", "已截断"],
   "Left to the provider": ["Delegado al proveedor", "Laissé au fournisseur", "Dem Anbieter überlassen", "プロバイダーに委任", "交由提供商"],
   "Project instructions": ["Instrucciones del proyecto", "Instructions du projet", "Projektanweisungen", "プロジェクトの指示", "项目指令"],
   "Personal instructions": ["Instrucciones personales", "Instructions personnelles", "Persönliche Anweisungen", "個人の指示", "个人指令"],

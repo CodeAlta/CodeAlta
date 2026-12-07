@@ -6,7 +6,7 @@ import { AppIcon } from "../AppIcon";
 import { DiffPreview } from "../changes/DiffPreview";
 import { frontLayer } from "../frontLayer";
 import { useShellLanguage } from "../shellLanguage";
-import { promotionTargets, shortRevision, type MemoryApi, type MemoryTarget, type PromotionTarget } from "./memoryModel";
+import { promotionTargets, rulePathsOf, shortRevision, type MemoryApi, type MemoryTarget, type PromotionTarget } from "./memoryModel";
 
 type Preview = Readonly<{ key: string; reply: MemoryPromotePreviewResponse | null }>;
 
@@ -14,7 +14,8 @@ type Preview = Readonly<{ key: string; reply: MemoryPromotePreviewResponse | nul
  * Promotes a memory to the instructions of the project: a file every agent of every person who works on the project
  * reads. The target is chosen, the host shows the change it would make, and Apply writes it in the folder of the
  * project, where it is reviewed and committed like any other change. Apply names the memory and the file as they were
- * previewed: the host refuses when either changed since.
+ * previewed: the host refuses when either changed since. It waits for the preview of what the form says now: paths
+ * that are being typed, or another host, space or project, leave nothing to apply.
  */
 export function MemoryPromoteModal({ api, target, item, projectName, onApplied, onClose }: {
   api: MemoryApi; target: MemoryTarget; item: MemoryRecordDto; projectName: string;
@@ -26,7 +27,7 @@ export function MemoryPromoteModal({ api, target, item, projectName, onApplied, 
   const layer = useRef(frontLayer());
   const [to, setTo] = useState<PromotionTarget>("agents");
   const [paths, setPaths] = useState("");
-  const [appliedPaths, setAppliedPaths] = useState("");
+  const [settledPaths, setSettledPaths] = useState<string | null>(null);
   const [moveToTrash, setMoveToTrash] = useState(true);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,13 +35,14 @@ export function MemoryPromoteModal({ api, target, item, projectName, onApplied, 
   // A refused Apply reads the preview again: the file or the memory changed since.
   const [attempt, setAttempt] = useState(0);
   const rule = promotionTargets.find(candidate => candidate.value === to)!.rule;
-  // The paths of a rule are previewed once the typing rests.
+  // The paths of a rule are previewed once the typing rests; until then, the preview shown is of other paths.
+  const typedPaths = rulePathsOf(paths);
   useEffect(() => {
-    const timer = setTimeout(() => setAppliedPaths(paths.trim()), 300);
+    const timer = setTimeout(() => setSettledPaths(typedPaths), 300);
     return () => clearTimeout(timer);
-  }, [paths]);
-  const rulePaths = rule && appliedPaths ? appliedPaths : null;
-  const key = JSON.stringify([item.id, item.scope, item.revision, to, rulePaths, attempt]);
+  }, [typedPaths]);
+  const rulePaths = rule ? settledPaths : null;
+  const key = JSON.stringify([target.expectedEpoch, target.spaceId, target.projectId, item.id, item.scope, item.revision, to, rulePaths, attempt]);
   useEffect(() => {
     const controller = new AbortController();
     void api.previewPromotion({ ...target, scope: item.scope, id: item.id, target: to, rulePaths }, { signal: controller.signal, timeoutMilliseconds: 30_000 }).then(reply => {
@@ -48,7 +50,8 @@ export function MemoryPromoteModal({ api, target, item, projectName, onApplied, 
     }, () => { if (!controller.signal.aborted) setPreview({ key, reply: null }); });
     return () => controller.abort();
   }, [api, key]);
-  const current = preview?.key === key ? preview : null;
+  // The preview of what the form says now: of this key, and of the paths as they are typed.
+  const current = preview?.key === key && (!rule || typedPaths === settledPaths) ? preview : null;
   const ready = current?.reply?.status === "ok" ? current.reply : null;
 
   async function apply() {
@@ -85,8 +88,8 @@ export function MemoryPromoteModal({ api, target, item, projectName, onApplied, 
           : !ready ? <Callout compact intent="warning" role="alert">{current.reply?.errorMessage ?? t("The preview could not be prepared.")}</Callout>
           : <>
             <p className="memory-promote-file"><AppIcon name="file" size={14} /><code><bdi>{ready.relativeTargetPath}</bdi></code>
-              {ready.targetHashBefore ? <span className="memory-promote-hash" title={ready.targetHashBefore}>{shortRevision(ready.targetHashBefore)}</span>
-                : <span className="memory-promote-hash">{t("New file")}</span>}</p>
+              {!ready.targetExists ? <span className="memory-promote-hash">{t("New file")}</span>
+                : ready.targetHashBefore && <span className="memory-promote-hash" title={ready.targetHashBefore}>{shortRevision(ready.targetHashBefore)}</span>}</p>
             {ready.unifiedDiff?.trim() ? <DiffPreview text={ready.unifiedDiff} path={ready.relativeTargetPath ?? undefined} />
               : <p className="memory-empty">{t("The file already says this: nothing would change.")}</p>}
           </>}

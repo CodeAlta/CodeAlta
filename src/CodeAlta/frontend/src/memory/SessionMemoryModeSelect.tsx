@@ -6,11 +6,16 @@ import { showToast } from "../appToaster";
 import { useShellLanguage } from "../shellLanguage";
 import { memoryModes, modeHelp, modeLabels, modeName, type SessionMemoryApi } from "./memoryModel";
 
-/** The memory mode of a session as the page shows it: what was asked, what applies, and why they may differ. */
-export type SessionMemoryState = Readonly<{ key: string; requested: string; effective: string; confidential: boolean; tainted: boolean }>;
+/**
+ * The memory mode of a session as the page shows it: what was asked, what applies, and what the host decided for it
+ * (a Private session, a sandbox, what it saves only to wait for a review, the memories of its project only).
+ */
+export type SessionMemoryState = Readonly<{ key: string; requested: string; effective: string; confidential: boolean; tainted: boolean;
+  sandboxed: boolean; pendingOnly: boolean; projectOnly: boolean }>;
 
 const stateOf = (key: string, reply: MemorySessionModeResponse): SessionMemoryState =>
-  ({ key, requested: reply.requestedMode, effective: reply.effectiveMode, confidential: reply.isConfidential, tainted: reply.isTainted });
+  ({ key, requested: reply.requestedMode, effective: reply.effectiveMode, confidential: reply.isConfidential, tainted: reply.isTainted,
+    sandboxed: reply.isSandboxed, pendingOnly: reply.writesPendingOnly, projectOnly: reply.projectScopeOnly });
 
 /**
  * The memory mode of one session, read from the host and changed there. `refresh` changes when the session did
@@ -46,20 +51,37 @@ export function useSessionMemoryMode({ epoch, sessionId, enabled, refresh, api =
     setBusy(true);
     try {
       const reply = await api.forgetSession({ expectedEpoch: epoch, sessionId, spaceId, projectId, permanent: null }, { timeoutMilliseconds: 30_000 }).catch(() => null);
-      if (reply?.status !== "ok") showToast({ message: t("The memories of this session were not forgotten ({status}).", { status: reply?.status ?? "no_answer" }), intent: "warning", icon: "warning-sign", timeout: 6000 });
-      else showToast({ message: reply.removedCount === 0 ? t("This session saved no memory.")
-        : reply.removedCount === 1 ? t("1 memory of this session was moved to the Trash.") : t("{count} memories of this session were moved to the Trash.", { count: reply.removedCount }),
-        intent: reply.removedCount > 0 ? "success" : "none", icon: "info-sign", timeout: 6000 });
+      const said = forgetNotice(reply, t);
+      showToast({ message: said.text, intent: said.intent, icon: said.intent === "warning" ? "warning-sign" : "info-sign", timeout: 6000 });
     } finally { setBusy(false); }
   }
   return { state: state?.key === key ? state : null, busy, change, forget };
 }
 
-/** What the form says under the mode of a session: why something else applies, or what the mode does. */
-export function sessionMemoryNote(state: Pick<SessionMemoryState, "requested" | "effective" | "confidential" | "tainted">, t: ReturnType<typeof useShellLanguage>["t"]): Readonly<{ text: string; warning: boolean }> {
+/**
+ * What the page says once a session was asked to forget what it saved: how many memories went to the Trash, that none
+ * could be moved, or why nothing was (the session is gone, or memory is off or read only for it). `reply` is null when
+ * the host did not answer.
+ */
+export function forgetNotice(reply: Readonly<{ status: string; removedCount: number }> | null, t: ReturnType<typeof useShellLanguage>["t"]): Readonly<{ text: string; intent: "success" | "warning" | "none" }> {
+  if (reply?.status === "not_found") return { text: t("This session is no longer known: nothing was forgotten."), intent: "warning" };
+  if (reply?.status === "disabled_or_readonly") return { text: t("Memory is off or read only for this session: nothing was moved."), intent: "warning" };
+  if (reply?.status !== "ok") return { text: t("The memories of this session were not forgotten ({status}).", { status: reply?.status ?? "no_answer" }), intent: "warning" };
+  if (reply.removedCount === 0) return { text: t("No eligible memories were moved."), intent: "none" };
+  return { text: reply.removedCount === 1 ? t("1 memory of this session was moved to the Trash.") : t("{count} memories of this session were moved to the Trash.", { count: reply.removedCount }), intent: "success" };
+}
+
+/**
+ * What the form says under the mode of a session: why something else applies, what the host holds back, or what the
+ * mode does. What is held back is what the host says it holds back, not what the page could tell from what the session read.
+ */
+export function sessionMemoryNote(state: Pick<SessionMemoryState, "requested" | "effective" | "confidential" | "sandboxed" | "pendingOnly" | "projectOnly">,
+  t: ReturnType<typeof useShellLanguage>["t"]): Readonly<{ text: string; warning: boolean }> {
   if (state.confidential) return { text: t("Private session: memory is off, whatever is chosen here."), warning: true };
   if (state.effective !== state.requested) return { text: t("{mode} applies here: memory is narrowed by the settings, the space, the project or the session that started this one.", { mode: modeName(state.effective, t) }), warning: true };
-  if (state.tainted && state.effective === "read_write") return { text: t("This session read text from outside: what it wants to remember waits for your review."), warning: true };
+  if (state.pendingOnly) return { text: state.sandboxed ? t("Sandboxed session: what it wants to remember waits for your review, for its project only.")
+    : t("This session read text from outside: what it wants to remember waits for your review."), warning: true };
+  if (state.projectOnly && state.effective !== "off") return { text: t("Sandboxed session: it reads the memories of its project only."), warning: true };
   return { text: t(modeHelp[state.effective] ?? modeHelp.read_write), warning: false };
 }
 
@@ -79,7 +101,8 @@ export function SessionMemoryModeSelect({ id, state, disabled = false, onChange,
 }) {
   const { t } = useShellLanguage();
   const note = sessionMemoryNote(state, t);
-  return <div className="composer-memory" data-effective={state.effective} data-confidential={state.confidential || undefined} data-tainted={state.tainted || undefined}>
+  return <div className="composer-memory" data-effective={state.effective} data-confidential={state.confidential || undefined} data-tainted={state.tainted || undefined}
+    data-sandboxed={state.sandboxed || undefined} data-pending-only={state.pendingOnly || undefined} data-project-only={state.projectOnly || undefined}>
     <HTMLSelect fill id={id} className="composer-memory-mode" value={state.requested} disabled={disabled || state.confidential}
       aria-label={`${t("Memory")}: ${modeName(state.effective, t)}`} onChange={event => { if (event.target.value !== state.requested) onChange(event.target.value); }}>
       {memoryModes.map(mode => <option key={mode} value={mode}>{t(modeLabels[mode])}</option>)}

@@ -2484,6 +2484,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             DisableNativeMemory = disableNativeMemory,
             BoundSkillNames = instructions.PromptBundle?.BoundSkillNames ?? [],
             InstructionTransformations = instructionTransformations,
+            InstructionReceipts = instructions.PromptBundle?.Manifest.Parts.SelectMany(static p => p.Receipts ?? []).ToArray() ?? [],
             AgentPromptId = NormalizeOptionalText(session.AgentPromptId) ?? AgentPromptCatalog.DefaultPromptName,
             AgentPromptUsage = agentPromptUsage,
             Tools = tools,

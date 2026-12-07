@@ -58,6 +58,19 @@ public enum MemoryBucket
     Trash = 2,
 }
 
+/// <summary>
+/// Review triage classification for pending memories and hygiene proposals so users can batch-accept
+/// low-risk items while inspecting sensitive, cross-project, or conflicting items individually.
+/// </summary>
+public enum MemoryReviewTier
+{
+    /// <summary>Low-risk additive or mechanical item eligible for one-click batch acceptance.</summary>
+    Routine = 0,
+
+    /// <summary>Higher-impact, tainted, cross-project, or conflicting item requiring individual validation.</summary>
+    NeedsReview = 1,
+}
+
 /// <summary>Helper conversions for memory enums and scope keys.</summary>
 public static class MemoryTaxonomy
 {
@@ -112,6 +125,33 @@ public static class MemoryTaxonomy
         "imported" => MemoryOrigin.Imported,
         _ => MemoryOrigin.Agent,
     };
+
+    public static string FormatReviewTier(MemoryReviewTier tier) => tier switch
+    {
+        MemoryReviewTier.Routine => "routine",
+        MemoryReviewTier.NeedsReview => "needs_review",
+        _ => "needs_review",
+    };
+
+    public static bool TryParseReviewTier(string? value, out MemoryReviewTier tier)
+    {
+        switch (value?.Trim().ToLowerInvariant())
+        {
+            case "routine":
+            case "low_risk":
+            case "no_brainer":
+                tier = MemoryReviewTier.Routine;
+                return true;
+            case "needs_review":
+            case "needs-review":
+            case "individual":
+                tier = MemoryReviewTier.NeedsReview;
+                return true;
+            default:
+                tier = MemoryReviewTier.NeedsReview;
+                return false;
+        }
+    }
 
     /// <summary>Builds the canonical scope key used in search refs (<c>user</c>, <c>space:&lt;id&gt;</c>, <c>project:&lt;key&gt;</c>).</summary>
     public static string ScopeKey(MemoryScope scope, string? scopeIdentifier) => scope switch
@@ -310,7 +350,9 @@ public sealed record MemoryRecord(
     string Revision,
     string FilePath,
     IReadOnlyList<string> SourceSessions,
-    string? PromotedTo = null)
+    string? PromotedTo = null,
+    MemoryReviewTier ReviewTier = MemoryReviewTier.Routine,
+    string? ReviewReason = null)
 {
     /// <summary>Canonical scope key (<c>user</c>, <c>space:&lt;id&gt;</c>, or <c>project:&lt;key&gt;</c>).</summary>
     public string ScopeKey => MemoryTaxonomy.ScopeKey(Scope, ScopeIdentifier);
@@ -332,7 +374,19 @@ public sealed record MemorySaveRequest(
     string Body,
     string? Id = null,
     string? ExpectedRevision = null,
-    string? PromotedTo = null);
+    string? PromotedTo = null,
+    MemoryReviewTier? ProposedReviewTier = null,
+    string? ProposedReviewReason = null);
+
+/// <summary>Per-item error reported by a batch memory operation.</summary>
+public sealed record MemoryBatchItemError(string Scope, string Id, string ErrorMessage);
+
+/// <summary>Aggregate result of a batch memory operation (accept, reject, delete, restore).</summary>
+public sealed record MemoryBatchActionResult(
+    int SucceededCount,
+    int FailedCount,
+    IReadOnlyList<string> SucceededIds,
+    IReadOnlyList<MemoryBatchItemError> Errors);
 
 /// <summary>Result of a memory save operation.</summary>
 public sealed record MemorySaveResult(

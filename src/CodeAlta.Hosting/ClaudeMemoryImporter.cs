@@ -171,13 +171,17 @@ public static class ClaudeMemoryImporter
         {
             var fileName = Path.GetFileName(file);
             if (string.Equals(fileName, "MEMORY.md", StringComparison.OrdinalIgnoreCase)) continue;
+            var safeLabel = SecretTextScanner.ScanName(fileName, knownSecrets).Count > 0
+                || SecretTextScanner.ScanText(fileName, knownSecrets).Count > 0
+                ? "[redacted-file]"
+                : fileName;
 
             try
             {
                 var info = new FileInfo(file);
                 if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 {
-                    rejected.Add($"{fileName}: symbolic links are skipped.");
+                    rejected.Add($"{safeLabel}: symbolic links are skipped.");
                     continue;
                 }
 
@@ -190,7 +194,7 @@ public static class ClaudeMemoryImporter
                     if (string.IsNullOrWhiteSpace(handlePath) ||
                         !handlePath.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     {
-                        rejected.Add($"{fileName}: path escapes source directory.");
+                        rejected.Add($"{safeLabel}: path escapes source directory.");
                         continue;
                     }
 
@@ -213,7 +217,7 @@ public static class ClaudeMemoryImporter
 
                     if (tooLarge)
                     {
-                        rejected.Add($"{fileName}: exceeds {MemoryStore.MaxFileBytes} byte limit.");
+                        rejected.Add($"{safeLabel}: exceeds {MemoryStore.MaxFileBytes} byte limit.");
                         continue;
                     }
 
@@ -222,7 +226,7 @@ public static class ClaudeMemoryImporter
 
                 if (SecretTextScanner.ScanBytes(bytes, knownSecrets) is { Count: > 0 } findings)
                 {
-                    rejected.Add($"{fileName}: secret scanner matched rule '{findings[0].Rule}'.");
+                    rejected.Add($"{safeLabel}: secret scanner matched rule '{findings[0].Rule}'.");
                     continue;
                 }
 
@@ -242,7 +246,7 @@ public static class ClaudeMemoryImporter
                 if (description.Length > MemoryStore.MaxDescriptionLength) description = description[..MemoryStore.MaxDescriptionLength].Trim();
                 if (string.IsNullOrWhiteSpace(body))
                 {
-                    rejected.Add($"{fileName}: empty body.");
+                    rejected.Add($"{safeLabel}: empty body.");
                     continue;
                 }
 
@@ -256,7 +260,7 @@ public static class ClaudeMemoryImporter
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
             {
-                rejected.Add($"{fileName}: could not be read ({ex.Message}).");
+                rejected.Add($"{safeLabel}: could not be read.");
             }
         }
 

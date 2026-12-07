@@ -321,7 +321,15 @@ public sealed class MemoryStore
         }
 
         var created = existing?.Created ?? now;
-        var markdown = FormatTopicFile(name, description, request.Type, assignedOrigin, created, sessions, request.PromotedTo ?? existing?.PromotedTo, body);
+        var (effectiveTier, effectiveReason) = targetBucket == MemoryBucket.Pending
+            ? ComputePendingReviewTier(principal, request, existing)
+            : (MemoryReviewTier.Routine, (string?)null);
+        var markdown = FormatTopicFile(
+            name, description, request.Type, assignedOrigin, created, sessions,
+            request.PromotedTo ?? existing?.PromotedTo,
+            targetBucket == MemoryBucket.Pending ? effectiveTier : null,
+            targetBucket == MemoryBucket.Pending ? effectiveReason : null,
+            body);
         var bytes = Utf8NoBom.GetBytes(markdown);
         if (bytes.Length > MaxFileBytes)
         {
@@ -339,7 +347,10 @@ public sealed class MemoryStore
         var revision = ComputeRevision(bytes);
         var saved = new MemoryRecord(
             id, request.Scope, scopeId, targetBucket, request.Type, assignedOrigin,
-            name, description, body, created, now, revision, filePath, sessions, request.PromotedTo ?? existing?.PromotedTo);
+            name, description, body, created, now, revision, filePath, sessions,
+            request.PromotedTo ?? existing?.PromotedTo,
+            effectiveTier,
+            effectiveReason);
 
         if (targetBucket == MemoryBucket.Active)
         {
@@ -396,41 +407,107 @@ public sealed class MemoryStore
         return (true, null);
     }
 
-    /// <summary>Accepts a <c>pending/</c> memory into the active scope with <see cref="MemoryOrigin.User"/> (person-only).</summary>
+    /// <summary>Accepts a <c>pending/</c> memory into the active scope with <see cref="MemoryOrigin.User"/> (person-only), atomically checking <paramref name="expectedRevision"/> under the scope lock.</summary>
     public async Task<MemorySaveResult> AcceptPendingAsync(
         MemoryPrincipal principal,
         MemoryScope scope,
         string? scopeIdentifier,
         string id,
         MemorySaveRequest? edits = null,
+        string? expectedRevision = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(principal);
         if (!principal.IsPerson) return new(false, null, false, "unauthorized", "Only a person can accept pending memories.");
+        if (principal.EffectiveMode != MemoryMode.ReadWrite) return new(false, null, false, "unauthorized", "Host or memory scope is read-only.");
         if (!IsValidId(id)) return new(false, null, false, "invalid_id", "Invalid memory id.");
 
         var scopeId = ResolveScopeIdentifier(principal, scope, scopeIdentifier);
         if (!principal.CanReadScope(scope, scopeId)) return new(false, null, false, "unauthorized", "Not authorized for scope.");
 
-        var pending = await ReadAsync(principal, id, scope, MemoryBucket.Pending, cancellationToken).ConfigureAwait(false);
-        if (pending is null) return new(false, null, false, "not_found", $"Pending memory '{id}' was not found.");
+        if (!TryReadKnownSecretsForWrite(out var knownSecrets, out var secretError))
+        {
+            return new(false, null, false, "secret_store_unavailable", secretError);
+        }
 
-        var saveRequest = edits is not null
+        var scopeDir = GetScopeDirectory(scope, scopeId);
+        if (!EnsureSafeDirectory(scopeDir, out var dirError))
+        {
+            return new(false, null, false, "unsafe_path", dirError);
+        }
+
+        var lockPath = Path.Combine(scopeDir, ".scope.lock");
+        using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
+
+        var pendingPath = Path.Combine(scopeDir, "pending", id.Trim() + ".md");
+        if (!File.Exists(pendingPath)) return new(false, null, false, "not_found", $"Pending memory '{id}' was not found.");
+
+        var physicalScopeDir = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(scopeDir));
+        var diags = new List<MemoryDiagnostic>();
+        var pending = TryReadTopicFile(pendingPath, physicalScopeDir, scope, scopeId, MemoryBucket.Pending, knownSecrets, diags);
+        if (pending is null)
+        {
+            return new(false, null, false, "unreadable", $"Pending memory '{id}' could not be verified safely.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(expectedRevision) &&
+            !string.Equals(pending.Revision, expectedRevision, StringComparison.Ordinal))
+        {
+            return new(false, null, false, "revision_conflict", "Pending memory changed since it was shown; reload and review again.");
+        }
+
+        var req = edits is not null
             ? edits with { Scope = scope, ScopeIdentifier = scopeId, Id = id }
             : new MemorySaveRequest(scope, scopeId, pending.Type, pending.Name, pending.Description, pending.Body, Id: id);
 
-        var saved = await SaveAsync(principal, saveRequest, internalOrigin: MemoryOrigin.User, cancellationToken).ConfigureAwait(false);
-        if (!saved.Succeeded) return saved;
+        var validationError = ValidateFields(req.Name, req.Description, req.Body);
+        if (validationError is not null) return new(false, null, false, "invalid", validationError);
 
+        var name = NormalizeSingleLine(req.Name);
+        var description = NormalizeSingleLine(req.Description);
+        var body = req.Body.Trim();
+        if (ScanForSecrets(name, description, body, knownSecrets) is { } matchedRule)
+        {
+            return new(false, null, false, "secret_detected",
+                $"Refused to accept memory because secret scanner matched rule '{matchedRule}'.");
+        }
+
+        var activePath = Path.Combine(scopeDir, id.Trim() + ".md");
+        if (new FileInfo(activePath).LinkTarget is not null)
+        {
+            return new(false, null, false, "unsafe_path", "Refused to overwrite a symbolic link.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var markdown = FormatTopicFile(name, description, req.Type, MemoryOrigin.User, pending.Created, pending.SourceSessions, req.PromotedTo ?? pending.PromotedTo, null, null, body);
+        var bytes = Utf8NoBom.GetBytes(markdown);
+        if (bytes.Length > MaxFileBytes)
+        {
+            return new(false, null, false, "too_large", $"Memory file exceeds the {MaxFileBytes} byte limit.");
+        }
+
+        if (SecretTextScanner.ScanBytes(bytes, knownSecrets) is { Count: > 0 } finalFindings)
+        {
+            return new(false, null, false, "secret_detected",
+                $"Refused to accept memory because secret scanner matched rule '{finalFindings[0].Rule}'.");
+        }
+
+        await SafeFile.WritePrivateBytesAsync(activePath, bytes, hideOnWindows: false, cancellationToken).ConfigureAwait(false);
         try
         {
-            if (File.Exists(pending.FilePath)) File.Delete(pending.FilePath);
+            if (File.Exists(pendingPath)) File.Delete(pendingPath);
         }
         catch (IOException)
         {
         }
 
-        return saved;
+        var saved = new MemoryRecord(
+            id.Trim(), scope, scopeId, MemoryBucket.Active, req.Type, MemoryOrigin.User,
+            name, description, body, pending.Created, now, ComputeRevision(bytes), activePath,
+            pending.SourceSessions, req.PromotedTo ?? pending.PromotedTo);
+        _onScopeChanged?.Invoke(saved.ScopeKey);
+        return new(true, saved, false);
     }
 
     /// <summary>Rejects and removes a <c>pending/</c> memory (person-only).</summary>
@@ -496,6 +573,123 @@ public sealed class MemoryStore
         File.Move(trashPath, activePath, overwrite: true);
         _onScopeChanged?.Invoke(MemoryTaxonomy.ScopeKey(scope, scopeId));
         return (true, null);
+    }
+
+    /// <summary>Accepts multiple pending memories in one call (optionally restricted to <see cref="MemoryReviewTier.Routine"/> items).</summary>
+    public Task<MemoryBatchActionResult> AcceptPendingBatchAsync(
+        MemoryPrincipal principal,
+        IReadOnlyList<(MemoryScope Scope, string? ScopeIdentifier, string Id)> items,
+        bool routineOnly = false,
+        CancellationToken cancellationToken = default)
+        => AcceptPendingBatchAsync(
+            principal,
+            [.. items.Select(static x => (x.Scope, x.ScopeIdentifier, x.Id, (string?)null))],
+            routineOnly,
+            cancellationToken);
+
+    /// <summary>Accepts multiple pending memories in one call with per-item revision verification.</summary>
+    public async Task<MemoryBatchActionResult> AcceptPendingBatchAsync(
+        MemoryPrincipal principal,
+        IReadOnlyList<(MemoryScope Scope, string? ScopeIdentifier, string Id, string? ExpectedRevision)> items,
+        bool routineOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(items);
+        var succeeded = new List<string>();
+        var errors = new List<MemoryBatchItemError>();
+
+        foreach (var (scope, scopeIdentifier, id, expectedRevision) in items)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (routineOnly)
+            {
+                var pending = await ReadAsync(principal, id, scope, MemoryBucket.Pending, cancellationToken).ConfigureAwait(false);
+                if (pending is null)
+                {
+                    errors.Add(new(MemoryTaxonomy.FormatScope(scope), id, "Pending memory was not found."));
+                    continue;
+                }
+
+                if (pending.ReviewTier != MemoryReviewTier.Routine)
+                {
+                    errors.Add(new(MemoryTaxonomy.FormatScope(scope), id, pending.ReviewReason ?? "Requires individual validation."));
+                    continue;
+                }
+            }
+
+            var res = await AcceptPendingAsync(principal, scope, scopeIdentifier, id, edits: null, expectedRevision: expectedRevision, cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (res.Succeeded) succeeded.Add(id);
+            else errors.Add(new(MemoryTaxonomy.FormatScope(scope), id, res.ErrorMessage ?? "Could not accept pending memory."));
+        }
+
+        return new(succeeded.Count, errors.Count, succeeded, errors);
+    }
+
+    /// <summary>Rejects and removes multiple pending memories in one call (person-only).</summary>
+    public async Task<MemoryBatchActionResult> RejectPendingBatchAsync(
+        MemoryPrincipal principal,
+        IReadOnlyList<(MemoryScope Scope, string? ScopeIdentifier, string Id)> items,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(items);
+        var succeeded = new List<string>();
+        var errors = new List<MemoryBatchItemError>();
+
+        foreach (var (scope, scopeIdentifier, id) in items)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (ok, err) = await RejectPendingAsync(principal, scope, scopeIdentifier, id, cancellationToken).ConfigureAwait(false);
+            if (ok) succeeded.Add(id);
+            else errors.Add(new(MemoryTaxonomy.FormatScope(scope), id, err ?? "Could not reject pending memory."));
+        }
+
+        return new(succeeded.Count, errors.Count, succeeded, errors);
+    }
+
+    /// <summary>Soft-deletes multiple active memories into <c>.trash/</c> in one call.</summary>
+    public async Task<MemoryBatchActionResult> DeleteBatchAsync(
+        MemoryPrincipal principal,
+        IReadOnlyList<(MemoryScope Scope, string Id)> items,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(items);
+        var succeeded = new List<string>();
+        var errors = new List<MemoryBatchItemError>();
+
+        foreach (var (scope, id) in items)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (ok, err) = await DeleteAsync(principal, id, scope, cancellationToken).ConfigureAwait(false);
+            if (ok) succeeded.Add(id);
+            else errors.Add(new(MemoryTaxonomy.FormatScope(scope), id, err ?? "Could not delete memory."));
+        }
+
+        return new(succeeded.Count, errors.Count, succeeded, errors);
+    }
+
+    /// <summary>Restores multiple soft-deleted memories from <c>.trash/</c> in one call (person-only).</summary>
+    public async Task<MemoryBatchActionResult> RestoreFromTrashBatchAsync(
+        MemoryPrincipal principal,
+        IReadOnlyList<(MemoryScope Scope, string? ScopeIdentifier, string Id)> items,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(items);
+        var succeeded = new List<string>();
+        var errors = new List<MemoryBatchItemError>();
+
+        foreach (var (scope, scopeIdentifier, id) in items)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (ok, err) = await RestoreFromTrashAsync(principal, scope, scopeIdentifier, id, cancellationToken).ConfigureAwait(false);
+            if (ok) succeeded.Add(id);
+            else errors.Add(new(MemoryTaxonomy.FormatScope(scope), id, err ?? "Could not restore memory."));
+        }
+
+        return new(succeeded.Count, errors.Count, succeeded, errors);
     }
 
     /// <summary>
@@ -800,6 +994,12 @@ public sealed class MemoryStore
             var modified = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero);
             var sessions = ParseSessionList(frontmatter.TryGetValue("source_sessions", out var sessionsStr) ? sessionsStr : null);
             frontmatter.TryGetValue("promoted_to", out var promotedTo);
+            var reviewTier = bucket == MemoryBucket.Pending
+                ? (frontmatter.TryGetValue("review_tier", out var tierStr) && MemoryTaxonomy.TryParseReviewTier(tierStr, out var parsedTier)
+                    ? parsedTier
+                    : MemoryReviewTier.NeedsReview)
+                : MemoryReviewTier.Routine;
+            frontmatter.TryGetValue("review_reason", out var reviewReason);
 
             return new MemoryRecord(
                 id, scope, scopeId, bucket, type, origin,
@@ -811,7 +1011,9 @@ public sealed class MemoryStore
                 ComputeRevision(bytes),
                 filePath,
                 sessions,
-                string.IsNullOrWhiteSpace(promotedTo) ? null : promotedTo.Trim());
+                string.IsNullOrWhiteSpace(promotedTo) ? null : promotedTo.Trim(),
+                reviewTier,
+                bucket == MemoryBucket.Pending && !string.IsNullOrWhiteSpace(reviewReason) ? NormalizeSingleLine(reviewReason) : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
         {
@@ -1136,6 +1338,51 @@ public sealed class MemoryStore
         return null;
     }
 
+    /// <summary>
+    /// Host-enforced fail-closed review triage classifier for pending memories. Untrusted/tainted, sandboxed,
+    /// cross-project, or colliding items ALWAYS require individual validation regardless of caller proposal.
+    /// </summary>
+    private static (MemoryReviewTier Tier, string Reason) ComputePendingReviewTier(
+        MemoryPrincipal principal,
+        MemorySaveRequest request,
+        MemoryRecord? existing)
+    {
+        if (principal.IsTainted && principal.IgnoreExternalContext)
+        {
+            return (MemoryReviewTier.NeedsReview, "Session accessed external web/MCP/browser context; validate individually.");
+        }
+
+        if (principal.IsSandboxed)
+        {
+            return (MemoryReviewTier.NeedsReview, "Submitted from a sandboxed session; validate individually.");
+        }
+
+        if (request.Scope != MemoryScope.Project)
+        {
+            return (MemoryReviewTier.NeedsReview, $"Applies across projects ({MemoryTaxonomy.FormatScope(request.Scope)} scope).");
+        }
+
+        if (existing is not null)
+        {
+            return (MemoryReviewTier.NeedsReview, "Updates an existing memory rather than adding a new note.");
+        }
+
+        if (request.ProposedReviewTier == MemoryReviewTier.NeedsReview)
+        {
+            var reason = string.IsNullOrWhiteSpace(request.ProposedReviewReason)
+                ? "Flagged by agent for individual validation."
+                : NormalizeSingleLine(request.ProposedReviewReason);
+            if (reason.Length > 160) reason = reason[..160].TrimEnd();
+            return (MemoryReviewTier.NeedsReview, reason);
+        }
+
+        var routineReason = string.IsNullOrWhiteSpace(request.ProposedReviewReason)
+            ? "Additive project note from a clean session."
+            : NormalizeSingleLine(request.ProposedReviewReason);
+        if (routineReason.Length > 160) routineReason = routineReason[..160].TrimEnd();
+        return (MemoryReviewTier.Routine, routineReason);
+    }
+
     private static string FormatTopicFile(
         string name,
         string description,
@@ -1144,6 +1391,8 @@ public sealed class MemoryStore
         DateTimeOffset created,
         IReadOnlyList<string> sourceSessions,
         string? promotedTo,
+        MemoryReviewTier? reviewTier,
+        string? reviewReason,
         string body)
     {
         var sb = new StringBuilder();
@@ -1161,6 +1410,16 @@ public sealed class MemoryStore
         if (!string.IsNullOrWhiteSpace(promotedTo))
         {
             sb.Append("promoted_to: ").AppendLine(QuoteYamlScalar(promotedTo.Trim()));
+        }
+
+        if (reviewTier is { } tier)
+        {
+            sb.Append("review_tier: ").AppendLine(MemoryTaxonomy.FormatReviewTier(tier));
+        }
+
+        if (!string.IsNullOrWhiteSpace(reviewReason))
+        {
+            sb.Append("review_reason: ").AppendLine(QuoteYamlScalar(reviewReason.Trim()));
         }
 
         sb.AppendLine("---");

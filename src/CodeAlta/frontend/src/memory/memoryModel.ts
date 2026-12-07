@@ -1,10 +1,11 @@
-import type { memory, MemoryOverviewResponse, MemorySettingsDto } from "#neoastra";
+import type { memory, MemoryOverviewResponse, MemoryRecordDto, MemorySettingsDto } from "#neoastra";
 import type { IconName } from "../AppIcon";
 import { formatLocale, type MessageKey } from "../localization";
 
 /** The part of the host that keeps the memories; a test gives its own. */
 export type MemoryApi = Pick<typeof memory, "overview" | "list" | "save" | "delete" | "restore" | "acceptPending" | "rejectPending" | "previewPromotion" | "applyPromotion"
-  | "consolidateNow" | "acceptProposal" | "rejectProposal" | "previewClaudeImport" | "applyClaudeImport" | "saveSettings">;
+  | "consolidateNow" | "acceptProposal" | "rejectProposal" | "previewClaudeImport" | "applyClaudeImport" | "saveSettings"
+  | "acceptPendingBatch" | "rejectPendingBatch" | "deleteBatch" | "restoreBatch" | "acceptProposalsBatch" | "rejectProposalsBatch">;
 
 /** The part of the host that keeps the memory mode of a session. */
 export type SessionMemoryApi = Pick<typeof memory, "getSessionMode" | "setSessionMode" | "forgetSession">;
@@ -15,6 +16,7 @@ export type MemoryTarget = Readonly<{ expectedEpoch: string; spaceId: string | n
 export const memoryScopes = Object.freeze(["project", "space", "user"] as const);
 export type MemoryScope = typeof memoryScopes[number];
 export const memoryTypes = Object.freeze(["user", "feedback", "project", "reference"] as const);
+export const memoryOrigins = Object.freeze(["user", "agent", "extracted", "imported"] as const);
 export const memoryModes = Object.freeze(["read_write", "read_only", "off"] as const);
 export type MemoryMode = typeof memoryModes[number];
 
@@ -46,6 +48,78 @@ export const modeName = named(modeLabels);
 export const proposalKindName = named(proposalKindLabels);
 export const logKindName = named(logKindLabels);
 
+/** How the host sorts what waits for the user: what it holds to be routine, and what the user reads one by one. */
+export const reviewTiers = Object.freeze(["routine", "needs_review"] as const);
+export type ReviewTier = typeof reviewTiers[number];
+/** The titles of the two groups of the memories that wait, and of the hygiene proposals. */
+export const pendingTierLabels: Readonly<Record<ReviewTier, MessageKey>> = Object.freeze({ routine: "Ready to accept", needs_review: "Needs individual review" });
+export const proposalTierLabels: Readonly<Record<ReviewTier, MessageKey>> = Object.freeze({ routine: "Routine cleanups", needs_review: "Needs individual review" });
+
+/** The tier of what waits: routine only when the host says so; no tier, or one this page does not know, is read one by one. */
+export const reviewTierOf = (item: Readonly<{ reviewTier?: string | null }>): ReviewTier => item.reviewTier === "routine" ? "routine" : "needs_review";
+
+/** What waits, by tier, each in the order it came. */
+export function byReviewTier<T extends Readonly<{ reviewTier?: string | null }>>(items: readonly T[]): Readonly<Record<ReviewTier, readonly T[]>> {
+  const tiers: Record<ReviewTier, T[]> = { routine: [], needs_review: [] };
+  for (const item of items) tiers[reviewTierOf(item)].push(item);
+  return tiers;
+}
+
+/** What a batch could not do, one line for each of the first five with its reason, then `more` for the rest; null when it did everything. */
+export function batchFailureDetail(errors: readonly Readonly<{ id: string; errorMessage: string }>[], more: string): string | null {
+  if (errors.length === 0) return null;
+  return [...errors.slice(0, 5).map(error => `${error.id}: ${error.errorMessage}`), ...(errors.length > 5 ? [more] : [])].join("\n");
+}
+
+/**
+ * What a batch names: the scope and the id of each memory or proposal. `bound` adds the revision each memory was shown
+ * with, which the host checks: a memory that changed since is not accepted unread.
+ */
+export const batchItems = (items: readonly Readonly<{ scope: string; id: string; revision?: string }>[], bound = false) =>
+  items.map(item => ({ scope: item.scope, id: item.id, expectedRevision: bound ? item.revision ?? null : null }));
+
+/** The path patterns of a rule as they are sent and compared: trimmed, without empty ones, separated by ", "; null when there is none. */
+export function rulePathsOf(text: string): string | null {
+  return text.split(",").map(pattern => pattern.trim()).filter(Boolean).join(", ") || null;
+}
+
+/** The orders of the list of the memories. */
+export const memorySorts = Object.freeze(["updated", "newest", "name", "type"] as const);
+export type MemorySort = typeof memorySorts[number];
+export const sortLabels: Readonly<Record<MemorySort, MessageKey>> = Object.freeze({ updated: "Recently updated", newest: "Newest", name: "Name A–Z", type: "Type" });
+/** What the list of the memories is grouped by. */
+export const memoryGroupings = Object.freeze(["none", "type", "origin", "scope"] as const);
+export type MemoryGrouping = typeof memoryGroupings[number];
+export const groupingLabels: Readonly<Record<MemoryGrouping, MessageKey>> = Object.freeze({ none: "None", type: "Type", origin: "Origin", scope: "Scope" });
+const groupOrders: Readonly<Record<Exclude<MemoryGrouping, "none">, readonly string[]>> = { type: memoryTypes, origin: memoryOrigins, scope: memoryScopes };
+const groupNames = { type: typeName, origin: originName, scope: scopeName };
+// A value this page does not know comes after the ones it knows.
+const rankIn = (order: readonly string[], value: string) => { const at = order.indexOf(value); return at < 0 ? order.length : at; };
+
+/** The memories in an order: the last changed or the last created first, by name, or by type and then by name. Memories that compare equal keep their order. */
+export function sortMemories<T extends Pick<MemoryRecordDto, "name" | "type" | "created" | "modified">>(items: readonly T[], sort: MemorySort, locale: string): readonly T[] {
+  const names = new Intl.Collator(formatLocale(locale), { numeric: true, sensitivity: "base" });
+  const byName = (a: T, b: T) => names.compare(a.name, b.name);
+  if (sort === "name") return [...items].sort(byName);
+  if (sort === "type") return [...items].sort((a, b) => rankIn(memoryTypes, a.type) - rankIn(memoryTypes, b.type) || a.type.localeCompare(b.type) || byName(a, b));
+  // A date that cannot be read comes last.
+  const time = (value: string) => { const at = Date.parse(value); return Number.isNaN(at) ? -Infinity : at; };
+  const times = new Map(items.map(item => [item, time(sort === "newest" ? item.created : item.modified)]));
+  return [...items].sort((a, b) => { const x = times.get(a)!, y = times.get(b)!; return x === y ? 0 : y > x ? 1 : -1; });
+}
+
+/** The memories in groups, in the order the page names the values of what groups them; one group without a key when nothing does. */
+export function groupMemories<T extends Pick<MemoryRecordDto, "type" | "origin" | "scope">>(items: readonly T[], grouping: MemoryGrouping): readonly Readonly<{ key: string; items: readonly T[] }>[] {
+  if (grouping === "none") return items.length > 0 ? [{ key: "", items }] : [];
+  const groups = new Map<string, T[]>();
+  for (const item of items) { const group = groups.get(item[grouping]); if (group) group.push(item); else groups.set(item[grouping], [item]); }
+  const order = groupOrders[grouping];
+  return [...groups].sort(([a], [b]) => rankIn(order, a) - rankIn(order, b) || a.localeCompare(b)).map(([key, grouped]) => ({ key, items: grouped }));
+}
+
+/** The name of a group of the list. */
+export const groupName = (grouping: Exclude<MemoryGrouping, "none">, key: string, t: (key: MessageKey) => string) => groupNames[grouping](key, t);
+
 /** Where a memory can be promoted to, as the host names the targets, with the file each writes. */
 export const promotionTargets = Object.freeze([
   { value: "agents", file: "AGENTS.md", rule: false },
@@ -57,8 +131,8 @@ export type PromotionTarget = typeof promotionTargets[number]["value"];
 
 /** The bounds of the numbers of `[memory]`, as the host clamps them. */
 export const settingBounds = Object.freeze({
-  indexMaxLines: [10, 200], indexMaxBytes: [1024, 32768], autoRecallMaxItems: [1, 10], extractIdleMinutes: [1, 1440], extractMinTurns: [1, 20],
-  consolidateMinHours: [1, 720], consolidateMinSessions: [1, 100], maxBackgroundRunsPerDay: [1, 200],
+  indexMaxLines: [10, 400], indexMaxBytes: [1024, 32768], autoRecallMaxItems: [1, 10], extractIdleMinutes: [1, 1440], extractMinTurns: [1, 50],
+  consolidateMinHours: [1, 720], consolidateMinSessions: [1, 100], maxBackgroundRunsPerDay: [0, 200],
 } as const satisfies Partial<Record<keyof MemorySettingsDto, readonly [number, number]>>);
 export type NumericSetting = keyof typeof settingBounds;
 

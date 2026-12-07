@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button, Callout, Tag } from "@blueprintjs/core";
-import { memory, type MemoryRecordDto, type MemorySettingsDto } from "#neoastra";
+import { memory, type MemoryBatchActionResponse, type MemoryBatchItemsRequest, type MemoryRecordDto, type MemorySettingsDto } from "#neoastra";
 import { AppIcon } from "../AppIcon";
+import type { MessageKey } from "../localization";
 import { SettingsFileLocations } from "../SettingsFileLocation";
 import { useSettingsFiles, type SettingsFilesApi } from "../settingsFiles";
 import { SettingsPage, SettingsUnavailable, useSettingsEditor, type SettingsProject } from "../SettingsPage";
@@ -12,20 +13,36 @@ import { MemoryEditorModal } from "./MemoryEditorModal";
 import { MemoryExplorer } from "./MemoryExplorer";
 import { MemoryHygienePanel } from "./MemoryHygienePanel";
 import { MemoryImportPanel } from "./MemoryImportPanel";
-import { memoryDisabledReasons, type MemoryApi, type MemoryTarget } from "./memoryModel";
+import { batchFailureDetail, batchItems, memoryDisabledReasons, type MemoryApi, type MemoryTarget } from "./memoryModel";
 import { MemoryPendingBanner } from "./MemoryPendingBanner";
 import { MemoryPromoteModal } from "./MemoryPromoteModal";
 import { memoryPageTabs, memoryPageTabTitles, memoryReviewCount, memoryTabStatus, type MemoryPageTab, type MemoryTabFocus } from "./memoryTabs";
 
 type Reply = Readonly<{ status: string; errorMessage?: string | null }>;
-// What the page asks of a memory: its form, or its promotion.
-type Opened = Readonly<{ kind: "edit"; item: MemoryRecordDto | null; scope: string } | { kind: "promote"; item: MemoryRecordDto }>;
+// What the page asks of a memory: its form, or its promotion to the instructions of a project.
+type Form = Readonly<{ kind: "edit"; item: MemoryRecordDto | null; scope: string; hasProject: boolean } | { kind: "promote"; item: MemoryRecordDto; project: NonNullable<SettingsProject> }>;
+// A form keeps the host, the space and the project it was opened for (`key` names them): it writes there, whatever the window shows later.
+type Opened = Form & Readonly<{ key: string; target: MemoryTarget }>;
+// What the page says of an action on several memories or proposals: done for one, done for more, and not done for the only one.
+type BatchWords = Readonly<{ one: MessageKey; many: MessageKey; failed: MessageKey }>;
+const batchWords = {
+  accepted: { one: "The memory was accepted.", many: "{count} memories were accepted.", failed: "The memory could not be accepted." },
+  rejected: { one: "The memory was rejected and deleted.", many: "{count} memories were rejected and deleted.", failed: "The memory could not be rejected." },
+  deleted: { one: "Moved to the Trash.", many: "{count} memories were moved to the Trash.", failed: "The memory could not be moved to the Trash." },
+  restored: { one: "The memory was restored.", many: "{count} memories were restored.", failed: "The memory could not be restored." },
+  applied: { one: "The proposal was applied.", many: "{count} proposals were applied.", failed: "The proposal could not be applied." },
+  dismissed: { one: "The proposal was rejected.", many: "{count} proposals were rejected.", failed: "The proposal could not be rejected." },
+} as const satisfies Record<string, BatchWords>;
+// A batch of hundreds is done one file at a time by the host.
+const batchCall = { timeoutMilliseconds: 120_000 };
 
 /**
  * Settings page of Memory: what CodeAlta remembers across the sessions of every provider, in two tabs. Settings, the
  * first, holds `[memory]` of the configuration file. Memories shows what waits for a review, the memories in use by
  * scope (the project selected, the space shown, the user) with the Trash and the memory selected, whole, then the
  * hygiene proposals with what ran in the background and the import of the memories Claude Code keeps for the project.
+ * What waits comes in the two tiers of the host, and every list acts on the rows that are checked together, so that
+ * hundreds of memories are not gone through one at a time.
  * Every memory shown is a Markdown file under the folders the page names.
  */
 export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi, focus = null, onOpenFile, onPromoted }: {
@@ -46,10 +63,14 @@ export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi
 }) {
   const { t } = useShellLanguage();
   const target: MemoryTarget = { expectedEpoch: epoch ?? "", spaceId, projectId: project?.id ?? null };
-  const { listing, loading, busy, notice, setNotice, reload, mutate } = useSettingsEditor(
-    options => api.overview(target, options), `${epoch}:${spaceId}:${project?.id ?? ""}`);
+  const targetKey = `${epoch}:${spaceId}:${project?.id ?? ""}`;
+  const { listing, loading, busy, notice, setNotice, reload, refresh, mutate } = useSettingsEditor(options => api.overview(target, options), targetKey);
   const files = useSettingsFiles({ page: "memory", epoch, projectId: null, revision: listing, onOpened: onOpenFile, setNotice, api: filesApi });
   const [opened, setOpened] = useState<Opened | null>(null);
+  const open = (form: Form) => setOpened({ ...form, key: targetKey, target });
+  // A form opened for another host, space or project is closed, not pointed at this one: what was typed in it was for the other.
+  const form = opened?.key === targetKey ? opened : null;
+  useEffect(() => setOpened(current => current?.key === targetKey ? current : null), [targetKey]);
   const [tab, setTab] = useState<MemoryPageTab>(() => focus?.tab ?? memoryPageTabs[0]);
   const tabs = useRef<HTMLDivElement>(null);
   useEffect(() => { if (focus) setTab(focus.tab); }, [focus?.tab, focus?.ticket]);
@@ -78,11 +99,35 @@ export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi
   }, [api, listing]);
 
   // A refusal of the host comes with its own words, shown under the notice.
-  const failed = (key: SettingsNotice["key"]) => (_status: string, message?: string | null): SettingsNotice => ({ key, intent: "danger", detail: message ?? null });
+  const failed = (key: SettingsNotice["key"]) => (status: string, message?: string | null): SettingsNotice =>
+    status === "revision_conflict" ? { key: "This memory changed since it was shown. It was read again: review it before you accept it.", intent: "warning" }
+    : status === "ui_automation_active" ? { key: "An agent is driving this window: make this change once it has stopped.", intent: "warning" }
+    : { key, intent: "danger", detail: message ?? null };
   const act = (call: () => Promise<Reply>, success: SettingsNotice["key"], failure: SettingsNotice["key"]) =>
     mutate(async () => { const reply = await call(); return { status: reply.status, message: reply.errorMessage ?? null }; }, success,
       (status, message) => status === "stale_epoch" || status === "unavailable" ? null : failed(failure)(status, message));
-  const id = (item: MemoryRecordDto) => ({ ...target, scope: item.scope, id: item.id });
+  // `bound` names the revision the memory was shown with, which the host checks: a memory that changed since is not accepted unread.
+  const id = (item: MemoryRecordDto, bound = false) => ({ ...target, scope: item.scope, id: item.id, expectedRevision: bound ? item.revision : null });
+  /**
+   * Runs one action on several memories or proposals. The host does each by itself: what it could not do is listed under
+   * the notice with its reason (a memory that changed since it was shown, among others), and the page is read again for
+   * what it did and for what changed. `bound` names the revision each memory was shown with.
+   */
+  async function actBatch(items: readonly Readonly<{ scope: string; id: string; revision?: string }>[], call: (request: MemoryBatchItemsRequest) => Promise<MemoryBatchActionResponse>,
+    words: BatchWords, { routineOnly = false, bound = false } = {}) {
+    if (items.length === 0) return;
+    const got: { reply?: MemoryBatchActionResponse } = {};
+    const done = await mutate(async () => {
+      const reply = got.reply = await call({ ...target, items: batchItems(items, bound), routineOnly: routineOnly || null });
+      return { status: reply.status, message: reply.errorMessage };
+    }, undefined, (status, message) => status === "stale_epoch" || status === "unavailable" ? null
+      : got.reply && items.length > 1 && (status === "partial" || status === "failed") ? { key: "{succeeded} done, {failed} not done.", intent: status === "partial" ? "warning" : "danger",
+        values: { succeeded: got.reply.succeededCount, failed: got.reply.failedCount }, detail: batchFailureDetail(got.reply.errors, t("…and {count} more.", { count: got.reply.errors.length - 5 })) }
+      : failed(words.failed)(status, message));
+    if (done) setNotice(got.reply?.succeededCount === 1 ? { key: words.one, intent: "success" } : { key: words.many, intent: "success", values: { count: got.reply?.succeededCount ?? items.length } });
+    // What was done of a batch that was not done whole is shown too, and what changed since it was shown; the notice stays.
+    else refresh();
+  }
   const saveSettings = (change: Partial<MemorySettingsDto>) => {
     if (!settings) return;
     void act(() => api.saveSettings({ expectedEpoch: target.expectedEpoch, settings: { ...settings, ...change } }, { timeoutMilliseconds: 30_000 }), "Saved.", "The change could not be written.");
@@ -128,20 +173,29 @@ export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi
         <MemoryControls overview={listing} settings={settings} busy={busy} onSave={saveSettings} />
       </div> : <div className="memory-panel" role="tabpanel" id="memory-panel" aria-labelledby="memory-tab-memories" data-memory-panel="memories">
         <MemoryPendingBanner count={pendingCount} items={pending} busy={busy}
-          onAccept={item => void act(() => api.acceptPending(id(item), { timeoutMilliseconds: 30_000 }), "The memory was accepted.", "The memory could not be accepted.")}
-          onReject={item => void act(() => api.rejectPending(id(item), { timeoutMilliseconds: 30_000 }), "The memory was rejected and deleted.", "The memory could not be rejected.")} />
+          onAccept={item => void act(() => api.acceptPending(id(item, true), { timeoutMilliseconds: 30_000 }), "The memory was accepted.", "The memory could not be accepted.")
+            // A memory that was not accepted is read again: it may have changed since it was shown.
+            .then(accepted => { if (!accepted) refresh(); })}
+          onReject={item => void act(() => api.rejectPending(id(item), { timeoutMilliseconds: 30_000 }), "The memory was rejected and deleted.", "The memory could not be rejected.")}
+          onAcceptBatch={(items, routineOnly) => void actBatch(items, request => api.acceptPendingBatch(request, batchCall), batchWords.accepted, { routineOnly, bound: true })}
+          onRejectBatch={items => void actBatch(items, request => api.rejectPendingBatch(request, batchCall), batchWords.rejected)} />
         <MemoryExplorer api={api} target={target} overview={listing} revision={listing} busy={busy} canPromote={!!project}
-          onNew={scope => setOpened({ kind: "edit", item: null, scope })} onEdit={item => setOpened({ kind: "edit", item, scope: item.scope })}
-          onPromote={item => setOpened({ kind: "promote", item })}
+          onNew={scope => open({ kind: "edit", item: null, scope, hasProject: !!listing.projectKey })}
+          onEdit={item => open({ kind: "edit", item, scope: item.scope, hasProject: !!listing.projectKey })}
+          onPromote={item => { if (project) open({ kind: "promote", item, project }); }}
           onDelete={item => void act(() => api.delete(id(item), { timeoutMilliseconds: 30_000 }), "Moved to the Trash.", "The memory could not be moved to the Trash.")}
-          onRestore={item => void act(() => api.restore(id(item), { timeoutMilliseconds: 30_000 }), "The memory was restored.", "The memory could not be restored.")} />
+          onRestore={item => void act(() => api.restore(id(item), { timeoutMilliseconds: 30_000 }), "The memory was restored.", "The memory could not be restored.")}
+          onDeleteBatch={items => void actBatch(items, request => api.deleteBatch(request, batchCall), batchWords.deleted)}
+          onRestoreBatch={items => void actBatch(items, request => api.restoreBatch(request, batchCall), batchWords.restored)} />
         <div className="memory-maintenance" data-import={listing.claudeImportAvailable || undefined}>
         <MemoryHygienePanel proposals={listing.proposals} log={listing.recentLog} busy={busy} available={disabled.length === 0} hasProject={!!listing.projectKey}
           onRun={scope => void runHygiene(scope)}
           onAccept={proposal => void act(() => api.acceptProposal({ ...target, scope: proposal.scope, proposalId: proposal.id }, { timeoutMilliseconds: 30_000 }),
             "The proposal was applied.", "The proposal could not be applied.")}
           onReject={proposal => void act(() => api.rejectProposal({ ...target, scope: proposal.scope, proposalId: proposal.id }, { timeoutMilliseconds: 30_000 }),
-            "The proposal was rejected.", "The proposal could not be rejected.")} />
+            "The proposal was rejected.", "The proposal could not be rejected.")}
+          onAcceptBatch={(proposals, routineOnly) => void actBatch(proposals, request => api.acceptProposalsBatch(request, batchCall), batchWords.applied, { routineOnly })}
+          onRejectBatch={proposals => void actBatch(proposals, request => api.rejectProposalsBatch(request, batchCall), batchWords.dismissed)} />
         {listing.claudeImportAvailable && <MemoryImportPanel api={api} target={target} busy={busy} onImported={count => {
           setNotice(count === 0 ? null : count === 1 ? { key: "1 memory was imported.", intent: "success" } : { key: "{count} memories were imported.", intent: "success", values: { count } });
           reload();
@@ -149,14 +203,14 @@ export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi
         </div>
       </div>}
     </>}
-    {opened?.kind === "edit" && <MemoryEditorModal api={api} target={target} item={opened.item} scope={opened.scope} hasProject={!!listing?.projectKey}
+    {form?.kind === "edit" && <MemoryEditorModal api={api} target={form.target} item={form.item} scope={form.scope} hasProject={form.hasProject}
       onClose={() => setOpened(null)} onSaved={() => { setOpened(null); setNotice({ key: "Saved.", intent: "success" }); reload(); }} />}
-    {opened?.kind === "promote" && project && <MemoryPromoteModal api={api} target={target} item={opened.item} projectName={project.name}
+    {form?.kind === "promote" && <MemoryPromoteModal api={api} target={form.target} item={form.item} projectName={form.project.name}
       onClose={() => setOpened(null)} onApplied={(path, moved) => {
         setOpened(null);
         setNotice({ key: moved ? "Promoted to {path}. The memory is in the Trash; review the change before you commit it." : "Promoted to {path}. Review the change before you commit it.",
           intent: "success", values: { path } });
-        reload(); onPromoted?.(project.id, path);
+        reload(); onPromoted?.(form.project.id, path);
       }} />}
   </SettingsPage>;
 }

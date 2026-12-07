@@ -101,6 +101,22 @@ test("Settings search shows editable results, opens a setting with a glow, and C
     await until("document.querySelector('.settings-dialog-content h1')?.textContent==='General'");
     await until("!!document.querySelector('.settings-dialog-content [data-glow]')");
 
+    // A page with tabs opens on the tab of the setting: a click on a result of Memory that is on its Memories tab, Enter on one of its settings.
+    const memoryPanel = "document.querySelector('.memory-settings .memory-panel')?.dataset.memoryPanel";
+    await evaluate("document.querySelector('.settings-search-field input').focus()");
+    await type("hygiene proposals");
+    await until("!!document.querySelector('.settings-search-results [data-setting-result=\"memory.hygiene\"] button')");
+    await evaluate("document.querySelector('.settings-search-results [data-setting-result=\"memory.hygiene\"] button').click()");
+    await until(`document.querySelector('.settings-dialog-content h1')?.textContent==='Memory' && ${memoryPanel}==='memories'`);
+    await until("document.querySelector('.memory-settings [data-glow]')?.getAttribute('data-setting')==='memory.hygiene'");
+    assert.equal(await evaluate("document.querySelector('.memory-page-tabs [aria-selected=\"true\"]').dataset.memoryPageTab"), "memories");
+    await evaluate("document.querySelector('.settings-search-field input').focus()");
+    await type("trusted mcp servers");
+    await until("document.querySelector('.settings-search-results .settings-search-row')?.getAttribute('data-setting-result')==='memory.trusted_mcp_servers'");
+    await key("Enter", "Enter", 13);
+    await until(`!document.querySelector('.settings-search-results') && document.querySelector('.settings-dialog-content h1')?.textContent==='Memory' && ${memoryPanel}==='settings'`);
+    await until("document.querySelector('.memory-settings [data-glow]')?.getAttribute('data-setting')==='memory.trusted_mcp_servers'");
+
     // Ctrl+P finds a setting, and choosing it opens Settings on it.
     await evaluate("document.querySelector('button[aria-label=\"Close settings\"]').click()");
     await until("!document.querySelector('.settings-dialog')");

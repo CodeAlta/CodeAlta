@@ -240,14 +240,22 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
 
         var candidates = MemoryTranscriptExtractor.ParseExtractionResponse(response, knownSecrets);
         var savedCount = 0;
-        // Extracted memories ALWAYS route to pending/ (via tainted/pending-only principal or explicit pending routing)
-        // and NEVER overwrite user-authored memories.
-        var extractPrincipal = principal with { IsTainted = true, IgnoreExternalContext = true };
+        // Extracted memories ALWAYS route to pending/ (enforced by MemoryPrincipal.AuthorizeSave for MemoryOrigin.Extracted)
+        // while preserving truthful principal.IsTainted so clean-session additive notes can classify as routine
+        // and genuinely tainted sessions fail closed into needs_review.
         foreach (var candidate in candidates)
         {
             var saveResult = await _runtime.MemoryStore.SaveAsync(
-                extractPrincipal,
-                new MemorySaveRequest(MemoryScope.Project, principal.ProjectKey, candidate.Type, candidate.Name, candidate.Description, candidate.Body),
+                principal,
+                new MemorySaveRequest(
+                    MemoryScope.Project,
+                    principal.ProjectKey,
+                    candidate.Type,
+                    candidate.Name,
+                    candidate.Description,
+                    candidate.Body,
+                    ProposedReviewTier: candidate.ProposedReviewTier,
+                    ProposedReviewReason: candidate.ProposedReviewReason),
                 internalOrigin: MemoryOrigin.Extracted,
                 cancellationToken).ConfigureAwait(false);
             if (saveResult.Succeeded)

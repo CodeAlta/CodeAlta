@@ -72,11 +72,15 @@ public sealed class DesktopHistoryTests
             AgentContentKind.User, "content", null, "Reset the staging database.", details.RootElement.Clone());
         var plain = prompt with { Details = null };
 
-        var rows = WorkspaceService.ProjectHistory(new([new AgentSessionHistoryEntry(0, prompt), new AgentSessionHistoryEntry(1, plain)], null, false)).Entries;
+        var projected = WorkspaceService.ProjectHistory(new([new AgentSessionHistoryEntry(0, prompt), new AgentSessionHistoryEntry(1, plain)], null, false));
+        var rows = projected.Entries;
 
         Assert.AreEqual(new HistoryMemoryNote("read_only", 1), rows[0].Memory);
         Assert.IsNull(rows[1].Memory);
-        Assert.IsFalse(JsonSerializer.Serialize(rows[0].Memory).Contains("RECALLED-BODY", StringComparison.Ordinal));
+        // Recalled memory text must never appear anywhere in the serialized history response (neither Memory nor Details).
+        var fullWireJson = JsonSerializer.Serialize(projected);
+        Assert.IsFalse(fullWireJson.Contains("RECALLED-BODY", StringComparison.Ordinal));
+        Assert.IsFalse(fullWireJson.Contains("Memory mode: read_only", StringComparison.Ordinal));
     }
 
     [TestMethod]

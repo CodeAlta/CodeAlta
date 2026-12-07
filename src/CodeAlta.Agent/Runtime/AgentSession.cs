@@ -3304,7 +3304,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             systemMessage,
             developerInstructions,
             new AgentSystemPromptProviderPayloadSummary(channel, AppliedToProvider: true, Lossy: false),
-            CreateSystemPromptManifest(effectivePromptHash, agentPromptUsage, statistics, _options.InstructionTransformations, channel),
+            CreateSystemPromptManifest(effectivePromptHash, agentPromptUsage, statistics, _options.InstructionTransformations, _options.InstructionReceipts, channel),
             statistics,
             new AgentSystemPromptChangeSummary(
                 previousHash is null ? "initial" : "changed",
@@ -3341,7 +3341,25 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
     private const string DefaultInstructionsChannel = "native-system-and-developer";
 
-    private static JsonElement CreateSystemPromptManifest(string effectivePromptHash, AgentPromptUsageInfo? agentPromptUsage, AgentSystemPromptStatistics statistics, IReadOnlyList<AgentInstructionTransformationInfo> transformations, string instructionsChannel)
+    private static string SanitizeReceiptField(string? value, int maxChars)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var trimmed = value.Trim();
+        if (CodeAlta.Core.Security.SecretTextScanner.ScanText(trimmed, []).Count > 0)
+        {
+            return "[redacted]";
+        }
+
+        return trimmed.Length <= maxChars ? trimmed : trimmed[..maxChars];
+    }
+
+    private static JsonElement CreateSystemPromptManifest(
+        string effectivePromptHash,
+        AgentPromptUsageInfo? agentPromptUsage,
+        AgentSystemPromptStatistics statistics,
+        IReadOnlyList<AgentInstructionTransformationInfo> transformations,
+        IReadOnlyList<InstructionSourceReceipt> instructionReceipts,
+        string instructionsChannel)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -3397,6 +3415,35 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             writer.WriteNumber("systemChars", statistics.SystemChars);
             writer.WriteNumber("developerChars", statistics.DeveloperChars);
             writer.WriteEndObject();
+            if (instructionReceipts is { Count: > 0 })
+            {
+                const int maxPersistedReceipts = 64;
+                writer.WriteStartArray("parts");
+                writer.WriteStartObject();
+                writer.WriteString("name", "project.context");
+                writer.WriteStartArray("receipts");
+                var count = 0;
+                foreach (var receipt in instructionReceipts)
+                {
+                    if (count++ >= maxPersistedReceipts) break;
+                    writer.WriteStartObject();
+                    writer.WriteString("displayPath", SanitizeReceiptField(receipt.DisplayPath, 200));
+                    writer.WriteString("kind", SanitizeReceiptField(receipt.Kind, 40));
+                    writer.WriteString("status", SanitizeReceiptField(receipt.Status, 40));
+                    if (!string.IsNullOrWhiteSpace(receipt.Reason))
+                    {
+                        writer.WriteString("reason", SanitizeReceiptField(receipt.Reason, 160));
+                    }
+
+                    writer.WriteNumber("bytes", Math.Max(0, receipt.Bytes));
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndArray();
+                writer.WriteEndObject();
+                writer.WriteEndArray();
+            }
+
             if (transformations.Count > 0)
             {
                 writer.WriteStartArray("instructionTransformations");

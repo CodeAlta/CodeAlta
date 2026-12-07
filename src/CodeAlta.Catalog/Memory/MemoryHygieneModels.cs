@@ -31,7 +31,9 @@ public sealed record MemoryHygieneProposal(
     string Rationale,
     DateTimeOffset CreatedAt,
     string Status = "pending",
-    IReadOnlyDictionary<string, string>? TargetRevisions = null);
+    IReadOnlyDictionary<string, string>? TargetRevisions = null,
+    MemoryReviewTier ReviewTier = MemoryReviewTier.NeedsReview,
+    string? ReviewReason = null);
 
 /// <summary>Metadata-only audit record for background extraction and hygiene runs.</summary>
 public sealed record MemoryHygieneLogEntry(
@@ -338,6 +340,68 @@ public sealed class MemoryHygieneStore
         return (true, null);
     }
 
+    /// <summary>Accepts multiple pending hygiene proposals in one call (optionally restricted to <see cref="MemoryReviewTier.Routine"/> items).</summary>
+    public async Task<MemoryBatchActionResult> AcceptProposalsBatchAsync(
+        MemoryPrincipal principal,
+        IReadOnlyList<(MemoryScope Scope, string? ScopeIdentifier, string ProposalId)> items,
+        bool routineOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(items);
+        var succeeded = new List<string>();
+        var errors = new List<MemoryBatchItemError>();
+
+        foreach (var (scope, scopeIdentifier, proposalId) in items)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (routineOnly)
+            {
+                var pending = await ListProposalsAsync(principal, scope, scopeIdentifier, includeResolved: false, cancellationToken).ConfigureAwait(false);
+                var match = pending.FirstOrDefault(p => string.Equals(p.Id, proposalId, StringComparison.Ordinal));
+                if (match is null)
+                {
+                    errors.Add(new(MemoryTaxonomy.FormatScope(scope), proposalId, "Proposal was not found."));
+                    continue;
+                }
+
+                if (match.ReviewTier != MemoryReviewTier.Routine)
+                {
+                    errors.Add(new(MemoryTaxonomy.FormatScope(scope), proposalId, match.ReviewReason ?? "Proposal requires individual validation."));
+                    continue;
+                }
+            }
+
+            var (ok, err) = await AcceptProposalAsync(principal, scope, scopeIdentifier, proposalId, cancellationToken).ConfigureAwait(false);
+            if (ok) succeeded.Add(proposalId);
+            else errors.Add(new(MemoryTaxonomy.FormatScope(scope), proposalId, err ?? "Could not apply proposal."));
+        }
+
+        return new(succeeded.Count, errors.Count, succeeded, errors);
+    }
+
+    /// <summary>Rejects multiple pending hygiene proposals in one call (person-only).</summary>
+    public async Task<MemoryBatchActionResult> RejectProposalsBatchAsync(
+        MemoryPrincipal principal,
+        IReadOnlyList<(MemoryScope Scope, string? ScopeIdentifier, string ProposalId)> items,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(items);
+        var succeeded = new List<string>();
+        var errors = new List<MemoryBatchItemError>();
+
+        foreach (var (scope, scopeIdentifier, proposalId) in items)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (ok, err) = await RejectProposalAsync(principal, scope, scopeIdentifier, proposalId, cancellationToken).ConfigureAwait(false);
+            if (ok) succeeded.Add(proposalId);
+            else errors.Add(new(MemoryTaxonomy.FormatScope(scope), proposalId, err ?? "Could not reject proposal."));
+        }
+
+        return new(succeeded.Count, errors.Count, succeeded, errors);
+    }
+
     /// <summary>Appends a metadata-only entry to the scope's hygiene audit log (bounded to <see cref="MaxLogEntries"/>).</summary>
     public async Task AppendLogAsync(
         MemoryScope scope,
@@ -458,6 +522,8 @@ public sealed class MemoryHygieneStore
         CreatedAt = p.CreatedAt.ToString("O", CultureInfo.InvariantCulture),
         Status = p.Status,
         TargetRevisions = p.TargetRevisions is null ? null : new Dictionary<string, string>(p.TargetRevisions, StringComparer.Ordinal),
+        ReviewTier = MemoryTaxonomy.FormatReviewTier(p.ReviewTier),
+        ReviewReason = p.ReviewReason,
     };
 
     private static MemoryHygieneProposal FromDto(HygieneProposalDto d) => new(
@@ -473,7 +539,9 @@ public sealed class MemoryHygieneStore
         d.Rationale ?? string.Empty,
         DateTimeOffset.TryParse(d.CreatedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt) ? dt.ToUniversalTime() : DateTimeOffset.UtcNow,
         d.Status ?? "pending",
-        d.TargetRevisions);
+        d.TargetRevisions,
+        MemoryTaxonomy.TryParseReviewTier(d.ReviewTier, out var parsedTier) ? parsedTier : MemoryReviewTier.NeedsReview,
+        d.ReviewReason);
 
     private static HygieneLogEntryDto ToLogDto(MemoryHygieneLogEntry e) => new()
     {
@@ -587,6 +655,12 @@ internal sealed class HygieneProposalDto
 
     [JsonPropertyName("target_revisions")]
     public Dictionary<string, string>? TargetRevisions { get; set; }
+
+    [JsonPropertyName("review_tier")]
+    public string? ReviewTier { get; set; }
+
+    [JsonPropertyName("review_reason")]
+    public string? ReviewReason { get; set; }
 }
 
 internal sealed class HygieneLogEntryDto

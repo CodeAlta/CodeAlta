@@ -74,10 +74,29 @@ internal sealed class DesktopUiSessions
         set => Volatile.Write(ref _sandboxed, value);
     }
 
+    private Func<string, CancellationToken, ValueTask<bool>>? _confidentialOrTainted;
+
+    /// <summary>
+    /// Gets or sets what says whether a session is confidential or tainted by untrusted external context.
+    /// Such sessions are refused Desktop UI automation so they cannot operate person-only controls.
+    /// </summary>
+    internal Func<string, CancellationToken, ValueTask<bool>>? ConfidentialOrTainted
+    {
+        get => Volatile.Read(ref _confidentialOrTainted);
+        set => Volatile.Write(ref _confidentialOrTainted, value);
+    }
+
+    /// <summary>Whether any agent session currently holds active Desktop UI automation tools.</summary>
+    internal bool HasActiveUiSession
+    {
+        get { lock (_gate) return _active.Count > 0; }
+    }
+
     /// <summary>
     /// Why a session does not drive the window, or null when it does. A session whose commands the user reviews
     /// could answer the review itself; a session without the shell could open a terminal there, or turn the shell
-    /// back on in the settings; a sandboxed session could do there what its sandbox keeps from it.
+    /// back on in the settings; a sandboxed session could do there what its sandbox keeps from it; a confidential
+    /// or tainted session could operate person-only memory or approval controls.
     /// </summary>
     /// <param name="sessionId">The session; null for a caller that is none.</param>
     /// <param name="cancellationToken">Cancels the wait.</param>
@@ -86,8 +105,9 @@ internal sealed class DesktopUiSessions
         if (string.IsNullOrWhiteSpace(sessionId)) return null;
         if (IsReviewed(sessionId)) return DesktopUiPlugin.ReviewedRefusal;
         if (ShellTurnedOff is { } shellTurnedOff && await shellTurnedOff(sessionId, cancellationToken).ConfigureAwait(false)) return DesktopUiPlugin.ShellTurnedOffRefusal;
-        return Sandboxed is { } sandboxed && await sandboxed(sessionId, cancellationToken).ConfigureAwait(false)
-            ? DesktopUiPlugin.SandboxedRefusal
+        if (Sandboxed is { } sandboxed && await sandboxed(sessionId, cancellationToken).ConfigureAwait(false)) return DesktopUiPlugin.SandboxedRefusal;
+        return ConfidentialOrTainted is { } restricted && await restricted(sessionId, cancellationToken).ConfigureAwait(false)
+            ? DesktopUiPlugin.ConfidentialOrTaintedRefusal
             : null;
     }
 
@@ -170,6 +190,9 @@ internal sealed class DesktopUiPlugin : PluginBase
 {
     /// <summary>The id of the plugin, as in <c>[plugins.ui]</c> of the configuration.</summary>
     internal const string Id = "ui";
+
+    /// <summary>Refusal message when a confidential or external-context-tainted session asks to drive the Desktop window.</summary>
+    internal const string ConfidentialOrTaintedRefusal = "Confidential or external-context-tainted sessions cannot activate UI automation tools.";
 
     private readonly IDesktopUi _ui;
     private readonly DesktopUiSessions _sessions;

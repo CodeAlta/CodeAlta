@@ -216,6 +216,11 @@ public class AgentSessionCreateOptions
     public IReadOnlyList<AgentInstructionTransformationInfo> InstructionTransformations { get; init; } = [];
 
     /// <summary>
+    /// Gets or initializes bounded audit receipts for instruction files discovered, delegated, or blocked during prompt composition.
+    /// </summary>
+    public IReadOnlyList<CodeAlta.Agent.Runtime.InstructionSourceReceipt> InstructionReceipts { get; init; } = [];
+
+    /// <summary>
     /// Gets or initializes the agent prompt identifier used to compose the developer instructions.
     /// </summary>
     public string? AgentPromptId { get; init; }

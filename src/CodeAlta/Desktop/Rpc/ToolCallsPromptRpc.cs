@@ -64,6 +64,7 @@ internal sealed partial class ToolCallsService
 
     private static IReadOnlyList<SystemPromptReceiptView>? ExtractReceipts(System.Text.Json.JsonElement? manifest)
     {
+        const int maxReceipts = 64;
         if (manifest is not { ValueKind: System.Text.Json.JsonValueKind.Object } root) return null;
         if (!root.TryGetProperty("parts", out var parts) || parts.ValueKind != System.Text.Json.JsonValueKind.Array) return null;
         List<SystemPromptReceiptView>? list = null;
@@ -73,18 +74,36 @@ internal sealed partial class ToolCallsService
             if (!part.TryGetProperty("receipts", out var receipts) || receipts.ValueKind != System.Text.Json.JsonValueKind.Array) continue;
             foreach (var r in receipts.EnumerateArray())
             {
+                if (list is { Count: >= maxReceipts }) break;
                 if (r.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
                 var displayPath = r.TryGetProperty("displayPath", out var dp) && dp.ValueKind == System.Text.Json.JsonValueKind.String ? dp.GetString() : null;
                 var kind = r.TryGetProperty("kind", out var kp) && kp.ValueKind == System.Text.Json.JsonValueKind.String ? kp.GetString() : null;
                 var status = r.TryGetProperty("status", out var sp) && sp.ValueKind == System.Text.Json.JsonValueKind.String ? sp.GetString() : null;
                 if (displayPath is null || kind is null || status is null) continue;
                 var reason = r.TryGetProperty("reason", out var rp) && rp.ValueKind == System.Text.Json.JsonValueKind.String ? rp.GetString() : null;
-                var bytes = r.TryGetProperty("bytes", out var bp) && bp.ValueKind == System.Text.Json.JsonValueKind.Number && bp.TryGetInt32(out var b) ? b : 0;
-                (list ??= []).Add(new(displayPath, kind, status, reason, bytes));
+                var bytes = r.TryGetProperty("bytes", out var bp) && bp.ValueKind == System.Text.Json.JsonValueKind.Number && bp.TryGetInt32(out var b) ? Math.Max(0, b) : 0;
+                (list ??= []).Add(new(
+                    SanitizeReceiptText(displayPath, 200),
+                    SanitizeReceiptText(kind, 40),
+                    SanitizeReceiptText(status, 40),
+                    reason is null ? null : SanitizeReceiptText(reason, 160),
+                    bytes));
             }
         }
 
         return list is { Count: > 0 } ? list : null;
+    }
+
+    private static string SanitizeReceiptText(string value, int maxLength)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0) return string.Empty;
+        if (CodeAlta.Core.Security.SecretTextScanner.ScanText(trimmed, []).Count > 0)
+        {
+            return "[redacted]";
+        }
+
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 
     private static SystemPromptResponse PromptRefused(string status) => new(status, null, null, null);

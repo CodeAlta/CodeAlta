@@ -29,7 +29,8 @@ public static partial class MemoryHygienePlanner
         "`suggest_promotion` (recommend promoting a stable repo-wide rule into AGENTS.md or .alta/rules/). " +
         "Never invent target_ids that were not listed. Never propose deleting user-confirmed memories unless clearly contradicted or obsolete. " +
         "If memories are already clean and healthy, return {\"proposals\":[]}. " +
-        "Respond ONLY with valid JSON: {\"proposals\":[{\"kind\":\"merge|update|normalize_date|archive_stale|suggest_promotion\",\"target_ids\":[\"id1\"],\"type\":\"user|feedback|project|reference\",\"name\":\"...\",\"description\":\"...\",\"body\":\"...\",\"rationale\":\"short reason\"}]}.";
+        "Mark purely mechanical cleanups (`normalize_date`, exact duplicate merges) as `review_tier\":\"routine\"` and judgment calls (`update`, `archive_stale`, `suggest_promotion`) as `review_tier\":\"needs_review\"`. " +
+        "Respond ONLY with valid JSON: {\"proposals\":[{\"kind\":\"merge|update|normalize_date|archive_stale|suggest_promotion\",\"target_ids\":[\"id1\"],\"type\":\"user|feedback|project|reference\",\"name\":\"...\",\"description\":\"...\",\"body\":\"...\",\"rationale\":\"short reason\",\"review_tier\":\"routine|needs_review\",\"review_reason\":\"short triage note\"}]}.";
 
     [GeneratedRegex(@"`([A-Za-z0-9_.\-/\\]+?\.[A-Za-z0-9]{1,8})`", RegexOptions.Compiled)]
     private static partial Regex BacktickedPathRegex();
@@ -208,11 +209,14 @@ public static partial class MemoryHygienePlanner
                 var rawBody = item.TryGetProperty("body", out var bp) && bp.ValueKind == JsonValueKind.String ? bp.GetString()?.Trim() : null;
                 var typeStr = item.TryGetProperty("type", out var typ) && typ.ValueKind == JsonValueKind.String ? typ.GetString() : null;
                 var rationale = item.TryGetProperty("rationale", out var rp) && rp.ValueKind == JsonValueKind.String ? rp.GetString()?.Trim() : null;
+                var tierStr = item.TryGetProperty("review_tier", out var rtp) && rtp.ValueKind == JsonValueKind.String ? rtp.GetString() : null;
+                var modelReviewReason = item.TryGetProperty("review_reason", out var rrp) && rrp.ValueKind == JsonValueKind.String ? rrp.GetString()?.Trim() : null;
                 rationale = string.IsNullOrWhiteSpace(rationale) ? "Proposed by memory hygiene check." : rationale;
                 if (rationale.Length > 240) rationale = rationale[..240].TrimEnd();
+                if (modelReviewReason is { Length: > 160 }) modelReviewReason = modelReviewReason[..160].TrimEnd();
 
-                // Scan rationale for secrets on EVERY proposal kind.
-                if (SecretTextScanner.ScanText(rationale, knownSecrets ?? []).Count > 0) continue;
+                // Scan rationale and review_reason for secrets on EVERY proposal kind.
+                if (SecretTextScanner.ScanText(rationale + "\n" + (modelReviewReason ?? string.Empty), knownSecrets ?? []).Count > 0) continue;
 
                 string? name = null;
                 string? desc = null;
@@ -230,10 +234,15 @@ public static partial class MemoryHygienePlanner
                 }
 
                 var targetRevisions = new Dictionary<string, string>(StringComparer.Ordinal);
+                var touchesUserOrigin = false;
                 foreach (var tid in targetIds)
                 {
-                    targetRevisions[tid] = activeById[tid].Revision;
+                    var rec = activeById[tid];
+                    targetRevisions[tid] = rec.Revision;
+                    if (rec.Origin == MemoryOrigin.User) touchesUserOrigin = true;
                 }
+
+                var (effectiveTier, effectiveReason) = ComputeProposalReviewTier(scope, kind, touchesUserOrigin, tierStr, modelReviewReason);
 
                 results.Add(new MemoryHygieneProposal(
                     Id: "hyg_" + Guid.NewGuid().ToString("N")[..10],
@@ -248,7 +257,9 @@ public static partial class MemoryHygienePlanner
                     Rationale: rationale,
                     CreatedAt: now,
                     Status: "pending",
-                    TargetRevisions: targetRevisions));
+                    TargetRevisions: targetRevisions,
+                    ReviewTier: effectiveTier,
+                    ReviewReason: effectiveReason));
             }
 
             return results;
@@ -257,6 +268,52 @@ public static partial class MemoryHygienePlanner
         {
             return [];
         }
+    }
+
+    private static (MemoryReviewTier Tier, string Reason) ComputeProposalReviewTier(
+        MemoryScope scope,
+        MemoryHygieneProposalKind kind,
+        bool touchesUserOrigin,
+        string? modelTierStr,
+        string? modelReason)
+    {
+        var modelFlagged = MemoryTaxonomy.TryParseReviewTier(modelTierStr, out var parsed) && parsed == MemoryReviewTier.NeedsReview;
+
+        if (scope != MemoryScope.Project)
+        {
+            return (MemoryReviewTier.NeedsReview, $"Affects cross-project {MemoryTaxonomy.FormatScope(scope)} scope.");
+        }
+
+        if (touchesUserOrigin)
+        {
+            return (MemoryReviewTier.NeedsReview, "Modifies or supersedes a user-authored memory.");
+        }
+
+        if (kind == MemoryHygieneProposalKind.ArchiveStale)
+        {
+            return (MemoryReviewTier.NeedsReview, "Moves memory to Trash; verify it is no longer needed.");
+        }
+
+        if (kind == MemoryHygieneProposalKind.SuggestPromotion)
+        {
+            return (MemoryReviewTier.NeedsReview, "Suggests editing repository instruction files.");
+        }
+
+        if (kind == MemoryHygieneProposalKind.Update)
+        {
+            return (MemoryReviewTier.NeedsReview, string.IsNullOrWhiteSpace(modelReason) ? "Rewrites existing memory content." : modelReason);
+        }
+
+        if (modelFlagged)
+        {
+            return (MemoryReviewTier.NeedsReview, string.IsNullOrWhiteSpace(modelReason) ? "Flagged for individual review." : modelReason);
+        }
+
+        // NormalizeDate or Merge of non-user project memories are routine mechanical cleanups.
+        var fallback = kind == MemoryHygieneProposalKind.NormalizeDate
+            ? "Mechanical relative-date normalization."
+            : "Consolidates overlapping agent-captured notes.";
+        return (MemoryReviewTier.Routine, string.IsNullOrWhiteSpace(modelReason) ? fallback : modelReason);
     }
 
     private static bool TryProbeContainedPathWithoutLinks(

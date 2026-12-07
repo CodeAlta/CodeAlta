@@ -50,6 +50,70 @@ public static partial class PromptMemoryHistory
         return mode is null && recalled == 0 ? null : new PromptMemoryNote(mode, recalled);
     }
 
+    /// <summary>
+    /// Removes host-injected memory and memory-recall <c>hostContext</c> items from a recorded <c>AgentInput</c>
+    /// details payload so recalled memory text never crosses the history wire projection.
+    /// </summary>
+    public static JsonElement? StripMemoryHostContext(JsonElement? details)
+    {
+        if (details is not { ValueKind: JsonValueKind.Object } root
+            || !root.TryGetProperty("items", out var items)
+            || items.ValueKind != JsonValueKind.Array)
+        {
+            return details;
+        }
+
+        var hasMemoryItem = false;
+        foreach (var item in items.EnumerateArray())
+        {
+            if (IsMemoryHostContextItem(item))
+            {
+                hasMemoryItem = true;
+                break;
+            }
+        }
+
+        if (!hasMemoryItem) return details;
+
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (prop.NameEquals("items"))
+                {
+                    writer.WritePropertyName("items");
+                    writer.WriteStartArray();
+                    foreach (var item in items.EnumerateArray())
+                    {
+                        if (!IsMemoryHostContextItem(item))
+                        {
+                            item.WriteTo(writer);
+                        }
+                    }
+
+                    writer.WriteEndArray();
+                }
+                else
+                {
+                    prop.WriteTo(writer);
+                }
+            }
+
+            writer.WriteEndObject();
+        }
+
+        using var doc = JsonDocument.Parse(buffer.ToArray());
+        return doc.RootElement.Clone();
+    }
+
+    private static bool IsMemoryHostContextItem(JsonElement item)
+        => item.ValueKind == JsonValueKind.Object
+            && item.TryGetProperty("$type", out var type) && type.ValueEquals("hostContext")
+            && item.TryGetProperty("kind", out var kind) && kind.ValueKind == JsonValueKind.String
+            && (kind.ValueEquals(ModeKind) || kind.ValueEquals(RecallKind));
+
     // The mode a note of a change names (MemoryPromptHelper.BuildModeChangeNote).
     [GeneratedRegex(@"Memory mode: (?<mode>read_write|read_only|off)\b", RegexOptions.CultureInvariant)]
     private static partial Regex ModeText();
