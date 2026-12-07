@@ -10,11 +10,11 @@ import { emphasisProperties } from "../timelineEmphasis/timelineEmphasis";
 import { useTimelineEmphasis } from "../timelineEmphasis/useTimelineEmphasis";
 import type { TimelineGroup } from "../toolGroups";
 import type { MessageKey } from "../localization";
-import { answerPreview, type SideQuestionEntry, type SideQuestions } from "./sideQuestions";
+import { answerPreview, type SideQuestionTurn, type SideQuestions } from "./sideQuestions";
 import "./sideQuestion.css";
 
 /** Use the same live rows and appearance settings as the session timeline, without journal actions. */
-function SideQuestionTimeline({ entry, sessionId }: { entry: SideQuestionEntry; sessionId: string }) {
+function SideQuestionTimeline({ entry, sessionId }: { entry: SideQuestionTurn; sessionId: string }) {
   const [emphasis] = useTimelineEmphasis();
   const isolation = useMemo(() => ({ sources: new Map(), echoImages: new Map(), canInspect: () => false, noop: () => {} }), []);
   const group = (kind: "User" | "Assistant", text: string): TimelineGroup => {
@@ -37,10 +37,25 @@ const failures: Readonly<Record<string, MessageKey>> = {
   invalid_request: "This question cannot be asked.",
 };
 
+/** A question of a thread, its answer, and what is said under them while it runs or when it did not end with an answer. */
+function SideQuestionTurnView({ turn, sessionId }: { turn: SideQuestionTurn; sessionId: string }) {
+  const { t } = useShellLanguage();
+  return <div className="side-question-turn" data-state={turn.state}>
+    <SideQuestionTimeline entry={turn} sessionId={sessionId} />
+    {/* Until the first words: then the card of the answer says that it streams. */}
+    {turn.state === "running" && !turn.answer && <p role="status" className="side-question-status"><ActivitySpinner size={14} />{t("Thinking…")}</p>}
+    {turn.state === "stopped" && <p role="status" className="side-question-status">{t("Question stopped.")}</p>}
+    {turn.state === "failed" && <p role="alert" className="side-question-status side-question-failure"><AppIcon name="warning" size={14} />
+      <span>{turn.failure && failures[turn.failure.status] ? t(failures[turn.failure.status])
+        : <>{t("The side question failed.")}{turn.failure?.message && <> {turn.failure.message}</>}</>}</span></p>}
+  </div>;
+}
+
 /**
- * A transient answer over this session's timeline; the composer and running turn remain in place. It fits what it shows,
- * up to half the timeline, until its edge is dragged; a field at its foot asks another question, and its list shows the
- * questions asked of the session, the latest first, with how long ago and how each ended.
+ * A transient side conversation over this session's timeline; the composer and running turn remain in place. It fits
+ * what it shows, up to half the timeline, until its edge is dragged; a field at its foot asks a follow-up in the thread
+ * it shows, New starts another thread, and its list shows the threads of the session, the latest first, with how long
+ * ago and how each ended.
  */
 export function SideQuestionPanel({ store, sessionId, active }: { store: SideQuestions; sessionId: string; active: boolean }) {
   const { t, locale } = useShellLanguage();
@@ -48,10 +63,19 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
   const [height, setHeight] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const panel = useRef<HTMLElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
   const grip = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; y: number; height: number } | null>(null);
   const view = useSyncExternalStore(store.subscribe, () => store.view(sessionId));
-  const visible = view.listing || view.shown !== null;
+  const visible = view.listing || view.composing || view.shown !== null;
+  const thread = view.shown === null ? undefined : view.threads.find(item => item.id === view.shown);
+  const turns = thread?.turns.length ?? 0;
+  // A new question of the thread shown, or another thread: the panel scrolls to where it starts.
+  useEffect(() => {
+    const last = body.current?.querySelector<HTMLElement>(".side-question-turn:last-child");
+    if (body.current && last) body.current.scrollTop = Math.max(0, last.offsetTop - body.current.offsetTop - 8);
+  }, [thread?.id, turns]);
   useEffect(() => {
     const stop = () => {
       const id = drag.current?.id;
@@ -83,14 +107,17 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }
+  const followsUp = thread !== undefined;
+  const canAsk = !followsUp || store.canFollowUp(sessionId, thread.id);
   function ask() {
     const question = draft.trim();
-    if (!question) return;
-    store.ask(sessionId, question);
+    if (!question || !canAsk) return;
+    if (followsUp) store.followUp(sessionId, thread.id, question);
+    else store.ask(sessionId, question);
     setDraft("");
   }
-  const entry = view.entries.find(item => item.id === view.shown);
-  const count = view.entries.length;
+  const count = view.threads.length;
+  const placeholder = t(followsUp ? "Follow up…" : count ? "Ask another side question…" : "Ask a side question…");
   return <section ref={panel} className="side-question" aria-label={t("Side question")} data-fit={height === null || undefined}
     style={height === null ? undefined : { height: `${height}%` }}>
     <div ref={grip} className="side-question-grip" role="separator" aria-label={t("Resize side question")} aria-orientation="horizontal"
@@ -117,40 +144,40 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
       <strong>{t(view.listing ? "Recent side questions" : "Side question")}</strong>
       {view.listing && count > 0 && <Tag minimal round>{count}</Tag>}
       <span className="side-question-hint">{t("Not added to the conversation")}</span>
-      {!view.listing && count > 1 && <Button className="side-question-recent" variant="minimal" size="small" icon={<AppIcon name="history" size={14} />}
+      {!view.composing && <Button className="side-question-new" variant="minimal" size="small" icon={<AppIcon name="plus" size={14} />}
+        title={t("New side question")} onClick={() => { store.compose(sessionId); field.current?.focus(); }}>{t("New thread")}</Button>}
+      {!view.listing && count > (followsUp ? 1 : 0) && <Button className="side-question-recent" variant="minimal" size="small" icon={<AppIcon name="history" size={14} />}
         title={t("Recent side questions")} onClick={() => store.list(sessionId)}>{t("Recent")}<Tag minimal round>{count}</Tag></Button>}
       <Button variant="minimal" size="small" icon={<AppIcon name="close" size={14} />} aria-label={t("Close")} title={t("Close (Esc)")} onClick={() => store.close(sessionId)} />
     </header>
-    <div className="side-question-body">
-      {view.listing ? count ? <ul className="side-question-list">{[...view.entries].reverse().map(item => {
-        const asked = sessionTime(item.askedAt, locale);
-        const preview = answerPreview(item.answer);
-        return <li key={item.id} data-state={item.state}><button type="button" onClick={() => store.show(sessionId, item.id)}>
-          <span className="side-question-row-head"><strong>{item.question}</strong><time dateTime={asked.dateTime} title={asked.title}>{asked.label}</time></span>
+    <div ref={body} className="side-question-body">
+      {view.listing ? count ? <ul className="side-question-list">{[...view.threads].reverse().map(item => {
+        const first = item.turns[0], latest = item.turns.at(-1)!;
+        const asked = sessionTime(latest.askedAt, locale);
+        const preview = answerPreview(latest.answer);
+        return <li key={item.id} data-state={latest.state}><button type="button" onClick={() => store.show(sessionId, item.id)}>
+          <span className="side-question-row-head"><strong>{first.question}</strong>
+            {item.turns.length > 1 && <Tag minimal round>{t("{count} turns", { count: item.turns.length })}</Tag>}
+            <time dateTime={asked.dateTime} title={asked.title}>{asked.label}</time></span>
           <span className="side-question-row-answer">
-            {item.state === "running" ? <><ActivitySpinner size={12} />{t("Thinking…")}</>
-              : item.state === "failed" ? <><AppIcon name="warning" size={12} />{t("Failed")}</>
-              : item.state === "stopped" && !preview ? t("Stopped")
+            {latest.state === "running" ? <><ActivitySpinner size={12} />{t("Thinking…")}</>
+              : latest.state === "failed" ? <><AppIcon name="warning" size={12} />{t("Failed")}</>
+              : latest.state === "stopped" && !preview ? t("Stopped")
               : preview}
           </span>
         </button></li>;
       })}</ul>
         : <div className="side-question-empty"><AppIcon name="chat" size={26} /><strong>{t("No side questions yet.")}</strong>
           <span>{t("Ask one below: the session goes on, and nothing is added to its conversation.")}</span></div>
-      : entry && <><SideQuestionTimeline entry={entry} sessionId={sessionId} />
-        {/* Until the first words: then the card of the answer says that it streams. */}
-        {entry.state === "running" && !entry.answer && <p role="status" className="side-question-status"><ActivitySpinner size={14} />{t("Thinking…")}</p>}
-        {entry.state === "stopped" && <p role="status" className="side-question-status">{t("Question stopped.")}</p>}
-        {entry.state === "failed" && <p role="alert" className="side-question-status side-question-failure"><AppIcon name="warning" size={14} />
-          <span>{entry.failure && failures[entry.failure.status] ? t(failures[entry.failure.status])
-            : <>{t("The side question failed.")}{entry.failure?.message && <> {entry.failure.message}</>}</>}</span></p>}
-      </>}
+      : thread ? thread.turns.map(turn => <SideQuestionTurnView key={turn.id} turn={turn} sessionId={sessionId} />)
+      : <div className="side-question-empty"><AppIcon name="chat" size={26} /><strong>{t("New side question")}</strong>
+        <span>{t("Ask one below: the session goes on, and nothing is added to its conversation.")}</span></div>}
     </div>
-    {/* Another question, without going back to the prompt: the panel stays, and the answer replaces the one shown. */}
+    {/* A follow-up in the thread shown, sent once its latest answer has come, or the first question of a thread: the panel stays. */}
     <form className="side-question-ask" onSubmit={event => { event.preventDefault(); ask(); }}>
-      <InputGroup size="small" value={draft} onValueChange={setDraft} maxLength={16_384} aria-label={t(count ? "Ask another side question…" : "Ask a side question…")}
-        placeholder={t(count ? "Ask another side question…" : "Ask a side question…")} leftIcon={<AppIcon name="chat" size={14} className="bp6-icon" />} />
-      <Button type="submit" size="small" intent="primary" icon={<AppIcon name="send" size={14} />} disabled={!draft.trim()} aria-label={t("Ask")} title={t("Ask")} />
+      <InputGroup inputRef={field} size="small" value={draft} onValueChange={setDraft} maxLength={16_384} aria-label={placeholder}
+        placeholder={placeholder} leftIcon={<AppIcon name="chat" size={14} className="bp6-icon" />} />
+      <Button type="submit" size="small" intent="primary" icon={<AppIcon name="send" size={14} />} disabled={!draft.trim() || !canAsk} aria-label={t("Ask")} title={t("Ask")} />
     </form>
   </section>;
 }

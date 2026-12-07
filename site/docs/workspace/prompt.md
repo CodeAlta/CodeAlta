@@ -34,10 +34,11 @@ Queued prompts can be edited, repeated, sent at once to steer, or deleted. When 
 In CodeAlta Desktop, a side question asks the model of the session about it while the session goes on. The question and its answer are not added to the conversation.
 
 - Click the speech bubbles beside the microphone, or choose **Side question** (`/ask`) in the commands, then type the question after `/ask` and press `Enter`. A prompt already typed is asked as it is.
-- The answer appears above the prompt. Ask another one in the field at its foot. Drag its top edge to change its height; double-click it to fit the answer again. `Esc` closes it, and stops an answer still coming.
-- The number on the speech bubbles counts the questions of the session: click them, or send `/ask` alone, for the list of recent questions, with when each was asked and the start of its answer.
+- The answer appears above the prompt and starts a thread. **Follow up…** at its foot asks another question in that thread once the answer has come: the model answers with the earlier questions and answers of the thread in view, and with the conversation of the session as it is now. **New thread** starts another one, and so does `/ask` with a question in the prompt. A thread holds up to 20 questions.
+- Drag the top edge of the panel to change its height; double-click it to fit the answer again. `Esc` closes it, and stops an answer still coming.
+- The number on the speech bubbles counts the threads of the session: click them, or send `/ask` alone, for the list of recent threads, with the first question of each, how many questions it holds, when it was last asked and the start of its latest answer. Click one to go on with it.
 
-These answers stay in the window until it closes. Every provider answers them, those that run their own agent included (Claude Code, Codex CLI, ACP agents): the question goes to the model of the session without tools, and the provider keeps no trace of it.
+These threads stay in the window until it closes. Every provider answers them, those that run their own agent included (Claude Code, Codex CLI, ACP agents): the question goes to the model of the session without tools, and the provider keeps no trace of it.
 
 ### Shell commands
 

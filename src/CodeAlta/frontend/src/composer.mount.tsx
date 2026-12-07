@@ -82,11 +82,15 @@ const compaction = createCompactionSubmissions(async (request): Promise<SessionA
   return { status: "accepted", epoch: request.expectedEpoch, receipt };
 });
 
-const sideQuestions = createSideQuestions(async (_session, question, signal) => (async function* () {
+const sideQuestions = createSideQuestions(async (_session, question, thread, signal) => (async function* () {
   // A provider that runs an agent of its own answers no side question: the host says so by its status.
   if (question === "unsupported?") { yield { kind: "error", status: "unsupported", value: "The provider 'fixture' runs an agent of its own." }; return; }
+  // A follow-up says how many earlier answered turns it was asked with.
+  if (thread.length) { yield { kind: "done", value: `Follow-up to ${question} with ${thread.length} earlier turns` }; return; }
   yield { kind: "text", value: "Answer to " + question + "\n\n### Details\n\n- one\n- two\n\n```ts\nconst n = 1;\n```" };
-  await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+  // The first question runs until it is stopped; the others are answered, so that they take a follow-up.
+  if (question === "why?") await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+  else yield { kind: "done", value: "" };
 })());
 // The host runs a command in the folder of the session: it says where, what it wrote, and its exit code.
 const shellCommands = createShellCommands(async (_session, command) => (async function* () {
@@ -192,7 +196,7 @@ const props = {
 // The composer with the side questions of its session, as the shell gives them: their count on its button, which shows them.
 function Composer(composer: ComponentProps<typeof OwnedSessionPanel>) {
   const view = useSyncExternalStore(sideQuestions.subscribe, () => sideQuestions.view(sessionId));
-  return createElement(OwnedSessionPanel, { ...composer, sideQuestionCount: view.entries.length,
+  return createElement(OwnedSessionPanel, { ...composer, sideQuestionCount: view.threads.length,
     onSideQuestions: () => { if (sideQuestions.isOpen(sessionId)) sideQuestions.close(sessionId); else sideQuestions.list(sessionId); } });
 }
 // The workspace of the session: the panels over its timeline, among them the slot where the composer shows its shell commands.

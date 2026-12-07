@@ -10,18 +10,21 @@
 .side-question > header > .side-question-hint { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .side-question-recent .bp6-tag { margin-left: 6px; min-height: 16px; padding: 0 6px; }
 .side-question-body { flex: 1 1 auto; overflow: auto; min-height: 0; padding: 12px 16px; line-height: 1.5; }
+/* The questions of a thread, one after another. */
+.side-question-turn + .side-question-turn { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 /* What is said under the cards (thinking, stopped, failed) starts where they start. */
 .side-question-status { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; padding-inline: var(--side-question-inset, 16px); color: var(--muted); }
 .side-question-failure { align-items: flex-start; color: var(--red); }
 .side-question-failure > svg { flex: none; margin-top: 4px; }
 
-/* The questions asked of the session, the latest first: the question, how long ago, and the start of its answer. */
+/* The threads of the session, the latest first: the first question, how many turns, how long ago, and the start of the latest answer. */
 .side-question-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .side-question-list > li > button { display: grid; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: inherit; text-align: start; cursor: pointer; }
 .side-question-list > li > button:hover { background: var(--panel-2); }
 .side-question-list > li > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .side-question-row-head { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
 .side-question-row-head > strong { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.side-question-row-head > .bp6-tag { flex: none; }
 .side-question-row-head > time { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .side-question-row-answer { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
 .side-question-list > li[data-state="failed"] .side-question-row-answer { color: var(--red); }

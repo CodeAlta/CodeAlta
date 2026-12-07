@@ -14,15 +14,16 @@ namespace CodeAlta.Desktop.Rpc;
 internal sealed class SideQuestionService
 {
     internal const int MaximumQuestionLength = 16_384;
-    private readonly Func<string, string, Func<string, CancellationToken, ValueTask>, CancellationToken, Task<string>> _ask;
+    internal const int MaximumThreadTurns = 20;
+    private readonly Func<string, IReadOnlyList<(string Question, string Answer)>, string, Func<string, CancellationToken, ValueTask>, CancellationToken, Task<string>> _ask;
     private readonly string _epoch;
 
     /// <summary>Creates the service on the runtime of the sessions.</summary>
     internal SideQuestionService(SessionRuntimeService runtime, string epoch)
         : this((runtime ?? throw new ArgumentNullException(nameof(runtime))).AskSideQuestionAsync, epoch) { }
 
-    /// <summary>Creates the service on what answers: the session, the question, what receives the text as it streams.</summary>
-    internal SideQuestionService(Func<string, string, Func<string, CancellationToken, ValueTask>, CancellationToken, Task<string>> ask, string epoch)
+    /// <summary>Creates the service on what answers: the session, the earlier turns of the thread, the question, what receives the text as it streams.</summary>
+    internal SideQuestionService(Func<string, IReadOnlyList<(string Question, string Answer)>, string, Func<string, CancellationToken, ValueTask>, CancellationToken, Task<string>> ask, string epoch)
     {
         ArgumentNullException.ThrowIfNull(ask);
         ArgumentException.ThrowIfNullOrWhiteSpace(epoch);
@@ -31,8 +32,8 @@ internal sealed class SideQuestionService
     }
 
     /// <summary>
-    /// Asks a question and streams its answer: <c>text</c> events as it is written, then <c>done</c> with the whole answer,
-    /// or one <c>error</c>. Closing the stream stops the request.
+    /// Asks a question, with the earlier turns of its side thread if it follows up, and streams its answer: <c>text</c>
+    /// events as it is written, then <c>done</c> with the whole answer, or one <c>error</c>. Closing the stream stops the request.
     /// </summary>
     [NeoRpcMethod("ask")]
     public NeoRpcChannel<SideQuestionEvent> Ask(SideQuestionRequest request, CancellationToken cancellationToken)
@@ -41,7 +42,7 @@ internal sealed class SideQuestionService
     internal async IAsyncEnumerable<SideQuestionEvent> AskAsync(SideQuestionRequest? request, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         if (request is null || string.IsNullOrWhiteSpace(request.SessionId) || request.SessionId.Length > 256
-            || string.IsNullOrWhiteSpace(request.Question) || request.Question.Length > MaximumQuestionLength)
+            || string.IsNullOrWhiteSpace(request.Question) || request.Question.Length > MaximumQuestionLength || !IsValid(request.Thread))
         {
             yield return SideQuestionEvent.Error("invalid_request", null);
             yield break;
@@ -59,7 +60,8 @@ internal sealed class SideQuestionService
             FullMode = BoundedChannelFullMode.Wait,
         });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var work = RunAsync(request.SessionId, request.Question, events.Writer, stop.Token);
+        var thread = request.Thread is null ? [] : request.Thread.Select(static turn => (turn.Question.Trim(), turn.Answer)).ToArray();
+        var work = RunAsync(request.SessionId, thread, request.Question, events.Writer, stop.Token);
         try
         {
             await foreach (var @event in events.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -73,14 +75,21 @@ internal sealed class SideQuestionService
         }
     }
 
-    private async Task RunAsync(string sessionId, string question, ChannelWriter<SideQuestionEvent> events, CancellationToken cancellationToken)
+    // At most 20 turns, each with a question and an answer that fit the length of a question.
+    private static bool IsValid(IReadOnlyList<SideQuestionTurn?>? thread)
+        => thread is null || thread.Count <= MaximumThreadTurns && thread.All(static turn => turn is not null
+            && !string.IsNullOrWhiteSpace(turn.Question) && turn.Question.Length <= MaximumQuestionLength
+            && turn.Answer is not null && turn.Answer.Length <= MaximumQuestionLength);
+
+    private async Task RunAsync(string sessionId, IReadOnlyList<(string Question, string Answer)> thread, string question,
+        ChannelWriter<SideQuestionEvent> events, CancellationToken cancellationToken)
     {
         try
         {
             SideQuestionEvent? terminal;
             try
             {
-                var answer = await _ask(sessionId, question.Trim(),
+                var answer = await _ask(sessionId, thread, question.Trim(),
                     (text, _) => events.WriteAsync(SideQuestionEvent.Text(text), cancellationToken), cancellationToken).ConfigureAwait(false);
                 terminal = SideQuestionEvent.Done(answer);
             }
@@ -99,7 +108,13 @@ internal sealed class SideQuestionService
     }
 }
 
-internal sealed record SideQuestionRequest(string ExpectedHostEpoch, string SessionId, string Question);
+/// <summary>A side question about a session.</summary>
+/// <param name="Thread">The earlier turns of its side thread, the oldest first, when it follows up; null or empty for a new thread.</param>
+internal sealed record SideQuestionRequest(string ExpectedHostEpoch, string SessionId, string Question,
+    IReadOnlyList<SideQuestionTurn>? Thread = null);
+
+/// <summary>An earlier turn of a side thread: its question and the answer it got.</summary>
+internal sealed record SideQuestionTurn(string Question, string Answer);
 
 /// <summary>An event of the answer of a side question.</summary>
 /// <param name="Kind"><c>text</c> (a part of the answer as it streams), <c>done</c> (the whole answer) or <c>error</c>.</param>

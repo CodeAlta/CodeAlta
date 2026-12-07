@@ -3936,10 +3936,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const currentHostEpoch = useRef(status?.hostEpoch);
   currentHostEpoch.current = status?.hostEpoch;
   // Answers are held only by this window, not by the session, its journal, or a project.
-  const [sideQuestions] = useState(() => createSideQuestions((sessionId, question, signal) => {
+  const [sideQuestions] = useState(() => createSideQuestions((sessionId, question, thread, signal) => {
     const epoch = currentHostEpoch.current;
     if (!epoch) throw new Error("Host unavailable");
-    return sideQuestionApi.ask({ expectedHostEpoch: epoch, sessionId, question }, { signal });
+    return sideQuestionApi.ask({ expectedHostEpoch: epoch, sessionId, question, thread: thread.length ? [...thread] : null }, { signal });
   }));
   useEffect(() => () => sideQuestions.dispose(), [sideQuestions]);
   // The commands of the prompt (`!`) are held by this window too; closing it ends those that run.
@@ -8803,7 +8803,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
                 projectId: selectedProjectId, expectedProjectPath: selectedProjectId === null ? null : session.workspacePath } : null}
               onOpenCatalog={onOpenCatalog} onOpenDocumentation={onOpenDocumentation} timelineNotices={timelineNotices} liveState={ownedSession ? live : null} inputLifetime={infoLifetime} remindersTrigger={remindersTrigger} compactTrigger={compactTrigger} infoControl={infoControl} projectId={selectedProjectId} onOpenReminders={() => onOpenReminders(session.id, status.hostEpoch!, selectedProjectId)} onOpenHelp={onOpenHelp} onOpenCommands={onOpenCommands}
               onSideQuestion={ownedSession && !session.machineId ? question => { shellCommands.close(session.id); if (question) sideQuestions.ask(session.id, question); else sideQuestions.list(session.id); } : undefined}
-              sideQuestionCount={sideQuestionView.entries.length}
+              sideQuestionCount={sideQuestionView.threads.length}
               onSideQuestions={() => { if (sideQuestions.isOpen(session.id)) sideQuestions.close(session.id); else { shellCommands.close(session.id); sideQuestions.list(session.id); } }}
               shellCommands={ownedSession && !session.machineId && !inCloud(session) ? shellCommands : undefined} shellSlot={shellSlot}
               onShellPanel={() => sideQuestions.close(session.id)}

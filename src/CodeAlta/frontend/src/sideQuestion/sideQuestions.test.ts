@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { answerPreview, createSideQuestions, parseSideQuestion, type SideQuestionEvent } from "./sideQuestions";
+import { answerPreview, createSideQuestions, parseSideQuestion, type SideQuestionEvent, type SideQuestionPrior, type SideQuestions } from "./sideQuestions";
+
+const first = (store: SideQuestions, session: string, thread = 0) => store.view(session).threads[thread]?.turns[0];
 
 test("only /ask at the beginning is a side question, with or without a question", () => {
   assert.equal(parseSideQuestion("/ask"), "");
@@ -25,12 +27,12 @@ test("answers stream separately by session, can be reopened and never call the h
       yield { kind: "done", value: "hello world" };
     })();
   });
-  const done = new Promise<void>(resolve => store.subscribe(() => { if (store.view("a").entries[0]?.state === "done") resolve(); }));
+  const done = new Promise<void>(resolve => store.subscribe(() => { if (first(store, "a")?.state === "done") resolve(); }));
   const id = store.ask("a", " why? ")!;
-  assert.ok(!Number.isNaN(Date.parse(store.view("a").entries[0].askedAt)), "when it was asked, for the list");
+  assert.ok(!Number.isNaN(Date.parse(first(store, "a").askedAt)), "when it was asked, for the list");
   await done;
-  assert.equal(store.view("a").entries[0].answer, "hello world");
-  assert.deepEqual(store.view("b").entries, []);
+  assert.equal(first(store, "a").answer, "hello world");
+  assert.deepEqual(store.view("b").threads, []);
   store.close("a");
   store.list("a");
   store.show("a", id);
@@ -40,7 +42,7 @@ test("answers stream separately by session, can be reopened and never call the h
 
 test("closing or replacing a running answer aborts it and keeps its partial answer", async () => {
   const signals: AbortSignal[] = [];
-  const store = createSideQuestions(async (_session, _question, signal) => {
+  const store = createSideQuestions(async (_session, _question, _thread, signal) => {
     signals.push(signal);
     return (async function* (): AsyncGenerator<SideQuestionEvent> {
       yield { kind: "text", value: "partial" };
@@ -48,28 +50,28 @@ test("closing or replacing a running answer aborts it and keeps its partial answ
       yield { kind: "done", value: "too late" };
     })();
   });
-  const partial = new Promise<void>(resolve => store.subscribe(() => { if (store.view("a").entries[0]?.answer) resolve(); }));
+  const partial = new Promise<void>(resolve => store.subscribe(() => { if (first(store, "a")?.answer) resolve(); }));
   store.ask("a", "first");
   await partial;
   store.ask("a", "second");
   assert.equal(signals[0].aborted, true);
-  assert.equal(store.view("a").entries[0].state, "stopped");
+  assert.equal(first(store, "a").state, "stopped");
   store.close("a");
   assert.equal(signals[1].aborted, true);
-  assert.equal(store.view("a").entries[1].state, "stopped");
+  assert.equal(first(store, "a", 1).state, "stopped");
   await Promise.resolve();
-  assert.equal(store.view("a").entries[0].answer, "partial");
+  assert.equal(first(store, "a").answer, "partial");
 });
 
 test("closing from a change listener stops the request before it starts", () => {
   const signals: AbortSignal[] = [];
-  const store = createSideQuestions(async (_session, _question, signal) => {
+  const store = createSideQuestions(async (_session, _question, _thread, signal) => {
     signals.push(signal);
     return (async function* (): AsyncGenerator<SideQuestionEvent> {})();
   });
   store.subscribe(() => { if (store.view("a").shown !== null) store.close("a"); });
   store.ask("a", "hello");
-  assert.equal(store.view("a").entries[0].state, "stopped");
+  assert.equal(first(store, "a").state, "stopped");
   assert.ok(signals.length === 0 || signals[0].aborted);
 });
 
@@ -77,12 +79,85 @@ test("the cache is bounded per session and errors stay visible", async () => {
   const store = createSideQuestions(async () => (async function* (): AsyncGenerator<SideQuestionEvent> {
     yield { kind: "error", status: "unsupported", value: "Provider cannot answer" };
   })(), 2);
-  const failed = new Promise<void>(resolve => store.subscribe(() => { if (store.view("a").entries.at(-1)?.state === "failed") resolve(); }));
+  const failed = new Promise<void>(resolve => store.subscribe(() => { if (first(store, "a")?.state === "failed") resolve(); }));
   store.ask("a", "one");
   await failed;
-  assert.equal(store.view("a").entries[0].failure?.status, "unsupported");
+  assert.equal(first(store, "a").failure?.status, "unsupported");
   store.ask("a", "two");
   store.ask("a", "three");
-  assert.deepEqual(store.view("a").entries.map(entry => entry.question), ["two", "three"]);
+  assert.deepEqual(store.view("a").threads.map(thread => thread.turns[0].question), ["two", "three"]);
   store.dispose();
+});
+
+// A host that answers each question at once, or holds the answers of the questions it is told to, until they are stopped.
+function threadHost(held: (question: string) => boolean = () => false) {
+  const calls: { question: string; thread: readonly SideQuestionPrior[]; signal: AbortSignal }[] = [];
+  const store = createSideQuestions(async (_session, question, thread, signal) => {
+    calls.push({ question, thread, signal });
+    return (async function* (): AsyncGenerator<SideQuestionEvent> {
+      if (question === "fails") { yield { kind: "error", status: "failed", value: null }; return; }
+      yield { kind: "text", value: "answer to " + question };
+      if (held(question)) { await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true })); return; }
+      yield { kind: "done", value: "" };
+    })();
+  }, 50, 3);
+  const settled = (threadId: number) => new Promise<void>(resolve => {
+    const check = () => { if (store.view("a").threads.find(thread => thread.id === threadId)?.turns.at(-1)?.state !== "running") { stopListening(); resolve(); } };
+    const stopListening = store.subscribe(check);
+    check();
+  });
+  return { calls, store, settled };
+}
+
+test("a follow-up joins its thread with only the earlier answered turns", async () => {
+  const { calls, store, settled } = threadHost(question => question === "held");
+  const id = store.ask("a", "first")!;
+  await settled(id);
+  store.followUp("a", id, "fails");
+  await settled(id);
+  store.followUp("a", id, "held");
+  store.list("a");
+  assert.equal(calls.at(-1)!.signal.aborted, true, "the list stops the question that runs in the thread shown");
+  store.show("a", id);
+  assert.equal(store.followUp("a", id, "third"), null, "a thread holds at most its turn limit");
+  const view = store.view("a");
+  assert.equal(view.threads.length, 1);
+  assert.deepEqual(view.threads[0].turns.map(turn => [turn.question, turn.state]), [["first", "done"], ["fails", "failed"], ["held", "stopped"]]);
+  assert.deepEqual(calls.map(call => [call.question, call.thread]), [
+    ["first", []],
+    ["fails", [{ question: "first", answer: "answer to first" }]],
+    ["held", [{ question: "first", answer: "answer to first" }]],
+  ]);
+});
+
+test("a follow-up waits for the latest answer of its thread", async () => {
+  const { calls, store, settled } = threadHost(question => question === "held");
+  const id = store.ask("a", "held")!;
+  assert.equal(store.canFollowUp("a", id), false);
+  assert.equal(store.followUp("a", id, "too soon"), null);
+  assert.equal(calls.length, 1);
+  store.close("a");
+  assert.equal(calls[0].signal.aborted, true, "closing the panel stops the question that runs");
+  await settled(id);
+  assert.equal(store.canFollowUp("a", id), true, "a stopped answer no longer runs");
+  assert.equal(store.view("a").shown, null);
+});
+
+test("the list holds threads, the latest asked last, and a new thread starts empty", async () => {
+  const { store, settled } = threadHost();
+  const one = store.ask("a", "one")!;
+  await settled(one);
+  const two = store.ask("a", "two")!;
+  await settled(two);
+  store.show("a", one);
+  store.followUp("a", one, "one more");
+  await settled(one);
+  assert.deepEqual(store.view("a").threads.map(thread => [thread.turns[0].question, thread.turns.length]), [["two", 1], ["one", 2]]);
+  store.compose("a");
+  assert.equal(store.isOpen("a"), true);
+  assert.deepEqual([store.view("a").shown, store.view("a").listing, store.view("a").composing], [null, false, true]);
+  const three = store.ask("a", "three")!;
+  assert.equal(store.view("a").shown, three);
+  assert.equal(store.view("a").composing, false);
+  assert.equal(store.view("a").threads.length, 3);
 });

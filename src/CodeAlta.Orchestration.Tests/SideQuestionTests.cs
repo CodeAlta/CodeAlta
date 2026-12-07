@@ -26,6 +26,51 @@ public sealed class SideQuestionTests
     }
 
     [TestMethod]
+    public async Task Thread_GoesInTheOnePromptInOrder_AndNoThreadKeepsThePromptAsBefore()
+    {
+        var runtime = new StreamingProvider();
+        var registry = new ModelProviderRegistry();
+        registry.RegisterOrReplace(runtime.Descriptor, () => runtime);
+        await using var hub = new AgentHub(registry, Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+        AgentConversationMessage[] conversation = [new(AgentConversationRole.User, [new AgentMessagePart.Text("context")])];
+
+        await hub.AskSideQuestionAsync("streaming", "chosen", null, Environment.CurrentDirectory, conversation,
+            [("first?", "one"), ("second?", "two")], " third? ", static (_, _) => ValueTask.CompletedTask, CancellationToken.None);
+        Assert.IsNotNull(runtime.Request);
+        var message = runtime.Request.Conversation.Single();
+        Assert.AreEqual(AgentConversationRole.User, message.Role);
+        Assert.AreEqual(
+            "<session_transcript>\n### User\ncontext\n</session_transcript>\n\n<side_thread>\nSide question: first?\nAnswer: one\n\n"
+            + "Side question: second?\nAnswer: two\n</side_thread>\n\nSide question: third?",
+            ((AgentMessagePart.Text)message.Parts.Single()).Value.ReplaceLineEndings("\n"));
+
+        await hub.AskSideQuestionAsync("streaming", "chosen", null, Environment.CurrentDirectory, conversation, "question",
+            static (_, _) => ValueTask.CompletedTask, CancellationToken.None);
+        Assert.AreEqual("<session_transcript>\n### User\ncontext\n</session_transcript>\n\nSide question: question",
+            ((AgentMessagePart.Text)runtime.Request.Conversation.Single().Parts.Single()).Value.ReplaceLineEndings("\n"));
+    }
+
+    [TestMethod]
+    public void Thread_OverBudget_DropsItsOldestTurnsFirst()
+    {
+        (string, string)[] turns = [("oldest", new string('a', 100)), ("middle", "short"), ("newest", "latest answer")];
+        var all = SideQuestionTranscript.Thread(turns, 10_000);
+        StringAssert.StartsWith(all, "Side question: oldest");
+        StringAssert.EndsWith(all, "Side question: newest\nAnswer: latest answer");
+
+        var cut = SideQuestionTranscript.Thread(turns, 120);
+        Assert.IsTrue(cut.Length <= 120, $"length {cut.Length}");
+        Assert.IsFalse(cut.Contains("oldest", StringComparison.Ordinal));
+        StringAssert.StartsWith(cut, "[earlier side questions omitted]");
+        StringAssert.Contains(cut, "Side question: middle");
+        StringAssert.EndsWith(cut, "latest answer");
+
+        var tiny = SideQuestionTranscript.Thread(turns, 10);
+        Assert.IsTrue(tiny.Length <= 10);
+        StringAssert.EndsWith(tiny, "answer");
+    }
+
+    [TestMethod]
     public async Task ProviderTurn_StreamsOnlyAssistantTextAndReturnsTheFinalAnswer()
     {
         var runtime = new StreamingProvider();

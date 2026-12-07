@@ -23,13 +23,28 @@ public sealed partial class SessionRuntimeService
     /// <exception cref="IOException">The journal cannot be read.</exception>
     /// <exception cref="ObjectDisposedException">The runtime has closed.</exception>
     /// <exception cref="OperationCanceledException">The request was stopped.</exception>
-    public async Task<string> AskSideQuestionAsync(string sessionId, string question, Func<string, CancellationToken, ValueTask> onText,
+    public Task<string> AskSideQuestionAsync(string sessionId, string question, Func<string, CancellationToken, ValueTask> onText,
         CancellationToken cancellationToken = default)
+        => AskSideQuestionAsync(sessionId, [], question, onText, cancellationToken);
+
+    /// <summary>
+    /// Answers a follow-up of a side thread about a session as <see cref="AskSideQuestionAsync(string, string, Func{string, CancellationToken, ValueTask}, CancellationToken)"/>
+    /// does, with the earlier turns of the thread in view. The conversation of the session is read again for each turn.
+    /// </summary>
+    /// <param name="sessionId">The session the question is about.</param>
+    /// <param name="thread">The earlier questions of the thread and their answers, the oldest first; empty for a new thread.</param>
+    /// <param name="question">The question.</param>
+    /// <param name="onText">Receives the text of the answer as it streams.</param>
+    /// <param name="cancellationToken">Stops the request.</param>
+    /// <returns>The whole answer.</returns>
+    public async Task<string> AskSideQuestionAsync(string sessionId, IReadOnlyList<(string Question, string Answer)> thread, string question,
+        Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentNullException.ThrowIfNull(thread);
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         ArgumentNullException.ThrowIfNull(onText);
-        return await AdmitAsync(() => AskSideQuestionBodyAsync(sessionId, question, onText, cancellationToken), cancellationToken)
+        return await AdmitAsync(() => AskSideQuestionBodyAsync(sessionId, thread, question, onText, cancellationToken), cancellationToken)
             .WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -114,8 +129,8 @@ public sealed partial class SessionRuntimeService
         }
     }
 
-    private async Task<string> AskSideQuestionBodyAsync(string sessionId, string question, Func<string, CancellationToken, ValueTask> onText,
-        CancellationToken cancellationToken)
+    private async Task<string> AskSideQuestionBodyAsync(string sessionId, IReadOnlyList<(string Question, string Answer)> thread, string question,
+        Func<string, CancellationToken, ValueTask> onText, CancellationToken cancellationToken)
     {
         var session = await TryGetResumableSessionAsync(sessionId, cancellationToken).ConfigureAwait(false)
             ?? throw new KeyNotFoundException($"No session '{sessionId}'.");
@@ -129,7 +144,7 @@ public sealed partial class SessionRuntimeService
             ?? throw new IOException($"The history of session '{sessionId}' could not be read.", historyError);
         var conversation = AgentSession.ReadConversation(history);
         var folder = string.IsNullOrWhiteSpace(session.WorktreeDirectory) ? session.WorkingDirectory : session.WorktreeDirectory;
-        return await _agentHub.AskSideQuestionAsync(providerKey, session.ModelId, session.ReasoningEffort, folder, conversation, question,
+        return await _agentHub.AskSideQuestionAsync(providerKey, session.ModelId, session.ReasoningEffort, folder, conversation, thread, question,
             onText, cancellationToken).ConfigureAwait(false);
     }
 }
