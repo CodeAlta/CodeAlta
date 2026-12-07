@@ -46,10 +46,16 @@ public sealed class PortOwnersTests
         var listeners = PortListeners.ParseLsof(LsofOutput.ReplaceLineEndings("\n"));
         CollectionAssert.AreEqual(new[]
         {
-            new PortListener(662, "*", 59351), new PortListener(10196, "127.0.0.1", 8780), new PortListener(18445, "[::1]", 42050),
-            new PortListener(25722, "127.0.0.1", 9741), new PortListener(25722, "[::1]", 9741), new PortListener(30228, "*", 9500),
+            // A socket of all the addresses has the family of its type.
+            new PortListener(662, "0.0.0.0", 59351), new PortListener(662, "[::]", 59351), new PortListener(10196, "127.0.0.1", 8780), new PortListener(18445, "[::1]", 42050),
+            new PortListener(25722, "127.0.0.1", 9741), new PortListener(25722, "[::1]", 9741), new PortListener(30228, "[::]", 9500),
             new PortListener(31000, "192.168.1.20", 5173),
         }, listeners.ToArray());
+        // Without the type, it is all the addresses of a family that is not told.
+        CollectionAssert.AreEqual(new[] { new PortListener(7, "*", 3000) }, PortListeners.ParseLsof("p7\nn*:3000\n").ToArray());
+        Assert.IsTrue(PortListeners.IsAt("*", System.Net.IPAddress.Any) && PortListeners.IsAt("*", System.Net.IPAddress.IPv6Any) && !PortListeners.IsAt("*", System.Net.IPAddress.Loopback));
+        Assert.IsTrue(PortListeners.IsAt("0.0.0.0", System.Net.IPAddress.Any) && !PortListeners.IsAt("0.0.0.0", System.Net.IPAddress.IPv6Any));
+        Assert.IsTrue(PortListeners.IsAt("[::1]", System.Net.IPAddress.IPv6Loopback) && !PortListeners.IsAt("[::1]", System.Net.IPAddress.Loopback) && !PortListeners.IsAt("nothing", System.Net.IPAddress.Loopback));
         Assert.IsNull(PortListeners.SplitAddress("*:x"));
         Assert.IsNull(PortListeners.SplitAddress("127.0.0.1:0"));
         Assert.AreEqual(("[::]", 3000), PortListeners.SplitAddress("[::]:3000"));

@@ -201,11 +201,15 @@ without those of its connection; it is answered at once, and the answer of the a
 (status and headers), `preview.web.chunk` (parts of at most 64 KiB, base64) and `preview.web.end`, with an error and no head
 when the app did not answer. A request body follows the request as `preview.web.body` calls, each answered when the app took
 it. The machine sends at most 16 parts beyond those the caller said it read (`preview.web.ack`), so that an answer is sent no
-faster than it is read; `preview.http.cancel` stops a request. The machine asks the address the session showed and nothing
-else: the caller names a preview and a path. It follows no redirect, keeps no cookie, and checks before a request that a
-running job of the session still serves the port (the listening process descends from the shell of the job), which another
-program may have taken since. A sandboxed session shows no web app. The computer that asked listens on a port of its own
-loopback per app, the port of the app when it is free, and refuses a page of a site and a WebSocket.
+faster than it is read; `preview.http.cancel` stops a request, and so do the end of its channel and the caller losing sight
+of the session (looked at every two seconds while a request runs). The machine asks the address the session showed and
+nothing else: the caller names a preview and a path. It follows no redirect and keeps no cookie. It connects to the loopback
+itself and keeps a connection only when, once it is made, a running job of the session serves that address: the listening
+process descends from the shell of the job, and the system counts no socket there it names no process for. A connection
+serves one preview. A long body, or one of a length that is not told, is sent once the server said it takes it
+(`Expect: 100-continue`). A sandboxed session shows no web app. The computer that asked listens on a port of its own
+loopback per app, the port of the app when it is free; it answers a request of the loopback that names it as its host,
+refuses a page of a site and a WebSocket, and ends a request whose server stays quiet for two minutes.
 
 They map onto what the desktop's RPC services already call (owned commands, the display projection, history
 windows, asks, permissions, jobs); the node API is that surface, made remote, plus moves and readiness.

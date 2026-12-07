@@ -30,7 +30,7 @@ public static class PortListeners
             return table is null ? [] : [.. ParseNetstat(table).Where(item => port is null || item.Port == port)];
         }
 
-        string[] arguments = port is { } one ? ["-nP", $"-iTCP:{one.ToString(CultureInfo.InvariantCulture)}", "-sTCP:LISTEN", "-Fpn"] : ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"];
+        string[] arguments = port is { } one ? ["-nP", $"-iTCP:{one.ToString(CultureInfo.InvariantCulture)}", "-sTCP:LISTEN", "-Fpnt"] : ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpnt"];
         var listening = await ProcessOutput.ReadAsync("lsof", arguments, Timeout, cancellationToken).ConfigureAwait(false);
         return listening is null ? [] : ParseLsof(listening);
     }
@@ -80,22 +80,46 @@ public static class PortListeners
         return address.Equals(target);
     }
 
-    /// <summary>The listening sockets of the output of <c>lsof -nP -iTCP -sTCP:LISTEN -Fpn</c>.</summary>
+    /// <summary>
+    /// The listening sockets of the output of <c>lsof -nP -iTCP -sTCP:LISTEN -Fpnt</c>. It writes <c>*</c> for a socket of
+    /// all the addresses of either family: the type of the socket says which, and the address is given as Windows
+    /// writes it, <c>0.0.0.0</c> or <c>[::]</c>.
+    /// </summary>
     internal static IReadOnlyList<PortListener> ParseLsof(string output)
     {
         var listeners = new List<PortListener>();
         var pid = 0;
+        var type = "";
         foreach (var raw in output.Split('\n'))
         {
             var line = raw.Trim();
-            if (line.StartsWith('p')) pid = int.TryParse(line.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : 0;
-            else if (line.StartsWith('n') && pid > 0 && SplitAddress(line[1..]) is { } address && !listeners.Contains(new PortListener(pid, address.Host, address.Port)))
+            if (line.StartsWith('p')) (pid, type) = (int.TryParse(line.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : 0, "");
+            else if (line.StartsWith('f')) type = "";
+            else if (line.StartsWith('t')) type = line[1..];
+            else if (line.StartsWith('n') && pid > 0 && SplitAddress(line[1..]) is { } address)
             {
-                listeners.Add(new PortListener(pid, address.Host, address.Port));
+                var host = address.Host != "*" ? address.Host : type == "IPv4" ? "0.0.0.0" : type == "IPv6" ? "[::]" : "*";
+                if (!listeners.Contains(new PortListener(pid, host, address.Port))) listeners.Add(new PortListener(pid, host, address.Port));
             }
         }
 
         return listeners;
+    }
+
+    /// <summary>Whether a socket bound to an address, as the system shows it, is the one the system counts at an address.</summary>
+    /// <param name="bound">The address the socket is bound to: <c>*</c> for all the addresses of a family the system did not tell.</param>
+    /// <param name="address">The address.</param>
+    /// <returns>True when it is.</returns>
+    public static bool IsAt(string bound, IPAddress address)
+    {
+        ArgumentNullException.ThrowIfNull(bound);
+        ArgumentNullException.ThrowIfNull(address);
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        var listener = bound.Trim('[', ']');
+        if (listener == "*") return address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
+        if (!IPAddress.TryParse(listener, out var at)) return false;
+        if (at.IsIPv4MappedToIPv6) at = at.MapToIPv4();
+        return at.Equals(address);
     }
 
     /// <summary>

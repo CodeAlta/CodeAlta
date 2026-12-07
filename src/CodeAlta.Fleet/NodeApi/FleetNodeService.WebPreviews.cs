@@ -1,8 +1,10 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
+using System.Globalization;
 using System.IO.Pipelines;
 using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using CodeAlta.Artifacts;
@@ -44,6 +46,9 @@ public static class FleetWebPreviewMethods
 
     /// <summary>The most bytes of a part of a body, either way.</summary>
     public const int ChunkBytes = 64 * 1024;
+
+    /// <summary>The most characters of a part of a body in base64: four for three bytes.</summary>
+    public const int ChunkCharacters = (ChunkBytes + 2) / 3 * 4;
 }
 
 /// <summary>A header of a request or of an answer.</summary>
@@ -56,7 +61,7 @@ public sealed record FleetPreviewHeader(string Name, string Value);
 /// <param name="PreviewId">The preview.</param>
 /// <param name="Method">The method.</param>
 /// <param name="Target">The path and the query, from <c>/</c>, still encoded as the browser sent them.</param>
-/// <param name="Headers">The headers of the browser, without those of the connection.</param>
+/// <param name="Headers">The headers of the browser, without those of the connection; its <c>Content-Length</c> says how long the body is.</param>
 /// <param name="HasBody">Whether a body follows as <see cref="FleetWebPreviewMethods.Body"/>.</param>
 public sealed record FleetWebPreviewRequest(string RequestId, string PreviewId, string Method, string Target, IReadOnlyList<FleetPreviewHeader>? Headers, bool HasBody);
 
@@ -80,21 +85,24 @@ public sealed record FleetWebPreviewHead(string RequestId, int Status, IReadOnly
 // The web apps of the sessions of the machine: the server a background job of a session runs on the loopback, which the
 // session showed with `alta artifact open <address>`. A device that may see the session and has Preview asks it as its
 // browser does, and the machine asks the server: a port of the machine forwarded to that computer, for that server alone.
-// The target is the address the session showed and nothing else: the caller names a preview and a path. Before a request
-// the machine checks that a job of the session still serves the port, which another program may have taken since. It
-// never follows a redirect and keeps no cookie; the bodies stream both ways in parts, no faster than they are read.
+// The target is the address the session showed and nothing else: the caller names a preview and a path. The machine
+// connects to the loopback itself, at an address it then checks a job of the session serves, at each connection it
+// makes: one made for a preview is never used for another. It never follows a redirect and keeps no cookie; the bodies
+// stream both ways in parts, no faster than they are read. A request ends with its channel, and once its caller may no
+// longer see the session.
 public sealed partial class FleetNodeService
 {
     private const int MaxWebTargetLength = 8192;
     private const int MaxWebHeaders = 128;
     private const int MaxWebHeaderCharacters = 64 * 1024;
 
-    // How long the answer of the system on who serves a port is trusted: a page asks for dozens of files at once.
-    internal TimeSpan WebServedAge { get; set; } = TimeSpan.FromSeconds(5);
+    // A body this long, or of a length that is not told, is sent once the app said it takes it (Expect: 100-continue): an
+    // app that refuses a request at once is then heard, where it would wait behind a body it does not read.
+    private const long WebBodyAskedFirst = 256 * 1024;
 
-    // What says whether a running job of a session serves a port (the session, the host, the port), for tests whose
-    // server is of no job; null for what the system tells.
-    internal Func<string, string, int, CancellationToken, Task<bool>>? WebAppServedBy { get; set; }
+    // The host of the address the machine asks at: it names the preview, so that a connection is kept for that preview
+    // alone. No name is looked up: the machine connects to the loopback itself (ConnectToWebAppAsync).
+    private const string WebHostSuffix = ".preview.invalid";
 
     private static readonly FrozenSet<string> WebMethods = new[] { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS" }.ToFrozenSet(StringComparer.Ordinal);
 
@@ -105,21 +113,30 @@ public sealed partial class FleetNodeService
         "Host", "Content-Length", "Expect",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
+    private readonly ConcurrentDictionary<(FleetConnection, string), WebExchange> _webExchanges = new();
+    private HttpMessageInvoker? _webClient;
+
+    /// <summary>How often a request under way looks again whether its caller may still see the session of the app, which ends it.</summary>
+    internal TimeSpan WebVisibilityInterval { get; set; } = TimeSpan.FromSeconds(2);
+
+    // What says whether a running job of a session serves a port (the session, the address of the loopback, the port), for
+    // tests whose server is of no job; null for what the system tells.
+    internal Func<string, string, int, CancellationToken, Task<bool>>? WebAppServedBy { get; set; }
+
     // The server is on the loopback of this computer: no proxy is between, and the certificate a development server
     // gives itself is the one of this computer.
-    private static readonly HttpMessageInvoker WebClient = new(new SocketsHttpHandler
+    private HttpMessageInvoker WebClient => LazyInitializer.EnsureInitialized(ref _webClient, () => new HttpMessageInvoker(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
         UseCookies = false,
         UseProxy = false,
         AutomaticDecompression = DecompressionMethods.None,
-        ConnectTimeout = TimeSpan.FromSeconds(10),
+        ConnectTimeout = TimeSpan.FromSeconds(15),
         PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
+        Expect100ContinueTimeout = TimeSpan.FromSeconds(1),
+        ConnectCallback = ConnectToWebAppAsync,
         SslOptions = { RemoteCertificateValidationCallback = static (_, _, _, _) => true },
-    });
-
-    private readonly ConcurrentDictionary<(FleetConnection, string), WebExchange> _webExchanges = new();
-    private readonly ConcurrentDictionary<string, (long At, bool Served)> _webServed = new(StringComparer.Ordinal);
+    }));
 
     private void RegisterWebPreviews(FleetNodeCaller caller)
     {
@@ -136,70 +153,149 @@ public sealed partial class FleetNodeService
             throw new FleetException(FleetErrorCodes.Forbidden, null, "A web app is asked with GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS.");
         if (parameters.Target is not { Length: > 0 and <= MaxWebTargetLength } target || target[0] != '/' || target.AsSpan().ContainsAnyInRange('\0', ' ') || target.AsSpan().ContainsAny('#', '\u007f'))
             throw new FleetException(FleetErrorCodes.InvalidParams, null, "The address of the request is not a path of a web app.");
-        var headers = WebRequestHeaders(parameters.Headers);
+        var (headers, length) = WebRequestHeaders(parameters.Headers);
 
         var connection = call.Caller.Connection;
-        var stop = ReservePreviewRequest(connection, requestId);
+        var stop = ReservePreviewRequest(connection, requestId, web: true);
         try
         {
-            // A web app of a session the caller does not see is not shown to exist; one whose server ended, or whose port
-            // another program took, is not what the session showed.
+            // A web app of a session the caller does not see is not shown to exist.
             if (_host.Previews.Find(parameters.PreviewId) is not { WebApp: { } app } preview
                 || (call.Device is { OwnSessionsOnly: true } member && !Principals.Owns(preview.SessionId, member.PersonId, member.OrganizationId))
-                || !await MaySeeAsync(call, preview.SessionId, cancellationToken).ConfigureAwait(false)
-                || !await WebAppIsServedAsync(preview, app, cancellationToken).ConfigureAwait(false))
+                || !await MaySeeAsync(call, preview.SessionId, cancellationToken).ConfigureAwait(false))
             {
-                throw new FleetException(FleetPreviewMethods.NotFound, null,
-                    "No session of this machine shows this web app any more: its server ended, or another program took its port. Ask its session to start it and show it again.");
+                throw new FleetException(FleetPreviewMethods.NotFound, null, "No session of this machine shows this web app any more: ask its session to start it and show it again.");
             }
 
-            // The address the session showed, and the path the caller asks below it: nothing of the caller changes the host.
-            if (!Uri.TryCreate(app.Origin + target, UriKind.Absolute, out var address) || address.Scheme != app.Scheme || address.Port != app.Port || !address.IsLoopback)
+            // The preview and the path the caller asks below it: nothing of the caller is the host or the port.
+            var host = preview.Id + WebHostSuffix;
+            if (!Uri.TryCreate($"{app.Scheme}://{host}:{app.Port.ToString(CultureInfo.InvariantCulture)}{target}", UriKind.Absolute, out var address) || address.Scheme != app.Scheme
+                || address.Port != app.Port || !string.Equals(address.Host, host, StringComparison.OrdinalIgnoreCase) || address.UserInfo.Length > 0)
+            {
                 throw new FleetException(FleetErrorCodes.InvalidParams, null, "The address of the request is not a path of a web app.");
+            }
 
             var exchange = new WebExchange(stop, parameters.HasBody);
             _webExchanges[(connection, requestId)] = exchange;
-            _ = Task.Run(() => RunWebExchangeAsync(connection, requestId, method, address, headers, exchange), CancellationToken.None);
+            _ = Task.Run(() => RunWebExchangeAsync(connection, requestId, method, address, app, headers, parameters.HasBody ? length : null, exchange), CancellationToken.None);
+            _ = Task.Run(() => EndWebExchangeWhenHiddenAsync(call, preview.SessionId, exchange), CancellationToken.None);
             return new FleetEmpty();
         }
         catch
         {
-            _previewRequests.TryRemove((connection, requestId), out _);
+            ReleasePreviewRequest(connection, requestId);
             stop.Dispose();
             throw;
         }
     }
 
-    // Whether a running job of the session still serves the port of the app, as the system tells it now or told it a moment ago.
-    private async Task<bool> WebAppIsServedAsync(SessionPreview preview, SessionWebApp app, CancellationToken cancellationToken)
+    // The connection of a request to the app of a preview: to the loopback of this computer, at the port the session
+    // showed, and kept only when a running job of the session serves that very address once it is made. The program that
+    // listens there then is the one the connection reached, or the connection is of a program that ended. A connection
+    // serves the preview it was made for alone (the host of its address names the preview), for as long as it lasts.
+    private async ValueTask<Stream> ConnectToWebAppAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
     {
-        var now = Environment.TickCount64;
-        if (_webServed.TryGetValue(preview.Id, out var known) && now - known.At < WebServedAge.TotalMilliseconds) return known.Served;
-        var served = WebAppServedBy is { } servedBy
-            ? await servedBy(preview.SessionId, app.Host, app.Port, cancellationToken).ConfigureAwait(false)
-            : await SessionJobPorts.FindAsync(_host.RuntimeService.Jobs, preview.SessionId, app.Host, app.Port, cancellationToken).ConfigureAwait(false) is not null;
-        // The previews of a host are bounded, and what is kept of those it forgot goes with the others.
-        if (_webServed.Count > 4 * SessionPreviews.Maximum) _webServed.Clear();
-        _webServed[preview.Id] = (now, served);
-        return served;
+        var host = context.DnsEndPoint.Host;
+        if (!host.EndsWith(WebHostSuffix, StringComparison.OrdinalIgnoreCase) || _host.Previews.Find(host[..^WebHostSuffix.Length]) is not { WebApp: { } app } preview
+            || app.Port != context.DnsEndPoint.Port)
+        {
+            throw new IOException("No session of this machine shows this web app any more.");
+        }
+
+        // The address the session named, or for `localhost` each family in turn: the one a server answers at.
+        IPAddress[] addresses = IPAddress.TryParse(app.Host, out var named) ? [named] : [IPAddress.Loopback, IPAddress.IPv6Loopback];
+        Exception? failure = null;
+        foreach (var address in addresses)
+        {
+            if (!IPAddress.IsLoopback(address)) continue;
+            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(address, app.Port), cancellationToken).ConfigureAwait(false);
+                var at = address.ToString();
+                var served = WebAppServedBy is { } servedBy
+                    ? await servedBy(preview.SessionId, at, app.Port, cancellationToken).ConfigureAwait(false)
+                    : await SessionJobPorts.FindAsync(_host.RuntimeService.Jobs, preview.SessionId, at, app.Port, cancellationToken).ConfigureAwait(false) is not null;
+                if (!served) throw new IOException("No background job of its session serves the port of this web app any more: its server ended, or another program took its port.");
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception exception) when (exception is SocketException or IOException)
+            {
+                socket.Dispose();
+                failure = exception;
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        throw failure ?? new IOException("The web app has no address of the loopback.");
     }
 
-    // The headers of the browser the app is given: well formed, bounded, and none of one connection.
-    private static List<FleetPreviewHeader> WebRequestHeaders(IReadOnlyList<FleetPreviewHeader>? given)
+    // Ends a request once its caller may no longer see the session of the app or open its previews: a stream that goes on
+    // would show what the caller is refused if it asked again.
+    private async Task EndWebExchangeWhenHiddenAsync(FleetNodeCall call, string sessionId, WebExchange exchange)
+    {
+        try
+        {
+            var token = exchange.Stop.Token;
+            while (true)
+            {
+                await Task.Delay(WebVisibilityInterval, token).ConfigureAwait(false);
+                if (await MayStillPreviewAsync(call, sessionId, token).ConfigureAwait(false)) continue;
+                exchange.Cancel("this computer may not see the session of the web app any more");
+                return;
+            }
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or ObjectDisposedException)
+        {
+            // The request ended.
+        }
+    }
+
+    private async Task<bool> MayStillPreviewAsync(FleetNodeCall call, string sessionId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            RequireOwnSession(Authorize(call.Caller, Access.Preview), new FleetSessionRef(sessionId));
+        }
+        catch (FleetException)
+        {
+            return false;
+        }
+
+        return await MaySeeAsync(call, sessionId, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The headers of the browser the app is given: well formed, bounded, and none of one connection, also those a
+    // Connection header names. The length of the body the browser told comes beside them.
+    private static (List<FleetPreviewHeader> Headers, long? Length) WebRequestHeaders(IReadOnlyList<FleetPreviewHeader>? given)
     {
         var headers = new List<FleetPreviewHeader>();
-        if (given is null) return headers;
+        if (given is null) return (headers, null);
         if (given.Count > MaxWebHeaders) throw new FleetException(FleetErrorCodes.InvalidParams, null, $"A request has at most {MaxWebHeaders} headers.");
         var characters = 0;
+        long? length = null;
+        var ofConnection = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var header in given)
         {
             if (header?.Name is not { Length: > 0 } name || header.Value is not { } value || !IsHeaderName(name) || value.AsSpan().ContainsAny('\r', '\n', '\0'))
                 throw new FleetException(FleetErrorCodes.InvalidParams, null, "A header of the request is not one.");
             if ((characters += name.Length + value.Length) > MaxWebHeaderCharacters) throw new FleetException(FleetErrorCodes.InvalidParams, null, "The headers of the request are too long.");
-            if (!WebHeadersNotForwarded.Contains(name)) headers.Add(new(name, value));
+            if (name.Equals("Connection", StringComparison.OrdinalIgnoreCase)) ofConnection.UnionWith(value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+            else if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var told) || (length is { } before && before != told))
+                    throw new FleetException(FleetErrorCodes.InvalidParams, null, "The length of the body of the request is not one.");
+                length = told;
+            }
+            else if (!WebHeadersNotForwarded.Contains(name)) headers.Add(new(name, value));
         }
 
-        return headers;
+        headers.RemoveAll(header => ofConnection.Contains(header.Name));
+        return (headers, length);
     }
 
     // A token of HTTP: letters, digits and the marks a header name may have.
@@ -213,15 +309,24 @@ public sealed partial class FleetNodeService
         return true;
     }
 
-    private async Task RunWebExchangeAsync(FleetConnection connection, string requestId, string method, Uri address, List<FleetPreviewHeader> headers, WebExchange exchange)
+    private async Task RunWebExchangeAsync(FleetConnection connection, string requestId, string method, Uri address, SessionWebApp app, List<FleetPreviewHeader> headers, long? length,
+        WebExchange exchange)
     {
         long sequence = 0;
         string? error = null;
-        var token = exchange.Stop.Token;
         try
         {
+            var token = exchange.Stop.Token;
             using var request = new HttpRequestMessage(new HttpMethod(method), address) { Version = HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionOrLower };
-            if (exchange.Body is { } pipe) request.Content = new StreamContent(pipe.Reader.AsStream());
+            // The app is asked by the name the session showed it under, whatever the address of this request names.
+            request.Headers.Host = app.Origin[(app.Scheme.Length + 3)..];
+            if (exchange.Body is { } pipe)
+            {
+                request.Content = new StreamContent(pipe.Reader.AsStream());
+                request.Content.Headers.ContentLength = length;
+                if (length is null or > WebBodyAskedFirst) request.Headers.ExpectContinue = true;
+            }
+
             foreach (var header in headers)
             {
                 // A header of the body (its type, its encoding) is one of the content; without a body there is none to give it to.
@@ -254,11 +359,12 @@ public sealed partial class FleetNodeService
         }
         catch (OperationCanceledException)
         {
-            error = "cancelled";
+            // Stopped by the one that asked, which knows it, or by the machine, which says why.
+            error = exchange.StoppedBecause ?? "cancelled";
         }
         catch (HttpRequestException exception)
         {
-            error = "unreachable: " + exception.Message;
+            error = "unreachable: " + ((exception.InnerException as IOException)?.Message ?? exception.Message);
         }
         catch (Exception exception) when (exception is IOException or FleetConnectionClosedException or ObjectDisposedException or InvalidOperationException)
         {
@@ -267,7 +373,7 @@ public sealed partial class FleetNodeService
         finally
         {
             _webExchanges.TryRemove((connection, requestId), out _);
-            _previewRequests.TryRemove((connection, requestId), out _);
+            ReleasePreviewRequest(connection, requestId);
             exchange.Dispose();
         }
 
@@ -276,7 +382,7 @@ public sealed partial class FleetNodeService
             await SendWebEventAsync(connection, FleetWebPreviewMethods.EndEvent, new FleetPreviewHttpEnd(requestId, sequence, error), FleetPreviewJsonContext.Default.FleetPreviewHttpEnd,
                 CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is FleetConnectionClosedException or ObjectDisposedException or IOException or OperationCanceledException)
+        catch (Exception exception) when (exception is FleetConnectionClosedException or ObjectDisposedException or IOException or OperationCanceledException or InvalidOperationException)
         {
         }
     }
@@ -284,14 +390,18 @@ public sealed partial class FleetNodeService
     private static ValueTask SendWebEventAsync<T>(FleetConnection connection, string name, T value, JsonTypeInfo<T> type, CancellationToken cancellationToken)
         => connection.SendEventAsync(new FleetEvent(name, JsonSerializer.SerializeToElement(value, type)), cancellationToken);
 
-    // The headers of the answer of the app, without those of its connection to this computer, and bounded as those of a request.
+    // The headers of the answer of the app, without those of its connection to this computer (also those its Connection
+    // header names), and bounded as those of a request.
     private static List<FleetPreviewHeader> WebAnswerHeaders(HttpResponseMessage response)
     {
         var headers = new List<FleetPreviewHeader>();
         var characters = 0;
+        var ofConnection = response.Headers.NonValidated.TryGetValues("Connection", out var named)
+            ? named.SelectMany(static value => value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : [];
         foreach (var (name, values) in response.Headers.NonValidated.Concat(response.Content.Headers.NonValidated))
         {
-            if (WebHeadersNotForwarded.Contains(name) && !name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+            if (ofConnection.Contains(name) || (WebHeadersNotForwarded.Contains(name) && !name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))) continue;
             foreach (var value in values)
             {
                 if (headers.Count >= 2 * MaxWebHeaders || (characters += name.Length + value.Length) > MaxWebHeaderCharacters) return headers;
@@ -309,8 +419,7 @@ public sealed partial class FleetNodeService
         byte[] bytes = [];
         if (parameters.Data is { Length: > 0 } data)
         {
-            // Four characters of base64 give three bytes.
-            if (data.Length > FleetWebPreviewMethods.ChunkBytes / 3 * 4 + 4) throw new FleetException(FleetErrorCodes.InvalidParams, null, "A part of a body is too long.");
+            if (data.Length > FleetWebPreviewMethods.ChunkCharacters) throw new FleetException(FleetErrorCodes.InvalidParams, null, "A part of a body is too long.");
             try { bytes = Convert.FromBase64String(data); }
             catch (FormatException) { throw new FleetException(FleetErrorCodes.InvalidParams, null, "A part of a body is not base64."); }
         }
@@ -335,6 +444,7 @@ public sealed partial class FleetNodeService
         {
             // The request ended meanwhile: the app answered without reading its body, or it was stopped.
             if (cancellationToken.IsCancellationRequested) throw;
+            throw new FleetException(FleetPreviewMethods.NotFound, null, "No request of this channel waits for a body.");
         }
 
         return new FleetEmpty();
@@ -372,17 +482,30 @@ public sealed partial class FleetNodeService
             }
         }
 
+        // Why the machine stopped the request; null when it did not.
+        public string? StoppedBecause { get; private set; }
+
+        // Stops the request, unless it ended already.
+        public void Cancel(string because)
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                StoppedBecause ??= because;
+                Stop.Cancel();
+            }
+        }
+
         public void Dispose()
         {
             lock (_gate)
             {
                 if (_disposed) return;
                 _disposed = true;
+                // What still writes the body, or waits to, ends with the request.
+                Stop.Cancel();
             }
 
-            // What still writes the body, or waits to, ends with the request.
-            try { Stop.Cancel(); }
-            catch (ObjectDisposedException) { }
             try
             {
                 Body?.Writer.Complete();

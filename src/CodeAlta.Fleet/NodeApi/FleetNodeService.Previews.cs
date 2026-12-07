@@ -111,11 +111,15 @@ public sealed partial class FleetNodeService
     private const int PreviewChunkBytes = 256 * 1024;
     private const int MaxPreviewPathLength = 4096;
 
-    // The most requests of one channel under way at once, the reading of their files included: beyond this, the caller retries later.
+    // The most requests of one channel under way at once, the reading of their files included: beyond this, the caller retries
+    // later. The files of pages and the requests to web apps are counted apart: a page that waits on an app holds no file back.
     internal const int MaxPreviewRequestsPerChannel = 16;
 
     private readonly Lock _previewGate = new();
     private readonly ConcurrentDictionary<(FleetConnection, string), CancellationTokenSource> _previewRequests = new();
+    // Which of them are requests to web apps, and the channels whose end stops their requests.
+    private readonly ConcurrentDictionary<(FleetConnection, string), byte> _webRequests = new();
+    private readonly ConcurrentDictionary<FleetConnection, byte> _previewChannels = new();
     private readonly string? _previewLibraries = ArtifactLibraries.ShippedFolder();
 
     private void RegisterPreviews(FleetNodeCaller caller)
@@ -149,7 +153,7 @@ public sealed partial class FleetNodeService
 
         // The request holds its place from here on, the reading of its file included, and a stop that comes meanwhile finds it.
         var connection = call.Caller.Connection;
-        var stop = ReservePreviewRequest(connection, requestId);
+        var stop = ReservePreviewRequest(connection, requestId, web: false);
         ArtifactPageFile file;
         try
         {
@@ -169,7 +173,7 @@ public sealed partial class FleetNodeService
         }
         catch
         {
-            _previewRequests.TryRemove((connection, requestId), out _);
+            ReleasePreviewRequest(connection, requestId);
             stop.Dispose();
             throw;
         }
@@ -179,19 +183,46 @@ public sealed partial class FleetNodeService
         return new(file.Status, file.ContentType, file.Length);
     }
 
-    // Gives a request its place among those of its channel, and what stops it: a file of a page or a request to a web app.
-    private CancellationTokenSource ReservePreviewRequest(FleetConnection connection, string requestId)
+    // Gives a request its place among those of its channel and of its kind (a file of a page, or a request to a web app),
+    // and what stops it. The requests of a channel stop when it closes.
+    private CancellationTokenSource ReservePreviewRequest(FleetConnection connection, string requestId, bool web)
     {
         var stop = new CancellationTokenSource();
         lock (_previewGate)
         {
-            var refused = _previewRequests.Keys.Count(key => ReferenceEquals(key.Item1, connection)) >= MaxPreviewRequestsPerChannel
+            var ofTheKind = _previewRequests.Keys.Count(key => ReferenceEquals(key.Item1, connection) && _webRequests.ContainsKey(key) == web);
+            var refused = ofTheKind >= MaxPreviewRequestsPerChannel
                 ? new FleetException(FleetErrorCodes.ServerBusy, FleetErrorHints.Retry, $"This computer already has {MaxPreviewRequestsPerChannel} requests of previews under way: try again in a moment.")
                 : !_previewRequests.TryAdd((connection, requestId), stop) ? new FleetException(FleetErrorCodes.InvalidParams, null, "A request with this id is under way.") : null;
-            if (refused is null) return stop;
-            stop.Dispose();
-            throw refused;
+            if (refused is not null)
+            {
+                stop.Dispose();
+                throw refused;
+            }
+
+            if (web) _webRequests[(connection, requestId)] = 0;
+            if (!_previewChannels.TryAdd(connection, 0)) return stop;
         }
+
+        // Asked once for the channel, not at each request. A request that waits (on its app, on what its caller reads) is not
+        // told otherwise that nobody listens any more.
+        _ = connection.Completion.ContinueWith(_ =>
+        {
+            _previewChannels.TryRemove(connection, out byte _);
+            foreach (var (key, request) in _previewRequests)
+            {
+                if (!ReferenceEquals(key.Item1, connection)) continue;
+                try { request.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return stop;
+    }
+
+    private void ReleasePreviewRequest(FleetConnection connection, string requestId)
+    {
+        _previewRequests.TryRemove((connection, requestId), out _);
+        _webRequests.TryRemove((connection, requestId), out _);
     }
 
     private async Task PumpPreviewAnswerAsync(FleetConnection connection, string requestId, byte[] body, CancellationTokenSource stop)
@@ -218,7 +249,7 @@ public sealed partial class FleetNodeService
         }
         finally
         {
-            _previewRequests.TryRemove((connection, requestId), out _);
+            ReleasePreviewRequest(connection, requestId);
             stop.Dispose();
         }
 

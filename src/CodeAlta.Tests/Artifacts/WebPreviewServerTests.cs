@@ -106,12 +106,18 @@ public sealed class WebPreviewServerTests
         Assert.AreEqual("https://example.com/", answer.Headers.GetValues("X-Elsewhere").Single());
         Assert.AreEqual(($"https://localhost:{remote}", $"https://localhost:{remote}/page?y=2"), (asked!["Origin"], asked["Referer"]));
 
-        // Only that origin, whole: not an address that starts like it.
-        Assert.AreEqual("http://localhost:9/next", WebPreviewServer.Replace("http://localhost:5173/next", "http://localhost:5173", "http://localhost:9"));
-        Assert.AreEqual("http://localhost:9", WebPreviewServer.Replace("http://localhost:5173", "http://localhost:5173", "http://localhost:9"));
-        Assert.AreEqual("http://localhost:51730/next", WebPreviewServer.Replace("http://localhost:51730/next", "http://localhost:5173", "http://localhost:9"));
-        Assert.AreEqual("http://localhost:5173.example.com/", WebPreviewServer.Replace("http://localhost:5173.example.com/", "http://localhost:5173", "http://localhost:9"));
-        Assert.AreEqual("/next", WebPreviewServer.Replace("/next", "http://localhost:5173", "http://localhost:9"));
+        // The origin of the app by any name of the loopback, also where an address begins at its host: an address that keeps the
+        // port of the app would reach whatever has that port on this computer.
+        const string Here = "http://localhost:9";
+        Assert.AreEqual("http://localhost:9/next?x=1#top", WebPreviewServer.Move("http://localhost:5173/next?x=1#top", "http", 5173, Here));
+        Assert.AreEqual("http://localhost:9", WebPreviewServer.Move("http://localhost:5173", "http", 5173, Here));
+        Assert.AreEqual("http://localhost:9/callback?token=1", WebPreviewServer.Move("//localhost:5173/callback?token=1", "http", 5173, Here));
+        Assert.AreEqual("http://localhost:9/next", WebPreviewServer.Move("http://127.0.0.1:5173/next", "http", 5173, Here));
+        Assert.AreEqual("http://localhost:9/next", WebPreviewServer.Move("http://[::1]:5173/next", "http", 5173, Here));
+        Assert.AreEqual("http://localhost:9/?x=1", WebPreviewServer.Move("http://LOCALHOST:5173?x=1", "http", 5173, Here));
+        // Nothing else: another port, another scheme, another host that starts like it, a path, what is no address.
+        foreach (var kept in new[] { "http://localhost:51730/next", "https://localhost:5173/next", "http://localhost:5173.example.com/", "http://example.com:5173/", "/next", "next?x=1", "*", "", "//example.com:5173/x", "http://user@localhost:5173/" })
+            Assert.AreEqual(kept, WebPreviewServer.Move(kept, "http", 5173, Here), kept);
     }
 
     [TestMethod]
@@ -144,6 +150,14 @@ public sealed class WebPreviewServerTests
             socket.Headers.TryAddWithoutValidation("Sec-WebSocket-Version", "13");
             using var refused = await browser.SendAsync(socket, token);
             Assert.AreEqual(HttpStatusCode.NotImplemented, refused.StatusCode);
+        }
+
+        // A page of a site that reaches the port under a name of its own is refused too, whatever its other headers say.
+        using (var renamed = new HttpRequestMessage(HttpMethod.Get, address))
+        {
+            renamed.Headers.Host = $"evil.example:{address.Port}";
+            using var refused = await browser.SendAsync(renamed, token);
+            Assert.AreNotEqual(HttpStatusCode.OK, refused.StatusCode);
         }
 
         Assert.AreEqual(0, calls);
@@ -185,8 +199,43 @@ public sealed class WebPreviewServerTests
             Assert.IsNull(await reader.ReadLineAsync(token).AsTask().WithinAsync(TestTime.Seconds(20)));
         }
 
+        // What the Connection header of the browser names is of its connection, and an app that stays quiet too long is not
+        // waited for: the browser is told, and the request is stopped at the app.
+        var silent = new Pipe();
+        IReadOnlyList<KeyValuePair<string, string>>? asked2 = null;
+        var quietAddress = server.Show("machine/quiet", new Uri($"http://localhost:{FreePort()}"), "/", (request, _) =>
+        {
+            asked2 = request.Headers;
+            return Task.FromResult(new WebPreviewAnswer(200, [], silent.Reader.AsStream()));
+        });
+        server.QuietTime = TimeSpan.FromMilliseconds(400); // not a limit
+        using (var hop = new HttpRequestMessage(HttpMethod.Get, quietAddress))
+        {
+            hop.Headers.Connection.Add("X-Hop");
+            hop.Headers.TryAddWithoutValidation("X-Hop", "of the connection");
+            hop.Headers.TryAddWithoutValidation("X-Kept", "yes");
+            var pending = browser.SendAsync(hop, HttpCompletionOption.ResponseHeadersRead, token);
+            await silent.Writer.WriteAsync("first\n"u8.ToArray(), token);
+            using var quietAnswer = await pending.WithinAsync(TestTime.Seconds(20));
+            await using var stream = await quietAnswer.Content.ReadAsStreamAsync(token);
+            // The answer ends for the browser: cut short where the listener can cut it, else as its last part.
+            try
+            {
+                var buffer = new byte[64];
+                while (await stream.ReadAsync(buffer, token).AsTask().WithinAsync(TestTime.Seconds(20)) > 0) { }
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        var given = asked2 ?? [];
+        Assert.IsTrue(given.Any(static header => header.Key == "X-Kept") && !given.Any(static header => header.Key.Equals("X-Hop", StringComparison.OrdinalIgnoreCase)));
+        Assert.IsTrue((await silent.Writer.FlushAsync(token).AsTask().WithinAsync(TestTime.Seconds(20))).IsCompleted, "the app is told that nobody reads its answer");
+        server.QuietTime = TimeSpan.FromMinutes(2); // not a limit
+
         // The apps shown at once are bounded: the one shown longest ago stops for a new one.
-        for (var index = 1; index < WebPreviewServer.Maximum; index++)
+        for (var index = 2; index < WebPreviewServer.Maximum; index++)
             server.Show($"machine/{index}", new Uri($"http://localhost:{FreePort()}"), "/", (_, _) => Task.FromResult(WebPreviewAnswer.Of(200, "ok")));
         Assert.AreEqual(HttpStatusCode.OK, (await browser.GetAsync(new Uri(address, "/again"), token)).StatusCode);
         server.Show("machine/ninth", new Uri($"http://localhost:{FreePort()}"), "/", (_, _) => Task.FromResult(WebPreviewAnswer.Of(200, "ok")));

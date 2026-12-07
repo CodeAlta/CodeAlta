@@ -93,12 +93,12 @@ public sealed partial class FleetNodeClient
                 if (last) return;
             }
         }
-        catch (FleetException)
+        catch (FleetException exception) when (exception.Error.Code == FleetPreviewMethods.NotFound)
         {
             // The request ended meanwhile: the app answered without reading its body.
         }
         catch (Exception exception) when (exception is IOException or OperationCanceledException or TimeoutException or ObjectDisposedException or FleetConnectionClosedException
-                                              or System.Net.HttpListenerException or InvalidOperationException)
+                                              or System.Net.HttpListenerException or InvalidOperationException or FleetException)
         {
             // The browser stopped sending, or the app stopped reading: there is no request to go on with.
             if (_webAnswers.TryGetValue(id, out var answer)) answer.Fail(new IOException("The body of the request could not be sent: " + exception.Message));
@@ -118,10 +118,11 @@ public sealed partial class FleetNodeClient
             case FleetWebPreviewMethods.ChunkEvent:
                 if (fleetEvent.Payload?.Deserialize(FleetPreviewJsonContext.Default.FleetPreviewHttpChunk) is { RequestId: { } chunkOf } chunk && _webAnswers.TryGetValue(chunkOf, out var parts))
                 {
-                    // A machine sends no more than its window beyond what was acknowledged: one that does is not listened to.
+                    // A machine sends parts of the size agreed, in base64, and no more of them than its window beyond what was
+                    // acknowledged: one that does otherwise is not listened to.
                     if (!parts.TryAdd(chunk))
                     {
-                        parts.Fail(new IOException("The machine sent more of an answer than it was asked for."));
+                        parts.Fail(new IOException("The machine sent what is no part of an answer, or more than it was asked for."));
                         _ = CancelWebPreviewRequestAsync(chunkOf);
                     }
                 }
@@ -171,17 +172,20 @@ public sealed partial class FleetNodeClient
     // An answer under way: its head, then its parts, never more of them than a few windows.
     private sealed class WebAnswer
     {
-        private readonly Channel<FleetPreviewHttpChunk> _parts = Channel.CreateUnbounded<FleetPreviewHttpChunk>(new UnboundedChannelOptions { SingleReader = true });
+        private readonly Channel<byte[]> _parts = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
         private int _waiting;
 
         public TaskCompletionSource<FleetWebPreviewHead> Head { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ChannelReader<FleetPreviewHttpChunk> Parts => _parts.Reader;
+        public ChannelReader<byte[]> Parts => _parts.Reader;
 
+        // Takes a part when it is one: of the size agreed at most, in base64, and not beyond what may wait here.
         public bool TryAdd(FleetPreviewHttpChunk chunk)
         {
-            if (Interlocked.Increment(ref _waiting) > 4 * FleetWebPreviewMethods.Window) return false;
-            _parts.Writer.TryWrite(chunk);
+            if (chunk.Data is not { Length: <= FleetWebPreviewMethods.ChunkCharacters } data || Interlocked.Increment(ref _waiting) > 4 * FleetWebPreviewMethods.Window) return false;
+            var bytes = new byte[data.Length / 4 * 3 + 3];
+            if (!Convert.TryFromBase64String(data, bytes, out var written)) return false;
+            _parts.Writer.TryWrite(written == bytes.Length ? bytes : bytes[..written]);
             return true;
         }
 
@@ -244,10 +248,10 @@ public sealed partial class FleetNodeClient
                     return 0;
                 }
 
-                if (answer.Parts.TryRead(out var chunk))
+                if (answer.Parts.TryRead(out var part))
                 {
                     answer.Taken();
-                    _current = Convert.FromBase64String(chunk.Data);
+                    _current = part;
                     _offset = 0;
                     // Said by halves of the window: the node goes on before it ran out of what it may send.
                     if (++_unacknowledged >= FleetWebPreviewMethods.Window / 2)

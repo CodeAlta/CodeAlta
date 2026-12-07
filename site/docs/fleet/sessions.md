@@ -49,6 +49,7 @@ Your computer listens on that port and gives each request of your browser to the
 - **Only a server the session started as a background job** is shown, while that job runs: not another program of the machine, a server started by hand, or a port a container publishes.
 - **Only from a session without a sandbox.** A [sandboxed](../sessions/sandbox.md) session shows no web app, on any system. A node runs its sessions in a sandbox unless its owner turned it off.
 - **No WebSocket yet**: a page loads and works, but what needs one does not (the live reload of a dev server, a hub of SignalR).
+- **A request the app leaves without an answer for two minutes is ended**, and so is an answer that stays quiet that long: a stream of events starts again by itself.
 - **Up to 8 web apps** are open at once on your computer; the one opened longest ago stops for a new one.
 
 ## Start a session on it

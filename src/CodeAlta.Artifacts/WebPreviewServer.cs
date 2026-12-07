@@ -44,17 +44,23 @@ public delegate Task<WebPreviewAnswer> WebPreviewSource(WebPreviewRequest reques
 /// <para>
 /// The port is the one of the app when it is free here, so that the address, the origin and the links of the app are
 /// the same as where it runs; else a free one, and the origin is rewritten in the headers that name it (<c>Origin</c>
-/// and <c>Referer</c> of a request, <c>Location</c> and <c>Access-Control-Allow-Origin</c> of an answer).
+/// and <c>Referer</c> of a request, <c>Location</c> and <c>Access-Control-Allow-Origin</c> of an answer), by any name of
+/// the loopback.
 /// </para>
 /// <para>
-/// A page of a site of the internet is refused (<c>Sec-Fetch-Site: cross-site</c>, or an <c>Origin</c> that is not of
-/// the loopback): only this computer asks the app. A WebSocket is refused too: nothing forwards one yet. The servers are
-/// bounded (<see cref="Maximum"/>): the one opened longest ago stops for a new one.
+/// Only this computer asks the app: a request is answered when it comes from the loopback, names this server as its host
+/// (a page of a site that reaches the port under a name of its own is refused), and is not of a page of a site
+/// (<c>Sec-Fetch-Site: cross-site</c>, or an <c>Origin</c> that is not of the loopback). A WebSocket is refused too:
+/// nothing forwards one yet. The servers are bounded (<see cref="Maximum"/>): the one opened longest ago stops for a new one.
 /// </para>
 /// <para>
 /// A body streams to the browser as it comes. The headers of an answer go with the first part of its body, which is when
 /// the listener of .NET writes them: an answer that starts with nothing (a stream of events before its first event) is
-/// seen to start then.
+/// seen to start then. The listener does not tell that a browser went away while nothing is written to it, so an answer
+/// that stays quiet for <see cref="QuietTime"/> is ended: a browser that still listens asks again, as it does after any
+/// connection it loses. An answer that ends early is cut short for the browser, which sees it when the answer told its
+/// length; without one, the listener of macOS and Linux ends it as its last part, and the browser takes what came for
+/// the whole.
 /// </para>
 /// </remarks>
 public sealed class WebPreviewServer : IAsyncDisposable
@@ -72,6 +78,9 @@ public sealed class WebPreviewServer : IAsyncDisposable
     // Oldest first.
     private readonly List<Shown> _shown = [];
     private bool _disposed;
+
+    /// <summary>Gets or sets how long an app may say nothing, before its answer starts or between two parts of it, until the request is ended.</summary>
+    public TimeSpan QuietTime { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>Shows a web app, or the one already shown under the same key again.</summary>
     /// <param name="key">What tells the app from the others: its machine and its preview.</param>
@@ -103,14 +112,14 @@ public sealed class WebPreviewServer : IAsyncDisposable
             }
             else
             {
+                // The new one listens before the oldest stops: one that cannot start takes the place of none.
+                shown = Listen(key, origin.Scheme, origin.Host is "127.0.0.1" ? "127.0.0.1" : "localhost", origin.Port, source);
                 if (_shown.Count >= Maximum)
                 {
                     stopped = _shown[0];
                     _shown.RemoveAt(0);
                 }
 
-                var remote = origin.GetLeftPart(UriPartial.Authority);
-                shown = Listen(key, remote, origin.Host is "127.0.0.1" ? "127.0.0.1" : "localhost", origin.Port, source);
                 _shown.Add(shown);
             }
         }
@@ -136,15 +145,15 @@ public sealed class WebPreviewServer : IAsyncDisposable
     }
 
     // Listens for one app: on its own port when it is free here, else on a free one.
-    private Shown Listen(string key, string remote, string host, int port, WebPreviewSource source)
+    private Shown Listen(string key, string remoteScheme, string host, int remotePort, WebPreviewSource source)
     {
         for (var attempt = 0; ; attempt++)
         {
-            var chosen = attempt == 0 ? port : FreePort();
+            var port = attempt == 0 ? remotePort : FreePort();
             var listener = new HttpListener();
             // Both names of the loopback, so that the address a browser has is the one it asks at.
-            listener.Prefixes.Add($"http://localhost:{chosen.ToString(CultureInfo.InvariantCulture)}/");
-            listener.Prefixes.Add($"http://127.0.0.1:{chosen.ToString(CultureInfo.InvariantCulture)}/");
+            listener.Prefixes.Add($"http://localhost:{port.ToString(CultureInfo.InvariantCulture)}/");
+            listener.Prefixes.Add($"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}/");
             try
             {
                 listener.Start();
@@ -156,7 +165,7 @@ public sealed class WebPreviewServer : IAsyncDisposable
                 throw;
             }
 
-            var shown = new Shown(key, remote, $"http://{host}:{chosen.ToString(CultureInfo.InvariantCulture)}", listener, source);
+            var shown = new Shown(key, remoteScheme, remotePort, host, port, listener, source, this);
             shown.Loop = Task.Run(() => ServeAsync(shown));
             return shown;
         }
@@ -195,9 +204,13 @@ public sealed class WebPreviewServer : IAsyncDisposable
     {
         var request = context.Request;
         var response = context.Response;
+        var sent = false;
+        // Ends the request when its app stays quiet too long: armed while the app is waited for, never while the browser is written to.
+        using var quiet = CancellationTokenSource.CreateLinkedTokenSource(shown.Stopped);
         try
         {
-            using var answer = await AskAsync(shown, request).ConfigureAwait(false);
+            quiet.CancelAfter(shown.Server.QuietTime);
+            using var answer = await AskAsync(shown, request, () => quiet.CancelAfter(shown.Server.QuietTime), quiet.Token).ConfigureAwait(false);
             response.StatusCode = answer.Status;
             long? length = null;
             foreach (var (name, given) in answer.Headers)
@@ -210,8 +223,12 @@ public sealed class WebPreviewServer : IAsyncDisposable
                 }
 
                 var value = given;
-                if (name.Equals("Location", StringComparison.OrdinalIgnoreCase) || name.Equals("Content-Location", StringComparison.OrdinalIgnoreCase)) value = Replace(given, shown.Remote, shown.Origin);
-                else if (name.Equals("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase) && given == shown.Remote) value = shown.Origin;
+                if (name.Equals("Location", StringComparison.OrdinalIgnoreCase) || name.Equals("Content-Location", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase))
+                {
+                    value = shown.ToHere(given);
+                }
+
                 try
                 {
                     response.Headers.Add(name, value);
@@ -229,75 +246,146 @@ public sealed class WebPreviewServer : IAsyncDisposable
             {
                 // Each part goes to the browser as it comes: an answer that streams does here too.
                 var buffer = new byte[64 * 1024];
-                int read;
-                while ((read = await answer.Body.ReadAsync(buffer, shown.Stopped).ConfigureAwait(false)) > 0)
+                while (true)
                 {
+                    quiet.CancelAfter(shown.Server.QuietTime);
+                    var read = await answer.Body.ReadAsync(buffer, quiet.Token).ConfigureAwait(false);
+                    quiet.CancelAfter(Timeout.InfiniteTimeSpan);
+                    if (read == 0) break;
                     await response.OutputStream.WriteAsync(buffer.AsMemory(0, read), shown.Stopped).ConfigureAwait(false);
                     await response.OutputStream.FlushAsync(shown.Stopped).ConfigureAwait(false);
                 }
             }
 
             response.Close();
+            sent = true;
         }
         catch (Exception exception) when (exception is IOException or HttpListenerException or ObjectDisposedException or InvalidOperationException or OperationCanceledException
-                                              or ProtocolViolationException)
+                                              or ProtocolViolationException or ArgumentException or FormatException)
         {
-            // The browser went away, the app ended its answer early, or this server stopped: what was sent stays as it is.
-            try { response.Abort(); }
-            catch (Exception abort) when (abort is HttpListenerException or ObjectDisposedException or InvalidOperationException) { }
+            // The browser went away, the app ended its answer early or stayed quiet, or this server stopped: what was sent stays as it is.
+        }
+        finally
+        {
+            // Whatever went wrong, the browser is not left waiting on a connection nothing writes to.
+            if (!sent)
+            {
+                try { response.Abort(); }
+                catch (Exception abort) when (abort is HttpListenerException or ObjectDisposedException or InvalidOperationException) { }
+            }
         }
     }
 
     // The answer of the app to a request of the browser, or the one of this computer that refuses it.
-    private static async Task<WebPreviewAnswer> AskAsync(Shown shown, HttpListenerRequest request)
+    private static async Task<WebPreviewAnswer> AskAsync(Shown shown, HttpListenerRequest request, Action heard, CancellationToken cancellationToken)
     {
-        // Only this computer asks the app: a page of a site that reaches for the port is refused.
+        // Only this computer asks the app, at the address of this server: not a page of a site that reaches for the port, under
+        // its own name (which the listener of Windows takes for an address) or from where it is.
+        if (!request.IsLocal || !shown.IsHost(request.Headers["Host"])) return WebPreviewAnswer.Of(403, "The web app of a preview is asked at its address on this computer.");
         if (string.Equals(request.Headers["Sec-Fetch-Site"], "cross-site", StringComparison.OrdinalIgnoreCase) || IsFromASite(request.Headers["Origin"]))
             return WebPreviewAnswer.Of(403, "A page of a site may not ask the web app of a preview.");
         if (request.IsWebSocketRequest) return WebPreviewAnswer.Of(501, "The preview of a web app does not forward WebSockets yet.");
+        // What the Connection header of the browser names is of its connection too.
+        var ofConnection = (request.Headers["Connection"] ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToFrozenSet(StringComparer.OrdinalIgnoreCase);
         var headers = new List<KeyValuePair<string, string>>(request.Headers.Count);
         for (var index = 0; index < request.Headers.Count; index++)
         {
-            if (request.Headers.GetKey(index) is not { Length: > 0 } name || request.Headers.Get(index) is not { } value || NotForwarded.Contains(name)
-                || name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
+            if (request.Headers.GetKey(index) is not { Length: > 0 } name || request.Headers.Get(index) is not { } value || NotForwarded.Contains(name) || ofConnection.Contains(name)) continue;
             // The app is told the origin it has where it runs: its own checks of where a request comes from hold.
-            headers.Add(new(name, name.Equals("Origin", StringComparison.OrdinalIgnoreCase) || name.Equals("Referer", StringComparison.OrdinalIgnoreCase) ? Replace(value, shown.Origin, shown.Remote) : value));
+            headers.Add(new(name, name.Equals("Origin", StringComparison.OrdinalIgnoreCase) || name.Equals("Referer", StringComparison.OrdinalIgnoreCase) ? shown.ToThere(value) : value));
         }
 
-        return await shown.Source(new WebPreviewRequest(request.HttpMethod, request.RawUrl ?? "/", headers, request.HasEntityBody ? request.InputStream : null), shown.Stopped)
-            .ConfigureAwait(false);
+        // A body that is still being sent is not quiet: each part of it read starts the wait for the app again.
+        return await shown.Source(new WebPreviewRequest(request.HttpMethod, request.RawUrl ?? "/", headers, request.HasEntityBody ? new HeardStream(request.InputStream, heard) : null),
+            cancellationToken).ConfigureAwait(false);
     }
 
     // Whether an Origin header names a site: anything but an origin of the loopback, or none (`null`, a file or a frame without one).
     internal static bool IsFromASite(string? origin)
         => origin is { Length: > 0 } asking && asking != "null" && !(Uri.TryCreate(asking, UriKind.Absolute, out var from) && from.IsLoopback);
 
-    // Replaces an origin at the start of a value by another one, when it is that origin and not a longer one that starts like it.
-    internal static string Replace(string value, string from, string to)
-        => from != to && value.StartsWith(from, StringComparison.OrdinalIgnoreCase) && (value.Length == from.Length || value[from.Length] is '/' or '?' or '#') ? to + value[from.Length..] : value;
+    /// <summary>
+    /// Gives an address its origin at another place: when the address is absolute (or begins at its host, <c>//host/path</c>),
+    /// of the loopback under any of its names, and of the scheme and the port given, its origin becomes the other one. Any
+    /// other value is given back as it is: a path, an address of elsewhere, what is no address.
+    /// </summary>
+    internal static string Move(string value, string fromScheme, int fromPort, string toOrigin)
+    {
+        var absolute = value.StartsWith("//", StringComparison.Ordinal) ? fromScheme + ":" + value : value;
+        if (!Uri.TryCreate(absolute, UriKind.Absolute, out var address) || address.Scheme != fromScheme || address.Port != fromPort || !address.IsLoopback || address.UserInfo.Length > 0)
+            return value;
+        // What follows the authority, as it was written.
+        var rest = absolute.IndexOfAny(['/', '?', '#'], fromScheme.Length + 3);
+        return rest < 0 ? toOrigin : toOrigin + (absolute[rest] == '/' ? "" : "/") + absolute[rest..];
+    }
+
+    // The body of a request, which says when a part of it is read.
+    private sealed class HeardStream(Stream inner, Action heard) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (read > 0) heard();
+            return read;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = inner.Read(buffer, offset, count);
+            if (read > 0) heard();
+            return read;
+        }
+
+        public override void Flush() { }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     // A web app shown: where it runs, where it is shown here, and what asks it.
-    private sealed class Shown(string key, string remote, string origin, HttpListener listener, WebPreviewSource source)
+    private sealed class Shown(string key, string remoteScheme, int remotePort, string host, int port, HttpListener listener, WebPreviewSource source, WebPreviewServer server)
     {
         private readonly CancellationTokenSource _stop = new();
+        private readonly string _remote = $"{remoteScheme}://{host}:{remotePort.ToString(CultureInfo.InvariantCulture)}";
 
         public string Key { get; } = key;
 
-        public string Remote { get; } = remote;
-
-        public string Origin { get; } = origin;
+        public string Origin { get; } = $"http://{host}:{port.ToString(CultureInfo.InvariantCulture)}";
 
         public HttpListener Listener { get; } = listener;
+
+        public WebPreviewServer Server { get; } = server;
 
         public WebPreviewSource Source { get; set; } = source;
 
         public Task Loop { get; set; } = Task.CompletedTask;
 
         public CancellationToken Stopped => _stop.Token;
+
+        // Whether a Host header names this server: a name of the loopback and its port.
+        public bool IsHost(string? named)
+            => named is not null && (named.Equals($"localhost:{port.ToString(CultureInfo.InvariantCulture)}", StringComparison.OrdinalIgnoreCase)
+                                     || named == $"127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}");
+
+        // An address of the app where it runs, as it is here; and one of here, as the app knows it.
+        public string ToHere(string value) => Move(value, remoteScheme, remotePort, Origin);
+
+        public string ToThere(string value) => Move(value, "http", port, _remote);
 
         public void Stop()
         {
