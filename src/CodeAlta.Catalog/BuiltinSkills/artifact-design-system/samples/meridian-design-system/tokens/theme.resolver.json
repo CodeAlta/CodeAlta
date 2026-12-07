@@ -1,0 +1,38 @@
+{
+  "version": "2025.10",
+  "sets": {
+    "base": {
+      "sources": [
+        {
+          "$ref": "base.tokens.json"
+        }
+      ]
+    }
+  },
+  "modifiers": {
+    "mode": {
+      "default": "light",
+      "contexts": {
+        "dark": [
+          {
+            "$ref": "modes/dark.tokens.json"
+          }
+        ],
+        "high-contrast": [
+          {
+            "$ref": "modes/high-contrast.tokens.json"
+          }
+        ],
+        "light": []
+      }
+    }
+  },
+  "resolutionOrder": [
+    {
+      "$ref": "#/sets/base"
+    },
+    {
+      "$ref": "#/modifiers/mode"
+    }
+  ]
+}

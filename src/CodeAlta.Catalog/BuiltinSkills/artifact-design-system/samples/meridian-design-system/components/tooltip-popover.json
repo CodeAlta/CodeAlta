@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "id": "tooltip-popover",
+  "name": "Tooltip \u0026 Popover",
+  "category": "Feedback \u0026 Overlays",
+  "description": "Inverse tooltip for terse hints and a rich popover for definitions and quick stats.",
+  "states": [
+    "rest",
+    "open"
+  ],
+  "variants": [
+    {
+      "id": "tooltip",
+      "label": "Tooltip",
+      "root": {
+        "tag": "div",
+        "className": "col",
+        "children": [
+          {
+            "tag": "div",
+            "className": "tip",
+            "children": [
+              {
+                "tag": "span",
+                "text": "p95 over the selected range"
+              },
+              {
+                "tag": "span",
+                "className": "tk",
+                "text": "?"
+              }
+            ]
+          },
+          {
+            "tag": "button",
+            "className": "trg",
+            "text": "p95 latency",
+            "attributes": {
+              "type": "button"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "popover",
+      "label": "Popover",
+      "root": {
+        "tag": "div",
+        "className": "col",
+        "children": [
+          {
+            "tag": "div",
+            "className": "pop",
+            "children": [
+              {
+                "tag": "div",
+                "className": "ph",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "ov",
+                    "text": "Metric"
+                  },
+                  {
+                    "tag": "h4",
+                    "className": "pt",
+                    "text": "Error budget"
+                  }
+                ]
+              },
+              {
+                "tag": "p",
+                "className": "pb",
+                "text": "Share of the monthly SLO allowance not yet consumed by failed or slow requests."
+              },
+              {
+                "tag": "ul",
+                "className": "ps",
+                "children": [
+                  {
+                    "tag": "li",
+                    "className": "pr",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "pk",
+                        "text": "Target"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "pv",
+                        "text": "99.95%"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "li",
+                    "className": "pr",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "pk",
+                        "text": "Remaining"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "pv",
+                        "text": "63.8%"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "li",
+                    "className": "pr",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "pk",
+                        "text": "Burn rate"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "pv pv-warn",
+                        "text": "1.4\u00D7"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "pl",
+                "text": "Learn how it is computed \u2192"
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "trg trg-text",
+            "text": "63.8% left"
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 240px;} *{box-sizing:border-box;} .col{display:flex;flex-direction:column;align-items:flex-start;gap:var(--ds-space-xs);max-width:100%;} .tip{display:inline-flex;align-items:center;gap:var(--ds-space-xs);font:var(--ds-typography-caption);background:var(--ds-color-ink);color:var(--ds-color-surface);padding:var(--ds-space-2xs) var(--ds-space-xs);border-radius:var(--ds-radius-sm);box-shadow:var(--ds-shadow-md);max-width:100%;} .tk{font:var(--ds-typography-code);font-size:10px;border:var(--ds-border-width-thin) solid var(--ds-color-surface);border-radius:var(--ds-radius-xs);padding:0 4px;} .trg{font:var(--ds-typography-label);height:var(--ds-size-control-sm);padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-sm);border:var(--ds-border-width-thin) dashed var(--ds-color-border-strong);background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);cursor:help;} .trg-text{display:inline-flex;align-items:center;font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:14px;border-style:none;border-bottom:var(--ds-border-width-thin) dotted var(--ds-color-ink-muted);border-radius:0;height:auto;padding:0;background:transparent;} .pop{display:flex;flex-direction:column;gap:var(--ds-space-xs);width:100%;max-width:300px;padding:var(--ds-space-md);border-radius:var(--ds-radius-md);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);box-shadow:var(--ds-shadow-md);} .ph{display:flex;flex-direction:column;gap:2px;} .ov{font:var(--ds-typography-overline);letter-spacing:var(--ds-typography-overline-tracking);text-transform:uppercase;color:var(--ds-color-ink-subtle);} .pt{margin:0;font:var(--ds-typography-subheading);color:var(--ds-color-ink);} .pb{margin:0;font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);} .ps{list-style:none;margin:0;padding:var(--ds-space-xs) 0 0;border-top:var(--ds-border-width-thin) solid var(--ds-color-border);display:flex;flex-direction:column;gap:var(--ds-space-2xs);} .pr{display:flex;justify-content:space-between;gap:var(--ds-space-sm);} .pk{font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);} .pv{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:13px;color:var(--ds-color-ink);} .pv-warn{color:var(--ds-color-warning);} .pl{font:var(--ds-typography-label);color:var(--ds-color-link);cursor:pointer;}"
+}

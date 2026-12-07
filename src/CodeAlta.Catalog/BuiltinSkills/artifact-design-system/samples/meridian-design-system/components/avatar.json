@@ -1,0 +1,192 @@
+{
+  "schemaVersion": 1,
+  "id": "avatar",
+  "name": "Avatar",
+  "category": "Data \u0026 Display",
+  "description": "Initials avatars in three sizes, presence dots, and a compact stack with overflow count.",
+  "states": [
+    "rest"
+  ],
+  "variants": [
+    {
+      "id": "sizes",
+      "label": "Sizes",
+      "root": {
+        "tag": "div",
+        "className": "row",
+        "children": [
+          {
+            "tag": "span",
+            "className": "av av-sm",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ini",
+                "text": "MK"
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "av av-md",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ini",
+                "text": "JO"
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "av av-lg",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ini",
+                "text": "AR"
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "av av-lg av-team",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ini",
+                "text": "\u0394T"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "presence",
+      "label": "Presence",
+      "root": {
+        "tag": "div",
+        "className": "row",
+        "children": [
+          {
+            "tag": "span",
+            "className": "av av-md",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ini",
+                "text": "MK"
+              },
+              {
+                "tag": "span",
+                "className": "pres p-on"
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "av av-md",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ini",
+                "text": "JO"
+              },
+              {
+                "tag": "span",
+                "className": "pres p-away"
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "av av-md",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ini",
+                "text": "AR"
+              },
+              {
+                "tag": "span",
+                "className": "pres p-off"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "stack",
+      "label": "Stack",
+      "root": {
+        "tag": "div",
+        "className": "row",
+        "children": [
+          {
+            "tag": "div",
+            "className": "stack",
+            "children": [
+              {
+                "tag": "span",
+                "className": "av av-md",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "ini",
+                    "text": "MK"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "av av-md av-2",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "ini",
+                    "text": "JO"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "av av-md av-3",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "ini",
+                    "text": "AR"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "av av-md av-4",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "ini",
+                    "text": "LN"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "av av-md av-more",
+                "text": "\u002B6"
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "cap",
+            "text": "11 reviewers"
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:0 1 auto;} *{box-sizing:border-box;} .row{display:flex;flex-wrap:wrap;gap:var(--ds-space-sm);align-items:center;max-width:100%;} .av{position:relative;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--ds-radius-pill);background:var(--ds-color-accent-subtle);color:var(--ds-color-accent);border:var(--ds-border-width-medium) solid var(--ds-color-surface-elevated);flex:none;} .av-sm{width:var(--ds-size-avatar-sm);height:var(--ds-size-avatar-sm);} .av-sm .ini{font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-semibold);font-size:10px;} .av-md{width:var(--ds-size-avatar-md);height:var(--ds-size-avatar-md);} .av-md .ini{font:var(--ds-typography-label);font-weight:var(--ds-font-weight-semibold);font-size:12px;} .av-lg{width:var(--ds-size-avatar-lg);height:var(--ds-size-avatar-lg);} .av-lg .ini{font:var(--ds-typography-subheading);} .av-2{background:var(--ds-color-secondary-subtle);color:var(--ds-color-secondary);} .av-3{background:var(--ds-color-info-subtle);color:var(--ds-color-info);} .av-4{background:var(--ds-color-success-subtle);color:var(--ds-color-success);} .av-team{background:var(--ds-color-ink);color:var(--ds-color-surface);} .pres{position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:var(--ds-radius-pill);border:var(--ds-border-width-medium) solid var(--ds-color-surface-elevated);} .p-on{background:var(--ds-color-success);} .p-away{background:var(--ds-color-warning);} .p-off{background:var(--ds-color-border-strong);} .stack{display:inline-flex;} .stack .av{margin-left:-6px;} .stack .av:first-child{margin-left:0;} .av-more{background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);} .av-more .ini{font-size:11px;} .cap{font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);}"
+}

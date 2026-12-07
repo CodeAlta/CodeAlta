@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "id": "tabs",
+  "name": "Tabs",
+  "category": "Navigation",
+  "description": "Underline tabs with counts and a boxed variant for settings panels.",
+  "states": [
+    "rest",
+    "hover",
+    "focus",
+    "selected",
+    "disabled"
+  ],
+  "variants": [
+    {
+      "id": "underline",
+      "label": "Underline",
+      "root": {
+        "tag": "div",
+        "className": "tabs",
+        "children": [
+          {
+            "tag": "button",
+            "className": "tab is-active",
+            "attributes": {
+              "type": "button"
+            },
+            "children": [
+              {
+                "tag": "span",
+                "text": "Overview"
+              }
+            ]
+          },
+          {
+            "tag": "button",
+            "className": "tab",
+            "attributes": {
+              "type": "button"
+            },
+            "children": [
+              {
+                "tag": "span",
+                "text": "Runs"
+              },
+              {
+                "tag": "span",
+                "className": "cnt",
+                "text": "1,284"
+              }
+            ]
+          },
+          {
+            "tag": "button",
+            "className": "tab is-hover",
+            "attributes": {
+              "type": "button"
+            },
+            "children": [
+              {
+                "tag": "span",
+                "text": "Alerts"
+              },
+              {
+                "tag": "span",
+                "className": "cnt cnt-danger",
+                "text": "3"
+              }
+            ]
+          },
+          {
+            "tag": "button",
+            "className": "tab is-focus",
+            "attributes": {
+              "type": "button"
+            },
+            "children": [
+              {
+                "tag": "span",
+                "text": "Schema"
+              }
+            ]
+          },
+          {
+            "tag": "button",
+            "className": "tab is-disabled",
+            "attributes": {
+              "type": "button",
+              "disabled": "disabled"
+            },
+            "children": [
+              {
+                "tag": "span",
+                "text": "Billing"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "boxed",
+      "label": "Boxed",
+      "root": {
+        "tag": "div",
+        "className": "tabs tabs-boxed",
+        "children": [
+          {
+            "tag": "button",
+            "className": "tab is-active",
+            "text": "General",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "tab",
+            "text": "Notifications",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "tab",
+            "text": "Access",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "tab",
+            "text": "Danger zone",
+            "attributes": {
+              "type": "button"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .tabs{display:flex;flex-wrap:wrap;gap:var(--ds-space-2xs);border-bottom:var(--ds-border-width-thin) solid var(--ds-color-border);max-width:100%;} .tab{display:inline-flex;align-items:center;gap:var(--ds-space-xs);font:var(--ds-typography-label);height:var(--ds-size-control-md);padding:0 var(--ds-space-sm);border:none;border-bottom:var(--ds-border-width-medium) solid transparent;margin-bottom:-1px;background:transparent;color:var(--ds-color-ink-muted);cursor:pointer;white-space:nowrap;transition:color var(--ds-duration-fast) var(--ds-easing-standard);} .tab:hover,.tab.is-hover{color:var(--ds-color-ink);} .tab.is-active{color:var(--ds-color-accent);border-bottom-color:var(--ds-color-accent);} .tab:focus-visible,.tab.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;border-radius:var(--ds-radius-xs);} .tab:disabled,.tab.is-disabled{opacity:var(--ds-opacity-disabled);cursor:not-allowed;} .cnt{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:11px;padding:1px var(--ds-space-xs);border-radius:var(--ds-radius-pill);background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);} .cnt-danger{background:var(--ds-color-danger-subtle);color:var(--ds-color-danger);} .tabs-boxed{border-bottom:none;gap:var(--ds-space-xs);} .tabs-boxed .tab{height:var(--ds-size-control-sm);border:var(--ds-border-width-thin) solid transparent;border-radius:var(--ds-radius-md);margin:0;} .tabs-boxed .tab.is-active{background:var(--ds-color-accent-subtle);border-color:transparent;} .tabs-boxed .tab:hover{background:var(--ds-color-surface-subtle);}"
+}

@@ -1,0 +1,11 @@
+# The projects of this repository for CodeAlta: each [projects.<key>] is a folder that is a project of its own.
+# Edit it with `alta project manifest`, or in CodeAlta Desktop with Sub-projects… in the menu of the repository.
+
+[artifacts.codealta-presentation]
+path = "src/CodeAlta.Catalog/BuiltinSkills/artifact-slides/samples/codealta-presentation"
+
+[artifacts.quarterly-review]
+path = "src/CodeAlta.Catalog/BuiltinSkills/artifact-slides/samples/quarterly-review"
+
+[artifacts.meridian-design-system]
+path = "src/CodeAlta.Catalog/BuiltinSkills/artifact-design-system/samples/meridian-design-system"

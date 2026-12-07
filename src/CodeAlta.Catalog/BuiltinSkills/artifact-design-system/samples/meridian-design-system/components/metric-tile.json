@@ -1,0 +1,321 @@
+{
+  "schemaVersion": 1,
+  "id": "metric-tile",
+  "name": "Metric Tile",
+  "category": "Data \u0026 Display",
+  "description": "KPI tiles with tabular numerals, trend pills and a token-coloured sparkline.",
+  "states": [
+    "rest"
+  ],
+  "variants": [
+    {
+      "id": "row",
+      "label": "KPI row",
+      "root": {
+        "tag": "div",
+        "className": "grid",
+        "children": [
+          {
+            "tag": "div",
+            "className": "tile",
+            "children": [
+              {
+                "tag": "span",
+                "className": "lbl",
+                "text": "p95 latency"
+              },
+              {
+                "tag": "div",
+                "className": "val",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "num",
+                    "text": "182"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "unit",
+                    "text": "ms"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "foot",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "trend t-up-good",
+                    "text": "\u25BC 12.4%"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "cmp",
+                    "text": "vs last 7d"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "spark",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h50"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h70"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h50"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h50"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h40"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h40"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "tile",
+            "children": [
+              {
+                "tag": "span",
+                "className": "lbl",
+                "text": "Error budget left"
+              },
+              {
+                "tag": "div",
+                "className": "val",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "num",
+                    "text": "63.8"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "unit",
+                    "text": "%"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "foot",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "trend t-flat",
+                    "text": "\u2014 0.2 pt"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "cmp",
+                    "text": "vs last 7d"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "spark",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "tile",
+            "children": [
+              {
+                "tag": "span",
+                "className": "lbl",
+                "text": "Runs / day"
+              },
+              {
+                "tag": "div",
+                "className": "val",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "num",
+                    "text": "4,821"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "foot",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "trend t-up-good",
+                    "text": "\u25B2 8.1%"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "cmp",
+                    "text": "vs last 7d"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "spark",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "bar h40"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h50"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h50"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h70"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h70"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "tile",
+            "children": [
+              {
+                "tag": "span",
+                "className": "lbl",
+                "text": "Failed runs"
+              },
+              {
+                "tag": "div",
+                "className": "val",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "num",
+                    "text": "37"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "foot",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "trend t-down-bad",
+                    "text": "\u25B2 5 runs"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "cmp",
+                    "text": "vs last 7d"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "spark",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "bar h20"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h20"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h20"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h30"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h30"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h40"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "bar h40"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .h10{height:10%;}.h20{height:20%;}.h30{height:30%;}.h40{height:40%;}.h50{height:50%;}.h60{height:60%;}.h70{height:70%;}.h80{height:80%;}.h90{height:90%;}.h100{height:100%;}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(124px,1fr));gap:var(--ds-space-sm);max-width:100%;} .tile{display:flex;flex-direction:column;gap:var(--ds-space-2xs);padding:var(--ds-space-sm);border-radius:var(--ds-radius-md);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);min-width:0;} .lbl{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .val{display:flex;align-items:baseline;gap:var(--ds-space-2xs);} .num{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:26px;color:var(--ds-color-ink);} .unit{font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);} .foot{display:flex;align-items:center;gap:var(--ds-space-xs);flex-wrap:wrap;} .trend{font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-semibold);padding:1px var(--ds-space-xs);border-radius:var(--ds-radius-pill);white-space:nowrap;} .t-up-good{background:var(--ds-color-success-subtle);color:var(--ds-color-success);} .t-down-bad{background:var(--ds-color-danger-subtle);color:var(--ds-color-danger);} .t-flat{background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);} .cmp{font:var(--ds-typography-caption);color:var(--ds-color-ink-subtle);} .spark{display:flex;align-items:flex-end;gap:3px;height:28px;margin-top:var(--ds-space-2xs);} .bar{flex:1 1 0;min-width:0;border-radius:1px;background:var(--ds-color-chart-1);opacity:0.85;}"
+}

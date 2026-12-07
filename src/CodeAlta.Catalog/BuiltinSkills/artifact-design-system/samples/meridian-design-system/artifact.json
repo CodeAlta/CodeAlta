@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "01a25262-20f7-75aa-8bcd-f19663aa1e67",
+  "type": "design-system",
+  "typeVersion": 1,
+  "bridgeVersion": "1.0",
+  "entry": "index.html",
+  "card": {
+    "title": "Meridian Design System",
+    "description": "Comprehensive reference design system for Meridian \u2014 warm archival paper, obsidian-slate dark, and high-contrast modes, offline Fontsource typography, W3C DTCG 2025.10 tokens, Shadow-DOM component recipes, 16:9 deck masters, and brand book.",
+    "icon": "palette",
+    "color": "#0F6B66"
+  },
+  "provenance": {
+    "createdAt": "2026-12-07T21:21:32.4075817+00:00",
+    "updatedAt": "2026-12-07T21:21:32.5646417+00:00",
+    "appVersion": "4.5.5-alpha.0.272"
+  }
+}

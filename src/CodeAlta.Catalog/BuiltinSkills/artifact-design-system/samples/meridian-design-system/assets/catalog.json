@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "assets": [
+    {
+      "path": "assets/fonts/fraunces-latin-600-normal.woff2",
+      "kind": "font",
+      "family": "Fraunces",
+      "weight": "600",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "3a1de7711d147bad4422825045f87597fd77cca72e7c96d3b0a81735d00dda82",
+      "source": "fontsource:fraunces",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/fraunces-latin-700-normal.woff2",
+      "kind": "font",
+      "family": "Fraunces",
+      "weight": "700",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "c38570d224b830056e69484bb9e768e1d3fa7ba4755c8891a3c6d366194d2ff3",
+      "source": "fontsource:fraunces",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/plus-jakarta-sans-latin-400-normal.woff2",
+      "kind": "font",
+      "family": "Plus Jakarta Sans",
+      "weight": "400",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "221a4135d06a4b33abbd535e9a0da4e565d19545ddd9267c4e678a916d54d9b6",
+      "source": "fontsource:plus-jakarta-sans",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/plus-jakarta-sans-latin-500-normal.woff2",
+      "kind": "font",
+      "family": "Plus Jakarta Sans",
+      "weight": "500",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "bad081c8dbc15aed6c5e4cde5461914f7b3bdc295b7a7aed177e4beddb79bffa",
+      "source": "fontsource:plus-jakarta-sans",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/plus-jakarta-sans-latin-600-normal.woff2",
+      "kind": "font",
+      "family": "Plus Jakarta Sans",
+      "weight": "600",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "8872bb5c9111df9bd3162c2394aee6354d782b13408a4dd5bbf65c48207206e6",
+      "source": "fontsource:plus-jakarta-sans",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/plus-jakarta-sans-latin-700-normal.woff2",
+      "kind": "font",
+      "family": "Plus Jakarta Sans",
+      "weight": "700",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "2050755bf475817c96ac7d914c7f07cc3c2d11ff4b3fb4747b8d41de584aad17",
+      "source": "fontsource:plus-jakarta-sans",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/jetbrains-mono-latin-400-normal.woff2",
+      "kind": "font",
+      "family": "JetBrains Mono",
+      "weight": "400",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "14425ba9c695763c1547f48a206b7aa60350a33ae23de09f0407877f3fcd89eb",
+      "source": "fontsource:jetbrains-mono",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/jetbrains-mono-latin-600-normal.woff2",
+      "kind": "font",
+      "family": "JetBrains Mono",
+      "weight": "600",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "400c6bfda18d5d14acad1c15d6dcb9f8e13c015e7286317e0b9a482539bef147",
+      "source": "fontsource:jetbrains-mono",
+      "license": "OFL-1.1"
+    }
+  ]
+}

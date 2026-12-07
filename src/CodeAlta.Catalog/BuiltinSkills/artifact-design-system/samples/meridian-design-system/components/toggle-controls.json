@@ -1,0 +1,212 @@
+{
+  "schemaVersion": 1,
+  "id": "toggle-controls",
+  "name": "Toggle Controls",
+  "category": "Inputs",
+  "description": "Checkbox, radio and switch with checked, unchecked, focus and disabled states.",
+  "states": [
+    "rest",
+    "checked",
+    "focus",
+    "disabled"
+  ],
+  "variants": [
+    {
+      "id": "checkbox",
+      "label": "Checkbox",
+      "root": {
+        "tag": "div",
+        "className": "group",
+        "children": [
+          {
+            "tag": "label",
+            "className": "opt",
+            "children": [
+              {
+                "tag": "span",
+                "className": "box is-checked",
+                "text": "\u2713"
+              },
+              {
+                "tag": "span",
+                "text": "Alert on p95 regression"
+              }
+            ]
+          },
+          {
+            "tag": "label",
+            "className": "opt",
+            "children": [
+              {
+                "tag": "span",
+                "className": "box"
+              },
+              {
+                "tag": "span",
+                "text": "Include staging runs"
+              }
+            ]
+          },
+          {
+            "tag": "label",
+            "className": "opt",
+            "children": [
+              {
+                "tag": "span",
+                "className": "box is-focus is-checked",
+                "text": "\u2713"
+              },
+              {
+                "tag": "span",
+                "text": "Weekly digest (focused)"
+              }
+            ]
+          },
+          {
+            "tag": "label",
+            "className": "opt is-disabled",
+            "children": [
+              {
+                "tag": "span",
+                "className": "box"
+              },
+              {
+                "tag": "span",
+                "text": "Legacy exporter"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "radio",
+      "label": "Radio",
+      "root": {
+        "tag": "div",
+        "className": "group",
+        "children": [
+          {
+            "tag": "label",
+            "className": "opt",
+            "children": [
+              {
+                "tag": "span",
+                "className": "radio is-checked",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "dot"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "text": "Rolling window"
+              }
+            ]
+          },
+          {
+            "tag": "label",
+            "className": "opt",
+            "children": [
+              {
+                "tag": "span",
+                "className": "radio"
+              },
+              {
+                "tag": "span",
+                "text": "Calendar month"
+              }
+            ]
+          },
+          {
+            "tag": "label",
+            "className": "opt is-disabled",
+            "children": [
+              {
+                "tag": "span",
+                "className": "radio"
+              },
+              {
+                "tag": "span",
+                "text": "Fiscal quarter"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "switch",
+      "label": "Switch",
+      "root": {
+        "tag": "div",
+        "className": "group",
+        "children": [
+          {
+            "tag": "label",
+            "className": "opt opt-switch",
+            "children": [
+              {
+                "tag": "span",
+                "text": "Live refresh"
+              },
+              {
+                "tag": "span",
+                "className": "sw is-on",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "knob"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "label",
+            "className": "opt opt-switch",
+            "children": [
+              {
+                "tag": "span",
+                "text": "Compact density"
+              },
+              {
+                "tag": "span",
+                "className": "sw",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "knob"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "label",
+            "className": "opt opt-switch is-disabled",
+            "children": [
+              {
+                "tag": "span",
+                "text": "Beta charts"
+              },
+              {
+                "tag": "span",
+                "className": "sw",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "knob"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 200px;} *{box-sizing:border-box;} .group{display:flex;flex-direction:column;gap:var(--ds-space-sm);max-width:100%;} .opt{display:flex;align-items:center;gap:var(--ds-space-xs);font:var(--ds-typography-body-sm);color:var(--ds-color-ink);cursor:pointer;} .opt-switch{justify-content:space-between;gap:var(--ds-space-md);} .box{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:var(--ds-radius-xs);border:var(--ds-border-width-medium) solid var(--ds-color-border-strong);background:var(--ds-color-surface-elevated);color:var(--ds-color-on-accent);font-size:12px;line-height:1;flex:none;} .box.is-checked{background:var(--ds-color-accent);border-color:var(--ds-color-accent);} .radio{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:var(--ds-radius-pill);border:var(--ds-border-width-medium) solid var(--ds-color-border-strong);background:var(--ds-color-surface-elevated);flex:none;} .radio.is-checked{border-color:var(--ds-color-accent);} .dot{width:8px;height:8px;border-radius:var(--ds-radius-pill);background:var(--ds-color-accent);} .sw{position:relative;width:36px;height:20px;border-radius:var(--ds-radius-pill);background:var(--ds-color-border-strong);flex:none;transition:background-color var(--ds-duration-fast) var(--ds-easing-standard);} .sw .knob{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:var(--ds-radius-pill);background:var(--ds-color-surface-elevated);box-shadow:var(--ds-shadow-sm);transition:left var(--ds-duration-fast) var(--ds-easing-spring);} .sw.is-on{background:var(--ds-color-accent);} .sw.is-on .knob{left:18px;} .is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;} .is-disabled{opacity:var(--ds-opacity-disabled);cursor:not-allowed;}"
+}

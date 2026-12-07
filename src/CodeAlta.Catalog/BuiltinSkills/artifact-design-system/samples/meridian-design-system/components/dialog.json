@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "id": "dialog",
+  "name": "Dialog",
+  "category": "Feedback \u0026 Overlays",
+  "description": "Modal confirmation over a scrim with title, body, destructive primary and escape routes.",
+  "states": [
+    "open"
+  ],
+  "variants": [
+    {
+      "id": "destructive",
+      "label": "Destructive confirm",
+      "root": {
+        "tag": "div",
+        "className": "scrim",
+        "children": [
+          {
+            "tag": "div",
+            "className": "dlg",
+            "children": [
+              {
+                "tag": "div",
+                "className": "dh",
+                "children": [
+                  {
+                    "tag": "h3",
+                    "className": "dt",
+                    "text": "Delete 3 failed runs?"
+                  },
+                  {
+                    "tag": "button",
+                    "className": "dx",
+                    "text": "\u2715",
+                    "attributes": {
+                      "type": "button",
+                      "aria-label": "Close"
+                    }
+                  }
+                ]
+              },
+              {
+                "tag": "p",
+                "className": "db",
+                "text": "Logs and artifacts for runs #4818, #4790 and #4777 are removed permanently. Metrics already aggregated into dashboards are kept."
+              },
+              {
+                "tag": "label",
+                "className": "dc",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "box is-checked",
+                    "text": "\u2713"
+                  },
+                  {
+                    "tag": "span",
+                    "text": "Also cancel their scheduled retries"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "df",
+                "children": [
+                  {
+                    "tag": "button",
+                    "className": "b b-ghost",
+                    "text": "Cancel",
+                    "attributes": {
+                      "type": "button"
+                    }
+                  },
+                  {
+                    "tag": "button",
+                    "className": "b b-danger",
+                    "text": "Delete runs",
+                    "attributes": {
+                      "type": "button"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .scrim{padding:var(--ds-space-lg) var(--ds-space-md);background:var(--ds-color-scrim);border-radius:var(--ds-radius-lg);display:flex;justify-content:center;max-width:100%;} .dlg{width:100%;max-width:480px;display:flex;flex-direction:column;gap:var(--ds-space-md);padding:var(--ds-space-lg);border-radius:var(--ds-radius-lg);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);box-shadow:var(--ds-shadow-lg);} .dh{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--ds-space-sm);} .dt{margin:0;font:var(--ds-typography-title);letter-spacing:var(--ds-typography-title-tracking);color:var(--ds-color-ink);} .dx{border:none;background:transparent;color:var(--ds-color-ink-muted);cursor:pointer;width:28px;height:28px;border-radius:var(--ds-radius-sm);flex:none;} .dx:hover{background:var(--ds-color-surface-subtle);color:var(--ds-color-ink);} .db{margin:0;font:var(--ds-typography-body);color:var(--ds-color-ink-muted);} .dc{display:flex;align-items:center;gap:var(--ds-space-xs);font:var(--ds-typography-body-sm);color:var(--ds-color-ink);} .box{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:var(--ds-radius-xs);border:var(--ds-border-width-medium) solid var(--ds-color-accent);background:var(--ds-color-accent);color:var(--ds-color-on-accent);font-size:12px;flex:none;} .df{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:var(--ds-space-xs);padding-top:var(--ds-space-xs);} .b{font:var(--ds-typography-label);height:var(--ds-size-control-md);padding:0 var(--ds-space-md);border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid transparent;cursor:pointer;} .b-ghost{background:transparent;color:var(--ds-color-ink);border-color:var(--ds-color-border-strong);} .b-ghost:hover{background:var(--ds-color-surface-subtle);} .b-danger{background:var(--ds-color-danger);color:var(--ds-color-on-danger);} .b-danger:hover{box-shadow:var(--ds-shadow-sm);} .b:focus-visible{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;}"
+}

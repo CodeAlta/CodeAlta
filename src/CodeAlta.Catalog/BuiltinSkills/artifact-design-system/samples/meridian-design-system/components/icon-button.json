@@ -1,0 +1,127 @@
+{
+  "schemaVersion": 1,
+  "id": "icon-button",
+  "name": "Icon Button",
+  "category": "Actions",
+  "description": "Square glyph-only triggers for toolbars and table rows; always carry an aria-label.",
+  "states": [
+    "rest",
+    "hover",
+    "focus",
+    "disabled"
+  ],
+  "variants": [
+    {
+      "id": "toolbar",
+      "label": "Toolbar",
+      "root": {
+        "tag": "div",
+        "className": "bar",
+        "children": [
+          {
+            "tag": "button",
+            "className": "ib",
+            "text": "\u270E",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Edit"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "ib",
+            "text": "\u29C9",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Duplicate"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "ib is-hover",
+            "text": "\u2606",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Star"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "ib is-focus",
+            "text": "\u22EF",
+            "attributes": {
+              "type": "button",
+              "aria-label": "More"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "ib ib-danger",
+            "text": "\u232B",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Delete"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "ib is-disabled",
+            "text": "\u21BB",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Refresh",
+              "disabled": "disabled"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "filled",
+      "label": "Filled \u0026 sizes",
+      "root": {
+        "tag": "div",
+        "className": "bar",
+        "children": [
+          {
+            "tag": "button",
+            "className": "ib ib-sm ib-filled",
+            "text": "\uFF0B",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Add"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "ib ib-filled",
+            "text": "\uFF0B",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Add"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "ib ib-lg ib-filled",
+            "text": "\uFF0B",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Add"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "ib ib-lg ib-outline",
+            "text": "\u2315",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Search"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:0 1 auto;} *{box-sizing:border-box;} .bar{display:flex;gap:var(--ds-space-2xs);flex-wrap:wrap;align-items:center;padding:var(--ds-space-2xs);border-radius:var(--ds-radius-md);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);max-width:100%;} .ib{display:inline-flex;align-items:center;justify-content:center;width:var(--ds-size-control-md);height:var(--ds-size-control-md);border-radius:var(--ds-radius-sm);border:var(--ds-border-width-thin) solid transparent;background:transparent;color:var(--ds-color-ink-muted);font-size:18px;line-height:1;cursor:pointer;transition:background-color var(--ds-duration-fast) var(--ds-easing-standard);} .ib-sm{width:var(--ds-size-control-sm);height:var(--ds-size-control-sm);font-size:14px;} .ib-lg{width:var(--ds-size-control-lg);height:var(--ds-size-control-lg);font-size:22px;} .ib:hover,.ib.is-hover{background:var(--ds-color-surface-subtle);color:var(--ds-color-ink);} .ib:focus-visible,.ib.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;} .ib:disabled,.ib.is-disabled{opacity:var(--ds-opacity-disabled);cursor:not-allowed;} .ib-danger{color:var(--ds-color-danger);} .ib-danger:hover{background:var(--ds-color-danger-subtle);} .ib-filled{background:var(--ds-color-accent);color:var(--ds-color-on-accent);border-radius:var(--ds-radius-pill);} .ib-filled:hover{background:var(--ds-color-accent-hover);} .ib-outline{border-color:var(--ds-color-border-strong);color:var(--ds-color-ink);border-radius:var(--ds-radius-pill);}"
+}

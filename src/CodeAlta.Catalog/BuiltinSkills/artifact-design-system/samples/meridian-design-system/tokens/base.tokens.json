@@ -1,0 +1,1391 @@
+{
+  "color": {
+    "surface": {
+      "$value": "#FAF8F4",
+      "$type": "color",
+      "$description": "Primary page canvas. Everything sits on it; keep it the quietest tone in the ladder.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-b3822d8c1e",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "surface-elevated": {
+      "$value": "#FFFFFF",
+      "$type": "color",
+      "$description": "Cards, popovers, dialogs and anything lifted above the canvas.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-a08a496af3",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "surface-subtle": {
+      "$value": "#F2EFE9",
+      "$type": "color",
+      "$description": "Secondary panels, sidebars, table header rows and grouped backgrounds.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-adcb33ee90",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "surface-inset": {
+      "$value": "#E8E3DA",
+      "$type": "color",
+      "$description": "Recessed wells: code blocks, input backgrounds, pressed states and skeletons.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-a65f97ec19",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "ink": {
+      "$value": "#1C1F22",
+      "$type": "color",
+      "$description": "Primary text and icons. Use for headings, body copy and data values.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-9dda5d4dab",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "ink-muted": {
+      "$value": "#474E54",
+      "$type": "color",
+      "$description": "Secondary text: descriptions, helper copy, table metadata. Still body-safe.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-12ef3100ea",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "ink-subtle": {
+      "$value": "#5D646B",
+      "$type": "color",
+      "$description": "Tertiary text: captions, placeholders, timestamps. Never for long passages.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-141f547e61",
+          "provenance": "brief: Meridian Warm Editorial Precision; calibrated for APCA Lc 60 on every surface tier"
+        }
+      }
+    },
+    "border": {
+      "$value": "#D9D3C7",
+      "$type": "color",
+      "$description": "Default hairline dividers and card outlines; perceptible but quiet.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-1080a63f81",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "border-strong": {
+      "$value": "#867F74",
+      "$type": "color",
+      "$description": "Emphasised outlines: inputs, focused cards, table frame; meets 3:1 as a UI indicator.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-fbf4bfa51d",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "focus-ring": {
+      "$value": "#0F6B66",
+      "$type": "color",
+      "$description": "Keyboard focus indicator ring; always paired with shadow.focus.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-1c8ee937fe",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "highlight": {
+      "$value": "#FBE9C2",
+      "$type": "color",
+      "$description": "Text selection, search-hit marks and marker-pen emphasis.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-aaab0f9f06",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "scrim": {
+      "$value": "#1C1F228C",
+      "$type": "color",
+      "$description": "Translucent overlay behind dialogs, drawers and command palettes.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-69ec222738",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "accent": {
+      "$value": "#0F6B66",
+      "$type": "color",
+      "$description": "Signature Deep Atlantic Teal. Primary actions, active nav markers, links.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-ae98e174c7",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "accent-hover": {
+      "$value": "#0B5651",
+      "$type": "color",
+      "$description": "Hover and pressed state of accent fills and links.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-5073ade21e",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "accent-subtle": {
+      "$value": "#DDEFEC",
+      "$type": "color",
+      "$description": "Tinted accent background for selected rows, chips and soft buttons.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-ecf7b0e72e",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "on-accent": {
+      "$value": "#FFFFFF",
+      "$type": "color",
+      "$description": "Text and icons placed on accent fills.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-6d6c123ca2",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "secondary": {
+      "$value": "#A3451F",
+      "$type": "color",
+      "$description": "Burnt Terracotta. Restrained emphasis: secondary CTAs, annotations, chart contrast.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-0ceaa71030",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "secondary-subtle": {
+      "$value": "#F8E9E1",
+      "$type": "color",
+      "$description": "Tinted terracotta background for secondary chips and callouts.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-e5b680759d",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "on-secondary": {
+      "$value": "#FFFFFF",
+      "$type": "color",
+      "$description": "Text and icons placed on secondary fills.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-437f338d86",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "success": {
+      "$value": "#176B3C",
+      "$type": "color",
+      "$description": "Positive status: healthy telemetry, completed steps, confirmations.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-30d39ab07b",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "success-subtle": {
+      "$value": "#DFF2E5",
+      "$type": "color",
+      "$description": "Tinted background behind success text and badges.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-3eb97a7628",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "warning": {
+      "$value": "#8A5A00",
+      "$type": "color",
+      "$description": "Caution status: degraded metrics, pending approvals, soft limits.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-f58575441b",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "warning-subtle": {
+      "$value": "#FBEFD2",
+      "$type": "color",
+      "$description": "Tinted background behind warning text and badges.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-543ced7014",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "danger": {
+      "$value": "#B3261E",
+      "$type": "color",
+      "$description": "Destructive and error status: failures, deletions, breached thresholds.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-c8042ee460",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "danger-subtle": {
+      "$value": "#FBE3E0",
+      "$type": "color",
+      "$description": "Tinted background behind danger text and badges.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-24cf97e4d8",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "on-danger": {
+      "$value": "#FFFFFF",
+      "$type": "color",
+      "$description": "Text and icons placed on danger fills.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-fa41d2b731",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "info": {
+      "$value": "#245FA6",
+      "$type": "color",
+      "$description": "Neutral informational status: notes, tips, system messages.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-4cf334871e",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "info-subtle": {
+      "$value": "#E1EAF7",
+      "$type": "color",
+      "$description": "Tinted background behind info text and badges.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-0a7284703a",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "chart-1": {
+      "$value": "#0F6B66",
+      "$type": "color",
+      "$description": "Data series 1 (teal). First series in every chart.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-d0d6f25bd9",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "chart-2": {
+      "$value": "#A3451F",
+      "$type": "color",
+      "$description": "Data series 2 (terracotta). Deliberately warm against series 1.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-7fcb81dbdc",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "chart-3": {
+      "$value": "#245FA6",
+      "$type": "color",
+      "$description": "Data series 3 (blue).",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-62fc35ae9e",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "chart-4": {
+      "$value": "#B07A00",
+      "$type": "color",
+      "$description": "Data series 4 (gold).",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-0720235769",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "chart-5": {
+      "$value": "#6B4FA3",
+      "$type": "color",
+      "$description": "Data series 5 (plum).",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-a51d74697a",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "chart-6": {
+      "$value": "#4C6B2F",
+      "$type": "color",
+      "$description": "Data series 6 (olive). Keep adjacent series hue-distinct.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-28609dcfc9",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "canvas": {
+      "$value": "{color.surface}",
+      "$type": "color",
+      "$description": "Alias of surface: the page canvas for consumers that think in layout terms.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-9566b017d3",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "card-bg": {
+      "$value": "{color.surface-elevated}",
+      "$type": "color",
+      "$description": "Alias of surface-elevated: default card and popover background.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-73b46cc24d",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "link": {
+      "$value": "{color.accent}",
+      "$type": "color",
+      "$description": "Alias of accent: inline links and link-styled buttons.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-c30c5ac172",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "text-primary": {
+      "$value": "{color.ink}",
+      "$type": "color",
+      "$description": "Alias of ink: primary text role name for component libraries.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-c97ff76daa",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "text-secondary": {
+      "$value": "{color.ink-muted}",
+      "$type": "color",
+      "$description": "Alias of ink-muted: secondary text role name for component libraries.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-7bbf23ec72",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "shadow": {
+    "sm": {
+      "$value": [
+        {
+          "color": "#1C1F2214",
+          "offsetX": "0px",
+          "offsetY": "1px",
+          "blur": "2px",
+          "spread": "0px"
+        }
+      ],
+      "$type": "shadow",
+      "$description": "Resting cards and chips: a hint of lift only.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-40532931bb",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "md": {
+      "$value": [
+        {
+          "color": "#1C1F2214",
+          "offsetX": "0px",
+          "offsetY": "2px",
+          "blur": "4px",
+          "spread": "0px"
+        },
+        {
+          "color": "#1C1F221F",
+          "offsetX": "0px",
+          "offsetY": "8px",
+          "blur": "20px",
+          "spread": "-4px"
+        }
+      ],
+      "$type": "shadow",
+      "$description": "Hover lift, dropdowns and popovers.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-6ec9eeef96",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "lg": {
+      "$value": [
+        {
+          "color": "#1C1F221A",
+          "offsetX": "0px",
+          "offsetY": "8px",
+          "blur": "16px",
+          "spread": "0px"
+        },
+        {
+          "color": "#1C1F2229",
+          "offsetX": "0px",
+          "offsetY": "24px",
+          "blur": "48px",
+          "spread": "-8px"
+        }
+      ],
+      "$type": "shadow",
+      "$description": "Dialogs, command palette and drawers.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-86494069af",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "focus": {
+      "$value": [
+        {
+          "color": "#0F6B6659",
+          "offsetX": "0px",
+          "offsetY": "0px",
+          "blur": "0px",
+          "spread": "3px"
+        }
+      ],
+      "$type": "shadow",
+      "$description": "Focus ring halo; pair with color.focus-ring on the outline.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-5bf26dee2a",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "space": {
+    "2xs": {
+      "$value": "4px",
+      "$type": "dimension",
+      "$description": "Icon-to-label gaps and badge padding. Base unit of the 4px grid.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-d571625699",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "xs": {
+      "$value": "8px",
+      "$type": "dimension",
+      "$description": "Tight inline gaps: chip rows, button icon gaps.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-8079531fb3",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "sm": {
+      "$value": "12px",
+      "$type": "dimension",
+      "$description": "Compact control padding and list item gaps.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-6c634b9dd0",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "md": {
+      "$value": "16px",
+      "$type": "dimension",
+      "$description": "Default padding inside cards and between form fields.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-afa497e704",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "lg": {
+      "$value": "24px",
+      "$type": "dimension",
+      "$description": "Section padding and card-to-card gaps.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-5aa1a1de50",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "xl": {
+      "$value": "32px",
+      "$type": "dimension",
+      "$description": "Panel padding and major group separation.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-ff2257c82c",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "2xl": {
+      "$value": "48px",
+      "$type": "dimension",
+      "$description": "Page section rhythm and dialog padding.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-b417e38e3d",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "3xl": {
+      "$value": "64px",
+      "$type": "dimension",
+      "$description": "Hero and empty-state breathing room.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-f66b87b799",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "4xl": {
+      "$value": "96px",
+      "$type": "dimension",
+      "$description": "Deck slide margins and landing-page bands.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-1f90cb49c8",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "radius": {
+    "none": {
+      "$value": "0px",
+      "$type": "dimension",
+      "$description": "Square corners: table cells, code blocks that touch an edge.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-ded067c1d0",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "xs": {
+      "$value": "2px",
+      "$type": "dimension",
+      "$description": "Checkboxes, badges inside dense tables.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-8c117fcb00",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "sm": {
+      "$value": "4px",
+      "$type": "dimension",
+      "$description": "Inputs, menu items, segmented control cells.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-cdbc88e7f2",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "md": {
+      "$value": "8px",
+      "$type": "dimension",
+      "$description": "Buttons, cards, popovers. The default Meridian corner.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-353e31b597",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "lg": {
+      "$value": "12px",
+      "$type": "dimension",
+      "$description": "Dialogs, large cards, composer.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-5039415fe6",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "xl": {
+      "$value": "20px",
+      "$type": "dimension",
+      "$description": "Hero panels and marketing tiles.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-c4d0a98007",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "pill": {
+      "$value": "999px",
+      "$type": "dimension",
+      "$description": "Fully rounded chips, switches, avatars and trend pills.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-83c51419ea",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "size": {
+    "control-sm": {
+      "$value": "32px",
+      "$type": "dimension",
+      "$description": "Compact buttons, inputs and selects in dense tables.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-eb71e45331",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "control-md": {
+      "$value": "40px",
+      "$type": "dimension",
+      "$description": "Default height of buttons, inputs and selects.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-c5238e95e1",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "control-lg": {
+      "$value": "48px",
+      "$type": "dimension",
+      "$description": "Prominent CTAs and the composer send button.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-93ea3525d8",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "avatar-sm": {
+      "$value": "24px",
+      "$type": "dimension",
+      "$description": "Avatars inside table rows and comment metadata.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-55267a8020",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "avatar-md": {
+      "$value": "32px",
+      "$type": "dimension",
+      "$description": "Default avatar in headers and lists.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-35c5177375",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "avatar-lg": {
+      "$value": "48px",
+      "$type": "dimension",
+      "$description": "Profile cards and empty-state identity.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-102aabc5f1",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "icon": {
+      "$value": "20px",
+      "$type": "dimension",
+      "$description": "Default icon box; 16px inside badges, 24px in nav.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-95ef53079f",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "measure": {
+      "$value": "680px",
+      "$type": "dimension",
+      "$description": "Maximum prose width (about 68 characters of body).",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-22e88f4e2f",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "sidebar": {
+      "$value": "264px",
+      "$type": "dimension",
+      "$description": "Fixed width of the workspace sidebar navigation.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-b10c4f5498",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "border-width": {
+    "hairline": {
+      "$value": "0.5px",
+      "$type": "dimension",
+      "$description": "Retina hairlines between dense table rows.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-49c0a871c7",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "thin": {
+      "$value": "1px",
+      "$type": "dimension",
+      "$description": "Default borders on cards, inputs and dividers.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-52f9d6146b",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "medium": {
+      "$value": "2px",
+      "$type": "dimension",
+      "$description": "Selected tabs, active segmented cells, emphasised cards.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-9db64e9605",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "focus": {
+      "$value": "3px",
+      "$type": "dimension",
+      "$description": "Keyboard focus outline width, paired with color.focus-ring.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-7ac9e9aa42",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "breakpoint": {
+    "sm": {
+      "$value": "640px",
+      "$type": "dimension",
+      "$description": "Phones in landscape; single column layouts below.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-196b99e71a",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "md": {
+      "$value": "900px",
+      "$type": "dimension",
+      "$description": "Tablets; sidebar collapses to icons below this width.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-1543ae963d",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "lg": {
+      "$value": "1200px",
+      "$type": "dimension",
+      "$description": "Laptops; default two-column workspace.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-c0427dc9ef",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "xl": {
+      "$value": "1536px",
+      "$type": "dimension",
+      "$description": "Wide desktops; the prose measure stays fixed.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-417c0f5ad4",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "font-weight": {
+    "regular": {
+      "$value": 400,
+      "$type": "fontWeight",
+      "$description": "Body copy and most UI text.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-7f19df45fc",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "medium": {
+      "$value": 500,
+      "$type": "fontWeight",
+      "$description": "Labels, table headers, nav items.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-6043d1d29c",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "semibold": {
+      "$value": 600,
+      "$type": "fontWeight",
+      "$description": "Headings inside UI, buttons, badges.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-96d5229f0f",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "bold": {
+      "$value": 700,
+      "$type": "fontWeight",
+      "$description": "Display and headline serif weights.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-fc11110ea7",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "opacity": {
+    "disabled": {
+      "$value": 0.45,
+      "$type": "number",
+      "$description": "Disabled controls and their labels.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-74541f79cd",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "muted": {
+      "$value": 0.72,
+      "$type": "number",
+      "$description": "De-emphasised icons and secondary imagery.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-f9ba3efe70",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "overlay": {
+      "$value": 0.6,
+      "$type": "number",
+      "$description": "Scrim intensity multiplier for drawers.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-15e66e1c55",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "hover": {
+      "$value": 0.08,
+      "$type": "number",
+      "$description": "Ink-tinted hover wash over interactive rows.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-fe9726f18b",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "z-index": {
+    "base": {
+      "$value": 0,
+      "$type": "number",
+      "$description": "Page content.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-76d03416f4",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "sticky": {
+      "$value": 100,
+      "$type": "number",
+      "$description": "Sticky headers and table heads.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-381f366fd8",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "dropdown": {
+      "$value": 200,
+      "$type": "number",
+      "$description": "Menus, selects and popovers.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-919f0c5a13",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "overlay": {
+      "$value": 300,
+      "$type": "number",
+      "$description": "Scrims behind modal layers.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-ec3032260e",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "modal": {
+      "$value": 400,
+      "$type": "number",
+      "$description": "Dialogs, drawers and the command palette.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-aff45593b1",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "toast": {
+      "$value": 500,
+      "$type": "number",
+      "$description": "Toasts and transient notifications.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-66d6358401",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "duration": {
+    "instant": {
+      "$value": "0ms",
+      "$type": "duration",
+      "$description": "Immediate state changes (pressed, selection).",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-c3f8f59c76",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "fast": {
+      "$value": "120ms",
+      "$type": "duration",
+      "$description": "Hover, focus and colour changes.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-2417a47da9",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "base": {
+      "$value": "200ms",
+      "$type": "duration",
+      "$description": "Default transitions: expand, fade, slide.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-2887dc1edb",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "slow": {
+      "$value": "320ms",
+      "$type": "duration",
+      "$description": "Dialogs, drawers and page-level reveals.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-d77df3e2c5",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "deliberate": {
+      "$value": "480ms",
+      "$type": "duration",
+      "$description": "Chart series entrance and onboarding emphasis.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-8256d16246",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "easing": {
+    "standard": {
+      "$value": [
+        0.2,
+        0,
+        0,
+        1
+      ],
+      "$type": "cubicBezier",
+      "$description": "Default easing for most transitions.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-8b483788ee",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "decelerate": {
+      "$value": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "$type": "cubicBezier",
+      "$description": "Elements entering the screen.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-f0dec0aaf9",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "accelerate": {
+      "$value": [
+        0.3,
+        0,
+        1,
+        1
+      ],
+      "$type": "cubicBezier",
+      "$description": "Elements leaving the screen.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-6b8c501b67",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    },
+    "spring": {
+      "$value": [
+        0.34,
+        1.56,
+        0.64,
+        1
+      ],
+      "$type": "cubicBezier",
+      "$description": "Playful overshoot for toasts and toggles only.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-fce8d4d3cd",
+          "provenance": "brief: Meridian Warm Editorial Precision"
+        }
+      }
+    }
+  },
+  "typography": {
+    "display": {
+      "$value": {
+        "fontFamily": "Fraunces, Georgia, \u0027Times New Roman\u0027, serif",
+        "fontSize": "56px",
+        "fontWeight": 700,
+        "lineHeight": 1.05,
+        "letterSpacing": "-0.03em"
+      },
+      "$type": "typography",
+      "$description": "Hero statements and deck title slides. Once per screen; 3.5x body.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-cc2181cc1f"
+        }
+      }
+    },
+    "headline": {
+      "$value": {
+        "fontFamily": "Fraunces, Georgia, \u0027Times New Roman\u0027, serif",
+        "fontSize": "40px",
+        "fontWeight": 700,
+        "lineHeight": 1.1,
+        "letterSpacing": "-0.025em"
+      },
+      "$type": "typography",
+      "$description": "Page titles and section openers in briefings.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-dc95a7c65d"
+        }
+      }
+    },
+    "title": {
+      "$value": {
+        "fontFamily": "Fraunces, Georgia, \u0027Times New Roman\u0027, serif",
+        "fontSize": "28px",
+        "fontWeight": 600,
+        "lineHeight": 1.2,
+        "letterSpacing": "-0.015em"
+      },
+      "$type": "typography",
+      "$description": "Card and dialog titles, slide headings.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-4298b4e058"
+        }
+      }
+    },
+    "heading": {
+      "$value": {
+        "fontFamily": "\u0027Plus Jakarta Sans\u0027, -apple-system, BlinkMacSystemFont, \u0027Segoe UI\u0027, Roboto, sans-serif",
+        "fontSize": "22px",
+        "fontWeight": 600,
+        "lineHeight": 1.3,
+        "letterSpacing": "-0.01em"
+      },
+      "$type": "typography",
+      "$description": "Section headings inside the workspace UI.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-8d684497f1"
+        }
+      }
+    },
+    "subheading": {
+      "$value": {
+        "fontFamily": "\u0027Plus Jakarta Sans\u0027, -apple-system, BlinkMacSystemFont, \u0027Segoe UI\u0027, Roboto, sans-serif",
+        "fontSize": "18px",
+        "fontWeight": 600,
+        "lineHeight": 1.4,
+        "letterSpacing": "0em"
+      },
+      "$type": "typography",
+      "$description": "Group headings, table captions, sidebar sections.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-6416d0a0ff"
+        }
+      }
+    },
+    "body-lg": {
+      "$value": {
+        "fontFamily": "\u0027Plus Jakarta Sans\u0027, -apple-system, BlinkMacSystemFont, \u0027Segoe UI\u0027, Roboto, sans-serif",
+        "fontSize": "18px",
+        "fontWeight": 400,
+        "lineHeight": 1.6,
+        "letterSpacing": "0em"
+      },
+      "$type": "typography",
+      "$description": "Long-form documentation and lede paragraphs.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-d720708ae2"
+        }
+      }
+    },
+    "body": {
+      "$value": {
+        "fontFamily": "\u0027Plus Jakarta Sans\u0027, -apple-system, BlinkMacSystemFont, \u0027Segoe UI\u0027, Roboto, sans-serif",
+        "fontSize": "16px",
+        "fontWeight": 400,
+        "lineHeight": 1.6,
+        "letterSpacing": "0em"
+      },
+      "$type": "typography",
+      "$description": "Default reading size for UI copy and prose.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-50bbc46f91"
+        }
+      }
+    },
+    "body-sm": {
+      "$value": {
+        "fontFamily": "\u0027Plus Jakarta Sans\u0027, -apple-system, BlinkMacSystemFont, \u0027Segoe UI\u0027, Roboto, sans-serif",
+        "fontSize": "14px",
+        "fontWeight": 400,
+        "lineHeight": 1.55,
+        "letterSpacing": "0em"
+      },
+      "$type": "typography",
+      "$description": "Dense UI: table cells, list metadata, helper text.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-63db381d42"
+        }
+      }
+    },
+    "label": {
+      "$value": {
+        "fontFamily": "\u0027Plus Jakarta Sans\u0027, -apple-system, BlinkMacSystemFont, \u0027Segoe UI\u0027, Roboto, sans-serif",
+        "fontSize": "14px",
+        "fontWeight": 500,
+        "lineHeight": 1.2,
+        "letterSpacing": "0.005em"
+      },
+      "$type": "typography",
+      "$description": "Buttons, form labels, nav items, tab titles.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-c648273fd7"
+        }
+      }
+    },
+    "caption": {
+      "$value": {
+        "fontFamily": "\u0027Plus Jakarta Sans\u0027, -apple-system, BlinkMacSystemFont, \u0027Segoe UI\u0027, Roboto, sans-serif",
+        "fontSize": "12px",
+        "fontWeight": 400,
+        "lineHeight": 1.45,
+        "letterSpacing": "0.01em"
+      },
+      "$type": "typography",
+      "$description": "Timestamps, footnotes, chart axis labels.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-d799bdcd63"
+        }
+      }
+    },
+    "overline": {
+      "$value": {
+        "fontFamily": "\u0027Plus Jakarta Sans\u0027, -apple-system, BlinkMacSystemFont, \u0027Segoe UI\u0027, Roboto, sans-serif",
+        "fontSize": "11px",
+        "fontWeight": 600,
+        "lineHeight": 1.2,
+        "letterSpacing": "0.08em"
+      },
+      "$type": "typography",
+      "$description": "Eyebrow labels and kickers; render in uppercase.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-5b3da5ae97"
+        }
+      }
+    },
+    "code": {
+      "$value": {
+        "fontFamily": "\u0027JetBrains Mono\u0027, \u0027Cascadia Code\u0027, ui-monospace, monospace",
+        "fontSize": "14px",
+        "fontWeight": 400,
+        "lineHeight": 1.55,
+        "letterSpacing": "0em"
+      },
+      "$type": "typography",
+      "$description": "Inline code, token paths, terminal output.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-a835ec65a2"
+        }
+      }
+    },
+    "numeric": {
+      "$value": {
+        "fontFamily": "\u0027JetBrains Mono\u0027, \u0027Cascadia Code\u0027, ui-monospace, monospace",
+        "fontSize": "16px",
+        "fontWeight": 600,
+        "lineHeight": 1.2,
+        "letterSpacing": "-0.01em"
+      },
+      "$type": "typography",
+      "$description": "KPIs, IDs and aligned table numbers; tabular by design of the mono face.",
+      "$extensions": {
+        "io.codealta": {
+          "id": "tok-72f00ae85e"
+        }
+      }
+    }
+  }
+}

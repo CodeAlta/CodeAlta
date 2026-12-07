@@ -1,0 +1,164 @@
+{
+  "schemaVersion": 1,
+  "id": "select-field",
+  "name": "Select Field",
+  "category": "Inputs",
+  "description": "Single-choice picker rendered as a button-like trigger with a listbox.",
+  "states": [
+    "rest",
+    "open",
+    "disabled"
+  ],
+  "variants": [
+    {
+      "id": "closed",
+      "label": "Closed",
+      "root": {
+        "tag": "div",
+        "className": "field",
+        "children": [
+          {
+            "tag": "label",
+            "className": "lbl",
+            "text": "Environment"
+          },
+          {
+            "tag": "button",
+            "className": "sel",
+            "attributes": {
+              "type": "button"
+            },
+            "children": [
+              {
+                "tag": "span",
+                "text": "Production"
+              },
+              {
+                "tag": "span",
+                "className": "chev",
+                "text": "\u25BE"
+              }
+            ]
+          },
+          {
+            "tag": "small",
+            "className": "hint",
+            "text": "Dashboards default to this environment."
+          }
+        ]
+      }
+    },
+    {
+      "id": "open",
+      "label": "Open",
+      "root": {
+        "tag": "div",
+        "className": "field",
+        "children": [
+          {
+            "tag": "label",
+            "className": "lbl",
+            "text": "Aggregation"
+          },
+          {
+            "tag": "button",
+            "className": "sel is-focus",
+            "attributes": {
+              "type": "button"
+            },
+            "children": [
+              {
+                "tag": "span",
+                "text": "p95 latency"
+              },
+              {
+                "tag": "span",
+                "className": "chev",
+                "text": "\u25B4"
+              }
+            ]
+          },
+          {
+            "tag": "ul",
+            "className": "list",
+            "attributes": {
+              "role": "listbox"
+            },
+            "children": [
+              {
+                "tag": "li",
+                "className": "opt",
+                "text": "Average"
+              },
+              {
+                "tag": "li",
+                "className": "opt is-selected",
+                "children": [
+                  {
+                    "tag": "span",
+                    "text": "p95 latency"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "check",
+                    "text": "\u2713"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "opt is-hover",
+                "text": "p99 latency"
+              },
+              {
+                "tag": "li",
+                "className": "opt",
+                "text": "Maximum"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "disabled",
+      "label": "Disabled",
+      "root": {
+        "tag": "div",
+        "className": "field is-disabled",
+        "children": [
+          {
+            "tag": "label",
+            "className": "lbl",
+            "text": "Retention"
+          },
+          {
+            "tag": "button",
+            "className": "sel",
+            "attributes": {
+              "type": "button",
+              "disabled": "disabled"
+            },
+            "children": [
+              {
+                "tag": "span",
+                "text": "90 days"
+              },
+              {
+                "tag": "span",
+                "className": "chev",
+                "text": "\u25BE"
+              }
+            ]
+          },
+          {
+            "tag": "small",
+            "className": "hint",
+            "text": "Managed by your plan."
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 220px;} *{box-sizing:border-box;} .field{display:flex;flex-direction:column;gap:var(--ds-space-xs);max-width:100%;} .lbl{font:var(--ds-typography-label);color:var(--ds-color-ink);} .sel{display:flex;justify-content:space-between;align-items:center;gap:var(--ds-space-xs);font:var(--ds-typography-body);height:var(--ds-size-control-md);padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-sm);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);width:100%;cursor:pointer;text-align:left;} .sel:hover{background:var(--ds-color-surface-subtle);} .sel:focus-visible,.sel.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;border-color:var(--ds-color-accent);} .chev{color:var(--ds-color-ink-muted);} .hint{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .list{list-style:none;margin:0;padding:var(--ds-space-2xs);border-radius:var(--ds-radius-md);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);box-shadow:var(--ds-shadow-md);} .opt{display:flex;justify-content:space-between;font:var(--ds-typography-body-sm);color:var(--ds-color-ink);padding:var(--ds-space-xs) var(--ds-space-sm);border-radius:var(--ds-radius-sm);cursor:pointer;} .opt:hover,.opt.is-hover{background:var(--ds-color-surface-subtle);} .opt.is-selected{background:var(--ds-color-accent-subtle);color:var(--ds-color-accent);font-weight:var(--ds-font-weight-semibold);} .check{color:var(--ds-color-accent);} .is-disabled .sel{background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);border-color:var(--ds-color-border);cursor:not-allowed;} .is-disabled .lbl,.is-disabled .hint{opacity:var(--ds-opacity-muted);}"
+}

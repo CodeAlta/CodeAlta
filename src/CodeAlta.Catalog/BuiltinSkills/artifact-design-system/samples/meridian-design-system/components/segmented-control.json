@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "id": "segmented-control",
+  "name": "Segmented Control",
+  "category": "Actions",
+  "description": "Mutually exclusive view switches: range pickers, chart modes, density toggles.",
+  "states": [
+    "rest",
+    "hover",
+    "focus",
+    "disabled"
+  ],
+  "variants": [
+    {
+      "id": "range",
+      "label": "Time range",
+      "root": {
+        "tag": "div",
+        "className": "seg",
+        "children": [
+          {
+            "tag": "button",
+            "className": "seg-btn",
+            "text": "24h",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "seg-btn is-active",
+            "text": "7d",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "seg-btn",
+            "text": "30d",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "seg-btn is-hover",
+            "text": "90d",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "seg-btn",
+            "text": "Custom",
+            "attributes": {
+              "type": "button"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "mode",
+      "label": "Chart mode",
+      "root": {
+        "tag": "div",
+        "className": "seg seg-sm",
+        "children": [
+          {
+            "tag": "button",
+            "className": "seg-btn is-active",
+            "text": "Lines",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "seg-btn is-focus",
+            "text": "Bars",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "seg-btn is-disabled",
+            "text": "Heatmap",
+            "attributes": {
+              "type": "button",
+              "disabled": "disabled"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:0 1 auto;} *{box-sizing:border-box;} .seg{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:var(--ds-radius-md);background:var(--ds-color-surface-inset);border:var(--ds-border-width-thin) solid var(--ds-color-border);max-width:100%;} .seg-btn{font:var(--ds-typography-label);height:calc(var(--ds-size-control-sm) \u002B 2px);padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-sm);border:var(--ds-border-width-thin) solid transparent;background:transparent;color:var(--ds-color-ink-muted);cursor:pointer;white-space:nowrap;transition:background-color var(--ds-duration-fast) var(--ds-easing-standard),color var(--ds-duration-fast) var(--ds-easing-standard);} .seg-sm .seg-btn{height:28px;font:var(--ds-typography-body-sm);font-weight:var(--ds-font-weight-medium);} .seg-btn:hover,.seg-btn.is-hover{color:var(--ds-color-ink);} .seg-btn.is-active{background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);border-color:var(--ds-color-border-strong);box-shadow:var(--ds-shadow-sm);} .seg-btn:focus-visible,.seg-btn.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;} .seg-btn:disabled,.seg-btn.is-disabled{opacity:var(--ds-opacity-disabled);cursor:not-allowed;}"
+}
