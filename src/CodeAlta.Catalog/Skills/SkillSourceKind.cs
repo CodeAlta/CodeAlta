@@ -51,6 +51,16 @@ public enum SkillSourceKind
     UserCopilot,
 
     /// <summary>
+    /// Project-local skill root of Claude Code (<c>.claude/skills</c>).
+    /// </summary>
+    ProjectClaude,
+
+    /// <summary>
+    /// User-level skill root of Claude Code (<c>~/.claude/skills</c>).
+    /// </summary>
+    UserClaude,
+
+    /// <summary>
     /// A folder of skills the user added for every space (<c>[skills] folders</c> of the global configuration).
     /// </summary>
     UserFolder,
@@ -73,6 +83,16 @@ public static class SkillSourceKindExtensions
     /// <param name="kind">The source.</param>
     /// <returns>True for the Copilot folders of a project and of the user.</returns>
     public static bool IsCopilot(this SkillSourceKind kind) => kind is SkillSourceKind.ProjectCopilot or SkillSourceKind.UserCopilot;
+
+    /// <summary>Whether a source is a folder of the layout of Claude Code: its skills are read as Claude Code writes them.</summary>
+    /// <param name="kind">The source.</param>
+    /// <returns>True for the Claude Code folders of a project and of the user.</returns>
+    public static bool IsClaude(this SkillSourceKind kind) => kind is SkillSourceKind.ProjectClaude or SkillSourceKind.UserClaude;
+
+    /// <summary>Whether a source is a folder of another agent tool (GitHub Copilot or Claude Code).</summary>
+    /// <param name="kind">The source.</param>
+    /// <returns>True for Copilot and Claude Code skill folders.</returns>
+    public static bool IsExternal(this SkillSourceKind kind) => kind.IsCopilot() || kind.IsClaude();
 
     /// <summary>Whether a source is a folder the user added, for every space, for a space or for a project.</summary>
     /// <param name="kind">The source.</param>

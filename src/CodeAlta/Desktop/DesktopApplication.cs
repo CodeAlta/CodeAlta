@@ -1481,6 +1481,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         // The skills a prompt names, as the runtime that sends it reads them.
                         PromptSkills = host.RuntimeService.ListPromptSkillsAsync,
                         PromptSkillAliases = host.RuntimeService.PromptSkillAliasesOf,
+                        SkillUses = spaceId => _skillUsage?.UsesFor(spaceId) ?? new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase),
                     };
                     builder.AddSkillsService(skills);
                     builder.AddPluginsService(new PluginsService(host.ProjectCatalog, epoch, host.PluginRuntime)

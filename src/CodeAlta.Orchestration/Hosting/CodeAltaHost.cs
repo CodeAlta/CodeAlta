@@ -707,9 +707,11 @@ public sealed class CodeAltaHost : IAsyncDisposable
             var skillCatalog = new SkillCatalog([
                 new ProjectCodeAltaSkillRootProvider(),
                 new ProjectCommonSkillRootProvider(),
+                new ProjectClaudeSkillRootProvider(),
                 new ProjectCopilotSkillRootProvider(),
                 new UserCodeAltaSkillRootProvider(),
                 new UserCommonSkillRootProvider(),
+                new UserClaudeSkillRootProvider(),
                 new UserCopilotSkillRootProvider(),
                 builtInSkillRootProvider,
                 new PluginSkillRootProvider(() => pluginRuntime.Adapter.GetResources(pluginRuntime.ActivePlugins, pluginOperationOptions)),

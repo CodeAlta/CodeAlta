@@ -23,10 +23,11 @@ public sealed class SkillCatalog
         .svn/
         .jj/
         .sl/
+        .trash/
         """);
 
-    // The fields of the Agent Skills format, then what skill tools such as `npx skills` and GitHub Copilot write beside
-    // them. Those are accepted in every folder; only `disable-model-invocation` has an effect.
+    // The fields of the Agent Skills format, then what skill tools such as `npx skills`, GitHub Copilot and Claude Code
+    // write beside them. Those are accepted in every folder.
     private static readonly FrozenSet<string> AllowedTopLevelFields = new[]
     {
         "name",
@@ -35,10 +36,20 @@ public sealed class SkillCatalog
         "compatibility",
         "metadata",
         "allowed-tools",
+        "disallowed-tools",
         "argument-hint",
+        "arguments",
+        "when_to_use",
         "user-invocable",
         "disable-model-invocation",
         "context",
+        "agent",
+        "background",
+        "model",
+        "effort",
+        "hooks",
+        "paths",
+        "shell",
         "triggers",
         "version",
     }.ToFrozenSet(StringComparer.Ordinal);
@@ -69,7 +80,7 @@ public sealed class SkillCatalog
     {
         _rootProviders = rootProviders is { Count: > 0 }
             ? rootProviders
-            : [new ProjectCodeAltaSkillRootProvider(), new ProjectCommonSkillRootProvider(), new ProjectCopilotSkillRootProvider(), new UserCodeAltaSkillRootProvider(), new UserCommonSkillRootProvider(), new UserCopilotSkillRootProvider(), new BuiltInCodeAltaSkillRootProvider()];
+            : [new ProjectCodeAltaSkillRootProvider(), new ProjectCommonSkillRootProvider(), new ProjectClaudeSkillRootProvider(), new ProjectCopilotSkillRootProvider(), new UserCodeAltaSkillRootProvider(), new UserCommonSkillRootProvider(), new UserClaudeSkillRootProvider(), new UserCopilotSkillRootProvider(), new BuiltInCodeAltaSkillRootProvider()];
     }
 
     /// <summary>
@@ -288,7 +299,8 @@ public sealed class SkillCatalog
 
         var files = EnumerateSkillFiles(document.Descriptor.SkillRootPath, maxCount: 64, cancellationToken);
         var baseDirectoryUri = new Uri(AppendDirectorySeparator(document.Descriptor.SkillRootPath)).AbsoluteUri;
-        var payload = BuildActivationPayload(document, document.Descriptor, baseDirectoryUri, files);
+        var projectDirectory = query.Discovery.ProjectRoots.FirstOrDefault(static path => !string.IsNullOrWhiteSpace(path));
+        var payload = BuildActivationPayload(document, document.Descriptor, baseDirectoryUri, files, projectDirectory);
         return new SkillActivation
         {
             Descriptor = document.Descriptor,
@@ -360,6 +372,13 @@ public sealed class SkillCatalog
         var descriptors = new List<SkillDescriptor>(skillFilePaths.Count);
         foreach (var skillFilePath in skillFilePaths)
         {
+            // Claude Code reserves `<root>/synced/` as the container for synced claude.ai skills and skips a skill authored
+            // directly at `<root>/synced/SKILL.md`. Skills inside `<root>/synced/<name>/SKILL.md` are still discovered.
+            if (root.SourceKind.IsClaude() && IsReservedClaudeSyncedRootSkill(root.RootPath, skillFilePath))
+            {
+                continue;
+            }
+
             // A descriptor depends only on its root and on the SKILL.md file: it is read again when the file changes, or
             // the file it links to.
             var stamp = PathStamp.Read(skillFilePath, isDirectory: false);
@@ -569,6 +588,8 @@ public sealed class SkillCatalog
                 isTrusted: root.IsTrusted);
         }
 
+        var claude = root.SourceKind.IsClaude();
+        var external = root.SourceKind.IsExternal();
         var rawFrontmatter = string.Empty;
         var body = rawContent;
         var frontmatter = new SkillFrontmatter();
@@ -576,7 +597,11 @@ public sealed class SkillCatalog
 
         if (!TrySplitFrontmatter(rawContent, out rawFrontmatter, out body))
         {
-            diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "frontmatter-missing", "SKILL.md must start with YAML frontmatter.", path: skillFilePath));
+            // Claude Code treats a SKILL.md without frontmatter as plain instructions using the directory name and first line.
+            if (!claude)
+            {
+                diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "frontmatter-missing", "SKILL.md must start with YAML frontmatter.", path: skillFilePath));
+            }
         }
         else
         {
@@ -584,7 +609,7 @@ public sealed class SkillCatalog
             {
                 frontmatterMap = YamlSerializer.Deserialize<Dictionary<string, object?>>(rawFrontmatter)
                     ?? new Dictionary<string, object?>(StringComparer.Ordinal);
-                frontmatter = ParseFrontmatter(frontmatterMap, diagnostics, skillFilePath, root.SourceKind.IsCopilot());
+                frontmatter = ParseFrontmatter(frontmatterMap, diagnostics, skillFilePath, external);
             }
             catch (Exception ex)
             {
@@ -592,14 +617,16 @@ public sealed class SkillCatalog
             }
         }
 
-        var name = Normalize(frontmatter.Name);
-        var normalizedName = string.IsNullOrWhiteSpace(name)
-            ? Normalize(Path.GetFileName(skillRootPath))
-            : name;
-        var description = Normalize(frontmatter.Description) ?? string.Empty;
+        var declaredName = Normalize(frontmatter.Name);
+        var directoryName = Normalize(Path.GetFileName(skillRootPath));
+        // In Claude Code, frontmatter `name` is optional and defaults to the directory name.
+        var name = claude ? (declaredName ?? directoryName) : declaredName;
+        var normalizedName = string.IsNullOrWhiteSpace(name) ? directoryName : name;
+        // In Claude Code, frontmatter `description` falls back to the first non-empty line of the markdown body.
+        var description = Normalize(frontmatter.Description) ?? (claude ? ParseFallbackDescription(body) : null) ?? string.Empty;
         var title = ParseTitle(body) ?? normalizedName;
 
-        ValidateName(name, skillRootPath, diagnostics, skillFilePath);
+        ValidateName(name, skillRootPath, diagnostics, skillFilePath, claude);
         ValidateDescription(description, diagnostics, skillFilePath);
         ValidateCompatibility(frontmatter.Compatibility, diagnostics, skillFilePath);
         ValidateUnknownFields(frontmatter.UnknownTopLevelFields, diagnostics, skillFilePath);
@@ -661,7 +688,7 @@ public sealed class SkillCatalog
         IReadOnlyDictionary<string, object?> frontmatterMap,
         List<SkillValidationDiagnostic> diagnostics,
         string skillFilePath,
-        bool copilot = false)
+        bool external = false)
     {
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal);
         List<string> unknownFields = [];
@@ -681,16 +708,55 @@ public sealed class SkillCatalog
             return null;
         }
 
+        string? GetOptionalText(string key)
+        {
+            if (!frontmatterMap.TryGetValue(key, out var value) || value is null)
+            {
+                return null;
+            }
+
+            return value is string text ? Normalize(text) : Normalize(Convert.ToString(value, CultureInfo.InvariantCulture));
+        }
+
+        IReadOnlyList<string> GetStringList(string key, char[] separators)
+        {
+            if (!frontmatterMap.TryGetValue(key, out var value) || value is null)
+            {
+                return [];
+            }
+
+            if (value is string text)
+            {
+                return text.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+
+            if (value is System.Collections.IEnumerable items)
+            {
+                var list = new List<string>();
+                foreach (var item in items)
+                {
+                    if (item is string s && !string.IsNullOrWhiteSpace(s))
+                    {
+                        list.Add(s.Trim());
+                    }
+                }
+
+                return list;
+            }
+
+            return [];
+        }
+
         foreach (var key in frontmatterMap.Keys)
         {
-            // A skill of a folder of Copilot is read as Copilot reads it: a field CodeAlta does not know is no error.
-            if (!AllowedTopLevelFields.Contains(key) && !copilot)
+            // A skill of a folder of Copilot or Claude Code is read as that tool reads it: a field CodeAlta does not know is no error.
+            if (!AllowedTopLevelFields.Contains(key) && !external)
             {
                 unknownFields.Add(key);
             }
         }
 
-        // The tools a skill may use: one text, or a list of them (as Copilot also writes it).
+        // The tools a skill may use: one text, or a list of them (as Copilot and Claude Code also write it).
         string? GetTools()
         {
             if (frontmatterMap.TryGetValue("allowed-tools", out var value) && value is System.Collections.IEnumerable items and not string)
@@ -703,7 +769,11 @@ public sealed class SkillCatalog
         }
 
         var hidden = frontmatterMap.TryGetValue("disable-model-invocation", out var disabled)
-            && (disabled is true || disabled is string text && string.Equals(text.Trim(), "true", StringComparison.OrdinalIgnoreCase));
+            && TryParseFrontmatterBool(disabled, out var disabledValue)
+            && disabledValue;
+        var userInvocable = !(frontmatterMap.TryGetValue("user-invocable", out var invocable)
+            && TryParseFrontmatterBool(invocable, out var invocableValue)
+            && !invocableValue);
 
         if (frontmatterMap.TryGetValue("metadata", out var metadataValue) && metadataValue is not null)
         {
@@ -759,7 +829,47 @@ public sealed class SkillCatalog
             AllowedTools = GetTools(),
             UnknownTopLevelFields = unknownFields,
             DisableModelInvocation = hidden,
+            UserInvocable = userInvocable,
+            WhenToUse = GetOptionalText("when_to_use"),
+            ArgumentHint = GetOptionalText("argument-hint"),
+            Arguments = GetStringList("arguments", [' ', '\t']),
+            Paths = GetStringList("paths", [',']),
+            Context = GetOptionalText("context"),
+            Agent = GetOptionalText("agent"),
+            Model = GetOptionalText("model"),
+            Effort = GetOptionalText("effort"),
+            Shell = GetOptionalText("shell"),
         };
+    }
+
+    private static bool TryParseFrontmatterBool(object? value, out bool parsed)
+    {
+        switch (value)
+        {
+            case bool b:
+                parsed = b;
+                return true;
+            case int i when i is 0 or 1:
+                parsed = i == 1;
+                return true;
+            case long l when l is 0 or 1:
+                parsed = l == 1;
+                return true;
+            case string text:
+                switch (text.Trim().ToLowerInvariant())
+                {
+                    case "true" or "yes" or "on" or "1":
+                        parsed = true;
+                        return true;
+                    case "false" or "no" or "off" or "0":
+                        parsed = false;
+                        return true;
+                }
+                break;
+        }
+
+        parsed = false;
+        return false;
     }
 
     private static IReadOnlyList<SkillDescriptor> ApplyShadowing(IReadOnlyList<SkillDescriptor> descriptors)
@@ -989,8 +1099,20 @@ public sealed class SkillCatalog
         SkillDocument document,
         SkillDescriptor descriptor,
         string baseDirectoryUri,
-        IReadOnlyList<string> files)
+        IReadOnlyList<string> files,
+        string? projectDirectory)
     {
+        var body = document.Body.Trim();
+        if (body.Contains("${CLAUDE_SKILL_DIR}", StringComparison.Ordinal))
+        {
+            body = body.Replace("${CLAUDE_SKILL_DIR}", descriptor.SkillRootPath, StringComparison.Ordinal);
+        }
+
+        if (!string.IsNullOrWhiteSpace(projectDirectory) && body.Contains("${CLAUDE_PROJECT_DIR}", StringComparison.Ordinal))
+        {
+            body = body.Replace("${CLAUDE_PROJECT_DIR}", Path.GetFullPath(projectDirectory), StringComparison.Ordinal);
+        }
+
         var builder = new StringBuilder();
         builder.Append("<skill_content name=\"")
             .Append(EscapeXml(descriptor.Name))
@@ -1010,7 +1132,7 @@ public sealed class SkillCatalog
         builder.Append("# Skill: ")
             .AppendLine(descriptor.Name)
             .AppendLine();
-        builder.AppendLine(document.Body.Trim());
+        builder.AppendLine(body);
         builder.AppendLine();
         builder.Append("Base directory: ").AppendLine(baseDirectoryUri);
         builder.AppendLine("Relative paths in this skill resolve against this directory.");
@@ -1030,8 +1152,8 @@ public sealed class SkillCatalog
     {
         return sourceKind switch
         {
-            SkillSourceKind.ProjectAlta or SkillSourceKind.ProjectCommon or SkillSourceKind.ProjectCopilot or SkillSourceKind.ProjectFolder => "project",
-            SkillSourceKind.UserAlta or SkillSourceKind.UserCommon or SkillSourceKind.UserCopilot or SkillSourceKind.UserFolder or SkillSourceKind.SpaceFolder => "user",
+            SkillSourceKind.ProjectAlta or SkillSourceKind.ProjectCommon or SkillSourceKind.ProjectClaude or SkillSourceKind.ProjectCopilot or SkillSourceKind.ProjectFolder => "project",
+            SkillSourceKind.UserAlta or SkillSourceKind.UserCommon or SkillSourceKind.UserClaude or SkillSourceKind.UserCopilot or SkillSourceKind.UserFolder or SkillSourceKind.SpaceFolder => "user",
             SkillSourceKind.Plugin => "plugin",
             SkillSourceKind.Builtin => "builtin",
             _ => "temporary",
@@ -1062,11 +1184,36 @@ public sealed class SkillCatalog
         return null;
     }
 
+    private static bool IsReservedClaudeSyncedRootSkill(string rootPath, string skillFilePath)
+    {
+        var skillRoot = Path.GetDirectoryName(skillFilePath);
+        if (string.IsNullOrEmpty(skillRoot)) return false;
+        var parent = Path.GetDirectoryName(skillRoot);
+        return parent is not null
+            && AddedSkillFolders.PathComparer.Equals(Path.TrimEndingDirectorySeparator(parent), Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath)))
+            && string.Equals(Path.GetFileName(skillRoot), "synced", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ParseFallbackDescription(string markdown)
+    {
+        foreach (var line in markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            var trimmed = line.Trim().TrimStart('#').Trim();
+            if (trimmed.Length > 0)
+            {
+                return trimmed.Length <= 1024 ? trimmed : trimmed[..1024];
+            }
+        }
+
+        return null;
+    }
+
     private static void ValidateName(
         string? name,
         string skillRootPath,
         List<SkillValidationDiagnostic> diagnostics,
-        string skillFilePath)
+        string skillFilePath,
+        bool claude = false)
     {
         if (string.IsNullOrWhiteSpace(name))
         {
@@ -1077,6 +1224,41 @@ public sealed class SkillCatalog
         if (name.Length > 64)
         {
             diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-too-long", "Skill name must be 64 characters or fewer.", "name", skillFilePath));
+        }
+
+        if (claude)
+        {
+            if (string.Equals(name, "anthropic-skills", StringComparison.OrdinalIgnoreCase)
+                || name.StartsWith("anthropic-skills:", StringComparison.OrdinalIgnoreCase))
+            {
+                diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-reserved", "Skill name 'anthropic-skills' is reserved by Claude Code.", "name", skillFilePath));
+                return;
+            }
+
+            if (name.Contains("  ", StringComparison.Ordinal))
+            {
+                diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-format", "Skill name may not contain consecutive spaces.", "name", skillFilePath));
+                return;
+            }
+
+            foreach (var rune in name.EnumerateRunes())
+            {
+                if (rune.Value is '<' or '>')
+                {
+                    diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-format", "Skill name may not contain '<' or '>'.", "name", skillFilePath));
+                    return;
+                }
+
+                var category = Rune.GetUnicodeCategory(rune);
+                if (category is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned
+                    || (Rune.IsWhiteSpace(rune) && rune.Value != ' '))
+                {
+                    diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "name-format", "Skill name contains characters refused by Claude Code.", "name", skillFilePath));
+                    return;
+                }
+            }
+
+            return;
         }
 
         if (name.StartsWith("-", StringComparison.Ordinal) ||

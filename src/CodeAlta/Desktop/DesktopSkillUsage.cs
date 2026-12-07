@@ -113,6 +113,25 @@ internal sealed class DesktopSkillUsage
     /// <returns>The scores by name of skill.</returns>
     public IReadOnlyDictionary<string, double> ScoresFor(string? projectId, string spaceId) => Totals(Current().Scores, projectId, spaceId);
 
+    /// <summary>The 28-day use count of every skill in a space, for the Skills settings page.</summary>
+    /// <param name="spaceId">The space.</param>
+    /// <returns>The total uses by name of skill in that space over the recent window.</returns>
+    public IReadOnlyDictionary<string, long> UsesFor(string spaceId)
+    {
+        var totals = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var score in Current().Scores)
+        {
+            if (!string.Equals(score.SpaceId ?? "default", spaceId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            totals[score.Name] = totals.GetValueOrDefault(score.Name) + score.Uses;
+        }
+
+        return totals;
+    }
+
     private static Dictionary<string, double> Totals(IReadOnlyList<SkillUsageScore> scores, string? projectId, string spaceId)
     {
         var totals = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);

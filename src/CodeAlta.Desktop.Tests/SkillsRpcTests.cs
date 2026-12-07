@@ -604,9 +604,10 @@ public sealed class SkillsRpcTests
         // The skills of the user and of a project are written to; every other one is only read.
         foreach (var source in Enum.GetValues<SkillSourceKind>())
         {
-            // The folders of the user and of a project, those of the layout of GitHub Copilot and those the user added included.
+            // The folders of the user and of a project, those of the layouts of Claude Code and GitHub Copilot and those the user added included.
             var written = source is SkillSourceKind.ProjectAlta or SkillSourceKind.ProjectCommon or SkillSourceKind.UserAlta or SkillSourceKind.UserCommon
-                or SkillSourceKind.ProjectCopilot or SkillSourceKind.UserCopilot or SkillSourceKind.UserFolder or SkillSourceKind.SpaceFolder or SkillSourceKind.ProjectFolder;
+                or SkillSourceKind.ProjectClaude or SkillSourceKind.UserClaude or SkillSourceKind.ProjectCopilot or SkillSourceKind.UserCopilot
+                or SkillSourceKind.UserFolder or SkillSourceKind.SpaceFolder or SkillSourceKind.ProjectFolder;
             Assert.AreEqual(!written, new SkillFolder(null, source, "a").ReadOnly, source.ToString());
         }
 
@@ -735,7 +736,7 @@ public sealed class SkillsRpcTests
         // What is refused moves nothing: another epoch, a skill that ships with CodeAlta, a source that is none, a skill that is not there.
         Assert.AreEqual("unavailable", (await new SkillsService().DeleteAsync(new(Epoch, null, "alpha", "UserAlta"), default)).Status);
         Assert.AreEqual("stale_epoch", (await fixture.Service.DeleteAsync(new("another", null, "alpha", "UserAlta"), default)).Status);
-        foreach (var source in new[] { "Builtin", "Plugin", "UserCopilot", "ProjectCopilot" })
+        foreach (var source in new[] { "Builtin", "Plugin", "UserClaude", "ProjectClaude", "UserCopilot", "ProjectCopilot" })
             Assert.AreEqual("read_only", (await fixture.Service.DeleteAsync(new(Epoch, project, "gamma", source), default)).Status, source);
         foreach (var source in new[] { "Elsewhere", "0", "useralta", "" })
             Assert.AreEqual("invalid", (await fixture.Service.DeleteAsync(new(Epoch, project, "alpha", source), default)).Status, source);
@@ -980,6 +981,56 @@ public sealed class SkillsRpcTests
         Assert.AreNotEqual("ok", (await fixture.Service.DeleteAsync(request, default)).Status);
         Assert.IsEmpty(fixture.Trash.Moved);
         Assert.IsTrue(File.Exists(Path.Combine(library, "SKILL.md")));
+    }
+
+    [TestMethod]
+    public async Task ListDetailAndBulkFilter_ExposeClaudeSkillsFrontmatterMetadataAndUsageStats()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        var home = Path.GetDirectoryName(fixture.GlobalRoot)!;
+        var projectClaudeDir = Directory.CreateDirectory(Path.Combine(fixture.ProjectPath, ".claude", "skills", "deploy-app")).FullName;
+        File.WriteAllText(Path.Combine(projectClaudeDir, "SKILL.md"),
+            "---\ndescription: Deploy the app.\nwhen_to_use: Run on release requests.\nargument-hint: \"[env]\"\npaths:\n  - \"deploy/**\"\ndisable-model-invocation: true\ncontext: fork\nagent: Explore\nmodel: sonnet\neffort: high\n---\nDeploy to $ARGUMENTS.\n");
+        var userClaudeDir = Directory.CreateDirectory(Path.Combine(home, ".claude", "skills", "background-rules")).FullName;
+        File.WriteAllText(Path.Combine(userClaudeDir, "SKILL.md"),
+            "---\ndescription: Background conventions.\nuser-invocable: false\n---\nFollow conventions.\n");
+
+        var catalog = new SkillCatalog([
+            new ProjectCodeAltaSkillRootProvider(),
+            new ProjectClaudeSkillRootProvider(),
+            new UserCodeAltaSkillRootProvider(),
+            new UserClaudeSkillRootProvider(),
+        ]);
+        var service = new SkillsService(fixture.Projects, catalog, home, Epoch, fixture.Trash)
+        {
+            SkillUses = static _ => new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase) { ["deploy-app"] = 7 },
+        };
+
+        var listing = await service.ListAsync(new(Epoch, fixture.Project.Id), default);
+        Assert.AreEqual("ok", listing.Status);
+
+        var deploy = listing.Skills.Single(static s => s.Name == "deploy-app");
+        Assert.AreEqual(("ProjectClaude", "Project", false, true, true, "[env]", 7),
+            (deploy.Source, deploy.Scope, deploy.ModelVisible, deploy.DisableModelInvocation, deploy.UserInvocable, deploy.ArgumentHint, deploy.RecentUses));
+
+        var bg = listing.Skills.Single(static s => s.Name == "background-rules");
+        Assert.AreEqual(("UserClaude", "User", true, false, false, 0),
+            (bg.Source, bg.Scope, bg.ModelVisible, bg.DisableModelInvocation, bg.UserInvocable, bg.RecentUses));
+
+        var detail = await service.DetailAsync(new(Epoch, fixture.Project.Id, null, deploy.Source, deploy.Id), default);
+        Assert.AreEqual("ok", detail.Status);
+        Assert.AreEqual((true, true, "[env]", "Run on release requests.", "fork", "Explore", "sonnet", "high"),
+            (detail.DisableModelInvocation, detail.UserInvocable, detail.ArgumentHint, detail.WhenToUse, detail.Context, detail.Agent, detail.Model, detail.Effort));
+        CollectionAssert.AreEqual(new[] { "deploy/**" }, detail.Paths.ToArray());
+
+        // Bulk disable restricted to ProjectClaude only disables deploy-app, leaving alpha/beta/background-rules enabled.
+        var disabled = await service.SetMatchingEnabledAsync(new(Epoch, fixture.Project.Id, "Project", "", false, Sources: ["ProjectClaude"], State: "manual"), default);
+        Assert.AreEqual(("ok", 1), (disabled.Status, disabled.Changed));
+        var after = await service.ListAsync(new(Epoch, fixture.Project.Id), default);
+        Assert.IsFalse(after.Skills.Single(static s => s.Name == "deploy-app").Enabled);
+        Assert.IsTrue(after.Skills.Single(static s => s.Name == "alpha").Enabled);
+        Assert.IsTrue(after.Skills.Single(static s => s.Name == "beta").Enabled);
+        Assert.IsTrue(after.Skills.Single(static s => s.Name == "background-rules").Enabled);
     }
 
     private sealed class Fixture : IDisposable

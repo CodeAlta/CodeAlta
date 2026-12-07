@@ -218,7 +218,7 @@ internal sealed class SettingsFilesService
                     // The folders of CodeAlta are listed before they exist: opening one creates it.
                     var owned = root.Source is SkillSourceKind.UserAlta or SkillSourceKind.ProjectAlta;
                     if (!owned && !Directory.Exists(root.RootPath)) continue;
-                    yield return new("skills", root.Source is SkillSourceKind.UserAlta or SkillSourceKind.UserCommon or SkillSourceKind.UserCopilot ? Global : Project,
+                    yield return new("skills", root.Source is SkillSourceKind.UserAlta or SkillSourceKind.UserCommon or SkillSourceKind.UserClaude or SkillSourceKind.UserCopilot ? Global : Project,
                         root.Source.ToString(), root.RootPath, Folder: true, Owned: owned);
                 }
 

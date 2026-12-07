@@ -26,6 +26,7 @@ const refusals: Readonly<Record<string, MessageKey>> = Object.freeze({
   Disk: "A whole disk cannot be a folder of skills.",
   Home: "The home folder cannot be a folder of skills: choose the folder that holds the skills.",
   CodeAlta: "The folder of CodeAlta cannot be a folder of skills: its skills are already read.",
+  ProjectRoot: "The project folder itself cannot be a folder of skills: choose a subfolder that holds the skills.",
 });
 
 /**

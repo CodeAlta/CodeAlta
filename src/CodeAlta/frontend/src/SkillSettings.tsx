@@ -198,7 +198,8 @@ export function SkillFolderList({ folders, space, project, showSpace, disabled, 
       <PopoverNext placement="bottom-end" isOpen={!!draft} onInteraction={open => setDraft(open ? draft ?? { scope: "Global", path: "" } : null)}
         content={<div className="settings-editor-popover skill-folders-popover">
           <FormGroup label={t("Folder")} labelFor="skill-folder-path" helperText={t("A folder that holds skill folders, each with its SKILL.md.")}>
-            <InputGroup id="skill-folder-path" autoFocus value={draft?.path ?? ""} spellCheck={false} placeholder={t("Full path of a folder of skills")}
+            <InputGroup id="skill-folder-path" autoFocus value={draft?.path ?? ""} spellCheck={false}
+              placeholder={t(draft?.scope === "Project" ? "Full path, or relative to the project folder" : "Full path of a folder of skills")}
               onChange={event => setDraft(current => current && { ...current, path: event.target.value })}
               onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void add(); } }}
               rightElement={pickFolder && <Button variant="minimal" size="small" disabled={disabled} onClick={() => void browse()}>{t("Browse…")}</Button>} />
@@ -422,7 +423,7 @@ export function SkillSettings({ epoch, project, space = null, onEdit, onOpenFile
     if (canToggle(skill)) void mutate(() => api.setEnabled({ expectedEpoch: epoch, projectId, scope: writeScope, name: skill.name, enabled }, { timeoutMilliseconds: 30000 }));
   };
   const toggleAll = (enabled: boolean) => {
-    if (hasToggle || omitted) void mutate(() => api.setMatchingEnabled({ expectedEpoch: epoch, projectId, scope: writeScope, query: filter.trim(), enabled, spaceId }, { timeoutMilliseconds: 30000 }));
+    if (hasToggle || omitted) void mutate(() => api.setMatchingEnabled({ expectedEpoch: epoch, projectId, scope: writeScope, query: filter.trim(), enabled, spaceId, sources: null, state: null }, { timeoutMilliseconds: 30000 }));
   };
   const remove = (skill: SkillsEntry) => void mutate(() => api.delete({ expectedEpoch: epoch, projectId, id: skill.id, name: null, source: skill.source, spaceId }, { timeoutMilliseconds: 120000 }), "Removed.");
   // A folder of skills is added to or taken out of the list of its scope; nothing of it is changed on the disk.

@@ -33,6 +33,7 @@ const entry = (id: string, scope: "Global" | "Project", change: Partial<PluginsE
   icon: null, color: null, version: null, author: null, tags: null, image: null, disabledByRepository: false, ...change });
 const skill = (id: string, name: string, source: string, change: Partial<SkillsEntry> = {}): SkillsEntry => ({ id, name, title: name, description: `What ${name} is for.`, source,
   scope: source.startsWith("Project") ? "Project" : "User", enabledGlobal: true, enabledProject: true, enabled: true, valid: true, shadowed: false, trusted: true, disabledByRepository: false,
+  modelVisible: true, disableModelInvocation: false, userInvocable: true, argumentHint: null, origin: null, recentUses: 0,
   folder: `skill:global:${source}:${name}`, path: `C:\\skills\\${id}`, ...change });
 const query = new URLSearchParams(location.search);
 const invalidSkills = query.get("skills") === "invalid";
@@ -175,7 +176,8 @@ const skillsApi = {
     const result = !value ? { status: "not_found" } : { status: "ok", name: value.name, source: value.source, skillFilePath: `${value.path}\\SKILL.md`, skillRootPath: value.path,
       sourceId: "project", shadowedBy: null, modelVisible: value.valid, license: null, compatibility: null, allowedTools: null,
       content: `# ${value.title}\n\nInstructions for ${value.id} in ${request.expectedEpoch}/${request.projectId}.`, contentTruncated: false,
-      relatedFiles: [], diagnostics: value.valid ? [] : [{ severity: "Error", code: "frontmatter-invalid", message: `${value.title}: invalid YAML.` }], relatedFilesOmitted: 0, folder: value.folder };
+      relatedFiles: [], diagnostics: value.valid ? [] : [{ severity: "Error", code: "frontmatter-invalid", message: `${value.title}: invalid YAML.` }], relatedFilesOmitted: 0, folder: value.folder,
+      linked: false, disableModelInvocation: false, userInvocable: true, argumentHint: null, whenToUse: null, paths: [], context: null, agent: null, model: null, effort: null };
     return state.holdDetails ? new Promise(resolve => state.pendingDetails.push({ resolve: () => resolve(result) })) : result;
   }),
   delete: called("skills.delete", request => {

@@ -12,12 +12,14 @@ import { readAssignments, readSpaces } from "./spaces/spaces";
 const never = () => assert.fail("rendering must not act");
 const entry = (name: string, source: string): SkillsEntry => ({ id: `${source}-${name}`, name, title: name, description: "What it is for.", source,
   scope: source.startsWith("Project") ? "Project" : source.startsWith("User") ? "User" : source, enabledGlobal: true, enabledProject: true, enabled: true, valid: true, shadowed: false, trusted: true,
-  folder: `skill:global:${source}:${name}`, path: `/skills/${name}`, disabledByRepository: false });
+  folder: `skill:global:${source}:${name}`, path: `/skills/${name}`, disabledByRepository: false,
+  modelVisible: true, disableModelInvocation: false, userInvocable: true, argumentHint: null, origin: null, recentUses: 0 });
 const detail = (skill: SkillsEntry, change: Partial<SkillsDetailResponse> = {}): SkillsDetailResponse => ({ status: "ok", name: skill.name, source: skill.source,
   skillFilePath: `/skills/${skill.name}/SKILL.md`, skillRootPath: `/skills/${skill.name}`, sourceId: "source", shadowedBy: null, modelVisible: true, license: null,
   // The instructions are Markdown, which only a browser renders: the text of the file is left out.
   compatibility: null, allowedTools: null, content: null, contentTruncated: false, relatedFiles: [{ category: "scripts", path: "scripts/run.ps1" }],
-  diagnostics: [], relatedFilesOmitted: 0, folder: `skill:global:${skill.source}:${skill.name}`, linked: false, ...change });
+  diagnostics: [], relatedFilesOmitted: 0, folder: `skill:global:${skill.source}:${skill.name}`, linked: false,
+  disableModelInvocation: false, userInvocable: true, argumentHint: null, whenToUse: null, paths: [], context: null, agent: null, model: null, effort: null, ...change });
 function render(skill: SkillsEntry, value: SkillsDetailResponse | undefined, change: { locale?: typeof locales[number]; edit?: boolean } = {}) {
   const locale = change.locale ?? "en";
   return renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale, choice: locale, setLanguage: never } },
@@ -77,7 +79,7 @@ test("the row of a skill opens its folder in the code editor, as the row of a pl
 });
 
 test("a skill of the user or of a project is removed with a red button, in its row and in its details; any other skill is not", () => {
-  assert.deepEqual(["UserAlta", "ProjectAlta", "UserCommon", "ProjectCommon", "UserCopilot", "ProjectCopilot", "Plugin", "Builtin"].filter(skillRemovable),
+  assert.deepEqual(["UserAlta", "ProjectAlta", "UserCommon", "ProjectCommon", "UserClaude", "ProjectClaude", "UserCopilot", "ProjectCopilot", "Plugin", "Builtin"].filter(skillRemovable),
     ["UserAlta", "ProjectAlta", "UserCommon", "ProjectCommon"]);
   const skills = [entry("release-notes", "UserAlta"), entry("house", "ProjectCommon"), entry("codealta-plugins", "Builtin"), entry("copilot-skill", "UserCopilot"), entry("pack", "Plugin")];
   for (const locale of locales) {

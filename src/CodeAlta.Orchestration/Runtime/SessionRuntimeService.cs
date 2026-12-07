@@ -3426,8 +3426,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var query = BuildSkillCatalogQuery(project, project is not null ? [project.ProjectPath] : [], space);
         var listed = await _skillCatalog.ListAsync(query, cancellationToken).ConfigureAwait(false);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        // The catalog also lists the invalid, untrusted and shadowed ones for a session.
-        return (query, [.. listed.Where(skill => skill is { IsEnabled: true, IsValid: true, IsTrusted: true, IsShadowed: false } && names.Add(skill.Name))
+        // The catalog also lists the invalid, untrusted and shadowed ones for a session; skills with `user-invocable: false`
+        // are background knowledge for the model alone and stay out of the `/` prompt picker.
+        return (query, [.. listed.Where(skill => skill is { IsEnabled: true, IsValid: true, IsTrusted: true, IsShadowed: false } && skill.Frontmatter.UserInvocable && names.Add(skill.Name))
             .OrderBy(static skill => skill.Name, StringComparer.OrdinalIgnoreCase)]);
     }
 

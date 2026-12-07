@@ -181,7 +181,7 @@ public sealed class SkillManagementService
                 UserCodeAltaRoot = includeUser ? _globalRoot : null,
                 UserProfileRoot = includeUser ? _userProfileRoot : null,
                 AdditionalRoots = AddedSkillFolders.Roots(includeUser ? globalFolders : null, folders.SpaceId, includeUser ? folders.SpaceFolders : null,
-                    includeProject ? folders.ProjectFolders : null, _userProfileRoot, _globalRoot),
+                    includeProject ? folders.ProjectFolders : null, _userProfileRoot, _globalRoot, includeProject ? projectRoot : null),
             },
             GlobalDisabledSkillNames = globalDisabled,
             ProjectDisabledSkillNames = projectDisabled,
@@ -194,7 +194,7 @@ public sealed class SkillManagementService
 
     /// <summary>
     /// Lists the folders the skills of the user and of a project are read from, whether they exist or not: the
-    /// CodeAlta folder first, then the common one and the one of GitHub Copilot. The built-in skills and those a
+    /// CodeAlta folder first, then the common one, Claude Code and GitHub Copilot. The built-in skills and those a
     /// plugin brings are not in a folder of the user.
     /// </summary>
     /// <param name="projectRoot">The folder of the project whose skill folders are listed too, or null.</param>
@@ -205,6 +205,7 @@ public sealed class SkillManagementService
         if (_userProfileRoot is not null)
         {
             roots.Add(new(SkillSourceKind.UserCommon, Path.Combine(_userProfileRoot, ".agents", "skills")));
+            roots.Add(new(SkillSourceKind.UserClaude, Path.Combine(_userProfileRoot, ".claude", "skills")));
             roots.Add(new(SkillSourceKind.UserCopilot, Path.Combine(_userProfileRoot, ".copilot", "skills")));
         }
 
@@ -212,6 +213,7 @@ public sealed class SkillManagementService
         {
             roots.Add(new(SkillSourceKind.ProjectAlta, Path.Combine(projectRoot, ".alta", "skills")));
             roots.Add(new(SkillSourceKind.ProjectCommon, Path.Combine(projectRoot, ".agents", "skills")));
+            roots.Add(new(SkillSourceKind.ProjectClaude, Path.Combine(projectRoot, ".claude", "skills")));
             roots.Add(new(SkillSourceKind.ProjectCopilot, Path.Combine(projectRoot, ".github", "skills")));
         }
 

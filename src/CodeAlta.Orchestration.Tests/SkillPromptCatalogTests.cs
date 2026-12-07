@@ -215,6 +215,54 @@ public sealed class SkillPromptCatalogTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    [TestMethod]
+    public async Task PromptIncludesWhenToUseAndPaths_AndHidesNonUserInvocableSkillsFromPromptPicker()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-skill-meta-").FullName;
+        try
+        {
+            var global = new CatalogOptions { GlobalRoot = Directory.CreateDirectory(Path.Combine(root, "global")).FullName };
+            var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            var claudeSkill = Directory.CreateDirectory(Path.Combine(project, ".claude", "skills", "cs-rules")).FullName;
+            File.WriteAllText(Path.Combine(claudeSkill, "SKILL.md"),
+                "---\ndescription: C# coding guidelines.\nwhen_to_use: Apply whenever editing C# files.\npaths:\n  - \"src/**/*.cs\"\nuser-invocable: false\n---\nAlways use file-scoped namespaces.\n");
+            var invocableSkill = Directory.CreateDirectory(Path.Combine(project, ".claude", "skills", "pr-review")).FullName;
+            File.WriteAllText(Path.Combine(invocableSkill, "SKILL.md"),
+                "---\ndescription: Review a pull request.\nargument-hint: \"[pr-number]\"\n---\nReview the PR.\n");
+
+            var catalog = new SkillCatalog([new ProjectClaudeSkillRootProvider()]);
+            var template = new AgentInstructionTemplateProvider(catalog, global);
+            var projectDescriptor = new ProjectDescriptor { Id = "p1", Slug = "p1", ProjectPath = project };
+            var session = new SessionViewDescriptor
+            {
+                SessionId = "s1", ProviderId = "prov", ProviderKey = "prov", Kind = SessionViewKind.ProjectSession, Status = SessionViewStatus.Active,
+                Title = "s1", WorkingDirectory = project, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow, LastActiveAt = DateTimeOffset.UtcNow,
+            };
+            var built = await template.BuildCoordinatorInstructionsAsync(session, projectDescriptor, null, "default", default);
+
+            StringAssert.Contains(built.DeveloperInstructions!, "Apply whenever editing C# files.");
+            StringAssert.Contains(built.DeveloperInstructions!, "paths=\"src/**/*.cs\"");
+            StringAssert.Contains(built.DeveloperInstructions!, "location=\"project .claude/skills\"");
+
+            // `user-invocable: false` stays model-visible above, but is omitted from `/` prompt picker.
+            var sessionViewCatalog = new SessionViewCatalog(global);
+            await using var hub = new AgentHub(new CodeAlta.Agent.ModelProviderRegistry(), global.GlobalRoot);
+            await using var runtime = new SessionRuntimeService(
+                hub,
+                new CodeAlta.Agent.AgentSessionCatalog(sessionViewCatalog.JournalStore.CreateSessionStore()),
+                new ProjectCatalog(global),
+                sessionViewCatalog,
+                template,
+                global,
+                catalog);
+            var offered = await runtime.ListPromptSkillsAsync(projectDescriptor, null);
+            Assert.IsFalse(offered.Any(static s => s.Name == "cs-rules"));
+            var pr = offered.Single(static s => s.Name == "pr-review");
+            Assert.AreEqual("[pr-number]", pr.Frontmatter.ArgumentHint);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     private static SessionViewDescriptor Session(string root)
         => new()
         {

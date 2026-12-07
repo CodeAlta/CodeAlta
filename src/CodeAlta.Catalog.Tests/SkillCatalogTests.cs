@@ -217,6 +217,106 @@ public sealed class SkillCatalogTests
     }
 
     [TestMethod]
+    public async Task SkillCatalog_ListAsync_ReadsClaudeSkillsLayout_AndHonorsClaudeSpecRules()
+    {
+        using var temp = TempDirectory.Create();
+        var projectRoot = Path.Combine(temp.Path, "project");
+        var userHome = Path.Combine(temp.Path, "home");
+
+        // Claude project skill without frontmatter `name`: defaults to folder name.
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "summarize-changes"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "summarize-changes", "SKILL.md"),
+            "---\ndescription: Summarizes uncommitted git changes.\nwhen_to_use: Use when the user asks what changed.\nargument-hint: \"[branch]\"\npaths:\n  - \"src/**/*.cs\"\n  - \"tests/**/*.cs\"\ncontext: fork\nagent: Explore\neffort: high\nmodel: sonnet\nshell: bash\ncustom-claude-field: 42\n---\n# Summarize Changes\n\nRun \"${CLAUDE_SKILL_DIR}/scripts/diff.sh\" in \"${CLAUDE_PROJECT_DIR}\".\n");
+
+        // Claude skill whose frontmatter `name` differs from directory name.
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "deploy-staging"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "deploy-staging", "SKILL.md"),
+            "---\nname: deploy\ndescription: Deploys the app.\ndisable-model-invocation: yes\n---\nDeploy steps.\n");
+
+        // Claude user skill with no frontmatter at all: folder name + first non-empty line.
+        Directory.CreateDirectory(Path.Combine(userHome, ".claude", "skills", "quick-notes"));
+        await File.WriteAllTextAsync(Path.Combine(userHome, ".claude", "skills", "quick-notes", "SKILL.md"),
+            "# Quick Notes\n\nKeep answers brief.\n");
+
+        // Claude user skill with user-invocable: false (model-only background knowledge).
+        Directory.CreateDirectory(Path.Combine(userHome, ".claude", "skills", "legacy-context"));
+        await File.WriteAllTextAsync(Path.Combine(userHome, ".claude", "skills", "legacy-context", "SKILL.md"),
+            "---\ndescription: Background context for legacy module.\nuser-invocable: false\n---\nDetails.\n");
+
+        // Synced skills inside ~/.claude/skills/synced/<name>/SKILL.md are discovered, while reserved top-level synced/SKILL.md and .trash/ are skipped.
+        Directory.CreateDirectory(Path.Combine(userHome, ".claude", "skills", "synced", "pdf"));
+        await File.WriteAllTextAsync(Path.Combine(userHome, ".claude", "skills", "synced", "pdf", "SKILL.md"),
+            "---\ndescription: Work with PDF files.\n---\nPDF instructions.\n");
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "synced"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "synced", "SKILL.md"),
+            "---\ndescription: Should be ignored because synced is reserved.\n---\nIgnored.\n");
+        Directory.CreateDirectory(Path.Combine(userHome, ".claude", "skills", ".trash", "2026-12-01", "deleted-skill"));
+        await File.WriteAllTextAsync(Path.Combine(userHome, ".claude", "skills", ".trash", "2026-12-01", "deleted-skill", "SKILL.md"),
+            "---\ndescription: Deleted skill in trash.\n---\nGone.\n");
+
+        // Reserved `anthropic-skills` name is invalid in Claude roots.
+        Directory.CreateDirectory(Path.Combine(projectRoot, ".claude", "skills", "anthropic-skills"));
+        await File.WriteAllTextAsync(Path.Combine(projectRoot, ".claude", "skills", "anthropic-skills", "SKILL.md"),
+            "---\ndescription: Reserved.\n---\nReserved.\n");
+
+        // Precedence: .agents/skills > .claude/skills > .github/skills.
+        await WriteSkillAsync(Path.Combine(projectRoot, ".agents", "skills", "shared-all"), "shared-all", "From common.");
+        await WriteSkillAsync(Path.Combine(projectRoot, ".claude", "skills", "shared-all"), "shared-all", "From claude.");
+        await WriteSkillAsync(Path.Combine(projectRoot, ".github", "skills", "shared-all"), "shared-all", "From copilot.");
+        await WriteSkillAsync(Path.Combine(projectRoot, ".claude", "skills", "claude-vs-copilot"), "claude-vs-copilot", "From claude.");
+        await WriteSkillAsync(Path.Combine(projectRoot, ".github", "skills", "claude-vs-copilot"), "claude-vs-copilot", "From copilot.");
+
+        var catalog = new SkillCatalog();
+        var query = new SkillCatalogQuery
+        {
+            Discovery = new SkillDiscoveryContext { ProjectRoots = [projectRoot], UserCodeAltaRoot = Path.Combine(userHome, ".alta"), UserProfileRoot = userHome },
+        };
+        var descriptors = await catalog.ListAsync(query);
+
+        var summarize = descriptors.Single(static s => s.Name == "summarize-changes");
+        Assert.AreEqual((SkillSourceKind.ProjectClaude, SkillScopeKind.Project, true, true), (summarize.SourceKind, summarize.Scope, summarize.IsValid, summarize.IsModelVisible),
+            string.Join("; ", summarize.Diagnostics.Select(static d => d.Message)));
+        Assert.IsTrue(summarize.SourceKind.IsClaude() && summarize.SourceKind.IsExternal() && !summarize.SourceKind.IsCopilot());
+        Assert.AreEqual("Use when the user asks what changed.", summarize.Frontmatter.WhenToUse);
+        Assert.AreEqual("[branch]", summarize.Frontmatter.ArgumentHint);
+        CollectionAssert.AreEqual(new[] { "src/**/*.cs", "tests/**/*.cs" }, summarize.Frontmatter.Paths.ToArray());
+        Assert.AreEqual(("fork", "Explore", "high", "sonnet", "bash"),
+            (summarize.Frontmatter.Context, summarize.Frontmatter.Agent, summarize.Frontmatter.Effort, summarize.Frontmatter.Model, summarize.Frontmatter.Shell));
+
+        // Activation substitutes ${CLAUDE_SKILL_DIR} and ${CLAUDE_PROJECT_DIR}.
+        var activation = await catalog.ActivateAsync(query, "summarize-changes");
+        Assert.IsNotNull(activation);
+        StringAssert.Contains(activation.Payload, Path.Combine(projectRoot, ".claude", "skills", "summarize-changes"));
+        StringAssert.Contains(activation.Payload, Path.GetFullPath(projectRoot));
+        Assert.DoesNotContain("${CLAUDE_SKILL_DIR}", activation.Payload);
+        Assert.DoesNotContain("${CLAUDE_PROJECT_DIR}", activation.Payload);
+
+        var deploy = descriptors.Single(static s => s.Name == "deploy");
+        Assert.AreEqual((SkillSourceKind.ProjectClaude, true, false, true), (deploy.SourceKind, deploy.IsValid, deploy.IsModelVisible, deploy.Frontmatter.DisableModelInvocation));
+
+        var quick = descriptors.Single(static s => s.Name == "quick-notes");
+        Assert.AreEqual((SkillSourceKind.UserClaude, true, true, "Quick Notes"), (quick.SourceKind, quick.IsValid, quick.IsModelVisible, quick.Description));
+
+        var legacy = descriptors.Single(static s => s.Name == "legacy-context");
+        Assert.AreEqual((SkillSourceKind.UserClaude, true, true, false), (legacy.SourceKind, legacy.IsValid, legacy.IsModelVisible, legacy.Frontmatter.UserInvocable));
+
+        Assert.IsTrue(descriptors.Any(static s => s.Name == "pdf" && s.SourceKind == SkillSourceKind.UserClaude && s.IsValid));
+        Assert.IsFalse(descriptors.Any(static s => s.Name == "synced"), "top-level synced/SKILL.md is skipped");
+        Assert.IsFalse(descriptors.Any(static s => s.Name == "deleted-skill"), ".trash/ is excluded");
+
+        var reserved = descriptors.Single(static s => s.Name == "anthropic-skills");
+        Assert.IsFalse(reserved.IsValid);
+        Assert.IsTrue(reserved.Diagnostics.Any(static d => d.Code == "name-reserved"));
+
+        CollectionAssert.AreEqual(
+            new[] { (SkillSourceKind.ProjectCommon, false), (SkillSourceKind.ProjectClaude, true), (SkillSourceKind.ProjectCopilot, true) },
+            descriptors.Where(static s => s.Name == "shared-all").Select(static s => (s.SourceKind, s.IsShadowed)).ToArray());
+        CollectionAssert.AreEqual(
+            new[] { (SkillSourceKind.ProjectClaude, false), (SkillSourceKind.ProjectCopilot, true) },
+            descriptors.Where(static s => s.Name == "claude-vs-copilot").Select(static s => (s.SourceKind, s.IsShadowed)).ToArray());
+    }
+
+    [TestMethod]
     public async Task SkillCatalog_ListAsync_RespectsGitIgnoreAndStopsAtSkillRoots()
     {
         using var temp = TempDirectory.Create();

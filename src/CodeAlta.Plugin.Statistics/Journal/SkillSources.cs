@@ -47,8 +47,8 @@ internal static class SkillSources
     /// <returns>The source; null for a kind that is none of them.</returns>
     public static string? OfKind(string? kind) => kind switch
     {
-        "ProjectAlta" or "ProjectCommon" or "ProjectCopilot" => Project,
-        "UserAlta" or "UserCommon" or "UserCopilot" => User,
+        "ProjectAlta" or "ProjectCommon" or "ProjectClaude" or "ProjectCopilot" or "ProjectFolder" => Project,
+        "UserAlta" or "UserCommon" or "UserClaude" or "UserCopilot" or "UserFolder" or "SpaceFolder" => User,
         "Builtin" => Builtin,
         "Plugin" => Plugin,
         _ => null,
@@ -88,7 +88,7 @@ internal static class SkillSources
         }
 
         return normalized.Contains("/.alta/skills/", StringComparison.OrdinalIgnoreCase) || normalized.Contains("/.agents/skills/", StringComparison.OrdinalIgnoreCase)
-            || normalized.Contains("/.github/skills/", StringComparison.OrdinalIgnoreCase)
+            || normalized.Contains("/.claude/skills/", StringComparison.OrdinalIgnoreCase) || normalized.Contains("/.github/skills/", StringComparison.OrdinalIgnoreCase)
             ? Project
             : null;
     }

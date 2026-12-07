@@ -15,13 +15,13 @@ public static class SkillRootPrecedence
     /// <summary><c>&lt;project&gt;/.alta/skills</c>.</summary>
     public const int ProjectAlta = 0;
 
-    /// <summary><c>&lt;project&gt;/.agents/skills</c> and <c>&lt;project&gt;/.github/skills</c>, ordered by their path.</summary>
+    /// <summary><c>&lt;project&gt;/.agents/skills</c>, <c>&lt;project&gt;/.claude/skills</c> and <c>&lt;project&gt;/.github/skills</c>, ordered by their path.</summary>
     public const int ProjectCommon = 100;
 
     /// <summary>
     /// The folders of skills of the folders a sub-project inherits from (<see cref="ProjectResourceRoots"/>), after its
-    /// own: of the nearest first, and in each its <c>.alta/skills</c> before its <c>.agents/skills</c> and
-    /// <c>.github/skills</c>. The nearest folder wins on a name.
+    /// own: of the nearest first, and in each its <c>.alta/skills</c> before its <c>.agents/skills</c>,
+    /// <c>.claude/skills</c> and <c>.github/skills</c>. The nearest folder wins on a name.
     /// </summary>
     public const int InheritedProject = 110;
 
@@ -46,7 +46,7 @@ public static class SkillRootPrecedence
     /// <summary><c>~/.alta/skills</c>.</summary>
     public const int UserAlta = 400;
 
-    /// <summary><c>~/.agents/skills</c> and <c>~/.copilot/skills</c>, ordered by their path.</summary>
+    /// <summary><c>~/.agents/skills</c>, <c>~/.claude/skills</c> and <c>~/.copilot/skills</c>, ordered by their path.</summary>
     public const int UserCommon = 500;
 
     /// <summary>The folders the user added for every space, in the order of their list.</summary>

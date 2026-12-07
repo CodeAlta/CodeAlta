@@ -42,7 +42,59 @@ public sealed record SkillFrontmatter
 
     /// <summary>
     /// Gets whether the skill asks not to be offered to the model (<c>disable-model-invocation: true</c>, as GitHub
-    /// Copilot writes it): the user still activates it by name.
+    /// Copilot and Claude Code write it): the user still activates it by name.
     /// </summary>
     public bool DisableModelInvocation { get; init; }
+
+    /// <summary>
+    /// Gets whether the user can invoke the skill directly with <c>/name</c> (<c>user-invocable</c>; defaults to
+    /// <see langword="true"/>). Setting <c>user-invocable: false</c> hides the skill from the <c>/</c> picker while
+    /// keeping it available to the model.
+    /// </summary>
+    public bool UserInvocable { get; init; } = true;
+
+    /// <summary>
+    /// Gets additional guidance on when the model should invoke this skill (<c>when_to_use</c>).
+    /// </summary>
+    public string? WhenToUse { get; init; }
+
+    /// <summary>
+    /// Gets the optional autocomplete argument hint (<c>argument-hint</c>), such as <c>[issue-number]</c>.
+    /// </summary>
+    public string? ArgumentHint { get; init; }
+
+    /// <summary>
+    /// Gets optional named positional argument identifiers declared in <c>arguments</c>.
+    /// </summary>
+    public IReadOnlyList<string> Arguments { get; init; } = [];
+
+    /// <summary>
+    /// Gets optional file glob patterns declared in <c>paths</c> indicating which files this skill applies to.
+    /// </summary>
+    public IReadOnlyList<string> Paths { get; init; } = [];
+
+    /// <summary>
+    /// Gets the optional execution context hint (<c>context</c>, such as <c>fork</c>).
+    /// </summary>
+    public string? Context { get; init; }
+
+    /// <summary>
+    /// Gets the optional subagent type hint (<c>agent</c>, such as <c>Explore</c>).
+    /// </summary>
+    public string? Agent { get; init; }
+
+    /// <summary>
+    /// Gets the optional model hint (<c>model</c>).
+    /// </summary>
+    public string? Model { get; init; }
+
+    /// <summary>
+    /// Gets the optional reasoning effort hint (<c>effort</c>).
+    /// </summary>
+    public string? Effort { get; init; }
+
+    /// <summary>
+    /// Gets the optional shell hint (<c>shell</c>, such as <c>bash</c> or <c>powershell</c>).
+    /// </summary>
+    public string? Shell { get; init; }
 }

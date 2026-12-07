@@ -1,7 +1,7 @@
 import { fieldsScore, readQuery } from "./searchResults";
 
 /** A skill the search offers: one a prompt of a session of the project in front can name, as the host lists them (`skills.offered`). */
-export type SkillChoice = Readonly<{ name: string; title: string; description: string; source: string }>;
+export type SkillChoice = Readonly<{ name: string; title: string; description: string; source: string; argumentHint?: string | null }>;
 
 /** A skill the search found, with the text typed after its name, which goes with it to the session. */
 export type SkillResult = Readonly<{ kind: "skill"; key: string; score: number; skill: SkillChoice; args: string }>;

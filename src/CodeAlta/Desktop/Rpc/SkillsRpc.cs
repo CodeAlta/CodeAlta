@@ -91,6 +91,9 @@ internal sealed partial class SkillsService
     /// </summary>
     internal Func<ProjectDescriptor?, IReadOnlyList<SkillDescriptor>, string?, IReadOnlyList<CodeAlta.Orchestration.Runtime.PromptSkillAlias>>? PromptSkillAliases { get; init; }
 
+    /// <summary>Gets recent 28-day skill use counts by skill name for a space; null when Statistics is unavailable.</summary>
+    internal Func<string, IReadOnlyDictionary<string, long>>? SkillUses { get; init; }
+
     /// <summary>The source a name that is no skill itself is listed under: the command of a type of artifact.</summary>
     internal const string AliasSource = "ArtifactType";
 
@@ -150,7 +153,8 @@ internal sealed partial class SkillsService
             return new("ok",
             [
                 .. skills.Select(static skill => new SkillsOffered(
-                    Bound(skill.Name, MaximumNameLength), Bound(skill.Title, MaximumNameLength), Bound(skill.Description, MaximumDescriptionLength), skill.SourceKind.ToString()))
+                    Bound(skill.Name, MaximumNameLength), Bound(skill.Title, MaximumNameLength), Bound(skill.Description, MaximumDescriptionLength), skill.SourceKind.ToString(),
+                    Optional(skill.Frontmatter.ArgumentHint)))
                 .Concat(aliases.Select(static alias => new SkillsOffered(
                     Bound(alias.Name, MaximumNameLength), Bound(alias.Title, MaximumNameLength), Bound(alias.Description, MaximumDescriptionLength), AliasSource)))
                 .Take(MaximumSkills),
@@ -180,6 +184,7 @@ internal sealed partial class SkillsService
             var context = await FolderContextAsync(project.Project, request.SpaceId, cancellationToken).ConfigureAwait(false);
             var listing = await _management.LoadProjectListingAsync(SkillListingScope.Combined, project.Project, context, cancellationToken).ConfigureAwait(false);
             var descriptors = listing.Skills;
+            var uses = ReadSkillUses(context.SpaceId ?? SpaceDescriptor.DefaultId);
             var skills = descriptors.Take(MaximumSkills).Select(skill => new SkillsEntry(
                 IdOf(skill), Bound(skill.Name, MaximumNameLength), Bound(skill.Title, MaximumNameLength), Bound(skill.Description, MaximumDescriptionLength),
                 skill.SourceKind.ToString(), IsInheritedSkill(skill, project.Project) ? "Inherited" : skill.Scope.ToString(), !skill.IsDisabledGlobally, !skill.IsDisabledForProject,
@@ -188,6 +193,12 @@ internal sealed partial class SkillsService
                 EditorFolderOf(skill, descriptors, project, context.SpaceId), Bound(skill.SkillRootPath, MaximumPathLength))
             {
                 DisabledByRepository = listing.InheritedDisabledSkillNames.Contains(skill.NormalizedName),
+                ModelVisible = skill.IsModelVisible,
+                DisableModelInvocation = skill.Frontmatter.DisableModelInvocation,
+                UserInvocable = skill.Frontmatter.UserInvocable,
+                ArgumentHint = Optional(skill.Frontmatter.ArgumentHint),
+                Origin = OriginOf(skill),
+                RecentUses = uses is not null && uses.TryGetValue(skill.Name, out var count) ? (int)Math.Min(int.MaxValue, count) : 0,
             }).ToArray();
             return new("ok", request.ProjectId, skills, descriptors.Count - skills.Length)
             {
@@ -256,7 +267,19 @@ internal sealed partial class SkillsService
                 content, truncated || content is null && file.Exists,
                 [.. related.Take(MaximumRelatedFiles).Select(static item => new SkillsRelatedFile(Bound(item.Category, 64), Bound(item.RelativePath, 512)))],
                 [.. skill.Diagnostics.Take(MaximumDiagnostics).Select(static item => new SkillsDiagnostic(item.Severity.ToString(), Bound(item.Code, 64), Bound(item.Message, MaximumMessageLength)))],
-                Math.Max(0, related.Count - MaximumRelatedFiles), linked ? null : EditorFolderOf(skill, descriptors, project, context.SpaceId)) { Linked = linked };
+                Math.Max(0, related.Count - MaximumRelatedFiles), linked ? null : EditorFolderOf(skill, descriptors, project, context.SpaceId))
+            {
+                Linked = linked,
+                DisableModelInvocation = skill.Frontmatter.DisableModelInvocation,
+                UserInvocable = skill.Frontmatter.UserInvocable,
+                ArgumentHint = Optional(skill.Frontmatter.ArgumentHint),
+                WhenToUse = Optional(skill.Frontmatter.WhenToUse),
+                Paths = [.. skill.Frontmatter.Paths.Take(32).Select(static p => Bound(p, MaximumPathLength))],
+                Context = Optional(skill.Frontmatter.Context),
+                Agent = Optional(skill.Frontmatter.Agent),
+                Model = Optional(skill.Frontmatter.Model),
+                Effort = Optional(skill.Frontmatter.Effort),
+            };
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -304,7 +327,10 @@ internal sealed partial class SkillsService
             var context = await FolderContextAsync(project.Project, request.SpaceId, cancellationToken).ConfigureAwait(false);
             var listing = await _management.LoadProjectListingAsync(SkillListingScope.Combined, project.Project, context, cancellationToken).ConfigureAwait(false);
             var query = request.Query?.Trim() ?? string.Empty;
-            names = [.. listing.Skills.Where(skill => MatchesFilter(skill, query) && Toggleable(skill.Name) && !IsInheritedSkill(skill, project.Project)
+            var sources = request.Sources is { Count: > 0 } selectedSources ? selectedSources.ToHashSet(StringComparer.Ordinal) : null;
+            var state = request.State?.Trim();
+            names = [.. listing.Skills.Where(skill => MatchesFilter(skill, query) && MatchesSources(skill, sources) && MatchesState(skill, state)
+                && Toggleable(skill.Name) && !IsInheritedSkill(skill, project.Project)
                 && (!projectScope || !listing.InheritedDisabledSkillNames.Contains(skill.NormalizedName))).Select(static skill => skill.Name).Distinct(StringComparer.Ordinal)];
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -452,18 +478,19 @@ internal sealed partial class SkillsService
         if (project.Status != "ok") return new(project.Status, 0, null);
         if (scope == "Project" && (project.Root is null || request.ProjectId is null)) return new("invalid", 0, ProjectRequired);
         var globalRoot = _projects.Options.GlobalRoot;
+        var projectRoot = scope == "Project" ? project.Root : null;
         if (add)
         {
-            var problem = AddedSkillFolders.Check(path, _home, globalRoot);
+            var problem = AddedSkillFolders.Check(path, _home, globalRoot, projectRoot);
             if (problem != AddedSkillFolderProblem.None) return new("folder_refused", 0, problem.ToString());
-            if (!Directory.Exists(AddedSkillFolders.Resolve(path, _home))) return new("folder_missing", 0, null);
+            if (!Directory.Exists(AddedSkillFolders.Resolve(path, _home, projectRoot))) return new("folder_missing", 0, null);
         }
 
         // The answer when the list does not change: a folder added twice, or one removed that is not there.
         string? unchanged = null;
         IReadOnlyList<string> Changed(IReadOnlyList<string> current)
         {
-            var next = AddedSkillFolders.Change(current, path, add, _home);
+            var next = AddedSkillFolders.Change(current, path, add, _home, projectRoot);
             if (add && next.Count == current.Count) unchanged = "folder_listed";
             else if (add && next.Count > AddedSkillFolders.MaximumFolders) unchanged = "folder_limit";
             else if (!add && next.Count == current.Count) unchanged = "not_found";
@@ -562,11 +589,11 @@ internal sealed partial class SkillsService
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException) { global = []; }
         var globalRoot = _projects!.Options.GlobalRoot;
         var folders = new List<SkillsFolder>();
-        void Add(string scope, IEnumerable<string> written, SkillSourceKind kind)
+        void Add(string scope, IEnumerable<string> written, SkillSourceKind kind, string? relativeBase = null)
         {
             foreach (var path in written.Take(AddedSkillFolders.MaximumFolders))
             {
-                var (state, full) = AddedSkillFolders.Inspect(path, _home, globalRoot);
+                var (state, full) = AddedSkillFolders.Inspect(path, _home, globalRoot, relativeBase);
                 var sourceId = full is null ? null : AddedSkillFolders.SourceIdOf(kind, context.SpaceId, full);
                 var count = sourceId is null ? 0 : skills.Count(skill => skill.SourceKind == kind && AddedSkillFolders.PathComparer.Equals(skill.SourceId, sourceId));
                 folders.Add(new SkillsFolder(scope, Bound(path, MaximumPathLength), full is null ? null : Bound(full, MaximumPathLength),
@@ -574,7 +601,11 @@ internal sealed partial class SkillsService
             }
         }
 
-        if (project is not null) Add(InheritsSkillFolders(project) ? "Inherited" : "Project", context.ProjectFolders, SkillSourceKind.ProjectFolder);
+        if (project is not null)
+        {
+            var inherited = InheritsSkillFolders(project);
+            Add(inherited ? "Inherited" : "Project", context.ProjectFolders, SkillSourceKind.ProjectFolder, inherited ? null : project.ProjectPath);
+        }
         Add("Space", context.SpaceFolders, SkillSourceKind.SpaceFolder);
         Add("Global", global, SkillSourceKind.UserFolder);
         return folders;
@@ -621,6 +652,53 @@ internal sealed partial class SkillsService
     private static bool MatchesFilter(SkillDescriptor skill, string query)
         => query.Length == 0 || $"{Bound(skill.Name, MaximumNameLength)} {Bound(skill.Title, MaximumNameLength)} {Bound(skill.Description, MaximumDescriptionLength)}"
             .Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesSources(SkillDescriptor skill, HashSet<string>? sources)
+        => sources is null || sources.Contains(skill.SourceKind.ToString());
+
+    private static bool MatchesState(SkillDescriptor skill, string? state) => state switch
+    {
+        null or "" or "all" => true,
+        "enabled" => skill.IsEnabled,
+        "disabled" => !skill.IsEnabled,
+        "issues" => !skill.IsValid || skill.IsShadowed,
+        "manual" => skill.Frontmatter.DisableModelInvocation,
+        "overridden" => skill.IsShadowed,
+        _ => true,
+    };
+
+    private IReadOnlyDictionary<string, long>? ReadSkillUses(string spaceId)
+    {
+        if (SkillUses is null) return null;
+        try { return SkillUses(spaceId); }
+        catch (Exception exception) when (exception is not OperationCanceledException) { return null; }
+    }
+
+    // Human-readable provenance detail for plugin and added-folder skills.
+    private static string? OriginOf(SkillDescriptor skill)
+    {
+        if (skill.SourceKind == SkillSourceKind.Plugin && skill.SourceId.StartsWith("plugin:", StringComparison.Ordinal))
+        {
+            var rest = skill.SourceId["plugin:".Length..];
+            // Runtime keys have the shape `builtin:<id>`, `user:<id>`, or `project:<id>` followed by `:<contribution>`.
+            var parts = rest.Split(':');
+            var key = parts.Length >= 2 && parts[0] is "builtin" or "user" or "project" ? parts[1] : parts[0];
+            return string.IsNullOrWhiteSpace(key) ? null : Bound(key, MaximumNameLength);
+        }
+
+        if (skill.SourceKind == SkillSourceKind.ProjectFolder && skill.SourceId.StartsWith("project-folder:", StringComparison.Ordinal))
+            return Bound(skill.SourceId["project-folder:".Length..], MaximumPathLength);
+        if (skill.SourceKind == SkillSourceKind.UserFolder && skill.SourceId.StartsWith("user-folder:", StringComparison.Ordinal))
+            return Bound(skill.SourceId["user-folder:".Length..], MaximumPathLength);
+        if (skill.SourceKind == SkillSourceKind.SpaceFolder && skill.SourceId.StartsWith("space-folder:", StringComparison.Ordinal))
+        {
+            var rest = skill.SourceId["space-folder:".Length..];
+            var colon = rest.IndexOf(':');
+            return colon >= 0 && colon + 1 < rest.Length ? Bound(rest[(colon + 1)..], MaximumPathLength) : null;
+        }
+
+        return null;
+    }
 
     // A name a configuration can disable, as the switch of the page accepts it (`skillToggleable`).
     private static bool Toggleable(string name)
@@ -713,7 +791,7 @@ internal sealed partial class SkillsService
 /// <summary>The skills a prompt can name: <c>ok</c>, or why they could not be listed.</summary>
 internal sealed record SkillsOfferedResponse(string Status, IReadOnlyList<SkillsOffered> Skills);
 /// <summary>A skill a prompt can name as <c>/name</c>, with where it comes from (<see cref="SkillSourceKind"/>).</summary>
-internal sealed record SkillsOffered(string Name, string Title, string Description, string Source);
+internal sealed record SkillsOffered(string Name, string Title, string Description, string Source, string? ArgumentHint = null);
 
 /// <param name="Text">The text of a prompt.</param>
 internal sealed record SkillsMentionsRequest(string? Text);
@@ -758,8 +836,10 @@ internal sealed record SkillsFolder(string Scope, string Path, string? FullPath,
 internal sealed record SkillsFolderRequest(string? ExpectedEpoch, string? ProjectId, string? SpaceId, string? Scope, string? Path);
 
 /// <summary>
-/// One discovered skill. The source is <c>ProjectAlta</c>, <c>ProjectCommon</c>, <c>UserAlta</c>, <c>UserCommon</c>,
-/// <c>Plugin</c> or <c>Builtin</c>; the scope is <c>Project</c>, <c>Inherited</c>, <c>User</c>, <c>Plugin</c> or <c>Builtin</c>.
+/// One discovered skill. The source is <c>ProjectAlta</c>, <c>ProjectCommon</c>, <c>ProjectClaude</c>,
+/// <c>ProjectCopilot</c>, <c>ProjectFolder</c>, <c>UserAlta</c>, <c>UserCommon</c>, <c>UserClaude</c>,
+/// <c>UserCopilot</c>, <c>UserFolder</c>, <c>SpaceFolder</c>, <c>Plugin</c> or <c>Builtin</c>; the scope is
+/// <c>Project</c>, <c>Inherited</c>, <c>User</c>, <c>Plugin</c> or <c>Builtin</c>.
 /// </summary>
 /// <param name="Folder">The id that names the folder of the skill to the code editor; null for an ambiguous name or one that cannot be part of an id.</param>
 /// <param name="Path">The path of the folder of the skill.</param>
@@ -769,6 +849,24 @@ internal sealed record SkillsEntry(string Id, string Name, string Title, string 
 {
     /// <summary>Gets whether an ancestor's configuration has disabled the skill for the selected project.</summary>
     public bool DisabledByRepository { get; init; }
+
+    /// <summary>Gets whether the skill is currently advertised to the model in prompts.</summary>
+    public bool ModelVisible { get; init; } = true;
+
+    /// <summary>Gets whether the skill declares <c>disable-model-invocation: true</c> (manual <c>/name</c> only).</summary>
+    public bool DisableModelInvocation { get; init; }
+
+    /// <summary>Gets whether the user can invoke the skill with <c>/name</c> (<c>user-invocable</c>; defaults to true).</summary>
+    public bool UserInvocable { get; init; } = true;
+
+    /// <summary>Gets the optional autocomplete argument hint declared in frontmatter (<c>argument-hint</c>).</summary>
+    public string? ArgumentHint { get; init; }
+
+    /// <summary>Gets extra provenance detail: the plugin id for plugin skills, or the added folder path for added-folder skills.</summary>
+    public string? Origin { get; init; }
+
+    /// <summary>Gets the number of recorded activations in the active space over the last 28 days.</summary>
+    public int RecentUses { get; init; }
 }
 /// <summary>Names one listed skill by its id and source. Without an id, a legacy name must match exactly one skill.</summary>
 /// <param name="Id">The id returned by the listing; when supplied, the name is ignored and is never a fallback.</param>
@@ -787,14 +885,44 @@ internal sealed record SkillsDetailResponse(string Status, string? Name, string?
 {
     // The skill is reached through a symbolic link: it is shown, and edited or removed in its own folder only.
     public bool Linked { get; init; }
+
+    /// <summary>Gets whether the skill declares <c>disable-model-invocation: true</c>.</summary>
+    public bool DisableModelInvocation { get; init; }
+
+    /// <summary>Gets whether the user can invoke the skill directly with <c>/name</c>.</summary>
+    public bool UserInvocable { get; init; } = true;
+
+    /// <summary>Gets the optional <c>argument-hint</c> from frontmatter.</summary>
+    public string? ArgumentHint { get; init; }
+
+    /// <summary>Gets the optional <c>when_to_use</c> guidance from frontmatter.</summary>
+    public string? WhenToUse { get; init; }
+
+    /// <summary>Gets optional <c>paths</c> glob patterns from frontmatter.</summary>
+    public IReadOnlyList<string> Paths { get; init; } = [];
+
+    /// <summary>Gets the optional <c>context</c> hint from frontmatter (such as <c>fork</c>).</summary>
+    public string? Context { get; init; }
+
+    /// <summary>Gets the optional <c>agent</c> hint from frontmatter.</summary>
+    public string? Agent { get; init; }
+
+    /// <summary>Gets the optional <c>model</c> hint from frontmatter.</summary>
+    public string? Model { get; init; }
+
+    /// <summary>Gets the optional <c>effort</c> hint from frontmatter.</summary>
+    public string? Effort { get; init; }
 }
 internal sealed record SkillsRelatedFile(string Category, string Path);
 internal sealed record SkillsDiagnostic(string Severity, string Code, string Message);
 internal sealed record SkillsSetEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Name, bool Enabled);
 internal sealed record SkillsSetAllEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, IReadOnlyList<string>? Names, bool Enabled);
-/// <summary>Names the skills a bulk switch acts on by the text of the filter of the page; empty or null for every skill.</summary>
+/// <summary>Names the skills a bulk switch acts on by the active filters of the page; empty or null for every skill.</summary>
 /// <param name="SpaceId">The space the page shows, whose added folders are read too; null for the default space.</param>
-internal sealed record SkillsSetMatchingEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Query, bool Enabled, string? SpaceId = null);
+/// <param name="Sources">Optional list of <see cref="SkillSourceKind"/> names to restrict the bulk change to.</param>
+/// <param name="State">Optional state filter (<c>enabled</c>, <c>disabled</c>, <c>issues</c>, <c>manual</c>, <c>overridden</c>).</param>
+internal sealed record SkillsSetMatchingEnabledRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Query, bool Enabled, string? SpaceId = null,
+    IReadOnlyList<string>? Sources = null, string? State = null);
 internal sealed record SkillsMutationResponse(string Status, int Changed, string? Message);
 internal sealed record SkillsCreateRequest(string? ExpectedEpoch, string? ProjectId, string? Scope, string? Name, string? Description);
 /// <summary>The skill that was created: its name, and the id and the path of its folder for the code editor.</summary>

@@ -592,7 +592,7 @@ public sealed class AgentInstructionTemplateProvider
             builder.AppendLine("<available_skills>");
             foreach (var descriptor in ordered.Where(InFull))
             {
-                AppendSkill(builder, descriptor, IsPreferred(descriptor), descriptor.Description);
+                AppendSkill(builder, descriptor, IsPreferred(descriptor), PromptDescription(descriptor));
             }
 
             foreach (var group in descriptors.Where(skill => !InFull(skill)).GroupBy(static skill => ToLocationLabel(skill.SourceKind)).OrderBy(static group => group.Key, StringComparer.Ordinal))
@@ -608,7 +608,7 @@ public sealed class AgentInstructionTemplateProvider
         builder.AppendLine("<available_skills>");
         foreach (var descriptor in ordered)
         {
-            AppendSkill(builder, descriptor, IsPreferred(descriptor), shortForm && !InFull(descriptor) ? ShortLine(descriptor) : descriptor.Description);
+            AppendSkill(builder, descriptor, IsPreferred(descriptor), shortForm && !InFull(descriptor) ? ShortLine(descriptor) : PromptDescription(descriptor));
             if ((long)builder.Length + "</available_skills>".Length > budget)
             {
                 builder.Length = headerLength;
@@ -639,7 +639,7 @@ public sealed class AgentInstructionTemplateProvider
         foreach (var skill in ordered)
         {
             var tag = $"  <skill name=\"{EscapeXml(skill.Name)}\"" + (preferred.ContainsKey(skill.Name) ? " preferred=\"true\"" : "");
-            var full = EscapeXml(skill.Description);
+            var full = EscapeXml(PromptDescription(skill));
             leanLength += (long)tag.Length + 1 + full.Length + "</skill>".Length + Environment.NewLine.Length;
             rows.Add((skill, tag, full, ""));
         }
@@ -714,8 +714,20 @@ public sealed class AgentInstructionTemplateProvider
         return result.ToString();
     }
 
+    private static string PromptDescription(SkillDescriptor descriptor)
+    {
+        if (string.IsNullOrWhiteSpace(descriptor.Frontmatter.WhenToUse))
+        {
+            return descriptor.Description;
+        }
+
+        var combined = $"{descriptor.Description} {descriptor.Frontmatter.WhenToUse}".Trim();
+        return combined.Length <= 1536 ? combined : combined[..1535].TrimEnd() + "…";
+    }
+
     private static void AppendSkill(StringBuilder builder, SkillDescriptor descriptor, bool preferred, string text)
-        => builder.Append("  <skill name=\"")
+    {
+        builder.Append("  <skill name=\"")
             .Append(EscapeXml(descriptor.Name))
             .Append("\" preferred=\"")
             .Append(preferred ? "true" : "false")
@@ -723,9 +735,18 @@ public sealed class AgentInstructionTemplateProvider
             .Append(EscapeXml(ToLocationLabel(descriptor.SourceKind)))
             .Append("\" path=\"")
             .Append(EscapeXml(descriptor.SkillFilePath))
-            .Append("\">")
+            .Append('"');
+        if (descriptor.Frontmatter.Paths.Count > 0)
+        {
+            builder.Append(" paths=\"")
+                .Append(EscapeXml(string.Join(", ", descriptor.Frontmatter.Paths)))
+                .Append('"');
+        }
+
+        builder.Append('>')
             .Append(EscapeXml(text))
             .AppendLine("</skill>");
+    }
 
     // The preferred skills the host names, in its order, among the skills the session can use: at most MaxPreferredSkills.
     private Dictionary<string, int> PreferredRanks(SessionViewDescriptor session, ProjectDescriptor? project, string spaceId, IReadOnlyList<SkillDescriptor> descriptors)
@@ -767,8 +788,8 @@ public sealed class AgentInstructionTemplateProvider
     {
         var source = skill.SourceKind switch
         {
-            SkillSourceKind.ProjectAlta or SkillSourceKind.ProjectCommon or SkillSourceKind.ProjectCopilot or SkillSourceKind.ProjectFolder => "project",
-            SkillSourceKind.UserAlta or SkillSourceKind.UserCommon or SkillSourceKind.UserCopilot or SkillSourceKind.UserFolder => "user",
+            SkillSourceKind.ProjectAlta or SkillSourceKind.ProjectCommon or SkillSourceKind.ProjectClaude or SkillSourceKind.ProjectCopilot or SkillSourceKind.ProjectFolder => "project",
+            SkillSourceKind.UserAlta or SkillSourceKind.UserCommon or SkillSourceKind.UserClaude or SkillSourceKind.UserCopilot or SkillSourceKind.UserFolder => "user",
             SkillSourceKind.Builtin => "builtin",
             SkillSourceKind.Plugin => "plugin",
             _ => null,
@@ -784,6 +805,8 @@ public sealed class AgentInstructionTemplateProvider
             SkillSourceKind.ProjectCommon => "project .agents/skills",
             SkillSourceKind.UserAlta => "user ~/.alta/skills",
             SkillSourceKind.UserCommon => "user ~/.agents/skills",
+            SkillSourceKind.ProjectClaude => "project .claude/skills",
+            SkillSourceKind.UserClaude => "user ~/.claude/skills",
             SkillSourceKind.ProjectCopilot => "project .github/skills",
             SkillSourceKind.UserCopilot => "user ~/.copilot/skills",
             SkillSourceKind.UserFolder => "user added folder",

@@ -121,6 +121,8 @@ public sealed record SkillCatalogQuery
             if (!roots.Contains(fullPath, StringComparer.OrdinalIgnoreCase)) roots.Add(fullPath);
         }
 
+        var effectiveProjectRoot = string.IsNullOrWhiteSpace(projectRoot) ? roots.FirstOrDefault() : Path.GetFullPath(projectRoot);
+
         return new SkillCatalogQuery
         {
             Discovery = new SkillDiscoveryContext
@@ -129,11 +131,11 @@ public sealed record SkillCatalogQuery
                 UserCodeAltaRoot = userCodeAltaRoot,
                 UserProfileRoot = userProfileRoot,
                 AdditionalRoots = AddedSkillFolders.Roots(configStore?.LoadGlobalSkillFolders(), space?.SpaceId, space?.SkillFolders,
-                    projectSkillFolders, userProfileRoot, userCodeAltaRoot),
+                    projectSkillFolders, userProfileRoot, userCodeAltaRoot, effectiveProjectRoot),
             },
             Space = space,
             GlobalDisabledSkillNames = (IReadOnlyCollection<string>?)configStore?.LoadGlobalDisabledSkillNames() ?? [],
-            ProjectDisabledSkillNames = (IReadOnlyCollection<string>?)configStore?.LoadProjectDisabledSkillNames(string.IsNullOrWhiteSpace(projectRoot) ? roots.FirstOrDefault() : projectRoot) ?? [],
+            ProjectDisabledSkillNames = (IReadOnlyCollection<string>?)configStore?.LoadProjectDisabledSkillNames(effectiveProjectRoot) ?? [],
             IncludeInvalid = true,
             IncludeShadowed = true,
             IncludeUntrusted = true,

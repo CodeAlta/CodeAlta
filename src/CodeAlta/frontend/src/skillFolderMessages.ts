@@ -12,6 +12,12 @@ export const skillFolderMessages = {
   "Add a folder of skills": ["Añadir una carpeta de habilidades", "Ajouter un dossier de compétences", "Einen Skill-Ordner hinzufügen", "スキルフォルダーを追加", "添加技能文件夹"],
   "Full path of a folder of skills": ["Ruta completa de una carpeta de habilidades", "Chemin complet d’un dossier de compétences", "Vollständiger Pfad eines Skill-Ordners",
     "スキルフォルダーのフルパス", "技能文件夹的完整路径"],
+  "Full path, or relative to the project folder": [
+    "Ruta completa o relativa a la carpeta del proyecto",
+    "Chemin complet ou relatif au dossier du projet",
+    "Vollständiger Pfad oder relativ zum Projektordner",
+    "フルパス、またはプロジェクトフォルダーからの相対パス",
+    "完整路径，或相对于项目文件夹的路径"],
   "Choose a folder of skills": ["Elegir una carpeta de habilidades", "Choisir un dossier de compétences", "Einen Skill-Ordner auswählen", "スキルフォルダーを選択", "选择技能文件夹"],
   "A folder that holds skill folders, each with its SKILL.md.": [
     "Una carpeta que contiene carpetas de habilidades, cada una con su SKILL.md.",
@@ -65,6 +71,12 @@ export const skillFolderMessages = {
     "Der Ordner von CodeAlta kann kein Skill-Ordner sein: Seine Skills werden bereits gelesen.",
     "CodeAlta のフォルダーはスキルフォルダーにできません。そのスキルはすでに読み込まれています。",
     "CodeAlta 的文件夹不能作为技能文件夹：其技能已被读取。"],
+  "The project folder itself cannot be a folder of skills: choose a subfolder that holds the skills.": [
+    "La carpeta del proyecto no puede ser una carpeta de habilidades: elija una subcarpeta que contenga las habilidades.",
+    "Le dossier du projet lui-même ne peut pas être un dossier de compétences : choisissez un sous-dossier qui contient les compétences.",
+    "Der Projektordner selbst kann kein Skill-Ordner sein: Wählen Sie einen Unterordner, der die Skills enthält.",
+    "プロジェクトフォルダー自体はスキルフォルダーにできません。スキルを含むサブフォルダーを選んでください。",
+    "项目文件夹本身不能作为技能文件夹：请选择包含技能的子文件夹。"],
   "This folder is already in the list.": ["Esta carpeta ya está en la lista.", "Ce dossier est déjà dans la liste.", "Dieser Ordner ist bereits in der Liste.", "このフォルダーはすでに一覧にあります。", "此文件夹已在列表中。"],
   "A list holds at most 32 folders of skills.": ["Una lista contiene como máximo 32 carpetas de habilidades.", "Une liste contient au plus 32 dossiers de compétences.", "Eine Liste enthält höchstens 32 Skill-Ordner.", "一覧に追加できるスキルフォルダーは最大 32 個です。", "一个列表最多包含 32 个技能文件夹。"],
 } as const;

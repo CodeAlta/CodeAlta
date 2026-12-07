@@ -122,6 +122,70 @@ public sealed class UserCopilotSkillRootProvider : ISkillRootProvider
 }
 
 /// <summary>
+/// Resolves the project-local skill roots of Claude Code (<c>.claude/skills</c>), so that a project written for
+/// Claude Code brings its skills as they are. A skill of the same name under <c>.alta/skills</c> or
+/// <c>.agents/skills</c> comes first.
+/// </summary>
+public sealed class ProjectClaudeSkillRootProvider : ISkillRootProvider
+{
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<SkillRootRegistration>> GetRootsAsync(
+        SkillDiscoveryContext context,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return ValueTask.FromResult<IReadOnlyList<SkillRootRegistration>>(
+            context.ProjectRoots
+                .Where(static path => !string.IsNullOrWhiteSpace(path))
+                .Select(static (projectRoot, index) => new SkillRootRegistration
+                {
+                    RootPath = Path.Combine(projectRoot, ".claude", "skills"),
+                    SourceKind = SkillSourceKind.ProjectClaude,
+                    SourceId = $"project-claude:{Path.GetFullPath(projectRoot)}",
+                    Scope = SkillScopeKind.Project,
+                    // With the common root: of two skills of one name, the path decides (`.agents` < `.claude` < `.github`).
+                    Precedence = SkillRootPrecedence.OfProjectRoot(SkillRootPrecedence.ProjectCommon, index),
+                })
+                .ToArray());
+    }
+}
+
+/// <summary>
+/// Resolves the user-level skill root of Claude Code (<c>~/.claude/skills</c>).
+/// </summary>
+public sealed class UserClaudeSkillRootProvider : ISkillRootProvider
+{
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<SkillRootRegistration>> GetRootsAsync(
+        SkillDiscoveryContext context,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (string.IsNullOrWhiteSpace(context.UserProfileRoot))
+        {
+            return ValueTask.FromResult<IReadOnlyList<SkillRootRegistration>>([]);
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<SkillRootRegistration>>(
+        [
+            new SkillRootRegistration
+            {
+                RootPath = Path.Combine(context.UserProfileRoot, ".claude", "skills"),
+                SourceKind = SkillSourceKind.UserClaude,
+                SourceId = $"user-claude:{Path.GetFullPath(context.UserProfileRoot)}",
+                Scope = SkillScopeKind.User,
+                // With the common root of the user, ordered by path (`.agents` < `.claude` < `.copilot`).
+                Precedence = SkillRootPrecedence.UserCommon,
+            },
+        ]);
+    }
+}
+
+/// <summary>
 /// Resolves user-level CodeAlta skill roots.
 /// </summary>
 public sealed class UserCodeAltaSkillRootProvider : ISkillRootProvider

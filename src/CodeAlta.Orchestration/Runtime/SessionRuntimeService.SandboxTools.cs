@@ -470,6 +470,7 @@ public sealed partial class SessionRuntimeService
         if (!string.IsNullOrWhiteSpace(UserHomeRoot))
         {
             folders.Add(Path.Combine(UserHomeRoot, ".agents", "skills"));
+            folders.Add(Path.Combine(UserHomeRoot, ".claude", "skills"));
             folders.Add(Path.Combine(UserHomeRoot, ".copilot", "skills"));
         }
 
@@ -480,10 +481,10 @@ public sealed partial class SessionRuntimeService
             var project = record?.ProjectId is { } projectId ? await _projectCatalog.GetByIdAsync(projectId, cancellationToken).ConfigureAwait(false) : null;
             var space = await GetSpaceFilterAsync(record?.SpaceId, project, cancellationToken).ConfigureAwait(false);
             folders.AddRange(CodeAlta.Catalog.Skills.AddedSkillFolders.Roots(_configStore.LoadGlobalSkillFolders(), space.SpaceId, space.SkillFolders, project?.EffectiveSkillFolders,
-                UserHomeRoot, _catalogOptions.GlobalRoot).Select(static root => root.RootPath));
+                UserHomeRoot, _catalogOptions.GlobalRoot, project?.ProjectPath).Select(static root => root.RootPath));
             // The skills a sub-project inherits from the folders above it, which its sandbox may not reach otherwise.
             foreach (var root in ProjectResourceRoots.Inherited(project))
-                folders.AddRange([Path.Combine(root, ".alta", "skills"), Path.Combine(root, ".agents", "skills"), Path.Combine(root, ".github", "skills")]);
+                folders.AddRange([Path.Combine(root, ".alta", "skills"), Path.Combine(root, ".agents", "skills"), Path.Combine(root, ".claude", "skills"), Path.Combine(root, ".github", "skills")]);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException)
         {

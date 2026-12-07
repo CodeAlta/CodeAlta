@@ -307,4 +307,49 @@ public sealed class AddedSkillFoldersTests
         Assert.IsNotNull(new SpaceSkills([.. Enumerable.Range(0, AddedSkillFolders.MaximumFolders + 1).Select(index => $"/f{index}")]).Problem());
         Assert.IsNull(new SpaceSkills(["", " "]).Sanitized());
     }
+
+    [TestMethod]
+    public async Task ProjectSkillFolders_SupportRelativePathsFromProjectRoot_AndSubProjectsInheritResolvedPaths()
+    {
+        var repository = Directory.CreateDirectory(Path.Combine(_root, "work", "repo")).FullName;
+        var relativeSkills = Directory.CreateDirectory(Path.Combine(repository, "tools", "custom-skills")).FullName;
+        var subProject = Directory.CreateDirectory(Path.Combine(repository, "apps", "web")).FullName;
+        Skill(relativeSkills, "team-lint", "Custom lint skill.");
+
+        Assert.IsTrue(AddedSkillFolders.IsRelative("tools/custom-skills"));
+        Assert.IsFalse(AddedSkillFolders.IsRelative("~/skills"));
+        Assert.IsFalse(AddedSkillFolders.IsRelative(relativeSkills));
+
+        Assert.AreEqual(relativeSkills, AddedSkillFolders.Resolve("tools/custom-skills", Home, repository));
+        Assert.IsNull(AddedSkillFolders.Resolve("tools/custom-skills", Home, projectRoot: null), "global/space scopes still require a full path");
+        Assert.AreEqual(AddedSkillFolderProblem.None, AddedSkillFolders.Check("tools/custom-skills", Home, AltaRoot, repository));
+        Assert.AreEqual(AddedSkillFolderProblem.ProjectRoot, AddedSkillFolders.Check(".", Home, AltaRoot, repository));
+        Assert.AreEqual(AddedSkillFolderProblem.ProjectRoot, AddedSkillFolders.Check("..", Home, AltaRoot, repository));
+        Assert.IsNotNull(AddedSkillFolders.Problem(".", Home, AltaRoot, repository));
+
+        // Change preserves relative paths cleanly and deduplicates against full paths.
+        var added = AddedSkillFolders.Change([], "tools/custom-skills/", add: true, Home, repository);
+        CollectionAssert.AreEqual(new[] { "tools/custom-skills" }, added.ToArray());
+        Assert.AreSame(added, AddedSkillFolders.Change(added, relativeSkills, add: true, Home, repository), "full path matches existing relative entry");
+        Assert.AreEqual(0, AddedSkillFolders.Change(added, relativeSkills, add: false, Home, repository).Count);
+
+        // Discovery resolves relative project skill folders against the project root.
+        var config = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = AltaRoot });
+        var query = SkillCatalogQuery.ForSession(config, AltaRoot, Home, repository, null, null, ["tools/custom-skills"]);
+        var skills = await new SkillCatalog().ListAsync(query);
+        var lint = skills.Single(static s => s.Name == "team-lint");
+        Assert.AreEqual(SkillSourceKind.ProjectFolder, lint.SourceKind);
+
+        // A sub-project inheriting a relative project skill folder from its repository resolves it against the repository root.
+        var options = new CatalogOptions { GlobalRoot = Directory.CreateDirectory(AltaRoot).FullName };
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(repository, ".alta")).FullName, "projects.toml"),
+            "[projects.web]\npath = \"apps/web\"\n");
+        var projects = new ProjectCatalog(options);
+        var repoDescriptor = await projects.UpsertFromPathAsync(repository);
+        Assert.AreEqual(ProjectSpacesStatus.Updated, await projects.UpdateSkillFoldersAsync(repoDescriptor.Id, static _ => ["tools/custom-skills", "~/shared-skills"]));
+        var webDescriptor = (await projects.LoadAsync()).Single(p => p.DeclaredKey == "web");
+        CollectionAssert.AreEqual(new[] { relativeSkills, "~/shared-skills" }, webDescriptor.EffectiveSkillFolders.ToArray());
+        var inheritedSkills = await new SkillCatalog().ListAsync(SkillCatalogQuery.ForProject(config, AltaRoot, Home, webDescriptor, null, null));
+        Assert.IsTrue(inheritedSkills.Any(static s => s.Name == "team-lint"));
+    }
 }

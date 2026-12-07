@@ -178,4 +178,32 @@ public sealed class SkillsRpcFolderTests
         Assert.AreEqual("unavailable", (await new SkillsService(_projects, new SkillCatalog(), Home, Epoch).AddFolderAsync(
             new SkillsFolderRequest(Epoch, null, work.Id, "Space", spaced), default)).Status, "without spaces, no folder is added for a space");
     }
+
+    [TestMethod]
+    public async Task AProjectFolderCanBeRelativeToTheProjectRoot_WhileGlobalAndSpaceStillRequireFullPaths()
+    {
+        var customDir = Directory.CreateDirectory(Path.Combine(_project.ProjectPath, "tools", "skills")).FullName;
+        var skillDir = Directory.CreateDirectory(Path.Combine(customDir, "proj-rel")).FullName;
+        File.WriteAllText(Path.Combine(skillDir, "SKILL.md"), "---\nname: proj-rel\ndescription: Relative project skill.\n---\n# Relative\n");
+
+        Assert.AreEqual("folder_refused", (await AddAsync("Global", "tools/skills")).Status);
+        var selfRefused = await AddAsync("Project", ".", _project.Id);
+        Assert.AreEqual(("folder_refused", "ProjectRoot"), (selfRefused.Status, selfRefused.Message));
+
+        Assert.AreEqual("ok", (await AddAsync("Project", "tools/skills", _project.Id)).Status);
+        // Stored as written relative path in the project descriptor.
+        CollectionAssert.AreEqual(new[] { "tools/skills" }, (await new ProjectCatalog(_projects.Options).GetByIdAsync(_project.Id))!.SkillFolders);
+        // Adding the equivalent full path is recognized as already listed.
+        Assert.AreEqual("folder_listed", (await AddAsync("Project", customDir, _project.Id)).Status);
+
+        var listing = await _service.ListAsync(new(Epoch, _project.Id), default);
+        var folder = listing.Folders.Single();
+        Assert.AreEqual(("Project", "tools/skills", customDir, "ready", 1), (folder.Scope, folder.Path, folder.FullPath, folder.State, folder.Skills));
+        var entry = listing.Skills.Single(static s => s.Name == "proj-rel");
+        Assert.AreEqual(("ProjectFolder", "Project", customDir), (entry.Source, entry.Scope, entry.Origin));
+        Assert.AreEqual("ok", (await _service.DetailAsync(new(Epoch, _project.Id, null, entry.Source, entry.Id), default)).Status);
+
+        Assert.AreEqual("ok", (await RemoveAsync("Project", "tools/skills", _project.Id)).Status);
+        Assert.AreEqual(0, (await new ProjectCatalog(_projects.Options).GetByIdAsync(_project.Id))!.SkillFolders.Count);
+    }
 }

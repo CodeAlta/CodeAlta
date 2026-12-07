@@ -831,7 +831,10 @@ public sealed partial class ProjectCatalog
         project.WriteScope = entry.Write;
         project.Kind = entry.Kind;
         project.InheritedSandbox = repository.EffectiveSandbox;
-        project.InheritedSkillFolders = [.. repository.EffectiveSkillFolders];
+        project.InheritedSkillFolders = [.. repository.EffectiveSkillFolders.Select(folder =>
+            Skills.AddedSkillFolders.IsRelative(folder) && Skills.AddedSkillFolders.Resolve(folder, null, repository.ProjectPath) is { } full
+                ? full
+                : folder)];
         project.RepositoryName = repository.DisplayName;
         project.RepositorySlug = repository.Slug;
         project.RepositoryPath = repository.ProjectPath;

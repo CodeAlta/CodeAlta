@@ -138,6 +138,8 @@ public sealed class SettingsFilesRpcTests
         // A folder that is not one of CodeAlta is never created; one that no page lists is not opened.
         Assert.AreEqual("invalid", (await fixture.Service.OpenAsync(new(Epoch, project, "skills", "Global", "UserCopilot"), default)).Status);
         Assert.IsFalse(Directory.Exists(Path.Combine(fixture.Home, ".copilot")));
+        Assert.AreEqual("invalid", (await fixture.Service.OpenAsync(new(Epoch, project, "skills", "Global", "UserClaude"), default)).Status);
+        Assert.IsFalse(Directory.Exists(Path.Combine(fixture.Home, ".claude")));
         Assert.AreEqual("invalid", (await fixture.Service.OpenAsync(new(Epoch, project, "skills", "Global", "Builtin"), default)).Status);
         Assert.AreEqual("invalid", (await fixture.Service.OpenAsync(new(Epoch, project, "elsewhere", "Global"), default)).Status);
 

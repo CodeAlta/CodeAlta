@@ -999,6 +999,8 @@ internal sealed class SkillsManagementDialog
             SkillSourceKind.ProjectCommon => SR.T("project .agents/skills"),
             SkillSourceKind.UserAlta => SR.T("user ~/.alta/skills"),
             SkillSourceKind.UserCommon => SR.T("user ~/.agents/skills"),
+            SkillSourceKind.ProjectClaude => SR.T("project .claude/skills (Claude)"),
+            SkillSourceKind.UserClaude => SR.T("user ~/.claude/skills (Claude)"),
             SkillSourceKind.ProjectCopilot => SR.T("project .github/skills (Copilot)"),
             SkillSourceKind.UserCopilot => SR.T("user ~/.copilot/skills (Copilot)"),
             SkillSourceKind.UserFolder => SR.T("user added folder"),

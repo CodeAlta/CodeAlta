@@ -170,7 +170,7 @@ export const isDiskFolderTab = (tab: FileTab) => tab.view === "editor" && tab.pr
 /** A tab of the code editor on a folder that is no project of the workspace: the one of a plugin, of a skill, or of a file a link named. */
 export const isFolderTab = (tab: FileTab) => isPluginTab(tab) || isSkillTab(tab) || isDiskFolderTab(tab);
 /** Whether the folder of a skill is only read: the skill is not one of the user or of a project. */
-export const skillReadOnly = (source: string) => !["ProjectAlta", "ProjectCommon", "UserAlta", "UserCommon", "ProjectCopilot", "UserCopilot",
+export const skillReadOnly = (source: string) => !["ProjectAlta", "ProjectCommon", "UserAlta", "UserCommon", "ProjectClaude", "UserClaude", "ProjectCopilot", "UserCopilot",
   "UserFolder", "SpaceFolder", "ProjectFolder"].includes(source);
 /**
  * What the id of a folder of the disk starts with when the host gave it for one file (a configuration file whose
