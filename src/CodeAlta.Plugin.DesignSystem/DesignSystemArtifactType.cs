@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -523,19 +524,26 @@ public sealed class DesignSystemArtifactType : IArtifactType
         return new(new ArtifactOperationResult { Output = ToElement(root) });
     }
 
+    internal const double MinArtboardWidth = 240.0;
+    internal const double MaxArtboardWidth = 4096.0;
+    internal const double MinArtboardHeight = 200.0;
+    internal const double MaxArtboardHeight = 16384.0;
+    internal const double MinCustomArtboardWidth = 320.0;
+    internal const double MinCustomArtboardHeight = 240.0;
+
     private static JsonObject BuildArtboardInspectSection(DesignSystemArtboard artboard)
     {
         var fields = new JsonArray
         {
             new JsonObject
             {
-                ["id"] = "width", ["label"] = "Width", ["kind"] = "number", ["unit"] = "px", ["min"] = 320, ["max"] = 3840, ["step"] = 8,
+                ["id"] = "width", ["label"] = "Width", ["kind"] = "number", ["unit"] = "px", ["min"] = MinCustomArtboardWidth, ["max"] = MaxArtboardWidth, ["step"] = 8,
                 ["authored"] = new JsonObject { ["kind"] = "literal", ["value"] = artboard.Width },
                 ["operation"] = "resize-artboard", ["artboardId"] = artboard.Id,
             },
             new JsonObject
             {
-                ["id"] = "height", ["label"] = "Height", ["kind"] = "number", ["unit"] = "px", ["min"] = 240, ["max"] = 3840, ["step"] = 8,
+                ["id"] = "height", ["label"] = "Height", ["kind"] = "number", ["unit"] = "px", ["min"] = MinCustomArtboardHeight, ["max"] = MaxArtboardHeight, ["step"] = 8,
                 ["authored"] = new JsonObject { ["kind"] = "literal", ["value"] = artboard.Height },
                 ["operation"] = "resize-artboard", ["artboardId"] = artboard.Id,
             },
@@ -1191,10 +1199,10 @@ public sealed class DesignSystemArtifactType : IArtifactType
         var prev = board.Artboards.FirstOrDefault(b => string.Equals(b.Id, id, StringComparison.Ordinal))
             ?? throw new ArtifactOperationException("board.notFound", $"Artboard `{id}` was not found.");
 
-        var updatedBoard = board with
+        var updatedBoard = DesignSystemCompiler.SyncSectionLabels(board with
         {
             Artboards = [.. board.Artboards.Select(b => string.Equals(b.Id, id, StringComparison.Ordinal) ? b with { X = Math.Round(x, 1), Y = Math.Round(y, 1) } : b)],
-        };
+        });
         var written = DesignSystemCompiler.UpdateBoardLayoutOnly(context.Folder, updatedBoard);
         return new(new ArtifactOperationResult
         {
@@ -1230,10 +1238,10 @@ public sealed class DesignSystemArtifactType : IArtifactType
         if (updates.Count == 0)
             return new(new ArtifactOperationResult { Changed = [] });
 
-        var updatedBoard = board with
+        var updatedBoard = DesignSystemCompiler.SyncSectionLabels(board with
         {
             Artboards = [.. board.Artboards.Select(b => updates.TryGetValue(b.Id, out var pos) ? b with { X = pos.X, Y = pos.Y } : b)],
-        };
+        });
         var written = DesignSystemCompiler.UpdateBoardLayoutOnly(context.Folder, updatedBoard);
         return new(new ArtifactOperationResult
         {
@@ -1367,23 +1375,54 @@ public sealed class DesignSystemArtifactType : IArtifactType
         var prev = board.Artboards.FirstOrDefault(b => string.Equals(b.Id, id, StringComparison.Ordinal))
             ?? throw new ArtifactOperationException("board.notFound", $"Artboard `{id}` was not found.");
 
+        var clampedFields = new JsonArray();
+        var warnings = new JsonArray();
+        double ClampWithNote(string field, double? requested, double fallback, double min, double max)
+        {
+            if (requested is not { } raw) return fallback;
+            var rounded = Math.Round(raw, 1);
+            var clamped = Math.Clamp(rounded, min, max);
+            if (clamped != rounded)
+            {
+                clampedFields.Add(field);
+                warnings.Add($"Requested {field} {rounded.ToString(CultureInfo.InvariantCulture)} was clamped to {clamped.ToString(CultureInfo.InvariantCulture)} (allowed range {min.ToString(CultureInfo.InvariantCulture)}..{max.ToString(CultureInfo.InvariantCulture)}).");
+            }
+
+            return clamped;
+        }
+
         var next = prev with
         {
-            Width = GetNumber(context.Input, "width") is { } w ? Math.Clamp(Math.Round(w, 1), 240, 4096) : prev.Width,
-            Height = GetNumber(context.Input, "height") is { } h ? Math.Clamp(Math.Round(h, 1), 200, 4096) : prev.Height,
+            Width = ClampWithNote("width", GetNumber(context.Input, "width"), prev.Width, MinArtboardWidth, MaxArtboardWidth),
+            Height = ClampWithNote("height", GetNumber(context.Input, "height"), prev.Height, MinArtboardHeight, MaxArtboardHeight),
             Sizing = GetString(context.Input, "sizing") ?? prev.Sizing,
-            Radius = GetNumber(context.Input, "radius") is { } r ? Math.Clamp(Math.Round(r, 1), 0, 64) : prev.Radius,
+            Radius = ClampWithNote("radius", GetNumber(context.Input, "radius"), prev.Radius, 0, 64),
             Mode = GetString(context.Input, "mode") ?? prev.Mode,
         };
-        var updatedBoard = board with
+        var updatedBoard = DesignSystemCompiler.SyncSectionLabels(board with
         {
             Artboards = [.. board.Artboards.Select(b => string.Equals(b.Id, id, StringComparison.Ordinal) ? next : b)],
-        };
+        });
         var written = DesignSystemCompiler.UpdateBoardLayoutOnly(context.Folder, updatedBoard);
+        var output = new JsonObject
+        {
+            ["id"] = id,
+            ["width"] = next.Width,
+            ["height"] = next.Height,
+            ["sizing"] = next.Sizing,
+            ["radius"] = next.Radius,
+        };
+        if (clampedFields.Count > 0)
+        {
+            output["clamped"] = clampedFields;
+            output["warnings"] = warnings;
+        }
+
         return new(new ArtifactOperationResult
         {
             Changed = written,
             Undo = new("resize-artboard", ToElement(new JsonObject { ["id"] = id, ["width"] = prev.Width, ["height"] = prev.Height, ["sizing"] = prev.Sizing, ["radius"] = prev.Radius }), $"Resize artboard {prev.Title}"),
+            Output = ToElement(output),
         });
     }
 
@@ -1590,6 +1629,10 @@ public sealed class DesignSystemArtifactType : IArtifactType
         var cfg = DesignSystemCompiler.LoadPagesConfig(context.Folder);
         var changed = new List<string>();
 
+        var clampedFields = new JsonArray();
+        var warnings = new JsonArray();
+        double? savedWidth = null;
+        double? savedHeight = null;
         if (BuiltInArtboardIds.Contains(id) || id.StartsWith("doc-", StringComparison.Ordinal))
         {
             var nextRenames = new Dictionary<string, string>(cfg.ArtboardRenames, StringComparer.Ordinal) { [id] = title };
@@ -1632,6 +1675,27 @@ public sealed class DesignSystemArtifactType : IArtifactType
                 }
             }
 
+            double ClampCustom(string field, double? requested, double fallback, double min, double max)
+            {
+                if (requested is not { } raw) return fallback;
+                var rounded = Math.Round(raw, 1);
+                var clamped = Math.Clamp(rounded, min, max);
+                if (clamped != rounded)
+                {
+                    clampedFields.Add(field);
+                    warnings.Add($"Requested {field} {rounded.ToString(CultureInfo.InvariantCulture)} was clamped to {clamped.ToString(CultureInfo.InvariantCulture)} (allowed range {min.ToString(CultureInfo.InvariantCulture)}..{max.ToString(CultureInfo.InvariantCulture)}).");
+                }
+
+                return clamped;
+            }
+
+            var requestedWidth = GetNumber(context.Input, "width");
+            var requestedHeight = GetNumber(context.Input, "height");
+            var width = ClampCustom("width", requestedWidth, existingCustom?.Width ?? 960, MinCustomArtboardWidth, MaxArtboardWidth);
+            var height = ClampCustom("height", requestedHeight, existingCustom?.Height ?? 680, MinCustomArtboardHeight, MaxArtboardHeight);
+            savedWidth = width;
+            savedHeight = height;
+
             var customBoard = new DesignSystemCustomArtboard
             {
                 Id = id,
@@ -1641,8 +1705,8 @@ public sealed class DesignSystemArtifactType : IArtifactType
                 DocId = docId,
                 Group = group,
                 Markdown = markdown,
-                Width = GetNumber(context.Input, "width") is { } w ? Math.Clamp(Math.Round(w, 1), 320, 3840) : (existingCustom?.Width ?? 960),
-                Height = GetNumber(context.Input, "height") is { } h ? Math.Clamp(Math.Round(h, 1), 240, 3840) : (existingCustom?.Height ?? 680),
+                Width = width,
+                Height = height,
                 Mode = GetString(context.Input, "mode") ?? existingCustom?.Mode,
             };
 
@@ -1654,13 +1718,50 @@ public sealed class DesignSystemArtifactType : IArtifactType
                 nextPages.Add(new(page, DesignSystemCompiler.PrettifySlug(page)));
 
             changed.Add(DesignSystemCompiler.SavePagesConfig(context.Folder, cfg with { CustomPages = nextPages, CustomArtboards = nextBoards }));
+
+            // When updating an existing custom artboard with explicit width/height, apply those dimensions to
+            // generated/board.json before Compile so Compile preserves them instead of reverting to prior layout sizes.
+            if (existingIdx >= 0 && (requestedWidth.HasValue || requestedHeight.HasValue)
+                && DesignSystemCompiler.TryLoadExistingBoard(context.Folder) is { } existingBoard
+                && existingBoard.Artboards.Any(b => string.Equals(b.Id, id, StringComparison.Ordinal)))
+            {
+                var updatedExisting = DesignSystemCompiler.SyncSectionLabels(existingBoard with
+                {
+                    Artboards = [.. existingBoard.Artboards.Select(b => string.Equals(b.Id, id, StringComparison.Ordinal)
+                        ? b with
+                        {
+                            Width = requestedWidth.HasValue ? width : b.Width,
+                            Height = requestedHeight.HasValue ? height : b.Height,
+                        }
+                        : b)],
+                });
+                DesignSystemCompiler.UpdateBoardLayoutOnly(context.Folder, updatedExisting);
+            }
         }
 
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", GetBool(context.Input, "force"));
+        var compiledArtboard = compiled.Board.Artboards.FirstOrDefault(b => string.Equals(b.Id, id, StringComparison.Ordinal));
+        var upsertOutput = new JsonObject { ["id"] = id, ["title"] = title };
+        if (compiledArtboard is not null)
+        {
+            upsertOutput["width"] = compiledArtboard.Width;
+            upsertOutput["height"] = compiledArtboard.Height;
+        }
+        else
+        {
+            if (savedWidth is { } sw) upsertOutput["width"] = sw;
+            if (savedHeight is { } sh) upsertOutput["height"] = sh;
+        }
+        if (clampedFields.Count > 0)
+        {
+            upsertOutput["clamped"] = clampedFields;
+            upsertOutput["warnings"] = warnings;
+        }
+
         return new(new ArtifactOperationResult
         {
             Changed = [.. changed, .. compiled.WrittenFiles],
-            Output = ToElement(new JsonObject { ["id"] = id, ["title"] = title }),
+            Output = ToElement(upsertOutput),
         });
     }
 

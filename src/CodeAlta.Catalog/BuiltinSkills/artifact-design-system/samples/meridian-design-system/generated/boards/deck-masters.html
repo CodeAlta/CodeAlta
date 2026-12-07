@@ -47,6 +47,7 @@ html, body { margin: 0; padding: 0; background: var(--ds-color-surface, var(--ds
 .ds-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ds-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ds-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ds-comp-grid { grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); }
 .ds-swatch-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; margin-bottom: 20px; }
 .ds-card { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); border-radius: var(--ds-radius-lg, 10px); padding: 16px 18px; box-shadow: var(--ds-shadow-sm, none); min-width: 0; }
 .ds-swatch-card { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); border-radius: var(--ds-radius-md, 6px); overflow: hidden; cursor: pointer; transition: border-color 120ms ease, transform 120ms ease; min-width: 0; }
@@ -99,7 +100,7 @@ html, body { margin: 0; padding: 0; background: var(--ds-color-surface, var(--ds
 body[data-ds-inspect="true"] [data-alta-id]:hover { outline: 1px dashed var(--ds-color-accent, var(--ds-fallback-accent)); }
 @media (max-width: 760px) {
   .ds-board { padding: 18px 16px; }
-  .ds-grid-2, .ds-grid-3, .ds-grid-4 { grid-template-columns: 1fr; }
+  .ds-grid-2, .ds-grid-3, .ds-grid-4, .ds-comp-grid { grid-template-columns: 1fr; }
   .ds-type-row { grid-template-columns: 1fr; gap: 4px; }
 }
   </style>

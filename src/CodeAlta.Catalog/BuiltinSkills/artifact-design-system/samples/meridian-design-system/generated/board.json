@@ -44,7 +44,7 @@
       "id": "sec-ui",
       "page": "specimens",
       "title": "Light vs. Dark Component Specimens",
-      "x": 0,
+      "x": 1184,
       "y": -56
     },
     {
@@ -169,7 +169,7 @@
       "x": 1184,
       "y": 0,
       "width": 1440,
-      "height": 4096,
+      "height": 7160,
       "sizing": "fixed",
       "background": "var(--ds-color-surface)",
       "radius": 12,
@@ -183,7 +183,7 @@
       "x": 2688,
       "y": 0,
       "width": 1440,
-      "height": 4096,
+      "height": 7160,
       "sizing": "fixed",
       "background": "var(--ds-color-surface)",
       "radius": 12,

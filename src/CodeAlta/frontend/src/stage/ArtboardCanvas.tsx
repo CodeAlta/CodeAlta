@@ -819,8 +819,8 @@ export function ArtboardCanvas({
     const onMove = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;
       const z = cameraRef.current.zoom;
-      latestW = Math.max(320, Math.min(3840, Math.round(startW + (e.clientX - startX) / z)));
-      latestH = Math.max(240, Math.min(3840, Math.round(startH + (e.clientY - startY) / z)));
+      latestW = Math.max(320, Math.min(4096, Math.round(startW + (e.clientX - startX) / z)));
+      latestH = Math.max(240, Math.min(16384, Math.round(startH + (e.clientY - startY) / z)));
       setResizing({ id: artboard.id, width: latestW, height: latestH });
     };
     const onUp = (e: PointerEvent) => {

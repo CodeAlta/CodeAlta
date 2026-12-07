@@ -67,6 +67,7 @@ public static partial class DesignSystemCompiler
         .ds-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .ds-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         .ds-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+        .ds-comp-grid { grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); }
         .ds-swatch-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; margin-bottom: 20px; }
         .ds-card { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); border-radius: var(--ds-radius-lg, 10px); padding: 16px 18px; box-shadow: var(--ds-shadow-sm, none); min-width: 0; }
         .ds-swatch-card { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); border-radius: var(--ds-radius-md, 6px); overflow: hidden; cursor: pointer; transition: border-color 120ms ease, transform 120ms ease; min-width: 0; }
@@ -119,7 +120,7 @@ public static partial class DesignSystemCompiler
         body[data-ds-inspect="true"] [data-alta-id]:hover { outline: 1px dashed var(--ds-color-accent, var(--ds-fallback-accent)); }
         @media (max-width: 760px) {
           .ds-board { padding: 18px 16px; }
-          .ds-grid-2, .ds-grid-3, .ds-grid-4 { grid-template-columns: 1fr; }
+          .ds-grid-2, .ds-grid-3, .ds-grid-4, .ds-comp-grid { grid-template-columns: 1fr; }
           .ds-type-row { grid-template-columns: 1fr; gap: 4px; }
         }
         """;
@@ -430,7 +431,7 @@ public static partial class DesignSystemCompiler
         }
 
         // Side-by-side Mini App Card + Mini 16:9 Slide (updates live on every token edit!)
-        sb.Append("<div class=\"ds-grid ds-grid-2\">");
+        sb.Append("<div class=\"ds-grid ds-comp-grid\">");
         sb.Append("""
             <div class="ds-card" data-alta-id="preview.mini-app">
               <div class="ds-kicker">LIVE APP SPECIMEN</div>
@@ -630,7 +631,7 @@ public static partial class DesignSystemCompiler
 
         if (otherGroups.Length > 0)
         {
-            sb.Append("<div class=\"ds-grid ds-grid-2\">");
+            sb.Append("<div class=\"ds-grid ds-comp-grid\">");
             foreach (var grp in otherGroups)
                 sb.Append(RenderGenericTokenGroupCard(PrettifySlug(grp.Key), [.. grp.OrderBy(static t => t.Path, StringComparer.Ordinal)]));
             sb.Append("</div>");
@@ -710,7 +711,7 @@ public static partial class DesignSystemCompiler
         sb.Append("<h1 class=\"ds-h1\">Shadow-DOM Component Recipes</h1>");
         sb.Append("<p class=\"ds-muted\" style=\"margin-bottom:18px;\">Data-only declarative recipes rendered in isolated Shadow DOM using canonical --ds-* tokens.</p>");
 
-        sb.Append("<div class=\"ds-grid ds-grid-2\">");
+        sb.Append("<div class=\"ds-grid ds-comp-grid\">");
         foreach (var comp in components)
         {
             sb.Append("<div class=\"ds-card\" data-alta-id=\"component.").Append(Html(comp.Id)).Append("\">");
