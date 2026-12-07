@@ -190,7 +190,7 @@ export function SkillFolderList({ folders, space, project, showSpace, disabled, 
     if (!draft || !draft.path.trim() || disabled) return;
     if (await onAdd(draft.scope, draft.path.trim())) setDraft(null);
   }
-  return <section className="skill-folders" aria-labelledby="skill-folders-title">
+  return <section className="skill-folders" aria-labelledby="skill-folders-title" data-setting="skills.folders">
     <header className="skill-folders-heading">
       <div><h2 id="skill-folders-title">{t("Skill folders")}</h2>
         <p className="bp6-text-muted">{t("Skills are read where they are, from the folders added here, besides the folders CodeAlta reads by itself. Sandboxed sessions read them and never write them.")}</p></div>
@@ -248,7 +248,7 @@ export function McpSkillRows({ servers, selected, disabled, onSelect, onToggle }
 }) {
   const { t } = useShellLanguage();
   if (!servers.length) return null;
-  return <CardList compact className="settings-editor-rows settings-editor-list skill-settings-mcp" aria-label={t("Skills from MCP servers")}>
+  return <CardList compact className="settings-editor-rows settings-editor-list skill-settings-mcp" aria-label={t("Skills from MCP servers")} data-setting="skills.mcp">
     {servers.map(server => <Fragment key={server.server}>
       <h3 className="settings-editor-group">{t("From the MCP server {server}", { server: server.server })}</h3>
       {server.problems.map((problem, index) => <Card key={`problem:${index}`} className="skill-settings-mcp-problem"><span className="error-text">{problem}</span></Card>)}
@@ -474,7 +474,7 @@ export function SkillSettings({ epoch, project, space = null, onEdit, onOpenFile
       {omitted > 0 && <p className="bp6-text-muted skill-settings-omitted" role="status">
         {t("{count} more skills are not listed here. Enable all and Disable all act on them too when they match the filter.", { count: omitted })}</p>}
       <div className="settings-editor-layout skill-settings-layout">
-        <div className="skill-settings-lists">
+        <div className="skill-settings-lists" data-setting="skills.list">
           <SkillRows spaceScope={spaceScope} skills={shown} empty={all.length ? "No skill matches the filter." : "No skills were found."} selected={selectedMcp ? undefined : selected} disabled={busy}
             onSelect={skill => { setSelectedId(skill.id); setSelectedMcpKey(null); }} onToggle={toggle} onEdit={onEdit} onDelete={remove} />
           <McpSkillRows servers={mcpServers} selected={selectedMcp ? mcpSkillKey(selectedMcp) : null} disabled={busy} onSelect={skill => setSelectedMcpKey(mcpSkillKey(skill))} onToggle={toggleMcp} />

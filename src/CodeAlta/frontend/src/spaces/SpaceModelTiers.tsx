@@ -58,7 +58,7 @@ export function SpaceModelTiers({ space, hub, canEdit, busy, api = globalConfig,
 
   const gives = composerTierEntries(tiers, t);
   return <div className="space-model-tiers">
-    <Field label={t("Model tiers")} htmlFor={`space-tiers-${space.id}`}
+    <Field setting="spaces.model_tiers" label={t("Model tiers")} htmlFor={`space-tiers-${space.id}`}
       notice={!own && !invalid && gives ? <p className="settings-field-help">{gives.map(entry => `${entry.label}: ${entry.detail ?? t("No model ready")}`).join(" · ")}</p> : undefined}>
       <HTMLSelect id={`space-tiers-${space.id}`} value={own ? "space" : "global"} disabled={!canEdit || busy || saving || !tiers || invalid || !epoch}
         onChange={event => void choose(event.target.value)}>

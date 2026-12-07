@@ -10,10 +10,10 @@ import { settingsNavigation, type SettingsTarget } from "./settingsNavigation";
 import { createSettingsHelp, SettingsHelpContext } from "./settingsHelp";
 import { FleetOverview } from "./fleet/console/FleetOverview";
 import { settingsGroups, settingsPageOf, type SettingsPageId } from "./settings/settingsPages";
-import { glowSetting } from "./settings/settingsGlow";
+import { glowSetting, settingElement } from "./settings/settingsGlow";
 import { createSettingsHub } from "./settings/settingsHub";
 import { mergeSettings, settingText, type SettingEntry } from "./settings/settingsCatalog";
-import { groupResults, matchCounts, searchSettings } from "./settings/settingsSearch";
+import { groupResults, matchCounts, searchSettings, type SearchablePluginPage } from "./settings/settingsSearch";
 import { SettingsSearchResults } from "./settings/SettingsSearchResults";
 import { PluginSettingsForm, pluginPageId, typedSettingsPages } from "./settings/PluginSettingsForm";
 import { parseSettingValue, settingValueSource, settingValueText, type SettingValueSource } from "./settings/settingValues";
@@ -166,7 +166,7 @@ import { AppWindow } from "./AppWindow";
 import { ConfigEditorPanel } from "./ConfigEditorPanel";
 import { DiagramSourceEditorContext } from "./DiagramViewer";
 import { DiagramSourceEditor } from "./monaco/DiagramSourceEditor";
-import { ProviderSettings } from "./ProviderSettings";
+import { ProviderSettings, providerSettingTabs, type ProviderFormTab } from "./ProviderSettings";
 import { ClaudeCliFirstUse } from "./claudeCli/ClaudeCliFirstUse";
 import { ClaudeCliEpochContext } from "./claudeCli/timelineCard";
 import { sessionTime } from "./sessionTime";
@@ -354,11 +354,11 @@ import { secretsPendingEvent } from "./secrets/secretPrompt";
 import { isMachineProject, machinePageLink, machineRowState, readMachinePageLink } from "./machines/machines";
 import { FleetServerSettings } from "./fleet/FleetServerSettings";
 import { FleetSecretsSettings } from "./fleet/FleetSecretsSettings";
-import { ModelServersSettings } from "./modelServers/ModelServersSettings";
+import { ModelServersSettings, modelServerSettingTabs, type ModelServersTabId } from "./modelServers/ModelServersSettings";
 import { modelServersApi } from "./modelServers/api";
 import { useModelServerToasts } from "./modelServers/useModelServerToasts";
 import { FleetBudgetsSettings } from "./fleet/FleetBudgetsSettings";
-import { FleetAccessSettings } from "./fleet/access/FleetAccessSettings";
+import { FleetAccessSettings, fleetAccessAdvancedSettings } from "./fleet/access/FleetAccessSettings";
 import { FleetAuditSettings } from "./fleet/audit/FleetAuditSettings";
 import { FleetPoliciesSettings } from "./fleet/policies/FleetPoliciesSettings";
 import { FleetStopIndicator } from "./fleet/policies/FleetStopIndicator";
@@ -372,7 +372,7 @@ import { createSpacesHub, type SpacesRequestKind } from "./spaces/spacesHub";
 import { ElsewhereBadge } from "./sessionLeases/ElsewhereBadge";
 import { elsewhereFollowView, elsewhereKind, elsewhereLabel, openSessionIds, type ElsewhereKind } from "./sessionLeases/sessionLeases";
 import { SpaceActivityBar, SpaceIcon, SpaceSwitch } from "./spaces/SpaceViews";
-import { readSpacePageLink, spacePageLink, type SpacePageTarget } from "./spaces/spaceSummary";
+import { readSpacePageLink, spacePageLink, spaceSettingSections, type SpacePageTarget } from "./spaces/spaceSummary";
 import { SpaceDialog } from "./spaces/SpaceDialog";
 import { SpaceSettings } from "./spaces/SpaceSettings";
 import { useMoveToSpaceDialog, type SpaceMoveSource } from "./spaces/MoveToSpaceDialog";
@@ -890,7 +890,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The provider Settings > Providers selects when it opens from a link of Settings > Sandbox.
   const [providerFocus, setProviderFocus] = useState<string | null>(null);
   // The paired machine whose page Settings > Fleet > Machines opens on, from its name in the Fleet canvas; each request is a new ticket.
-  const [machineFocus, setMachineFocus] = useState<Readonly<{ id: string; ticket: number }> | null>(null);
+  const [machineFocus, setMachineFocus] = useState<Readonly<{ id: string | null; ticket: number }> | null>(null);
   const machineTicket = useRef(0);
   // The tab Settings > Secrets and environment opens on, from a link or `alta settings open`; each request is a new ticket.
   const [secretsFocus, setSecretsFocus] = useState<SecretsTabFocus | null>(null);
@@ -898,6 +898,18 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The tab Settings > Models opens on: its first one, or the one a link, the search of Settings or `alta settings open` asks for.
   const [modelsFocus, setModelsFocus] = useState<ModelsTabFocus | null>(null);
   const modelsTicket = useRef(0);
+  const [labelFocus, setLabelFocus] = useState<Readonly<{ target: "projects" | "sessions"; ticket: number }> | null>(null);
+  const labelTicket = useRef(0);
+  const [providerTabFocus, setProviderTabFocus] = useState<Readonly<{ tab: ProviderFormTab; setting?: string | null; ticket: number }> | null>(null);
+  const providerTabTicket = useRef(0);
+  const [modelServersFocus, setModelServersFocus] = useState<Readonly<{ tab: ModelServersTabId; ticket: number }> | null>(null);
+  const modelServersTicket = useRef(0);
+  const [fleetAccessFocus, setFleetAccessFocus] = useState<Readonly<{ advanced: boolean; ticket: number }> | null>(null);
+  const fleetAccessTicket = useRef(0);
+  const [storageFocus, setStorageFocus] = useState<Readonly<{ view: "profile" | "diskUsage"; ticket: number }> | null>(null);
+  const storageTicket = useRef(0);
+  const [logsLevelsFocus, setLogsLevelsFocus] = useState<Readonly<{ ticket: number }> | null>(null);
+  const logsLevelsTicket = useRef(0);
   const currentSettingsSection = useRef<SettingsSection>(settingsSection);
   currentSettingsSection.current = settingsSection;
   const settingsOrigin = useRef<HTMLElement | null>(null);
@@ -919,8 +931,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     invalidateCreation();
     focusRestoration.cancel();
     setProviderFocus(null);
+    setProviderTabFocus(null);
     setMachineFocus(null);
     setSecretsFocus(null);
+    setLabelFocus(null);
+    setModelServersFocus(null);
+    setFleetAccessFocus(null);
+    setStorageFocus(null);
+    setLogsLevelsFocus(null);
     // Whatever opens Settings > Models without naming a tab shows the list of the models, also when the page is on another tab.
     setModelsFocus(next === "models" ? { tab: modelsTabs[0], ticket: ++modelsTicket.current } : null);
     if (next === "workspace") {
@@ -966,8 +984,29 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       // `models/<tab>`, or `models` with a setting of a tab, opens Models on that tab.
       navigate("models");
       setModelsFocus({ tab: readModelsPageLink(page, setting)!, ticket: ++modelsTicket.current });
-    } else if (settingsPageOf(page)) navigate(page as SettingsSection);
-    else if (page.startsWith("plugin/")) {
+    } else if (page === "spaces") {
+      const activeSpaceId = spacePage?.spaceId ?? spaceId;
+      navigate("spaces");
+      const section = setting && Object.hasOwn(spaceSettingSections, setting) ? spaceSettingSections[setting] : undefined;
+      if (section) setSpacePage({ spaceId: activeSpaceId, section });
+      else setSpacePage(null);
+    } else if (settingsPageOf(page)) {
+      navigate(page as SettingsSection);
+      if (page === "machines")
+        setMachineFocus({ id: null, ticket: ++machineTicket.current });
+      else if (page === "labels" && (setting === "labels.sessions" || setting === "labels.list"))
+        setLabelFocus({ target: setting === "labels.sessions" ? "sessions" : "projects", ticket: ++labelTicket.current });
+      else if (page === "providers" && setting && Object.hasOwn(providerSettingTabs, setting))
+        setProviderTabFocus({ tab: providerSettingTabs[setting], setting, ticket: ++providerTabTicket.current });
+      else if (page === "modelServers" && setting && Object.hasOwn(modelServerSettingTabs, setting))
+        setModelServersFocus({ tab: modelServerSettingTabs[setting], ticket: ++modelServersTicket.current });
+      else if (page === "fleetAccess" && setting && fleetAccessAdvancedSettings.has(setting))
+        setFleetAccessFocus({ advanced: true, ticket: ++fleetAccessTicket.current });
+      else if (page === "storage" && (setting === "storage.disk_usage" || setting === "storage.profile_sizes"))
+        setStorageFocus({ view: setting === "storage.disk_usage" ? "diskUsage" : "profile", ticket: ++storageTicket.current });
+      else if (page === "logs" && setting && (setting === "logging.level" || setting.startsWith("logging.features.")))
+        setLogsLevelsFocus({ ticket: ++logsLevelsTicket.current });
+    } else if (page.startsWith("plugin/")) {
       // `plugin/<key>/<canvas>` opens the settings page of a plugin, while the plugin runs in the space the window shows.
       const found = (owned ? allPluginPages : []).find(candidate => pluginPageId(candidate) === page);
       if (found) openPluginSettings(found); else navigate("plugins");
@@ -983,7 +1022,12 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     if (setting) settingsFocusSearch.current = false;
     cancelGlow.current?.();
     const content = () => document.querySelector(".settings-dialog-content");
-    cancelGlow.current = setting ? glowSetting(content, setting, () => content()?.querySelector<HTMLElement>(".page-heading h1, h1") ?? null) : null;
+    const glowRoot = () => {
+      const panel = content();
+      if (panel && setting && settingElement(panel, setting)) return panel;
+      return document.querySelector(".logs-levels") ?? panel;
+    };
+    cancelGlow.current = setting ? glowSetting(glowRoot, setting, () => content()?.querySelector<HTMLElement>(".page-heading h1, h1") ?? null) : null;
   };
   useEffect(() => settingsNavigation.subscribe(target => openSettingsAt.current(target)), []);
   // A help button of Settings opens its page of the guide in its tab, in the place of Settings; the pages of Settings say
@@ -4342,7 +4386,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const windowSettings = useWindowSettingBindings({ theme, setTheme, darker, setDarker, colorScheme, setColorScheme, customSchemes, projectSort, setProjectSort,
     recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
     railCollapsed: railState.desktopCollapsed, setRailCollapsed: setDesktopCollapsed, titleBarButtons, setTitleBarButtons, confirms, setConfirm, singleTab, setSingleTab,
-    language: language.choice, setLanguage: language.setLanguage });
+    language: language.choice, setLanguage: language.setLanguage,
+    showOthers, setShowOthers,
+    hideReleaseNotes: releaseNotesPreferences.hideOnStartup, setHideReleaseNotes: hideOnStartup => keepReleaseNotesPreferences({ ...releaseNotesPreferences, hideOnStartup }) });
   useWindowSettingsBridge(secondary ? null : settingsHub, !!pluginEpoch, windowSettings);
   const settingValues = useMemo(() => settingValueSource(settingsHub, windowSettings, projectId), [settingsHub, windowSettings, projectId]);
   // The controls of the settings read their value again when the page changes one, or someone else changed one.
@@ -4350,7 +4396,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const settingsRevision = useMemo(() => ({ windowSettings, settingsChanges }), [windowSettings, settingsChanges]);
   // The pages of the plugins in Settings: their settings canvases, and a page for the settings of a plugin that has none.
   const allPluginPages = useMemo(() => [...pluginPages, ...typedSettingsPages(settingEntries)], [pluginPages, settingEntries]);
-  const pluginSettingEntries = (page: PluginSettingsPage) => settingEntries.filter(entry => entry.plugin && entry.page === pluginPageId(page));
+  const searchablePluginPages = useMemo<readonly SearchablePluginPage[]>(() =>
+    (owned ? allPluginPages : []).map(page => ({ id: pluginPageId(page), title: page.title, description: page.description, icon: page.icon, pluginKey: page.pluginKey })),
+    [owned, allPluginPages]);
+  const searchableSettingEntries = useMemo(() => {
+    const visiblePages = new Set(searchablePluginPages.map(page => page.id));
+    return settingEntries.filter(entry => !entry.plugin || !entry.page.startsWith("plugin/") || visiblePages.has(entry.page));
+  }, [settingEntries, searchablePluginPages]);
+  const pluginSettingEntries = (page: PluginSettingsPage) => settingEntries.filter(entry => entry.plugin && entry.page === pluginPageId(page) && entry.kind !== "complex" && entry.kind !== "collection");
   useEffect(() => settingsHub.onEvent(event => {
     if (event.kind === "show" && event.page) openSettingsAt.current({ page: event.page, setting: event.id ?? null });
     // The answer says whether the change was shown: the host keeps one that was not, for when it can be.
@@ -7678,7 +7731,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     {settingsOpen && <SettingsHelpContext.Provider value={settingsHelp}><SettingsOverlay section={settingsSection} onSection={navigate} onClose={closeSettings}
       spaces={spacesState.available ? spacesState.spaces : []} spacePage={spacePage} onSpacePage={setSpacePage}
       pluginPages={owned ? allPluginPages : []} pluginPage={pluginPage} onPluginPage={openPluginSettings}
-      search={{ entries: settingEntries, source: settingValues, revision: settingsRevision, focusOnOpen: settingsFocusSearch.current, resetRef: resetSettingsSearch }}>
+      search={{ entries: searchableSettingEntries, source: settingValues, revision: settingsRevision, focusOnOpen: settingsFocusSearch.current, resetRef: resetSettingsSearch }}>
       {settingsSection === "appearance" ? <ConfigurationPanel preferences={{ theme, setTheme, darker, setDarker,
         schemes: { colorScheme, setColorScheme, shownScheme, variant, customSchemes, library: schemeLibrary, preview: appearancePreview, platform: demoMode ? null : shellPreferences?.platform ?? null,
           onOpenFolder: owned ? openColorSchemeFolder : undefined }, sort: projectSort, setSort: setProjectSort, desktopCollapsed: railState.desktopCollapsed, setDesktopCollapsed, notices: preferenceNotices, recentSessionCount, setRecentSessionCount: setRecentSessionCount, subAgentCount, setSubAgentCount,
@@ -7702,9 +7755,11 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         activity={spacesState.activity} canEdit={owned && !!mutation?.capability.canMutate()} onShow={id => { showSpace(id); }} onCreate={() => setSpaceDialog(true)}
         page={spacePage} onPage={setSpacePage} onOpenPage={owned ? navigate : undefined} />
       : settingsSection === "labels" ? <LabelSettings hub={labelsHub} spaces={spacesState.spaces} projects={catalog.current?.projects ?? []} shownId={spaceId}
-        canEdit={owned && !!mutation?.capability.canMutate()} />
+        canEdit={owned && !!mutation?.capability.canMutate()} focus={labelFocus} />
       : settingsSection === "about" ? <AboutSettings status={status} bootError={!!error} demo={demoMode} logo={logoUrl}
-        update={owned ? appUpdateResult : undefined} runtime={owned ? appRuntime : undefined} onOpenReleaseNotes={openReleaseNotes} onInstallUpdate={installUpdate} />
+        update={owned ? appUpdateResult : undefined} runtime={owned ? appRuntime : undefined} onOpenReleaseNotes={openReleaseNotes} onInstallUpdate={installUpdate}
+        hideReleaseNotes={releaseNotesPreferences.hideOnStartup}
+        onHideReleaseNotes={hide => keepReleaseNotesPreferences({ ...releaseNotesPreferences, hideOnStartup: hide })} />
       : settingsSection === "plugin" && pluginPage && !pluginPage.canvasId ? pluginPage.pluginKey === pseudonymizerPageKey
         // The Pseudonymizer: what each project chooses is in its Project security, and the models it downloads are freed here.
         ? <PluginSettingsForm key={pluginPageId(pluginPage)} page={pluginPage} entries={pluginSettingEntries(pluginPage).filter(entry => !entry.scopes.includes("project"))}
@@ -7752,14 +7807,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         terminalWorkspace.hub.input(reply.terminal.id, command + "\r");
       })()} />
       : settingsSection === "fleet" ? <FleetOverview epoch={owned ? status!.hostEpoch : null} spaces={spacesState.spaces} modelServersApi={modelServersApi} />
-      : settingsSection === "machines" ? <MachinesSettings key={machineFocus ? `${machineFocus.id}:${machineFocus.ticket}` : ""} epoch={owned ? status!.hostEpoch : null}
-        initialMachine={machineFocus?.id ?? null} />
-      : settingsSection === "modelServers" ? <ModelServersSettings epoch={owned ? status!.hostEpoch : null}
+      : settingsSection === "machines" ? <MachinesSettings epoch={owned ? status!.hostEpoch : null}
+        initialMachine={machineFocus?.id ?? null} focus={machineFocus} />
+      : settingsSection === "modelServers" ? <ModelServersSettings epoch={owned ? status!.hostEpoch : null} focus={modelServersFocus}
         onDiscover={owned && modelsCanvas ? () => { closeSettings(); openCanvasHere(modelsCanvas); } : undefined} />
       : settingsSection === "fleetServer" ? <FleetServerSettings epoch={owned ? status!.hostEpoch : null} />
       : settingsSection === "fleetSecrets" ? <FleetSecretsSettings epoch={owned ? status!.hostEpoch : null} />
       : settingsSection === "fleetBudgets" ? <FleetBudgetsSettings epoch={owned ? status!.hostEpoch : null} />
-      : settingsSection === "fleetAccess" ? <FleetAccessSettings epoch={owned ? status!.hostEpoch : null} />
+      : settingsSection === "fleetAccess" ? <FleetAccessSettings epoch={owned ? status!.hostEpoch : null} focus={fleetAccessFocus} />
       : settingsSection === "fleetAudit" ? <FleetAuditSettings epoch={owned ? status!.hostEpoch : null} />
       : settingsSection === "fleetPolicies" ? <FleetPoliciesSettings epoch={owned ? status!.hostEpoch : null} />
       : settingsSection === "search" ? <SearchSettings projects={catalog.current?.projects ?? snapshot?.projects ?? []} spaces={spacesState.spaces}
@@ -7768,7 +7823,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
             return item ? () => { closeSettings(); openCanvasHere(item); } : undefined; })()} />
       : settingsSection === "speech" ? <SpeechSettings api={speechApi} speech={speech} epoch={owned ? status!.hostEpoch : null} />
       : settingsSection === "storage" ? <StorageSettings api={storage} epoch={owned ? status!.hostEpoch : null} onOpenFile={owned ? closeSettings : undefined}
-          project={settingsProject} sessionLabels={spaceSessionLabels} automations={automationNames} policiesRevision={settingsChanges}
+          project={settingsProject} sessionLabels={spaceSessionLabels} automations={automationNames} policiesRevision={settingsChanges} focus={storageFocus}
           diskUsage={owned ? <DiskUsagePanel hub={diskUsageHub} epoch={status?.hostEpoch ?? null} spaces={spacesState.spaces}
             onOpenSession={id => { closeSettings(); void openAutomationSession(id); }} /> : undefined}
           maintenance={storageMaintenance.maintenance} retention={storageMaintenance.retention} />
@@ -7782,9 +7837,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "logs" ? <>
         <ApplicationLogsPanel clearActions={logClearActions} read={demoMode
           ? async () => ({ status: "unavailable", rows: [], captureOmitted: "0", readOmitted: 0, captureId: null, boundary: "0", grant: "" }) : applicationLogs.read}
-          levelsApi={demoMode ? undefined : applicationLogs} epoch={owned ? status!.hostEpoch : null} /></>
+          levelsApi={demoMode ? undefined : applicationLogs} epoch={owned ? status!.hostEpoch : null} focusLevels={logsLevelsFocus} levelsRevision={settingsChanges} /></>
       : settingsSection === "providers" ? owned && status?.hostEpoch
-        ? <ProviderSettings key={providerFocus ?? ""} epoch={status.hostEpoch} readRuntime={modelCatalog.providers} probe={modelCatalog.probe} initialProvider={providerFocus}
+        ? <ProviderSettings key={providerFocus ?? ""} epoch={status.hostEpoch} readRuntime={modelCatalog.providers} probe={modelCatalog.probe} initialProvider={providerFocus} focusTab={providerTabFocus}
           onOpenModels={() => navigate("models")} onOpenConfiguration={() => navigate("config")}
           // A renamed provider keeps its spaces under its new key: the chips read them again.
           onApplied={() => { void refreshConfiguration(); void spacesHub.refresh(); }} spaceScope={resourceScope}
@@ -7964,7 +8019,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       content={contentSearch} onContent={hit => chooseSearch({ kind: "content", hit })}
       onOfferMeaning={owned && meaningNow?.offer ? () => { dismissSearch(); setMeaningDialog(true); } : undefined}
       claudeCode={searchedClaudeCode} onClaudeCode={(conversation, providerId) => chooseSearch({ kind: "claude-code", conversation, providerId })}
-      settings={secondary ? undefined : settingEntries} onSetting={(page, setting) => { dismissSearch(); settingsNavigation.open({ page, setting }); }}
+      settings={secondary ? undefined : searchableSettingEntries} settingsPluginPages={secondary ? undefined : searchablePluginPages} onSetting={(page, setting) => { dismissSearch(); settingsNavigation.open({ page, setting }); }}
       onClose={dismissSearch} />}
     {newArtifactRequest && owned && status?.hostEpoch && artifactTypes && <NewArtifactDialog
       epoch={status.hostEpoch}
@@ -8072,7 +8127,9 @@ function SettingsOverlay({ section, onSection, onClose, spaces, spacePage, onSpa
   const searchField = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   useImperativeHandle(search.resetRef, () => () => setQuery(""), []);
-  const result = useMemo(() => query.trim() ? searchSettings(search.entries, query, locale) : null, [search.entries, query, locale]);
+  const searchablePages = useMemo<readonly SearchablePluginPage[]>(() =>
+    pluginPages.map(page => ({ id: pluginPageId(page), title: page.title, description: page.description, icon: page.icon, pluginKey: page.pluginKey })), [pluginPages]);
+  const result = useMemo(() => query.trim() ? searchSettings(search.entries, query, locale, searchablePages) : null, [search.entries, query, locale, searchablePages]);
   const counts = result ? matchCounts(result) : null;
   const dimmed = (page: string) => counts !== null && !counts.has(page);
   const count = (page: string) => counts?.get(page) ? <small className="settings-nav-count">{counts.get(page)}</small> : null;

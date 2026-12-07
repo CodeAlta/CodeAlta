@@ -12,7 +12,7 @@ export const modelsTabTitles: Readonly<Record<ModelsTab, MessageKey>> = Object.f
 
 /** The tab of each setting of the page (`builtInSettings.json`): the search of Settings and `alta settings open <id>` open it. */
 export const modelsTabSettings: Readonly<Record<string, ModelsTab>> = Object.freeze({
-  "models.picker_rows": "models",
+  "models.inventory": "models", "models.group_by_provider": "models", "models.picker_rows": "models",
   "models.tiers": "tiers", "models.fallback.enabled": "tiers", "models.fallback.on_quota": "tiers", "models.fallback.on_unavailable": "tiers",
   "models.fallback.resume": "tiers", "models.fallback.max_resumes": "tiers",
   "models.adaptive": "adaptive",

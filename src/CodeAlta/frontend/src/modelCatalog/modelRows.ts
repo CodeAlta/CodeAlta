@@ -1,5 +1,6 @@
 // The list of the models of every provider on Settings > Models: its rows, the facets that filter them with the text of
 // its search, its sort and its groups, its columns, and what it remembers between starts.
+import { useSyncExternalStore } from "react";
 import type { ModelCatalogModel, ModelCatalogProvider } from "#neoastra";
 import { facetCounts, sortRows, type Facet, type FacetValues, type SortValue, type TableSort } from "../fleet/console/tableRows";
 import { tierNames, type AdaptiveLevelName, type TierName, type TierState, type TierTarget } from "../modelTiers";
@@ -190,4 +191,43 @@ export function changedModelColumns(stored: readonly OptionalModelColumn[], colu
 export function persistModelListPreferences(write: (value: string) => void, preferences: ModelListPreferences): boolean {
   try { write(JSON.stringify({ values: preferences.values, sort: preferences.sort, grouped: preferences.grouped, columns: preferences.columns })); return true; }
   catch { return false; }
+}
+
+const modelListListeners = new Set<() => void>();
+let cachedModelListRaw: string | null | undefined;
+let cachedModelListValue: ModelListPreferences = defaultModelListPreferences;
+
+function readModelListSnapshot(): ModelListPreferences {
+  let raw: string | null = null;
+  try { raw = typeof localStorage === "undefined" ? null : localStorage.getItem(modelListKey); } catch { return cachedModelListValue; }
+  if (raw !== cachedModelListRaw) {
+    cachedModelListRaw = raw;
+    cachedModelListValue = restoreModelListPreferences(() => raw);
+  }
+  return cachedModelListValue;
+}
+
+/** Updates and persists the model list preferences, merging against stored values and notifying subscribers. */
+export function updateModelListPreferences(change: (current: ModelListPreferences) => ModelListPreferences): ModelListPreferences {
+  const current = readModelListSnapshot();
+  const next = changedModelListPreferences(current, () => typeof localStorage === "undefined" ? null : localStorage.getItem(modelListKey), change);
+  cachedModelListValue = next;
+  persistModelListPreferences(value => {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(modelListKey, value);
+      cachedModelListRaw = value;
+    }
+  }, next);
+  for (const listener of [...modelListListeners]) listener();
+  return next;
+}
+
+/** Subscribes to model list preferences for this window. */
+export function useModelListPreferences(): readonly [ModelListPreferences, typeof updateModelListPreferences] {
+  const value = useSyncExternalStore(
+    listener => { modelListListeners.add(listener); return () => { modelListListeners.delete(listener); }; },
+    readModelListSnapshot,
+    () => defaultModelListPreferences,
+  );
+  return [value, updateModelListPreferences] as const;
 }

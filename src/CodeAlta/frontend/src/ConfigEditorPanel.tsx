@@ -112,7 +112,7 @@ export function ConfigEditorPanel({ epoch, project = null, api = globalConfig, o
       <div className="config-editor-diagnostic">{validation.warning}</div></Callout>}
     {baseline && content.length > maximumConfigLength && <Callout intent="danger" compact role="alert">{t("The configuration is too large for this editor.")}</Callout>}
     {loading && !baseline ? <NonIdealState icon={<ActivitySpinner size={28} />} title={t("Reading configuration…")} />
-      : baseline ? <div className="config-editor-surface"><CodeEditor value={content} onChange={setContent} language="ini" label={t("Configuration file")} readOnly={busy} marker={marker} /></div>
+      : baseline ? <div className="config-editor-surface" data-setting="config.file"><CodeEditor value={content} onChange={setContent} language="ini" label={t("Configuration file")} readOnly={busy} marker={marker} /></div>
       : <NonIdealState icon={<AppIcon name="settings" size={36} />} title={t("Configuration unavailable")}
         action={<Button icon={<AppIcon name="refresh" size={15} />} onClick={() => setGeneration(value => value + 1)}>{t("Reload")}</Button>} />}
   </section>;

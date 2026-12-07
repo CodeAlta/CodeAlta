@@ -95,7 +95,7 @@ export function SpaceLinks({ id, space, epoch, canEdit, run, api = spaceLinks }:
     <li>{t("Under Profile Path, the last part is the folder, such as Profile 1: type it in the field above.")}</li>
   </ol>;
 
-  return <div className="space-links" data-part="links">
+  return <div className="space-links" data-part="links" data-setting="spaces.links">
     <Field label={t("Links open in")} htmlFor={`${id}-links-browser`}>
       <HTMLSelect id={`${id}-links-browser`} value={setting.browser} disabled={!canEdit}
         onChange={event => { const browser = event.currentTarget.value; void save({ browser, profile: profileForBrowser(settingRef.current.profile, browser, browsers) }); }}

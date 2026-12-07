@@ -78,13 +78,13 @@ export function ThisComputerBody({ view, busy, problem, onVisible, onReachable, 
       <h2><AppIcon name="computer" size={16} />{t("This computer")}{view.name && <span className="muted-text">{view.name}</span>}</h2>
       {view.visible && view.listening && <Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={busy} onClick={onPair}>{t("Pair another computer…")}</Button>}
     </div>
-    <Switch checked={view.visible} disabled={busy} label={t("Let my other computers pair with this one")} onChange={event => onVisible(event.currentTarget.checked)} />
+    <div data-setting="machines.this_computer.visible"><Switch checked={view.visible} disabled={busy} label={t("Let my other computers pair with this one")} onChange={event => onVisible(event.currentTarget.checked)} /></div>
     <p className="muted-text">{t("Another CodeAlta Desktop of yours pairs with this computer as with a machine: it sees, drives and starts its sessions while CodeAlta runs here, encrypted from end to end. Nothing is reachable until you turn it on.")}</p>
     {view.visible && view.listening && <div className="this-computer-reach muted-text">
       {view.tailnet && <div><Tag minimal round intent="success" icon={<AppIcon name="remote" size={11} />}>{view.network ?? "Tailscale"}</Tag> {t("On your private network as {name}: reached away from home too.", { name: view.tailnet })}</div>}
       <div>{t("Reached at {addresses}", { addresses: view.addresses.join(", ") })}</div>
     </div>}
-    {view.visible && <div className="this-computer-both-ways">
+    {view.visible && <div className="this-computer-both-ways" data-setting="machines.this_computer.pair_both_ways">
       <Switch checked={view.pairBothWays} disabled={busy} label={t("Reach the computers that pair with this one too")} onChange={event => onPairBothWays(event.currentTarget.checked)} />
       <p className="muted-text">{t(view.pairBothWays
         ? "A computer that pairs with this one from its link is listed with your machines here too, and this computer sees, drives and starts its sessions: one pairing goes both ways."
@@ -92,7 +92,7 @@ export function ThisComputerBody({ view, busy, problem, onVisible, onReachable, 
     </div>}
     {view.visible && !view.listening && <Callout compact intent="warning" role="alert">{t("This computer cannot listen for your other computers.")}
       {view.problem && <div className="muted-text">{view.problem}</div>}</Callout>}
-    {(view.servers.length > 0 || view.reachable) && <div className="this-computer-servers">
+    {(view.servers.length > 0 || view.reachable) && <div className="this-computer-servers" data-setting="machines.this_computer.reachable_through_servers">
       <Switch checked={view.reachable} disabled={busy} label={t("Let my other computers reach this one through my server")} onChange={event => onReachable(event.currentTarget.checked)} />
       <p className="muted-text">{view.servers.length > 0
         ? t("Your other computers linked to {servers} list this computer with their machines, and reach it from anywhere through the server, encrypted from end to end, while CodeAlta runs here. No port opens here.", { servers: view.servers.join(", ") })
@@ -100,9 +100,9 @@ export function ThisComputerBody({ view, busy, problem, onVisible, onReachable, 
     </div>}
     {problem && <Callout compact intent="warning" role="alert">{t(problem)}</Callout>}
     {view.devices.length > 0 ? <>
-      <h3>{t("Computers paired with this one")}</h3>
+      <h3 data-setting="machines.this_computer.devices">{t("Computers paired with this one")}</h3>
       <DeviceTable devices={view.devices} permissions={thisComputerPermissions} busy={busy} subject={view.name ?? ""} here onPermission={onPermission} onRevoke={onRevoke} />
-    </> : view.visible && <p className="muted-text">{t("No other computer is paired with this one yet.")}</p>}
+    </> : view.visible && <p className="muted-text" data-setting="machines.this_computer.devices">{t("No other computer is paired with this one yet.")}</p>}
     {children}
   </section>;
 }

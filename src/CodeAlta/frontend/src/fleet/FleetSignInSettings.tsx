@@ -179,7 +179,7 @@ export function ServerSignIn({ server, epoch, api = fleetServer, revision }: { s
   // What the person may link: a passkey always, an account of a method the server offers.
   const offered = linkableMethods.filter(method => method === "passkey" || !settings || settings.methods.some(item => item.id === method && item.enabled && item.available));
   const summary = settings ? signInSummary(settings) : null;
-  return <div className="fleet-server-sign-in">
+  return <div className="fleet-server-sign-in" data-setting="fleet_server.sign_in">
     <AppIcon name="shield" size={15} />
     <div className="fleet-sign-in-main">
       <strong>{t("Sign-in")}</strong>

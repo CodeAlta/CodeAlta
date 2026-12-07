@@ -36,7 +36,7 @@ export function SpaceServerField({ spaceId, epoch, disabled, api = fleetServer }
     } catch { setFailed(true); }
     finally { setSaving(false); setGeneration(value => value + 1); }
   }
-  return <Field label={t("Server")} htmlFor={id}
+  return <Field setting="spaces.server" label={t("Server")} htmlFor={id}
     notice={<p className="settings-field-help" role={failed ? "alert" : undefined}>{t(failed ? "The operation did not complete."
       : linked ? "Its sessions publish their state, model and times there; Private ones and all content stay here." : "Its sessions stay on this computer.")}</p>}>
     <HTMLSelect id={id} value={linked?.id ?? ""} disabled={disabled || saving} onChange={event => void choose(event.target.value || null)}>

@@ -44,12 +44,14 @@ function valid(value: ApplicationLogsResponse): boolean {
  * scrolled up. The messages are filtered by level, by feature (the issue trackers, the providers...) and by words;
  * the levels of the features, which say what is written to the log, are changed here and saved at once.
  */
-export function ApplicationLogsPanel({ read, clearActions, levelsApi, epoch = null }: {
+export function ApplicationLogsPanel({ read, clearActions, levelsApi, epoch = null, focusLevels = null, levelsRevision }: {
   read: (request: ApplicationLogsRequest, options: { signal: AbortSignal; timeoutMilliseconds: number }) => Promise<ApplicationLogsResponse>;
   clearActions: ReturnType<typeof createApplicationLogClearActions>;
   levelsApi?: ApplicationLogLevelsApi;
   /** The epoch of the host a change of the levels names. */
   epoch?: string | null;
+  focusLevels?: Readonly<{ ticket: number }> | null;
+  levelsRevision?: unknown;
 }) {
   const { t } = useShellLanguage();
   const [snapshot, setSnapshot] = useState<ApplicationLogsResponse>();
@@ -88,13 +90,15 @@ export function ApplicationLogsPanel({ read, clearActions, levelsApi, epoch = nu
     return () => { abort.abort(); window.clearInterval(timer); };
   }, [read]);
 
+  useEffect(() => { if (focusLevels) setLevelsOpen(true); }, [focusLevels?.ticket]);
+
   useEffect(() => {
     if (!levelsApi) return;
     const abort = new AbortController();
     void levelsApi.levels({}, { signal: abort.signal, timeoutMilliseconds: 8000 })
       .then(value => { if (!abort.signal.aborted && validLevels(value)) setLevels(value); }).catch(() => {});
     return () => abort.abort();
-  }, [levelsApi]);
+  }, [levelsApi, levelsRevision]);
 
   // One choice of a level is saved at once; the answer is what the log now runs with.
   const saveLevel = (featureId: string | null, level: string | null) => {
@@ -156,7 +160,7 @@ export function ApplicationLogsPanel({ read, clearActions, levelsApi, epoch = nu
             <HTMLSelect id="logs-level-all" value={levels.level} disabled={!levels.editable || levelsSaving} onChange={event => saveLevel(null, event.target.value)}>
               {levels.levels.map(item => <option key={item} value={item}>{levelName(item)}</option>)}
             </HTMLSelect>
-            {levels.features.map(item => <FeatureLevel key={item.id} id={`logs-level-${item.id}`} label={featureName(item.id, item.name)} value={item.level ?? ""}
+            {levels.features.map(item => <FeatureLevel key={item.id} id={`logs-level-${item.id}`} setting={`logging.features.${item.id}`} label={featureName(item.id, item.name)} value={item.level ?? ""}
               disabled={!levels.editable || levelsSaving} onChange={value => saveLevel(item.id, value || null)}
               ariaLabel={t("Level of {feature}", { feature: featureName(item.id, item.name) })}>
               <option value="">{t("Default ({level})", { level: levelName(levels.level) })}</option>
@@ -193,11 +197,11 @@ export function ApplicationLogsPanel({ read, clearActions, levelsApi, epoch = nu
   </main>;
 }
 
-function FeatureLevel({ id, label, value, disabled, onChange, ariaLabel, children }: {
-  id: string; label: string; value: string; disabled: boolean; onChange: (value: string) => void; ariaLabel: string; children: React.ReactNode;
+function FeatureLevel({ id, setting, label, value, disabled, onChange, ariaLabel, children }: {
+  id: string; setting?: string; label: string; value: string; disabled: boolean; onChange: (value: string) => void; ariaLabel: string; children: React.ReactNode;
 }) {
   return <>
-    <label htmlFor={id}>{label}</label>
+    <label htmlFor={id} data-setting={setting}>{label}</label>
     <HTMLSelect id={id} value={value} disabled={disabled} aria-label={ariaLabel} onChange={event => onChange(event.target.value)}>{children}</HTMLSelect>
   </>;
 }

@@ -130,12 +130,12 @@ export function SpaceSettings({ hub, spaces, projects, chats, shownId, activity,
     description="Group your projects into spaces. The window shows one space at a time, and a project can be in several."
     notice={notice} loading={false} busy={busy} onReload={() => void hub.refresh()}
     actions={<Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!canEdit} onClick={onCreate}>{t("New space")}</Button>}>
-    <div className="space-board">
+    <div className="space-board" data-setting="spaces.list">
       <section className="space-pool" aria-label={pool.name} {...dropTarget(null)} {...opener(pool.id)}>
         <SpaceCardHeading space={pool} activity={activity.get(pool.id)} onOpen={() => setOpenId(pool.id)} />
         <p className="space-pool-note">{t("Every project is here. Drag a project onto a space to add it.")}</p>
-        {others.length > 0 && <Switch className="space-show-others" checked={showOthers} label={t("Show what belongs to other spaces")}
-          onChange={event => onShowOthers(event.currentTarget.checked)} />}
+        {others.length > 0 && <div data-setting="spaces.show_others"><Switch className="space-show-others" checked={showOthers} label={t("Show what belongs to other spaces")}
+          onChange={event => onShowOthers(event.currentTarget.checked)} /></div>}
         {projects.length > 8 && <InputGroup type="search" size="small" value={filter} placeholder={t("Search")} aria-label={t("Search")}
           leftIcon={<AppIcon name="search" size={14} className="bp6-icon" />} onChange={event => setFilter(event.target.value)} />}
         <ul className="space-projects">

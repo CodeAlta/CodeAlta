@@ -149,7 +149,7 @@ export function McpServerSettings({ epoch, project, onOpenFile, api = mcpServers
     actions={<Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!listing || busy} onClick={() => choose(null)}>{t("Add server")}</Button>}>
     {!listing ? <SettingsUnavailable loading={loading} icon="server" title="MCP servers unavailable" />
       : <><SettingsFileLocations files={files} disabled={busy} /><div className="settings-editor-layout settings-split">
-        <CardList compact className="settings-editor-list settings-split-list" aria-label={t("MCP Servers")}>
+        <CardList compact className="settings-editor-list settings-split-list" aria-label={t("MCP Servers")} data-setting="mcp.servers">
           {servers.map(server => { const id = mcpServerId(server); return <Card key={id} interactive selected={selected === id}
             aria-current={selected === id ? "true" : undefined} onClick={() => choose(server)}>
             <span className="settings-editor-logo">{namedBrand(server.key) ? <BrandIcon name={namedBrand(server.key)!} size={20} /> : <AppIcon name="server" size={18} />}</span>

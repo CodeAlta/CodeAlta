@@ -121,7 +121,7 @@ export function MobileSettings({ api, onOpenMobile }: { api: MobileSettingsApi; 
   const served = !!settings.address;
   return <div className="settings-grid mobile-settings">
     {notice && <Callout className="mobile-settings-notice" intent={notice.intent} compact role={notice.intent === "success" ? "status" : "alert"}>{notice.text}</Callout>}
-    {onOpenMobile && <Card className="appearance-settings mobile-settings-pair" aria-labelledby="mobile-settings-pair">
+    {onOpenMobile && <Card className="appearance-settings mobile-settings-pair" aria-labelledby="mobile-settings-pair" data-setting="plugins.mobile.connect_phone">
       <span className="mobile-settings-pair-icon" aria-hidden="true"><AppIcon name="smartphone" size={22} /></span>
       <div className="mobile-settings-pair-text">
         <h2 id="mobile-settings-pair">{t("Connect a phone")}</h2>
@@ -134,16 +134,16 @@ export function MobileSettings({ api, onOpenMobile }: { api: MobileSettingsApi; 
     </Card>}
     <Card className="appearance-settings" aria-labelledby="mobile-settings-ports">
       <h2 id="mobile-settings-ports">{t("Connection")}</h2>
-      <Field label={t("Phones connect through")} notice={(page.help || page.description) && <p className="settings-field-help">{page.help ? t(page.help) : page.description}</p>}>
+      <Field setting="plugins.mobile.provider" label={t("Phones connect through")} notice={(page.help || page.description) && <p className="settings-field-help">{page.help ? t(page.help) : page.description}</p>}>
         <RadioGroup inline name="mobile-settings-mode" className="mobile-settings-mode" selectedValue={provider} disabled={busy}
           onChange={event => edit({ provider: event.currentTarget.value })}>
           {settings.providers.map(network => <Radio key={network.id} value={network.id} label={name(network.id)} />)}
         </RadioGroup>
       </Field>
-      <Field label={t("Port on this computer")} htmlFor="mobile-settings-port" notice={!shown.includes("httpsPort") && portNotice}>
+      <Field setting="plugins.mobile.port" label={t("Port on this computer")} htmlFor="mobile-settings-port" notice={!shown.includes("httpsPort") && portNotice}>
         {portField("mobile-settings-port", fields.port, portProblem, text => edit({ port: text }))}
       </Field>
-      {shown.includes("httpsPort") && <Field label={t(provider === "tailscale" ? "Port on the tailnet" : "Port on the network")} htmlFor="mobile-settings-https-port" notice={portNotice}>
+      {shown.includes("httpsPort") && <Field setting="plugins.mobile.https_port" label={t(provider === "tailscale" ? "Port on the tailnet" : "Port on the network")} htmlFor="mobile-settings-https-port" notice={portNotice}>
         {portField("mobile-settings-https-port", fields.httpsPort, httpsProblem, text => edit({ httpsPort: text }))}
       </Field>}
       <div className="mobile-settings-actions">
@@ -160,11 +160,11 @@ export function MobileSettings({ api, onOpenMobile }: { api: MobileSettingsApi; 
     </Card>
     <Card className="appearance-settings" aria-labelledby="mobile-settings-access">
       <h2 id="mobile-settings-access">{t("Access")}</h2>
-      {settings.hasOtherMachines && <Field label={t("Other machines")} notice={<p className="settings-field-help">{t("Every connected phone can use the machines this computer reaches, with this computer's permissions.")}</p>}>
+      {settings.hasOtherMachines && <Field setting="plugins.mobile.show_other_machines" label={t("Other machines")} notice={<p className="settings-field-help">{t("Every connected phone can use the machines this computer reaches, with this computer's permissions.")}</p>}>
         <Switch label={t("Show my other machines on the phone")} checked={settings.showOtherMachines === true} disabled={busy}
           onChange={event => void otherMachines(event.currentTarget.checked)} />
       </Field>}
-      <Field label={t("Access of the phones")}>
+      <Field setting="plugins.mobile.reset_access" label={t("Access of the phones")}>
         <span className="mobile-settings-reset">
           <Button intent="danger" variant="outlined" icon={<AppIcon name="refresh" size={15} />} text={t("Reset access")} disabled={busy} onClick={() => setConfirming(true)} />
           {confirming && <ConfirmPopover always intent="danger" busy={busy} placement="bottom-end" title={t("Reset access?")} subject="Mobile"

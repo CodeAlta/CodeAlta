@@ -1209,6 +1209,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 var desktopSettings = new Settings.DesktopSettings(Settings.DesktopSettingsCatalog.Load(), Settings.DesktopSettingBindings.Create(new Settings.DesktopSettingSources
                 {
                     Config = new CodeAltaConfigStore(host.CatalogOptions), Shell = shell, Windows = windows, Search = search.Host, WorkItems = workItems,
+                    Credentials = host.Credentials, FleetMoves = fleet?.Moves, FleetNode = desktopNode,
                     LoggingSaved = () => loggingSaved?.Invoke(),
                     ProxySaved = options.Network is { Sandboxed: false } savedNetwork ? () => savedNetwork.Refresh() : null,
                 }))

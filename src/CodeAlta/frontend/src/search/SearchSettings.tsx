@@ -96,7 +96,7 @@ export function SearchSettings({ projects, spaces, onOpenCanvas, onMeaningTurned
           onParallelism={parallelism => void save({ parallelism })}
           onPause={paused => void run(() => hub.pauseMeaning(paused), false)} onCancel={() => void run(() => hub.cancelDownload(), false)}
           onDelete={id => void run(() => hub.deleteModel(id))} onRetry={() => void run(() => hub.turnOnMeaning(semantic.modelId), false)} />}
-        <Card className="appearance-settings" aria-labelledby="settings-search-excluded-title">
+        <Card className="appearance-settings" aria-labelledby="settings-search-excluded-title" data-setting="search.excluded">
           <h2 id="settings-search-excluded-title">{t("Kept out of search")}</h2>
           <p className="settings-field-help">{t("Nothing of these projects and spaces is indexed, and no result shows them, for you or for an agent. Keep one out from the menu of a project or the settings of a space.")}</p>
           {settings.excludedProjects.length + settings.excludedSpaces.length === 0
@@ -183,13 +183,15 @@ export function MeaningCard({ meaning, settings, busy, onOpen, onTurnOff, onMode
           </span>
         </div>
       </>}
-      {unused.map(model => <div key={model.id} className="settings-field">
-        <label>{model.name}</label>
-        <span className="search-settings-actions">
-          <span className="settings-field-help">{t("Downloaded · {size}", { size: kilobytesText(model.kilobytes, locale) })}</span>
-          <Button size="small" variant="minimal" intent="danger" icon={<AppIcon name="trash" size={14} />} disabled={busy} onClick={() => onDelete(model.id)}>{t("Delete")}</Button>
-        </span>
-      </div>)}
+      {unused.length > 0 && <div data-setting="search.downloaded_models">
+        {unused.map(model => <div key={model.id} className="settings-field">
+          <label>{model.name}</label>
+          <span className="search-settings-actions">
+            <span className="settings-field-help">{t("Downloaded · {size}", { size: kilobytesText(model.kilobytes, locale) })}</span>
+            <Button size="small" variant="minimal" intent="danger" icon={<AppIcon name="trash" size={14} />} disabled={busy} onClick={() => onDelete(model.id)}>{t("Delete")}</Button>
+          </span>
+        </div>)}
+      </div>}
     </>}
   </Card>;
 }

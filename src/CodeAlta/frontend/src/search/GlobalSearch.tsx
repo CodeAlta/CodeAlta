@@ -19,7 +19,7 @@ import { categoryCounts, categoryLimit, flatResults, matchRanges, nextCategory, 
   type CommandResult, type FileResult, type SearchCategory, type SearchedCounts, type SearchGroup, type SearchResult } from "./searchResults";
 import { searchSkills, type SkillChoice } from "./skillResults";
 import type { SettingEntry } from "../settings/settingsCatalog";
-import { settingResults } from "../settings/settingsSearch";
+import { settingResults, type SearchablePluginPage } from "../settings/settingsSearch";
 import { skillSourceLabels } from "../skillSources";
 
 const pageStep = 8;
@@ -74,10 +74,12 @@ function Marked({ text, words }: { text: string; words: readonly string[] }) {
  * the name of a skill goes with it. It is a movable, resizable window like the others; its place and size are remembered.
  */
 export function GlobalSearch({ snapshot, favorites, start, files, note, available, unavailableReason, onCommand, pluginCommands = [], onPluginCommand, canvases = [], canvasAvailable, onCanvas, onProject, onSession, onFile, onClose,
-  archived = noArchived, archivedProjects, onRestore, skills = noSkills, onSkill, content = null, onContent, onOfferMeaning, claudeCode = null, onClaudeCode, settings, onSetting, onWant }: {
+  archived = noArchived, archivedProjects, onRestore, skills = noSkills, onSkill, content = null, onContent, onOfferMeaning, claudeCode = null, onClaudeCode, settings, settingsPluginPages, onSetting, onWant }: {
   snapshot: WorkspaceSnapshot | null;
   /** The settings the window knows: a query finds them, and the pages of Settings, in a group of their own; absent where Settings is not this window's. */
   settings?: readonly SettingEntry[];
+  /** Active plugin settings pages searchable alongside fixed pages. */
+  settingsPluginPages?: readonly SearchablePluginPage[];
   /** A setting or a page of Settings was chosen: Settings opens on its page, and the setting glows. */
   onSetting?: (page: string, setting: string | null) => void;
   /** Told what is looked for among the sessions, null for nothing: the window reads the sessions with it, the old ones too. */
@@ -220,7 +222,7 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
       files: query.commands || scoped ? none : foundFiles.items as readonly SearchResult[],
       commands: scoped ? none : [...own, ...plugins, ...canvasRows] as readonly SearchResult[],
       // The settings and the pages of Settings, found as the search of Settings finds them.
-      settings: scoped || query.commands || !words.length || !settings ? none : settingResults(settings, text, locale, (page, id) => latest.current.onSetting?.(page, id)),
+      settings: scoped || query.commands || !words.length || !settings ? none : settingResults(settings, text, locale, (page, id) => latest.current.onSetting?.(page, id), settingsPluginPages),
       // Without a query the skills are listed after a slash or in their category, not among the recent sessions.
       skills: scoped || !query.commands && !words.length && category === "all" ? none : skillSearch,
       archived: query.commands || !snapshot || !onRestore ? none
@@ -229,7 +231,7 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
       docs: wantContent && !scoped ? foundContent.items.docs : none,
       tools: wantContent && !scoped ? foundContent.items.tools : none,
     };
-  }, [snapshot, text, scope, favorites, pluginCommands, canvases, foundFiles, foundContent, wantContent, locale, archived, archivedProjects, !onRestore, skillSearch, category, claudeCode, settings]);
+  }, [snapshot, text, scope, favorites, pluginCommands, canvases, foundFiles, foundContent, wantContent, locale, archived, archivedProjects, !onRestore, skillSearch, category, claudeCode, settings, settingsPluginPages]);
   // The archived sessions, the skills and what the index finds are categories only where there are some.
   const categories = searchCategories.filter(value => (value !== "archived" || archived.length > 0 && !!onRestore) && (value !== "skills" || offersSkills) && (value !== "settings" || !!settings)
     && (!contentCategories.includes(value) || !!content));

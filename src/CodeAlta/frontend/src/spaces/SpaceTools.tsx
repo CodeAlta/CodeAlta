@@ -39,7 +39,7 @@ export function SpaceTools({ space, hub, canEdit, busy, run, read = readGlobalTo
   const id = `space-${space.id}`;
   return <Card className="appearance-settings space-section" aria-labelledby={`${id}-tools`}>
     <h2 id={`${id}-tools`}>{t("Tools")}</h2>
-    <Field label={t("Tools turned off")} notice={<p className="settings-field-help">{t("The sessions of this space do without them.")}</p>}>
+    <Field setting="spaces.tools.disabled" label={t("Tools turned off")} notice={<p className="settings-field-help">{t("The sessions of this space do without them.")}</p>}>
       <DisabledToolsField tools={space.disabledTools} known={global?.known ?? builtInToolNames} inherited={global?.disabled ?? []}
         disabled={!canEdit || busy} label={t("Tools turned off")} onChange={tools => void run(() => hub.setDisabledTools(space.id, tools), true)} />
     </Field>

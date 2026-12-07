@@ -19,8 +19,8 @@ const identity = promptIdentity;
  * The prompts of one kind in the list of the page. A row opens the form of its prompt, and its button opens the file
  * of the prompt in the code editor: to be edited, or to be read for a prompt that ships with CodeAlta.
  */
-export function PromptRows({ prompts, title, selected, disabled = false, onSelect, onOpen, spaceScope = null }: {
-  prompts: readonly AgentPromptEntry[]; title: MessageKey; selected: string | null; disabled?: boolean;
+export function PromptRows({ prompts, title, setting, selected, disabled = false, onSelect, onOpen, spaceScope = null }: {
+  prompts: readonly AgentPromptEntry[]; title: MessageKey; setting?: string; selected: string | null; disabled?: boolean;
   /** The spaces of the agent prompts of the user, which each row shows and changes; null with the default space alone. */
   spaceScope?: ResourceSpaces;
   onSelect: (prompt: AgentPromptEntry) => void;
@@ -30,7 +30,7 @@ export function PromptRows({ prompts, title, selected, disabled = false, onSelec
   const { t } = useShellLanguage();
   if (prompts.length === 0) return null;
   return <>
-    <h3 className="settings-editor-group">{t(title)}</h3>
+    <h3 className="settings-editor-group" data-setting={setting}>{t(title)}</h3>
     {prompts.map(prompt => { const id = identity(prompt), name = prompt.name || prompt.id, view = prompt.scope === "BuiltIn" || inheritedPromptScope(prompt.scope);
       return <Card key={id} interactive selected={selected === id} aria-current={selected === id ? "true" : undefined}
         onClick={event => { if (!(event.target as HTMLElement).closest(".bp6-button")) onSelect(prompt); }}>

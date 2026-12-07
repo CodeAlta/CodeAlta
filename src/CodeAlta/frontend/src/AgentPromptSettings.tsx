@@ -127,7 +127,7 @@ export function AgentPromptSettings({ epoch, project, onOpenFile, api = agentPro
     if (await mutate(() => api.delete({ expectedEpoch: epoch, projectId, id: document.id, kind: document.kind, scope: document.scope, expectedRevision: document.revision },
       { timeoutMilliseconds: 30000 }), "Removed.")) setSelected(null);
   }
-  const group = (kind: Kind, title: MessageKey) => <PromptRows spaceScope={spaceScope} prompts={prompts.filter(prompt => prompt.kind === kind)} title={title} selected={selected} disabled={busy}
+  const group = (kind: Kind, title: MessageKey, setting?: string) => <PromptRows spaceScope={spaceScope} prompts={prompts.filter(prompt => prompt.kind === kind)} title={title} setting={setting} selected={selected} disabled={busy}
     onSelect={prompt => { if (!busy) { setNotice(null); setSelected(identity(prompt)); } }}
     onOpen={files.open ? prompt => files.open!({ kind: "prompt", scope: prompt.scope, id: prompt.id, part: prompt.kind }) : undefined} />;
 
@@ -139,8 +139,8 @@ export function AgentPromptSettings({ epoch, project, onOpenFile, api = agentPro
       <Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!listing || busy} endIcon={<AppIcon name="chevronDown" size={14} />}>{t("New prompt")}</Button></PopoverNext>}>
     {!listing ? <SettingsUnavailable loading={loading} icon="assistant" title="Agent prompts unavailable" />
       : <><SettingsFileLocations files={files} disabled={busy} /><div className="settings-editor-layout settings-split">
-        <CardList compact className="settings-editor-list settings-split-list" aria-label={t("Agent prompts")}>
-          {group("Agent", "Agent prompts")}{group("System", "System prompts")}{start.rows}
+        <CardList compact className="settings-editor-list settings-split-list" aria-label={t("Agent prompts")} data-setting="prompts.list">
+          {group("Agent", "Agent prompts")}{group("System", "System prompts", "prompts.system")}{start.rows}
           {selected === added && <Card interactive selected><span className="settings-editor-name"><strong>{form?.id || t("New prompt")}</strong></span>
             <Tag minimal round intent="warning">{t("Unsaved changes")}</Tag></Card>}
         </CardList>

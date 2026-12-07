@@ -75,10 +75,10 @@ export function FleetServerSettings({ epoch, api = fleetServer }: { epoch: strin
       </>}
     </>}>
     {!listing ? <SettingsUnavailable loading={loading} icon="server" title="Servers unavailable" />
-      : servers.length === 0 ? <NonIdealState className="fleet-server-empty" icon={<AppIcon name="server" size={36} />} title={t("Not linked to a server.")}
+      : servers.length === 0 ? <div data-setting="fleet_server.links"><NonIdealState className="fleet-server-empty" icon={<AppIcon name="server" size={36} />} title={t("Not linked to a server.")}
         description={t("Create a server for your machines, or join the server of your organization.")} action={<Button variant="minimal" size="small" icon={<AppIcon name="shield" size={14} />} disabled={!epoch} onClick={() => setDialog("recover")}>
-          {t("Recover with the recovery key…")}</Button>} />
-      : <div className="fleet-server-list">
+          {t("Recover with the recovery key…")}</Button>} /></div>
+      : <div className="fleet-server-list" data-setting="fleet_server.links">
         {servers.map(server => <ServerCard key={server.id} server={server} epoch={epoch ?? ""} api={api} busy={busy} revision={revision} words={listing?.words ?? null}
           onRecoveryKey={words => { setRecoveryWords(words); reload(); }}
           onLeave={() => void mutate(() => api.leave({ expectedEpoch: epoch ?? "", linkId: server.id }, { timeoutMilliseconds: 30_000 }), undefined,
@@ -183,7 +183,7 @@ function ServerDevices({ server, epoch, api, revision }: { server: FleetServerVi
   if (!devices && !problem) return <div className="fleet-server-devices"><ActivitySpinner size={14} /></div>;
   const ordered = orderedDevices(devices ?? []);
   const waiting = ordered.filter(device => device.status === "pending").length;
-  return <section className="fleet-server-devices" aria-labelledby={`devices-${server.id}`}>
+  return <section className="fleet-server-devices" aria-labelledby={`devices-${server.id}`} data-setting="fleet_server.devices">
     <div className="fleet-server-devices-head">
       <AppIcon name="computer" size={14} />
       <h3 id={`devices-${server.id}`}>{t("Devices")}</h3>
@@ -315,7 +315,7 @@ function ServerRecovery({ server, epoch, api, onMade }: { server: FleetServerVie
     finally { setWorking(false); }
   }
   const kept = server.recoveryKey === true;
-  return <div className="fleet-server-recovery" data-kept={kept}>
+  return <div className="fleet-server-recovery" data-kept={kept} data-setting="fleet_server.recovery">
     <div className="fleet-server-recovery-row">
       <AppIcon name="shield" size={14} />
       <span>{t("Recovery key")}</span>
@@ -390,7 +390,7 @@ function ServerTelemetry({ server, epoch, api, revision }: { server: FleetServer
   }, [api, epoch, server.id, revision, generation]);
   if (!view) return null;
   const summary = telemetrySummary(view);
-  return <div className="fleet-server-telemetry">
+  return <div className="fleet-server-telemetry" data-setting="fleet_server.telemetry">
     <AppIcon name="usage" size={15} />
     <div className="fleet-telemetry-main">
       <strong>{t("Telemetry")}</strong>
@@ -505,7 +505,7 @@ function ServerUpdates({ server, epoch, api, revision }: { server: FleetServerVi
       setProblem({ key: "The server does not answer." });
     } finally { setCancelling(false); }
   }
-  return <div className="fleet-server-updates">
+  return <div className="fleet-server-updates" data-setting="fleet_server.updates">
     <div className="fleet-updates-head">
       <AppIcon name="download" size={15} />
       <div className="fleet-telemetry-main">

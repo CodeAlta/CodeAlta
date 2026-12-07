@@ -75,7 +75,7 @@ export function WorkItemSettings({ hub, providers = noProviders, loadModels = nu
           <HTMLSelect aria-label={t("Start by default")} value={settings.start} disabled={busy} onChange={event => void save({ start: event.target.value })}>
             {workStarts.map(start => <option key={start} value={start}>{t(startLabel(start))}</option>)}
           </HTMLSelect>, "work_items.start")}
-        {provider && <div className="work-settings-row"><span><strong>{t("Default provider and model")}</strong>
+        {provider && <div className="work-settings-row" data-setting="work_items.default_provider"><span><strong>{t("Default provider and model")}</strong>
           <small>{t("What a new session runs with when the session that proposed the work is not known. Change it before starting, in the Work items tab.")}</small></span>
           <div className="work-settings-default"><span data-default-run className="with-logo"><ProviderIcon providerKey={provider.id} size={14} />{[provider.name, starts.modelId, starts.reasoningEffort].filter(Boolean).join(" · ")}</span>
             {onOpenProviders && <Button size="small" variant="outlined" onClick={onOpenProviders}>{t("Providers")}</Button>}</div></div>}

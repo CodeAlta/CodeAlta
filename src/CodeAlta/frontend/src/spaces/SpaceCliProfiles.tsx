@@ -115,7 +115,7 @@ export function SpaceCliProfiles({ id, spaceId, epoch, api, run, disabled, initi
   const present = new Set(draft.map(card => card.name.trim().toLowerCase()));
   // A change waits while a profile cannot be saved: the page says so, since the profiles are saved together.
   const waiting = !sameProfiles(draft, saved) && !profilesValid(draft);
-  return <section className="space-identity-cli" aria-labelledby={`${id}-cli`}>
+  return <section className="space-identity-cli" aria-labelledby={`${id}-cli`} data-setting="spaces.identity.cli">
     <header>
       <h3 id={`${id}-cli`}>{t("Command line tools")}</h3>
       <p>{t("Each profile gives one tool the variables that choose its configuration, for the sessions, jobs, terminals and MCP servers of the space. A tool without a profile keeps its usual configuration.")}</p>

@@ -150,8 +150,8 @@ test("a tab is opened by its link or by its setting, and the page remembers the 
   assert.equal(readSecretsPageLink("secrets", "secrets.sign_ins"), "signIns");
   assert.equal(readSecretsPageLink("secrets", "sessions.title"), null);
   for (const other of ["providers", "secrets/nothing", "secrets/vaults/more", "fleetSecrets"]) assert.equal(readSecretsPageLink(other, "secrets.vaults"), undefined, other);
-  for (const tab of secretsTabs) if (tab !== "overview") assert.equal(readSecretsPageLink("secrets", secretsTabSetting(tab)), tab, `the setting of ${tab}`);
-  assert.equal(secretsTabSetting("overview"), null);
+  for (const tab of secretsTabs) assert.equal(readSecretsPageLink("secrets", secretsTabSetting(tab)), tab, `the setting of ${tab}`);
+  assert.equal(secretsTabSetting("overview"), "secrets.overview");
 
   const kept = new Map<string, string>();
   const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); } };

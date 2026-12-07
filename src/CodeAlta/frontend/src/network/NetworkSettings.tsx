@@ -92,7 +92,7 @@ export function NetworkView({ listing, busy, onSave, onCheck }: {
         {form.authentication === "password" && <>
           <label className="network-field" data-setting="network.proxy.user"><span>{t("User name")}</span>
             <InputGroup value={form.user} disabled={busy} placeholder={t("user or DOMAIN\\user")} aria-label={t("User name")} onValueChange={user => change({ user })} /></label>
-          <label className="network-field"><span>{t("Password")}</span>
+          <label className="network-field" data-setting="network.proxy.password"><span>{t("Password")}</span>
             <InputGroup type="password" value={form.password} disabled={busy} autoComplete="new-password" aria-label={t("Password")}
               placeholder={listing.passwordSet ? t("Kept as a secret: type to replace it") : ""} onValueChange={password => change({ password })} />
             <small>{t("Kept as the CodeAlta secret NETWORK_PROXY_PASSWORD, never in config.toml. The programs CodeAlta starts receive it in the address of the proxy.")}</small></label>
@@ -130,7 +130,7 @@ function ConnectionCheck({ form, disabled, onCheck }: {
       () => { if (!current.signal.aborted) setResult("failed"); }).finally(() => { if (!current.signal.aborted) setChecking(false); });
   };
   const summary = result && result !== "failed" ? describeCheck(result) : null;
-  return <section className="network-block" aria-label={t("Check connection")}>
+  return <section className="network-block" aria-label={t("Check connection")} data-setting="network.connection_check">
     <h2>{t("Check connection")}</h2>
     <div className="network-check">
       <InputGroup value={target} disabled={checking} aria-label={t("Address to check")} placeholder={defaultCheckTarget} onValueChange={setTarget}

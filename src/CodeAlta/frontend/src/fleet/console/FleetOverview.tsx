@@ -117,7 +117,7 @@ export function FleetOverview({ epoch, spaces, api = defaultApi, modelServersApi
 function Onboarding({ onAdd, onOpen, epoch }: { onAdd: () => void; onOpen: (page: string) => void; epoch: string | null }) {
   const { t } = useShellLanguage();
   const list = fleetSteps([], []);
-  return <div className="fleet-onboarding">
+  return <div className="fleet-onboarding" data-setting="fleet.overview">
     <section className="fleet-onboarding-hero" aria-label={t("Start your fleet")}>
       <span className="fleet-onboarding-mark"><AppIcon name="fleet" size={30} /></span>
       <div>
@@ -167,7 +167,7 @@ function Running({ machines: list, servers, spaces, onOpen, onAdd, modelServers,
   const server = servers[0] ?? null;
   const connection = server ? serverConnection(server) : null;
   const linkedSpaces = bySpace.filter(row => row.server).length;
-  return <div className="fleet-running">
+  return <div className="fleet-running" data-setting="fleet.overview">
     <ul className="fleet-tiles" aria-label={t("Your fleet")}>
       <Tile icon="remote" color="blue" label={t("Machines")} onClick={() => onOpen("machines")}
         value={<>{totals.online}<small> / {totals.total}</small></>} detail={t("online")}

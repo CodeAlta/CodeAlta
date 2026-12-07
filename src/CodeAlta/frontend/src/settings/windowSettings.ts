@@ -7,7 +7,10 @@ import { maximumCodeFontSize, maximumInterfaceTextSize, minimumCodeFontSize, min
 import { useFontPreferences } from "../fonts/fontPreferences";
 import { landingPreferences, useLandingPreferences } from "../landing/landingPreferences";
 import { validLanguage } from "../localization";
+import { useModelListPreferences } from "../modelCatalog/modelRows";
 import { maximumModelPickerRows, minimumModelPickerRows, modelPickerPreferences, useModelPickerRows } from "../modelPicker";
+import { usePluginViewPreferences } from "../plugins/pluginView";
+import { useProviderListPreferences } from "../providerListOrder";
 import { useTimelineEmphasis } from "../timelineEmphasis/useTimelineEmphasis";
 import { titleBarButtonsChoices, type TitleBarButtons } from "../titleBar/titleBarFold";
 import { themes, type Confirmation, type Theme } from "../windowPreferences";
@@ -19,6 +22,7 @@ export const windowSettingIds = Object.freeze(["appearance.theme", "appearance.d
   "appearance.code_font_size", "appearance.interface_text_size", "appearance.project_sort", "appearance.recent_sessions", "appearance.sub_agents",
   "appearance.collapse_rail", "appearance.title_bar_buttons", "appearance.focused_timeline", "appearance.folded_images",
   "appearance.entry_appearance", "appearance.changes_view", "general.language", "general.welcome_at_startup", "general.animate_welcome",
+  "spaces.show_others", "providers.enabled_first", "models.group_by_provider", "plugins.pictures", "about.release_notes.hide_on_startup",
   "permissions.confirm_session_delete", "permissions.confirm_project_archive", "permissions.confirm_plugin_stop", "sessions.single_tab", "models.picker_rows",
   "speech.microphone"] as const);
 export type WindowSettingId = typeof windowSettingIds[number];
@@ -39,6 +43,8 @@ export type WindowSettingSources = Readonly<{
   confirms: Readonly<Record<Confirmation, boolean>>; setConfirm(confirmation: Confirmation, ask: boolean): void;
   singleTab: boolean; setSingleTab(value: boolean): void;
   language: string; setLanguage(value: string): void;
+  showOthers: boolean; setShowOthers(value: boolean): void;
+  hideReleaseNotes: boolean; setHideReleaseNotes(value: boolean): void;
 }>;
 
 const integer = (value: unknown, minimum: number, maximum: number) => typeof value === "number" && Number.isInteger(value) && value >= minimum && value <= maximum;
@@ -55,8 +61,11 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
   const [emphasis, setEmphasis] = useTimelineEmphasis();
   const landing = useLandingPreferences();
   const pickerRows = useModelPickerRows();
+  const [providerList, setProviderList] = useProviderListPreferences();
+  const [modelList, setModelList] = useModelListPreferences();
+  const [pluginView, setPluginView] = usePluginViewPreferences();
   const latest = useRef(sources); latest.current = sources;
-  const { theme, darker, colorScheme, customSchemes, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, confirms, singleTab, language } = sources;
+  const { theme, darker, colorScheme, customSchemes, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, confirms, singleTab, language, showOthers, hideReleaseNotes } = sources;
   return useMemo(() => {
     const now = () => latest.current;
     const schemeChoices = [...colorSchemes.map(scheme => ({ value: scheme.id, label: scheme.name })),
@@ -87,6 +96,11 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
       "general.language": { value: language, set: value => validLanguage(value) ? (now().setLanguage(value), null) : "Unknown language." },
       "general.welcome_at_startup": { value: landing.openAtStartup, set: bool(value => landingPreferences.set("openAtStartup", value)) },
       "general.animate_welcome": { value: landing.animate, set: bool(value => landingPreferences.set("animate", value)) },
+      "spaces.show_others": { value: showOthers, set: bool(value => now().setShowOthers(value)) },
+      "providers.enabled_first": { value: providerList.enabledFirst, set: bool(value => setProviderList(current => ({ ...current, enabledFirst: value }))) },
+      "models.group_by_provider": { value: modelList.grouped, set: bool(value => setModelList(current => ({ ...current, grouped: value }))) },
+      "plugins.pictures": { value: pluginView.images, set: bool(value => setPluginView(current => ({ ...current, images: value }))) },
+      "about.release_notes.hide_on_startup": { value: hideReleaseNotes, set: bool(value => now().setHideReleaseNotes(value)) },
       "permissions.confirm_session_delete": { value: confirms.sessionDelete, set: bool(value => now().setConfirm("sessionDelete", value)) },
       "permissions.confirm_project_archive": { value: confirms.projectArchive, set: bool(value => now().setConfirm("projectArchive", value)) },
       "permissions.confirm_plugin_stop": { value: confirms.pluginStop, set: bool(value => now().setConfirm("pluginStop", value)) },
@@ -96,7 +110,7 @@ export function useWindowSettingBindings(sources: WindowSettingSources): Readonl
     };
     return new Map(Object.entries(entries));
   }, [theme, darker, colorScheme, customSchemes, fonts, setFonts, projectSort, recentSessionCount, subAgentCount, railCollapsed, titleBarButtons, emphasis, setEmphasis, changes, setChanges,
-    landing, confirms, singleTab, language, pickerRows]);
+    landing, confirms, singleTab, language, showOthers, hideReleaseNotes, pickerRows, providerList.enabledFirst, setProviderList, modelList.grouped, setModelList, pluginView.images, setPluginView]);
 }
 
 /**

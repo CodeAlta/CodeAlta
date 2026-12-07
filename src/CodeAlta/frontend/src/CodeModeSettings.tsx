@@ -55,7 +55,7 @@ export function CodeModeSettings({ epoch, api = globalConfig, onOpenFile, filesA
           </HTMLSelect>
         </Field>
       </Card>
-      <Card className="appearance-settings code-mode-scopes" aria-labelledby="settings-code-mode-scopes-title">
+      <Card className="appearance-settings code-mode-scopes" aria-labelledby="settings-code-mode-scopes-title" data-setting="code_mode.scopes">
         <h2 id="settings-code-mode-scopes-title">{t("Where it applies")}</h2>
         <p className="settings-field-help">{t("A session takes the mode of its model, else of its provider, else this one. Each provider chooses in its settings.")}</p>
         {listing.scopes.length === 0 ? <p className="code-mode-scopes-none">{t("No provider or model chooses a mode of its own.")}</p>

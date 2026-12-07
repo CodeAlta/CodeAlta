@@ -62,7 +62,7 @@ export function SpaceGeneral({ space, spaces, hub, canEdit, busy, run }: SpaceSe
         maxLength={maximumSpaceDescription} onChange={event => setDescription(event.target.value)} onBlur={commitDescription} />
       <p className="settings-field-help">{t("The agents of the space read it.")}</p>
     </div>
-    {search.hub && searchEnabled(search.state) && <Field label={t("Search this space")} htmlFor={`${id}-search`}
+    {search.hub && searchEnabled(search.state) && <Field setting="spaces.search" label={t("Search this space")} htmlFor={`${id}-search`}
       notice={<p className="settings-field-help">{t("Its sessions, notes, plans and project skills are indexed for the search window and for the agents' alta search. Off keeps all of them out of the index.")}</p>}>
       <Switch id={`${id}-search`} className="settings-checkbox" checked={searched} disabled={searchSaving}
         onChange={event => { const value = event.currentTarget.checked; setSearchSaving(true);
@@ -86,7 +86,7 @@ export function SpaceProjects({ space, hub, canEdit, busy, run, projects }: Spac
     && (!wanted || project.name.toLowerCase().includes(wanted) || project.path.toLowerCase().includes(wanted))), [projects, members, wanted]);
   const count = space.isDefault ? projects.length : space.projectIds.length;
   const id = `space-${space.id}`;
-  return <Card className="appearance-settings space-section" aria-labelledby={`${id}-projects`}>
+  return <Card className="appearance-settings space-section" aria-labelledby={`${id}-projects`} data-setting="spaces.projects">
     <h2 id={`${id}-projects`}>{t("Projects")}<span className="space-section-count">{count}</span></h2>
     {space.isDefault
       ? <p className="settings-field-help">{t("Every project is in this space.")}</p>

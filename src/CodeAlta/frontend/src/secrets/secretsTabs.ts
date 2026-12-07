@@ -15,11 +15,12 @@ export const secretsTabTitles: Readonly<Record<SecretsTab, MessageKey>> = Object
 
 /** The setting of the catalog that stands for each tab (`builtInSettings.json`): `alta settings open <id>` opens the tab. */
 export const secretsTabSettings: Readonly<Record<string, SecretsTab>> = Object.freeze({
+  "secrets.overview": "overview",
   "secrets.list": "secrets", "secrets.variables": "variables", "secrets.environment": "environment", "secrets.vaults": "vaults",
-  "secrets.sign_ins": "signIns", "secrets.activity": "activity",
+  "secrets.developer_unlock": "vaults", "secrets.sign_ins": "signIns", "secrets.activity": "activity",
 });
 
-/** The setting that stands for a tab, which glows when the tab is opened by it; null for the overview. */
+/** The setting that stands for a tab, which glows when the tab is opened by it. */
 export function secretsTabSetting(tab: SecretsTab): string | null {
   return Object.entries(secretsTabSettings).find(([, value]) => value === tab)?.[0] ?? null;
 }

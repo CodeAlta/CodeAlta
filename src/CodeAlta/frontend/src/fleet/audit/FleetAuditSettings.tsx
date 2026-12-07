@@ -235,14 +235,14 @@ function AuditLog({ server, epoch, api, access, now, names }: {
   ];
   const status = loading && items.length > 0 ? <ActivitySpinner size={12} />
     : t(before !== null ? "The newest {count} records" : "{count} records", { count: items.length });
-  return <Card className="appearance-settings fleet-audit-card" aria-labelledby={`audit-${linkId}`}>
+  return <Card className="appearance-settings fleet-audit-card" aria-labelledby={`audit-${linkId}`} data-setting="fleet_audit.log">
     <div className="fleet-secrets-head fleet-audit-head">
       <h2 id={`audit-${linkId}`}>{t("Audit log")}</h2>
       <span className="fleet-audit-actions">
         <Button size="small" variant="minimal" icon={<AppIcon name="refresh" size={14} />} aria-label={t("Read the log again")} title={t("Read the log again")} disabled={loading}
           onClick={() => setGeneration(value => value + 1)} />
-        <Button size="small" icon={<AppIcon name="shield" size={14} />} text={t("Verify the chain")} loading={checking} onClick={() => void verify()} />
-        {canExport && <ButtonGroup size="small" aria-label={t("Export")}>
+        <Button size="small" icon={<AppIcon name="shield" size={14} />} text={t("Verify the chain")} data-setting="fleet_audit.verify_chain" loading={checking} onClick={() => void verify()} />
+        {canExport && <ButtonGroup size="small" aria-label={t("Export")} data-setting="fleet_audit.export">
           <Button size="small" icon={<AppIcon name="download" size={14} />} text={t("Export CSV…")} loading={exporting === "csv"} disabled={exporting !== null || !filters}
             onClick={() => void exportAs("csv")} />
           <Button size="small" text={t("Export JSON Lines…")} loading={exporting === "jsonl"} disabled={exporting !== null || !filters} onClick={() => void exportAs("jsonl")} />

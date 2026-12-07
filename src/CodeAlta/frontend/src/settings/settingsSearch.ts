@@ -1,13 +1,25 @@
+import type { IconName } from "../AppIcon";
 import { translate, type MessageKey } from "../localization";
 import type { SettingResult } from "../search/searchResults";
-import { settingText, type SettingEntry } from "./settingsCatalog";
+import { isBuiltInPluginKey, settingText, type SettingEntry } from "./settingsCatalog";
 import { settingsPageOf, settingsPages, type SettingsPageEntry } from "./settingsPages";
 
 /** A setting a query found, with its score: lower is better. */
 export type SettingMatch = Readonly<{ entry: SettingEntry; score: number }>;
 
+/** A dynamic Settings page contributed by an active plugin (e.g. Browser, Mobile, Pseudonymizer, or a user plugin). */
+export type SearchablePluginPage = Readonly<{
+  id: string; title: string; description?: string | null; icon?: string | null; pluginKey?: string | null; keywords?: readonly string[];
+}>;
+
+/** A page of Settings a query found: either a fixed built-in page or a dynamic plugin settings page. */
+export type SearchableSettingsPage = Readonly<{
+  id: string; label: string; group: MessageKey; icon: IconName; keywords: readonly string[];
+  pluginKey?: string | null; pluginIcon?: string | null; dynamic?: true;
+}>;
+
 /** A page of Settings a query found by its name or its words. */
-export type SettingsPageMatch = Readonly<{ page: SettingsPageEntry & { group: MessageKey }; score: number }>;
+export type SettingsPageMatch = Readonly<{ page: SearchableSettingsPage; score: number }>;
 
 /** What a query found: the settings, best first, and the pages. */
 export type SettingsSearchResult = Readonly<{ settings: readonly SettingMatch[]; pages: readonly SettingsPageMatch[] }>;
@@ -48,9 +60,10 @@ export function settingPagePath(locale: string, entry: SettingEntry): string {
 
 /**
  * Finds the settings and the pages of a query, in the shown language and in English: every word must be in one of
- * their texts. Settings that are not available here are left out.
+ * their texts. Settings that are not available here are left out. Active plugin settings pages are searched alongside
+ * the fixed pages.
  */
-export function searchSettings(entries: readonly SettingEntry[], query: string, locale: string): SettingsSearchResult {
+export function searchSettings(entries: readonly SettingEntry[], query: string, locale: string, pluginPages: readonly SearchablePluginPage[] = []): SettingsSearchResult {
   const words = queryWords(query);
   if (words.length === 0) return Object.freeze({ settings: [], pages: [] });
   const settings: SettingMatch[] = [];
@@ -77,7 +90,7 @@ export function searchSettings(entries: readonly SettingEntry[], query: string, 
   settings.sort((a, b) => a.score - b.score);
   const pages: SettingsPageMatch[] = [];
   for (const page of settingsPages) {
-    const fields: (readonly [string | null, number])[] = [[translate(locale, page.label), 0], [page.label, 4], [translate(locale, page.group), 10], [page.keywords.join(" "), 20]];
+    const fields: (readonly [string | null, number])[] = [[translate(locale, page.label), 0], [page.label, 4], [translate(locale, page.group), 10], [page.group, 12], [page.keywords.join(" "), 20]];
     let score = 0;
     for (const word of words) {
       const weight = wordWeight(word, fields);
@@ -85,6 +98,32 @@ export function searchSettings(entries: readonly SettingEntry[], query: string, 
       score += weight;
     }
     if (score >= 0) pages.push(Object.freeze({ page, score }));
+  }
+  for (const plugin of pluginPages) {
+    const builtIn = isBuiltInPluginKey(plugin.pluginKey);
+    const shownTitle = settingText(locale, plugin.title, builtIn);
+    const shownDescription = plugin.description ? settingText(locale, plugin.description, builtIn) : null;
+    const fields: (readonly [string | null, number])[] = [
+      [shownTitle, 0], [plugin.title, 4],
+      [translate(locale, "Extensions"), 10], ["Extensions", 12],
+      [(plugin.keywords ?? []).join(" "), 20],
+      [shownDescription, 28], [plugin.description ?? null, 30],
+    ];
+    let score = 0;
+    for (const word of words) {
+      const weight = wordWeight(word, fields);
+      if (weight < 0) { score = -1; break; }
+      score += weight;
+    }
+    if (score >= 0) {
+      pages.push(Object.freeze({
+        page: Object.freeze({
+          id: plugin.id, label: plugin.title, group: "Extensions" as MessageKey, icon: "plugin" as IconName,
+          keywords: Object.freeze([...(plugin.keywords ?? [])]), pluginKey: plugin.pluginKey ?? null, pluginIcon: plugin.icon ?? null, dynamic: true as const,
+        }),
+        score,
+      }));
+    }
   }
   pages.sort((a, b) => a.score - b.score);
   return Object.freeze({ settings, pages });
@@ -118,16 +157,23 @@ export function groupResults(result: SettingsSearchResult, entries: readonly Set
  * The settings and the pages of Settings for the search of the window: the settings first, then the pages found by their
  * name, scored like commands so that the groups of the search compare.
  */
-export function settingResults(entries: readonly SettingEntry[], query: string, locale: string, open: (page: string, setting: string | null) => void): readonly SettingResult[] {
-  const found = searchSettings(entries, query, locale);
+export function settingResults(entries: readonly SettingEntry[], query: string, locale: string, open: (page: string, setting: string | null) => void,
+  pluginPages: readonly SearchablePluginPage[] = []): readonly SettingResult[] {
+  const found = searchSettings(entries, query, locale, pluginPages);
   const settings = found.settings.map(({ entry, score }): SettingResult => Object.freeze({
     kind: "setting", key: `setting:${entry.id}`, score: 2000 + score * 20, label: settingText(locale, entry.label, entry.builtIn), path: settingPagePath(locale, entry),
     description: entry.help ? settingText(locale, entry.help, entry.builtIn) : null, page: false, run: () => open(entry.page, entry.id),
   }));
-  const pages = found.pages.map(({ page, score }): SettingResult => Object.freeze({
-    kind: "setting", key: `settings-page:${page.id}`, score: 2500 + score * 20, label: translate(locale, page.label),
-    path: `${translate(locale, "Settings")} › ${translate(locale, page.group)}`, description: null, page: true, run: () => open(page.id, null),
-  }));
+  const foldedQuery = foldText(query.trim());
+  const pages = found.pages.map(({ page, score }): SettingResult => {
+    const label = settingText(locale, page.label, !page.dynamic || isBuiltInPluginKey(page.pluginKey));
+    const exactTitle = foldedQuery.length > 0 && (foldText(label) === foldedQuery || foldText(page.label) === foldedQuery);
+    return Object.freeze({
+      kind: "setting", key: `settings-page:${page.id}`, score: exactTitle ? 1990 : 2500 + score * 20,
+      label,
+      path: `${translate(locale, "Settings")} › ${translate(locale, page.group)}`, description: null, page: true, run: () => open(page.id, null),
+    });
+  });
   return [...settings, ...pages].sort((a, b) => a.score - b.score);
 }
 

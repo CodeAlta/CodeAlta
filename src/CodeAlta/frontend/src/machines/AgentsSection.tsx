@@ -49,7 +49,7 @@ export function AgentsSection({ epoch, machineId, name, api, refreshGeneration =
   const allowed = view ? agentsAllowed(view) : false;
   const sandboxes = view ? agentSandboxChoices(view) : [];
   const Heading = machineId === null ? "h3" : "h2";
-  return <section className="machine-section machine-agents" aria-label={t("Agents of other machines")}>
+  return <section className="machine-section machine-agents" aria-label={t("Agents of other machines")} data-setting={machineId === null ? "machines.agents" : undefined}>
     <div className="machine-section-head">
       <Heading>{t("Agents of other machines")}</Heading>
       {view && <Tag minimal round intent={allowed ? "success" : "none"}>{t(allowed ? "On" : "Off")}</Tag>}

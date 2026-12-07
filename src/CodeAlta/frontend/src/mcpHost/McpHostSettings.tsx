@@ -52,13 +52,13 @@ export function McpHostView({ state, developer, busy, onEnable, onTailnet, copy 
     {state.state === "failed" && <Callout intent="warning" compact role="alert">
       {t("The MCP server is not listening.")}{state.error && <div className="config-editor-diagnostic">{state.error}</div>}</Callout>}
     {running && <>
-      <CopyField label="Address" copyLabel="Copy address" value={state.url!} copy={copy} />
-      {state.token && <CopyField label="Access token" copyLabel="Copy token" value={state.token} copy={copy} />}
-      <section className="mcp-host-block" aria-label={t("Client configuration")}>
+      <CopyField label="Address" copyLabel="Copy address" value={state.url!} copy={copy} setting="mcp_host.address" />
+      {state.token && <CopyField label="Access token" copyLabel="Copy token" value={state.token} copy={copy} setting="mcp_host.address" />}
+      <section className="mcp-host-block" aria-label={t("Client configuration")} data-setting="mcp_host.client_configuration">
         <header><h2>{t("Client configuration")}</h2><CopyButton label="Copy configuration" text={configuration} copy={copy} /></header>
         <pre className="mcp-host-configuration">{configuration}</pre>
       </section>
-      <section className="mcp-host-block" aria-label={t("Tools")}>
+      <section className="mcp-host-block" aria-label={t("Tools")} data-setting="mcp_host.tools">
         <header><h2>{t("Tools")}</h2><span className="mcp-host-count">{state.tools.length}</span></header>
         <div className="mcp-host-tools">{state.tools.map(tool => <Tag key={tool} minimal>{tool}</Tag>)}</div>
       </section>
@@ -66,9 +66,9 @@ export function McpHostView({ state, developer, busy, onEnable, onTailnet, copy 
   </>;
 }
 
-function CopyField({ label, copyLabel, value, copy }: { label: MessageKey; copyLabel: MessageKey; value: string; copy: Copy }) {
+function CopyField({ label, copyLabel, value, copy, setting }: { label: MessageKey; copyLabel: MessageKey; value: string; copy: Copy; setting?: string }) {
   const { t } = useShellLanguage();
-  return <label className="mcp-host-field"><span>{t(label)}</span>
+  return <label className="mcp-host-field" data-setting={setting}><span>{t(label)}</span>
     <InputGroup readOnly value={value} aria-label={t(label)} onFocus={event => event.currentTarget.select()}
       rightElement={<CopyButton label={copyLabel} text={value} copy={copy} minimal />} />
   </label>;

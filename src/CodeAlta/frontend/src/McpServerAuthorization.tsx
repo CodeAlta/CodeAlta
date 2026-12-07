@@ -78,7 +78,7 @@ export function McpServerAuthorization({ epoch, projectId, server, api, blocked,
 
   const expires = server.authorized && server.authorizationExpiresAt && Number.isFinite(Date.parse(server.authorizationExpiresAt))
     ? new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(server.authorizationExpiresAt)) : null;
-  return <div className="provider-account">
+  return <div className="provider-account" data-setting="mcp.authorization">
     <div className="provider-account-status">
       <AppIcon name="user" size={16} />
       <Tag minimal intent={server.authorized ? "success" : "none"}>{t(server.authorized ? "Authorized" : "Not authorized")}</Tag>

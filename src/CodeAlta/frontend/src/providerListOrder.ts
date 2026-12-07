@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+
 /**
  * What the list of the providers in Settings remembers between starts: the favorite providers, listed first, and
  * whether the enabled providers come before the disabled ones. Like the favorite projects, it is a preference of
@@ -75,3 +77,41 @@ export function groupProviders<T extends Readonly<{ key: string; enabled: boolea
 /** The providers in the order the list shows them. */
 export const orderProviders = <T extends Readonly<{ key: string; enabled: boolean }>>(providers: readonly T[], preferences: ProviderListPreferences): T[] =>
   groupProviders(providers, preferences).flatMap(group => group.providers);
+
+const providerListListeners = new Set<() => void>();
+let cachedProviderListRaw: string | null | undefined;
+let cachedProviderListValue: ProviderListPreferences = defaultProviderListPreferences;
+
+function readProviderListSnapshot(): ProviderListPreferences {
+  let raw: string | null = null;
+  try { raw = typeof localStorage === "undefined" ? null : localStorage.getItem(providerListKey); } catch { return cachedProviderListValue; }
+  if (raw !== cachedProviderListRaw) {
+    cachedProviderListRaw = raw;
+    cachedProviderListValue = restoreProviderListPreferences(() => raw);
+  }
+  return cachedProviderListValue;
+}
+
+/** Updates and persists the provider list preferences, notifying subscribers in this window. */
+export function updateProviderListPreferences(change: (current: ProviderListPreferences) => ProviderListPreferences): ProviderListPreferences {
+  const next = change(readProviderListSnapshot());
+  cachedProviderListValue = next;
+  persistProviderListPreferences(value => {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(providerListKey, value);
+      cachedProviderListRaw = value;
+    }
+  }, next);
+  for (const listener of [...providerListListeners]) listener();
+  return next;
+}
+
+/** Subscribes to provider list preferences for this window. */
+export function useProviderListPreferences(): readonly [ProviderListPreferences, typeof updateProviderListPreferences] {
+  const value = useSyncExternalStore(
+    listener => { providerListListeners.add(listener); return () => { providerListListeners.delete(listener); }; },
+    readProviderListSnapshot,
+    () => defaultProviderListPreferences,
+  );
+  return [value, updateProviderListPreferences] as const;
+}

@@ -35,7 +35,7 @@ export function PseudonymizerModelsCard({ epoch, api = pseudonymizer }: { epoch:
     } finally { if (alive.current) setBusy(null); }
   }
   const download = models.download;
-  return <Card className="appearance-settings pseudonymizer-models" aria-labelledby="pseudonymizer-models-title">
+  return <Card className="appearance-settings pseudonymizer-models" aria-labelledby="pseudonymizer-models-title" data-setting="plugins.pseudonymizer.models">
     <h2 id="pseudonymizer-models-title">{t("Languages and their models")}</h2>
     <p className="settings-field-help">{t("A pseudonymized project chooses the language of its documents, and its names always or never hidden, in Pseudonymization, in the menu of the project. The model of a language is downloaded once, and runs on this computer.")}</p>
     <ul className="pseudonymizer-model-list">

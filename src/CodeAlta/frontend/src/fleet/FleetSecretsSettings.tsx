@@ -93,14 +93,14 @@ function ServerSecrets({ server, epoch, api, titled }: { server: FleetServerView
   return <section className="fleet-secrets-server settings-grid" aria-label={server.url}>
     {titled && <h2 className="fleet-secrets-server-title">{server.organization ?? server.url}</h2>}
     {problem && <Callout compact intent="warning" role="alert">{t(problem.key)}{problem.detail && <div className="muted-text">{problem.detail}</div>}</Callout>}
-    {waiting.length > 0 && <Card className="appearance-settings fleet-secrets-approvals" aria-labelledby={`approvals-${linkId}`}>
+    {waiting.length > 0 && <Card className="appearance-settings fleet-secrets-approvals" aria-labelledby={`approvals-${linkId}`} data-setting="fleet_secrets.approvals">
       <h2 id={`approvals-${linkId}`}>{t("Runs that wait for you")}</h2>
       <ul className="secret-list" aria-label={t("Runs that wait for you")}>
         {waiting.map(approval => <ApprovalRow key={approval.id} approval={approval} busy={busy}
           onApprove={() => void run(() => api.approveRun({ expectedEpoch: epoch, linkId, approvalId: approval.id, review: approval.review }, { timeoutMilliseconds: 30_000 }))} />)}
       </ul>
     </Card>}
-    <Card className="appearance-settings" aria-labelledby={`values-${linkId}`}>
+    <Card className="appearance-settings" aria-labelledby={`values-${linkId}`} data-setting="fleet_secrets.values">
       <div className="fleet-secrets-head">
         <h2 id={`values-${linkId}`}>{t("Secrets and variables")}</h2>
         <Button size="small" intent="primary" icon={<AppIcon name="plus" size={14} />} disabled={busy || adding} onClick={() => setAdding(true)}>{t("Add a value…")}</Button>
@@ -117,7 +117,7 @@ function ServerSecrets({ server, epoch, api, titled }: { server: FleetServerView
             remove={() => run(() => api.deleteSecret({ expectedEpoch: epoch, linkId, id: secret.id }, { timeoutMilliseconds: 30_000 }))} />)}
         </ul>}
     </Card>
-    <Card className="appearance-settings" aria-labelledby={`environments-${linkId}`}>
+    <Card className="appearance-settings" aria-labelledby={`environments-${linkId}`} data-setting="fleet_secrets.environments">
       <h2 id={`environments-${linkId}`}>{t("Environments")}</h2>
       {overview.environments.length > 0 && <ul className="secret-list" aria-label={t("Environments")}>
         {overview.environments.map(environment => <EnvironmentRow key={environment.id} environment={environment} busy={busy}

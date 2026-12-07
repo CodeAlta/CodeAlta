@@ -71,7 +71,7 @@ export function SpaceAvailable({ space, spaces, hub, canEdit, busy, run, lists, 
   }
 
   const id = `space-${space.id}`;
-  return <Card className="appearance-settings space-section space-available" aria-labelledby={`${id}-available`}>
+  return <Card className="appearance-settings space-section space-available" aria-labelledby={`${id}-available`} data-setting="spaces.resources">
     <h2 id={`${id}-available`}>{t("Resources")}</h2>
     <p className="settings-field-help space-available-rule">{t("Shared items are in every space. Turn one off here to keep it out of this space.")}</p>
     <div className="space-available-bar">

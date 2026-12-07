@@ -188,7 +188,7 @@ function IdentityCard({ id, part, brand, title, empty, check: state, problem, on
   onCheck: (part: IdentityPart) => void; children: ReactNode;
 }) {
   const { t } = useShellLanguage();
-  return <section className="space-identity-card" aria-labelledby={`${id}-${part}`} data-part={part}>
+  return <section className="space-identity-card" aria-labelledby={`${id}-${part}`} data-part={part} data-setting={`spaces.identity.${part}`}>
     <header>
       <BrandIcon name={brand} size={16} />
       <h3 id={`${id}-${part}`}>{title}</h3>

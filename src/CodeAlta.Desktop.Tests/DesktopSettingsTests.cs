@@ -464,6 +464,51 @@ public sealed class DesktopSettingsTests
         CollectionAssert.AreEqual(new[] { ("show", "secrets", (string?)"secrets.environment") }, events.Select(static e => (e.Kind, e.Page!, e.Id)).ToArray());
     }
 
+    [TestMethod]
+    public async Task LoggingFeatureLevels_ReadDefault_WriteOverride_AndResetToDefault()
+    {
+        using var fixture = Fixture.Create();
+        var initial = await fixture.Settings.GetAsync("logging.features.git", null, CancellationToken.None);
+        Assert.AreEqual((AltaSettingStatus.Ok, "default", "default"), (initial.Status, initial.Value?.GetString(), initial.Source));
+
+        var write = await fixture.Settings.SetAsync("logging.features.git", Value("\"debug\""), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Ok, write.Status, write.Message);
+        Assert.AreEqual("default", write.Previous?.GetString());
+        Assert.AreEqual(("debug", "user"), (
+            (await fixture.Settings.GetAsync("logging.features.git", null, CancellationToken.None)).Value?.GetString(),
+            (await fixture.Settings.GetAsync("logging.features.git", null, CancellationToken.None)).Source));
+
+        // Resetting to "default" removes the per-feature override.
+        var reset = await fixture.Settings.SetAsync("logging.features.git", Value("\"default\""), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Ok, reset.Status, reset.Message);
+        var afterReset = await fixture.Settings.GetAsync("logging.features.git", null, CancellationToken.None);
+        Assert.AreEqual(("default", "default"), (afterReset.Value?.GetString(), afterReset.Source));
+    }
+
+    [TestMethod]
+    public void FleetPages_AreIndexedInCatalog_WithExpectedPaths()
+    {
+        var catalog = DesktopSettingsCatalog.Load();
+        foreach (var (page, settingId) in new[]
+        {
+            ("fleet", "fleet.overview"),
+            ("machines", "machines.receive_moves"),
+            ("modelServers", "model_servers.servers"),
+            ("fleetServer", "fleet_server.links"),
+            ("fleetSecrets", "fleet_secrets.values"),
+            ("fleetBudgets", "fleet_budgets.definitions"),
+            ("fleetAccess", "fleet_access.people"),
+            ("fleetAudit", "fleet_audit.log"),
+            ("fleetPolicies", "fleet_policies.kill_switch"),
+        })
+        {
+            var setting = catalog.Find(settingId);
+            Assert.IsNotNull(setting, settingId);
+            Assert.AreEqual(page, setting!.Page, settingId);
+            StringAssert.StartsWith(setting.PagePath, "Fleet › ", settingId);
+        }
+    }
+
     private static JsonElement Value(string json)
     {
         using var document = JsonDocument.Parse(json);

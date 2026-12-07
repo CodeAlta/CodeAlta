@@ -104,7 +104,7 @@ function KillSwitch({ context }: { context: Context }) {
   const { overview, linkId } = context;
   const stop = overview.stop;
   const since = overview.signedAt ? new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(overview.signedAt)) : "";
-  return <Card className={`appearance-settings fleet-policy-switch${stop ? " is-stopped" : ""}`} aria-labelledby={`switch-${linkId}`}>
+  return <Card className={`appearance-settings fleet-policy-switch${stop ? " is-stopped" : ""}`} aria-labelledby={`switch-${linkId}`} data-setting="fleet_policies.kill_switch">
     <div className="fleet-secrets-head">
       <h2 id={`switch-${linkId}`}>{t("Kill switch")}</h2>
       {overview.canSign && (stop ? <Lift context={context} /> : <Stop context={context} />)}
@@ -206,9 +206,15 @@ function Rules({ context }: { context: Context }) {
       setReading(false);
     }
   };
+  const policySettingIds: Readonly<Record<keyof RulesDraft, string>> = {
+    providers: "fleet_policies.providers", models: "fleet_policies.models", sandbox: "fleet_policies.sandbox", network: "fleet_policies.network",
+    toolsOff: "fleet_policies.tools_off", permissionMode: "fleet_policies.permission_mode", remoteStarts: "fleet_policies.remote_starts",
+    agentStarts: "fleet_policies.agent_starts", maxSessionMinutes: "fleet_policies.max_session_minutes",
+    publishFacts: "fleet_policies.publish_facts", accountCredentials: "fleet_policies.account_credentials",
+  };
   // A field says whether it sets a rule (a mark before its name) and whether it changed since the version in force.
   const field = (rule: keyof RulesDraft, label: MessageKey, hint: MessageKey, control: ReactNode) => <label className="fleet-policy-field" data-rule={rule}
-    data-set={ruleIsSet(draft, rule) || undefined} data-changed={draft[rule] !== saved[rule] || undefined}>
+    data-setting={policySettingIds[rule]} data-set={ruleIsSet(draft, rule) || undefined} data-changed={draft[rule] !== saved[rule] || undefined}>
     <span className="fleet-policy-label"><span className="fleet-policy-mark" aria-hidden="true" />{t(label)}
       {draft[rule] !== saved[rule] && <Tag minimal round intent="warning" className="fleet-policy-changed">{t("Changed")}</Tag>}</span>
     {control}<span className="fleet-policy-hint muted-text">{t(hint)}</span>
@@ -217,12 +223,12 @@ function Rules({ context }: { context: Context }) {
     <h3 className="fleet-policy-group-title"><AppIcon name={icon} size={14} />{t(title)}</h3>
     <div className="fleet-policy-group-fields">{children}</div>
   </section>;
-  const toggle = (rule: "publishFacts" | "accountCredentials", label: MessageKey) => <div className="fleet-policy-toggle" data-rule={rule} data-set={draft[rule] || undefined}
+  const toggle = (rule: "publishFacts" | "accountCredentials", label: MessageKey) => <div className="fleet-policy-toggle" data-rule={rule} data-setting={policySettingIds[rule]} data-set={draft[rule] || undefined}
     data-changed={draft[rule] !== saved[rule] || undefined}>
     <Switch checked={draft[rule]} label={t(label)} onChange={event => set({ [rule]: event.currentTarget.checked })} />
     {draft[rule] !== saved[rule] && <Tag minimal round intent="warning" className="fleet-policy-changed">{t("Changed")}</Tag>}
   </div>;
-  return <Card className="appearance-settings fleet-policy-rules" aria-labelledby={`rules-${linkId}`}>
+  return <Card className="appearance-settings fleet-policy-rules" aria-labelledby={`rules-${linkId}`} data-setting="fleet_policies.rules">
     <div className="fleet-secrets-head">
       <h2 id={`rules-${linkId}`}>{t("Rules")}</h2>
       <Tag minimal>{ruleCount(overview.rules) === 0 ? t("No rule") : t(ruleCount(overview.rules) === 1 ? "1 rule" : "{count} rules", { count: ruleCount(overview.rules) })}</Tag>
@@ -302,7 +308,7 @@ function Versions({ context }: { context: Context }) {
   const versions = overview.versions;
   const shown = useMemo(() => filterRows(versions, facets, values, query, version => [`#${version.number}`, version.signedBy ?? "", ...version.changes].join(" ")),
     [versions, facets, values, query]);
-  if (versions.length === 0) return <Card className="appearance-settings" aria-labelledby={`versions-${linkId}`}>
+  if (versions.length === 0) return <Card className="appearance-settings" aria-labelledby={`versions-${linkId}`} data-setting="fleet_policies.versions">
     <h2 id={`versions-${linkId}`}>{t("Versions")}</h2>
     <p className="muted-text">{t("No version is signed yet: machines follow their own policy only.")}</p>
   </Card>;
@@ -324,7 +330,7 @@ function Versions({ context }: { context: Context }) {
       <AppIcon name="user" size={13} /><span>{signer(version)}</span></span> },
     { id: "signed", label: "Signed", width: "11rem", sort: version => version.signedAt, cell: version => <span className="muted-text">{format.format(new Date(version.signedAt))}</span> },
   ];
-  return <Card className="appearance-settings fleet-policy-versions-card" aria-labelledby={`versions-${linkId}`}>
+  return <Card className="appearance-settings fleet-policy-versions-card" aria-labelledby={`versions-${linkId}`} data-setting="fleet_policies.versions">
     <div className="fleet-secrets-head">
       <h2 id={`versions-${linkId}`}>{t("Versions")}</h2>
       <Tag minimal>{versions.length}</Tag>

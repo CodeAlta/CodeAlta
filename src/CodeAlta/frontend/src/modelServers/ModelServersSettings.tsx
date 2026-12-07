@@ -39,19 +39,32 @@ type Dialog =
 /** The rows checked in each tab, for the actions on several rows at once. */
 type Checked = Readonly<Record<TabId, readonly string[]>>;
 
+export type ModelServersTabId = TabId;
+/** The tab of each setting on Settings > Fleet > Model servers (`builtInSettings.json`). */
+export const modelServerSettingTabs: Readonly<Record<string, TabId>> = Object.freeze({
+  "model_servers.servers": "servers",
+  "model_servers.models": "models", "model_servers.downloads": "models",
+  "model_servers.builds": "builds", "model_servers.update_policy": "builds",
+});
+
 /**
  * Settings > Fleet > Model servers: the llama.cpp servers of this computer and of the paired machines, the models on
  * their disks and the builds of llama.cpp they run, as tables that sort and filter as the machines do. Each machine is
  * read through the host, which keeps the connections and the keys.
  */
-export function ModelServersSettings({ epoch, api: given, onDiscover }: { epoch: string | null; api?: ModelServersApi; onDiscover?: () => void }) {
+export function ModelServersSettings({ epoch, api: given, onDiscover, focus = null }: {
+  epoch: string | null; api?: ModelServersApi; onDiscover?: () => void;
+  /** The tab opened when Settings navigates to a model server setting. */
+  focus?: Readonly<{ tab: TabId; ticket: number }> | null;
+}) {
   const { t } = useShellLanguage();
   const api = useMemo(() => given ?? (epoch ? modelServersApi(epoch) : null), [given, epoch]);
   const [machines, setMachines] = useState<readonly MachineStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
-  const [tab, setTab] = useState<TabId>("servers");
+  const [tab, setTab] = useState<TabId>(() => focus?.tab ?? "servers");
+  useEffect(() => { if (focus) setTab(focus.tab); }, [focus]);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [views, setViews] = useState<Readonly<Record<TabId, TableView>>>({ servers: firstView("name"), models: firstView("size"), builds: firstView("machine") });
   const pending = useRef(new Map<string, number>());
@@ -298,7 +311,7 @@ function ServersTab({ machines, view, onView, busy, run, read, onUse, onEdit, on
     { id: "reach", label: "Reached by", width: "9rem", secondary: true, sort: row => row.server.definition.access,
       cell: row => t(row.server.definition.access === "my-computers" ? "Your computers" : "This machine") },
   ];
-  return <section className="fleet-table-section" aria-label={t("Servers")}>
+  return <section className="fleet-table-section" aria-label={t("Servers")} data-setting="model_servers.servers">
     <FilterBar label={t("Filter the model servers")} query={view.query} onQuery={query => onView({ query })} facets={filters} values={view.values}
       onValues={values => onView({ values })} shown={shown.length} total={rows.length} />
     {picked.length > 0 && <SelectionBar count={picked.length} total={shown.filter(row => row.machine.manages).length}
@@ -493,7 +506,7 @@ function ModelsTab({ machines, view, onView, busy, run, onServe, onDownloadTo, c
     { id: "state", label: "State", width: "15rem", sort: row => row.download ? 0 : 1, cell: row => row.download ? <DownloadCell row={row} /> : <State state="ready" /> },
   ];
   const totals = machines.filter(entry => entry.status && (entry.status.models.length > 0 || entry.status.downloads.some(isActive)));
-  return <section className="fleet-table-section" aria-label={t("Models")}>
+  return <section className="fleet-table-section" aria-label={t("Models")} data-setting="model_servers.models model_servers.downloads">
     <div className="model-servers-disks">{totals.map(entry => <DiskBar key={entry.machine.id} entry={entry} busy={busy} run={run} />)}</div>
     <FilterBar label={t("Filter the models")} query={view.query} onQuery={query => onView({ query })} facets={filters} values={view.values}
       onValues={values => onView({ values })} shown={shown.length} total={rows.length} />
@@ -627,7 +640,7 @@ function BuildsTab({ machines, view, onView, busy, run, onPolicy, onUpdate, chec
   const sortColumn = columns.find(column => column.id === view.sort?.column);
   const picked = sortRows(checkedRows, sortColumn?.sort ?? null, view.sort?.direction ?? "asc", locale);
   const ids = picked.map(row => row.entry.machine.id);
-  return <section className="fleet-table-section" aria-label="llama.cpp">
+  return <section className="fleet-table-section" aria-label="llama.cpp" data-setting="model_servers.builds model_servers.update_policy">
     <FilterBar label={t("Filter the machines")} query={view.query} onQuery={query => onView({ query })} facets={[]} values={{}} onValues={() => undefined}
       shown={shown.length} total={rows.length} />
     {picked.length > 0 && <SelectionBar count={picked.length} total={shown.filter(row => row.entry.machine.manages).length}

@@ -28,7 +28,7 @@ test("a start prompt has a key of its own beside the agent prompts, and a form t
 test("the rows name the prompt, say where each text is kept, and which one a nearer file replaces", () => {
   assert.equal(render(createElement(StartPromptRows, { items: [], selected: null, unsaved: null, onChoose: never })), "");
   const html = render(createElement(StartPromptRows, { items: [shipped, mine], selected: startPromptKey(mine), unsaved: null, onChoose: never }));
-  assert.match(html, /<h3 class="settings-editor-group">Start prompts<\/h3>/);
+  assert.match(html, /<h3\b(?=[^>]*class="settings-editor-group")(?=[^>]*data-setting="prompts\.start")[^>]*>Start prompts<\/h3>/);
   assert.equal(html.split("<strong>Pull request review</strong>").length - 1, 2);
   assert.ok(html.includes("Overridden") && html.includes("Built-in") && html.includes("Global") && html.includes("pull-request-review.md"));
   assert.equal(html.split('aria-current="true"').length - 1, 1, "the selected text is the user's");

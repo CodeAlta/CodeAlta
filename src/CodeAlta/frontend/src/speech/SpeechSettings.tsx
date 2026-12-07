@@ -140,7 +140,7 @@ export function SpeechSettings({ epoch, api, speech, testLimit = 30_000 }: {
           </Field>
           {shortcut && <Field label={t("Shortcut")}><KeyGesture gesture={shortcut} /></Field>}
         </Card>
-        <Card className="speech-card speech-models" role="region" aria-labelledby="settings-speech-models-title">
+        <Card className="speech-card speech-models" role="region" aria-labelledby="settings-speech-models-title" data-setting="speech.models">
           <h2 id="settings-speech-models-title">{t("Downloaded models")}</h2>
           {installed.length === 0 ? <p className="speech-hint" role="status">{t("No model is downloaded.")}</p>
             : <HTMLTable className="speech-table" compact>

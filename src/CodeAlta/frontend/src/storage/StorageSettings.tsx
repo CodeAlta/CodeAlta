@@ -43,7 +43,7 @@ const noNames: readonly never[] = [];
  * Global storage preferences, the archive policies of sessions (of the user and of the selected project), and a
  * read-only measurement of the profile. No category has a removal action.
  */
-export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, maintenance, retention, project = null, sessionLabels = noNames, automations = noNames, policiesRevision }: {
+export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, focus = null, maintenance, retention, project = null, sessionLabels = noNames, automations = noNames, policiesRevision }: {
   epoch: string | null; api: StorageApi; filesApi?: SettingsFilesApi; onOpenFile?: () => void;
   /** The selected project, whose archive policies are listed with those of the user. */
   project?: SettingsProject;
@@ -56,6 +56,7 @@ export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, m
    * switches between it and the sizes of the profile. None where the window has no host of its own.
    */
   diskUsage?: ReactNode;
+  focus?: Readonly<{ view: "profile" | "diskUsage"; ticket: number }> | null;
   maintenance?: StorageMaintenanceSummary; retention?: StorageRetentionSummary;
 }) {
   const { t, locale } = useShellLanguage();
@@ -68,6 +69,7 @@ export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, m
   const [measurement, setMeasurement] = useState<StorageMeasurement | null>(null);
   const [scanState, setScanState] = useState<"loading" | "ready" | "error" | "canceled">("loading");
   const [sizesView, setSizesView] = useState<"profile" | "diskUsage">("profile");
+  useEffect(() => { if (focus) setSizesView(focus.view); }, [focus?.ticket]);
   const disk = !!diskUsage && sizesView === "diskUsage";
   // What the next start removes of this instance's scratchpad, from the last scan.
   const oldScratchpad = oldScratchpadText(measurement, locale, t);
@@ -164,7 +166,7 @@ export function StorageSettings({ epoch, api, filesApi, onOpenFile, diskUsage, m
         {retention && <RetentionStatus retention={retention} />}
         <SettingsFileLocations files={files} disabled={busy} />
       </Card>
-      <Card className="storage-card storage-usage" role="region" aria-labelledby="storage-distribution-title">
+      <Card className="storage-card storage-usage" role="region" aria-labelledby="storage-distribution-title" data-setting={disk ? "storage.disk_usage" : "storage.profile_sizes"}>
         <div className="storage-card-heading">
           <h2 id="storage-distribution-title">{t("File sizes")}</h2>
           {diskUsage && <SegmentedControl size="small" className="storage-sizes-view" aria-label={t("What the file sizes show")} value={sizesView}

@@ -83,13 +83,13 @@ export function ProvidersPanel({ epoch, read, probe, catalogProviders, holds, on
   return <main className="configuration-page model-catalog-page" aria-label={t("Provider management")}>
     <header className="page-heading"><span className="eyebrow">{t("Desktop / Providers")}</span><h1>{t("Providers")}</h1>
       <p>{t("Configured host providers and cached initialization state. Test only the selected provider; no settings or credentials change here.")}</p></header>
-    {!epoch ? <section aria-label={t("Read-only provider configuration")}><p role="status">{t("Catalog-only mode: provider configuration is read-only. No runtime test is available.")}</p>
+    {!epoch ? <section aria-label={t("Read-only provider configuration")} data-setting="providers.list"><p role="status">{t("Catalog-only mode: provider configuration is read-only. No runtime test is available.")}</p>
         {catalogProviders?.slice(0, 32).map(provider => <p key={provider.id}><strong>{provider.name}</strong> ({provider.id}) · {provider.type} ·
           {" "}{t(provider.enabled ? "Enabled" : "Disabled")} · {t(provider.isDefault ? "Configured default" : "Not default")} · {t("model:")} {provider.defaultModel ?? t("Not configured")}</p>)}
         {!catalogProviders && <p role="status">{t("Configuration inventory is unavailable.")}</p>}
       </section>
       : <div className="model-catalog-layout">
-        <section className="model-catalog-providers" aria-label={t("Configured providers")}><h2>{t("Configured providers")}</h2>
+        <section className="model-catalog-providers" aria-label={t("Configured providers")} data-setting="providers.list"><h2>{t("Configured providers")}</h2>
           {!inventory && !error && <p role="status">{t("Loading configured providers.")}</p>}
           {error && <p role="alert" className="error-text">{t(error)}</p>}
           {inventory?.providers.length === 0 && <p role="status">{t("No providers registered.")}</p>}

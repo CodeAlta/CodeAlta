@@ -90,7 +90,7 @@ function ServerBudgets({ server, epoch, api, titled }: { server: FleetServerView
   return <section className="fleet-secrets-server settings-grid" aria-label={server.url}>
     {titled && <h2 className="fleet-secrets-server-title">{server.organization ?? server.url}</h2>}
     {problem && <Callout compact intent="warning" role="alert">{t(problem.key)}{problem.detail && <div className="muted-text">{problem.detail}</div>}</Callout>}
-    {waiting.length > 0 && <Card className="appearance-settings fleet-secrets-approvals" aria-labelledby={`holds-${linkId}`}>
+    {waiting.length > 0 && <Card className="appearance-settings fleet-secrets-approvals" aria-labelledby={`holds-${linkId}`} data-setting="fleet_budgets.holds">
       <h2 id={`holds-${linkId}`}>{t("Runs that wait for a budget")}</h2>
       <ul className="secret-list" aria-label={t("Runs that wait for a budget")}>
         {waiting.map(hold => <HoldRow key={hold.id} hold={hold} busy={busy}
@@ -98,7 +98,7 @@ function ServerBudgets({ server, epoch, api, titled }: { server: FleetServerView
           onStop={() => void run(() => api.stopRun({ expectedEpoch: epoch, linkId, id: hold.id }, { timeoutMilliseconds: 30_000 }))} />)}
       </ul>
     </Card>}
-    <Card className="appearance-settings" aria-labelledby={`budgets-${linkId}`}>
+    <Card className="appearance-settings" aria-labelledby={`budgets-${linkId}`} data-setting="fleet_budgets.definitions">
       <div className="fleet-secrets-head">
         <h2 id={`budgets-${linkId}`}>{t("Budgets")}</h2>
         <Button size="small" intent="primary" icon={<AppIcon name="plus" size={14} />} disabled={busy || adding} onClick={() => setAdding(true)}>{t("Add a budget…")}</Button>
@@ -111,7 +111,7 @@ function ServerBudgets({ server, epoch, api, titled }: { server: FleetServerView
             remove={() => run(() => api.removeBudget({ expectedEpoch: epoch, linkId, id: budget.id }, { timeoutMilliseconds: 30_000 }))} />)}
         </ul>}
     </Card>
-    {fresh.length > 0 && <Card className="appearance-settings" aria-labelledby={`notifications-${linkId}`}>
+    {fresh.length > 0 && <Card className="appearance-settings" aria-labelledby={`notifications-${linkId}`} data-setting="fleet_budgets.notifications">
       <h2 id={`notifications-${linkId}`}>{t("Notifications")}</h2>
       <ul className="secret-list" aria-label={t("Notifications")}>
         {fresh.map(notification => <NotificationRow key={notification.id} notification={notification} busy={busy}

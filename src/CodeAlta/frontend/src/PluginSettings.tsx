@@ -9,7 +9,7 @@ import { pluginBrand } from "./brands";
 import { PluginButtonSwitches } from "./pluginButtons/PluginButtonSwitches";
 import { PluginIcon } from "./pluginButtons/PluginIcon";
 import { PluginCard } from "./plugins/PluginCard";
-import { hasPluginFilters, matchesPluginFilters, noPluginFilters, persistPluginView, pluginAccent, pluginSourceCounts, pluginViewKey, restorePluginView,
+import { hasPluginFilters, matchesPluginFilters, noPluginFilters, pluginAccent, pluginSourceCounts, usePluginViewPreferences,
   type PluginFacts, type PluginFilters, type PluginSourceFilter, type PluginStateFilter } from "./plugins/pluginView";
 import { PluginButtonsContext, readPluginButtons, type PluginButtonView } from "./pluginButtons/pluginButtonModel";
 import { SettingsFileLocation, SettingsFileLocations, type SettingsFiles } from "./SettingsFileLocation";
@@ -166,7 +166,7 @@ export function PluginRows({ rows, disabled, onToggle, onReload, onEdit, onDelet
   images?: ReadonlyMap<string, string>;
 }) {
   const { t } = useShellLanguage();
-  return <div className="plugin-cards" role="list" aria-label={t("Plugins")}>
+  return <div className="plugin-cards" role="list" aria-label={t("Plugins")} data-setting="plugins.list">
     {rows.map(row => { const entry = row.entry; const source = entry?.kind === "Source" && !row.builtIn ? entry : null; const errors = entry?.errors ?? [];
       const inherited = entry?.scope === "Inherited";
       const settings = !inherited && row.enabled && onOpenSettings ? pluginSettingsPageOf(row, canvases) ?? typedSettings?.get(row.id) ?? null : null;
@@ -210,7 +210,7 @@ export function PluginRows({ rows, disabled, onToggle, onReload, onEdit, onDelet
           {tabs.map(canvas => <Tag key={canvas.id} minimal className="plugin-canvas" icon={<AppIcon name="canvases" size={12} />}>{t("Canvas: {title} ({scope})", { title: canvas.title, scope: t(canvasScope(canvas)) })}</Tag>)}
           {/* The buttons the plugin puts in the window, each with its switch, behind one chip: a card stays a card. */}
           {own.length > 0 && <PopoverNext placement="bottom-start" content={<div className="plugin-card-popover"><PluginButtonSwitches buttons={own} /></div>}>
-            <Tag minimal interactive className="plugin-card-buttons" icon={<AppIcon name="columns" size={12} />} aria-haspopup="dialog">{t("Buttons: {count}", { count: own.length })}</Tag>
+            <Tag minimal interactive className="plugin-card-buttons" data-setting="plugins.buttons" icon={<AppIcon name="columns" size={12} />} aria-haspopup="dialog">{t("Buttons: {count}", { count: own.length })}</Tag>
           </PopoverNext>}
           {source?.tags?.map(tag => <Tag key={tag} minimal round className="plugin-card-tag">{tag}</Tag>)}
         </div>}
@@ -296,8 +296,8 @@ export function PluginSettings({ epoch, project, revision = 0, onEdit, onOpenFil
   const listed = listing?.plugins ?? [];
   const rows = pluginRows(listed, t);
   // The pictures of the cards are on or off, as the user left them; the search and the filters start empty each time.
-  const [view, setView] = useState(() => restorePluginView(() => localStorage.getItem(pluginViewKey)));
-  const showImages = (images: boolean) => { const next = { ...view, images }; setView(next); persistPluginView(value => localStorage.setItem(pluginViewKey, value), next); };
+  const [view, setPluginView] = usePluginViewPreferences();
+  const showImages = (images: boolean) => setPluginView(current => ({ ...current, images }));
   const [filters, setFilters] = useState<PluginFilters>(noPluginFilters);
   const facts = rows.map(row => pluginFacts(row, canvases));
   const shown = rows.filter((_, index) => matchesPluginFilters(facts[index], filters));
@@ -407,7 +407,7 @@ export function PluginSettings({ epoch, project, revision = 0, onEdit, onOpenFil
         <SegmentedControl size="small" aria-label={t("Whether the plugins are turned on")} value={filters.state}
           onValueChange={value => setFilters(current => ({ ...current, state: value as PluginStateFilter }))}
           options={[{ label: t("Any state"), value: "all" }, { label: t("On"), value: "on" }, { label: t("Off"), value: "off" }]} />
-        <Switch className="plugin-toolbar-images" checked={view.images} label={t("Pictures")} alignIndicator="end" onChange={event => showImages(event.currentTarget.checked)} />
+        <div data-setting="plugins.pictures"><Switch className="plugin-toolbar-images" checked={view.images} label={t("Pictures")} alignIndicator="end" onChange={event => showImages(event.currentTarget.checked)} /></div>
       </div>
       {shown.length > 0
         ? <PluginRows spaceScope={spaceScope} rows={shown} canvases={canvases} disabled={disabled || !!stopping} question={question} onToggle={toggle} onReload={rebuild} onEdit={onEdit} onDelete={remove} platform={files.platform} onReveal={revealPlugin} buttons={buttons} onOpenSettings={onOpenSettings} typedSettings={typedSettings}

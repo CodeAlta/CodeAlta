@@ -1,3 +1,5 @@
+import { useSyncExternalStore } from "react";
+
 // How the Plugins page of Settings shows its cards: what is kept between runs (the pictures on or off), the filters
 // above the cards, and the search. Pure: the page draws what these say.
 
@@ -24,6 +26,44 @@ export function restorePluginView(read: () => string | null): PluginViewPreferen
 /** Keeps the preferences; a storage that refuses leaves them for this run only. */
 export function persistPluginView(write: (value: string) => void, preferences: PluginViewPreferences): void {
   try { write(JSON.stringify(preferences)); } catch { /* Kept for this run only. */ }
+}
+
+const pluginViewListeners = new Set<() => void>();
+let cachedPluginViewRaw: string | null | undefined;
+let cachedPluginViewValue: PluginViewPreferences = defaults;
+
+function readPluginViewSnapshot(): PluginViewPreferences {
+  let raw: string | null = null;
+  try { raw = typeof localStorage === "undefined" ? null : localStorage.getItem(pluginViewKey); } catch { return cachedPluginViewValue; }
+  if (raw !== cachedPluginViewRaw) {
+    cachedPluginViewRaw = raw;
+    cachedPluginViewValue = restorePluginView(() => raw);
+  }
+  return cachedPluginViewValue;
+}
+
+/** Updates and persists the plugins page view preferences, notifying subscribers in this window. */
+export function updatePluginViewPreferences(change: (current: PluginViewPreferences) => PluginViewPreferences): PluginViewPreferences {
+  const next = change(readPluginViewSnapshot());
+  cachedPluginViewValue = next;
+  persistPluginView(value => {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(pluginViewKey, value);
+      cachedPluginViewRaw = value;
+    }
+  }, next);
+  for (const listener of [...pluginViewListeners]) listener();
+  return next;
+}
+
+/** Subscribes to plugins page view preferences for this window. */
+export function usePluginViewPreferences(): readonly [PluginViewPreferences, typeof updatePluginViewPreferences] {
+  const value = useSyncExternalStore(
+    listener => { pluginViewListeners.add(listener); return () => { pluginViewListeners.delete(listener); }; },
+    readPluginViewSnapshot,
+    () => defaults,
+  );
+  return [value, updatePluginViewPreferences] as const;
 }
 
 /** Where a plugin comes from, as the page filters it: every plugin, the ones that ship with CodeAlta, the user's, the project's. */

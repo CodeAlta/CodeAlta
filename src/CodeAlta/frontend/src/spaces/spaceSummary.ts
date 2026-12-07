@@ -31,6 +31,16 @@ export function readSpacePageLink(page: string): SpacePageTarget | null {
   return (spaceSections as readonly string[]).includes(section) ? { spaceId, section: section as SpaceSection } : null;
 }
 
+/** The section of a space page a per-space setting belongs to; null for overview settings (`spaces.list`, `spaces.show_others`). */
+export const spaceSettingSections: Readonly<Record<string, SpaceSection>> = Object.freeze({
+  "spaces.projects": "projects",
+  "spaces.links": "general", "spaces.search": "general", "spaces.server": "general",
+  "spaces.resources": "resources",
+  "spaces.agent_prompt": "newSessions", "spaces.sandbox": "newSessions", "spaces.model_tiers": "newSessions",
+  "spaces.tools.disabled": "tools",
+  "spaces.identity.git": "identity", "spaces.identity.github": "identity", "spaces.identity.jira": "identity", "spaces.identity.cli": "identity",
+});
+
 type Translate = (key: MessageKey, parameters?: Readonly<Record<string, string | number>>) => string;
 
 /**

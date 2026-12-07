@@ -67,7 +67,7 @@ export function CredentialProviders({ listing, busy, run, actions, onAdd }: {
     {listing.providers.length === 0 && <NonIdealState className="credential-providers-empty" icon={<AppIcon name="secret" size={24} />}
       description={t("Add 1Password, Bitwarden, KeePassXC or another vault to keep the values of your secrets there.")} />}
     {/* A setting of the user that both instances read: off, the developer instance reads only what a vault gives without asking. */}
-    {listing.providers.length > 0 && actions.setDeveloperUnlock && <div className="credential-developer-unlock">
+    {listing.providers.length > 0 && actions.setDeveloperUnlock && <div className="credential-developer-unlock" data-setting="secrets.developer_unlock">
       <Switch checked={listing.developerUnlock} disabled={busy} label={t("Let the developer instance unlock the vaults")}
         onChange={event => { const enabled = event.currentTarget.checked; void run(() => actions.setDeveloperUnlock!(enabled)); }} />
       <p>{t("It then asks your vault for its own run when you click Unlock in its window, as 1Password asks Windows Hello. Off, it reads only what a vault gives without asking.")}</p>

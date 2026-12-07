@@ -32,8 +32,8 @@ import { PluginProviderFields, pluginSettingsOf } from "./pluginProviders/Plugin
 import { PluginProviderPanel } from "./pluginProviders/PluginProviderPanel";
 import { ProviderCatalogDialog } from "./pluginProviders/ProviderCatalogDialog";
 import { pluginFieldsProblem, pluginSettingValues, pluginType } from "./pluginProviders/pluginProviderForm";
-import { groupProviders, isFavoriteProvider, orderProviders, persistProviderListPreferences, providerListKey, renameFavoriteProvider, restoreProviderListPreferences,
-  setFavoriteProvider, type ProviderGroupKind, type ProviderListPreferences } from "./providerListOrder";
+import { groupProviders, isFavoriteProvider, orderProviders, renameFavoriteProvider, setFavoriteProvider, useProviderListPreferences,
+  type ProviderGroupKind, type ProviderListPreferences } from "./providerListOrder";
 import type { MessageKey } from "./localization";
 import { ProviderSandboxField, type SandboxScopeApi } from "./sandbox/SandboxScopeControls";
 import { ProviderCodeModeField, type CodeModeScopeApi } from "./CodeModeScopeControls";
@@ -97,20 +97,29 @@ function ProviderContextSize({ epoch, providerId, model, value, disabled, readMo
 
 // A group of fields of the form, under a title whose icon says what they are about.
 // `immediate` marks a group whose choices are saved as they are made, not by Save and apply.
-function FormSection({ icon, title, immediate = false, children }: { icon: IconName; title: string; immediate?: boolean; children: ReactNode }) {
+function FormSection({ icon, title, immediate = false, setting, children }: { icon: IconName; title: string; immediate?: boolean; setting?: string; children: ReactNode }) {
   const { t } = useShellLanguage();
-  return <section className="provider-form-section" aria-label={title}>
+  return <section className="provider-form-section" aria-label={title} data-setting={setting}>
     <header className="provider-form-section-title"><AppIcon name={icon} size={14} /><span>{title}</span>
       {immediate && <Tag minimal round title={t("This choice is saved as soon as it is made: Save and apply and Revert do not change it.")}>{t("Saved at once")}</Tag>}</header>
     <div className="provider-form-grid">{children}</div>
   </section>;
 }
 
+export type { ProviderFormTab };
+export const providerSettingTabs: Readonly<Record<string, ProviderFormTab>> = Object.freeze({
+  "providers.connection": "general", "providers.account": "general", "providers.new_sessions": "general",
+  "providers.usage": "general", "providers.organization_policy": "general",
+  "providers.sessions": "sessions", "providers.sandbox": "sessions", "providers.code_mode": "sessions",
+  "providers.model_order": "models", "providers.hidden_models": "models",
+  "providers.appearance": "advanced", "providers.claude_cli": "advanced", "providers.codex_cli": "advanced", "providers.acp_agent": "advanced",
+});
+
 /**
  * Settings page for model providers: the configured definitions on the left, an edit form on the right.
  * Saving writes the global configuration and re-registers the providers in the running host.
  */
-export function ProviderSettings({ epoch, config = globalConfig, plugins = globalConfig, login = providerLogin, usage = providerUsage, cli, readRuntime, readModels = modelCatalog.models, probe, onOpenModels, onOpenConfiguration, onApplied, guide = false, onGuideClosed, onOpenFile, filesApi, providerSessions, spaceScope = null, runInTerminal, sandbox = sandboxSettings, codeMode = globalConfig, initialProvider = null, secretKeys = globalConfig, policy = managedPolicy }: {
+export function ProviderSettings({ epoch, config = globalConfig, plugins = globalConfig, login = providerLogin, usage = providerUsage, cli, readRuntime, readModels = modelCatalog.models, probe, onOpenModels, onOpenConfiguration, onApplied, guide = false, onGuideClosed, onOpenFile, filesApi, providerSessions, spaceScope = null, runInTerminal, sandbox = sandboxSettings, codeMode = globalConfig, initialProvider = null, focusTab = null, secretKeys = globalConfig, policy = managedPolicy }: {
   epoch: string; config?: Pick<typeof globalConfig, "providers" | "saveProvider" | "deleteProvider" | "addBuiltInProvider" | "duplicateProvider">;
   /** Moves the key of a provider into a secret of this machine; the host by default. */
   secretKeys?: Pick<typeof globalConfig, "keepKeyAsSecret" | "useSecretForKey">;
@@ -145,6 +154,8 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
   codeMode?: CodeModeScopeApi | null;
   /** The provider selected when the page opens, as a link of Settings > Sandbox asks. */
   initialProvider?: string | null;
+  /** The tab and optional provider-specific setting opened when Settings navigates to a provider setting. */
+  focusTab?: Readonly<{ tab: ProviderFormTab; setting?: string | null; ticket: number }> | null;
 }) {
   const { t } = useShellLanguage();
   const page = useRef<HTMLElement>(null);
@@ -158,7 +169,8 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
   const [selected, setSelected] = useState<string | null>(null);
   const [form, setForm] = useState<ProviderForm | null>(null);
   // The tab of the form that is shown; it stays when another provider is selected, so that providers are compared on one tab.
-  const [tab, setTab] = useState<ProviderFormTab>("general");
+  const [tab, setTab] = useState<ProviderFormTab>(() => focusTab?.tab ?? "general");
+  useEffect(() => { if (focusTab) setTab(focusTab.tab); }, [focusTab]);
   const [notice, setNotice] = useState<ConfigNotice | null>(null);
   const files = useSettingsFiles({ page: "config", epoch, projectId: null, onOpened: onOpenFile, setNotice, api: filesApi });
   const [diagnostic, setDiagnostic] = useState<string | null>(null);
@@ -171,14 +183,9 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
   const selectAfterLoad = useRef<string | null>(initialProvider);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // The order of the list: the favorite providers first, and the enabled ones before the disabled ones.
-  const [listPreferences, setListPreferences] = useState(() => restoreProviderListPreferences(() => localStorage.getItem(providerListKey)));
+  const [listPreferences, changeList] = useProviderListPreferences();
   const listOrder = useRef(listPreferences);
-  function changeList(change: (current: ProviderListPreferences) => ProviderListPreferences) {
-    const next = change(listOrder.current);
-    if (next === listOrder.current) return;
-    listOrder.current = next; setListPreferences(next);
-    persistProviderListPreferences(value => localStorage.setItem(providerListKey, value), next);
-  }
+  listOrder.current = listPreferences;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -206,6 +213,20 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
   }, [config, readRuntime, epoch, generation]);
 
   const providers = listing?.providers ?? [];
+  useEffect(() => {
+    const targetSetting = focusTab?.setting;
+    if (!targetSetting || !listing || !providers.length) return;
+    const matches = targetSetting === "providers.claude_cli" ? (type: string) => runsOwnCli(type)
+      : targetSetting === "providers.codex_cli" ? (type: string) => type === "codex-cli"
+      : targetSetting === "providers.acp_agent" ? (type: string) => type === "acp"
+      : null;
+    if (!matches || (form && matches(form.type))) return;
+    const candidate = orderProviders(providers, listOrder.current).find(provider => matches(provider.type));
+    if (!candidate) return;
+    setSelected(candidate.key);
+    setForm(providerForm(candidate, listing.defaultProvider, listing.providerTypes));
+    setConfirmRemove(false);
+  }, [focusTab, listing]);
   const groups = groupProviders(providers, listPreferences);
   const pluginTypes = listing?.pluginTypes ?? [];
   const catalogs = pluginTypes.filter(type => type.hasCatalog);
@@ -399,9 +420,9 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
         title={t(loading ? "Loading configured providers." : "Provider configuration unavailable")} />
       : <div className="provider-settings-layout settings-split">
         <div className="provider-settings-column">
-        {providers.length > 1 && <Switch className="provider-settings-order" checked={listPreferences.enabledFirst} label={t("Enabled providers first")}
-          onChange={event => { const enabledFirst = event.currentTarget.checked; changeList(current => ({ ...current, enabledFirst })); }} />}
-        <CardList compact className="provider-settings-list settings-split-list" aria-label={t("Configured providers")}>
+        {providers.length > 1 && <div data-setting="providers.enabled_first" style={{ alignSelf: "flex-end" }}><Switch className="provider-settings-order" checked={listPreferences.enabledFirst} label={t("Enabled providers first")}
+          onChange={event => { const enabledFirst = event.currentTarget.checked; changeList(current => ({ ...current, enabledFirst })); }} /></div>}
+        <CardList compact className="provider-settings-list settings-split-list" aria-label={t("Configured providers")} data-setting="providers.list">
           {groups.map(group => <Fragment key={group.kind}>
           {/* A title only where there is more than one group: a list of enabled providers alone needs none. */}
           {groups.length > 1 && <div className="provider-settings-group" role="presentation">{group.kind === "favorites" && <AppIcon name="star" size={11} />}<span>{t(groupTitles[group.kind])}</span></div>}
@@ -467,14 +488,14 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                   {!(original && original.type === form.type) && <Callout compact icon={<AppIcon name="plugin" size={16} />}>{t("Save the provider, then sign in and test it here.")}</Callout>}
                 </>
                 : runsOwnCli(form.type)
-                ? <ClaudeCodeCli epoch={epoch} api={cli} providerKey={original?.type === form.type ? original.key : null} configDir={form.configDir}
-                    command={original?.type === form.type ? original.command : null} />
+                ? <div data-setting="providers.account"><ClaudeCodeCli epoch={epoch} api={cli} providerKey={original?.type === form.type ? original.key : null} configDir={form.configDir}
+                    command={original?.type === form.type ? original.command : null} /></div>
                 : usesAccountSignIn(form.type)
                 ? original && original.type === form.type
-                  ? <ProviderAccount epoch={epoch} providerKey={original.key} api={login} blocked={dirty ? "Save before signing in." : null}
-                    onChanged={() => { selectAfterLoad.current = original.key; setGeneration(value => value + 1); onApplied?.(); }} />
-                  : <Callout compact icon={<AppIcon name="user" size={16} />}>{t("This provider signs in with its account. Save it, then sign in here.")}</Callout>
-                : <FormSection icon="globe" title={t("Connection")}>
+                  ? <div data-setting="providers.account"><ProviderAccount epoch={epoch} providerKey={original.key} api={login} blocked={dirty ? "Save before signing in." : null}
+                    onChanged={() => { selectAfterLoad.current = original.key; setGeneration(value => value + 1); onApplied?.(); }} /></div>
+                  : <Callout compact icon={<AppIcon name="user" size={16} />} data-setting="providers.account">{t("This provider signs in with its account. Save it, then sign in here.")}</Callout>
+                : <FormSection icon="globe" title={t("Connection")} setting="providers.connection">
                   {/* An address is long: it has a line of its own. */}
                   <FormGroup label={t("API URL")} labelFor="provider-url" className="provider-settings-wide">
                     <DefaultedInput id="provider-url" icon="globe" value={form.apiUrl} fallback={fallback("apiUrl") ?? original?.effectiveApiUrl ?? null} disabled={busy} onChange={apiUrl => edit({ apiUrl })} /></FormGroup>
@@ -498,10 +519,10 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                         { timeoutMilliseconds: 60000 }), original.key)} /></div>}
                 </FormSection>}
               {original && original.type === form.type && (hasSubscriptionUsage(form.type) || mayHaveSubscriptionUsage(form.type))
-                && <ProviderUsagePanel key={`${original.key}:usage`} epoch={epoch} providerKey={original.key} api={usage} whenSupported={mayHaveSubscriptionUsage(form.type)} />}
+                && <div data-setting="providers.usage"><ProviderUsagePanel key={`${original.key}:usage`} epoch={epoch} providerKey={original.key} api={usage} whenSupported={mayHaveSubscriptionUsage(form.type)} /></div>}
               {/* The organization of a Copilot account can set a policy that every session follows. */}
-              {original && original.type === form.type && (form.type === "copilot" || form.type === "copilot-sdk") && <ManagedPolicyPanel key={`${original.key}:policy`} epoch={epoch} api={policy} />}
-              <FormSection icon="newSession" title={t("New sessions")}>
+              {original && original.type === form.type && (form.type === "copilot" || form.type === "copilot-sdk") && <div data-setting="providers.organization_policy"><ManagedPolicyPanel key={`${original.key}:policy`} epoch={epoch} api={policy} /></div>}
+              <FormSection icon="newSession" title={t("New sessions")} setting="providers.new_sessions">
                 <FormGroup label={t("Default model")} labelFor="provider-model">
                   <div className="provider-model-field">
                     <DefaultedInput id="provider-model" value={form.model} fallback={fallback("model")} unset={t("First model listed")} disabled={busy} onChange={model => edit({ model })} />
@@ -522,7 +543,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
             </>} />
             {/* How the sessions of the provider run: what they may do, how many at once, and where. */}
             <Tab id="sessions" title={tabTitle("sessions", "chat", "Sessions")} panelClassName="provider-form-panel" panel={<>
-              {(permissionModes || !original?.modelServer) && <FormSection icon="shield" title={t("Permissions and limits")}>
+              {(permissionModes || !original?.modelServer) && <FormSection icon="shield" title={t("Permissions and limits")} setting="providers.sessions">
                 {permissionModes && <FormGroup label={t("Permissions")} labelFor="provider-permission-mode"
                   helperText={runsOwnCli(form.type) ? t("The mode the CLI starts a session in. What the mode does not decide by itself is asked here.") : undefined}>
                   <HTMLSelect id="provider-permission-mode" fill value={form.permissionMode} disabled={busy} onChange={event => edit({ permissionMode: event.target.value })}>
@@ -537,11 +558,11 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                     placeholder={form.type === "codex" ? "16" : t("No limit")} onChange={event => edit({ maxConcurrentRequests: event.target.value })} /></FormGroup>}
               </FormSection>}
               {/* The sandbox of the sessions of a saved provider, and of some of its models; each choice is saved at once. */}
-              {sandbox && original && <FormSection icon="sandbox" title={t("Sandbox")} immediate>
+              {sandbox && original && <FormSection icon="sandbox" title={t("Sandbox")} immediate setting="providers.sandbox">
                 <div className="provider-settings-wide"><ProviderSandboxField key={original.key} epoch={epoch} providerKey={original.key} providerName={original.effectiveName} disabled={busy}
                   api={sandbox} readModels={readModels} /></div></FormSection>}
               {/* The mode of Code Mode of a saved provider, and of some of its models; each choice is saved at once. */}
-              {codeMode && original && <FormSection icon="code" title={t("Code Mode")} immediate>
+              {codeMode && original && <FormSection icon="code" title={t("Code Mode")} immediate setting="providers.code_mode">
                 <div className="provider-settings-wide"><ProviderCodeModeField key={original.key} epoch={epoch} providerKey={original.key} providerName={original.effectiveName} disabled={busy}
                   api={codeMode} readModels={readModels} /></div></FormSection>}
               {/* A provider is assigned to spaces once it is saved; each click of the chip saves at once. */}
@@ -551,7 +572,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
             </>} />
             {/* The models the provider lists: their order, and the ones it hides. */}
             <Tab id="models" title={tabTitle("models", "model", "Models")} panelClassName="provider-form-panel" panel={<>
-              <FormSection icon="list" title={t("Model list")}>
+              <FormSection icon="list" title={t("Model list")} setting="providers.model_order">
                 {/* Blank is the order of the type: the agents of a plugin may sort their models by default. */}
                 <FormGroup label={t("Model order")} labelFor="provider-models-order">
                   <HTMLSelect id="provider-models-order" fill value={form.modelsOrder} disabled={busy} onChange={event => edit({ modelsOrder: event.target.value })}>
@@ -561,19 +582,19 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                 <div className="provider-form-action"><Button icon={<AppIcon name="model" size={15} />} onClick={onOpenModels}>{t("Browse models")}</Button></div>
               </FormSection>
               {/* The keys of the children of this panel are distinct: React leaves behind a copy of a child whose key another one has. */}
-              <ProviderModelVisibility key={`${original?.key ?? newProvider}:visibility`} epoch={epoch} revision={listing.revision}
+              <div data-setting="providers.hidden_models"><ProviderModelVisibility key={`${original?.key ?? newProvider}:visibility`} epoch={epoch} revision={listing.revision}
                 providerId={modelProvider && availability.get(modelProvider.toLowerCase())?.availability === "Ready" ? modelProvider : null}
-                hide={form.modelsHide} show={form.modelsShow} disabled={busy} readModels={readModels} onChange={change => edit(change)} />
+                hide={form.modelsHide} show={form.modelsShow} disabled={busy} readModels={readModels} onChange={change => edit(change)} /></div>
             </>} />
             {/* What few people change: how the provider looks, what its program starts with, and the configuration file. */}
             <Tab id="advanced" title={tabTitle("advanced", "settings", "Advanced")} panelClassName="provider-form-panel" panel={<>
-              <FormSection icon="palette" title={t("Appearance")}>
+              <FormSection icon="palette" title={t("Appearance")} setting="providers.appearance">
                 <FormGroup label={t("Icon")} labelFor="provider-icon">
                   <ProviderIconPicker id="provider-icon" value={form.icon} automatic={automaticLogo!} shown={shownLogo!} disabled={busy} onChange={icon => edit({ icon })} /></FormGroup>
                 <FormGroup label={t("Icon color")} labelFor="provider-color">
                   <ProviderColorInput id="provider-color" value={form.color} disabled={busy} onChange={color => edit({ color })} /></FormGroup>
               </FormSection>
-              {runsOwnCli(form.type) && <FormSection icon="terminal" title={t("Claude Code CLI")}>
+              {runsOwnCli(form.type) && <FormSection icon="terminal" title={t("Claude Code CLI")} setting="providers.claude_cli">
                 <FormGroup label={t("Account folder")} labelFor="provider-config-dir"
                   helperText={t("The folder of the Claude account of this provider (CLAUDE_CONFIG_DIR). A new folder starts without settings, memory or MCP servers.")}>
                   <InputGroup id="provider-config-dir" value={form.configDir} disabled={busy} spellCheck={false} placeholder={t("~/.claude, the folder of Claude Code")}
@@ -590,7 +611,8 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                   <ProviderEnvironment id="provider-environment" epoch={epoch} value={form.environment} disabled={busy} namePlaceholder="CLAUDE_CODE_OAUTH_TOKEN"
                     onChange={environment => edit({ environment })} /></FormGroup>
               </FormSection>}
-              {formPlugin && pluginSettingsOf(formPlugin, "advanced").length > 0 && <FormSection icon="terminal" title={formPlugin.name}>
+              {formPlugin && pluginSettingsOf(formPlugin, "advanced").length > 0 && <FormSection icon="terminal" title={formPlugin.name}
+                setting={form.type === "codex-cli" ? "providers.codex_cli" : form.type === "acp" ? "providers.acp_agent" : undefined}>
                 <PluginProviderFields key={`${original?.key ?? "new"}:${form.type}`} epoch={epoch} type={formPlugin} part="advanced" values={form.plugin} disabled={busy} onChange={plugin => edit({ plugin })} />
               </FormSection>}
               <FormSection icon="config" title={t("Configuration file")}>

@@ -34,7 +34,13 @@ const call = { timeoutMilliseconds: 30_000 };
  * them, transfers, the proposals of agents, resources whose owner left). At home it shows people and the owners of machines;
  * teams, grants and service identities come with an organization that uses them, or under Advanced.
  */
-export function FleetAccessSettings({ epoch, api = fleetServer }: { epoch: string | null; api?: FleetAccessApi }) {
+export const fleetAccessAdvancedSettings: ReadonlySet<string> = new Set([
+  "fleet_access.teams", "fleet_access.on_call", "fleet_access.grants", "fleet_access.service_identities", "fleet_access.scope_providers",
+]);
+
+export function FleetAccessSettings({ epoch, api = fleetServer, focus = null }: {
+  epoch: string | null; api?: FleetAccessApi; focus?: Readonly<{ advanced: boolean; ticket: number }> | null;
+}) {
   const { t } = useShellLanguage();
   const { listing, loading, busy, notice, reload } = useSettingsEditor(options => api.status({ expectedEpoch: epoch ?? "" }, options), `${epoch}`);
   const servers = (listing?.servers ?? []).filter(server => server.controller && server.link === "approved");
@@ -43,12 +49,14 @@ export function FleetAccessSettings({ epoch, api = fleetServer }: { epoch: strin
     onReload={reload} actions={<FleetHelp text="Who is in your organization, what each person may do, and who owns your machines and automations." page="fleet/people-and-access.md" />}>
     {!listing ? <SettingsUnavailable loading={loading} icon="user" title="Servers unavailable" />
       : servers.length === 0 ? <NonIdealState className="fleet-secrets-empty" icon={<AppIcon name="server" size={36} />} title={t("Not linked to a server.")} />
-      : servers.map(server => <ServerAccess key={server.id} server={server} epoch={epoch ?? ""} api={api} titled={servers.length > 1} />)}
+      : servers.map(server => <ServerAccess key={server.id} server={server} epoch={epoch ?? ""} api={api} titled={servers.length > 1} focus={focus} />)}
   </SettingsPage>;
 }
 
 /** People and access at one server. */
-function ServerAccess({ server, epoch, api, titled }: { server: FleetServerView; epoch: string; api: FleetAccessApi; titled: boolean }) {
+function ServerAccess({ server, epoch, api, titled, focus }: {
+  server: FleetServerView; epoch: string; api: FleetAccessApi; titled: boolean; focus: Readonly<{ advanced: boolean; ticket: number }> | null;
+}) {
   const { t } = useShellLanguage();
   const [overview, setOverview] = useState<FleetAccessOverview | null>(null);
   const [problem, setProblem] = useState<{ key: MessageKey; detail?: string | null } | null>(null);
@@ -56,6 +64,7 @@ function ServerAccess({ server, epoch, api, titled }: { server: FleetServerView;
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [advanced, setAdvanced] = useState(false);
+  useEffect(() => { if (focus?.advanced) setAdvanced(true); }, [focus?.ticket]);
   useEffect(() => {
     const abort = new AbortController();
     api.access({ expectedEpoch: epoch, linkId: server.id }, { signal: abort.signal, ...call }).then(value => {
@@ -116,7 +125,7 @@ function Waiting({ context }: { context: Context }) {
   const { t } = useShellLanguage();
   const { overview, api, epoch, linkId, busy, run } = context;
   const waiting = attention(overview);
-  return <Card className="appearance-settings fleet-access-waiting" aria-labelledby={`waiting-${linkId}`}>
+  return <Card className="appearance-settings fleet-access-waiting" aria-labelledby={`waiting-${linkId}`} data-setting="fleet_access.waiting">
     <h2 id={`waiting-${linkId}`}>{t("Waiting for you")}</h2>
     {waiting.sign.length > 0 && <Sign context={context} pending={waiting.sign} />}
     <ul className="secret-list" aria-label={t("Waiting for you")}>
@@ -184,7 +193,7 @@ function People({ context }: { context: Context }) {
   const { t } = useShellLanguage();
   const { overview, linkId, busy } = context;
   const [inviting, setInviting] = useState(false);
-  return <Card className="appearance-settings" aria-labelledby={`people-${linkId}`}>
+  return <Card className="appearance-settings" aria-labelledby={`people-${linkId}`} data-setting="fleet_access.people">
     <div className="fleet-secrets-head">
       <h2 id={`people-${linkId}`}>{t("People")}</h2>
       {managesAccess(overview) && <Button size="small" intent="primary" icon={<AppIcon name="plus" size={14} />} disabled={busy || inviting} text={t("Invite a person…")}
@@ -344,7 +353,7 @@ function Teams({ context }: { context: Context }) {
   const { t } = useShellLanguage();
   const { overview, api, epoch, linkId, busy, run } = context;
   const [name, setName] = useState<string | null>(null);
-  return <Card className="appearance-settings" aria-labelledby={`teams-${linkId}`}>
+  return <Card className="appearance-settings" aria-labelledby={`teams-${linkId}`} data-setting="fleet_access.teams">
     <div className="fleet-secrets-head">
       <h2 id={`teams-${linkId}`}>{t("Teams")}</h2>
       {managesAccess(overview) && <Button size="small" icon={<AppIcon name="plus" size={14} />} disabled={busy || name !== null} text={t("New team…")} onClick={() => setName("")} />}
@@ -418,7 +427,7 @@ function OnCall({ context, team }: { context: Context; team: FleetAccessTeamView
   const hours = team.onCall?.shiftHours ?? 12;
   const set = (rotation: string[] | null, shiftHours: number) => run(() => api.setOnCall({ expectedEpoch: epoch, linkId, teamId: team.id, people: rotation, shiftHours }, call));
   if (!team.onCall && !team.canManage) return null;
-  return <div className="fleet-access-oncall">
+  return <div className="fleet-access-oncall" data-setting="fleet_access.on_call">
     <span className={team.onCall ? undefined : "muted-text"}>{team.onCall ? onCallSummary(team.onCall, t, locale)
       : t("Without a rotation, the automations that ask the person on call ask the whole team.")}</span>
     {team.canManage && <span className="fleet-access-oncall-actions">
@@ -435,7 +444,7 @@ function Owners({ context }: { context: Context }) {
   const { t } = useShellLanguage();
   const { overview, api, epoch, linkId, busy, run } = context;
   const offered = overview.transfers.filter(transfer => transfer.outgoing);
-  return <Card className="appearance-settings" aria-labelledby={`owners-${linkId}`}>
+  return <Card className="appearance-settings" aria-labelledby={`owners-${linkId}`} data-setting="fleet_access.owners">
     <h2 id={`owners-${linkId}`}>{t("Machines and automations")}</h2>
     <ul className="secret-list" aria-label={t("Machines and automations")}>
       {overview.owners.map(owner => <OwnerRow key={`${owner.kind}:${owner.id}`} context={context} owner={owner} />)}
@@ -492,7 +501,7 @@ function Grants({ context }: { context: Context }) {
   const { overview, api, epoch, linkId, busy, run } = context;
   const [adding, setAdding] = useState(false);
   const capability = (value: string) => grantCapabilities.find(item => item.value === value)?.label;
-  return <Card className="appearance-settings" aria-labelledby={`grants-${linkId}`}>
+  return <Card className="appearance-settings" aria-labelledby={`grants-${linkId}`} data-setting="fleet_access.grants">
     <div className="fleet-secrets-head">
       <h2 id={`grants-${linkId}`}>{t("Grants")}</h2>
       <Button size="small" icon={<AppIcon name="plus" size={14} />} disabled={busy || adding} text={t("Add a grant…")} onClick={() => setAdding(true)} />
@@ -567,7 +576,7 @@ function Identities({ context }: { context: Context }) {
   const [owner, setOwner] = useState("organization:");
   const owners = [...(managesAccess(overview) ? [{ value: "organization:", label: t("The organization") }] : []),
     ...overview.teams.filter(team => team.canManage).map(team => ({ value: `team:${team.id}`, label: t("Team {name}", { name: team.name }) }))];
-  return <Card className="appearance-settings" aria-labelledby={`identities-${linkId}`}>
+  return <Card className="appearance-settings" aria-labelledby={`identities-${linkId}`} data-setting="fleet_access.service_identities">
     <div className="fleet-secrets-head">
       <h2 id={`identities-${linkId}`}>{t("Service identities")}</h2>
       {owners.length > 0 && <Button size="small" icon={<AppIcon name="plus" size={14} />} disabled={busy || name !== null} text={t("New identity…")} onClick={() => setName("")} />}
@@ -609,7 +618,7 @@ function Providers({ context }: { context: Context }) {
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const owners = providerOwners(overview, t);
-  return <Card className="appearance-settings" aria-labelledby={`providers-${linkId}`}>
+  return <Card className="appearance-settings" aria-labelledby={`providers-${linkId}`} data-setting="fleet_access.scope_providers">
     <div className="fleet-secrets-head">
       <h2 id={`providers-${linkId}`}>{t("Team and organization providers")}</h2>
       {owners.length > 0 && <Button size="small" icon={<AppIcon name="plus" size={14} />} disabled={busy || adding} text={t("New provider…")} onClick={() => setAdding(true)} />}
@@ -688,7 +697,7 @@ function providerOwners(overview: FleetAccessOverview, t: ReturnType<typeof useS
 function Review({ context, onCopied }: { context: Context; onCopied: () => void }) {
   const { t } = useShellLanguage();
   const { api, epoch, linkId, busy } = context;
-  return <Button size="small" variant="minimal" icon={<AppIcon name="copy" size={14} />} disabled={busy} text={t("Copy who can do what (CSV)")} onClick={async () => {
+  return <Button size="small" variant="minimal" icon={<AppIcon name="copy" size={14} />} disabled={busy} data-setting="fleet_access.review" text={t("Copy who can do what (CSV)")} onClick={async () => {
     const review = await api.accessReview({ expectedEpoch: epoch, linkId }, call);
     if (review.status === "ok" && review.csv) { await navigator.clipboard?.writeText(review.csv); onCopied(); }
   }} />;

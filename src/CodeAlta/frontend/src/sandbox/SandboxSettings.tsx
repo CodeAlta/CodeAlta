@@ -116,7 +116,7 @@ export function SandboxSettings({ epoch, api = sandboxSettings, onOpenScope, pol
         onChange={profile => void mutate(() => api.saveAllSessions({ expectedEpoch: epoch, profile }, { timeoutMilliseconds: 30_000 }))}
         lock={policy?.sandboxRequired ? policy : null} />
     </div>
-    <Card className="appearance-settings sandbox-profiles" aria-labelledby="sandbox-profiles-title">
+    <Card className="appearance-settings sandbox-profiles" aria-labelledby="sandbox-profiles-title" data-setting="sandbox.profiles">
       <h2 id="sandbox-profiles-title">{t("Profiles")}</h2>
       <div className="sandbox-profile-tabs" role="tablist" aria-label={t("Profiles")}>
         {profiles.map(profile => <Button key={profile.name} role="tab" size="small" variant={shown?.name === profile.name && selected !== newProfile ? "solid" : "minimal"}
@@ -134,7 +134,7 @@ export function SandboxSettings({ epoch, api = sandboxSettings, onOpenScope, pol
           : shown && draft && <ProfileEditor key={shown.name} draft={draft} saved={draftOf(shown)} problem={shown.problem} profiles={profiles} networks={availability.networks} busy={busy}
             onChange={setDraft} onSave={next => void saveProfile(next)} onRemove={() => void removeProfile(shown.name)} />}
     </Card>
-    <Card className="appearance-settings sandbox-scopes" aria-labelledby="sandbox-scopes-title">
+    <Card className="appearance-settings sandbox-scopes" aria-labelledby="sandbox-scopes-title" data-setting="sandbox.scopes">
       <h2 id="sandbox-scopes-title">{t("Where it applies")}</h2>
       <p className="settings-field-help">{t("A session takes the sandbox of its model, else of its provider, of its project, of its space, else the one of every session. It can also have its own.")}</p>
       {listing.scopes.length === 0 ? <p className="sandbox-scopes-none">{t("No provider, model, space or project chooses a sandbox.")}</p>
@@ -185,7 +185,7 @@ function SandboxStatus({ epoch, api, availability, profiles, preferred }: {
     } finally { if (running.current === controller) running.current = null; }
   }
   const active = run !== null && run.passed === null;
-  return <Card className="appearance-settings sandbox-status" aria-labelledby="sandbox-status-title">
+  return <Card className="appearance-settings sandbox-status" aria-labelledby="sandbox-status-title" data-setting="sandbox.status">
     <h2 id="sandbox-status-title">{t("Status")}</h2>
     <div className="sandbox-availability" data-available={availability.available}>
       <span className="sandbox-availability-dot" aria-hidden="true">●</span>

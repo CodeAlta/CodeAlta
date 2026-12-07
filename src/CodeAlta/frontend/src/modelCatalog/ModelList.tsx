@@ -12,7 +12,7 @@ import { ModelIcon, ProviderIcon } from "../ProviderIcon";
 import { useShellLanguage } from "../shellLanguage";
 import { ModelDetails, type ModelNextSend } from "./ModelDetails";
 import { changedFacetValues, changedModelColumns, changedModelListPreferences, filterModels, modelCapabilities, modelFacetCounts, modelListKey, modelRows, modelSortValue, nextModelSort, offeredFacetValues, optionalModelColumns, orderModels,
-  persistModelListPreferences, restoreModelListPreferences, type ModelCapability, type ModelFacetId, type ModelListPreferences, type ModelRow, type ModelUse, type OptionalModelColumn } from "./modelRows";
+  persistModelListPreferences, restoreModelListPreferences, useModelListPreferences, type ModelCapability, type ModelFacetId, type ModelListPreferences, type ModelRow, type ModelUse, type OptionalModelColumn } from "./modelRows";
 import type { ModelsTab } from "./modelsTabs";
 
 /** What a refresh of the models said: of one provider, or of the whole run (no provider). */
@@ -37,8 +37,7 @@ const pageSize = 200;
  * or flat, with the columns a person chooses; the details of the selected model beside it; and the refresh of the models
  * of one provider or of all. The filters, the sort, the grouping and the columns are remembered.
  */
-export function ModelList({ epoch, providers, providersError, models, errors, truncated, loading, tiers, refreshing, refreshNotices, onRefresh, nextSend, onOpenTab,
-  storage = typeof localStorage === "undefined" ? null : localStorage }: {
+export function ModelList({ epoch, providers, providersError, models, errors, truncated, loading, tiers, refreshing, refreshNotices, onRefresh, nextSend, onOpenTab, storage }: {
   epoch: string;
   /** The providers of the host; undefined until they are read. */
   providers: readonly ModelCatalogProvider[] | undefined; providersError: InventoryNotice;
@@ -57,13 +56,16 @@ export function ModelList({ epoch, providers, providersError, models, errors, tr
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
 }) {
   const { t, locale } = useShellLanguage();
-  const [preferences, setPreferences] = useState(() => restoreModelListPreferences(() => storage?.getItem(modelListKey) ?? null));
+  const [sharedPreferences, updateSharedPreferences] = useModelListPreferences();
+  const [localPreferences, setLocalPreferences] = useState(() => storage !== undefined ? restoreModelListPreferences(() => storage?.getItem(modelListKey) ?? null) : sharedPreferences);
+  const preferences = storage !== undefined ? localPreferences : sharedPreferences;
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
   // A change is made over what is stored, which another window may have changed since this one read it.
   const change = (update: (stored: ModelListPreferences) => ModelListPreferences) => {
-    const value = changedModelListPreferences(preferences, () => storage?.getItem(modelListKey) ?? null, update);
-    setPreferences(value);
+    if (storage === undefined) { updateSharedPreferences(update); return; }
+    const value = changedModelListPreferences(localPreferences, () => storage?.getItem(modelListKey) ?? null, update);
+    setLocalPreferences(value);
     persistModelListPreferences(text => storage?.setItem(modelListKey, text), value);
   };
   const rows = useMemo(() => modelRows(providers ?? [], models, tiers), [providers, models, tiers]);
@@ -130,7 +132,7 @@ export function ModelList({ epoch, providers, providersError, models, errors, tr
     aria-label={t("Refresh the models of {name}", { name: provider.name })} title={t("Refresh the models of {name}", { name: provider.name })}
     onClick={() => onRefresh([provider.id])} />;
 
-  return <section className="fleet-table-section model-list" aria-label={t("Provider models")}>
+  return <section className="fleet-table-section model-list" aria-label={t("Provider models")} data-setting="models.inventory">
     {!providers && !providersError && <p role="status">{t("Loading providers…")}</p>}
     {providersError && <p role="alert" className="error-text">{inventoryNotice(locale, providersError)}</p>}
     {providers?.length === 0 && <p role="status">{t("No providers are registered with this host.")}</p>}
@@ -138,7 +140,7 @@ export function ModelList({ epoch, providers, providersError, models, errors, tr
       <FilterBar label={t("Provider models")} query={query} onQuery={setQuery} placeholder="Search models" facets={facets} values={values} onValues={next => change(stored => ({ ...stored, values: changedFacetValues(stored.values, values, next) }))}
         shown={visible.length} total={rows.length} actions={<>
           <Button size="small" variant="minimal" active={preferences.grouped} aria-pressed={preferences.grouped} icon={<AppIcon name="tree" size={13} />}
-            className="model-list-group-toggle" onClick={() => change(stored => ({ ...stored, grouped: !preferences.grouped }))}>{t("Group by provider")}</Button>
+            className="model-list-group-toggle" data-setting="models.group_by_provider" onClick={() => change(stored => ({ ...stored, grouped: !preferences.grouped }))}>{t("Group by provider")}</Button>
           <PopoverNext placement="bottom-end" content={<Menu className="fleet-filters-menu" role="listbox" aria-multiselectable aria-label={t("Columns")}>
             {optionalModelColumns.map(id => <MenuItem key={id} roleStructure="listoption" shouldDismissPopover={false} selected={preferences.columns.includes(id)} text={t(columnLabels[id])}
               data-model-column={id} onClick={() => change(stored => ({ ...stored, columns: changedModelColumns(stored.columns, id, !preferences.columns.includes(id)) }))} />)}

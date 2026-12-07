@@ -6,6 +6,7 @@ using CodeAlta.Catalog.Network;
 using CodeAlta.Catalog.Storage;
 using CodeAlta.Catalog.WorkItems;
 using CodeAlta.Catalog.Worktrees;
+using CodeAlta.Credentials;
 using CodeAlta.LiveTool;
 
 namespace CodeAlta.Desktop.Settings;
@@ -39,6 +40,15 @@ internal sealed class DesktopSettingSources
 
     /// <summary>Gets the tasks and the plans, whose choices it keeps; null where they are not there.</summary>
     public WorkItemService? WorkItems { get; init; }
+
+    /// <summary>Gets the credential broker of the vaults; null where credentials are not there.</summary>
+    public CredentialBroker? Credentials { get; init; }
+
+    /// <summary>Gets the session moves store of the fleet; null where fleet moves are not there.</summary>
+    public Fleet.DesktopMoves? FleetMoves { get; init; }
+
+    /// <summary>Gets the desktop node of the fleet; null where fleet node is not there.</summary>
+    public Fleet.DesktopNode? FleetNode { get; init; }
 
     /// <summary>Gets what applies log levels once they are saved; null where the log takes them at the next start.</summary>
     public Action? LoggingSaved { get; init; }
@@ -142,6 +152,30 @@ internal static class DesktopSettingBindings
             if (refused is null) sources.LoggingSaved?.Invoke();
             return refused;
         });
+        foreach (var feature in LogFeatures.All)
+        {
+            var featureId = feature.Id;
+            Add($"logging.features.{featureId}", () =>
+            {
+                var current = config.LoadGlobalLoggingSettings();
+                return SettingValues.Of(current.Features.TryGetValue(featureId, out var level) ? LoggingSettings.LevelName(level) : "default");
+            }, value =>
+            {
+                var text = value.GetString();
+                var useDefault = string.IsNullOrEmpty(text) || string.Equals(text, "default", StringComparison.OrdinalIgnoreCase);
+                XenoAtom.Logging.LogLevel parsed = default;
+                if (!useDefault && (!LoggingSettings.TryParseLevel(text, out parsed) || !LoggingSettings.Levels.Contains(parsed)))
+                    return "Unknown log level.";
+                var refused = Do(() => config.UpdateGlobal(() =>
+                {
+                    var current = config.LoadGlobalLoggingSettings();
+                    var next = useDefault ? current.Features.Remove(featureId) : current.Features.SetItem(featureId, parsed);
+                    config.SaveGlobalLoggingSettings(current with { Features = next });
+                }));
+                if (refused is null) sources.LoggingSaved?.Invoke();
+                return refused;
+            });
+        }
 
         // The proxy: the mode is changed here too; the address, the hosts and the authentication on the page, which checks them.
         Add("network.proxy.mode", () => SettingValues.Of(ProxySettings.NameOf(config.LoadGlobalProxySettings().Mode)), value =>
@@ -217,6 +251,19 @@ internal static class DesktopSettingBindings
             Add("work_items.completed_plans", () => SettingValues.Of(WorkItemSettings.NameOf(items!.Settings.CompletedPlans)),
                 value => WorkItemSettings.ParseClosing(value.GetString()) is { } closing ? Do(() => items!.SaveSettings(items!.Settings with { CompletedPlans = closing })) : "Unknown choice.", HasItems);
         }
+
+        var credentials = sources.Credentials;
+        bool HasCredentials() => credentials is not null;
+        Bool("secrets.developer_unlock", () => credentials!.Settings.DeveloperInstanceUnlocks(), null, HasCredentials);
+
+        var fleetMoves = sources.FleetMoves;
+        Bool("machines.receive_moves", () => fleetMoves!.ReceivesMoves, null, () => fleetMoves is not null);
+
+        var fleetNode = sources.FleetNode;
+        bool HasFleetNode() => fleetNode is not null;
+        Bool("machines.this_computer.visible", () => fleetNode!.Visible, null, HasFleetNode);
+        Bool("machines.this_computer.pair_both_ways", () => fleetNode!.PairBothWays, null, HasFleetNode);
+        Bool("machines.this_computer.reachable_through_servers", () => fleetNode!.ReachableThroughServers, null, HasFleetNode);
 
         return map.ToFrozenDictionary(StringComparer.Ordinal);
     }

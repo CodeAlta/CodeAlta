@@ -27,7 +27,7 @@ export function WindowSettings({ hub, state }: { hub: WindowsHub; state: Windows
   return <div className="configuration-page settings-card-page" aria-label={t("Windows")}>
     <header className="page-heading"><span className="eyebrow">{t("Personalization")}</span><h1>{t("Windows")}</h1></header>
     <div className="settings-grid">
-      <Card className="appearance-settings window-settings" aria-labelledby="settings-windows-title">
+      <Card className="appearance-settings window-settings" aria-labelledby="settings-windows-title" data-setting="windows.list">
         <h2 id="settings-windows-title">{t("Windows")}</h2>
         <p className="settings-field-help">{t("Tabs moved out of the main window open in windows of their own. Name a window to keep it: it opens again where it was.")}</p>
         <Field setting="windows.restore_at_startup" label={t("Restore windows at startup")} htmlFor="settings-windows-restore"
@@ -40,7 +40,7 @@ export function WindowSettings({ hub, state }: { hub: WindowsHub; state: Windows
         </div>
         {!windows.some(window => !window.main && window.saved) && <p className="settings-field-help">{t("No window is kept yet: name a window to keep it.")}</p>}
       </Card>
-      <Card className="appearance-settings window-settings" aria-labelledby="settings-monitors-title">
+      <Card className="appearance-settings window-settings" aria-labelledby="settings-monitors-title" data-setting="windows.monitors">
         <h2 id="settings-monitors-title">{t("Monitors")}</h2>
         {displays && !displays.length && <p className="settings-field-help">{t("The monitors are not known on this system.")}</p>}
         <ul className="window-monitors">

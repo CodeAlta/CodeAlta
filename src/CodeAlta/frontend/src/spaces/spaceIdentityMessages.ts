@@ -2,6 +2,8 @@
 export const spaceIdentityMessages = {
   // Settings > Spaces > a space > Identity: the Git, GitHub and Jira identity of its sessions.
   "Identity": ["Identidad", "Identité", "Identität", "アイデンティティ", "身份"],
+  "GitHub": ["GitHub", "GitHub", "GitHub", "GitHub", "GitHub"],
+  "Jira": ["Jira", "Jira", "Jira", "Jira", "Jira"],
   "Usual settings": ["Ajustes habituales", "Réglages habituels", "Übliche Einstellungen", "通常の設定", "常用设置"],
   "Usual": ["Habitual", "Habituel", "Üblich", "通常", "常用"],
   "Email": ["Correo", "E-mail", "E-Mail", "メール", "邮箱"],

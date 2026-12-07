@@ -45,14 +45,14 @@ export function SpaceNewSessions({ read = readAgentPrompts, sandbox = sandboxSet
   const id = `space-${space.id}`;
   return <Card className="appearance-settings space-section" aria-labelledby={`${id}-new-sessions`}>
     <h2 id={`${id}-new-sessions`}>{t("New sessions")}</h2>
-    <Field label={t("Agent prompt")} htmlFor={`${id}-agent-prompt`}
+    <Field setting="spaces.agent_prompt" label={t("Agent prompt")} htmlFor={`${id}-agent-prompt`}
       notice={<p className="settings-field-help">{t("A new session of this space starts with it when none is chosen.")}</p>}>
       <HTMLSelect id={`${id}-agent-prompt`} className="space-agent-prompt" value={chosen} disabled={!canEdit || busy || !listed.length}
         onChange={event => { const next = event.currentTarget.value; void run(() => hub.setAgentPrompt(space.id, next === "default" ? null : next), true); }}>
         {listed.map(prompt => <option key={prompt.id} value={prompt.id}>{prompt.name || prompt.id}</option>)}
       </HTMLSelect>
     </Field>
-    {sandboxes.listing && <Field label={t("Sandbox")} htmlFor={`${id}-sandbox`}
+    {sandboxes.listing && <Field setting="spaces.sandbox" label={t("Sandbox")} htmlFor={`${id}-sandbox`}
       notice={<p className="settings-field-help">{t("The sessions of this space run in it, unless their model, their provider or their project chooses another.")}</p>}>
       <SandboxScopeSelect id={`${id}-sandbox`} value={sandboxes.value("space", space.id)} profiles={sandboxes.profiles} disabled={!canEdit || busy || sandboxes.busy}
         label={t("Sandbox of {name}", { name: space.name })} onChange={value => void sandboxes.choose("space", space.id, null, value)} />

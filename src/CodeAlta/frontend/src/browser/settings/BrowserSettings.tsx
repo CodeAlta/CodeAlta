@@ -93,7 +93,7 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
     {notice && <Callout className="browser-settings-notice" intent={notice.intent} compact role={notice.intent === "success" ? "status" : "alert"}>{notice.text}</Callout>}
     <Card className="appearance-settings" aria-labelledby="browser-settings-browser-title">
       <h2 id="browser-settings-browser-title">{t("Browser")}</h2>
-      <Field label={t("Browser of the sessions")} htmlFor="browser-settings-browser"
+      <Field setting="plugins.browser.browser" label={t("Browser of the sessions")} htmlFor="browser-settings-browser"
         notice={<p className="settings-field-help" data-browser-choice>{settings.choice
           ? t("A session gets {name}: {reason}.", { name: settings.choice.name, reason: settings.choice.reason })
           : settings.refusal}</p>}>
@@ -119,7 +119,7 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
           <Button size="small" intent="primary" text={t("Apply")} disabled={busy || !typedPath.trim()} onClick={() => { setPath(null); void change({ browser: typedPath.trim(), engine: settings.engine ?? "chromium" }); }} />
         </span>
       </Field>}
-      <Field label={t("Profile of the sessions")} htmlFor="browser-settings-profile"
+      <Field setting="plugins.browser.profile" label={t("Profile of the sessions")} htmlFor="browser-settings-profile"
         notice={<p className="settings-field-help">{t(kind === "isolated" ? "A new private profile for each session, deleted when its browser closes."
           : kind === "persistent" ? "A profile CodeAlta keeps for agents: sign in once, and sessions keep those sign-ins."
           : "The user's own browser and sign-ins: each session asks first, then each new site.")}</p>}>
@@ -130,14 +130,14 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
           <option value="user" disabled={!settings.user.enabled}>{t("Your own browser")}</option>
         </HTMLSelect>
       </Field>
-      <Field label={t("Without a window")} htmlFor="browser-settings-headless">
+      <Field setting="plugins.browser.headless" label={t("Without a window")} htmlFor="browser-settings-headless">
         <Switch id="browser-settings-headless" className="settings-checkbox" checked={settings.headless} disabled={busy} onChange={event => void change({ headless: event.currentTarget.checked })} />
       </Field>
-      <Field label={t("Scripts in pages")} htmlFor="browser-settings-script"
+      <Field setting="plugins.browser.evaluate_script" label={t("Scripts in pages")} htmlFor="browser-settings-script"
         notice={<p className="settings-field-help">{t("Gives sessions evaluate_script, which runs JavaScript in the page.")}</p>}>
         <Switch id="browser-settings-script" className="settings-checkbox" checked={settings.evaluateScript} disabled={busy} onChange={event => void change({ evaluateScript: event.currentTarget.checked })} />
       </Field>
-      {settings.embeddedKeepsSignIns === null ? null : <Field label={t("Keep the sign-ins of the built-in browser")} htmlFor="browser-settings-embedded-sign-ins"
+      {settings.embeddedKeepsSignIns === null ? null : <Field setting="plugins.browser.embedded_keeps_sign_ins" label={t("Keep the sign-ins of the built-in browser")} htmlFor="browser-settings-embedded-sign-ins"
         notice={<p className="settings-field-help">{t(settings.embeddedPrivateOnly
           ? "This macOS cannot keep them apart for each session: the built-in browser starts without sign-ins. That takes macOS 14 or later."
           : "Each session keeps its own cookies and sign-ins when CodeAlta ends. Off, each start begins without them.")}</p>}>
@@ -145,7 +145,7 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
           onChange={event => void change({ embeddedKeepsSignIns: event.currentTarget.checked })} />
       </Field>}
     </Card>
-    <Card className="appearance-settings" aria-labelledby="browser-settings-profiles-title">
+    <Card className="appearance-settings" aria-labelledby="browser-settings-profiles-title" data-setting="plugins.browser.persistent_profiles">
       <h2 id="browser-settings-profiles-title">{t("Persistent profiles")}</h2>
       <p className="settings-field-help">{t("Open a profile to sign in to the sites agents use: the browser opens it with no agent. Close it before sessions browse in it.")}</p>
       {[...new Set(["default", ...settings.persistentProfiles])].map(name => <div key={name} className="browser-settings-profile" data-browser-profile={name}>
@@ -168,14 +168,14 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
     </Card>
     <Card className="appearance-settings" aria-labelledby="browser-settings-user-title">
       <h2 id="browser-settings-user-title">{t("Your own browser")}</h2>
-      <Field label={t("Let sessions ask for your browser")} htmlFor="browser-settings-user"
+      <Field setting="plugins.browser.user_profile_enabled" label={t("Let sessions ask for your browser")} htmlFor="browser-settings-user"
         notice={<p className="settings-field-help">{t("A session asks you first, then for each new site. Chrome and Edge 144 or later need remote debugging turned on at chrome://inspect/#remote-debugging (edge://inspect/#remote-debugging); Firefox is started again on your profile once you close it.")}</p>}>
         <Switch id="browser-settings-user" className="settings-checkbox" checked={settings.user.enabled} disabled={busy} onChange={event => void change({ userProfileEnabled: event.currentTarget.checked })} />
       </Field>
-      <Field label={t("Allowed sites")}>{sites("allowed", settings.user.allowedSites)}</Field>
-      <Field label={t("Blocked sites")}>{sites("blocked", settings.user.blockedSites)}</Field>
+      <Field setting="plugins.browser.allowed_sites" label={t("Allowed sites")}>{sites("allowed", settings.user.allowedSites)}</Field>
+      <Field setting="plugins.browser.blocked_sites" label={t("Blocked sites")}>{sites("blocked", settings.user.blockedSites)}</Field>
     </Card>
-    <Card className="appearance-settings" aria-labelledby="browser-settings-found-title">
+    <Card className="appearance-settings" aria-labelledby="browser-settings-found-title" data-setting="plugins.browser.browsers_found">
       <h2 id="browser-settings-found-title">{t("Browsers found")}</h2>
       {settings.browsers.length === 0
         ? <p className="settings-field-help">{t("No browser was found on this computer.")}</p>

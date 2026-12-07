@@ -22,14 +22,17 @@ type MachinesApi = Pick<typeof machines, "list" | "previewPairing" | "pair" | "f
  * computer is paired with and their state, pairing with another one from the link it shows (Pair another computer… in
  * CodeAlta Desktop, `altanode pair` on a node), and forgetting one.
  */
-export function MachinesSettings({ epoch, api = machines, initialMachine = null }: { epoch: string | null; api?: MachinesApi; initialMachine?: string | null }) {
+export function MachinesSettings({ epoch, api = machines, initialMachine = null, focus = null }: {
+  epoch: string | null; api?: MachinesApi; initialMachine?: string | null; focus?: Readonly<{ id: string | null; ticket: number }> | null;
+}) {
   const { t } = useShellLanguage();
   const { listing, loading, busy, notice, reload, refresh, mutate } = useSettingsEditor(options => api.list({ expectedEpoch: epoch ?? "" }, options), `${epoch}`);
   const [pairing, setPairing] = useState(false);
   // Add a machine…: how it is reached, then its setup.
   const [adding, setAdding] = useState(false);
   // The machine whose page is open, by its id; its row opens it, and so does its name in the Fleet canvas.
-  const [opened, setOpened] = useState<string | null>(initialMachine);
+  const [opened, setOpened] = useState<string | null>(focus?.id ?? initialMachine);
+  useEffect(() => { if (focus) setOpened(focus.id); }, [focus?.ticket]);
   // The table as the person left it to open a machine, and that machine: Back finds both.
   const [tableView, setTableView] = useState<TableView>(machineTableView);
   const [returnedFrom, setReturnedFrom] = useState<string | null>(null);
@@ -66,12 +69,12 @@ export function MachinesSettings({ epoch, api = machines, initialMachine = null 
       <Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!epoch || !listing} onClick={() => setAdding(true)}>{t("Add a machine…")}</Button>
     </>}>
     {!listing ? <SettingsUnavailable loading={loading} icon="remote" title="Machines unavailable" />
-      : listing.machines.length === 0 ? <NonIdealState className="machines-empty" icon={<AppIcon name="remote" size={36} />} title={t("No machine yet.")}
+      : listing.machines.length === 0 ? <div data-setting="machines.list"><NonIdealState className="machines-empty" icon={<AppIcon name="remote" size={36} />} title={t("No machine yet.")}
         description={t("Another computer of yours can run sessions for you: another CodeAlta Desktop, a Mac mini that stays on, a build machine, a cloud server. Pair with a CodeAlta Desktop or a CodeAlta Node from its link, or let CodeAlta install CodeAlta Node over SSH.")}
-        action={<Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!epoch} onClick={() => setAdding(true)}>{t("Add a machine…")}</Button>} />
-      : <><MachineTable machines={listing.machines} busy={busy} onOpen={id => { setReturnedFrom(null); setOpened(id); }} view={tableView} onView={setTableView} returnTo={returnedFrom}
-        onForget={machine => void mutate(async () => api.forget({ expectedEpoch: epoch ?? "", machineId: machine.id }, { timeoutMilliseconds: 30_000 }))} />
-      {receive !== null && <div className="machine-receive">
+        action={<Button intent="primary" icon={<AppIcon name="plus" size={15} />} disabled={!epoch} onClick={() => setAdding(true)}>{t("Add a machine…")}</Button>} /></div>
+      : <><div data-setting="machines.list"><MachineTable machines={listing.machines} busy={busy} onOpen={id => { setReturnedFrom(null); setOpened(id); }} view={tableView} onView={setTableView} returnTo={returnedFrom}
+        onForget={machine => void mutate(async () => api.forget({ expectedEpoch: epoch ?? "", machineId: machine.id }, { timeoutMilliseconds: 30_000 }))} /></div>
+      {receive !== null && <div className="machine-receive" data-setting="machines.receive_moves">
         <Switch checked={receive} disabled={busy} label={t("Receive moved sessions on this computer")}
           onChange={event => { const enabled = event.currentTarget.checked; void api.setReceiveMoves({ expectedEpoch: epoch ?? "", enabled })
             .then(value => { if (value.status === "ok") setReceive(value.receiveMoves); }, () => { }); }} />

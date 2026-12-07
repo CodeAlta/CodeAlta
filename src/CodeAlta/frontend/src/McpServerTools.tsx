@@ -53,7 +53,7 @@ export function McpServerTools({ epoch, projectId, server, api, busy, blocked, o
 
   const listed = server.toolsListedAt && Number.isFinite(Date.parse(server.toolsListedAt))
     ? new Intl.DateTimeFormat(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(server.toolsListedAt)) : null;
-  return <div className="mcp-tools" data-listed={listed !== null}>
+  return <div className="mcp-tools" data-listed={listed !== null} data-setting="mcp.server_tools">
     <div className="mcp-tools-bar">
       <span className="bp6-text-muted" role="status">{listed ? t("Tools listed {time}", { time: listed }) : t("Its tools have not been listed yet.")}</span>
       <Button size="small" loading={testing} disabled={!!blocked || busy} title={blocked ? t(blocked) : undefined} onClick={() => void test()}>{t("Test")}</Button>

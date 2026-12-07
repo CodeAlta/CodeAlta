@@ -39,18 +39,21 @@ export function steppedPlace(labels: readonly Label[], id: string, step: "up" | 
  * another one (or moved with the buttons of its row), and the form of the label selected: its name, icon, color,
  * space, description and projects.
  */
-export function LabelSettings({ hub, spaces, projects, shownId, canEdit }: {
+export function LabelSettings({ hub, spaces, projects, shownId, canEdit, focus = null }: {
   hub: LabelsHub; spaces: readonly Space[];
   /** Every project of the catalog. */
   projects: readonly SpaceProject[];
   /** The space the window shows: a new label goes there, or in every space from the default one. */
   shownId: string;
   canEdit: boolean;
+  /** Switches the tree to Projects or Sessions when Settings opens on a label setting. */
+  focus?: Readonly<{ target: "projects" | "sessions"; ticket: number }> | null;
 }) {
   const { t } = useShellLanguage();
   const state = useSyncExternalStore(hub.subscribe, hub.getSnapshot, hub.getSnapshot);
   // The labels of the maps of the repositories are the team's: they are changed in the map, not here.
-  const [target, setTarget] = useState<"projects" | "sessions">("projects");
+  const [target, setTarget] = useState<"projects" | "sessions">(() => focus?.target ?? "projects");
+  useEffect(() => { if (focus) { setTarget(focus.target); setSelected(null); } }, [focus]);
   // The labels for projects and those for sessions are two trees: the page shows one at a time.
   const labels = ownLabels(state.labels).filter(value => !!value.forSessions === (target === "sessions"));
   const [busy, setBusy] = useState(false);
@@ -95,7 +98,7 @@ export function LabelSettings({ hub, spaces, projects, shownId, canEdit }: {
         initial={{ name: "", icon: "", color: "" }} busy={busy} error={null} onSubmit={look => void create(look)} onCancel={() => setCreating(false)} />}
     </span>}>
     {state.loaded && !state.available ? <p className="bp6-text-muted">{t("Labels need CodeAlta Desktop with its own catalog.")}</p> : <div className="label-board">
-      <Card className="label-tree-card">
+      <Card className="label-tree-card" data-setting={target === "sessions" ? "labels.sessions labels.list" : "labels.list"}>
         <label className="label-space-filter"><span>{t("Labels for")}</span>
           <HTMLSelect value={target} onChange={event => { setTarget(event.currentTarget.value === "sessions" ? "sessions" : "projects"); setSelected(null); }}>
             <option value="projects">{t("Projects")}</option>

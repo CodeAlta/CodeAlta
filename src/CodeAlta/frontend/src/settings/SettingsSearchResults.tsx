@@ -1,9 +1,10 @@
 import { Fragment, type ReactNode } from "react";
 import { Button, NonIdealState } from "@blueprintjs/core";
 import { AppIcon } from "../AppIcon";
+import { CanvasIcon } from "../canvases/CanvasIcon";
 import { translate } from "../localization";
 import { useShellLanguage } from "../shellLanguage";
-import { settingText, type SettingEntry } from "./settingsCatalog";
+import { isBuiltInPluginKey, settingText, type SettingEntry } from "./settingsCatalog";
 import { settingsPageOf } from "./settingsPages";
 import { foldText, groupResults, queryWords, settingPagePath, type SettingsSearchResult } from "./settingsSearch";
 import { editableInPlace, SettingControl } from "./SettingControl";
@@ -92,8 +93,10 @@ export function SettingsSearchResults({ query, result, entries, source, revision
     {pages.length > 0 && <section className="settings-search-group settings-search-pages" aria-label={t("Settings pages")}>
       <header className="settings-search-group-heading"><h2>{t("Settings pages")}</h2></header>
       {pages.map(match => <button key={match.page.id} type="button" className="settings-search-page" onClick={() => onOpen(match.page.id, null)}>
-        <AppIcon name={match.page.icon} size={16} />
-        <span>{highlight(`${translate(locale, match.page.group)} › ${translate(locale, match.page.label)}`, words)}</span>
+        {match.page.dynamic
+          ? <CanvasIcon name={match.page.pluginIcon ?? null} pluginKey={match.page.pluginKey ?? undefined} size={16} />
+          : <AppIcon name={match.page.icon} size={16} />}
+        <span>{highlight(`${translate(locale, match.page.group)} › ${settingText(locale, match.page.label, !match.page.dynamic || isBuiltInPluginKey(match.page.pluginKey))}`, words)}</span>
         <AppIcon name="chevronRight" size={14} />
       </button>)}
     </section>}

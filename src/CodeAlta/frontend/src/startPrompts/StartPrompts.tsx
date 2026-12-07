@@ -168,7 +168,7 @@ export function StartPromptRows({ items, selected, unsaved: copy, onChoose }: {
   const { t } = useShellLanguage();
   if (items.length === 0) return null;
   return <>
-    <h3 className="settings-editor-group">{t("Start prompts")}</h3>
+    <h3 className="settings-editor-group" data-setting="prompts.start">{t("Start prompts")}</h3>
     {items.map(item => { const key = startPromptKey(item);
       return <Card key={key} interactive selected={selected === key} aria-current={selected === key ? "true" : undefined} onClick={() => onChoose(item)}>
         <span className="settings-editor-name"><strong>{label(t, item.id)}</strong><small>{item.source === "builtin" ? item.id : `${item.id}.md`}</small></span>

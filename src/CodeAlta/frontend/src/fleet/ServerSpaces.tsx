@@ -53,7 +53,7 @@ export function ServerSpaces({ epoch, linkId, linked, api = fleetServer, spaces 
 
   if (!list || list.length === 0) return null;
   const missing = spacesToLink(list, shown);
-  return <section className="fleet-server-spaces" aria-label={t("Spaces on this server")}>
+  return <section className="fleet-server-spaces" aria-label={t("Spaces on this server")} data-setting="fleet_server.spaces">
     <div className="fleet-server-spaces-head">
       <AppIcon name="space" size={14} />
       <strong>{t("Spaces on this server")}</strong>
