@@ -83,7 +83,7 @@ public sealed class WebPreviewServer : IAsyncDisposable
     public TimeSpan QuietTime { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>Shows a web app, or the one already shown under the same key again.</summary>
-    /// <param name="key">What tells the app from the others: its machine and its preview.</param>
+    /// <param name="key">What tells the app from the others: its machine and its origin there.</param>
     /// <param name="origin">The origin of the app where it runs, such as <c>http://localhost:5173</c>.</param>
     /// <param name="entry">The path and the query the app starts at, from <c>/</c>.</param>
     /// <param name="source">What asks the app.</param>

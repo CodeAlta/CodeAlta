@@ -62,8 +62,10 @@ internal sealed partial class MachinesService
             if (preview.Kind == WebKind)
             {
                 // A web app has a port of this computer of its own: its address, its origin and its links are those of the app.
+                // The port is the one of the server on its machine, whichever preview shows it: shown again after the machine
+                // restarted, or by another session, the app is at the address a browser already has.
                 if (WebPreviews is not { } web) return new("unavailable", null, null, null);
-                return new("ok", web.Show($"{id}/{preview.Id}", new Uri(preview.Origin!), preview.Entry!, WebSource(host, preview.Id)).AbsoluteUri, preview.Title, null);
+                return new("ok", web.Show($"{id}/{preview.Origin}", new Uri(preview.Origin!), preview.Entry!, WebSource(host, preview.Id)).AbsoluteUri, preview.Title, null);
             }
 
             return new("ok", browser.Show(PreviewSource(host, preview.Id), new(preview.Entry!, preview.Title)).AbsoluteUri, preview.Title, null);
@@ -74,12 +76,13 @@ internal sealed partial class MachinesService
     }
 
     // What a session showed that has a document to start at, the last first: the others are of a folder that is gone, or
-    // changed since. What the machine says is bounded before it is shown or named in a page.
+    // changed since. What the machine says is bounded before it is shown or named in a page, and a kind this computer
+    // does not know how to open (one a newer machine shows) is not offered.
     private static async Task<FleetPreviewInfo[]> ShownAsync(RemoteSessionHost host, string sessionId, CancellationToken cancellationToken)
     {
         var shown = await host.ManageAsync((client, token) => client.ListPreviewsAsync(sessionId, token), changes: false, cancellationToken).ConfigureAwait(false);
         return [.. (shown.Previews ?? []).Where(static preview => preview is { Id: { Length: > 0 and <= 64 }, Entry: { Length: > 0 and <= MaximumLinkLength },
-            Title: { Length: > 0 and <= SessionPreviews.MaximumTitleLength }, Kind: { Length: > 0 and <= 32 } } && (preview.Kind != WebKind || IsWebApp(preview)))];
+            Title: { Length: > 0 and <= SessionPreviews.MaximumTitleLength }, Kind: "artifact" or "document" or WebKind } && (preview.Kind != WebKind || IsWebApp(preview)))];
     }
 
     private const string WebKind = "web";
