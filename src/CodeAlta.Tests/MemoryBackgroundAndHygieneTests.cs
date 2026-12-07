@@ -506,4 +506,26 @@ public sealed class MemoryBackgroundAndHygieneTests
         Assert.AreEqual(2, restoreBatch.SucceededCount);
         Assert.AreEqual(0, (await store.ListAsync(person, MemoryScope.Project, bucket: MemoryBucket.Trash)).Items.Count);
     }
+
+    [TestMethod]
+    public void HygieneDeterministicInspector_DetectsUnbacktickedMissingPathsAndIgnoresUrls()
+    {
+        using var temp = TestTempDirectory.Create();
+        var repo = Path.Combine(temp.Path, "repo");
+        Directory.CreateDirectory(Path.Combine(repo, "src"));
+        File.WriteAllText(Path.Combine(repo, "src", "app.cs"), "class App {}");
+
+        var now = DateTimeOffset.UtcNow;
+        var records = new[]
+        {
+            new MemoryRecord("m1", MemoryScope.Project, null, MemoryBucket.Active, MemoryType.Project, MemoryOrigin.Agent, "Legacy worker", "Notes about polling in src/legacy_worker.cs", "Still references src/legacy_worker.cs and src/app.cs.", now, now, "r1", Path.Combine(temp.Path, "m1.md"), []),
+            new MemoryRecord("m2", MemoryScope.Project, null, MemoryBucket.Active, MemoryType.Reference, MemoryOrigin.Agent, "Dashboard URL", "Check https://metrics.internal/acorn/status.json for p99.", "Live metrics at https://metrics.internal/acorn/status.json.", now, now, "r2", Path.Combine(temp.Path, "m2.md"), []),
+        };
+
+        var findings = MemoryHygienePlanner.InspectDeterministically(records, repo);
+        Assert.IsTrue(findings.TryGetValue("m1", out var m1Hints));
+        CollectionAssert.Contains(m1Hints.ToList(), "missing_path:src/legacy_worker.cs");
+        CollectionAssert.DoesNotContain(m1Hints.ToList(), "missing_path:src/app.cs");
+        Assert.IsFalse(findings.ContainsKey("m2"), "HTTPS URLs must never be flagged as missing repository paths.");
+    }
 }

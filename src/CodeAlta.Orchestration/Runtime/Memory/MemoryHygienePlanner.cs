@@ -28,12 +28,16 @@ public static partial class MemoryHygienePlanner
         "`archive_stale` (flag obsolete or contradicted memories whose referenced files no longer exist), " +
         "`suggest_promotion` (recommend promoting a stable repo-wide rule into AGENTS.md or .alta/rules/). " +
         "Never invent target_ids that were not listed. Never propose deleting user-confirmed memories unless clearly contradicted or obsolete. " +
+        "Pay close attention to `host_checks` hints (such as `missing_path:<path>` or `contains_relative_date_phrase`) and propose `archive_stale` or `normalize_date` when warranted. " +
         "If memories are already clean and healthy, return {\"proposals\":[]}. " +
         "Mark purely mechanical cleanups (`normalize_date`, exact duplicate merges) as `review_tier\":\"routine\"` and judgment calls (`update`, `archive_stale`, `suggest_promotion`) as `review_tier\":\"needs_review\"`. " +
         "Respond ONLY with valid JSON: {\"proposals\":[{\"kind\":\"merge|update|normalize_date|archive_stale|suggest_promotion\",\"target_ids\":[\"id1\"],\"type\":\"user|feedback|project|reference\",\"name\":\"...\",\"description\":\"...\",\"body\":\"...\",\"rationale\":\"short reason\",\"review_tier\":\"routine|needs_review\",\"review_reason\":\"short triage note\"}]}.";
 
     [GeneratedRegex(@"`([A-Za-z0-9_.\-/\\]+?\.[A-Za-z0-9]{1,8})`", RegexOptions.Compiled)]
     private static partial Regex BacktickedPathRegex();
+
+    [GeneratedRegex(@"(?<![:/\\A-Za-z0-9_@])(\.?[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+\.[A-Za-z][A-Za-z0-9]{0,7})(?![A-Za-z0-9_/\-])", RegexOptions.Compiled)]
+    private static partial Regex PlainRelativePathRegex();
 
     [GeneratedRegex(@"\b(yesterday|tomorrow|today|next week|last week|this week|next month|last month|this friday|next friday|this monday|next monday)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex RelativeDateRegex();
@@ -68,9 +72,20 @@ public static partial class MemoryHygienePlanner
 
             if (physicalProjectRoot is not null)
             {
+                var candidatePaths = new HashSet<string>(StringComparer.Ordinal);
                 foreach (Match match in BacktickedPathRegex().Matches(combined))
                 {
-                    var rel = match.Groups[1].Value;
+                    candidatePaths.Add(match.Groups[1].Value);
+                }
+
+                foreach (Match match in PlainRelativePathRegex().Matches(combined))
+                {
+                    if (IsInsideUri(combined, match.Index)) continue;
+                    candidatePaths.Add(match.Groups[1].Value);
+                }
+
+                foreach (var rel in candidatePaths)
+                {
                     if (!rel.Contains('/') && !rel.Contains('\\')) continue;
                     if (rel.StartsWith("http", StringComparison.OrdinalIgnoreCase) || rel.Contains("..", StringComparison.Ordinal)) continue;
                     try
@@ -109,6 +124,18 @@ public static partial class MemoryHygienePlanner
         }
 
         return findings;
+    }
+
+    private static bool IsInsideUri(string text, int matchIndex)
+    {
+        var start = matchIndex;
+        while (start > 0 && !char.IsWhiteSpace(text[start - 1]) && text[start - 1] is not ('(' or '[' or '<' or '"' or '\'' or '`'))
+        {
+            start--;
+        }
+
+        var prefix = text.AsSpan(start, matchIndex - start);
+        return prefix.Contains("://", StringComparison.Ordinal);
     }
 
     /// <summary>Builds the zero-tool prompt describing active memories and deterministic pre-check hints.</summary>
