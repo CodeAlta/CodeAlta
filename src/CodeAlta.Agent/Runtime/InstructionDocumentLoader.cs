@@ -360,13 +360,24 @@ public static class InstructionDocumentLoader
         using (stream)
         {
             // Validate the exact file opened by the OS kernel handle to prevent symlink-swap TOCTOU.
+            // On supported platforms (Windows/Linux/macOS), fail closed when handle path cannot be resolved.
             string openedPhysical;
             try
             {
                 var handlePath = PhysicalPath.PathOf(stream.SafeFileHandle);
-                openedPhysical = !string.IsNullOrWhiteSpace(handlePath)
-                    ? Path.TrimEndingDirectorySeparator(handlePath)
-                    : prePhysical;
+                if (string.IsNullOrWhiteSpace(handlePath))
+                {
+                    if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                    {
+                        return new SafeFileReadResult(SafeFileReadStatus.Unresolvable);
+                    }
+
+                    openedPhysical = prePhysical;
+                }
+                else
+                {
+                    openedPhysical = Path.TrimEndingDirectorySeparator(handlePath);
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -448,7 +459,8 @@ public static class InstructionDocumentLoader
         Func<string, string> displayPathFormatter,
         List<InstructionDocumentDiagnostic> diagnostics,
         List<InstructionSourceReceipt> receipts,
-        InstructionImportState? state = null)
+        InstructionImportState? state = null,
+        string? verifiedPhysicalPath = null)
     {
         ArgumentNullException.ThrowIfNull(filePath);
         ArgumentNullException.ThrowIfNull(content);
@@ -465,16 +477,29 @@ public static class InstructionDocumentLoader
         var resolvedUserConfigRoots = ResolveUserConfigRoots(policy);
         var activeStack = new HashSet<string>(PathComparer);
         var importState = state ?? new InstructionImportState();
-        if (TryResolvePhysical(filePath, out var rootPhysical))
+        string? rootPhysical = verifiedPhysicalPath;
+        if (rootPhysical is null && TryResolvePhysical(filePath, out var resolved))
+        {
+            rootPhysical = resolved;
+        }
+
+        if (rootPhysical is not null)
         {
             activeStack.Add(rootPhysical);
             importState.IncludedPhysicalPaths.Add(rootPhysical);
         }
 
+        // Derive top-level user-file trust from physical provenance (matching recursive imports) so a symlinked
+        // user file pointing into a repo or external path does not grant user-origin import privileges.
+        var effectiveOriginIsUserOwned = originIsUserFile
+            && (rootPhysical is null
+                || (!resolvedAllowedRoots.Any(root => IsPathInside(rootPhysical, root))
+                    && (resolvedUserConfigRoots.Count == 0 || resolvedUserConfigRoots.Any(userRoot => IsPathInside(rootPhysical, userRoot)))));
+
         return ExpandRecursive(
             filePath,
             content,
-            declaringFileIsUserOwned: originIsUserFile,
+            declaringFileIsUserOwned: effectiveOriginIsUserOwned,
             depth: 0,
             policy,
             resolvedAllowedRoots,
@@ -749,12 +774,13 @@ public static class InstructionDocumentLoader
         while (stack.Count > 0 && visited < maxVisitedEntries && matched.Count < maxMatchedFiles)
         {
             var current = stack.Pop();
-            string[] files;
-            string[] subdirs;
+            List<string> files;
+            List<string> subdirs;
             try
             {
-                files = Directory.GetFiles(current);
-                subdirs = Directory.GetDirectories(current);
+                var budget = Math.Max(0, maxVisitedEntries - visited);
+                files = Directory.EnumerateFiles(current).Take(budget).ToList();
+                subdirs = Directory.EnumerateDirectories(current).Take(budget).ToList();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
             {
@@ -762,7 +788,7 @@ public static class InstructionDocumentLoader
                 continue;
             }
 
-            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            files.Sort(StringComparer.OrdinalIgnoreCase);
             foreach (var file in files)
             {
                 if (++visited > maxVisitedEntries || matched.Count >= maxMatchedFiles) break;
@@ -773,8 +799,8 @@ public static class InstructionDocumentLoader
             }
 
             // Push in reverse sorted order so stack pops alphabetically.
-            Array.Sort(subdirs, StringComparer.OrdinalIgnoreCase);
-            for (var i = subdirs.Length - 1; i >= 0; i--)
+            subdirs.Sort(StringComparer.OrdinalIgnoreCase);
+            for (var i = subdirs.Count - 1; i >= 0; i--)
             {
                 if (visited >= maxVisitedEntries) break;
                 var dir = subdirs[i];
@@ -1217,11 +1243,11 @@ public static class InstructionDocumentLoader
         var i = afterOpenRun;
         while (i < text.Length)
         {
-            // CommonMark inline code spans cannot cross a blank line (paragraph break).
+            // CommonMark inline code spans cannot cross a blank line (including whitespace-only blank lines).
             if (text[i] == '\n')
             {
                 var next = i + 1;
-                if (next < text.Length && text[next] == '\r') next++;
+                while (next < text.Length && text[next] is ' ' or '\t' or '\r') next++;
                 if (next < text.Length && text[next] == '\n')
                 {
                     return false;

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Catalog;
+using CodeAlta.Catalog.Memory;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Search;
 using XenoAtom.CommandLine;
@@ -135,9 +136,24 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         var rank = 0;
         var sandbox = await SandboxSearchFilterAsync(context).ConfigureAwait(false);
+        var memoryRuntime = context.Services.Get<SessionRuntimeService>();
+        MemoryPrincipal? memoryPrincipal = null;
+        if (memoryRuntime is not null && response.Hits.Any(static h => h.Kind == SearchKind.Memory))
+        {
+            var (resolvedPrincipal, _, _) = await ResolveMemoryPrincipalAsync(context, memoryRuntime).ConfigureAwait(false);
+            memoryPrincipal = resolvedPrincipal;
+        }
+
         foreach (var hit in response.Hits)
         {
             if (sandbox is not null && !await sandbox(hit).ConfigureAwait(false)) continue;
+            if (hit.Kind == SearchKind.Memory)
+            {
+                if (memoryRuntime is null || memoryPrincipal is null) continue;
+                var live = await memoryRuntime.MemoryStore.ReadByRefAsync(memoryPrincipal, hit.Ref, context.CancellationToken).ConfigureAwait(false);
+                if (live is null) continue;
+            }
+
             WriteCanvasRecord(context, HitRecord(context, hit, ++rank));
         }
 
@@ -393,6 +409,17 @@ internal sealed partial class BuiltInAltaCommandContributor
         var scope = await SearchScopeAsync(context, null, includeCurrent: true).ConfigureAwait(false);
         var shown = await search.ShowAsync(value, around, full, scope.AuthorizedMemoryScopeKeys, context.CancellationToken).ConfigureAwait(false);
         if (shown is null) return NotFound(context, "search.notFound", $"The index holds nothing named '{value}'. Search again: refs change when a journal is rewritten.");
+        // Re-validate memory hits against the live active store & current secret scanner before returning cached text.
+        if (shown.Hit.Kind == SearchKind.Memory)
+        {
+            if (context.Services.Get<SessionRuntimeService>() is not { } memRuntime) return NotFound(context, "search.notFound", $"The index holds nothing named '{value}'.");
+            var (memPrincipal, _, _) = await ResolveMemoryPrincipalAsync(context, memRuntime).ConfigureAwait(false);
+            if (memPrincipal is null || await memRuntime.MemoryStore.ReadByRefAsync(memPrincipal, shown.Hit.Ref, context.CancellationToken).ConfigureAwait(false) is null)
+            {
+                return NotFound(context, "search.notFound", $"The index holds nothing named '{value}' in your space.");
+            }
+        }
+
         // An agent only reads what it may reach: another space's sessions, memories, and skills are refused like a miss.
         if (!await IsVisibleAsync(scope, shown.Hit, await SandboxSearchFilterAsync(context).ConfigureAwait(false)).ConfigureAwait(false)) return NotFound(context, "search.notFound", $"The index holds nothing named '{value}' in your space.");
         var hit = shown.Hit;

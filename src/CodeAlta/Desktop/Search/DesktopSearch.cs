@@ -161,8 +161,8 @@ internal sealed class DesktopSearch : IAsyncDisposable
             },
         };
         var search = new DesktopSearch(host, relay, searchHost, sources, store, indexer, service);
-        host.RuntimeService.ReadKnownSecrets ??= new CodeAlta.Catalog.Secrets.LocalSecretStore(host.CatalogOptions.GlobalRoot).GetSecretValues;
-        host.RuntimeService.MemorySearchProvider = new DesktopMemorySearchProvider(service);
+        host.RuntimeService.ReadKnownSecrets ??= new CodeAlta.Catalog.Secrets.LocalSecretStore(host.CatalogOptions.GlobalRoot).ReadSecretValues;
+        host.RuntimeService.MemorySearchProvider = new DesktopMemorySearchProvider(service, host.RuntimeService.MemoryStore);
         host.RuntimeService.OnMemoryScopeChanged = scopeKey =>
         {
             indexer.Signal("memory:" + scopeKey);

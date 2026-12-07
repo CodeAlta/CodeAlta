@@ -2033,7 +2033,7 @@ public sealed partial class CodeAltaConfigStore
         }
     }
 
-    /// <summary>Reads global CodeAlta Memory settings (<c>[memory]</c>) from the user's configuration file.</summary>
+    /// <summary>Reads global CodeAlta Memory settings (<c>[memory]</c>) from the user's configuration file (fails closed if unreadable).</summary>
     public Memory.MemorySettings LoadGlobalMemorySettings()
     {
         try
@@ -2042,7 +2042,7 @@ public sealed partial class CodeAltaConfigStore
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
         {
-            return Memory.MemorySettings.Default;
+            return Memory.MemorySettings.Default with { Enabled = false };
         }
     }
 
@@ -2061,7 +2061,7 @@ public sealed partial class CodeAltaConfigStore
         });
     }
 
-    /// <summary>Returns whether a project's own <c>.alta/config.toml</c> explicitly disables memory (<c>[memory] enabled = false</c>).</summary>
+    /// <summary>Returns whether a project's own <c>.alta/config.toml</c> explicitly disables memory (<c>[memory] enabled = false</c>) or is unreadable (fail-closed).</summary>
     public bool IsProjectMemoryDisabled(string? projectRoot)
     {
         if (string.IsNullOrWhiteSpace(projectRoot)) return false;
@@ -2071,7 +2071,7 @@ public sealed partial class CodeAltaConfigStore
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
         {
-            return false;
+            return true;
         }
     }
 

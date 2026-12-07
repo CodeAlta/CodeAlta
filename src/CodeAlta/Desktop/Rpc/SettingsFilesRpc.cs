@@ -241,6 +241,10 @@ internal sealed class SettingsFilesService
                 yield return new("pullRequests", Global, null, _pullRequests.GlobalFolder, Folder: true, Owned: true);
                 if (projectRoot is not null) yield return new("pullRequests", Project, null, PullRequestPromptCatalog.ProjectFolder(projectRoot), Folder: true, Owned: true);
                 break;
+            case "memory":
+                yield return new("memory", Global, "root", Path.Combine(global, "memory"), Folder: true, Owned: true);
+                yield return new("memory", Global, "user", Path.Combine(global, "memory", "user"), Folder: true, Owned: true);
+                break;
         }
     }
 

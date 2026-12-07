@@ -1236,6 +1236,7 @@ public sealed class SystemPromptBuilder
         {
             string? content;
             long rawBytes;
+            string? originPhysicalPath = null;
             if (instructionFiles.IsDefaultDiskReader)
             {
                 // Single-open handle-verified read: enforces physical containment for repo entries (within the
@@ -1246,7 +1247,11 @@ public sealed class SystemPromptBuilder
                 if (!entry.IsUserFile)
                 {
                     var entryDir = Path.GetDirectoryName(entry.Path);
-                    if (!string.IsNullOrWhiteSpace(entryDir) && InstructionDocumentLoader.TryResolvePhysical(entryDir, out var physEntryDir))
+                    if (!string.IsNullOrWhiteSpace(entryDir)
+                        && Directory.Exists(entryDir)
+                        && new DirectoryInfo(entryDir) is { LinkTarget: null } entryDirInfo
+                        && !entryDirInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                        && InstructionDocumentLoader.TryResolvePhysical(entryDir, out var physEntryDir))
                     {
                         entryAllowedRoots = [.. resolvedAllowedRepoRoots, physEntryDir];
                     }
@@ -1264,6 +1269,7 @@ public sealed class SystemPromptBuilder
                     maxBytes: InstructionDocumentLoader.MaximumTopLevelInstructionBytes,
                     userCodeAltaRoot: request.UserCodeAltaRoot,
                     checkProtectedPolicy: true);
+                originPhysicalPath = readResult.PhysicalPath;
 
                 switch (readResult.Status)
                 {
@@ -1353,7 +1359,8 @@ public sealed class SystemPromptBuilder
                     FormatPath,
                     loaderDiagnostics,
                     receiptList,
-                    importState);
+                    importState,
+                    verifiedPhysicalPath: originPhysicalPath);
             }
 
             content = content.Trim();

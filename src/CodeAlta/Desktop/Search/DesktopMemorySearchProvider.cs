@@ -14,10 +14,12 @@ internal sealed class DesktopMemorySearchProvider : IMemorySearchProvider
 {
     private static readonly FrozenSet<SearchKind> MemoryKinds = new[] { SearchKind.Memory }.ToFrozenSet();
     private readonly SearchService _search;
+    private readonly MemoryStore _store;
 
-    public DesktopMemorySearchProvider(SearchService search)
+    public DesktopMemorySearchProvider(SearchService search, MemoryStore store)
     {
         _search = search ?? throw new ArgumentNullException(nameof(search));
+        _store = store ?? throw new ArgumentNullException(nameof(store));
     }
 
     public async Task<IReadOnlyList<MemorySearchHit>> SearchAsync(
@@ -85,14 +87,14 @@ internal sealed class DesktopMemorySearchProvider : IMemorySearchProvider
             var memScope = extra.TryGetValue("scope", out var scopeVal) && MemoryTaxonomy.ParseScope(scopeVal) is { } parsedScope
                 ? parsedScope
                 : InferScopeFromKey(scopeKey);
-            var memType = extra.TryGetValue("memoryType", out var typeVal) && MemoryTaxonomy.ParseType(typeVal) is { } parsedType
-                ? parsedType
-                : MemoryType.Project;
-            if (typeFilter is { } wantedType && memType != wantedType) continue;
+            // Re-validate candidate hit against the live active store & current secret scanner so deleted or
+            // newly-quarantined memories can never leak through cached index snippets.
+            var live = await _store.ReadAsync(principal, id, memScope, MemoryBucket.Active, cancellationToken).ConfigureAwait(false);
+            if (live is null) continue;
+            if (typeFilter is { } wantedType && live.Type != wantedType) continue;
 
-            var origin = extra.TryGetValue("origin", out var originVal) ? MemoryTaxonomy.ParseOrigin(originVal) : MemoryOrigin.Agent;
-            var description = extra.TryGetValue("description", out var descVal) ? descVal : string.Empty;
-            results.Add(new MemorySearchHit(id, scopeKey, memScope, memType, origin, hit.Title, description, hit.Snippet, hit.Score));
+            var snippet = live.Body.Length <= 240 ? live.Body : live.Body[..237].TrimEnd() + "...";
+            results.Add(new MemorySearchHit(live.Id, live.ScopeKey, live.Scope, live.Type, live.Origin, live.Name, live.Description, snippet, hit.Score));
         }
 
         return results;

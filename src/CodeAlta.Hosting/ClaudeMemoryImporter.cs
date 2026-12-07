@@ -175,27 +175,51 @@ public static class ClaudeMemoryImporter
             try
             {
                 var info = new FileInfo(file);
-                if (info.LinkTarget is not null)
+                if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 {
                     rejected.Add($"{fileName}: symbolic links are skipped.");
                     continue;
                 }
 
-                var physicalFile = PhysicalPath.Resolve(info.FullName);
-                var prefix = physicalRoot + Path.DirectorySeparatorChar;
-                if (!physicalFile.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                // Single-open handle-verified bounded read: avoids TOCTOU between path validation and file read.
+                byte[] bytes;
+                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.None))
                 {
-                    rejected.Add($"{fileName}: path escapes source directory.");
-                    continue;
+                    var handlePath = PhysicalPath.PathOf(stream.SafeFileHandle);
+                    var prefix = physicalRoot + Path.DirectorySeparatorChar;
+                    if (string.IsNullOrWhiteSpace(handlePath) ||
+                        !handlePath.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                    {
+                        rejected.Add($"{fileName}: path escapes source directory.");
+                        continue;
+                    }
+
+                    using var buffer = new MemoryStream();
+                    var chunk = new byte[4096];
+                    var total = 0;
+                    var tooLarge = false;
+                    int read;
+                    while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+                    {
+                        total += read;
+                        if (total > MemoryStore.MaxFileBytes)
+                        {
+                            tooLarge = true;
+                            break;
+                        }
+
+                        buffer.Write(chunk, 0, read);
+                    }
+
+                    if (tooLarge)
+                    {
+                        rejected.Add($"{fileName}: exceeds {MemoryStore.MaxFileBytes} byte limit.");
+                        continue;
+                    }
+
+                    bytes = buffer.ToArray();
                 }
 
-                if (info.Length > MemoryStore.MaxFileBytes)
-                {
-                    rejected.Add($"{fileName}: exceeds {MemoryStore.MaxFileBytes} byte limit.");
-                    continue;
-                }
-
-                var bytes = File.ReadAllBytes(file);
                 if (SecretTextScanner.ScanBytes(bytes, knownSecrets) is { Count: > 0 } findings)
                 {
                     rejected.Add($"{fileName}: secret scanner matched rule '{findings[0].Rule}'.");

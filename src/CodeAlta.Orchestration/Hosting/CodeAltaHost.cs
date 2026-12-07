@@ -893,7 +893,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
                     : SessionIdentityResolver.None,
                 AskWhenConversationHeld = options.AskWhenConversationHeld,
                 ReadOnlyGlobalState = readOnlyGlobalState,
-                ReadKnownSecrets = new CodeAlta.Catalog.Secrets.LocalSecretStore(catalogOptions.GlobalRoot).GetSecretValues,
+                ReadKnownSecrets = new CodeAlta.Catalog.Secrets.LocalSecretStore(catalogOptions.GlobalRoot).ReadSecretValues,
                 SandboxBackend = options.SandboxBackend,
                 ReservedLocalPorts = ReservedPortsOf(options),
                 SandboxWithheldValues = shellSecrets.Given,
@@ -1142,7 +1142,6 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
     private async ValueTask DisposeModelProvidersAsync()
     {
-        if (MemoryBackground is not null) await MemoryBackground.DisposeAsync().ConfigureAwait(false);
         await ModelProviderInitializationService.DrainAsync().ConfigureAwait(false);
         await ModelProviderRegistry.DisposeAsync().ConfigureAwait(false);
         // The code of the artifacts, which was built with the plugin runtime, stops before the runtime does.
@@ -1201,6 +1200,13 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
     private async ValueTask DisposeCommandsAndRuntimeAsync()
     {
+        // Stop background memory extraction/hygiene first so admitted work cancels before runtime/hub/provider shutdown.
+        if (MemoryBackground is not null)
+        {
+            try { await MemoryBackground.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception) { }
+        }
+
         // Stop any background startup scratchpad cleanup and join its worker so its handles and ownership hold unwind cleanly.
         if (_scratchpadCleanupCts is { } scratchpadCts)
         {

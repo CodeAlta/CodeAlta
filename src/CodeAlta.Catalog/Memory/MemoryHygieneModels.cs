@@ -30,7 +30,8 @@ public sealed record MemoryHygieneProposal(
     MemoryType? ProposedType,
     string Rationale,
     DateTimeOffset CreatedAt,
-    string Status = "pending");
+    string Status = "pending",
+    IReadOnlyDictionary<string, string>? TargetRevisions = null);
 
 /// <summary>Metadata-only audit record for background extraction and hygiene runs.</summary>
 public sealed record MemoryHygieneLogEntry(
@@ -76,9 +77,13 @@ public sealed class MemoryHygieneStore
         ArgumentNullException.ThrowIfNull(principal);
         if (!principal.CanReadScope(scope, scopeIdentifier)) return [];
 
-        var scopeDir = _memoryStore.GetScopeDirectory(scope, scopeIdentifier);
+        if (!_memoryStore.TryGetSafeScopeDirectory(scope, scopeIdentifier, createIfMissing: false, out var scopeDir, out var physicalScopeDir, out _))
+        {
+            return [];
+        }
+
         var path = Path.Combine(scopeDir, ProposalsFileName);
-        if (!File.Exists(path)) return [];
+        if (!File.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir)) return [];
 
         var all = await ReadProposalsInternalAsync(path, cancellationToken).ConfigureAwait(false);
         return includeResolved
@@ -94,19 +99,26 @@ public sealed class MemoryHygieneStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(newProposals);
-        var scopeDir = _memoryStore.GetScopeDirectory(scope, scopeIdentifier);
-        Directory.CreateDirectory(scopeDir);
+        if (!_memoryStore.TryGetSafeScopeDirectory(scope, scopeIdentifier, createIfMissing: true, out var scopeDir, out var physicalScopeDir, out var dirError))
+        {
+            throw new IOException(dirError ?? "Memory scope directory failed safety checks.");
+        }
+
         var path = Path.Combine(scopeDir, ProposalsFileName);
         var lockPath = Path.Combine(scopeDir, ".hygiene.lock");
+        if (!MemoryStore.IsSafeContainedFile(path, physicalScopeDir) || !MemoryStore.IsSafeContainedFile(lockPath, physicalScopeDir))
+        {
+            throw new IOException("Hygiene proposal file path failed containment checks.");
+        }
 
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
-        var existing = File.Exists(path)
+        var existing = File.Exists(path) && MemoryStore.IsSafeContainedFile(path, physicalScopeDir)
             ? await ReadProposalsInternalAsync(path, cancellationToken).ConfigureAwait(false)
             : [];
 
-        // Keep resolved proposals (up to 50) + existing pending ones that don't collide on target ids, then add new ones.
+        // Keep resolved proposals (up to 50) + new pending proposals.
         var keptResolved = existing
             .Where(static p => !string.Equals(p.Status, "pending", StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(static p => p.CreatedAt)
@@ -131,13 +143,21 @@ public sealed class MemoryHygieneStore
     {
         ArgumentNullException.ThrowIfNull(principal);
         if (!principal.IsPerson) return (false, "Only a person can accept a hygiene proposal.");
+        if (principal.EffectiveMode != MemoryMode.ReadWrite) return (false, "Memory is read-only or disabled.");
         if (!principal.CanReadScope(scope, scopeIdentifier)) return (false, "Not authorized for scope.");
 
-        var scopeDir = _memoryStore.GetScopeDirectory(scope, scopeIdentifier);
-        var path = Path.Combine(scopeDir, ProposalsFileName);
-        if (!File.Exists(path)) return (false, $"Proposal '{proposalId}' was not found.");
+        if (!_memoryStore.TryGetSafeScopeDirectory(scope, scopeIdentifier, createIfMissing: false, out var scopeDir, out var physicalScopeDir, out var dirError))
+        {
+            return (false, dirError ?? $"Proposal '{proposalId}' was not found.");
+        }
 
+        var path = Path.Combine(scopeDir, ProposalsFileName);
         var lockPath = Path.Combine(scopeDir, ".hygiene.lock");
+        if (!File.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir) || !MemoryStore.IsSafeContainedFile(lockPath, physicalScopeDir))
+        {
+            return (false, $"Proposal '{proposalId}' was not found.");
+        }
+
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
@@ -151,9 +171,39 @@ public sealed class MemoryHygieneStore
             return (false, $"Proposal '{proposalId}' is already '{proposal.Status}'.");
         }
 
+        // Enforce strict per-kind target counts before mutating anything.
+        var targetCountValid = proposal.Kind switch
+        {
+            MemoryHygieneProposalKind.Merge => proposal.TargetIds.Count >= 2,
+            MemoryHygieneProposalKind.Update or MemoryHygieneProposalKind.NormalizeDate or MemoryHygieneProposalKind.SuggestPromotion => proposal.TargetIds.Count == 1,
+            MemoryHygieneProposalKind.ArchiveStale => proposal.TargetIds.Count >= 1,
+            _ => false,
+        };
+        if (!targetCountValid)
+        {
+            return (false, $"Proposal '{proposalId}' has an invalid target count ({proposal.TargetIds.Count}) for kind '{FormatProposalKind(proposal.Kind)}'.");
+        }
+
+        // Revalidate that every target still exists in Active bucket and matches its proposed revision.
+        foreach (var targetId in proposal.TargetIds)
+        {
+            var current = await _memoryStore.ReadAsync(principal, targetId, scope, MemoryBucket.Active, cancellationToken).ConfigureAwait(false);
+            if (current is null)
+            {
+                return (false, $"Target memory '{targetId}' no longer exists in active scope; re-run hygiene.");
+            }
+
+            if (proposal.TargetRevisions is not null
+                && proposal.TargetRevisions.TryGetValue(targetId, out var expectedRev)
+                && !string.IsNullOrWhiteSpace(expectedRev)
+                && !string.Equals(current.Revision, expectedRev, StringComparison.Ordinal))
+            {
+                return (false, $"Target memory '{targetId}' changed since this proposal was generated; re-run hygiene.");
+            }
+        }
+
         switch (proposal.Kind)
         {
-            case MemoryHygieneProposalKind.Merge:
             case MemoryHygieneProposalKind.Update:
             case MemoryHygieneProposalKind.NormalizeDate:
             {
@@ -164,9 +214,7 @@ public sealed class MemoryHygieneStore
                     return (false, "Proposal is missing required name, description, or body.");
                 }
 
-                var primaryId = proposal.Kind == MemoryHygieneProposalKind.Merge
-                    ? null
-                    : proposal.TargetIds.FirstOrDefault();
+                // Update/NormalizeDate strictly updates the single target in place — NEVER deletes any memories.
                 var saveReq = new MemorySaveRequest(
                     scope,
                     scopeIdentifier,
@@ -174,7 +222,7 @@ public sealed class MemoryHygieneStore
                     proposal.ProposedName,
                     proposal.ProposedDescription,
                     proposal.ProposedBody,
-                    Id: primaryId);
+                    Id: proposal.TargetIds[0]);
 
                 var saved = await _memoryStore.SaveAsync(principal, saveReq, internalOrigin: MemoryOrigin.User, cancellationToken).ConfigureAwait(false);
                 if (!saved.Succeeded || saved.Record is null)
@@ -182,11 +230,41 @@ public sealed class MemoryHygieneStore
                     return (false, saved.ErrorMessage ?? "Failed to apply hygiene update.");
                 }
 
-                // Soft-delete superseded target files into .trash/ (skipping primaryId if updated in place).
+                break;
+            }
+            case MemoryHygieneProposalKind.Merge:
+            {
+                if (string.IsNullOrWhiteSpace(proposal.ProposedName) ||
+                    string.IsNullOrWhiteSpace(proposal.ProposedDescription) ||
+                    string.IsNullOrWhiteSpace(proposal.ProposedBody))
+                {
+                    return (false, "Proposal is missing required name, description, or body.");
+                }
+
+                var saveReq = new MemorySaveRequest(
+                    scope,
+                    scopeIdentifier,
+                    proposal.ProposedType ?? MemoryType.Project,
+                    proposal.ProposedName,
+                    proposal.ProposedDescription,
+                    proposal.ProposedBody,
+                    Id: null);
+
+                var saved = await _memoryStore.SaveAsync(principal, saveReq, internalOrigin: MemoryOrigin.User, cancellationToken).ConfigureAwait(false);
+                if (!saved.Succeeded || saved.Record is null)
+                {
+                    return (false, saved.ErrorMessage ?? "Failed to save merged memory.");
+                }
+
+                // Soft-delete every superseded target file into .trash/ and verify every deletion succeeded.
                 foreach (var targetId in proposal.TargetIds)
                 {
                     if (string.Equals(targetId, saved.Record.Id, StringComparison.OrdinalIgnoreCase)) continue;
-                    await _memoryStore.DeleteAsync(principal, targetId, scope, cancellationToken).ConfigureAwait(false);
+                    var deleted = await _memoryStore.DeleteAsync(principal, targetId, scope, cancellationToken).ConfigureAwait(false);
+                    if (!deleted.Succeeded)
+                    {
+                        return (false, deleted.ErrorMessage ?? $"Failed to archive superseded memory '{targetId}'.");
+                    }
                 }
 
                 break;
@@ -195,7 +273,11 @@ public sealed class MemoryHygieneStore
             {
                 foreach (var targetId in proposal.TargetIds)
                 {
-                    await _memoryStore.DeleteAsync(principal, targetId, scope, cancellationToken).ConfigureAwait(false);
+                    var deleted = await _memoryStore.DeleteAsync(principal, targetId, scope, cancellationToken).ConfigureAwait(false);
+                    if (!deleted.Succeeded)
+                    {
+                        return (false, deleted.ErrorMessage ?? $"Failed to archive stale memory '{targetId}'.");
+                    }
                 }
 
                 break;
@@ -222,19 +304,32 @@ public sealed class MemoryHygieneStore
     {
         ArgumentNullException.ThrowIfNull(principal);
         if (!principal.IsPerson) return (false, "Only a person can reject a hygiene proposal.");
+        if (principal.EffectiveMode != MemoryMode.ReadWrite) return (false, "Memory is read-only or disabled.");
         if (!principal.CanReadScope(scope, scopeIdentifier)) return (false, "Not authorized for scope.");
 
-        var scopeDir = _memoryStore.GetScopeDirectory(scope, scopeIdentifier);
-        var path = Path.Combine(scopeDir, ProposalsFileName);
-        if (!File.Exists(path)) return (false, $"Proposal '{proposalId}' was not found.");
+        if (!_memoryStore.TryGetSafeScopeDirectory(scope, scopeIdentifier, createIfMissing: false, out var scopeDir, out var physicalScopeDir, out var dirError))
+        {
+            return (false, dirError ?? $"Proposal '{proposalId}' was not found.");
+        }
 
+        var path = Path.Combine(scopeDir, ProposalsFileName);
         var lockPath = Path.Combine(scopeDir, ".hygiene.lock");
+        if (!File.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir) || !MemoryStore.IsSafeContainedFile(lockPath, physicalScopeDir))
+        {
+            return (false, $"Proposal '{proposalId}' was not found.");
+        }
+
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var all = (await ReadProposalsInternalAsync(path, cancellationToken).ConfigureAwait(false)).ToList();
         var index = all.FindIndex(p => string.Equals(p.Id, proposalId, StringComparison.Ordinal));
         if (index < 0) return (false, $"Proposal '{proposalId}' was not found.");
+
+        if (!string.Equals(all[index].Status, "pending", StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, $"Proposal '{proposalId}' is already '{all[index].Status}'.");
+        }
 
         all[index] = all[index] with { Status = "rejected" };
         var dto = new HygieneProposalsDocument { Proposals = [.. all.Select(ToDto)] };
@@ -251,16 +346,23 @@ public sealed class MemoryHygieneStore
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        var scopeDir = _memoryStore.GetScopeDirectory(scope, scopeIdentifier);
-        Directory.CreateDirectory(scopeDir);
+        if (!_memoryStore.TryGetSafeScopeDirectory(scope, scopeIdentifier, createIfMissing: true, out var scopeDir, out var physicalScopeDir, out var dirError))
+        {
+            throw new IOException(dirError ?? "Memory scope directory failed safety checks.");
+        }
+
         var path = Path.Combine(scopeDir, LogFileName);
         var lockPath = Path.Combine(scopeDir, ".hygiene.lock");
+        if (!MemoryStore.IsSafeContainedFile(path, physicalScopeDir) || !MemoryStore.IsSafeContainedFile(lockPath, physicalScopeDir))
+        {
+            throw new IOException("Hygiene audit log path failed containment checks.");
+        }
 
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var lines = new List<string>();
-        if (File.Exists(path))
+        if (File.Exists(path) && MemoryStore.IsSafeContainedFile(path, physicalScopeDir))
         {
             try
             {
@@ -293,9 +395,13 @@ public sealed class MemoryHygieneStore
         ArgumentNullException.ThrowIfNull(principal);
         if (!principal.CanReadScope(scope, scopeIdentifier)) return [];
 
-        var scopeDir = _memoryStore.GetScopeDirectory(scope, scopeIdentifier);
+        if (!_memoryStore.TryGetSafeScopeDirectory(scope, scopeIdentifier, createIfMissing: false, out var scopeDir, out var physicalScopeDir, out _))
+        {
+            return [];
+        }
+
         var path = Path.Combine(scopeDir, LogFileName);
-        if (!File.Exists(path)) return [];
+        if (!File.Exists(path) || !MemoryStore.IsSafeContainedFile(path, physicalScopeDir)) return [];
 
         var entries = new List<MemoryHygieneLogEntry>();
         try
@@ -351,13 +457,14 @@ public sealed class MemoryHygieneStore
         Rationale = p.Rationale,
         CreatedAt = p.CreatedAt.ToString("O", CultureInfo.InvariantCulture),
         Status = p.Status,
+        TargetRevisions = p.TargetRevisions is null ? null : new Dictionary<string, string>(p.TargetRevisions, StringComparer.Ordinal),
     };
 
     private static MemoryHygieneProposal FromDto(HygieneProposalDto d) => new(
         d.Id ?? Guid.NewGuid().ToString("N")[..12],
         MemoryTaxonomy.ParseScope(d.Scope) ?? MemoryScope.Project,
         d.ScopeIdentifier,
-        ParseProposalKind(d.Kind),
+        TryParseProposalKind(d.Kind, out var parsedKind) ? parsedKind : MemoryHygieneProposalKind.Update,
         d.TargetIds ?? [],
         d.ProposedName,
         d.ProposedDescription,
@@ -365,7 +472,8 @@ public sealed class MemoryHygieneStore
         MemoryTaxonomy.ParseType(d.ProposedType),
         d.Rationale ?? string.Empty,
         DateTimeOffset.TryParse(d.CreatedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dt) ? dt.ToUniversalTime() : DateTimeOffset.UtcNow,
-        d.Status ?? "pending");
+        d.Status ?? "pending",
+        d.TargetRevisions);
 
     private static HygieneLogEntryDto ToLogDto(MemoryHygieneLogEntry e) => new()
     {
@@ -399,14 +507,38 @@ public sealed class MemoryHygieneStore
         _ => "update",
     };
 
-    public static MemoryHygieneProposalKind ParseProposalKind(string? value) => value?.Trim().ToLowerInvariant() switch
+    public static bool TryParseProposalKind(string? value, out MemoryHygieneProposalKind kind)
     {
-        "merge" => MemoryHygieneProposalKind.Merge,
-        "archive_stale" or "archive-stale" or "archive" => MemoryHygieneProposalKind.ArchiveStale,
-        "normalize_date" or "normalize-date" => MemoryHygieneProposalKind.NormalizeDate,
-        "suggest_promotion" or "suggest-promotion" or "promote" => MemoryHygieneProposalKind.SuggestPromotion,
-        _ => MemoryHygieneProposalKind.Update,
-    };
+        switch (value?.Trim().ToLowerInvariant())
+        {
+            case "merge":
+                kind = MemoryHygieneProposalKind.Merge;
+                return true;
+            case "update":
+                kind = MemoryHygieneProposalKind.Update;
+                return true;
+            case "archive_stale":
+            case "archive-stale":
+            case "archive":
+                kind = MemoryHygieneProposalKind.ArchiveStale;
+                return true;
+            case "normalize_date":
+            case "normalize-date":
+                kind = MemoryHygieneProposalKind.NormalizeDate;
+                return true;
+            case "suggest_promotion":
+            case "suggest-promotion":
+            case "promote":
+                kind = MemoryHygieneProposalKind.SuggestPromotion;
+                return true;
+            default:
+                kind = default;
+                return false;
+        }
+    }
+
+    public static MemoryHygieneProposalKind ParseProposalKind(string? value)
+        => TryParseProposalKind(value, out var kind) ? kind : MemoryHygieneProposalKind.Update;
 }
 
 internal sealed class HygieneProposalsDocument
@@ -452,6 +584,9 @@ internal sealed class HygieneProposalDto
 
     [JsonPropertyName("status")]
     public string? Status { get; set; }
+
+    [JsonPropertyName("target_revisions")]
+    public Dictionary<string, string>? TargetRevisions { get; set; }
 }
 
 internal sealed class HygieneLogEntryDto

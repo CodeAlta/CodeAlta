@@ -46,7 +46,7 @@ internal sealed class DesktopSearchSources
     private IReadOnlyList<SearchDocument>? _commands;
     private IReadOnlyList<SearchDocument> _windowCommands = [];
     private readonly Dictionary<string, FolderSearchSource> _plans = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, FolderSearchSource> _memories = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ISearchSource> _memories = new(StringComparer.Ordinal);
     // The body of each SKILL.md as last read, by path: read again only when its length or its write time changes.
     private readonly Dictionary<string, (long Length, DateTime Written, string Body)> _skillBodies = new(StringComparer.Ordinal);
 
@@ -127,23 +127,57 @@ internal sealed class DesktopSearchSources
         return sources;
     }
 
-    internal static FolderSearchSource MemoryOf(
+    internal static ISearchSource MemoryOf(
         CodeAlta.Catalog.Memory.MemoryStore store,
         CodeAlta.Catalog.Memory.MemoryScope scope,
         string? scopeId,
         string scopeKey,
         string directory)
+        => new MemoryScopeSearchSource(store, scope, scopeId, scopeKey, directory);
+
+    // Dedicated search source that delegates reading directly to MemoryStore.TryReadForIndexing (bounded, handle-verified,
+    // secret-scanned) without pre-reading unbounded files into memory through FolderSearchSource.
+    private sealed class MemoryScopeSearchSource(
+        CodeAlta.Catalog.Memory.MemoryStore store,
+        CodeAlta.Catalog.Memory.MemoryScope scope,
+        string? scopeId,
+        string scopeKey,
+        string directory) : ISearchSource
     {
-        return new FolderSearchSource("memory:" + scopeKey,
-            [(directory, SearchKind.Memory, "memory")],
-            (path, _, _) =>
+        public string Key { get; } = "memory:" + scopeKey;
+        public IReadOnlyList<SearchKind> Kinds { get; } = [SearchKind.Memory];
+
+        public ValueTask<SearchSourceRead?> ReadAsync(string? previousStamp, CancellationToken cancellationToken)
+        {
+            if (!Directory.Exists(directory))
             {
+                return ValueTask.FromResult(previousStamp is "" ? (SearchSourceRead?)null : new SearchSourceRead("", []));
+            }
+
+            var files = new List<string>();
+            var stamp = new StringBuilder();
+            foreach (var file in Directory.EnumerateFiles(directory, "*.md").Order(StringComparer.Ordinal))
+            {
+                var info = new FileInfo(file);
+                if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                if (string.Equals(info.Name, "MEMORY.md", StringComparison.OrdinalIgnoreCase)) continue;
+                stamp.Append(info.Name).Append('|').Append(info.Length).Append('|').Append(info.LastWriteTimeUtc.Ticks).Append(';');
+                files.Add(file);
+            }
+
+            var value = stamp.ToString();
+            if (value == previousStamp) return ValueTask.FromResult<SearchSourceRead?>(null);
+
+            var documents = new List<SearchDocument>(files.Count);
+            foreach (var path in files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 var record = store.TryReadForIndexing(path, scope, scopeId);
-                if (record is null) return null;
+                if (record is null) continue;
                 var body = string.IsNullOrWhiteSpace(record.Description)
                     ? record.Body
                     : record.Description + "\n\n" + record.Body;
-                return new SearchDocument(record.SearchRef, SearchKind.Memory, record.Name, body, record.Modified)
+                documents.Add(new SearchDocument(record.SearchRef, SearchKind.Memory, record.Name, body, record.Modified)
                 {
                     SpaceId = scope == CodeAlta.Catalog.Memory.MemoryScope.Space ? scopeId : null,
                     Extra = Extra(
@@ -156,8 +190,11 @@ internal sealed class DesktopSearchSources
                     EmbeddingTitle = string.IsNullOrWhiteSpace(record.Description)
                         ? record.Name
                         : record.Name + " · " + record.Description,
-                };
-            });
+                });
+            }
+
+            return ValueTask.FromResult<SearchSourceRead?>(new SearchSourceRead(value, documents));
+        }
     }
 
     internal static FolderSearchSource PlansOf(SearchProjectInfo project)

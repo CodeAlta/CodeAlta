@@ -48,12 +48,12 @@ public sealed class MemoryProjectKeyResolver
             return cached;
         }
 
-        var remoteKey = await TryReadRepositoryKeyAsync(canonicalPath, cancellationToken).ConfigureAwait(false);
         var commonGitDir = TryReadCommonGitDir(canonicalPath);
 
-        // Scan existing project memory folders for any matching stored identity so adding/changing a remote never orphans memory.
-        var matchedKey = TryMatchExistingKey(remoteKey, commonGitDir, canonicalPath);
-        var resolvedKey = matchedKey ?? ComputeNewKey(remoteKey, commonGitDir, canonicalPath);
+        // Match ONLY verified local repository identity (common Git directory shared by worktrees/sub-projects,
+        // or canonical enrollment path). Never merge two separate repositories solely because they share a remote URL.
+        var matchedKey = TryMatchExistingKey(commonGitDir, canonicalPath);
+        var resolvedKey = matchedKey ?? ComputeNewKey(commonGitDir, canonicalPath);
 
         _cache[canonicalPath] = resolvedKey;
         return resolvedKey;
@@ -111,7 +111,7 @@ public sealed class MemoryProjectKeyResolver
     /// <summary>Clears the in-memory path cache (useful in tests).</summary>
     public void ClearCache() => _cache.Clear();
 
-    private string? TryMatchExistingKey(string? remoteKey, string? commonGitDir, string canonicalPath)
+    private string? TryMatchExistingKey(string? commonGitDir, string canonicalPath)
     {
         if (!Directory.Exists(_projectsMemoryRoot)) return null;
         try
@@ -122,11 +122,6 @@ public sealed class MemoryProjectKeyResolver
                 if (info.LinkTarget is not null) continue;
                 var identities = ReadIdentities(Path.Combine(dir, IdentitiesFileName));
                 if (identities is null) continue;
-
-                if (remoteKey is not null && identities.RemoteKeys.Contains(remoteKey, StringComparer.Ordinal))
-                {
-                    return info.Name;
-                }
 
                 if (commonGitDir is not null && identities.CommonGitDirs.Contains(commonGitDir, PathComparer))
                 {
@@ -146,12 +141,10 @@ public sealed class MemoryProjectKeyResolver
         return null;
     }
 
-    private static string ComputeNewKey(string? remoteKey, string? commonGitDir, string canonicalPath)
+    private static string ComputeNewKey(string? commonGitDir, string canonicalPath)
     {
-        var seed = remoteKey ?? commonGitDir ?? (OperatingSystem.IsWindows() ? canonicalPath.ToLowerInvariant() : canonicalPath);
-        var labelSource = remoteKey is not null
-            ? remoteKey.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "repo"
-            : Path.GetFileName(canonicalPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var seed = commonGitDir ?? (OperatingSystem.IsWindows() ? canonicalPath.ToLowerInvariant() : canonicalPath);
+        var labelSource = Path.GetFileName(canonicalPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         var slug = SanitizeSlug(labelSource, maxLength: 32);
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(seed)))[..12];
         return $"{slug}-{hash}";

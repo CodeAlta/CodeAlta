@@ -251,6 +251,12 @@ public sealed class MemoryStore
             return new MemorySaveResult(false, null, false, "invalid_id", "Memory id may contain only ASCII letters, digits, '-' and '_' (max 80 characters).");
         }
 
+        if (SecretTextScanner.ScanName(id, knownSecrets) is { Count: > 0 } idFindings)
+        {
+            return new MemorySaveResult(false, null, false, "secret_detected",
+                $"Refused to save memory because its id matched secret rule '{idFindings[0].Rule}'.");
+        }
+
         var filePath = Path.Combine(bucketDir, id + ".md");
         var activeFilePath = Path.Combine(scopeDir, id + ".md");
         if (new FileInfo(filePath).LinkTarget is not null)
@@ -258,12 +264,19 @@ public sealed class MemoryStore
             return new MemorySaveResult(false, null, false, "unsafe_path", "Refused to overwrite a symbolic link.");
         }
 
-        // If updating an existing record, enforce origin protection and optimistic revision check.
+        // If updating an existing record, enforce origin protection and optimistic revision check under the scope lock.
         MemoryRecord? existing = null;
-        if (File.Exists(filePath))
+        var targetExistsOnDisk = File.Exists(filePath);
+        if (targetExistsOnDisk)
         {
             var diags = new List<MemoryDiagnostic>();
             existing = TryReadTopicFile(filePath, PhysicalPath.Resolve(scopeDir), request.Scope, scopeId, targetBucket, knownSecrets, diags);
+            // Non-person callers must NEVER overwrite an existing file whose provenance cannot be verified (quarantined/unreadable).
+            if (existing is null && !principal.IsPerson && targetBucket == MemoryBucket.Active)
+            {
+                return new MemorySaveResult(false, null, false, "unverifiable_existing",
+                    "Cannot overwrite an existing memory file whose provenance could not be verified.");
+            }
         }
         else if (targetBucket == MemoryBucket.Pending && File.Exists(activeFilePath))
         {
@@ -361,6 +374,21 @@ public sealed class MemoryStore
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         if (!File.Exists(existing.FilePath)) return (false, $"Memory '{id}' was already removed.");
+        // Re-verify provenance under the scope lock so a concurrent promotion/edit to User origin cannot be bypassed.
+        var knownSecrets = TryReadKnownSecretsForRead(out var secretProbeFailed);
+        if (secretProbeFailed && !principal.IsPerson) return (false, "Secret store unavailable.");
+        var lockedDiags = new List<MemoryDiagnostic>();
+        var lockedRecord = TryReadTopicFile(existing.FilePath, PhysicalPath.Resolve(scopeDir), existing.Scope, existing.ScopeIdentifier, MemoryBucket.Active, knownSecrets, lockedDiags);
+        if (lockedRecord is not null)
+        {
+            var (stillAllowed, lockedRefusal) = principal.AuthorizeDelete(lockedRecord);
+            if (!stillAllowed) return (false, lockedRefusal);
+        }
+        else if (!principal.IsPerson)
+        {
+            return (false, "Cannot delete a memory whose provenance could not be verified under lock.");
+        }
+
         var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
         var trashPath = Path.Combine(trashDir, $"{stamp}-{existing.Id}.md");
         File.Move(existing.FilePath, trashPath, overwrite: true);
@@ -415,6 +443,7 @@ public sealed class MemoryStore
     {
         ArgumentNullException.ThrowIfNull(principal);
         if (!principal.IsPerson) return (false, "Only a person can reject pending memories.");
+        if (principal.EffectiveMode != MemoryMode.ReadWrite) return (false, "Host or memory scope is read-only.");
         if (!IsValidId(id)) return (false, "Invalid memory id.");
 
         var scopeId = ResolveScopeIdentifier(principal, scope, scopeIdentifier);
@@ -443,6 +472,7 @@ public sealed class MemoryStore
     {
         ArgumentNullException.ThrowIfNull(principal);
         if (!principal.IsPerson) return (false, "Only a person can restore trashed memories.");
+        if (principal.EffectiveMode != MemoryMode.ReadWrite) return (false, "Host or memory scope is read-only.");
         if (!IsValidId(trashFileId)) return (false, "Invalid trash file id.");
 
         var scopeId = ResolveScopeIdentifier(principal, scope, scopeIdentifier);
@@ -480,7 +510,7 @@ public sealed class MemoryStore
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-        if (!principal.IsPerson) return 0;
+        if (!principal.IsPerson || principal.EffectiveMode != MemoryMode.ReadWrite) return 0;
 
         var listed = await ListAsync(principal, bucket: MemoryBucket.Active, cancellationToken: cancellationToken).ConfigureAwait(false);
         var removed = 0;
@@ -690,26 +720,63 @@ public sealed class MemoryStore
         try
         {
             var info = new FileInfo(filePath);
-            if (info.LinkTarget is not null)
+            if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
             {
                 diagnostics.Add(new("symlink_rejected", $"Skipped symbolic link '{info.Name}'.", filePath));
                 return null;
             }
 
-            var physicalFile = PhysicalPath.Resolve(info.FullName);
-            if (!IsPathInside(physicalFile, physicalScopeRoot))
+            var id = Path.GetFileNameWithoutExtension(info.Name);
+            if (!IsValidId(id))
             {
-                diagnostics.Add(new("path_escape", $"Skipped memory file escaping scope folder: '{info.Name}'.", filePath));
+                diagnostics.Add(new("invalid_memory_id", $"Skipped memory '{info.Name}': filename is not a valid memory id.", filePath));
                 return null;
             }
 
-            if (info.Length > MaxFileBytes)
+            if (SecretTextScanner.ScanName(id, knownSecrets) is { Count: > 0 } idFindings)
             {
-                diagnostics.Add(new("oversized_memory", $"Skipped memory '{info.Name}': exceeds {MaxFileBytes} byte limit.", filePath));
+                diagnostics.Add(new("secret_quarantined", $"Quarantined memory '{info.Name}': id matched secret rule '{idFindings[0].Rule}'.", filePath));
                 return null;
             }
 
-            var bytes = File.ReadAllBytes(filePath);
+            // Single-open handle-verified bounded read (no pathname TOCTOU, no unbounded read).
+            byte[] bytes;
+            using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            {
+                var openedPhysical = PhysicalPath.PathOf(stream.SafeFileHandle) ?? PhysicalPath.Resolve(info.FullName);
+                if (string.IsNullOrWhiteSpace(openedPhysical) || !IsPathInside(Path.TrimEndingDirectorySeparator(openedPhysical), physicalScopeRoot))
+                {
+                    diagnostics.Add(new("path_escape", $"Skipped memory file escaping scope folder: '{info.Name}'.", filePath));
+                    return null;
+                }
+
+                if (stream.CanSeek && stream.Length > MaxFileBytes)
+                {
+                    diagnostics.Add(new("oversized_memory", $"Skipped memory '{info.Name}': exceeds {MaxFileBytes} byte limit.", filePath));
+                    return null;
+                }
+
+                using var ms = new MemoryStream();
+                var buffer = new byte[4096];
+                var totalRead = 0;
+                while (true)
+                {
+                    var remaining = (MaxFileBytes + 1) - totalRead;
+                    var read = stream.Read(buffer, 0, Math.Min(buffer.Length, remaining));
+                    if (read == 0) break;
+                    totalRead += read;
+                    if (totalRead > MaxFileBytes)
+                    {
+                        diagnostics.Add(new("oversized_memory", $"Skipped memory '{info.Name}': exceeds {MaxFileBytes} byte limit.", filePath));
+                        return null;
+                    }
+
+                    ms.Write(buffer, 0, read);
+                }
+
+                bytes = ms.ToArray();
+            }
+
             if (SecretTextScanner.ScanBytes(bytes, knownSecrets) is { Count: > 0 } findings)
             {
                 diagnostics.Add(new("secret_quarantined", $"Quarantined memory '{info.Name}': secret scanner matched rule '{findings[0].Rule}'.", filePath));
@@ -723,13 +790,6 @@ public sealed class MemoryStore
                 !frontmatter.TryGetValue("type", out var typeStr) || MemoryTaxonomy.ParseType(typeStr) is not { } type)
             {
                 diagnostics.Add(new("malformed_memory", $"Skipped memory '{info.Name}': missing required frontmatter (name, description, type).", filePath));
-                return null;
-            }
-
-            var id = Path.GetFileNameWithoutExtension(info.Name);
-            if (!IsValidId(id))
-            {
-                diagnostics.Add(new("invalid_memory_id", $"Skipped memory '{info.Name}': filename is not a valid memory id.", filePath));
                 return null;
             }
 
@@ -863,21 +923,35 @@ public sealed class MemoryStore
         error = null;
         try
         {
-            if (Directory.Exists(_memoryRoot) && new DirectoryInfo(_memoryRoot).LinkTarget is not null)
+            if (Directory.Exists(_memoryRoot))
             {
-                error = "Memory root cannot be a symbolic link.";
+                var rootInfo = new DirectoryInfo(_memoryRoot);
+                if (rootInfo.LinkTarget is not null || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    error = "Memory root cannot be a symbolic link.";
+                    return false;
+                }
+            }
+
+            // Check intermediate path components between _memoryRoot and path before creating or descending.
+            var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_memoryRoot));
+            var fullTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            if (HasLinkedAncestorWithin(fullRoot, fullTarget))
+            {
+                error = "Memory scope path contains a symbolic link or reparse point.";
                 return false;
             }
 
-            Directory.CreateDirectory(path);
-            if (new DirectoryInfo(path).LinkTarget is not null)
+            Directory.CreateDirectory(fullTarget);
+            var targetInfo = new DirectoryInfo(fullTarget);
+            if (targetInfo.LinkTarget is not null || targetInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
             {
                 error = "Memory scope folder cannot be a symbolic link.";
                 return false;
             }
 
-            var physicalRoot = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(_memoryRoot));
-            var physicalDir = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(path));
+            var physicalRoot = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(fullRoot));
+            var physicalDir = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(fullTarget));
             if (!IsPathInside(physicalDir, physicalRoot))
             {
                 error = "Memory folder resolved outside the memory root.";
@@ -891,6 +965,113 @@ public sealed class MemoryStore
             error = $"Could not prepare memory folder: {ex.Message}";
             return false;
         }
+    }
+
+    internal bool TryGetSafeScopeDirectory(
+        MemoryScope scope,
+        string? scopeIdentifier,
+        bool createIfMissing,
+        out string scopeDir,
+        out string physicalScopeDir,
+        out string? error)
+    {
+        scopeDir = GetScopeDirectory(scope, scopeIdentifier);
+        physicalScopeDir = string.Empty;
+        error = null;
+        try
+        {
+            if (createIfMissing)
+            {
+                if (!EnsureSafeDirectory(scopeDir, out error)) return false;
+            }
+            else
+            {
+                if (!Directory.Exists(_memoryRoot) || !Directory.Exists(scopeDir))
+                {
+                    return false;
+                }
+
+                var rootInfo = new DirectoryInfo(_memoryRoot);
+                if (rootInfo.LinkTarget is not null || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    error = "Memory root cannot be a symbolic link.";
+                    return false;
+                }
+
+                var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_memoryRoot));
+                var fullScope = Path.TrimEndingDirectorySeparator(Path.GetFullPath(scopeDir));
+                if (HasLinkedAncestorWithin(fullRoot, fullScope))
+                {
+                    error = "Memory scope path contains a symbolic link or reparse point.";
+                    return false;
+                }
+
+                var physicalRoot = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(fullRoot));
+                var physicalCandidate = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(fullScope));
+                if (!IsPathInside(physicalCandidate, physicalRoot))
+                {
+                    error = "Memory folder resolved outside the memory root.";
+                    return false;
+                }
+            }
+
+            physicalScopeDir = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(scopeDir));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            error = $"Could not verify memory folder: {ex.Message}";
+            return false;
+        }
+    }
+
+    internal static bool IsSafeContainedFile(string filePath, string physicalScopeDir)
+    {
+        try
+        {
+            if (File.Exists(filePath))
+            {
+                var info = new FileInfo(filePath);
+                if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    return false;
+                }
+
+                var physicalFile = PhysicalPath.Resolve(filePath);
+                return IsPathInside(physicalFile, physicalScopeDir);
+            }
+
+            var parent = Path.GetDirectoryName(filePath);
+            if (string.IsNullOrWhiteSpace(parent) || !Directory.Exists(parent)) return false;
+            var physicalParent = Path.TrimEndingDirectorySeparator(PhysicalPath.Resolve(parent));
+            return IsPathInside(physicalParent, physicalScopeDir);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasLinkedAncestorWithin(string fullRoot, string fullTarget)
+    {
+        var current = fullTarget;
+        while (!string.IsNullOrEmpty(current) && !string.Equals(current, fullRoot, PathComparison))
+        {
+            if (Directory.Exists(current))
+            {
+                var info = new DirectoryInfo(current);
+                if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                {
+                    return true;
+                }
+            }
+
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, PathComparison)) break;
+            current = parent;
+        }
+
+        return false;
     }
 
     private IReadOnlyCollection<string> TryReadKnownSecretsForRead(out bool failed)

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog.Memory;
 using CodeAlta.Core.Security;
@@ -36,6 +37,119 @@ public static class MemoryTranscriptExtractor
         "If nothing genuinely durable and non-derivable was learned, return {\"memories\":[]}. " +
         "Respond ONLY with valid JSON matching: {\"memories\":[{\"type\":\"user|feedback|project|reference\",\"name\":\"<=80 chars\",\"description\":\"<=160 chars\",\"body\":\"concise markdown\"}]} (at most 5 items).";
 
+    private const string UserMessageEventType = "local.userMessage";
+    private const string AssistantMessageEventType = "local.assistantMessage";
+    private const string CompactionSnapshotEventType = "local.compactionSnapshot";
+    private const string CompactionCheckpointEventType = "local.compactionCheckpoint";
+
+    /// <summary>
+    /// Builds an incremental transcript directly from the append-only session event journal starting after
+    /// <paramref name="lastDurableOffset"/>, excluding compaction checkpoints/snapshots and tool messages,
+    /// keeping ONLY original human text and final (non-tool-call) assistant text, and omitting any message
+    /// containing sensitive material fail-closed.
+    /// </summary>
+    public static (string? Transcript, int NewUserTurns, int NextDurableOffset) BuildIncrementalTranscriptFromJournal(
+        IReadOnlyList<AgentEvent> history,
+        int lastDurableOffset,
+        int minUserTurns,
+        IReadOnlyCollection<string>? knownSecrets = null,
+        int maxChars = DefaultTranscriptBudget)
+    {
+        ArgumentNullException.ThrowIfNull(history);
+        var watermark = Math.Max(0, lastDurableOffset);
+        var durableOffset = 0;
+        var blocks = new List<string>();
+        var newUserTurns = 0;
+
+        foreach (var @event in history)
+        {
+            if (@event is AgentContentDeltaEvent)
+            {
+                continue;
+            }
+
+            durableOffset++;
+            if (durableOffset <= watermark)
+            {
+                continue;
+            }
+
+            if (@event is not AgentRawEvent rawEvent)
+            {
+                continue;
+            }
+
+            // Never treat compaction checkpoints or snapshots as human conversation turns.
+            if (string.Equals(rawEvent.BackendEventType, CompactionCheckpointEventType, StringComparison.Ordinal) ||
+                string.Equals(rawEvent.BackendEventType, CompactionSnapshotEventType, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (string.Equals(rawEvent.BackendEventType, UserMessageEventType, StringComparison.Ordinal))
+            {
+                AgentInput? input;
+                try
+                {
+                    input = rawEvent.Raw.Deserialize(AgentJsonSerializerContext.Default.AgentInput);
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+
+                if (input is null) continue;
+                var textParts = input.Items
+                    .OfType<AgentInputItem.Text>()
+                    .Select(static p => p.Value.Trim())
+                    .Where(static t => t.Length > 0 && !t.StartsWith("<codealta-context>", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (textParts.Count == 0) continue;
+
+                var combined = string.Join("\n", textParts);
+                var sanitized = RedactSensitiveText(combined, knownSecrets);
+                newUserTurns++;
+                blocks.Add($"### User\n{sanitized}");
+                continue;
+            }
+
+            if (string.Equals(rawEvent.BackendEventType, AssistantMessageEventType, StringComparison.Ordinal))
+            {
+                AgentConversationMessage? message;
+                try
+                {
+                    message = rawEvent.Raw.Deserialize(AgentJsonSerializerContext.Default.AgentConversationMessage);
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+
+                if (message is null || message.Role != AgentConversationRole.Assistant) continue;
+                // Only keep final assistant turns (skip intermediate tool-calling turns).
+                if (message.Parts.Any(static p => p is AgentMessagePart.ToolCall)) continue;
+
+                var textParts = message.Parts
+                    .OfType<AgentMessagePart.Text>()
+                    .Select(static p => p.Value.Trim())
+                    .Where(static t => t.Length > 0 && !t.StartsWith("<codealta-context>", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (textParts.Count == 0) continue;
+
+                var combined = string.Join("\n", textParts);
+                var sanitized = RedactSensitiveText(combined, knownSecrets);
+                blocks.Add($"### Assistant\n{sanitized}");
+            }
+        }
+
+        if (newUserTurns < minUserTurns || blocks.Count == 0)
+        {
+            return (null, newUserTurns, durableOffset);
+        }
+
+        return (TrimBlocksToBudget(blocks, maxChars), newUserTurns, durableOffset);
+    }
+
     /// <summary>
     /// Builds an incremental transcript from <paramref name="conversation"/> starting at <paramref name="watermarkMessageIndex"/>,
     /// keeping ONLY user text and final assistant text (never tool calls/outputs), redacting secrets fail-closed.
@@ -66,6 +180,11 @@ public static class MemoryTranscriptExtractor
                 continue;
             }
 
+            if (message.Role == AgentConversationRole.Assistant && message.Parts.Any(static p => p is AgentMessagePart.ToolCall))
+            {
+                continue;
+            }
+
             // Include ONLY plain text parts; never tool calls, tool results, URIs, or binary data.
             var textParts = message.Parts
                 .OfType<AgentMessagePart.Text>()
@@ -90,6 +209,11 @@ public static class MemoryTranscriptExtractor
             return (null, newUserTurns, nextWatermark);
         }
 
+        return (TrimBlocksToBudget(blocks, maxChars), newUserTurns, nextWatermark);
+    }
+
+    private static string TrimBlocksToBudget(List<string> blocks, int maxChars)
+    {
         // Keep the latest blocks within the character budget.
         var kept = new List<string>();
         var totalChars = 0;
@@ -112,7 +236,7 @@ public static class MemoryTranscriptExtractor
         }
 
         kept.Reverse();
-        return (string.Join("\n\n", kept), newUserTurns, nextWatermark);
+        return string.Join("\n\n", kept);
     }
 
     /// <summary>Builds the user prompt sent to the zero-tool extractor model.</summary>
@@ -195,31 +319,9 @@ public static class MemoryTranscriptExtractor
     {
         var findings = SecretTextScanner.ScanText(text, knownSecrets ?? []);
         if (findings.Count == 0) return text;
-        if (findings.Any(static f => string.Equals(f.Rule, SecretTextScanner.ScanIncompleteRule, StringComparison.Ordinal)))
-        {
-            return "[redacted: secret scan incomplete]";
-        }
-
-        // Redact matched spans from end to start so indices stay valid.
-        var sb = new StringBuilder(text);
-        var spans = findings
-            .Where(static f => f.Index >= 0 && f.Length > 0)
-            .OrderByDescending(static f => f.Index)
-            .ToList();
-        if (spans.Count == 0) return "[redacted: potential secret]";
-
-        var lastStart = int.MaxValue;
-        foreach (var finding in spans)
-        {
-            var start = Math.Min(finding.Index, sb.Length);
-            var end = Math.Min(finding.Index + finding.Length, Math.Min(sb.Length, lastStart));
-            if (end <= start) continue;
-            sb.Remove(start, end - start);
-            sb.Insert(start, "[REDACTED]");
-            lastStart = start;
-        }
-
-        return sb.ToString();
+        // Fail closed: omit the entire message on any secret finding so repeated tokens on one line,
+        // multiline PEM private keys, or scan-incomplete documents can never leak into outgoing prompts.
+        return "[omitted: message contained sensitive material]";
     }
 
     internal static string? ExtractJsonObject(string raw)

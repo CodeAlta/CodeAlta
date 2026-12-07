@@ -45,6 +45,8 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
     private readonly ConcurrentDictionary<string, DateTimeOffset> _quotaCooldowns = new(StringComparer.OrdinalIgnoreCase);
     private readonly FilePathLocks _stateLocks = new();
     private readonly bool _isPrimaryInstance;
+    private readonly CancellationTokenSource _disposeCts = new();
+    private volatile bool _disposed;
     private CancellationTokenSource? _loopCts;
     private Task? _loopTask;
 
@@ -72,10 +74,32 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
     /// <summary>Starts the opt-in background timer loop (no-op on secondary or read-only instances).</summary>
     public void Start()
     {
-        if (!_isPrimaryInstance || _runtime.ReadOnlyGlobalState) return;
+        if (_disposed || !_isPrimaryInstance || _runtime.ReadOnlyGlobalState) return;
         if (_loopCts is not null) return;
-        _loopCts = new CancellationTokenSource();
+        _loopCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
         _loopTask = RunLoopAsync(_loopCts.Token);
+    }
+
+    /// <summary>Runs one background sweep pass (extraction and/or automatic consolidation) immediately.</summary>
+    internal async Task SweepOnceAsync(CancellationToken cancellationToken = default)
+    {
+        if (_disposed || _runtime.ReadOnlyGlobalState) return;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        var settings = _runtime.ConfigStore.LoadGlobalMemorySettings();
+        if (!settings.Enabled || (!settings.AutoExtract && !settings.AutoConsolidate))
+        {
+            return;
+        }
+
+        if (settings.AutoExtract)
+        {
+            await SweepIdleSessionsForExtractionAsync(settings, linked.Token).ConfigureAwait(false);
+        }
+
+        if (settings.AutoConsolidate)
+        {
+            await SweepScopesForConsolidationAsync(settings, linked.Token).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Runs zero-tool incremental extraction for one eligible session, saving candidates to <c>pending/</c>.</summary>
@@ -86,6 +110,14 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        if (_disposed)
+        {
+            return new(false, "skipped", "Background memory service is shutting down.");
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        cancellationToken = linked.Token;
+
         if (_runtime.ReadOnlyGlobalState)
         {
             return new(false, "skipped", "Host is running with read-only global state.");
@@ -134,13 +166,15 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
             return new(false, "skipped", "Session has no stored history.");
         }
 
-        var conversation = AgentSession.ReadConversation(history);
         var localState = await _runtime.ReadSessionLocalStateForMemoryAsync(session, cancellationToken).ConfigureAwait(false);
         var watermark = localState?.LastExtractedMessageCount ?? 0;
-        var knownSecrets = _runtime.ReadKnownSecrets?.Invoke();
+        if (!TryReadKnownSecretsFailClosed(out var knownSecrets))
+        {
+            return new(false, "skipped", "Known secret store is unavailable; extraction skipped fail-closed.");
+        }
 
-        var (transcript, newUserTurns, nextWatermark) = MemoryTranscriptExtractor.BuildIncrementalTranscript(
-            conversation,
+        var (transcript, newUserTurns, nextWatermark) = MemoryTranscriptExtractor.BuildIncrementalTranscriptFromJournal(
+            history,
             watermark,
             settings.ExtractMinTurns,
             knownSecrets);
@@ -153,6 +187,7 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
             session.SpaceId,
             project?.Id ?? session.ProjectRef,
             session.ResolvedProviderKey,
+            requireLocalSourceCheck: true,
             settings,
             cancellationToken).ConfigureAwait(false);
         if (choice is null)
@@ -183,22 +218,24 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
                 folder,
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (IsQuotaError(ex))
+        catch (Exception ex) when (TryGetQuotaCooldownUntil(ex, _timeProvider.GetUtcNow(), out var cooldownUntil))
         {
-            _quotaCooldowns[choice.ProviderKey] = _timeProvider.GetUtcNow() + QuotaCooldownDuration;
+            _quotaCooldowns[choice.ProviderKey] = cooldownUntil;
             await _hygieneStore.AppendLogAsync(MemoryScope.Project, principal.ProjectKey,
                 new(_timeProvider.GetUtcNow(), "extract", MemoryTaxonomy.ScopeKey(MemoryScope.Project, principal.ProjectKey),
-                    "quota_cooldown", $"Provider '{choice.ProviderKey}' hit quota; cooling down for 1 hour.", session.SessionId),
+                    "quota_cooldown", $"Provider '{choice.ProviderKey}' rate/quota limited; cooling down until {cooldownUntil:HH:mm} UTC.", session.SessionId),
                 cancellationToken).ConfigureAwait(false);
-            return new(false, "quota_cooldown", $"Provider '{choice.ProviderKey}' returned quota exhausted.");
+            return new(false, "quota_cooldown", $"Provider '{choice.ProviderKey}' returned quota/rate limit.");
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or NotSupportedException or KeyNotFoundException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or NotSupportedException or KeyNotFoundException or HttpRequestException)
         {
+            var code = ClassifySafeErrorCode(ex);
+            var safeSummary = $"Background extraction failed ({code}).";
             await _hygieneStore.AppendLogAsync(MemoryScope.Project, principal.ProjectKey,
                 new(_timeProvider.GetUtcNow(), "extract", MemoryTaxonomy.ScopeKey(MemoryScope.Project, principal.ProjectKey),
-                    "error", ex.Message, session.SessionId),
+                    code, safeSummary, session.SessionId),
                 cancellationToken).ConfigureAwait(false);
-            return new(false, "error", ex.Message);
+            return new(false, code, safeSummary);
         }
 
         var candidates = MemoryTranscriptExtractor.ParseExtractionResponse(response, knownSecrets);
@@ -246,6 +283,14 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(principal);
+        if (_disposed)
+        {
+            return new(false, "skipped", "Background memory service is shutting down.");
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        cancellationToken = linked.Token;
+
         if (_runtime.ReadOnlyGlobalState)
         {
             return new(false, "skipped", "Host is running with read-only global state.");
@@ -274,10 +319,21 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
             return new(false, "skipped", "Fewer than 2 active memories in scope; nothing to consolidate.");
         }
 
-        var (choice, resolveError) = await ResolveQuickModelAsync(spaceId ?? principal.SpaceId, projectId, sessionProviderKey: null, settings, cancellationToken).ConfigureAwait(false);
+        var (choice, resolveError) = await ResolveQuickModelAsync(
+            spaceId ?? principal.SpaceId,
+            projectId,
+            sessionProviderKey: null,
+            requireLocalSourceCheck: false,
+            settings,
+            cancellationToken).ConfigureAwait(false);
         if (choice is null)
         {
             return new(false, "skipped", resolveError ?? "No eligible quick-tier model available in this Space.");
+        }
+
+        if (!TryReadKnownSecretsFailClosed(out var knownSecrets))
+        {
+            return new(false, "skipped", "Known secret store is unavailable; hygiene consolidation skipped fail-closed.");
         }
 
         if (!isManualTrigger && !await TryReserveDailyBudgetAsync(settings.MaxBackgroundRunsPerDay, cancellationToken).ConfigureAwait(false))
@@ -303,31 +359,34 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
                 scope == MemoryScope.Project ? projectRoot : null,
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (IsQuotaError(ex))
+        catch (Exception ex) when (TryGetQuotaCooldownUntil(ex, _timeProvider.GetUtcNow(), out var cooldownUntil))
         {
-            _quotaCooldowns[choice.ProviderKey] = _timeProvider.GetUtcNow() + QuotaCooldownDuration;
+            _quotaCooldowns[choice.ProviderKey] = cooldownUntil;
             await _hygieneStore.AppendLogAsync(scope, resolvedScopeId,
                 new(_timeProvider.GetUtcNow(), "consolidate", scopeKey, "quota_cooldown",
-                    $"Provider '{choice.ProviderKey}' hit quota; cooling down for 1 hour."),
+                    $"Provider '{choice.ProviderKey}' rate/quota limited; cooling down until {cooldownUntil:HH:mm} UTC."),
                 cancellationToken).ConfigureAwait(false);
-            return new(false, "quota_cooldown", $"Provider '{choice.ProviderKey}' returned quota exhausted.");
+            return new(false, "quota_cooldown", $"Provider '{choice.ProviderKey}' returned quota/rate limit.");
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or NotSupportedException or KeyNotFoundException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or NotSupportedException or KeyNotFoundException or HttpRequestException)
         {
+            var code = ClassifySafeErrorCode(ex);
+            var safeSummary = $"Hygiene consolidation failed ({code}).";
             await _hygieneStore.AppendLogAsync(scope, resolvedScopeId,
-                new(_timeProvider.GetUtcNow(), "consolidate", scopeKey, "error", ex.Message),
+                new(_timeProvider.GetUtcNow(), "consolidate", scopeKey, code, safeSummary),
                 cancellationToken).ConfigureAwait(false);
-            return new(false, "error", ex.Message);
+            return new(false, code, safeSummary);
         }
 
         var activeById = listed.Items.ToDictionary(static r => r.Id, StringComparer.Ordinal);
-        var knownSecrets = _runtime.ReadKnownSecrets?.Invoke();
         var proposals = MemoryHygienePlanner.ParseHygieneResponse(response, scope, resolvedScopeId, activeById, knownSecrets);
 
         if (proposals.Count > 0)
         {
             await _hygieneStore.SaveProposalsAsync(scope, resolvedScopeId, proposals, cancellationToken).ConfigureAwait(false);
         }
+
+        await RecordScopeConsolidatedAsync(scopeKey, cancellationToken).ConfigureAwait(false);
 
         var summary = proposals.Count == 0
             ? $"Reviewed {listed.Items.Count} memories; all look clean and up to date."
@@ -343,6 +402,7 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         string? spaceId,
         string? projectId,
         string? sessionProviderKey,
+        bool requireLocalSourceCheck,
         MemorySettings settings,
         CancellationToken cancellationToken)
     {
@@ -364,25 +424,66 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
             return (null, $"Provider '{choice.ProviderKey}' is in quota cooldown until {until:HH:mm} UTC.");
         }
 
-        // Cross-provider local->cloud privacy guard: never send a local-provider session's conversation to a cloud quick model
-        // unless the user explicitly opted into allow_cross_provider_background = true.
-        if (!string.IsNullOrWhiteSpace(sessionProviderKey) && !settings.AllowCrossProviderBackground)
+        // Cross-provider local->cloud privacy guard (fail-closed):
+        // - For extraction: if the source provider is local OR unknown (missing definition/key), require a trusted local destination.
+        // - For consolidation (scope-level): if any configured provider is local, memories in the scope may originate from local sessions,
+        //   so require a trusted local destination unless allow_cross_provider_background is explicitly enabled.
+        if (!settings.AllowCrossProviderBackground)
         {
             var definitions = _runtime.ConfigStore.LoadGlobalProviderDefinitions(includeDisabled: true);
-            var sourceDef = definitions.FirstOrDefault(d => string.Equals(d.ProviderKey, sessionProviderKey, StringComparison.OrdinalIgnoreCase));
             var targetDef = definitions.FirstOrDefault(d => string.Equals(d.ProviderKey, choice.ProviderKey, StringComparison.OrdinalIgnoreCase));
-            if (IsLocalProvider(sourceDef) && !IsLocalProvider(targetDef))
+            var targetIsTrustedLocal = IsTrustedLocalDestination(targetDef);
+            if (!targetIsTrustedLocal)
             {
-                return (null, $"Blocked cross-provider background call from local provider '{sessionProviderKey}' to cloud provider '{choice.ProviderKey}'. Enable [memory] allow_cross_provider_background to permit.");
+                if (requireLocalSourceCheck)
+                {
+                    var sourceDef = string.IsNullOrWhiteSpace(sessionProviderKey)
+                        ? null
+                        : definitions.FirstOrDefault(d => string.Equals(d.ProviderKey, sessionProviderKey, StringComparison.OrdinalIgnoreCase));
+                    if (MayBeLocalSource(sourceDef))
+                    {
+                        var srcLabel = string.IsNullOrWhiteSpace(sessionProviderKey) ? "unknown" : sessionProviderKey;
+                        return (null, $"Blocked cross-provider background call from local/unknown provider '{srcLabel}' to non-local provider '{choice.ProviderKey}'. Enable [memory] allow_cross_provider_background to permit.");
+                    }
+                }
+                else
+                {
+                    // Hygiene consolidation: fail closed if any local provider is configured (memories may include local-session facts).
+                    if (definitions.Any(MayBeLocalSource))
+                    {
+                        return (null, $"Blocked cross-provider hygiene consolidation to non-local provider '{choice.ProviderKey}' while local providers are configured. Enable [memory] allow_cross_provider_background to permit.");
+                    }
+                }
             }
         }
 
         return (choice, null);
     }
 
-    private static bool IsLocalProvider(CodeAltaProviderDocument? definition)
+    private static bool IsTrustedLocalDestination(CodeAltaProviderDocument? definition)
     {
         if (definition is null) return false;
+        // A configured ApiUrl MUST be loopback to qualify as a trusted local destination (even for llama-cpp/ollama).
+        if (!string.IsNullOrWhiteSpace(definition.ApiUrl))
+        {
+            return Uri.TryCreate(definition.ApiUrl, UriKind.Absolute, out var uri) && uri.IsLoopback;
+        }
+
+        // Fleet/remote model server without explicit loopback URI is not guaranteed to be local to this machine.
+        if (!string.IsNullOrWhiteSpace(definition.Server))
+        {
+            return false;
+        }
+
+        // Ollama defaults to 127.0.0.1:11434 when ApiUrl is omitted.
+        return string.Equals(definition.ProviderType, "ollama", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool MayBeLocalSource(CodeAltaProviderDocument? definition)
+    {
+        // Fail closed when source provider provenance is unknown.
+        if (definition is null) return true;
+        if (IsTrustedLocalDestination(definition)) return true;
         if (string.Equals(definition.ProviderType, "llama-cpp", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(definition.ProviderType, "llama", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(definition.ProviderType, "ollama", StringComparison.OrdinalIgnoreCase))
@@ -390,14 +491,22 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
             return true;
         }
 
-        if (!string.IsNullOrWhiteSpace(definition.ApiUrl) &&
-            Uri.TryCreate(definition.ApiUrl, UriKind.Absolute, out var uri) &&
-            uri.IsLoopback)
+        return !string.IsNullOrWhiteSpace(definition.Server);
+    }
+
+    private bool TryReadKnownSecretsFailClosed(out IReadOnlyCollection<string> knownSecrets)
+    {
+        knownSecrets = [];
+        if (_runtime.ReadKnownSecrets is null) return true;
+        try
         {
+            knownSecrets = _runtime.ReadKnownSecrets();
             return true;
         }
-
-        return false;
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
     }
 
     private async Task<bool> TryReserveDailyBudgetAsync(int maxRunsPerDay, CancellationToken cancellationToken)
@@ -419,13 +528,24 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
             {
                 var raw = await File.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false);
                 var loaded = JsonSerializer.Deserialize(raw, MemoryBackgroundJsonContext.Default.BackgroundRunStateDto);
-                if (loaded is not null && string.Equals(loaded.UtcDate, today, StringComparison.Ordinal))
+                if (loaded is null || string.IsNullOrWhiteSpace(loaded.UtcDate) || loaded.RunsToday < 0)
+                {
+                    // Fail closed on corrupted/malformed counter state so daily caps cannot be bypassed.
+                    return false;
+                }
+
+                if (string.Equals(loaded.UtcDate, today, StringComparison.Ordinal))
                 {
                     state = loaded;
+                }
+                else
+                {
+                    state.LastConsolidatedUtc = loaded.LastConsolidatedUtc;
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or JsonException)
             {
+                return false;
             }
         }
 
@@ -440,6 +560,62 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         return true;
     }
 
+    private async Task<DateTimeOffset?> ReadLastConsolidatedUtcAsync(string scopeKey, CancellationToken cancellationToken)
+    {
+        var root = _runtime.MemoryStore.MemoryRoot;
+        var statePath = Path.Combine(root, BackgroundStateFileName);
+        if (!File.Exists(statePath)) return null;
+        try
+        {
+            var raw = await File.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false);
+            var loaded = JsonSerializer.Deserialize(raw, MemoryBackgroundJsonContext.Default.BackgroundRunStateDto);
+            if (loaded?.LastConsolidatedUtc is not null &&
+                loaded.LastConsolidatedUtc.TryGetValue(scopeKey, out var iso) &&
+                DateTimeOffset.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed))
+            {
+                return parsed.ToUniversalTime();
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or JsonException)
+        {
+        }
+
+        return null;
+    }
+
+    private async Task RecordScopeConsolidatedAsync(string scopeKey, CancellationToken cancellationToken)
+    {
+        var root = _runtime.MemoryStore.MemoryRoot;
+        Directory.CreateDirectory(root);
+        var statePath = Path.Combine(root, BackgroundStateFileName);
+        var lockPath = Path.Combine(root, ".background.lock");
+        using var processLock = await _stateLocks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
+        await using var fileLock = await LockFile.AcquireAsync(lockPath, TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false);
+
+        var now = _timeProvider.GetUtcNow();
+        var today = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        BackgroundRunStateDto state = new() { UtcDate = today, RunsToday = 0 };
+        if (File.Exists(statePath))
+        {
+            try
+            {
+                var raw = await File.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false);
+                var loaded = JsonSerializer.Deserialize(raw, MemoryBackgroundJsonContext.Default.BackgroundRunStateDto);
+                if (loaded is not null) state = loaded;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException or JsonException)
+            {
+                return;
+            }
+        }
+
+        state.UtcDate ??= today;
+        state.LastConsolidatedUtc ??= new Dictionary<string, string>(StringComparer.Ordinal);
+        state.LastConsolidatedUtc[scopeKey] = now.ToString("O", CultureInfo.InvariantCulture);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(state, MemoryBackgroundJsonContext.Default.BackgroundRunStateDto);
+        await SafeFile.WritePrivateBytesAsync(statePath, bytes, hideOnWindows: false, cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task RunLoopAsync(CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(BackgroundSweepInterval, _timeProvider);
@@ -447,17 +623,7 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         {
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
             {
-                var settings = _runtime.ConfigStore.LoadGlobalMemorySettings();
-                if (!settings.Enabled || (!settings.AutoExtract && !settings.AutoConsolidate))
-                {
-                    continue;
-                }
-
-                // Sweep runs lazily and never throws unhandled exceptions out of the background loop.
-                if (settings.AutoExtract)
-                {
-                    await SweepIdleSessionsForExtractionAsync(settings, cancellationToken).ConfigureAwait(false);
-                }
+                await SweepOnceAsync(cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -482,26 +648,143 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
         }
     }
 
-    private static bool IsQuotaError(Exception ex)
+    private async Task SweepScopesForConsolidationAsync(MemorySettings settings, CancellationToken cancellationToken)
     {
-        var msg = ex.Message ?? string.Empty;
-        return msg.Contains("quota", StringComparison.OrdinalIgnoreCase)
-               || msg.Contains("rate limit", StringComparison.OrdinalIgnoreCase)
-               || msg.Contains("429", StringComparison.Ordinal);
+        try
+        {
+            var now = _timeProvider.GetUtcNow();
+            var minInterval = TimeSpan.FromHours(Math.Max(1, settings.ConsolidateMinHours));
+            var minSessions = Math.Max(1, settings.ConsolidateMinSessions);
+            var recentSessions = await _runtime.ListRecentRootSessionsForMemoryAsync(cancellationToken).ConfigureAwait(false);
+
+            foreach (var (scope, scopeId, scopeKey, _) in _runtime.MemoryStore.EnumerateExistingScopes())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var lastRun = await ReadLastConsolidatedUtcAsync(scopeKey, cancellationToken).ConfigureAwait(false);
+                if (lastRun is not null && now - lastRun.Value < minInterval)
+                {
+                    continue;
+                }
+
+                // Count sessions touching this scope since the last consolidation (or overall if never consolidated).
+                var cutoff = lastRun ?? DateTimeOffset.MinValue;
+                ProjectDescriptor? matchedProject = null;
+                string? matchedSpaceId = scope == MemoryScope.Space ? scopeId : null;
+                var qualifyingSessions = 0;
+
+                foreach (var (session, project) in recentSessions)
+                {
+                    if (session.LastActiveAt <= cutoff) continue;
+                    if (scope == MemoryScope.User)
+                    {
+                        qualifyingSessions++;
+                    }
+                    else if (scope == MemoryScope.Space && string.Equals(session.SpaceId ?? SpaceDescriptor.DefaultId, scopeId, StringComparison.Ordinal))
+                    {
+                        qualifyingSessions++;
+                    }
+                    else if (scope == MemoryScope.Project)
+                    {
+                        var projectPath = project?.ProjectPath ?? session.WorkingDirectory;
+                        if (!string.IsNullOrWhiteSpace(projectPath))
+                        {
+                            var key = await _runtime.MemoryStore.ProjectKeys.ResolveAsync(projectPath, cancellationToken).ConfigureAwait(false);
+                            if (string.Equals(key, scopeId, StringComparison.Ordinal))
+                            {
+                                qualifyingSessions++;
+                                matchedProject ??= project;
+                                matchedSpaceId ??= session.SpaceId;
+                            }
+                        }
+                    }
+                }
+
+                if (qualifyingSessions < minSessions)
+                {
+                    continue;
+                }
+
+                var principal = new MemoryPrincipal
+                {
+                    IsPerson = true,
+                    Mode = MemoryMode.ReadOnly,
+                    MemoryEnabled = settings.Enabled,
+                    SpaceId = matchedSpaceId ?? SpaceDescriptor.DefaultId,
+                    ProjectKey = scope == MemoryScope.Project ? scopeId : null,
+                };
+
+                var result = await ConsolidateScopeAsync(
+                    principal,
+                    scope,
+                    scopeId,
+                    matchedSpaceId ?? SpaceDescriptor.DefaultId,
+                    matchedProject?.Id,
+                    matchedProject?.ProjectPath,
+                    isManualTrigger: false,
+                    cancellationToken).ConfigureAwait(false);
+                if (result.Outcome is "daily_cap" or "quota_cooldown") break;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
+        {
+        }
     }
+
+    private static bool TryGetQuotaCooldownUntil(Exception ex, DateTimeOffset now, out DateTimeOffset until)
+    {
+        until = default;
+        var failure = AgentFailureClassifier.Classify(ex);
+        if (failure is not { Kind: AgentFailureKind.QuotaExhausted or AgentFailureKind.RateLimited })
+        {
+            return false;
+        }
+
+        if (failure.ResetsAt is { } resetsAt && resetsAt > now)
+        {
+            until = resetsAt;
+            return true;
+        }
+
+        if (failure.RetryAfterSeconds is > 0 and var retrySeconds)
+        {
+            until = now + TimeSpan.FromSeconds(retrySeconds);
+            return true;
+        }
+
+        until = now + QuotaCooldownDuration;
+        return true;
+    }
+
+    private static string ClassifySafeErrorCode(Exception ex) => ex switch
+    {
+        HttpRequestException => "provider_http_error",
+        IOException => "provider_io_error",
+        KeyNotFoundException => "provider_not_found",
+        NotSupportedException => "provider_not_supported",
+        InvalidOperationException => "provider_invalid_operation",
+        _ => "provider_error",
+    };
 
     public async ValueTask DisposeAsync()
     {
-        if (_loopCts is null) return;
-        await _loopCts.CancelAsync().ConfigureAwait(false);
-        if (_loopTask is not null)
+        if (_disposed) return;
+        _disposed = true;
+        try { await _disposeCts.CancelAsync().ConfigureAwait(false); } catch (ObjectDisposedException) { }
+
+        if (_loopCts is not null)
         {
-            try { await _loopTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+            try { await _loopCts.CancelAsync().ConfigureAwait(false); } catch (ObjectDisposedException) { }
+            if (_loopTask is not null)
+            {
+                try { await _loopTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+            }
+
+            _loopCts.Dispose();
+            _loopCts = null;
+            _loopTask = null;
         }
 
-        _loopCts.Dispose();
-        _loopCts = null;
-        _loopTask = null;
+        _disposeCts.Dispose();
     }
 }
 
@@ -512,6 +795,9 @@ internal sealed class BackgroundRunStateDto
 
     [JsonPropertyName("runs_today")]
     public int RunsToday { get; set; }
+
+    [JsonPropertyName("last_consolidated_utc")]
+    public Dictionary<string, string>? LastConsolidatedUtc { get; set; }
 }
 
 [JsonSerializable(typeof(BackgroundRunStateDto))]

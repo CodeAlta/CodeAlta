@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Diffing;
 using CodeAlta.Agent.Runtime;
@@ -52,10 +53,38 @@ internal sealed partial class ToolCallsService
                 record.Previous is { } previous && record.PreviousOffset is { } previousOffset
                     ? new(previousOffset.ToString(CultureInfo.InvariantCulture), previous.Timestamp, Part(previous.SystemMessage, 0), Part(previous.DeveloperInstructions, 0))
                     : null,
-                change), null, null);
+                change)
+            {
+                Receipts = ExtractReceipts(prompt.Manifest),
+            }, null, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (ToolCallRefusal refusal) { return PromptRefused(refusal.Status); }
+    }
+
+    private static IReadOnlyList<SystemPromptReceiptView>? ExtractReceipts(System.Text.Json.JsonElement? manifest)
+    {
+        if (manifest is not { ValueKind: System.Text.Json.JsonValueKind.Object } root) return null;
+        if (!root.TryGetProperty("parts", out var parts) || parts.ValueKind != System.Text.Json.JsonValueKind.Array) return null;
+        List<SystemPromptReceiptView>? list = null;
+        foreach (var part in parts.EnumerateArray())
+        {
+            if (part.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+            if (!part.TryGetProperty("receipts", out var receipts) || receipts.ValueKind != System.Text.Json.JsonValueKind.Array) continue;
+            foreach (var r in receipts.EnumerateArray())
+            {
+                if (r.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                var displayPath = r.TryGetProperty("displayPath", out var dp) && dp.ValueKind == System.Text.Json.JsonValueKind.String ? dp.GetString() : null;
+                var kind = r.TryGetProperty("kind", out var kp) && kp.ValueKind == System.Text.Json.JsonValueKind.String ? kp.GetString() : null;
+                var status = r.TryGetProperty("status", out var sp) && sp.ValueKind == System.Text.Json.JsonValueKind.String ? sp.GetString() : null;
+                if (displayPath is null || kind is null || status is null) continue;
+                var reason = r.TryGetProperty("reason", out var rp) && rp.ValueKind == System.Text.Json.JsonValueKind.String ? rp.GetString() : null;
+                var bytes = r.TryGetProperty("bytes", out var bp) && bp.ValueKind == System.Text.Json.JsonValueKind.Number && bp.TryGetInt32(out var b) ? b : 0;
+                (list ??= []).Add(new(displayPath, kind, status, reason, bytes));
+            }
+        }
+
+        return list is { Count: > 0 } ? list : null;
     }
 
     private static SystemPromptResponse PromptRefused(string status) => new(status, null, null, null);
@@ -137,7 +166,14 @@ internal sealed record SystemPromptResponse(string Status, SystemPromptView? Pro
 /// <param name="Change">The lines added to and removed from <paramref name="Previous"/>, when they were counted.</param>
 internal sealed record SystemPromptView(bool Changed, string Hash, string? Name, string? SourcePath, DateTimeOffset Timestamp,
     int TotalTokens, int SystemTokens, int DeveloperTokens, bool Applied, bool Lossy, ToolCallText? System, ToolCallText? Developer,
-    SystemPromptPrevious? Previous, SystemPromptChange? Change);
+    SystemPromptPrevious? Previous, SystemPromptChange? Change)
+{
+    /// <summary>Compact audit receipts describing instruction sources loaded, imported, delegated, or blocked.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SystemPromptReceiptView>? Receipts { get; init; }
+}
+
+internal sealed record SystemPromptReceiptView(string DisplayPath, string Kind, string Status, string? Reason, int Bytes);
 
 /// <summary>The prompt a system prompt record replaced.</summary>
 /// <param name="Offset">The journal offset of its record, by which the rest of its texts is asked for.</param>

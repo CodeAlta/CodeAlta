@@ -104,15 +104,17 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private static Command CreateMemoryPromoteCommand(AltaCommandContext context)
     {
-        string? id = null, targetText = null, scopeText = null, rulePaths = null;
+        string? id = null, targetText = null, scopeText = null, rulePaths = null, sourceRevision = null, baseHash = null;
         var apply = false;
         var command = Leaf("promote", "Preview promoting a memory into a shared repository instruction file (`AGENTS.md`, `CLAUDE.md`, `.alta/rules`, `.claude/rules`).");
         command.Add("<id>", "Memory id to promote.", value => id = value);
         command.Add("target=", "Target instruction file: `agents`, `claude`, `alta-rule`, or `claude-rule`.", value => targetText = value);
         command.Add("scope=", "Optional scope hint: `project`, `space`, or `user`.", value => scopeText = value);
         command.Add("rule-paths=", "Optional comma-separated path globs when promoting to a rule file.", value => rulePaths = value);
-        command.Add("apply", "Apply the promotion (person-only; refused for agent sessions).", _ => apply = true);
-        command.Add(async (_, _) => await HandleMemoryPromoteAsync(context, id, targetText, scopeText, rulePaths, apply).ConfigureAwait(false));
+        command.Add("source-revision=", "Expected source memory revision from the preview (required with `--apply`).", value => sourceRevision = value);
+        command.Add("base-hash=", "Expected destination file hash from the preview (required with `--apply`).", value => baseHash = value);
+        command.Add("apply", "Apply the reviewed promotion (person-only; refused for agent sessions).", _ => apply = true);
+        command.Add(async (_, _) => await HandleMemoryPromoteAsync(context, id, targetText, scopeText, rulePaths, sourceRevision, baseHash, apply).ConfigureAwait(false));
         return command;
     }
 
@@ -413,6 +415,8 @@ internal sealed partial class BuiltInAltaCommandContributor
         string? targetText,
         string? scopeText,
         string? rulePaths,
+        string? expectedSourceRevision,
+        string? expectedBaseHash,
         bool apply)
     {
         const string CommandPath = "alta memory promote";
@@ -462,7 +466,14 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         if (apply)
         {
-            var applied = await promotion.ApplyAsync(principal, normalizedId, scope, projectPath, target.Value, preview.SourceRevision, preview.TargetHashBefore, NormalizeOptionalText(rulePaths), moveLocalToTrash: true, context.CancellationToken).ConfigureAwait(false);
+            if (NormalizeOptionalText(expectedSourceRevision) is not { } rev || NormalizeOptionalText(expectedBaseHash) is not { } hash)
+            {
+                return UsageError(context, "usage.missingReviewHashes",
+                    "Applying a promotion requires `--source-revision` and `--base-hash` from the preview so only the reviewed diff is written.",
+                    CommandPath);
+            }
+
+            var applied = await promotion.ApplyAsync(principal, normalizedId, scope, projectPath, target.Value, rev, hash, NormalizeOptionalText(rulePaths), moveLocalToTrash: true, context.CancellationToken).ConfigureAwait(false);
             if (!applied.Succeeded)
             {
                 return WriteMemoryFailure(context, "memory.promoteApplyFailed", applied.ErrorMessage ?? "Failed to apply memory promotion.");
@@ -489,6 +500,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             ["id"] = normalizedId,
             ["applied"] = false,
             ["targetPath"] = preview.RelativeTargetPath,
+            ["sourceRevision"] = preview.SourceRevision,
             ["baseHash"] = preview.TargetHashBefore,
             ["diff"] = preview.UnifiedDiff,
             ["note"] = "Preview only. Ask the user to confirm and apply this promotion in the Memory panel.",
@@ -510,18 +522,31 @@ internal sealed partial class BuiltInAltaCommandContributor
             }
 
             var principal = await runtime.ResolveSessionMemoryPrincipalAsync(session, project: null, context.CancellationToken).ConfigureAwait(false);
-            string? sessionProjectPath = null;
-            if (!string.IsNullOrWhiteSpace(session.ProjectRef) && context.Services.Get<ProjectCatalog>() is { } projCatalog)
+            string? sessionProjectPath = NormalizeOptionalText(session.WorktreeDirectory);
+            if (sessionProjectPath is null && !string.IsNullOrWhiteSpace(session.ProjectRef) && context.Services.Get<ProjectCatalog>() is { } projCatalog)
             {
                 var proj = await projCatalog.GetByIdAsync(session.ProjectRef, context.CancellationToken).ConfigureAwait(false);
                 sessionProjectPath = proj?.ProjectPath;
             }
 
-            sessionProjectPath ??= NormalizeOptionalText(session.WorktreeDirectory) ?? NormalizeOptionalText(session.WorkingDirectory);
+            sessionProjectPath ??= NormalizeOptionalText(session.WorkingDirectory);
             return (principal, sessionProjectPath, AltaExitCodes.Success);
         }
 
-        // Direct host/client call (no session id): person authority scoped to caller project or cwd.
+        // Only explicitly interactive host/cli/user callers without a session receive person authority.
+        // Sessionless automation or agent callers are denied fail-closed rather than escalated to person!
+        var callerKind = context.Caller.Kind?.Trim();
+        var isAuthenticatedPersonCaller =
+            string.Equals(callerKind, "host", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(callerKind, "cli", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(callerKind, "user", StringComparison.OrdinalIgnoreCase);
+        if (!isAuthenticatedPersonCaller)
+        {
+            return (null, null, PermissionDenied(context, "memory.unauthorizedCaller",
+                $"Caller kind '{callerKind ?? "unknown"}' without a bound session cannot access memories."));
+        }
+
+        // Direct host/cli call: person authority scoped to caller project or cwd.
         string? projectPath = null;
         if (NormalizeOptionalText(context.Caller.SourceProjectId) is { } projectId && context.Services.Get<ProjectCatalog>() is { } catalog)
         {

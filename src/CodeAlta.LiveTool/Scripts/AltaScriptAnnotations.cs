@@ -594,7 +594,7 @@ internal static class AltaScriptAnnotations
                 ["type"] = AltaValue.Enum("user", "feedback", "project", "reference"),
             },
             Stdin = AltaStdinKind.None,
-            Result = "(MemoryItem | MemorySummary)[]",
+            Result = "MemorySummary | (MemoryItem | MemorySummary)[]",
         },
         ["memory read"] = new()
         {
@@ -617,7 +617,7 @@ internal static class AltaScriptAnnotations
             Required = ["query"],
             Defaults = new Dictionary<string, string>(StringComparer.Ordinal) { ["limit"] = "10" },
             Stdin = AltaStdinKind.None,
-            Result = "(MemorySearchHit | MemorySearchSummary)[]",
+            Result = "MemorySearchSummary | (MemorySearchHit | MemorySearchSummary)[]",
         },
         ["memory save"] = new()
         {

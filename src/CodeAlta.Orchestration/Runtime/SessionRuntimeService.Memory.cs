@@ -86,6 +86,16 @@ public sealed partial class SessionRuntimeService
         var sandbox = string.IsNullOrWhiteSpace(session.SessionId)
             ? default
             : await GetSessionSandboxAsync(session.SessionId, cancellationToken).ConfigureAwait(false);
+        var isSandboxed = sandbox?.IsSandboxed == true;
+        if (!isSandboxed)
+        {
+            // Draft or newly-created sessions are not attached yet, so GetSessionSandboxAsync returns None;
+            // resolve effective sandbox directly from the descriptor + Space/config defaults (matching InstructionScratchpadAsync).
+            var ownSandbox = NormalizeOptionalText(localState?.Sandbox ?? session.Sandbox);
+            var draftProvider = NormalizeOptionalText(session.ResolvedProviderKey) ?? NormalizeOptionalText(session.ProviderId);
+            var resolvedSandbox = await ResolveSandboxAsync(ownSandbox, draftProvider, session.ModelId, session.ProjectRef, session.SpaceId, cancellationToken).ConfigureAwait(false);
+            isSandboxed = resolvedSandbox.IsSandboxed;
+        }
 
         var isChild = !string.IsNullOrWhiteSpace(session.ParentSessionId)
             || !string.IsNullOrWhiteSpace(session.CreatedBy?.SourceSessionId);
@@ -103,7 +113,7 @@ public sealed partial class SessionRuntimeService
             IsPerson = false,
             Mode = requestedMode,
             IsConfidential = isConfidential,
-            IsSandboxed = sandbox?.IsSandboxed == true,
+            IsSandboxed = isSandboxed,
             IsTainted = localState?.MemoryTainted == true || activeTainted,
             IsChildSession = isChild,
             IsReadOnlyHost = ReadOnlyGlobalState,
@@ -254,19 +264,21 @@ public sealed partial class SessionRuntimeService
             var principal = await ResolveSessionMemoryPrincipalAsync(session, project, cancellationToken).ConfigureAwait(false);
             if (principal.EffectiveMode == MemoryMode.Off) return null;
 
+            var scopeSignature = string.Join(",", principal.AuthorizedReadScopeKeys().Order(StringComparer.Ordinal));
             var sessionId = NormalizeOptionalText(session.SessionId);
             SessionViewLocalState? localState = null;
             if (sessionId is not null)
             {
                 localState = await ReadLatestLocalStateAsync(sessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false);
-                if (localState?.MemoryIndexSnapshot is { } persisted)
+                if (TryUnpackScopedSnapshot(localState?.MemoryIndexSnapshot, scopeSignature, out var persisted))
                 {
                     return persisted.Length == 0 ? null : persisted;
                 }
 
-                if (_initialMemorySnapshots.TryGetValue(sessionId, out var cached))
+                if (_initialMemorySnapshots.TryGetValue(sessionId, out var cached) &&
+                    TryUnpackScopedSnapshot(cached, scopeSignature, out var cachedBody))
                 {
-                    return cached.Length == 0 ? null : cached;
+                    return cachedBody.Length == 0 ? null : cachedBody;
                 }
             }
 
@@ -275,13 +287,14 @@ public sealed partial class SessionRuntimeService
             var projection = MemoryStore.BuildIndexProjection(listed.Items, settings.IndexMaxLines, settings.IndexMaxBytes);
             var codeMode = _instructionTemplateProvider.CodeModeOf?.Invoke(session.SessionId, providerKey ?? session.ResolvedProviderKey, model) ?? "off";
             var rendered = MemoryPromptHelper.BuildMemoryIndexSection(principal.EffectiveMode, projection.Markdown, codeMode) ?? string.Empty;
+            var packed = PackScopedSnapshot(scopeSignature, rendered);
 
             if (sessionId is not null)
             {
-                _initialMemorySnapshots[sessionId] = rendered;
-                if (localState is not null && localState.MemoryIndexSnapshot is null)
+                _initialMemorySnapshots[sessionId] = packed;
+                if (localState is not null && !string.Equals(localState.MemoryIndexSnapshot, packed, StringComparison.Ordinal))
                 {
-                    localState.MemoryIndexSnapshot = rendered;
+                    localState.MemoryIndexSnapshot = packed;
                     try
                     {
                         await _sessionViewCatalog.JournalStore.AppendStateAsync(session, localState, cancellationToken).ConfigureAwait(false);
@@ -512,9 +525,54 @@ public sealed partial class SessionRuntimeService
             {
                 return true;
             }
+
+            // Detect external MCP/browser subcommands invoked through the `alta` or `exec` wrapper tools.
+            if (string.Equals(name, "alta", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "mcp__codealta__alta", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "exec", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "mcp__codealta__exec", StringComparison.OrdinalIgnoreCase))
+            {
+                var payload = (activity.Message ?? string.Empty) + " " + (activity.Details?.ToString() ?? string.Empty);
+                if (payload.Contains("mcp tool call", StringComparison.OrdinalIgnoreCase) ||
+                    payload.Contains("\"mcp\",\"tool\"", StringComparison.OrdinalIgnoreCase) ||
+                    payload.Contains("mcp.", StringComparison.OrdinalIgnoreCase) ||
+                    payload.Contains("webget", StringComparison.OrdinalIgnoreCase) ||
+                    payload.Contains("navigate_page", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
         }
 
         return false;
+    }
+
+    private const string SnapshotScopeHeaderPrefix = "<!--codealta-memory-scopes:";
+    private const string SnapshotScopeHeaderSuffix = "-->\n";
+
+    private static string PackScopedSnapshot(string scopeSignature, string body)
+        => SnapshotScopeHeaderPrefix + scopeSignature + SnapshotScopeHeaderSuffix + body;
+
+    private static bool TryUnpackScopedSnapshot(string? stored, string expectedScopeSignature, out string body)
+    {
+        body = string.Empty;
+        if (stored is null) return false;
+        if (!stored.StartsWith(SnapshotScopeHeaderPrefix, StringComparison.Ordinal))
+        {
+            // Legacy/unbound snapshot: rebuild so scope authority is always verified.
+            return false;
+        }
+
+        var end = stored.IndexOf(SnapshotScopeHeaderSuffix, SnapshotScopeHeaderPrefix.Length, StringComparison.Ordinal);
+        if (end < 0) return false;
+        var storedScopes = stored[SnapshotScopeHeaderPrefix.Length..end];
+        if (!string.Equals(storedScopes, expectedScopeSignature, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        body = stored[(end + SnapshotScopeHeaderSuffix.Length)..];
+        return true;
     }
 
     private void ObserveSessionMemoryEvent(SessionViewDescriptor session, RuntimeSessionEntry entry, AgentEvent @event)
@@ -561,12 +619,17 @@ public sealed partial class SessionRuntimeService
 
     internal async Task<IReadOnlyList<(SessionViewDescriptor Session, ProjectDescriptor? Project)>> ListRecentRootSessionsForMemoryAsync(CancellationToken cancellationToken)
     {
-        var sessions = await _sessionViewCatalog.LoadInternalAsync(cancellationToken).ConfigureAwait(false);
         var projects = await _projectCatalog.LoadAsync(cancellationToken).ConfigureAwait(false);
         var projectsById = projects.ToDictionary(static p => p.Id, StringComparer.OrdinalIgnoreCase);
 
+        var all = new List<SessionViewDescriptor>();
+        await foreach (var session in ListRecoverableSessionsAsync(shouldListProviderSessions: null, cancellationToken).ConfigureAwait(false))
+        {
+            all.Add(session);
+        }
+
         var results = new List<(SessionViewDescriptor, ProjectDescriptor?)>();
-        foreach (var session in sessions.OrderByDescending(static s => s.LastActiveAt).Take(25))
+        foreach (var session in all.OrderByDescending(static s => s.LastActiveAt).Take(25))
         {
             if (!string.IsNullOrWhiteSpace(session.ParentSessionId) || !string.IsNullOrWhiteSpace(session.CreatedBy?.SourceSessionId))
             {

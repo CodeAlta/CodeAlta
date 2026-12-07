@@ -12,40 +12,83 @@ namespace CodeAlta.Tests;
 public sealed class MemoryBackgroundAndHygieneTests
 {
     [TestMethod]
-    public void TranscriptExtractor_IncludesOnlyHumanAndAssistantText_RedactsSecrets_AndParsesValidJson()
+    public void TranscriptExtractor_OmitsSecretMessagesCompletely_HandlesCompactionJournal_AndParsesValidJson()
     {
         var knownSecret = "super-secret-db-password-4422";
-        var conversation = new List<AgentConversationMessage>
+        var pemKey = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEASECRETKEYMATERIAL123456\n-----END RSA PRIVATE KEY-----";
+        var providerId = new ModelProviderId("openai");
+        var sessionId = "sess-extract-1";
+        var now = DateTimeOffset.UtcNow;
+
+        var user1 = AgentJsonSerializerContext.Default.AgentInput;
+        var msgType = AgentJsonSerializerContext.Default.AgentConversationMessage;
+        var cpType = AgentJsonSerializerContext.Default.AgentCompactionCheckpoint;
+
+        var history = new List<AgentEvent>
         {
-            new(AgentConversationRole.User, [new AgentMessagePart.Text("We always run migrations before starting the API.")]),
-            new(AgentConversationRole.Assistant, [
-                new AgentMessagePart.ToolCall("shell_command", "call-1", System.Text.Json.JsonDocument.Parse("{\"command\":\"echo hidden-tool-arg\"}").RootElement),
-                new AgentMessagePart.Text("Got it, migrations first."),
-            ]),
-            new(AgentConversationRole.Tool, [new AgentMessagePart.Text("RAW_TOOL_OUTPUT_NEVER_INCLUDED")]),
-            new(AgentConversationRole.User, [new AgentMessagePart.Text($"Also note our token is {knownSecret} and we ship on Thursdays.")]),
-            new(AgentConversationRole.Assistant, [new AgentMessagePart.Text("Noted: ship on Thursdays.")]),
+            new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text("We always run migrations before starting the API.")]), user1)),
+            new AgentRawEvent(providerId, sessionId, now, "local.assistantMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentConversationMessage(AgentConversationRole.Assistant, [
+                    new AgentMessagePart.ToolCall("shell_command", "call-1", System.Text.Json.JsonDocument.Parse("{\"command\":\"echo hidden-tool-arg\"}").RootElement),
+                    new AgentMessagePart.Text("Intermediate tool call text should be skipped."),
+                ]), msgType)),
+            new AgentRawEvent(providerId, sessionId, now, "local.toolMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentConversationMessage(AgentConversationRole.Tool, [
+                    new AgentMessagePart.Text("RAW_TOOL_OUTPUT_NEVER_INCLUDED"),
+                ]), msgType)),
+            // Compaction checkpoint must NEVER be counted as a user turn or sent as human text.
+            new AgentRawEvent(providerId, sessionId, now, "local.compactionCheckpoint",
+                System.Text.Json.JsonSerializer.SerializeToElement(new CodeAlta.Agent.Runtime.Compaction.AgentCompactionCheckpoint
+                {
+                    Version = 1,
+                    ContentId = "cp-1",
+                    Trigger = "manual",
+                    Summary = "SYNTHETIC_CHECKPOINT_SUMMARY_NEVER_SENT",
+                }, cpType)),
+            // Repeated secret on one line must not leave second copy intact.
+            new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text($"Tokens: {knownSecret} and again {knownSecret}")]), user1)),
+            // Multiline PEM private key must not leave key body material intact.
+            new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text($"Here is the key:\n{pemKey}")]), user1)),
+            new AgentRawEvent(providerId, sessionId, now, "local.assistantMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentConversationMessage(AgentConversationRole.Assistant, [
+                    new AgentMessagePart.Text("Noted: ship on Thursdays."),
+                ]), msgType)),
         };
 
-        var (transcript, newUserTurns, nextWatermark) = MemoryTranscriptExtractor.BuildIncrementalTranscript(
-            conversation,
-            watermarkMessageIndex: 0,
+        var (transcript, newUserTurns, nextOffset) = MemoryTranscriptExtractor.BuildIncrementalTranscriptFromJournal(
+            history,
+            lastDurableOffset: 0,
             minUserTurns: 2,
             knownSecrets: [knownSecret]);
 
         Assert.IsNotNull(transcript);
-        Assert.AreEqual(2, newUserTurns);
-        Assert.AreEqual(5, nextWatermark);
+        Assert.AreEqual(3, newUserTurns);
+        Assert.AreEqual(7, nextOffset);
         StringAssert.Contains(transcript, "migrations before starting");
-        StringAssert.Contains(transcript, "ship on Thursdays");
-        StringAssert.Contains(transcript, "[REDACTED]");
-        Assert.IsFalse(transcript.Contains(knownSecret, StringComparison.Ordinal), "Known secret must be redacted before leaving machine.");
+        StringAssert.Contains(transcript, "Noted: ship on Thursdays.");
+        StringAssert.Contains(transcript, "[omitted: message contained sensitive material]");
+        Assert.IsFalse(transcript.Contains(knownSecret, StringComparison.Ordinal), "Repeated known secrets must never leave machine.");
+        Assert.IsFalse(transcript.Contains("MIIEowIBAAKCAQEASECRETKEYMATERIAL123456", StringComparison.Ordinal), "Multiline PEM private key body must never leave machine.");
+        Assert.IsFalse(transcript.Contains("SYNTHETIC_CHECKPOINT_SUMMARY_NEVER_SENT", StringComparison.Ordinal), "Compaction checkpoint summary must never be sent as user text.");
         Assert.IsFalse(transcript.Contains("hidden-tool-arg", StringComparison.Ordinal), "Tool calls must never appear in extraction transcript.");
         Assert.IsFalse(transcript.Contains("RAW_TOOL_OUTPUT_NEVER_INCLUDED", StringComparison.Ordinal), "Tool outputs must never appear in extraction transcript.");
 
-        // Below watermark returns null (incremental!).
-        var (second, _, _) = MemoryTranscriptExtractor.BuildIncrementalTranscript(conversation, watermarkMessageIndex: nextWatermark, minUserTurns: 1);
-        Assert.IsNull(second);
+        // Appending a new turn after compaction advances cleanly past the durable offset watermark.
+        history.Add(new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+            System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text("Also always run lunet build for docs.")]), user1)));
+        var (second, secondTurns, secondOffset) = MemoryTranscriptExtractor.BuildIncrementalTranscriptFromJournal(
+            history,
+            lastDurableOffset: nextOffset,
+            minUserTurns: 1,
+            knownSecrets: [knownSecret]);
+        Assert.IsNotNull(second);
+        Assert.AreEqual(1, secondTurns);
+        Assert.AreEqual(8, secondOffset);
+        StringAssert.Contains(second, "lunet build");
+        Assert.IsFalse(second.Contains("migrations before starting", StringComparison.Ordinal));
 
         // ParseExtractionResponse filters secrets and validates types.
         var json = """
@@ -114,12 +157,30 @@ public sealed class MemoryBackgroundAndHygieneTests
                   "kind": "archive_stale",
                   "target_ids": ["nonexistent_id"],
                   "rationale": "Hallucinated ID must be discarded."
+                },
+                {
+                  "kind": "update",
+                  "target_ids": ["fb_a", "fb_b"],
+                  "name": "Multi-target update",
+                  "description": "Must be rejected because update only accepts 1 target",
+                  "body": "Body",
+                  "rationale": "Invalid multi-target update."
+                },
+                {
+                  "kind": "archive_stale",
+                  "target_ids": ["proj_old"],
+                  "rationale": "Leaked secret token ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA in rationale."
+                },
+                {
+                  "kind": "unknown_kind",
+                  "target_ids": ["proj_old"],
+                  "rationale": "Unknown proposal kinds must be rejected."
                 }
               ]
             }
             """, MemoryScope.Project, "repo-hyg", activeById);
 
-        Assert.AreEqual(2, proposals.Count, "Hallucinated target_id proposal must be rejected.");
+        Assert.AreEqual(2, proposals.Count, "Hallucinated IDs, invalid multi-target updates, secret rationales, and unknown kinds must all be rejected.");
         await hygiene.SaveProposalsAsync(MemoryScope.Project, "repo-hyg", proposals);
 
         // Agent cannot accept proposals (person-only).
@@ -133,8 +194,26 @@ public sealed class MemoryBackgroundAndHygieneTests
         Assert.IsNull(await store.ReadAsync(person, "fb_a", MemoryScope.Project));
         Assert.IsNull(await store.ReadAsync(person, "fb_b", MemoryScope.Project));
 
-        // Person accepts archive_stale -> proj_old moved to .trash/ (reversible!).
-        var (archOk, archErr) = await hygiene.AcceptProposalAsync(person, MemoryScope.Project, "repo-hyg", proposals[1].Id);
+        // Rejecting an already-accepted proposal must fail (history cannot be rewritten).
+        var (reRejectOk, _) = await hygiene.RejectProposalAsync(person, MemoryScope.Project, "repo-hyg", proposals[0].Id);
+        Assert.IsFalse(reRejectOk);
+
+        // Editing proj_old invalidates the stale-revision precondition on proposals[1].
+        var edited = await store.SaveAsync(person, new MemorySaveRequest(
+            MemoryScope.Project, null, MemoryType.Project, "Old script note", "Updated description", "Fresh body content.", Id: "proj_old"));
+        Assert.IsTrue(edited.Succeeded);
+        var (staleOk, staleErr) = await hygiene.AcceptProposalAsync(person, MemoryScope.Project, "repo-hyg", proposals[1].Id);
+        Assert.IsFalse(staleOk);
+        StringAssert.Contains(staleErr, "changed since this proposal");
+
+        // Fresh archive proposal with matching revision succeeds and moves proj_old to .trash/.
+        var refreshed = (await store.ListAsync(person, MemoryScope.Project)).Items.ToDictionary(static r => r.Id, StringComparer.Ordinal);
+        var freshArchive = MemoryHygienePlanner.ParseHygieneResponse("""
+            {"proposals":[{"kind":"archive_stale","target_ids":["proj_old"],"rationale":"Still stale."}]}
+            """, MemoryScope.Project, "repo-hyg", refreshed);
+        Assert.AreEqual(1, freshArchive.Count);
+        await hygiene.SaveProposalsAsync(MemoryScope.Project, "repo-hyg", freshArchive);
+        var (archOk, archErr) = await hygiene.AcceptProposalAsync(person, MemoryScope.Project, "repo-hyg", freshArchive[0].Id);
         Assert.IsTrue(archOk, archErr);
         Assert.IsNull(await store.ReadAsync(person, "proj_old", MemoryScope.Project));
 
@@ -143,7 +222,7 @@ public sealed class MemoryBackgroundAndHygieneTests
     }
 
     [TestMethod]
-    public async Task BackgroundService_EnforcesDailyCapQuotaCooldownAndLocalToCloudPrivacyGuard()
+    public async Task BackgroundService_EnforcesFailClosedPrivacyGuardTypedQuotaCooldownAutoConsolidateAndSafeLogs()
     {
         using var temp = TestTempDirectory.Create();
         var globalRoot = Path.Combine(temp.Path, "global");
@@ -157,12 +236,21 @@ public sealed class MemoryBackgroundAndHygieneTests
         File.WriteAllText(catalogOptions.ConfigPath, """
             [memory]
             enabled = true
+            auto_extract = false
             auto_consolidate = true
-            max_background_runs_per_day = 1
+            consolidate_min_hours = 1
+            consolidate_min_sessions = 1
+            max_background_runs_per_day = 2
             allow_cross_provider_background = false
 
             [providers.local-llama]
             type = "llama-cpp"
+            api_url = "http://127.0.0.1:8080/v1"
+            enabled = true
+
+            [providers.remote-llama]
+            type = "llama-cpp"
+            api_url = "https://remote-gpu.example.com/v1"
             enabled = true
 
             [providers.cloud-openai]
@@ -187,37 +275,127 @@ public sealed class MemoryBackgroundAndHygieneTests
             Descriptor = new ModelProviderDescriptor(new ModelProviderId("cloud-openai"), "Cloud OpenAI"),
             Availability = ModelProviderAvailability.Ready,
         };
+        var readyRemoteLlamaState = new ModelProviderStateSnapshot
+        {
+            Descriptor = new ModelProviderDescriptor(new ModelProviderId("remote-llama"), "Remote Llama"),
+            Availability = ModelProviderAvailability.Ready,
+        };
 
         var calls = 0;
         await using var bg = new MemoryBackgroundService(
             runtime,
             isPrimaryInstance: true,
-            readProviderStates: _ => Task.FromResult<IReadOnlyList<ModelProviderStateSnapshot>>([readyCloudState]),
+            readProviderStates: _ => Task.FromResult<IReadOnlyList<ModelProviderStateSnapshot>>([readyCloudState, readyRemoteLlamaState]),
             askModel: (_, _, _, _, _, _, _, _) =>
             {
                 calls++;
-                if (calls == 1) throw new InvalidOperationException("HTTP 429 quota exceeded");
+                if (calls == 1)
+                {
+                    throw new AgentProviderFailureException(
+                        "SENSITIVE_PROVIDER_BODY_MUST_NOT_BE_LOGGED",
+                        new AgentFailureInfo(AgentFailureKind.QuotaExhausted));
+                }
+
+                if (calls == 2)
+                {
+                    throw new IOException("RAW_SECRET_IN_EXCEPTION_MESSAGE");
+                }
+
                 return Task.FromResult("""{"proposals":[]}""");
             });
 
-        // 1. Cross-provider guard blocks local-llama -> cloud-openai when allow_cross_provider_background is false!
+        // 1. Cross-provider guard blocks local-llama -> cloud-openai AND unknown source -> cloud-openai!
         var settings = configStore.LoadGlobalMemorySettings();
-        var (blockedChoice, blockedReason) = await bg.ResolveQuickModelAsync("personal", null, "local-llama", settings, CancellationToken.None);
-        Assert.IsNull(blockedChoice);
+        var (blockedLocal, blockedReason) = await bg.ResolveQuickModelAsync("personal", null, "local-llama", requireLocalSourceCheck: true, settings, CancellationToken.None);
+        Assert.IsNull(blockedLocal);
         StringAssert.Contains(blockedReason, "Blocked cross-provider background call");
 
-        // 2. Seed two active memories and trigger manual consolidation -> first call hits 429 -> enters quota cooldown!
+        var (blockedUnknown, _) = await bg.ResolveQuickModelAsync("personal", null, sessionProviderKey: null, requireLocalSourceCheck: true, settings, CancellationToken.None);
+        Assert.IsNull(blockedUnknown, "Unknown source provider must fail closed to non-local destination.");
+
+        // 2. Consolidation is also blocked while a local provider is configured and allow_cross_provider_background = false.
         var person = await runtime.ResolvePersonMemoryPrincipalAsync("personal", repo);
         await runtime.MemoryStore.SaveAsync(person, new MemorySaveRequest(MemoryScope.Project, null, MemoryType.Project, "Mem 1", "D1", "Body 1", Id: "m1"));
         await runtime.MemoryStore.SaveAsync(person, new MemorySaveRequest(MemoryScope.Project, null, MemoryType.Project, "Mem 2", "D2", "Body 2", Id: "m2"));
 
+        var blockedConsolidate = await bg.ConsolidateScopeAsync(person, MemoryScope.Project, person.ProjectKey, "personal", null, repo, isManualTrigger: true);
+        Assert.IsFalse(blockedConsolidate.Executed);
+        StringAssert.Contains(blockedConsolidate.Summary, "Blocked cross-provider hygiene consolidation");
+        Assert.AreEqual(0, calls);
+
+        // 3. Opt in to cross-provider background: first call throws typed QuotaExhausted -> enters cooldown; second is skipped without calling model.
+        File.WriteAllText(catalogOptions.ConfigPath, File.ReadAllText(catalogOptions.ConfigPath).Replace("allow_cross_provider_background = false", "allow_cross_provider_background = true"));
         var quotaRun = await bg.ConsolidateScopeAsync(person, MemoryScope.Project, person.ProjectKey, "personal", null, repo, isManualTrigger: true);
         Assert.IsFalse(quotaRun.Executed);
         Assert.AreEqual("quota_cooldown", quotaRun.Outcome);
 
-        // Second attempt immediately after is skipped due to cooldown (no extra model call!).
         var cooledDown = await bg.ConsolidateScopeAsync(person, MemoryScope.Project, person.ProjectKey, "personal", null, repo, isManualTrigger: true);
         Assert.IsFalse(cooledDown.Executed);
         Assert.AreEqual(1, calls, "Provider in quota cooldown must not be called again.");
+
+        // 4. Fresh service (no cooldown) verifies non-quota error logs fixed safe code (never raw ex.Message) AND auto_consolidate runs in SweepOnceAsync!
+        var autoCalls = 0;
+        await using var bg2 = new MemoryBackgroundService(
+            runtime,
+            isPrimaryInstance: true,
+            readProviderStates: _ => Task.FromResult<IReadOnlyList<ModelProviderStateSnapshot>>([readyCloudState]),
+            askModel: (_, _, _, _, _, _, _, _) =>
+            {
+                autoCalls++;
+                if (autoCalls == 1) throw new IOException("RAW_SECRET_IN_EXCEPTION_MESSAGE");
+                return Task.FromResult("""{"proposals":[]}""");
+            });
+
+        var errRun = await bg2.ConsolidateScopeAsync(person, MemoryScope.Project, person.ProjectKey, "personal", null, repo, isManualTrigger: true);
+        Assert.IsFalse(errRun.Executed);
+        Assert.AreEqual("provider_io_error", errRun.Outcome);
+        var logs = await bg2.HygieneStore.ReadLogAsync(person, MemoryScope.Project, person.ProjectKey);
+        Assert.IsFalse(logs.Any(l => l.Summary.Contains("RAW_SECRET_IN_EXCEPTION_MESSAGE", StringComparison.Ordinal)), "Audit log must never persist raw exception messages.");
+
+        // Register project and seed a recent root session so auto_consolidate runs via SweepOnceAsync with auto_extract = false!
+        var projectId = Guid.CreateVersion7().ToString("D");
+        await projectCatalog.SaveAsync(new ProjectDescriptor
+        {
+            Id = projectId,
+            Slug = "hyg-repo",
+            Name = "hyg-repo",
+            DisplayName = "Hyg Repo",
+            ProjectPath = repo,
+            DefaultBranch = "main",
+            MarkdownBody = "# Hyg Repo",
+        });
+        var session = new SessionViewDescriptor
+        {
+            SessionId = Guid.CreateVersion7().ToString("D"),
+            Kind = SessionViewKind.ProjectSession,
+            ProjectRef = projectId,
+            Title = "Test Session",
+            ProviderId = "cloud-openai",
+            ProviderKey = "cloud-openai",
+            WorkingDirectory = repo,
+            SpaceId = "personal",
+            CreatedAt = DateTimeOffset.UtcNow.AddHours(-2),
+            LastActiveAt = DateTimeOffset.UtcNow.AddMinutes(-5),
+        };
+        await sessionViewCatalog.JournalStore.EnsureHeaderAsync(session);
+        await sessionViewCatalog.JournalStore.CreateSessionStore().UpsertSessionAsync(new AgentSessionSummary
+        {
+            SessionId = session.SessionId,
+            ProviderId = new ModelProviderId("cloud-openai"),
+            ProtocolFamily = "openai-responses",
+            ProviderKey = "cloud-openai",
+            WorkingDirectory = repo,
+            Title = "Test Session",
+            CreatedAt = session.CreatedAt,
+            UpdatedAt = session.LastActiveAt,
+        });
+        await bg2.SweepOnceAsync();
+        Assert.AreEqual(2, autoCalls, "AutoConsolidate sweep must execute eligible scopes even when AutoExtract is false.");
+
+        // 5. Corrupted .background-state.json fails closed on daily cap.
+        File.WriteAllText(Path.Combine(runtime.MemoryStore.MemoryRoot, ".background-state.json"), "{ invalid json");
+        var corruptedRun = await bg2.ConsolidateScopeAsync(person, MemoryScope.Project, person.ProjectKey, "personal", null, repo, isManualTrigger: false);
+        Assert.IsFalse(corruptedRun.Executed);
+        Assert.AreEqual("daily_cap", corruptedRun.Outcome);
     }
 }

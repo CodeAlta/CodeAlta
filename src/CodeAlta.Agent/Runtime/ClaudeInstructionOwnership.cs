@@ -56,34 +56,8 @@ public static class ClaudeInstructionOwnership
     }
 
     private static bool TryGetCaseInsensitive(IReadOnlyDictionary<string, string> env, string key, out string? value)
-    {
-        if (env.TryGetValue(key, out value)) return true;
-        foreach (var (k, v) in env)
-        {
-            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase))
-            {
-                value = v;
-                return true;
-            }
-        }
-
-        value = null;
-        return false;
-    }
+        => env.TryGetValue(key, out value);
 
     private static bool TryGetCaseInsensitiveNullable(IReadOnlyDictionary<string, string?> env, string key, out string? value)
-    {
-        if (env.TryGetValue(key, out value)) return true;
-        foreach (var (k, v) in env)
-        {
-            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase))
-            {
-                value = v;
-                return true;
-            }
-        }
-
-        value = null;
-        return false;
-    }
+        => env.TryGetValue(key, out value);
 }

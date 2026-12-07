@@ -1576,6 +1576,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     builder.AddSessionOperationsService(operations);
                     builder.AddSessionAsksService(asks);
                     builder.AddSessionNotesService(new SessionNotesService(host.WorkspaceReads, host.RuntimeService, epoch));
+                    builder.AddMemoryService(new MemoryService(host, epoch));
                     builder.AddSideQuestionService(new SideQuestionService(host.RuntimeService, epoch));
                     // A command of a session runs in its folder with the variables of its commands; one of the session to start,
                     // in the folder of its project with the identity of the space the window shows, as a terminal of the window.

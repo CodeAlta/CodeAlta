@@ -2131,6 +2131,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         var settled = existing is not null && (existing.HasActiveRun || existing.QueueDrainInProgress || (ownedCommand && !HasOwnedCommandDefaults(existing)));
         var worktree = settled ? existing!.WorktreeDirectory : ExistingWorktree(session.WorktreeDirectory);
         bool Reusable(RuntimeSessionEntry entry) => entry.Matches(options, prompt) && string.Equals(entry.WorktreeDirectory, worktree, StringComparison.Ordinal)
+            && !entry.MemorySnapshotInvalidated
             && UsesCurrentProvider(entry) && AgentToolPatterns.SameAs(entry.DisabledToolPatterns, GetDisabledToolPatterns(session.SessionId));
         // A provider whose settings were saved is registered again: an idle attachment is attached again, to run with
         // them. One that runs, or that another caller configured, keeps the provider it started with, and so does one
@@ -7011,6 +7012,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
 
         private string? _memoryModeNoted;
         private int _memoryTainted;
+        private int _memorySnapshotInvalidated;
 
         /// <summary>Last memory mode noted to the agent on this attachment; cleared on compaction.</summary>
         public string? MemoryModeNoted
@@ -7024,6 +7026,13 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         {
             get => Volatile.Read(ref _memoryTainted) != 0;
             set => Volatile.Write(ref _memoryTainted, value ? 1 : 0);
+        }
+
+        /// <summary>Set on compaction so the next idle turn re-composes the attachment with a refreshed memory snapshot.</summary>
+        public bool MemorySnapshotInvalidated
+        {
+            get => Volatile.Read(ref _memorySnapshotInvalidated) != 0;
+            set => Volatile.Write(ref _memorySnapshotInvalidated, value ? 1 : 0);
         }
 
         public string? Model { get; }
@@ -7174,6 +7183,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 SandboxNoted = null;
                 AdaptiveNoted = null;
                 MemoryModeNoted = null;
+                MemorySnapshotInvalidated = true;
             }
 
             if (@event.RunId is { } runId && ShouldTrackRunId(@event))

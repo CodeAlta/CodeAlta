@@ -75,6 +75,7 @@ internal static class DesktopRpcWarmup
         builder.AddManagedPolicyService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
         builder.AddMarkdownLinksService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
         builder.AddMcpAppsService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
+        builder.AddMemoryService(static _ => null!, NeoRpcServiceLifetime.ApplicationSingleton);
     }
 
     private static void WarmPartition3()

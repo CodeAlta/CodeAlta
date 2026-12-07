@@ -440,8 +440,6 @@ public sealed class SearchVectorIndex
                 if (_memoryScopes is not { } mem) return false;
                 var memScope = columns.MemoryScopes[row];
                 if (memScope <= 0 || memScope >= mem.Length || !mem[memScope]) return false;
-                var memAt = columns.At[row];
-                return memAt >= _since && memAt <= _until;
             }
 
             if (_simple) return true;
