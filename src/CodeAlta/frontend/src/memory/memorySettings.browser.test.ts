@@ -395,8 +395,8 @@ test("a session chooses its memory mode and forgets what it saved; a note and th
   await withCanvas(async page => {
     await ready(page);
     await page.until(`document.querySelector('#composer-memory-session-1')`, "the memory row of the session");
-    assert.equal(await page.evaluate(`document.querySelector('#composer-memory-session-1').value + '|' + document.querySelector('.composer-memory-note').textContent`),
-      "read_write|Agents read the memories of the session and save what they learn.");
+    assert.equal(await page.evaluate(`document.querySelector('#composer-memory-session-1').value + '|' + (document.querySelector('.composer-memory-note')?.textContent ?? '')`),
+      "read_write|");
     await page.evaluate(set("#composer-memory-session-1", "off", "HTMLSelectElement"));
     await page.until(`document.querySelector('.composer-memory').dataset.effective === 'off'`, "the mode of the session");
     assert.deepEqual(await page.evaluate(calls("setSessionMode")), [{ expectedEpoch: "epoch", sessionId: "session-1", mode: "off" }]);
@@ -414,11 +414,11 @@ test("a session chooses its memory mode and forgets what it saved; a note and th
     await page.click("button.memory-note");
     assert.equal(await page.evaluate(`memoryFixture.state.opened`), 2);
 
-    // What the host decided for the session is what the row says: outside text holds what it saves only when the host holds it, and a sandbox keeps it to its project.
+    // Outside text shows no noisy warning under Read & learn; a sandbox explains its project scope without warning styling.
     await page.evaluate(`Object.assign(memoryFixture.held.session, { requested: 'read_write', effective: 'read_write', tainted: true }); memoryFixture.reload()`);
     await page.until(`document.querySelector('.composer-memory')?.dataset.pendingOnly === 'true'`, "the session that read outside text");
-    assert.equal(await page.evaluate(`document.querySelector('.composer-memory').dataset.sandboxed + '|' + document.querySelector('.composer-memory-note').textContent`),
-      "undefined|This session read text from outside: what it wants to remember waits for your review.");
+    assert.equal(await page.evaluate(`document.querySelector('.composer-memory').dataset.sandboxed + '|' + (document.querySelector('.composer-memory-note')?.textContent ?? '')`),
+      "undefined|");
     await page.evaluate(`Object.assign(memoryFixture.held.session, { tainted: false, sandboxed: true }); memoryFixture.reload()`);
     await page.until(`document.querySelector('.composer-memory')?.dataset.sandboxed === 'true'`, "the sandboxed session");
     assert.equal(await page.evaluate(`(row => [row.dataset.pendingOnly, row.dataset.projectOnly, row.dataset.tainted, row.querySelector('.composer-memory-note').textContent].join('|'))(document.querySelector('.composer-memory'))`),

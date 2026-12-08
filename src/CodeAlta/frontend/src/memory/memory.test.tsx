@@ -309,16 +309,16 @@ test("a refused save says why in the words of the page", () => {
 test("the memory mode of a session says what applies when it is not what was asked", () => {
   const state = (values: Partial<SessionMemoryState>): SessionMemoryState => ({ key: "k", requested: "read_write", effective: "read_write", confidential: false, tainted: false,
     sandboxed: false, pendingOnly: false, projectOnly: false, ...values });
-  assert.deepEqual(sessionMemoryNote(state({}), t), { text: "Agents read the memories of the session and save what they learn.", warning: false });
-  assert.equal(sessionMemoryNote(state({ confidential: true, effective: "off" }), t).text, "Private session: memory is off, whatever is chosen here.");
-  assert.match(sessionMemoryNote(state({ effective: "read_only" }), t).text, /^Read only applies here/);
-  // What is held back is what the host says: a session that read outside text is not held when the host does not hold it.
-  assert.deepEqual(sessionMemoryNote(state({ tainted: true, pendingOnly: true }), t), { text: "This session read text from outside: what it wants to remember waits for your review.", warning: true });
-  assert.equal(sessionMemoryNote(state({ tainted: true }), t).warning, false, "outside text the host does not hold memories for");
-  assert.equal(sessionMemoryNote(state({ tainted: true, requested: "off", effective: "off" }), t).warning, false, "a session that saves nothing has nothing held");
-  assert.equal(sessionMemoryNote(state({ sandboxed: true, pendingOnly: true, projectOnly: true }), t).text, "Sandboxed session: what it wants to remember waits for your review, for its project only.");
-  assert.deepEqual(sessionMemoryNote(state({ sandboxed: true, projectOnly: true, requested: "read_only", effective: "read_only" }), t), { text: "Sandboxed session: it reads the memories of its project only.", warning: true });
-  assert.equal(sessionMemoryNote(state({ sandboxed: true, projectOnly: true, requested: "off", effective: "off" }), t).warning, false);
+  assert.equal(sessionMemoryNote(state({}), t), null);
+  assert.deepEqual(sessionMemoryNote(state({ confidential: true, effective: "off" }), t), { text: "Private session: memory is off, whatever is chosen here.", lock: true });
+  assert.match(sessionMemoryNote(state({ effective: "read_only" }), t)?.text ?? "", /^Read only applies here/);
+  // Reading outside text does not show a warning under Read & learn.
+  assert.equal(sessionMemoryNote(state({ tainted: true, pendingOnly: true }), t), null);
+  assert.equal(sessionMemoryNote(state({ tainted: true }), t), null);
+  assert.equal(sessionMemoryNote(state({ tainted: true, requested: "off", effective: "off" }), t), null);
+  assert.deepEqual(sessionMemoryNote(state({ sandboxed: true, pendingOnly: true, projectOnly: true }), t), { text: "Sandboxed session: what it wants to remember waits for your review, for its project only.", lock: false });
+  assert.deepEqual(sessionMemoryNote(state({ sandboxed: true, projectOnly: true, requested: "read_only", effective: "read_only" }), t), { text: "Sandboxed session: it reads the memories of its project only.", lock: false });
+  assert.equal(sessionMemoryNote(state({ sandboxed: true, projectOnly: true, requested: "off", effective: "off" }), t), null);
   assert.equal(modeName("read_write", t), "Read & learn");
   // Forgetting says what was moved, that nothing could be, or why nothing was.
   assert.deepEqual(forgetNotice({ status: "ok", removedCount: 3 }, t), { text: "3 memories of this session were moved to the Trash.", intent: "success" });

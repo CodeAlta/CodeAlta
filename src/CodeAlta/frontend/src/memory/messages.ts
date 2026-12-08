@@ -467,12 +467,6 @@ export const memoryMessages = {
     "Hier gilt {mode}: Das Gedächtnis wird durch die Einstellungen, den Bereich, das Projekt oder die Sitzung eingeschränkt, die diese gestartet hat.",
     "ここでは {mode} が適用されます。設定、スペース、プロジェクト、またはこのセッションを開始したセッションによってメモリが制限されています。",
     "此处适用 {mode}：记忆受设置、空间、项目或启动此会话的会话限制。"],
-  "This session read text from outside: what it wants to remember waits for your review.": [
-    "Esta sesión leyó texto externo: lo que quiere recordar espera tu revisión.",
-    "Cette session a lu du texte extérieur : ce qu’elle veut retenir attend votre revue.",
-    "Diese Sitzung hat fremden Text gelesen: Was sie sich merken will, wartet auf Ihre Prüfung.",
-    "このセッションは外部のテキストを読み取りました。覚えようとする内容はあなたの確認を待ちます。",
-    "此会话读取过外部文本：它想记住的内容等待你审阅。"],
   "Sandboxed session: what it wants to remember waits for your review, for its project only.": [
     "Sesión en entorno aislado: lo que quiere recordar espera tu revisión, solo para su proyecto.",
     "Session en bac à sable : ce qu’elle veut retenir attend votre revue, pour son projet uniquement.",

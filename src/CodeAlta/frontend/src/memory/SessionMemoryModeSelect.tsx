@@ -4,7 +4,7 @@ import { memory, type MemorySessionModeResponse } from "#neoastra";
 import { AppIcon } from "../AppIcon";
 import { showToast } from "../appToaster";
 import { useShellLanguage } from "../shellLanguage";
-import { memoryModes, modeHelp, modeLabels, modeName, type SessionMemoryApi } from "./memoryModel";
+import { memoryModes, modeLabels, modeName, type SessionMemoryApi } from "./memoryModel";
 
 /**
  * The memory mode of a session as the page shows it: what was asked, what applies, and what the host decided for it
@@ -72,17 +72,16 @@ export function forgetNotice(reply: Readonly<{ status: string; removedCount: num
 }
 
 /**
- * What the form says under the mode of a session: why something else applies, what the host holds back, or what the
- * mode does. What is held back is what the host says it holds back, not what the page could tell from what the session read.
+ * What the form says under the mode of a session when the host restricts or narrows it (a Private session,
+ * a space or project where memory is narrower, or a sandbox); null when the chosen mode applies as asked.
  */
 export function sessionMemoryNote(state: Pick<SessionMemoryState, "requested" | "effective" | "confidential" | "sandboxed" | "pendingOnly" | "projectOnly">,
-  t: ReturnType<typeof useShellLanguage>["t"]): Readonly<{ text: string; warning: boolean }> {
-  if (state.confidential) return { text: t("Private session: memory is off, whatever is chosen here."), warning: true };
-  if (state.effective !== state.requested) return { text: t("{mode} applies here: memory is narrowed by the settings, the space, the project or the session that started this one.", { mode: modeName(state.effective, t) }), warning: true };
-  if (state.pendingOnly) return { text: state.sandboxed ? t("Sandboxed session: what it wants to remember waits for your review, for its project only.")
-    : t("This session read text from outside: what it wants to remember waits for your review."), warning: true };
-  if (state.projectOnly && state.effective !== "off") return { text: t("Sandboxed session: it reads the memories of its project only."), warning: true };
-  return { text: t(modeHelp[state.effective] ?? modeHelp.read_write), warning: false };
+  t: ReturnType<typeof useShellLanguage>["t"]): Readonly<{ text: string; lock: boolean }> | null {
+  if (state.confidential) return { text: t("Private session: memory is off, whatever is chosen here."), lock: true };
+  if (state.effective !== state.requested) return { text: t("{mode} applies here: memory is narrowed by the settings, the space, the project or the session that started this one.", { mode: modeName(state.effective, t) }), lock: false };
+  if (state.sandboxed && state.pendingOnly) return { text: t("Sandboxed session: what it wants to remember waits for your review, for its project only."), lock: false };
+  if (state.sandboxed && state.projectOnly && state.effective !== "off") return { text: t("Sandboxed session: it reads the memories of its project only."), lock: false };
+  return null;
 }
 
 /**
@@ -108,8 +107,8 @@ export function SessionMemoryModeSelect({ id, state, disabled = false, onChange,
       {memoryModes.map(mode => <option key={mode} value={mode}>{t(modeLabels[mode])}</option>)}
       {!(memoryModes as readonly string[]).includes(state.requested) && <option value={state.requested}>{state.requested}</option>}
     </HTMLSelect>
-    <p className="composer-memory-note" data-warning={note.warning || undefined} role={note.warning ? "note" : undefined}>
-      {note.warning && <AppIcon name={state.confidential ? "lock" : "warning"} size={12} />}<span>{note.text}</span></p>
+    {note && <p className="composer-memory-note" role="note">
+      {note.lock && <AppIcon name="lock" size={12} />}<span>{note.text}</span></p>}
     {state.requested === "off" && !state.confidential && <p className="composer-memory-note">{t("What earlier turns read stays in this conversation: start a new session to leave it behind.")}</p>}
     <div className="composer-memory-actions">
       {onForget && <PopoverNext placement="top-start" content={<div className="provider-settings-confirm">
