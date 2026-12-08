@@ -1,0 +1,335 @@
+{
+  "schemaVersion": 1,
+  "id": "data-table",
+  "name": "Data Table",
+  "category": "Data \u0026 Display",
+  "description": "Dense telemetry table with sticky header, right-aligned numerals, status badges and a selected row.",
+  "states": [
+    "rest",
+    "hover",
+    "selected"
+  ],
+  "variants": [
+    {
+      "id": "runs",
+      "label": "Pipeline runs",
+      "root": {
+        "tag": "div",
+        "className": "tbl",
+        "children": [
+          {
+            "tag": "div",
+            "className": "cap",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ttl",
+                "text": "Recent runs \u00B7 eu-west-1"
+              },
+              {
+                "tag": "span",
+                "className": "sub",
+                "text": "Showing 6 of 1,284"
+              }
+            ]
+          },
+          {
+            "tag": "ul",
+            "className": "body",
+            "children": [
+              {
+                "tag": "li",
+                "className": "tr th",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "Run"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "text": "Service"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "p95 (ms)"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "Rows"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "text": "Status"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-time",
+                    "text": "Started"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "tr ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "#4821"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "text": "ingest-batcher"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "182"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "1,204,118"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bdg b-success",
+                        "text": "Healthy"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-time",
+                    "text": "12:04:11"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "tr is-selected",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "#4820"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "text": "ingest-batcher"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "611"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "1,198,006"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bdg b-warning",
+                        "text": "Degraded"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-time",
+                    "text": "11:49:52"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "tr is-hover",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "#4819"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "text": "schema-registry"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "24"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "88"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bdg b-success",
+                        "text": "Healthy"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-time",
+                    "text": "11:48:30"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "tr ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "#4818"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "text": "report-renderer"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "\u2014"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "0"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bdg b-danger",
+                        "text": "Failed"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-time",
+                    "text": "11:31:07"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "tr ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "#4817"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "text": "ingest-batcher"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "176"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "1,211,440"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bdg b-success",
+                        "text": "Healthy"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-time",
+                    "text": "11:04:09"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "tr ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "#4816"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "text": "alert-router"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "41"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "3,912"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c ",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bdg b-info",
+                        "text": "Scheduled"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-time",
+                    "text": "10:59:58"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .tbl{display:flex;flex-direction:column;border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid var(--ds-color-border);background:var(--ds-color-surface-elevated);max-width:100%;overflow:hidden;} .cap{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:var(--ds-space-xs);padding:var(--ds-space-sm) var(--ds-space-md);} .ttl{font:var(--ds-typography-subheading);color:var(--ds-color-ink);} .sub{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .body{list-style:none;margin:0;padding:0;overflow-x:auto;} .tr{display:grid;grid-template-columns:52px minmax(132px,1.4fr) 68px 92px 92px 72px;gap:var(--ds-space-xs);align-items:center;padding:0 var(--ds-space-md);min-height:40px;border-top:var(--ds-border-width-hairline) solid var(--ds-color-border);min-width:580px;} .th{background:var(--ds-color-surface-subtle);border-top:none;min-height:36px;} .th .c{font:var(--ds-typography-overline);letter-spacing:var(--ds-typography-overline-tracking);text-transform:uppercase;color:var(--ds-color-ink-muted);} .c{font:var(--ds-typography-body-sm);color:var(--ds-color-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .c-id{font:var(--ds-typography-code);font-size:12px;color:var(--ds-color-ink-muted);} .c-num{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-weight:var(--ds-font-weight-regular);font-size:13px;text-align:right;} .c-time{font:var(--ds-typography-code);font-size:12px;color:var(--ds-color-ink-muted);text-align:right;} .tr:hover,.tr.is-hover{background:var(--ds-color-surface-subtle);} .tr.is-selected{background:var(--ds-color-accent-subtle);box-shadow:inset var(--ds-border-width-medium) 0 0 var(--ds-color-accent);} .bdg{font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-semibold);padding:1px var(--ds-space-xs);border-radius:var(--ds-radius-pill);} .b-success{background:var(--ds-color-success-subtle);color:var(--ds-color-success);} .b-warning{background:var(--ds-color-warning-subtle);color:var(--ds-color-warning);} .b-danger{background:var(--ds-color-danger-subtle);color:var(--ds-color-danger);} .b-info{background:var(--ds-color-info-subtle);color:var(--ds-color-info);}"
+}

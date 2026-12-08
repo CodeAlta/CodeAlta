@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en" data-ds-mode="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meridian Design System — Tokens &amp; Governance</title>
+  <link rel="stylesheet" href="../tokens.css" data-ds-tokens="1">
+  <style>
+*, *::before, *::after { box-sizing: border-box; }
+:root {
+  --ds-fallback-surface: #FAF8F4;
+  --ds-fallback-surface-elevated: #FFFFFF;
+  --ds-fallback-surface-subtle: #F1ECE2;
+  --ds-fallback-ink: #151619;
+  --ds-fallback-ink-muted: #555863;
+  --ds-fallback-accent: #5B4EE6;
+  --ds-fallback-on-accent: #FFFFFF;
+  --ds-fallback-border: #DDD6C9;
+  --ds-fallback-border-strong: #8A847A;
+  --ds-fallback-success: #1F6B48;
+  --ds-fallback-warning: #9A5B00;
+  --ds-fallback-danger: #B3261E;
+}
+:root[data-codealta-theme="dark"]:not([data-ds-mode]) {
+  --ds-fallback-surface: #14171C;
+  --ds-fallback-surface-elevated: #1C2128;
+  --ds-fallback-surface-subtle: #232A33;
+  --ds-fallback-ink: #EEF2F6;
+  --ds-fallback-ink-muted: #9AA5B4;
+  --ds-fallback-accent: #8B7CF8;
+  --ds-fallback-on-accent: #101218;
+  --ds-fallback-border: #2E3642;
+  --ds-fallback-border-strong: #677487;
+  --ds-fallback-success: #4CC38A;
+  --ds-fallback-warning: #F0B44C;
+  --ds-fallback-danger: #F2746B;
+}
+html, body { margin: 0; padding: 0; background: var(--ds-color-surface, var(--ds-fallback-surface)); color: var(--ds-color-ink, var(--ds-fallback-ink)); font-family: var(--ds-font-body, "Inter", "Segoe UI", system-ui, -apple-system, sans-serif); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+.ds-board { padding: 28px 32px; min-height: 100vh; }
+.ds-kicker { font: 600 11px/1 var(--ds-font-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 0.08em; color: var(--ds-color-accent, var(--ds-fallback-accent)); margin-bottom: 6px; }
+.ds-h1 { font: 700 28px/1.15 var(--ds-font-display, Georgia, serif); letter-spacing: -0.02em; margin: 0 0 8px 0; color: var(--ds-color-ink, var(--ds-fallback-ink)); }
+.ds-h2 { font: 600 17px/1.25 var(--ds-font-display, Georgia, serif); margin: 0 0 10px 0; color: var(--ds-color-ink, var(--ds-fallback-ink)); }
+.ds-muted { color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); font-size: 13px; margin: 0; }
+.ds-note { font-size: 11px; line-height: 1.38; color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ds-grid { display: grid; gap: 16px; }
+.ds-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ds-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ds-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ds-comp-grid { grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); }
+.ds-swatch-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; margin-bottom: 20px; }
+.ds-card { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); border-radius: var(--ds-radius-lg, 10px); padding: 16px 18px; box-shadow: var(--ds-shadow-sm, none); min-width: 0; }
+.ds-swatch-card { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); border-radius: var(--ds-radius-md, 6px); overflow: hidden; cursor: pointer; transition: border-color 120ms ease, transform 120ms ease; min-width: 0; }
+.ds-swatch-card:hover { border-color: var(--ds-color-accent, var(--ds-fallback-accent)); }
+.ds-swatch-fill { height: 58px; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); box-shadow: inset 0 0 0 1px rgba(128,128,128,0.18); position: relative; }
+.ds-swatch-meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ds-token-name { font: 600 11.5px/1.25 var(--ds-font-mono, ui-monospace, monospace); color: var(--ds-color-ink, var(--ds-fallback-ink)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-token-val { font: 400 11px/1.25 var(--ds-font-mono, ui-monospace, monospace); color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-alias-pill { display: inline-block; padding: 1px 6px; border-radius: 999px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); font: 500 10px/1.4 var(--ds-font-mono, ui-monospace, monospace); color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); margin-top: 2px; width: fit-content; }
+.ds-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font: 600 10px/1.4 var(--ds-font-mono, ui-monospace, monospace); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); white-space: nowrap; }
+.ds-badge-pass { color: var(--ds-color-success, var(--ds-fallback-success)); border-color: var(--ds-color-success, var(--ds-fallback-success)); }
+.ds-badge-fail { color: var(--ds-color-danger, var(--ds-fallback-danger)); border-color: var(--ds-color-danger, var(--ds-fallback-danger)); }
+.ds-badge-review { color: var(--ds-color-warning, var(--ds-fallback-warning)); border-color: var(--ds-color-warning, var(--ds-fallback-warning)); }
+.ds-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ds-table th { text-align: left; font: 600 11px/1.2 var(--ds-font-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 0.05em; color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); padding: 8px 10px; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-table td { padding: 7px 10px; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); vertical-align: middle; font-variant-numeric: tabular-nums; }
+.ds-dot { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--ds-color-border-strong, var(--ds-fallback-border-strong)); box-shadow: inset 0 0 0 1px rgba(128,128,128,0.22); vertical-align: middle; margin-right: 6px; }
+.ds-mini-slide { aspect-ratio: 16 / 9; border-radius: var(--ds-radius-md, 6px); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); padding: 18px 20px; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; background: var(--ds-color-surface, var(--ds-fallback-surface)); color: var(--ds-color-ink, var(--ds-fallback-ink)); box-shadow: var(--ds-shadow-sm, none); position: relative; }
+.ds-mini-slide::after { content: ''; position: absolute; inset: 10px; border: 1px dashed color-mix(in srgb, currentColor 18%, transparent); border-radius: 3px; pointer-events: none; }
+.ds-mini-slide[data-tone="accent-invert"] { background: var(--ds-color-accent, var(--ds-fallback-accent)); color: var(--ds-color-on-accent, var(--ds-fallback-on-accent)); border-color: transparent; }
+.ds-mini-slide[data-tone="surface-elevated"] { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); }
+.ds-bar-chart { display: flex; align-items: flex-end; gap: 6px; height: 52px; margin-top: 8px; }
+.ds-bar { flex: 1; border-radius: 3px 3px 0 0; }
+.ds-type-row { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 16px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); cursor: pointer; }
+.ds-space-row { display: grid; grid-template-columns: 120px 72px minmax(0, 1fr); gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-space-bar { height: 12px; background: var(--ds-color-accent, var(--ds-fallback-accent)); border-radius: 3px; min-width: 4px; }
+.ds-recipe-slot { padding: 14px; border-radius: var(--ds-radius-md, 6px); background: var(--ds-color-surface, var(--ds-fallback-surface)); border: 1px dashed var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-toolbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 16px; background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); overflow-x: auto; }
+.ds-nav { display: flex; flex-wrap: nowrap; gap: 4px; flex: 0 0 auto; }
+.ds-nav button, .ds-pill-btn { appearance: none; border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); background: transparent; color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); padding: 4px 9px; border-radius: var(--ds-radius-sm, 4px); font: 500 11.5px/1.2 var(--ds-font-body, sans-serif); cursor: pointer; white-space: nowrap; flex: 0 0 auto; }
+.ds-nav button[aria-pressed="true"], .ds-pill-btn[aria-pressed="true"] { background: var(--ds-color-accent, var(--ds-fallback-accent)); color: var(--ds-color-on-accent, var(--ds-fallback-on-accent)); border-color: transparent; }
+.ds-section-view { display: none; }
+.ds-section-view.is-active { display: block; }
+.ds-prose h1 { font: 700 22px/1.2 var(--ds-font-display, Georgia, serif); margin: 0 0 10px 0; }
+.ds-prose h2 { font: 600 16px/1.3 var(--ds-font-display, Georgia, serif); margin: 18px 0 8px 0; padding-bottom: 4px; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-prose h3 { font: 600 14px/1.35 var(--ds-font-body, sans-serif); margin: 14px 0 6px 0; }
+.ds-prose p { margin: 0 0 10px 0; line-height: 1.6; }
+.ds-prose ul, .ds-prose ol { margin: 0 0 12px 0; padding-left: 20px; }
+.ds-prose li { margin: 4px 0; line-height: 1.55; }
+.ds-prose blockquote { margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--ds-color-accent, var(--ds-fallback-accent)); background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); border-radius: 0 6px 6px 0; }
+.ds-prose code { font-family: var(--ds-font-mono, ui-monospace, monospace); font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); }
+.ds-prose pre { padding: 12px 14px; border-radius: 6px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); overflow-x: auto; font-family: var(--ds-font-mono, ui-monospace, monospace); font-size: 12px; }
+.ds-prose pre code { padding: 0; background: transparent; }
+.ds-welcome-step-num { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 999px; background: var(--ds-color-accent, var(--ds-fallback-accent)); color: var(--ds-color-on-accent, var(--ds-fallback-on-accent)); font: 700 11px/1 var(--ds-font-mono, ui-monospace, monospace); margin-bottom: 8px; }
+.ds-prompt-chip { display: block; margin-top: 8px; padding: 7px 10px; border-radius: 6px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); font: 500 11.5px/1.4 var(--ds-font-mono, ui-monospace, monospace); color: var(--ds-color-ink, var(--ds-fallback-ink)); }
+.ds-asset-tile { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px; border-radius: var(--ds-radius-md, 6px); background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-asset-preview { width: 100%; height: 76px; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); padding: 10px; }
+.ds-asset-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+[data-alta-id] { outline-offset: 2px; }
+body[data-ds-inspect="true"] [data-alta-id]:hover { outline: 1px dashed var(--ds-color-accent, var(--ds-fallback-accent)); }
+@media (max-width: 760px) {
+  .ds-board { padding: 18px 16px; }
+  .ds-grid-2, .ds-grid-3, .ds-grid-4, .ds-comp-grid { grid-template-columns: 1fr; }
+  .ds-type-row { grid-template-columns: 1fr; gap: 4px; }
+}
+  </style>
+</head>
+<body data-ds-inspect="true">
+<div class="ds-board" data-alta-id="doc:tokens-and-governance"><div class="ds-kicker">MARKDOWN DOCUMENT · docs/tokens-and-governance.md</div><div class="ds-card ds-prose"><h1>Tokens &amp; Governance</h1><p>Tokens are the contract between Meridian and everything that consumes it. This guide covers how they are named, how they change, what each export keeps, and what a release requires.</p><h2>Source of Truth</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>File</th><th>Holds</th></tr></thead><tbody><tr><td><code>tokens/base.tokens.json</code></td><td>The <code>light</code> values and every mode-independent token, in W3C DTCG 2025.10</td></tr><tr><td><code>tokens/modes/dark.tokens.json</code></td><td>Overrides for <code>dark</code></td></tr><tr><td><code>tokens/modes/high-contrast.tokens.json</code></td><td>Overrides for <code>high-contrast</code></td></tr><tr><td><code>tokens/theme.resolver.json</code></td><td>The list of modes and how they resolve</td></tr><tr><td><code>components/*.json</code></td><td>Component recipes</td></tr><tr><td><code>patterns/deck.json</code></td><td>Slide canvas, masters, chart series</td></tr><tr><td><code>assets/catalog.json</code></td><td>Fonts and their redistribution rights</td></tr><tr><td><code>DESIGN.md</code>, <code>docs/*.md</code></td><td>The brief and the guides</td></tr><tr><td><code>generated/</code>, <code>index.html</code></td><td>Compiled output. <strong>Never edit by hand</strong></td></tr></tbody></table><p>Change the sources only through <code>alta artifact op meridian-design-system &lt;operation&gt;</code>. The compiler rewrites <code>generated/</code> and records a drift receipt in <code>generated/build.json</code>.</p><h2>Token Groups</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Group</th><th>Count</th><th>Type</th><th>CSS variable</th><th>Modes</th></tr></thead><tbody><tr><td><code>color</code></td><td>39</td><td>color (5 are aliases)</td><td><code>--ds-color-&lt;name&gt;</code></td><td>Per mode</td></tr><tr><td><code>shadow</code></td><td>4</td><td>shadow</td><td><code>--ds-shadow-&lt;name&gt;</code></td><td>Per mode</td></tr><tr><td><code>space</code></td><td>9</td><td>dimension</td><td><code>--ds-space-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>radius</code></td><td>7</td><td>dimension</td><td><code>--ds-radius-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>size</code></td><td>9</td><td>dimension</td><td><code>--ds-size-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>border-width</code></td><td>4</td><td>dimension</td><td><code>--ds-border-width-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>breakpoint</code></td><td>4</td><td>dimension</td><td><code>--ds-breakpoint-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>font-weight</code></td><td>4</td><td>fontWeight</td><td><code>--ds-font-weight-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>opacity</code></td><td>4</td><td>number</td><td><code>--ds-opacity-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>z-index</code></td><td>6</td><td>number</td><td><code>--ds-z-index-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>duration</code></td><td>5</td><td>duration</td><td><code>--ds-duration-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>easing</code></td><td>4</td><td>cubicBezier</td><td><code>--ds-easing-&lt;name&gt;</code></td><td>Shared</td></tr><tr><td><code>typography</code></td><td>13</td><td>typography</td><td><code>--ds-typography-&lt;name&gt;</code> and <code>-family</code>, <code>-size</code>, <code>-weight</code>, <code>-line-height</code>, <code>-tracking</code></td><td>Shared</td></tr></tbody></table><h2>Naming</h2><ol><li><strong>Role, not appearance.</strong> <code>color.accent</code>, never <code>color.teal</code>. <code>color.danger</code>, never <code>color.red</code>.</li><li><strong>Group, then role, then modifier.</strong> <code>color.accent-hover</code>, <code>color.success-subtle</code>, <code>size.control-md</code>.</li><li><strong>`on-` names a foreground</strong> for one specific fill: <code>color.on-accent</code> belongs on <code>color.accent</code> and nowhere else.</li><li><strong>`-subtle` names a tint</strong> meant to sit behind its own ink.</li><li><strong>T-shirt sizes</strong> (<code>2xs</code> to <code>4xl</code>) for scales with an order. Named steps (<code>hairline</code>, <code>thin</code>, <code>medium</code>, <code>focus</code>) when the step has a job.</li><li><strong>Lower-case, hyphenated.</strong> No camelCase, no numbers except in scales (<code>chart-1</code>).</li><li><strong>Aliases use curly references</strong>: <code>color.link</code> is <code>{color.accent}</code>. An alias has no per-mode override.</li></ol><p>Every token carries a <code>$description</code> that says when to use it and a provenance note that says where its value came from.</p><h2>Changing Tokens</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Change</th><th>Operation</th><th>Effect on consumers</th><th>Version bump</th></tr></thead><tbody><tr><td>Adjust a value</td><td><code>set-token</code>, <code>batch-set-tokens</code></td><td>Visible after <code>inputs update</code></td><td>Patch</td></tr><tr><td>Add a token</td><td><code>set-token</code></td><td>None until used</td><td>Minor</td></tr><tr><td>Rename a token</td><td><code>rename-token</code></td><td>Aliases are rewritten; the stable id is kept; consumer CSS that used the old variable breaks</td><td>Major</td></tr><tr><td>Delete a token</td><td><code>delete-token</code></td><td>Consumer CSS that used it breaks</td><td>Major</td></tr><tr><td>Add a mode</td><td><code>set-mode</code>, then populate every <code>color</code> and <code>shadow</code> token</td><td>None</td><td>Minor</td></tr><tr><td>Change a type style</td><td><code>set-typography-style</code></td><td>Visible after <code>inputs update</code></td><td>Patch, or minor if size changes</td></tr></tbody></table><pre><code>alta artifact op meridian-design-system set-token --stdin
+{&quot;path&quot;:&quot;color.accent&quot;,&quot;value&quot;:&quot;#0F6B66&quot;,&quot;mode&quot;:&quot;light&quot;,&quot;description&quot;:&quot;Signature Deep Atlantic Teal. Primary actions, active nav markers, links.&quot;,&quot;provenance&quot;:&quot;brand review 2026-12&quot;}
+
+alta artifact op meridian-design-system rename-token --stdin
+{&quot;oldPath&quot;:&quot;color.brand&quot;,&quot;newPath&quot;:&quot;color.accent&quot;}
+</code></pre><p>A colour change is not finished until all three modes are updated and the audit passes.</p><h2>Consumer Binding</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Step</th><th>Command</th></tr></thead><tbody><tr><td>Bind at creation</td><td><code>alta artifact create ingest-report --type page --title &quot;Ingest Report&quot; --use theme=meridian-design-system</code></td></tr><tr><td>Bind later</td><td><code>alta artifact inputs bind ingest-report theme meridian-design-system</code></td></tr><tr><td>See what would change</td><td><code>alta artifact inputs preview ingest-report theme</code></td></tr><tr><td>Take the new revision</td><td><code>alta artifact inputs update ingest-report theme</code></td></tr><tr><td>List pins and drift</td><td><code>alta artifact inputs list ingest-report</code></td></tr><tr><td>Remove the binding</td><td><code>alta artifact inputs detach ingest-report theme</code></td></tr></tbody></table><p>A binding copies a validated, data-only projection into <code>inputs/theme/</code> and pins its SHA-256 digest in the consumer&#39;s <code>artifact.json</code>. Consumers are offline-portable and never change silently.</p><h2>Export Fidelity Matrix</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Format</th><th>Tokens</th><th>Modes</th><th>Aliases</th><th>Type styles</th><th>Recipes</th><th>Prose</th><th>Fonts</th></tr></thead><tbody><tr><td><code>dtcg</code></td><td>Full, source-preserving</td><td>All, with resolver</td><td>Kept</td><td>Kept</td><td>No</td><td>No</td><td>With <code>includeAssets</code></td></tr><tr><td><code>css-tailwind</code></td><td>As CSS variables and <code>@theme</code></td><td>All in <code>tokens.css</code>; <code>@theme</code> shows one</td><td>Resolved</td><td>As variables</td><td>No</td><td>No</td><td><code>@font-face</code> only</td></tr><tr><td><code>figma-variables</code></td><td>Per collection</td><td>All</td><td>Kept as variable aliases</td><td>Omitted (composite)</td><td>No</td><td>No</td><td>Family name only</td></tr><tr><td><code>tokens-studio</code></td><td>Multi-set JSON</td><td>All, as <code>$themes</code></td><td>Converted references</td><td>Kept</td><td>No</td><td>No</td><td>No</td></tr><tr><td><code>shadcn-theme</code></td><td>Mapped roles only</td><td><code>light</code> and <code>dark</code></td><td>Resolved</td><td>No</td><td>No</td><td>No</td><td>No</td></tr><tr><td><code>design-md</code></td><td>Front matter summary</td><td>One selected mode</td><td>Resolved</td><td>Summary</td><td>No</td><td>Full</td><td>No</td></tr><tr><td><code>zip</code></td><td>Everything</td><td>All</td><td>Kept</td><td>Kept</td><td>Yes</td><td>Yes</td><td>Yes</td></tr></tbody></table><pre><code>alta artifact export meridian-design-system --format dtcg --out out/meridian.dtcg.zip
+alta artifact export meridian-design-system --format css-tailwind --out out/meridian.css
+alta artifact op meridian-design-system export-format --stdin
+{&quot;format&quot;:&quot;shadcn&quot;}
+</code></pre><p>Every export answers with <code>losses</code>. <code>shadcn-theme</code> drops <code>high-contrast</code> and every custom role (<code>secondary</code>, the status tints, the chart series); treat it as a starting theme, not as a mirror.</p><h2>Release Checklist</h2><ul><li>[ ] <code>alta artifact check meridian-design-system</code> is <code>valid: true</code> with 0 errors and 0 warnings</li><li>[ ] <code>alta artifact op meridian-design-system audit</code> reports <code>wcagFailureCount: 0</code> in every mode</li><li>[ ] No <code>ds.contrast.apcaLow</code>, <code>ds.component.undefinedVar</code>, <code>board.overlap</code> or <code>ds.drift.*</code> item</li><li>[ ] Component boards inspected in <code>light</code>, <code>dark</code> and <code>high-contrast</code></li><li>[ ] <code>DESIGN.md</code> tables match the token values</li><li>[ ] Renamed or removed tokens are listed in the release note with their replacement</li><li>[ ] Fonts in <code>assets/catalog.json</code> are all <code>redistributable</code></li><li>[ ] Version bumped: patch for values, minor for additions, major for renames and removals</li><li>[ ] Consumers that should follow were updated with <code>alta artifact inputs update &lt;consumer&gt; theme</code></li></ul></div></div>
+<script>
+(function() {
+  function mountShadowRecipes() {
+    var cssLink = document.querySelector('link[data-ds-tokens]');
+    var tokensHref = cssLink ? cssLink.getAttribute('href') : 'generated/tokens.css';
+    document.querySelectorAll('[data-ds-shadow-recipe]').forEach(function(host) {
+      if (host.shadowRoot) return;
+      var shadow = host.attachShadow({ mode: 'open' });
+      var link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = tokensHref;
+      shadow.appendChild(link);
+      var style = document.createElement('style');
+      style.textContent = host.getAttribute('data-ds-css') || '';
+      shadow.appendChild(style);
+      var tpl = host.querySelector('template');
+      if (tpl) shadow.appendChild(tpl.content.cloneNode(true));
+    });
+  }
+  function syncHostVarsToShadows() {
+    var rootStyle = document.documentElement.style;
+    var mode = document.documentElement.getAttribute('data-ds-mode');
+    document.querySelectorAll('[data-ds-shadow-recipe]').forEach(function(host) {
+      if (!host.shadowRoot) return;
+      if (mode) host.setAttribute('data-ds-mode', mode);
+      for (var i = 0; i < rootStyle.length; i++) {
+        var prop = rootStyle[i];
+        if (prop.startsWith('--ds-')) host.style.setProperty(prop, rootStyle.getPropertyValue(prop));
+      }
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function() { mountShadowRecipes(); syncHostVarsToShadows(); });
+  else { mountShadowRecipes(); syncHostVarsToShadows(); }
+  new MutationObserver(syncHostVarsToShadows).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-ds-mode', 'data-codealta-theme'] });
+})();
+</script>
+</body>
+</html>

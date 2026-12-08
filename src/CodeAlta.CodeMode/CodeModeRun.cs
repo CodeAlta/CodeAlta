@@ -118,6 +118,7 @@ internal sealed partial class CodeModeRun
             var prelude = _cache.GetOrPrepare("prelude:" + _api.Hash, _api.Prelude, PreludeName);
             engine.Evaluate(in prelude);
             var script = _cache.GetOrPrepare("script:" + _source.Hash + ":" + _source.Name, _source.Wrapped, _source.Name);
+            Touch();
             var evaluation = engine.EvaluateAsync(in script, run.Token);
             var watchdog = WatchForStallAsync(evaluation, run.Token);
             JsValue value;
@@ -376,8 +377,8 @@ internal sealed partial class CodeModeRun
         }
 
         _observer?.CallEnded(record);
-        Interlocked.Decrement(ref _inFlight);
         Touch();
+        Interlocked.Decrement(ref _inFlight);
         return envelope;
     }
 
@@ -890,7 +891,11 @@ internal sealed partial class CodeModeRun
             }
 
             // Nothing is in flight and no JavaScript ran for a while, yet the script still waits: no call can resume it.
-            if (Volatile.Read(ref _inFlight) == 0 && Stopwatch.GetElapsedTime(Interlocked.Read(ref _lastActivity)) >= delay)
+            var last = Interlocked.Read(ref _lastActivity);
+            if (Volatile.Read(ref _inFlight) == 0
+                && Stopwatch.GetElapsedTime(last) >= delay
+                && Interlocked.Read(ref _lastActivity) == last
+                && Volatile.Read(ref _inFlight) == 0)
             {
                 await _stall.CancelAsync().ConfigureAwait(false);
                 return;
@@ -1083,6 +1088,7 @@ internal sealed partial class CodeModeRun
     // that follow on the same thread with no call settled are the same slice (a loop of awaits on resolved promises).
     private void Resume(Engine engine)
     {
+        Touch();
         var thread = Environment.CurrentManagedThreadId;
         var settled = Interlocked.Read(ref _settledCalls);
         if (thread != _sliceThread || settled != _settledAtSlice)

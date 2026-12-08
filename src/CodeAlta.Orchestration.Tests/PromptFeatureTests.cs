@@ -40,6 +40,7 @@ public sealed class PromptFeatureTests
     public void IsKnown_NamesTheFeaturesInLowerCase()
     {
         foreach (var feature in PromptFeatures.All) Assert.IsTrue(PromptFeatures.IsKnown(feature), feature);
+        Assert.IsTrue(PromptFeatures.IsKnown("memory"));
         Assert.IsTrue(PromptFeatures.IsKnown("reminders"));
         Assert.IsTrue(PromptFeatures.IsKnown("ask"));
         Assert.IsFalse(PromptFeatures.IsKnown("Notes"));
@@ -218,6 +219,29 @@ public sealed class PromptFeatureTests
         CollectionAssert.AreEquivalent(new[] { PromptFeatures.Notes }, Runtime.AgentInstructionTemplateProvider.SessionPromptFeatures(hostOff, on).ToArray());
         Assert.AreSame(hostOff, Runtime.AgentInstructionTemplateProvider.SessionPromptFeatures(hostOff, off));
         CollectionAssert.DoesNotContain(PromptFeatures.All.ToArray(), PromptFeatures.SubAgents);
+    }
+
+    [TestMethod]
+    public void MemoryFeature_WhenDisabled_OmitsMemoryIndexPart()
+    {
+        using var temp = new TempFolder();
+        var builder = new SystemPromptBuilder();
+        SystemPromptBundle Build(params string[] off) => builder.Build(new SystemPromptBuildRequest
+        {
+            ProviderKey = "fake",
+            Session = new SessionViewDescriptor { SessionId = "session-1", ProviderId = "fake", ProviderKey = "fake", WorkingDirectory = temp.Path, Kind = SessionViewKind.ProjectSession },
+            UserCodeAltaRoot = Path.Combine(temp.Path, "global"),
+            MemoryIndexMarkdown = "Memory guidance\n\n<memory_index>\n- [project/feedback] `fb1` — Title: Desc\n</memory_index>",
+            DisabledFeatures = off.ToHashSet(StringComparer.Ordinal),
+        });
+
+        var enabled = Build();
+        StringAssert.Contains(enabled.SessionInstructions, "# Memory");
+        StringAssert.Contains(enabled.SessionInstructions, "<memory_index>");
+
+        var disabled = Build(PromptFeatures.Memory);
+        Assert.IsFalse((disabled.SessionInstructions ?? string.Empty).Contains("# Memory", StringComparison.Ordinal));
+        Assert.IsFalse((disabled.SessionInstructions ?? string.Empty).Contains("<memory_index>", StringComparison.Ordinal));
     }
 
     private sealed class TempFolder : IDisposable

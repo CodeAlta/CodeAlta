@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "slideWidth": 1920,
+  "slideHeight": 1080,
+  "marginX": 96,
+  "marginY": 72,
+  "chartSeries": [
+    "color.chart-1",
+    "color.chart-2",
+    "color.chart-3",
+    "color.chart-4",
+    "color.chart-5",
+    "color.chart-6"
+  ],
+  "masters": [
+    {
+      "id": "title",
+      "name": "Title Cover",
+      "layout": "title",
+      "tone": "accent-invert",
+      "sampleHeading": "Q4 Reliability Review",
+      "sampleBody": "Meridian Atlas \u00B7 Platform Data \u00B7 7 December 2026"
+    },
+    {
+      "id": "agenda",
+      "name": "Agenda",
+      "layout": "agenda",
+      "tone": "surface",
+      "sampleHeading": "What we will cover",
+      "sampleBody": "1. The quarter in four numbers\n2. INC-2291: ingest latency in eu-west\n3. Error budget and burn rate\n4. Decisions needed for H1"
+    },
+    {
+      "id": "section",
+      "name": "Section Divider",
+      "layout": "section",
+      "tone": "surface-elevated",
+      "sampleHeading": "02 \u00B7 Ingest latency",
+      "sampleBody": "What regressed, how we found it, what we changed"
+    },
+    {
+      "id": "content-chart",
+      "name": "Content \u0026 Chart",
+      "layout": "content-chart",
+      "tone": "surface",
+      "sampleHeading": "p95 latency recovered within one release",
+      "sampleBody": "Pinning ingest-batcher to 4.1.9 cut p95 from 611 ms to 182 ms in eu-west-1; other regions were unaffected."
+    },
+    {
+      "id": "big-number",
+      "name": "Big Number",
+      "layout": "big-number",
+      "tone": "surface",
+      "sampleHeading": "99.97%",
+      "sampleBody": "Availability across all regions this quarter, against a 99.95% target"
+    },
+    {
+      "id": "two-column",
+      "name": "Two Column",
+      "layout": "two-column",
+      "tone": "surface-elevated",
+      "sampleHeading": "What worked, what did not",
+      "sampleBody": "Worked: alert fired within 6 minutes; rollback took 3m 41s.\nDid not: flush interval change shipped without a load test."
+    },
+    {
+      "id": "table",
+      "name": "Data Table",
+      "layout": "table",
+      "tone": "surface",
+      "sampleHeading": "Service health by region",
+      "sampleBody": "p95 latency (ms), error rate and budget remaining for the five busiest services"
+    },
+    {
+      "id": "quote",
+      "name": "Quote",
+      "layout": "quote",
+      "tone": "surface-elevated",
+      "sampleHeading": "\u201CWe found out from the dashboard, not from a customer.\u201D",
+      "sampleBody": "Aiko R., on-call lead, INC-2291 postmortem"
+    },
+    {
+      "id": "closing",
+      "name": "Closing \u0026 Next Steps",
+      "layout": "closing",
+      "tone": "accent-invert",
+      "sampleHeading": "Three decisions for H1",
+      "sampleBody": "Load-test gate on batcher changes \u00B7 Burn-rate alerts at 2\u00D7 \u00B7 Postmortem review every Thursday"
+    }
+  ]
+}

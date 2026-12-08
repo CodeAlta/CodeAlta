@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "id": "composer",
+  "name": "Composer",
+  "category": "Inputs",
+  "description": "Comment and prompt input with formatting toolbar, mention chip and send action.",
+  "states": [
+    "rest",
+    "focus"
+  ],
+  "variants": [
+    {
+      "id": "comment",
+      "label": "Comment composer",
+      "root": {
+        "tag": "div",
+        "className": "cmp is-focus",
+        "children": [
+          {
+            "tag": "div",
+            "className": "body",
+            "children": [
+              {
+                "tag": "p",
+                "className": "text",
+                "children": [
+                  {
+                    "tag": "span",
+                    "text": "Latency regressed after the "
+                  },
+                  {
+                    "tag": "span",
+                    "className": "mention",
+                    "text": "@release/4.2.0"
+                  },
+                  {
+                    "tag": "span",
+                    "text": " rollout in eu-west. Pinning the "
+                  },
+                  {
+                    "tag": "span",
+                    "className": "code",
+                    "text": "ingest-batcher"
+                  },
+                  {
+                    "tag": "span",
+                    "text": " to 4.1.9 until we confirm.|"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "foot",
+            "children": [
+              {
+                "tag": "div",
+                "className": "tools",
+                "children": [
+                  {
+                    "tag": "button",
+                    "className": "t",
+                    "text": "B",
+                    "attributes": {
+                      "type": "button",
+                      "aria-label": "Bold"
+                    }
+                  },
+                  {
+                    "tag": "button",
+                    "className": "t t-i",
+                    "text": "I",
+                    "attributes": {
+                      "type": "button",
+                      "aria-label": "Italic"
+                    }
+                  },
+                  {
+                    "tag": "button",
+                    "className": "t",
+                    "text": "\u2039\u203A",
+                    "attributes": {
+                      "type": "button",
+                      "aria-label": "Code"
+                    }
+                  },
+                  {
+                    "tag": "button",
+                    "className": "t",
+                    "text": "@",
+                    "attributes": {
+                      "type": "button",
+                      "aria-label": "Mention"
+                    }
+                  },
+                  {
+                    "tag": "button",
+                    "className": "t",
+                    "text": "\u2398",
+                    "attributes": {
+                      "type": "button",
+                      "aria-label": "Attach"
+                    }
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "actions",
+                "children": [
+                  {
+                    "tag": "small",
+                    "className": "meta",
+                    "text": "\u2318\u21B5 to send"
+                  },
+                  {
+                    "tag": "button",
+                    "className": "send",
+                    "text": "Comment",
+                    "attributes": {
+                      "type": "button"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "prompt",
+      "label": "Prompt composer (empty)",
+      "root": {
+        "tag": "div",
+        "className": "cmp",
+        "children": [
+          {
+            "tag": "div",
+            "className": "body",
+            "children": [
+              {
+                "tag": "p",
+                "className": "text placeholder",
+                "text": "Ask Meridian about this dashboard\u2026"
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "foot",
+            "children": [
+              {
+                "tag": "div",
+                "className": "tools",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "ctx",
+                    "text": "Context: Atlas / p95 latency / 7d"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "actions",
+                "children": [
+                  {
+                    "tag": "button",
+                    "className": "send send-disabled",
+                    "text": "Send",
+                    "attributes": {
+                      "type": "button",
+                      "disabled": "disabled"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .cmp{display:flex;flex-direction:column;border-radius:var(--ds-radius-lg);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);background:var(--ds-color-surface-elevated);max-width:100%;overflow:hidden;transition:box-shadow var(--ds-duration-fast) var(--ds-easing-standard);} .cmp.is-focus{border-color:var(--ds-color-accent);box-shadow:var(--ds-shadow-focus);} .body{padding:var(--ds-space-sm) var(--ds-space-md);min-height:72px;} .text{margin:0;font:var(--ds-typography-body);color:var(--ds-color-ink);overflow-wrap:anywhere;} .placeholder{color:var(--ds-color-ink-subtle);} .mention{color:var(--ds-color-accent);background:var(--ds-color-accent-subtle);border-radius:var(--ds-radius-xs);padding:0 var(--ds-space-2xs);font-weight:var(--ds-font-weight-medium);} .code{font:var(--ds-typography-code);background:var(--ds-color-surface-inset);border-radius:var(--ds-radius-xs);padding:0 var(--ds-space-2xs);} .foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--ds-space-xs);padding:var(--ds-space-xs) var(--ds-space-sm);border-top:var(--ds-border-width-thin) solid var(--ds-color-border);background:var(--ds-color-surface-subtle);} .tools{display:flex;gap:2px;flex-wrap:wrap;align-items:center;} .t{width:var(--ds-size-control-sm);height:var(--ds-size-control-sm);border:none;border-radius:var(--ds-radius-sm);background:transparent;color:var(--ds-color-ink-muted);font:var(--ds-typography-label);cursor:pointer;} .t-i{font-style:italic;} .t:hover{background:var(--ds-color-surface-inset);color:var(--ds-color-ink);} .ctx{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .actions{display:flex;align-items:center;gap:var(--ds-space-sm);} .meta{font:var(--ds-typography-caption);color:var(--ds-color-ink-subtle);} .send{font:var(--ds-typography-label);height:var(--ds-size-control-sm);padding:0 var(--ds-space-md);border-radius:var(--ds-radius-md);border:none;background:var(--ds-color-accent);color:var(--ds-color-on-accent);cursor:pointer;} .send:hover{background:var(--ds-color-accent-hover);} .send-disabled{opacity:var(--ds-opacity-disabled);cursor:not-allowed;}"
+}

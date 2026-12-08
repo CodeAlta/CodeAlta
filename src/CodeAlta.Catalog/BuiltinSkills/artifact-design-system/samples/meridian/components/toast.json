@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "id": "toast",
+  "name": "Toast",
+  "category": "Feedback \u0026 Overlays",
+  "description": "Transient notifications on an inverse surface, with undo action and a progress rail.",
+  "states": [
+    "rest"
+  ],
+  "variants": [
+    {
+      "id": "stack",
+      "label": "Toast stack",
+      "root": {
+        "tag": "div",
+        "className": "stack",
+        "children": [
+          {
+            "tag": "div",
+            "className": "to to-neutral",
+            "children": [
+              {
+                "tag": "span",
+                "className": "tg",
+                "text": "\u2713"
+              },
+              {
+                "tag": "div",
+                "className": "tb",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "tt",
+                    "text": "Dashboard saved"
+                  },
+                  {
+                    "tag": "p",
+                    "className": "tm",
+                    "text": "Changes are visible to 14 members."
+                  }
+                ]
+              },
+              {
+                "tag": "button",
+                "className": "ta",
+                "text": "Undo",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "tx",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Dismiss"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "to to-success",
+            "children": [
+              {
+                "tag": "span",
+                "className": "tg",
+                "text": "\u2605"
+              },
+              {
+                "tag": "div",
+                "className": "tb",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "tt",
+                    "text": "Briefing shared"
+                  },
+                  {
+                    "tag": "p",
+                    "className": "tm",
+                    "text": "Leadership can now view Q4 reliability review."
+                  }
+                ]
+              },
+              {
+                "tag": "button",
+                "className": "tx",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Dismiss"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "to to-danger",
+            "children": [
+              {
+                "tag": "span",
+                "className": "tg",
+                "text": "!"
+              },
+              {
+                "tag": "div",
+                "className": "tb",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "tt",
+                    "text": "Export failed"
+                  },
+                  {
+                    "tag": "p",
+                    "className": "tm",
+                    "text": "CSV export of 1.2M rows timed out after 60 s."
+                  }
+                ]
+              },
+              {
+                "tag": "button",
+                "className": "ta",
+                "text": "Retry",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "tx",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Dismiss"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "to to-neutral to-progress",
+            "children": [
+              {
+                "tag": "span",
+                "className": "tg tg-spin",
+                "text": "\u25E0"
+              },
+              {
+                "tag": "div",
+                "className": "tb",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "tt",
+                    "text": "Backfilling ingest-latency\u2026"
+                  },
+                  {
+                    "tag": "p",
+                    "className": "tm",
+                    "text": "41% \u00B7 2 min remaining"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "rail",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "fill"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 300px;} *{box-sizing:border-box;} .stack{display:flex;flex-direction:column;gap:var(--ds-space-xs);max-width:100%;} .to{position:relative;display:flex;align-items:flex-start;gap:var(--ds-space-sm);padding:var(--ds-space-sm) var(--ds-space-md);border-radius:var(--ds-radius-md);background:var(--ds-color-ink);color:var(--ds-color-surface);box-shadow:var(--ds-shadow-lg);max-width:100%;overflow:hidden;} .tg{width:20px;height:20px;border-radius:var(--ds-radius-pill);display:inline-flex;align-items:center;justify-content:center;font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-bold);flex:none;background:var(--ds-color-surface);color:var(--ds-color-ink);} .to-success .tg{background:var(--ds-color-success-subtle);color:var(--ds-color-success);} .to-danger .tg{background:var(--ds-color-danger-subtle);color:var(--ds-color-danger);} .tb{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-width:0;} .tt{margin:0;font:var(--ds-typography-label);} .tm{margin:0;font:var(--ds-typography-body-sm);overflow-wrap:anywhere;} .ta{border:none;background:transparent;color:var(--ds-color-surface);font:var(--ds-typography-label);text-decoration:underline;cursor:pointer;padding:0;flex:none;} .tx{border:none;background:transparent;color:var(--ds-color-surface);cursor:pointer;font-size:12px;padding:0;flex:none;} .tg-spin{background:transparent;color:var(--ds-color-surface);font-size:16px;} .rail{position:absolute;left:0;right:0;bottom:0;height:3px;background:transparent;} .fill{display:block;height:100%;width:41%;background:var(--ds-color-accent-subtle);}"
+}

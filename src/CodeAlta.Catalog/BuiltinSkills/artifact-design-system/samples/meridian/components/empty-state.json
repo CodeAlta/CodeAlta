@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "id": "empty-state",
+  "name": "Empty State",
+  "category": "Feedback \u0026 Overlays",
+  "description": "First-run and no-results states with a glyph tile, explanation and primary next step.",
+  "states": [
+    "rest"
+  ],
+  "variants": [
+    {
+      "id": "first-run",
+      "label": "First run",
+      "root": {
+        "tag": "div",
+        "className": "es",
+        "children": [
+          {
+            "tag": "span",
+            "className": "eg",
+            "text": "\u25A6"
+          },
+          {
+            "tag": "h3",
+            "className": "et",
+            "text": "No dashboards yet"
+          },
+          {
+            "tag": "p",
+            "className": "eb",
+            "text": "Connect a telemetry source and Meridian drafts a health dashboard from its schema in under a minute."
+          },
+          {
+            "tag": "div",
+            "className": "ea",
+            "children": [
+              {
+                "tag": "button",
+                "className": "b b-primary",
+                "text": "Connect a source",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "b b-ghost",
+                "text": "Import from JSON",
+                "attributes": {
+                  "type": "button"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "no-results",
+      "label": "No results",
+      "root": {
+        "tag": "div",
+        "className": "es es-compact",
+        "children": [
+          {
+            "tag": "span",
+            "className": "eg eg-muted",
+            "text": "\u2315"
+          },
+          {
+            "tag": "h3",
+            "className": "et",
+            "text": "Nothing matches \u201Cingest lat eu-south\u201D"
+          },
+          {
+            "tag": "p",
+            "className": "eb",
+            "text": "Try fewer filters, or search runs instead of dashboards."
+          },
+          {
+            "tag": "div",
+            "className": "ea",
+            "children": [
+              {
+                "tag": "button",
+                "className": "b b-ghost",
+                "text": "Clear filters",
+                "attributes": {
+                  "type": "button"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 260px;} *{box-sizing:border-box;} .es{display:flex;flex-direction:column;align-items:center;text-align:center;gap:var(--ds-space-sm);padding:var(--ds-space-xl) var(--ds-space-lg);border-radius:var(--ds-radius-lg);border:var(--ds-border-width-thin) dashed var(--ds-color-border-strong);background:var(--ds-color-surface);max-width:100%;} .es-compact{padding:var(--ds-space-lg) var(--ds-space-md);} .eg{width:48px;height:48px;border-radius:var(--ds-radius-md);display:inline-flex;align-items:center;justify-content:center;font-size:22px;background:var(--ds-color-accent-subtle);color:var(--ds-color-accent);} .eg-muted{background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);} .et{margin:0;font:var(--ds-typography-heading);letter-spacing:var(--ds-typography-heading-tracking);color:var(--ds-color-ink);overflow-wrap:anywhere;} .eb{margin:0;font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);max-width:360px;} .ea{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--ds-space-xs);margin-top:var(--ds-space-2xs);} .b{font:var(--ds-typography-label);height:var(--ds-size-control-md);padding:0 var(--ds-space-md);border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid transparent;cursor:pointer;} .b-primary{background:var(--ds-color-accent);color:var(--ds-color-on-accent);} .b-primary:hover{background:var(--ds-color-accent-hover);} .b-ghost{background:transparent;color:var(--ds-color-accent);} .b-ghost:hover{background:var(--ds-color-accent-subtle);}"
+}

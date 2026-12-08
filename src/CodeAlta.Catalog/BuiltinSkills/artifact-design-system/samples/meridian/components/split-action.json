@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "id": "split-action",
+  "name": "Split Action",
+  "category": "Actions",
+  "description": "A primary action joined to a menu of related alternatives (Run / Run with options).",
+  "states": [
+    "rest",
+    "hover",
+    "focus",
+    "disabled"
+  ],
+  "variants": [
+    {
+      "id": "primary",
+      "label": "Primary",
+      "root": {
+        "tag": "div",
+        "className": "split",
+        "children": [
+          {
+            "tag": "button",
+            "className": "sp sp-main",
+            "text": "Run pipeline",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "sp sp-menu",
+            "text": "\u25BE",
+            "attributes": {
+              "type": "button",
+              "aria-label": "More run options"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "secondary-open",
+      "label": "Secondary, menu open",
+      "root": {
+        "tag": "div",
+        "className": "wrap",
+        "children": [
+          {
+            "tag": "div",
+            "className": "split split-secondary",
+            "children": [
+              {
+                "tag": "button",
+                "className": "sp sp-main",
+                "text": "Export",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "sp sp-menu is-focus",
+                "text": "\u25BE",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Export options"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "ul",
+            "className": "menu",
+            "attributes": {
+              "role": "menu"
+            },
+            "children": [
+              {
+                "tag": "li",
+                "className": "mi is-hover",
+                "text": "Export as CSV"
+              },
+              {
+                "tag": "li",
+                "className": "mi",
+                "text": "Export as Parquet"
+              },
+              {
+                "tag": "li",
+                "className": "mi",
+                "text": "Copy share link"
+              },
+              {
+                "tag": "li",
+                "className": "mi mi-muted",
+                "text": "Schedule export\u2026"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:0 1 auto;} *{box-sizing:border-box;} .wrap{display:flex;flex-direction:column;gap:var(--ds-space-2xs);max-width:100%;} .split{display:inline-flex;align-self:flex-start;max-width:100%;border-radius:var(--ds-radius-md);box-shadow:var(--ds-shadow-sm);} .sp{font:var(--ds-typography-label);height:var(--ds-size-control-md);background:var(--ds-color-accent);color:var(--ds-color-on-accent);border:var(--ds-border-width-thin) solid transparent;cursor:pointer;white-space:nowrap;} .sp-main{padding:0 var(--ds-space-md);border-radius:var(--ds-radius-md) 0 0 var(--ds-radius-md);} .sp-menu{width:var(--ds-size-control-md);border-radius:0 var(--ds-radius-md) var(--ds-radius-md) 0;border-left-color:var(--ds-color-on-accent);opacity:0.95;} .sp:hover{background:var(--ds-color-accent-hover);} .split-secondary .sp{background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);border-color:var(--ds-color-border-strong);} .split-secondary .sp-menu{border-left:none;} .split-secondary .sp:hover{background:var(--ds-color-surface-subtle);} .sp:focus-visible,.sp.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;position:relative;z-index:var(--ds-z-index-base);} .menu{list-style:none;margin:0;padding:var(--ds-space-2xs);min-width:220px;max-width:100%;border-radius:var(--ds-radius-md);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);box-shadow:var(--ds-shadow-md);} .mi{font:var(--ds-typography-body-sm);color:var(--ds-color-ink);padding:var(--ds-space-xs) var(--ds-space-sm);border-radius:var(--ds-radius-sm);cursor:pointer;} .mi:hover,.mi.is-hover{background:var(--ds-color-surface-subtle);} .mi-muted{color:var(--ds-color-ink-muted);border-top:var(--ds-border-width-thin) solid var(--ds-color-border);border-radius:0;margin-top:var(--ds-space-2xs);padding-top:var(--ds-space-xs);}"
+}

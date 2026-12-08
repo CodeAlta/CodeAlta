@@ -1,0 +1,298 @@
+{
+  "schemaVersion": 1,
+  "id": "review-thread",
+  "name": "Review Thread",
+  "category": "Domain Composition",
+  "description": "Anchored document review: quoted passage, threaded comments, a suggestion diff, reactions and resolve actions.",
+  "states": [
+    "open",
+    "resolved"
+  ],
+  "variants": [
+    {
+      "id": "open",
+      "label": "Open thread",
+      "root": {
+        "tag": "div",
+        "className": "th",
+        "children": [
+          {
+            "tag": "div",
+            "className": "anchor",
+            "children": [
+              {
+                "tag": "span",
+                "className": "al",
+                "text": "Postmortem \u00B7 INC-2291 \u00B7 \u00A73 Root cause"
+              },
+              {
+                "tag": "p",
+                "className": "aq",
+                "text": "\u201CThe batcher flushes every 500 ms regardless of queue depth, which amplified latency under burst load.\u201D"
+              }
+            ]
+          },
+          {
+            "tag": "ul",
+            "className": "list",
+            "children": [
+              {
+                "tag": "li",
+                "className": "cm ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "av av-2",
+                    "text": "JO"
+                  },
+                  {
+                    "tag": "div",
+                    "className": "cb",
+                    "children": [
+                      {
+                        "tag": "div",
+                        "className": "ch",
+                        "children": [
+                          {
+                            "tag": "span",
+                            "className": "who",
+                            "text": "Jonas O."
+                          },
+                          {
+                            "tag": "span",
+                            "className": "role",
+                            "text": "Reviewer"
+                          },
+                          {
+                            "tag": "span",
+                            "className": "when",
+                            "text": "2 h ago"
+                          }
+                        ]
+                      },
+                      {
+                        "tag": "p",
+                        "className": "tx",
+                        "text": "The flush interval was 250 ms before 4.2.0. Can we state the change explicitly and link the commit?"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "cm ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "av ",
+                    "text": "MK"
+                  },
+                  {
+                    "tag": "div",
+                    "className": "cb",
+                    "children": [
+                      {
+                        "tag": "div",
+                        "className": "ch",
+                        "children": [
+                          {
+                            "tag": "span",
+                            "className": "who",
+                            "text": "Mika K."
+                          },
+                          {
+                            "tag": "span",
+                            "className": "role",
+                            "text": "Author"
+                          },
+                          {
+                            "tag": "span",
+                            "className": "when",
+                            "text": "1 h ago"
+                          }
+                        ]
+                      },
+                      {
+                        "tag": "p",
+                        "className": "tx",
+                        "text": "Good catch. Suggested wording:"
+                      },
+                      {
+                        "tag": "div",
+                        "className": "sug",
+                        "children": [
+                          {
+                            "tag": "p",
+                            "className": "del",
+                            "text": "\u2212 The batcher flushes every 500 ms regardless of queue depth"
+                          },
+                          {
+                            "tag": "p",
+                            "className": "ins",
+                            "text": "\u002B Release 4.2.0 raised the flush interval from 250 ms to 500 ms (b79f4dd), regardless of queue depth"
+                          },
+                          {
+                            "tag": "div",
+                            "className": "sa",
+                            "children": [
+                              {
+                                "tag": "button",
+                                "className": "b b-primary",
+                                "text": "Accept suggestion",
+                                "attributes": {
+                                  "type": "button"
+                                }
+                              },
+                              {
+                                "tag": "button",
+                                "className": "b b-ghost",
+                                "text": "Dismiss",
+                                "attributes": {
+                                  "type": "button"
+                                }
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "cm ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "av av-3",
+                    "text": "AR"
+                  },
+                  {
+                    "tag": "div",
+                    "className": "cb",
+                    "children": [
+                      {
+                        "tag": "div",
+                        "className": "ch",
+                        "children": [
+                          {
+                            "tag": "span",
+                            "className": "who",
+                            "text": "Aiko R."
+                          },
+                          {
+                            "tag": "span",
+                            "className": "when",
+                            "text": "12 min ago"
+                          }
+                        ]
+                      },
+                      {
+                        "tag": "p",
+                        "className": "tx",
+                        "children": [
+                          {
+                            "tag": "span",
+                            "className": "mention",
+                            "text": "@Jonas"
+                          },
+                          {
+                            "tag": "span",
+                            "text": " agreed \u2014 also add the p95 before/after (611 \u2192 182 ms)."
+                          }
+                        ]
+                      },
+                      {
+                        "tag": "div",
+                        "className": "rx",
+                        "children": [
+                          {
+                            "tag": "span",
+                            "className": "re",
+                            "text": "\u25B2 2"
+                          },
+                          {
+                            "tag": "span",
+                            "className": "re",
+                            "text": "\u2713 1"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "ft",
+            "children": [
+              {
+                "tag": "div",
+                "className": "reply",
+                "text": "Reply\u2026"
+              },
+              {
+                "tag": "button",
+                "className": "b b-secondary",
+                "text": "Resolve thread",
+                "attributes": {
+                  "type": "button"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "resolved",
+      "label": "Resolved (collapsed)",
+      "root": {
+        "tag": "div",
+        "className": "th th-resolved",
+        "children": [
+          {
+            "tag": "div",
+            "className": "rs",
+            "children": [
+              {
+                "tag": "span",
+                "className": "rk",
+                "text": "\u2713"
+              },
+              {
+                "tag": "div",
+                "className": "rb",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "rt",
+                    "text": "Resolved by Mika K. \u00B7 3 comments"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "rm",
+                    "text": "\u00A72 Timeline \u2014 \u201Calert fired at 12:06 UTC\u201D"
+                  }
+                ]
+              },
+              {
+                "tag": "button",
+                "className": "b b-ghost",
+                "text": "Reopen",
+                "attributes": {
+                  "type": "button"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .th{display:flex;flex-direction:column;gap:var(--ds-space-sm);padding:var(--ds-space-md);border-radius:var(--ds-radius-lg);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);box-shadow:var(--ds-shadow-sm);max-width:100%;} .anchor{display:flex;flex-direction:column;gap:var(--ds-space-2xs);padding:var(--ds-space-xs) var(--ds-space-sm);border-left:var(--ds-border-width-focus) solid var(--ds-color-secondary);background:var(--ds-color-highlight);border-radius:0 var(--ds-radius-sm) var(--ds-radius-sm) 0;} .al{font:var(--ds-typography-overline);letter-spacing:var(--ds-typography-overline-tracking);text-transform:uppercase;color:var(--ds-color-ink-muted);} .aq{margin:0;font:var(--ds-typography-body-sm);font-style:italic;color:var(--ds-color-ink);} .list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--ds-space-sm);} .cm{display:flex;gap:var(--ds-space-sm);min-width:0;} .av{width:var(--ds-size-avatar-md);height:var(--ds-size-avatar-md);border-radius:var(--ds-radius-pill);background:var(--ds-color-accent-subtle);color:var(--ds-color-accent);display:inline-flex;align-items:center;justify-content:center;font:var(--ds-typography-label);font-weight:var(--ds-font-weight-semibold);font-size:12px;flex:none;} .av-2{background:var(--ds-color-secondary-subtle);color:var(--ds-color-secondary);} .av-3{background:var(--ds-color-info-subtle);color:var(--ds-color-info);} .cb{display:flex;flex-direction:column;gap:var(--ds-space-2xs);min-width:0;flex:1 1 auto;} .ch{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--ds-space-xs);} .who{font:var(--ds-typography-label);color:var(--ds-color-ink);} .role{font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-semibold);padding:0 var(--ds-space-xs);border-radius:var(--ds-radius-pill);background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);} .when{font:var(--ds-typography-caption);color:var(--ds-color-ink-subtle);} .tx{margin:0;font:var(--ds-typography-body-sm);color:var(--ds-color-ink);overflow-wrap:anywhere;} .mention{color:var(--ds-color-accent);font-weight:var(--ds-font-weight-semibold);} .sug{display:flex;flex-direction:column;border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid var(--ds-color-border);overflow:hidden;} .del,.ins{margin:0;font:var(--ds-typography-code);font-size:12px;padding:var(--ds-space-xs) var(--ds-space-sm);overflow-wrap:anywhere;} .del{background:var(--ds-color-danger-subtle);color:var(--ds-color-danger);text-decoration:line-through;} .ins{background:var(--ds-color-success-subtle);color:var(--ds-color-success);} .sa{display:flex;flex-wrap:wrap;gap:var(--ds-space-xs);padding:var(--ds-space-xs) var(--ds-space-sm);background:var(--ds-color-surface-subtle);border-top:var(--ds-border-width-thin) solid var(--ds-color-border);} .rx{display:flex;gap:var(--ds-space-2xs);} .re{font:var(--ds-typography-caption);padding:1px var(--ds-space-xs);border-radius:var(--ds-radius-pill);border:var(--ds-border-width-thin) solid var(--ds-color-border);color:var(--ds-color-ink-muted);background:var(--ds-color-surface-subtle);} .ft{display:flex;flex-wrap:wrap;gap:var(--ds-space-xs);align-items:center;padding-top:var(--ds-space-sm);border-top:var(--ds-border-width-thin) solid var(--ds-color-border);} .reply{flex:1 1 180px;min-width:0;height:var(--ds-size-control-sm);display:flex;align-items:center;padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-pill);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);background:var(--ds-color-surface);font:var(--ds-typography-body-sm);color:var(--ds-color-ink-subtle);} .b{font:var(--ds-typography-label);height:var(--ds-size-control-sm);padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid transparent;cursor:pointer;white-space:nowrap;} .b-primary{background:var(--ds-color-accent);color:var(--ds-color-on-accent);} .b-primary:hover{background:var(--ds-color-accent-hover);} .b-secondary{background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);border-color:var(--ds-color-border-strong);} .b-ghost{background:transparent;color:var(--ds-color-accent);} .b-ghost:hover{background:var(--ds-color-accent-subtle);} .b:focus-visible{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;} .th-resolved{background:var(--ds-color-surface-subtle);box-shadow:none;} .rs{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ds-space-sm);} .rk{width:24px;height:24px;border-radius:var(--ds-radius-pill);background:var(--ds-color-success-subtle);color:var(--ds-color-success);display:inline-flex;align-items:center;justify-content:center;font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-bold);flex:none;} .rb{display:flex;flex-direction:column;flex:1 1 180px;min-width:0;} .rt{font:var(--ds-typography-label);color:var(--ds-color-ink);} .rm{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}"
+}

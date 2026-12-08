@@ -1,0 +1,620 @@
+{
+  "schemaVersion": 1,
+  "id": "workspace-preview",
+  "name": "Workspace Preview",
+  "category": "Domain Composition",
+  "description": "A compact Meridian product slice: header with breadcrumbs and actions, KPI band, latency chart, filter bar and run rows.",
+  "states": [
+    "rest"
+  ],
+  "variants": [
+    {
+      "id": "dashboard",
+      "label": "Ingest pipeline health",
+      "root": {
+        "tag": "div",
+        "className": "ws",
+        "children": [
+          {
+            "tag": "div",
+            "className": "hd",
+            "children": [
+              {
+                "tag": "div",
+                "className": "hl",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "crumb",
+                    "text": "Atlas \u203A Dashboards"
+                  },
+                  {
+                    "tag": "h2",
+                    "className": "ttl",
+                    "text": "Ingest pipeline health"
+                  },
+                  {
+                    "tag": "p",
+                    "className": "sub",
+                    "text": "eu-west-1 \u00B7 production \u00B7 refreshed 4 min ago"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "ha",
+                "children": [
+                  {
+                    "tag": "div",
+                    "className": "seg",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "sg",
+                        "text": "24h"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "sg is-active",
+                        "text": "7d"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "sg",
+                        "text": "30d"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "button",
+                    "className": "b b-secondary",
+                    "text": "Share",
+                    "attributes": {
+                      "type": "button"
+                    }
+                  },
+                  {
+                    "tag": "button",
+                    "className": "b b-primary",
+                    "text": "Present briefing",
+                    "attributes": {
+                      "type": "button"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "kpis",
+            "children": [
+              {
+                "tag": "div",
+                "className": "kpi",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "kl",
+                    "text": "p95 latency"
+                  },
+                  {
+                    "tag": "div",
+                    "className": "kv",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "kn",
+                        "text": "182"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "ku",
+                        "text": "ms"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "kt t-good",
+                    "text": "\u25BC 12.4%"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "kpi",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "kl",
+                    "text": "Error budget left"
+                  },
+                  {
+                    "tag": "div",
+                    "className": "kv",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "kn",
+                        "text": "63.8"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "ku",
+                        "text": "%"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "kt t-flat",
+                    "text": "\u2014 0.2 pt"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "kpi",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "kl",
+                    "text": "Runs / day"
+                  },
+                  {
+                    "tag": "div",
+                    "className": "kv",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "kn",
+                        "text": "4,821"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "kt t-good",
+                    "text": "\u25B2 8.1%"
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "kpi",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "kl",
+                    "text": "Failed runs"
+                  },
+                  {
+                    "tag": "div",
+                    "className": "kv",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "kn",
+                        "text": "37"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "kt t-bad",
+                    "text": "\u25B2 5 runs"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "chart",
+            "children": [
+              {
+                "tag": "div",
+                "className": "ch",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "ct",
+                    "text": "p95 latency by service \u00B7 ms"
+                  },
+                  {
+                    "tag": "div",
+                    "className": "lg",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "li",
+                        "children": [
+                          {
+                            "tag": "span",
+                            "className": "sw s1"
+                          },
+                          {
+                            "tag": "span",
+                            "text": "ingest-batcher"
+                          }
+                        ]
+                      },
+                      {
+                        "tag": "span",
+                        "className": "li",
+                        "children": [
+                          {
+                            "tag": "span",
+                            "className": "sw s2"
+                          },
+                          {
+                            "tag": "span",
+                            "text": "schema-registry"
+                          }
+                        ]
+                      },
+                      {
+                        "tag": "span",
+                        "className": "li",
+                        "children": [
+                          {
+                            "tag": "span",
+                            "className": "sw s3"
+                          },
+                          {
+                            "tag": "span",
+                            "text": "alert-router"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "plot",
+                "children": [
+                  {
+                    "tag": "div",
+                    "className": "grp",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bar s1 h60"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s2 h20"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s3 h30"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "div",
+                    "className": "grp",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bar s1 h50"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s2 h20"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s3 h30"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "div",
+                    "className": "grp",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bar s1 h70"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s2 h30"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s3 h30"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "div",
+                    "className": "grp",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bar s1 h90"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s2 h20"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s3 h40"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "div",
+                    "className": "grp",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bar s1 h50"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s2 h20"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s3 h30"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "div",
+                    "className": "grp",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bar s1 h40"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s2 h20"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s3 h30"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "div",
+                    "className": "grp",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bar s1 h40"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s2 h10"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "bar s3 h30"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "axis",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "ax",
+                    "text": "Mon"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ax",
+                    "text": "Tue"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ax",
+                    "text": "Wed"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ax",
+                    "text": "Thu"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ax",
+                    "text": "Fri"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ax",
+                    "text": "Sat"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ax",
+                    "text": "Sun"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "flt",
+            "children": [
+              {
+                "tag": "span",
+                "className": "chip is-active",
+                "text": "All services"
+              },
+              {
+                "tag": "span",
+                "className": "chip",
+                "text": "Degraded"
+              },
+              {
+                "tag": "span",
+                "className": "chip",
+                "text": "Failed"
+              },
+              {
+                "tag": "span",
+                "className": "fsp"
+              },
+              {
+                "tag": "span",
+                "className": "fm",
+                "text": "6 of 1,284 runs"
+              }
+            ]
+          },
+          {
+            "tag": "ul",
+            "className": "rows",
+            "children": [
+              {
+                "tag": "li",
+                "className": "r ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "#4821"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c",
+                    "text": "ingest-batcher"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "182"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bdg b-success",
+                        "text": "Healthy"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-own",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "av",
+                        "text": "MK"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "r is-selected",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "#4820"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c",
+                    "text": "ingest-batcher"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "611"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bdg b-warning",
+                        "text": "Degraded"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-own",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "av",
+                        "text": "JO"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "r ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "c c-id",
+                    "text": "#4818"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c",
+                    "text": "report-renderer"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-num",
+                    "text": "\u2014"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "bdg b-danger",
+                        "text": "Failed"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "span",
+                    "className": "c c-own",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "av",
+                        "text": "AR"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .h10{height:10%;}.h20{height:20%;}.h30{height:30%;}.h40{height:40%;}.h50{height:50%;}.h60{height:60%;}.h70{height:70%;}.h80{height:80%;}.h90{height:90%;}.h100{height:100%;}.ws{display:flex;flex-direction:column;gap:var(--ds-space-md);padding:var(--ds-space-lg);border-radius:var(--ds-radius-lg);background:var(--ds-color-canvas);border:var(--ds-border-width-thin) solid var(--ds-color-border);max-width:100%;} .hd{display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:var(--ds-space-sm);} .hl{display:flex;flex-direction:column;gap:2px;min-width:0;} .crumb{font:var(--ds-typography-caption);color:var(--ds-color-ink-subtle);} .ttl{margin:0;font:var(--ds-typography-title);letter-spacing:var(--ds-typography-title-tracking);color:var(--ds-color-ink);} .sub{margin:0;font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);} .ha{display:flex;flex-wrap:wrap;align-items:center;gap:var(--ds-space-xs);} .seg{display:inline-flex;gap:2px;padding:2px;border-radius:var(--ds-radius-md);background:var(--ds-color-surface-inset);} .sg{font:var(--ds-typography-body-sm);font-weight:var(--ds-font-weight-medium);padding:var(--ds-space-2xs) var(--ds-space-xs);border-radius:var(--ds-radius-sm);color:var(--ds-color-ink-muted);} .sg.is-active{background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);box-shadow:var(--ds-shadow-sm);} .b{font:var(--ds-typography-label);height:var(--ds-size-control-sm);padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid transparent;cursor:pointer;white-space:nowrap;} .b-primary{background:var(--ds-color-accent);color:var(--ds-color-on-accent);} .b-primary:hover{background:var(--ds-color-accent-hover);} .b-secondary{background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);border-color:var(--ds-color-border-strong);} .b:focus-visible{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;} .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr));gap:var(--ds-space-sm);} .kpi{display:flex;flex-direction:column;gap:var(--ds-space-2xs);padding:var(--ds-space-sm);border-radius:var(--ds-radius-md);background:var(--ds-color-card-bg);border:var(--ds-border-width-thin) solid var(--ds-color-border);box-shadow:var(--ds-shadow-sm);min-width:0;} .kl{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .kv{display:flex;align-items:baseline;gap:var(--ds-space-2xs);} .kn{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:24px;color:var(--ds-color-ink);} .ku{font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);} .kt{align-self:flex-start;font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-semibold);padding:1px var(--ds-space-xs);border-radius:var(--ds-radius-pill);white-space:nowrap;} .t-good{background:var(--ds-color-success-subtle);color:var(--ds-color-success);} .t-bad{background:var(--ds-color-danger-subtle);color:var(--ds-color-danger);} .t-flat{background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);} .chart{display:flex;flex-direction:column;gap:var(--ds-space-xs);padding:var(--ds-space-md);border-radius:var(--ds-radius-md);background:var(--ds-color-card-bg);border:var(--ds-border-width-thin) solid var(--ds-color-border);} .ch{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--ds-space-xs);} .ct{font:var(--ds-typography-label);color:var(--ds-color-ink);} .lg{display:flex;flex-wrap:wrap;gap:var(--ds-space-sm);} .li{display:inline-flex;align-items:center;gap:var(--ds-space-2xs);font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .sw{width:10px;height:10px;border-radius:2px;flex:none;} .s1{background:var(--ds-color-chart-1);} .s2{background:var(--ds-color-chart-2);} .s3{background:var(--ds-color-chart-3);} .plot{display:flex;align-items:flex-end;gap:var(--ds-space-sm);height:112px;padding-top:var(--ds-space-xs);border-bottom:var(--ds-border-width-thin) solid var(--ds-color-border-strong);background-image:linear-gradient(var(--ds-color-border),var(--ds-color-border));background-size:100% 1px;background-repeat:no-repeat;background-position:0 50%;} .grp{flex:1 1 0;min-width:0;height:100%;display:flex;align-items:flex-end;justify-content:center;gap:2px;} .bar{flex:1 1 0;max-width:14px;border-radius:2px 2px 0 0;} .axis{display:flex;gap:var(--ds-space-sm);} .ax{flex:1 1 0;text-align:center;font:var(--ds-typography-caption);color:var(--ds-color-ink-subtle);} .flt{display:flex;flex-wrap:wrap;align-items:center;gap:var(--ds-space-xs);} .chip{font:var(--ds-typography-body-sm);font-weight:var(--ds-font-weight-medium);padding:2px var(--ds-space-sm);border-radius:var(--ds-radius-pill);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);color:var(--ds-color-ink-muted);} .chip.is-active{background:var(--ds-color-accent-subtle);border-color:var(--ds-color-accent);color:var(--ds-color-accent);} .fsp{flex:1 1 auto;} .fm{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .rows{list-style:none;margin:0;padding:0;border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid var(--ds-color-border);background:var(--ds-color-card-bg);overflow-x:auto;} .r{display:grid;grid-template-columns:60px minmax(110px,1fr) 60px 96px 36px;gap:var(--ds-space-xs);align-items:center;padding:0 var(--ds-space-md);min-height:40px;border-top:var(--ds-border-width-hairline) solid var(--ds-color-border);min-width:420px;} .r:first-child{border-top:none;} .r.is-selected{background:var(--ds-color-accent-subtle);box-shadow:inset var(--ds-border-width-medium) 0 0 var(--ds-color-accent);} .c{font:var(--ds-typography-body-sm);color:var(--ds-color-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .c-id{font:var(--ds-typography-code);font-size:12px;color:var(--ds-color-ink-muted);} .c-num{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-weight:var(--ds-font-weight-regular);font-size:13px;text-align:right;} .c-own{overflow:visible;} .bdg{font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-semibold);padding:1px var(--ds-space-xs);border-radius:var(--ds-radius-pill);} .b-success{background:var(--ds-color-success-subtle);color:var(--ds-color-success);} .b-warning{background:var(--ds-color-warning-subtle);color:var(--ds-color-warning);} .b-danger{background:var(--ds-color-danger-subtle);color:var(--ds-color-danger);} .av{width:var(--ds-size-avatar-sm);height:var(--ds-size-avatar-sm);border-radius:var(--ds-radius-pill);background:var(--ds-color-secondary-subtle);color:var(--ds-color-secondary);display:inline-flex;align-items:center;justify-content:center;font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-bold);font-size:10px;}"
+}

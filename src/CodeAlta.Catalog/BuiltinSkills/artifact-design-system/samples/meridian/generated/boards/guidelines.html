@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en" data-ds-mode="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meridian Design System — Guidelines &amp; Audit</title>
+  <link rel="stylesheet" href="../tokens.css" data-ds-tokens="1">
+  <style>
+*, *::before, *::after { box-sizing: border-box; }
+:root {
+  --ds-fallback-surface: #FAF8F4;
+  --ds-fallback-surface-elevated: #FFFFFF;
+  --ds-fallback-surface-subtle: #F1ECE2;
+  --ds-fallback-ink: #151619;
+  --ds-fallback-ink-muted: #555863;
+  --ds-fallback-accent: #5B4EE6;
+  --ds-fallback-on-accent: #FFFFFF;
+  --ds-fallback-border: #DDD6C9;
+  --ds-fallback-border-strong: #8A847A;
+  --ds-fallback-success: #1F6B48;
+  --ds-fallback-warning: #9A5B00;
+  --ds-fallback-danger: #B3261E;
+}
+:root[data-codealta-theme="dark"]:not([data-ds-mode]) {
+  --ds-fallback-surface: #14171C;
+  --ds-fallback-surface-elevated: #1C2128;
+  --ds-fallback-surface-subtle: #232A33;
+  --ds-fallback-ink: #EEF2F6;
+  --ds-fallback-ink-muted: #9AA5B4;
+  --ds-fallback-accent: #8B7CF8;
+  --ds-fallback-on-accent: #101218;
+  --ds-fallback-border: #2E3642;
+  --ds-fallback-border-strong: #677487;
+  --ds-fallback-success: #4CC38A;
+  --ds-fallback-warning: #F0B44C;
+  --ds-fallback-danger: #F2746B;
+}
+html, body { margin: 0; padding: 0; background: var(--ds-color-surface, var(--ds-fallback-surface)); color: var(--ds-color-ink, var(--ds-fallback-ink)); font-family: var(--ds-font-body, "Inter", "Segoe UI", system-ui, -apple-system, sans-serif); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+.ds-board { padding: 28px 32px; min-height: 100vh; }
+.ds-kicker { font: 600 11px/1 var(--ds-font-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 0.08em; color: var(--ds-color-accent, var(--ds-fallback-accent)); margin-bottom: 6px; }
+.ds-h1 { font: 700 28px/1.15 var(--ds-font-display, Georgia, serif); letter-spacing: -0.02em; margin: 0 0 8px 0; color: var(--ds-color-ink, var(--ds-fallback-ink)); }
+.ds-h2 { font: 600 17px/1.25 var(--ds-font-display, Georgia, serif); margin: 0 0 10px 0; color: var(--ds-color-ink, var(--ds-fallback-ink)); }
+.ds-muted { color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); font-size: 13px; margin: 0; }
+.ds-note { font-size: 11px; line-height: 1.38; color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ds-grid { display: grid; gap: 16px; }
+.ds-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ds-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ds-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.ds-comp-grid { grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); }
+.ds-swatch-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; margin-bottom: 20px; }
+.ds-card { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); border-radius: var(--ds-radius-lg, 10px); padding: 16px 18px; box-shadow: var(--ds-shadow-sm, none); min-width: 0; }
+.ds-swatch-card { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); border-radius: var(--ds-radius-md, 6px); overflow: hidden; cursor: pointer; transition: border-color 120ms ease, transform 120ms ease; min-width: 0; }
+.ds-swatch-card:hover { border-color: var(--ds-color-accent, var(--ds-fallback-accent)); }
+.ds-swatch-fill { height: 58px; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); box-shadow: inset 0 0 0 1px rgba(128,128,128,0.18); position: relative; }
+.ds-swatch-meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ds-token-name { font: 600 11.5px/1.25 var(--ds-font-mono, ui-monospace, monospace); color: var(--ds-color-ink, var(--ds-fallback-ink)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-token-val { font: 400 11px/1.25 var(--ds-font-mono, ui-monospace, monospace); color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-alias-pill { display: inline-block; padding: 1px 6px; border-radius: 999px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); font: 500 10px/1.4 var(--ds-font-mono, ui-monospace, monospace); color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); margin-top: 2px; width: fit-content; }
+.ds-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font: 600 10px/1.4 var(--ds-font-mono, ui-monospace, monospace); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); white-space: nowrap; }
+.ds-badge-pass { color: var(--ds-color-success, var(--ds-fallback-success)); border-color: var(--ds-color-success, var(--ds-fallback-success)); }
+.ds-badge-fail { color: var(--ds-color-danger, var(--ds-fallback-danger)); border-color: var(--ds-color-danger, var(--ds-fallback-danger)); }
+.ds-badge-review { color: var(--ds-color-warning, var(--ds-fallback-warning)); border-color: var(--ds-color-warning, var(--ds-fallback-warning)); }
+.ds-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ds-table th { text-align: left; font: 600 11px/1.2 var(--ds-font-mono, ui-monospace, monospace); text-transform: uppercase; letter-spacing: 0.05em; color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); padding: 8px 10px; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-table td { padding: 7px 10px; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); vertical-align: middle; font-variant-numeric: tabular-nums; }
+.ds-dot { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--ds-color-border-strong, var(--ds-fallback-border-strong)); box-shadow: inset 0 0 0 1px rgba(128,128,128,0.22); vertical-align: middle; margin-right: 6px; }
+.ds-mini-slide { aspect-ratio: 16 / 9; border-radius: var(--ds-radius-md, 6px); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); padding: 18px 20px; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; background: var(--ds-color-surface, var(--ds-fallback-surface)); color: var(--ds-color-ink, var(--ds-fallback-ink)); box-shadow: var(--ds-shadow-sm, none); position: relative; }
+.ds-mini-slide::after { content: ''; position: absolute; inset: 10px; border: 1px dashed color-mix(in srgb, currentColor 18%, transparent); border-radius: 3px; pointer-events: none; }
+.ds-mini-slide[data-tone="accent-invert"] { background: var(--ds-color-accent, var(--ds-fallback-accent)); color: var(--ds-color-on-accent, var(--ds-fallback-on-accent)); border-color: transparent; }
+.ds-mini-slide[data-tone="surface-elevated"] { background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); }
+.ds-bar-chart { display: flex; align-items: flex-end; gap: 6px; height: 52px; margin-top: 8px; }
+.ds-bar { flex: 1; border-radius: 3px 3px 0 0; }
+.ds-type-row { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 16px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); cursor: pointer; }
+.ds-space-row { display: grid; grid-template-columns: 120px 72px minmax(0, 1fr); gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-space-bar { height: 12px; background: var(--ds-color-accent, var(--ds-fallback-accent)); border-radius: 3px; min-width: 4px; }
+.ds-recipe-slot { padding: 14px; border-radius: var(--ds-radius-md, 6px); background: var(--ds-color-surface, var(--ds-fallback-surface)); border: 1px dashed var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-toolbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 16px; background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); overflow-x: auto; }
+.ds-nav { display: flex; flex-wrap: nowrap; gap: 4px; flex: 0 0 auto; }
+.ds-nav button, .ds-pill-btn { appearance: none; border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); background: transparent; color: var(--ds-color-ink-muted, var(--ds-fallback-ink-muted)); padding: 4px 9px; border-radius: var(--ds-radius-sm, 4px); font: 500 11.5px/1.2 var(--ds-font-body, sans-serif); cursor: pointer; white-space: nowrap; flex: 0 0 auto; }
+.ds-nav button[aria-pressed="true"], .ds-pill-btn[aria-pressed="true"] { background: var(--ds-color-accent, var(--ds-fallback-accent)); color: var(--ds-color-on-accent, var(--ds-fallback-on-accent)); border-color: transparent; }
+.ds-section-view { display: none; }
+.ds-section-view.is-active { display: block; }
+.ds-prose h1 { font: 700 22px/1.2 var(--ds-font-display, Georgia, serif); margin: 0 0 10px 0; }
+.ds-prose h2 { font: 600 16px/1.3 var(--ds-font-display, Georgia, serif); margin: 18px 0 8px 0; padding-bottom: 4px; border-bottom: 1px solid var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-prose h3 { font: 600 14px/1.35 var(--ds-font-body, sans-serif); margin: 14px 0 6px 0; }
+.ds-prose p { margin: 0 0 10px 0; line-height: 1.6; }
+.ds-prose ul, .ds-prose ol { margin: 0 0 12px 0; padding-left: 20px; }
+.ds-prose li { margin: 4px 0; line-height: 1.55; }
+.ds-prose blockquote { margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--ds-color-accent, var(--ds-fallback-accent)); background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); border-radius: 0 6px 6px 0; }
+.ds-prose code { font-family: var(--ds-font-mono, ui-monospace, monospace); font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); }
+.ds-prose pre { padding: 12px 14px; border-radius: 6px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); overflow-x: auto; font-family: var(--ds-font-mono, ui-monospace, monospace); font-size: 12px; }
+.ds-prose pre code { padding: 0; background: transparent; }
+.ds-welcome-step-num { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 999px; background: var(--ds-color-accent, var(--ds-fallback-accent)); color: var(--ds-color-on-accent, var(--ds-fallback-on-accent)); font: 700 11px/1 var(--ds-font-mono, ui-monospace, monospace); margin-bottom: 8px; }
+.ds-prompt-chip { display: block; margin-top: 8px; padding: 7px 10px; border-radius: 6px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); font: 500 11.5px/1.4 var(--ds-font-mono, ui-monospace, monospace); color: var(--ds-color-ink, var(--ds-fallback-ink)); }
+.ds-asset-tile { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px; border-radius: var(--ds-radius-md, 6px); background: var(--ds-color-surface-elevated, var(--ds-fallback-surface-elevated)); border: 1px solid var(--ds-color-border, var(--ds-fallback-border)); }
+.ds-asset-preview { width: 100%; height: 76px; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--ds-color-surface-subtle, var(--ds-fallback-surface-subtle)); padding: 10px; }
+.ds-asset-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+[data-alta-id] { outline-offset: 2px; }
+body[data-ds-inspect="true"] [data-alta-id]:hover { outline: 1px dashed var(--ds-color-accent, var(--ds-fallback-accent)); }
+@media (max-width: 760px) {
+  .ds-board { padding: 18px 16px; }
+  .ds-grid-2, .ds-grid-3, .ds-grid-4, .ds-comp-grid { grid-template-columns: 1fr; }
+  .ds-type-row { grid-template-columns: 1fr; gap: 4px; }
+}
+  </style>
+</head>
+<body data-ds-inspect="true">
+<div class="ds-board"><div class="ds-kicker">DESIGN.MD &amp; AUDIT</div><h1 class="ds-h1">Guidelines &amp; System Brief</h1><div class="ds-card ds-prose" style="margin-bottom:20px;" data-alta-id="guidelines.prose"><h1>Meridian Design System</h1><blockquote><p><strong>Warm Editorial Precision.</strong> Meridian is a precision engineering workspace that joins collaborative documentation, product telemetry dashboards and executive briefings. Its interface reads like a well-set technical journal: warm paper, confident serif headlines, exact numerals, one deep teal that means <em>act here</em>.</p></blockquote><p>This file is the brief that people and agents read first. The numbers in it are the canonical token values; the focused guides under <code>docs/</code> go deeper on each subject.</p><h2>Design Thesis</h2><ol><li><strong>Paper, not plastic.</strong> Light mode sits on warm archival paper (<code>color.surface</code> <code>#FAF8F4</code>), never on blue-white. Dark mode is obsidian-slate (<code>#101518</code>), never pure black. Warmth makes long reading sessions comfortable and separates Meridian from generic SaaS chrome.</li><li><strong>One signal colour.</strong> Deep Atlantic Teal (<code>color.accent</code>) marks the primary action, the active location and links. If two teal things compete on one screen, one of them is wrong.</li><li><strong>Terracotta is seasoning.</strong> Burnt Terracotta (<code>color.secondary</code>) annotates: review anchors, the second chart series, a secondary call to action. It never carries status.</li><li><strong>Editorial hierarchy.</strong> Fraunces sets display, headline and title. Plus Jakarta Sans does every piece of interface and prose. JetBrains Mono carries every number that someone might compare with another number.</li><li><strong>Accessible by construction.</strong> Every text pair is calibrated to WCAG 2.2 AA and to APCA <code>|Lc| &gt;= 60</code> in all three modes, on all four surface tiers. A third <code>high-contrast</code> mode ships with the system rather than as an afterthought.</li></ol><h2>Visual Identity &amp; Surface Architecture</h2><p>Depth comes from a four-tier surface ladder plus hairline borders. Shadows only confirm what the ladder already says.</p><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Tier</th><th>Token</th><th>Light</th><th>Dark</th><th>High contrast</th><th>Use</th></tr></thead><tbody><tr><td>Canvas</td><td><code>color.surface</code></td><td><code>#FAF8F4</code></td><td><code>#101518</code></td><td><code>#FFFFFF</code></td><td>Page background, the quietest tone</td></tr><tr><td>Raised</td><td><code>color.surface-elevated</code></td><td><code>#FFFFFF</code></td><td><code>#171E23</code></td><td><code>#F4F5F6</code></td><td>Cards, popovers, dialogs</td></tr><tr><td>Grouped</td><td><code>color.surface-subtle</code></td><td><code>#F2EFE9</code></td><td><code>#1F282F</code></td><td><code>#E6E8EB</code></td><td>Sidebars, table headers, footers</td></tr><tr><td>Recessed</td><td><code>color.surface-inset</code></td><td><code>#E8E3DA</code></td><td><code>#0B0F12</code></td><td><code>#D8DCE0</code></td><td>Wells, code blocks, skeletons</td></tr></tbody></table><p>Corner geometry is deliberate: <code>radius.md</code> (8px) is the default, <code>radius.sm</code> (4px) for inputs and menu items, <code>radius.lg</code> (12px) for dialogs and the composer, <code>radius.pill</code> for chips, switches and avatars. Never mix more than three radii in one component.</p><h2>Color Roles</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Role</th><th>Token</th><th>Light</th><th>Dark</th><th>High contrast</th></tr></thead><tbody><tr><td>Primary text</td><td><code>color.ink</code></td><td><code>#1C1F22</code></td><td><code>#F1EFEA</code></td><td><code>#000000</code></td></tr><tr><td>Secondary text</td><td><code>color.ink-muted</code></td><td><code>#474E54</code></td><td><code>#CDD2D7</code></td><td><code>#1F2328</code></td></tr><tr><td>Tertiary text</td><td><code>color.ink-subtle</code></td><td><code>#5D646B</code></td><td><code>#B4BBC2</code></td><td><code>#333A40</code></td></tr><tr><td>Divider</td><td><code>color.border</code></td><td><code>#D9D3C7</code></td><td><code>#2B353D</code></td><td><code>#4A5058</code></td></tr><tr><td>Control outline</td><td><code>color.border-strong</code></td><td><code>#867F74</code></td><td><code>#74808A</code></td><td><code>#000000</code></td></tr><tr><td>Focus ring</td><td><code>color.focus-ring</code></td><td><code>#0F6B66</code></td><td><code>#8ADBD4</code></td><td><code>#1A1AE6</code></td></tr><tr><td>Highlight</td><td><code>color.highlight</code></td><td><code>#FBE9C2</code></td><td><code>#3B3418</code></td><td><code>#FFE28A</code></td></tr><tr><td>Accent</td><td><code>color.accent</code></td><td><code>#0F6B66</code></td><td><code>#66CBC2</code></td><td><code>#004D49</code></td></tr><tr><td>Accent hover</td><td><code>color.accent-hover</code></td><td><code>#0B5651</code></td><td><code>#86D7CF</code></td><td><code>#00302E</code></td></tr><tr><td>Accent tint</td><td><code>color.accent-subtle</code></td><td><code>#DDEFEC</code></td><td><code>#11302E</code></td><td><code>#D4EFEC</code></td></tr><tr><td>On accent</td><td><code>color.on-accent</code></td><td><code>#FFFFFF</code></td><td><code>#07201E</code></td><td><code>#FFFFFF</code></td></tr><tr><td>Secondary</td><td><code>color.secondary</code></td><td><code>#A3451F</code></td><td><code>#F0A98A</code></td><td><code>#7A2E10</code></td></tr><tr><td>Success</td><td><code>color.success</code> / <code>-subtle</code></td><td><code>#176B3C</code> / <code>#DFF2E5</code></td><td><code>#6FD397</code> / <code>#12291C</code></td><td><code>#0B5A2C</code> / <code>#D9F2E1</code></td></tr><tr><td>Warning</td><td><code>color.warning</code> / <code>-subtle</code></td><td><code>#8A5A00</code> / <code>#FBEFD2</code></td><td><code>#F2B84A</code> / <code>#2E2410</code></td><td><code>#6B4300</code> / <code>#FBEFD2</code></td></tr><tr><td>Danger</td><td><code>color.danger</code> / <code>-subtle</code></td><td><code>#B3261E</code> / <code>#FBE3E0</code></td><td><code>#F7A59E</code> / <code>#33171A</code></td><td><code>#9A1B14</code> / <code>#FBE0DD</code></td></tr><tr><td>Info</td><td><code>color.info</code> / <code>-subtle</code></td><td><code>#245FA6</code> / <code>#E1EAF7</code></td><td><code>#8FBCF3</code> / <code>#15253A</code></td><td><code>#0B3F8A</code> / <code>#DCE8F8</code></td></tr></tbody></table><p>Five semantic aliases let component libraries speak in roles: <code>color.canvas</code> → <code>{color.surface}</code>, <code>color.card-bg</code> → <code>{color.surface-elevated}</code>, <code>color.link</code> → <code>{color.accent}</code>, <code>color.text-primary</code> → <code>{color.ink}</code>, <code>color.text-secondary</code> → <code>{color.ink-muted}</code>. They resolve per mode, so an alias never needs a mode override.</p><h2>Typography Scale</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Style</th><th>Family</th><th>Size</th><th>Weight</th><th>Line height</th><th>Tracking</th><th>Use</th></tr></thead><tbody><tr><td><code>display</code></td><td>Fraunces</td><td>56px</td><td>700</td><td>1.05</td><td>-0.03em</td><td>Hero statements, deck title slides; once per screen</td></tr><tr><td><code>headline</code></td><td>Fraunces</td><td>40px</td><td>700</td><td>1.1</td><td>-0.025em</td><td>Page titles, section openers</td></tr><tr><td><code>title</code></td><td>Fraunces</td><td>28px</td><td>600</td><td>1.2</td><td>-0.015em</td><td>Card, dialog and slide titles</td></tr><tr><td><code>heading</code></td><td>Plus Jakarta Sans</td><td>22px</td><td>600</td><td>1.3</td><td>-0.01em</td><td>Section headings inside the workspace</td></tr><tr><td><code>subheading</code></td><td>Plus Jakarta Sans</td><td>18px</td><td>600</td><td>1.4</td><td>0</td><td>Group headings, table captions</td></tr><tr><td><code>body-lg</code></td><td>Plus Jakarta Sans</td><td>18px</td><td>400</td><td>1.6</td><td>0</td><td>Long-form documentation, ledes</td></tr><tr><td><code>body</code></td><td>Plus Jakarta Sans</td><td>16px</td><td>400</td><td>1.6</td><td>0</td><td>Default reading size</td></tr><tr><td><code>body-sm</code></td><td>Plus Jakarta Sans</td><td>14px</td><td>400</td><td>1.55</td><td>0</td><td>Table cells, helper text</td></tr><tr><td><code>label</code></td><td>Plus Jakarta Sans</td><td>14px</td><td>500</td><td>1.2</td><td>0.005em</td><td>Buttons, form labels, tabs</td></tr><tr><td><code>caption</code></td><td>Plus Jakarta Sans</td><td>12px</td><td>400</td><td>1.45</td><td>0.01em</td><td>Timestamps, axis labels</td></tr><tr><td><code>overline</code></td><td>Plus Jakarta Sans</td><td>11px</td><td>600</td><td>1.2</td><td>0.08em</td><td>Eyebrows and kickers, uppercase</td></tr><tr><td><code>code</code></td><td>JetBrains Mono</td><td>14px</td><td>400</td><td>1.55</td><td>0</td><td>Inline code, token paths</td></tr><tr><td><code>numeric</code></td><td>JetBrains Mono</td><td>16px</td><td>600</td><td>1.2</td><td>-0.01em</td><td>KPIs, IDs, aligned table numbers</td></tr></tbody></table><p>Display is 3.5 times body. The CSS shorthand <code>var(--ds-typography-&lt;style&gt;)</code> carries weight, size, line height and family; add <code>letter-spacing: var(--ds-typography-&lt;style&gt;-tracking)</code> where tracking matters (display, headline, title, overline).</p><h2>Spacing, Size &amp; Elevation</h2><ul><li><strong>Spacing</strong> is a strict 4px grid: <code>space.2xs</code> 4, <code>xs</code> 8, <code>sm</code> 12, <code>md</code> 16, <code>lg</code> 24, <code>xl</code> 32, <code>2xl</code> 48, <code>3xl</code> 64, <code>4xl</code> 96. Inside a component use <code>2xs</code> to <code>md</code>; between components <code>md</code> to <code>xl</code>; between page sections <code>2xl</code> and up.</li><li><strong>Control heights</strong> are <code>size.control-sm</code> 32px, <code>control-md</code> 40px (default) and <code>control-lg</code> 48px. Avatars are 24, 32 and 48px. Prose never exceeds <code>size.measure</code> (680px).</li><li><strong>Borders</strong>: <code>border-width.thin</code> (1px) everywhere, <code>hairline</code> (0.5px) between dense rows, <code>medium</code> (2px) for selection, <code>focus</code> (3px) for the focus outline.</li><li><strong>Elevation</strong> has four steps. <code>shadow.sm</code> rests under cards, <code>shadow.md</code> lifts menus and hovered cards, <code>shadow.lg</code> belongs to dialogs and the command palette, <code>shadow.focus</code> is the focus halo. In <code>high-contrast</code> the same tokens become solid outlines, so elevation is never lost.</li></ul><h2>Modes</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Mode</th><th>Selector</th><th>Character</th><th>When to use</th></tr></thead><tbody><tr><td><code>light</code> (default)</td><td><code>[data-ds-mode=&quot;light&quot;]</code></td><td>Warm archival paper, ink at 15.6:1</td><td>Documentation, daytime dashboards, print</td></tr><tr><td><code>dark</code></td><td><code>[data-ds-mode=&quot;dark&quot;]</code></td><td>Obsidian-slate, ink at 16.0:1</td><td>Wall displays, on-call at night, dense telemetry</td></tr><tr><td><code>high-contrast</code></td><td><code>[data-ds-mode=&quot;high-contrast&quot;]</code></td><td>White and black, ink at 21:1, solid outlines</td><td>Low vision, bright rooms, projectors</td></tr></tbody></table><p>Never hard-code a hex value in a component. Reference a token, and all three modes follow. See <code>docs/accessibility.md</code> for the full contrast matrix.</p><h2>Do &amp; Don&#39;t</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Do</th><th>Don&#39;t</th></tr></thead><tbody><tr><td>Use one <code>color.accent</code> primary button per view</td><td>Put two teal buttons side by side</td></tr><tr><td>Set every comparable number in <code>numeric</code></td><td>Mix proportional and tabular digits in one column</td></tr><tr><td>Pair a status colour with a word or glyph</td><td>Signal status by colour alone</td></tr><tr><td>Put status ink on its own <code>-subtle</code> tint</td><td>Put <code>color.warning</code> text on <code>color.accent-subtle</code></td></tr><tr><td>Keep prose within <code>size.measure</code></td><td>Let paragraphs run the full width of a wide screen</td></tr><tr><td>Reserve Fraunces for <code>display</code>, <code>headline</code>, <code>title</code></td><td>Set buttons, labels or table cells in the serif</td></tr><tr><td>Use <code>shadow.lg</code> only above a <code>color.scrim</code></td><td>Stack shadows to fake hierarchy on the canvas</td></tr></tbody></table><h2>Components &amp; Deck Masters</h2><p>The library ships 32 Shadow-DOM recipes in six categories: Actions, Inputs, Data &amp; Display, Navigation, Feedback &amp; Overlays and Domain Composition. Each recipe is data only, uses allow-listed tags and <code>--ds-*</code> variables, and shows its <code>rest</code>, <code>hover</code>, <code>focus</code> and <code>disabled</code> states as explicit variants. <code>patterns/deck.json</code> defines a 1920&#215;1080 canvas with 96px and 72px margins, nine masters and the six-colour chart series. See <code>docs/patterns-and-composition.md</code> and <code>docs/presentation-decks.md</code>.</p><h2>Consumer Binding</h2><p>A design system is an optional, pinned input of a page or a deck. Bind it when you create the consumer, or later:</p><pre><code>alta artifact create q4-reliability --type slides --title &quot;Q4 Reliability Review&quot; --use theme=meridian-design-system
+alta artifact inputs bind ingest-report theme meridian-design-system
+alta artifact inputs preview ingest-report theme
+alta artifact inputs update ingest-report theme
+</code></pre><p>The consumer reads its pinned copy from <code>inputs/theme/tokens.css</code> and <code>inputs/theme/DESIGN.md</code>. Editing Meridian never changes a consumer until that consumer runs <code>update</code>.</p><h2>Export Formats</h2><table class="ds-table" style="margin:10px 0;"><thead><tr><th>Format</th><th>Command</th><th>Keeps</th><th>Leaves out</th></tr></thead><tbody><tr><td><code>dtcg</code></td><td><code>alta artifact export meridian-design-system --format dtcg</code></td><td>Source tokens, resolver, descriptions, stable ids</td><td>Nothing of the tokens</td></tr><tr><td><code>css-tailwind</code></td><td><code>--format css-tailwind</code></td><td>CSS custom properties, Tailwind v4 <code>@theme</code></td><td>Prose, component recipes</td></tr><tr><td><code>figma-variables</code></td><td><code>--format figma-variables</code></td><td>Collections and modes</td><td>Composite type styles, font fallbacks, prose</td></tr><tr><td><code>tokens-studio</code></td><td><code>--format tokens-studio</code></td><td>Multi-set JSON with <code>$themes</code></td><td>Prose, assets</td></tr><tr><td><code>shadcn-theme</code></td><td><code>--format shadcn-theme</code></td><td>Light and dark <code>cssVars</code></td><td>Custom roles, <code>high-contrast</code>, recipes</td></tr><tr><td><code>design-md</code></td><td><code>--format design-md</code></td><td>This brief for one mode</td><td>Secondary modes, recipes</td></tr></tbody></table><p>Each export reports its <code>losses</code>. Read them before you hand a file to another tool. <code>docs/tokens-and-governance.md</code> has the full matrix and the release checklist.</p><h2>Guides</h2><ul><li><code>docs/writing-and-voice.md</code> — how Meridian sounds</li><li><code>docs/accessibility.md</code> — contrast matrix, focus, motion, targets</li><li><code>docs/motion-and-layout.md</code> — durations, easing, grid, breakpoints</li><li><code>docs/data-visualization.md</code> — the six-series palette and chart rules</li><li><code>docs/presentation-decks.md</code> — the nine masters and slide rules</li><li><code>docs/patterns-and-composition.md</code> — how recipes combine into screens</li><li><code>docs/tokens-and-governance.md</code> — naming, change control, exports, releases</li></ul></div></div>
+<script>
+(function() {
+  function mountShadowRecipes() {
+    var cssLink = document.querySelector('link[data-ds-tokens]');
+    var tokensHref = cssLink ? cssLink.getAttribute('href') : 'generated/tokens.css';
+    document.querySelectorAll('[data-ds-shadow-recipe]').forEach(function(host) {
+      if (host.shadowRoot) return;
+      var shadow = host.attachShadow({ mode: 'open' });
+      var link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = tokensHref;
+      shadow.appendChild(link);
+      var style = document.createElement('style');
+      style.textContent = host.getAttribute('data-ds-css') || '';
+      shadow.appendChild(style);
+      var tpl = host.querySelector('template');
+      if (tpl) shadow.appendChild(tpl.content.cloneNode(true));
+    });
+  }
+  function syncHostVarsToShadows() {
+    var rootStyle = document.documentElement.style;
+    var mode = document.documentElement.getAttribute('data-ds-mode');
+    document.querySelectorAll('[data-ds-shadow-recipe]').forEach(function(host) {
+      if (!host.shadowRoot) return;
+      if (mode) host.setAttribute('data-ds-mode', mode);
+      for (var i = 0; i < rootStyle.length; i++) {
+        var prop = rootStyle[i];
+        if (prop.startsWith('--ds-')) host.style.setProperty(prop, rootStyle.getPropertyValue(prop));
+      }
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function() { mountShadowRecipes(); syncHostVarsToShadows(); });
+  else { mountShadowRecipes(); syncHostVarsToShadows(); }
+  new MutationObserver(syncHostVarsToShadows).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-ds-mode', 'data-codealta-theme'] });
+})();
+</script>
+</body>
+</html>

@@ -1214,6 +1214,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         AddModelSelectionOptions(command, options.Model);
         command.Add("project=", "Target project id, slug, or path. Defaults to the project of the calling session.", value => options.Project = value);
         command.Add("global", "Create a global coordinator session.", value => options.Global = value is not null);
+        command.Add("session-kind=", "Session kind used for prompt targeting (for example `artifact/design-system`, `artifact/slides`, or `artifact/page`). Derived automatically when `--project` is an artifact.", value => options.SessionKind = value);
         command.Add("title=", "Session title.", value => options.Title = value);
         command.Add("parent=", "Explicit parent session id for lineage.", value => options.ParentSessionId = value);
         command.Add("no-parent", "The session is not a child of the calling session: its answers are not sent to it; it still records who created it.", value => options.NoParent = value is not null);
@@ -3285,11 +3286,20 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         // The invocation retains preparation and parent claims through original-fault
         // classification, including unconfirmed dependencies during creation.
 
+        var sessionKindChoice = ResolveNewSessionKind(context, project, options.SessionKind);
+        if (sessionKindChoice.ExitCode != AltaExitCodes.Success)
+        {
+            return sessionKindChoice.ExitCode;
+        }
+
+        var sessionKind = sessionKindChoice.SessionKind;
+
         // The prompt asked for, else Default for a sub-session (whatever the session that creates it runs, Plan
-        // included), else the one the space of the new session starts its sessions with.
+        // included), else the one the space of the new session starts its sessions with. For a non-default session
+        // kind (such as `artifact/design-system`), picks the matching prompt targeting that kind.
         var newSessionSpace = await ResolveNewSessionSpaceDescriptorAsync(context, space.SpaceId, project).ConfigureAwait(false);
-        var promptChoice = ResolveNewSessionPrompt(context, project?.ProjectPath, options.Model.PromptId, newSessionSpace,
-            subSession: parentResolution.ParentSessionId is not null);
+        var promptChoice = ResolveNewSessionPrompt(context, project, options.Model.PromptId, newSessionSpace,
+            subSession: parentResolution.ParentSessionId is not null, sessionKind: sessionKind);
         if (promptChoice.ExitCode != AltaExitCodes.Success)
         {
             return promptChoice.ExitCode;
@@ -3303,8 +3313,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         var createdBy = CreateProvenance(context) with { NoParent = options.NoParent };
         var newSession = new SessionViewDescriptor
         {
-            ProjectRef = project?.Id, SpaceId = space.SpaceId, AgentPromptId = promptId, ParentSessionId = parentResolution.ParentSessionId,
-            CreatedBy = createdBy,
+            ProjectRef = project?.Id, SpaceId = space.SpaceId, AgentPromptId = promptId, SessionKind = sessionKind,
+            ParentSessionId = parentResolution.ParentSessionId, CreatedBy = createdBy,
         };
         if (await RefuseWiderToolsAsync(context, runtime => runtime.GetDisabledToolsAsync(newSession, promptId, context.CancellationToken), "the session it creates",
                 "Create it with an agent prompt that does without them too (`--prompt-id`), or do the work here.").ConfigureAwait(false) is { } wider)
@@ -3401,7 +3411,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             // The mode named, else what the host gives a session that another session creates: by default it does not ask.
             permissionMode ?? runtime.GetCreatedSessionPermissionMode(context.Caller.SourceSessionId, modelSelection.Selection!.ProviderKey),
             NormalizeOptionalText(options.Sandbox),
-            options.NoSubSessions ? new AgentSessionOptions { SubSessions = false } : null);
+            options.NoSubSessions ? new AgentSessionOptions { SubSessions = false } : null,
+            sessionKind);
 
         SessionViewDescriptor session;
         try
@@ -3442,6 +3453,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             projectId = session.ProjectRef,
             spaceId = session.SpaceId,
             title = session.Title,
+            sessionKind = session.SessionKind,
             parentSessionId = session.ParentSessionId,
             createdBy = session.CreatedBy,
             workingDirectory = session.WorkingDirectory,
@@ -5950,7 +5962,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         string? worktreeDirectory = null,
         string? permissionMode = null,
         string? sandbox = null,
-        AgentSessionOptions? sessionOptions = null)
+        AgentSessionOptions? sessionOptions = null,
+        string? sessionKind = null)
         => new()
         {
             ProviderId = new ModelProviderId(selection.ProviderKey),
@@ -5963,6 +5976,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             Sandbox = sandbox,
             SessionOptions = AgentSessionOptions.Stored(sessionOptions),
             AgentPromptId = NormalizeOptionalText(promptId),
+            SessionKind = NormalizeOptionalText(sessionKind),
             // The commands of the session resolve paths from the folder it works in.
             Tools = CreateAltaSessionTools(context, selection.ProviderKey, selection.ProviderKey, selection.ModelId, sourceSessionIdProvider, sourceProjectId,
                 worktreeDirectory ?? workingDirectory, workingDirectory, sessionOptions),
@@ -6009,6 +6023,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             Model = modelId,
             ReasoningEffort = reasoning,
             AgentPromptId = NormalizeOptionalText(promptId) ?? NormalizeOptionalText(info.Session.AgentPromptId),
+            SessionKind = NormalizeOptionalText(info.Session.SessionKind),
             // The session works where it records: its worktree while that folder exists, the folder of its project otherwise.
             Tools = CreateAltaSessionTools(context, info.Session.ProviderId, info.Session.ResolvedProviderKey, modelId, () => info.Session.SessionId, info.Session.ProjectRef,
                 info.Session.WorktreeDirectory is { Length: > 0 } worktree && Directory.Exists(worktree) ? worktree : workingDirectory, workingDirectory, info.Session.Options),
@@ -6652,27 +6667,86 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         return ValidateAgentPromptId(context, PromptCatalogOf(context).ListEffectivePrompts(queryResult.Query!), normalized, space, info.Session.SessionKind);
     }
 
+    private static (string? SessionKind, int ExitCode) ResolveNewSessionKind(
+        AltaCommandContext context, ProjectDescriptor? project, string? requested)
+    {
+        if (NormalizeOptionalText(requested) is { } explicitKind)
+        {
+            var normalized = PromptTargets.Normalize(explicitKind);
+            if (normalized.Length > 256 || normalized == "*" || !PromptTargets.IsValid(normalized))
+            {
+                return (null, UsageError(context, "usage.invalidSessionKind",
+                    $"Invalid --session-kind '{requested}': use slash-separated lowercase identifiers such as `artifact/design-system`, `artifact/slides`, or `artifact/page`.",
+                    "alta session create"));
+            }
+
+            return (string.Equals(normalized, PromptTargets.Session, StringComparison.Ordinal) ? null : normalized, AltaExitCodes.Success);
+        }
+
+        if (project is { Kind: ProjectKind.Artifact } && !string.IsNullOrWhiteSpace(project.ProjectPath))
+        {
+            var typeId = CodeAlta.Artifacts.ArtifactService.ReadManifest(project.ProjectPath).Manifest?.Type;
+            if (!string.IsNullOrWhiteSpace(typeId))
+            {
+                var candidate = PromptTargets.Normalize($"artifact/{typeId}");
+                if (candidate.Length <= 256 && PromptTargets.IsValid(candidate))
+                {
+                    return (candidate, AltaExitCodes.Success);
+                }
+            }
+
+            return ("artifact", AltaExitCodes.Success);
+        }
+
+        return (null, AltaExitCodes.Success);
+    }
+
     // The prompt of a new session: the one asked for, which must exist in the space of the session, else `default` for
-    // a sub-session when the space has it, else the one the space starts its sessions with, else `default`.
+    // a sub-session when the space has it, else the one the space starts its sessions with, else `default`. For a
+    // non-default session kind (such as `artifact/design-system`), falls back to the prompt targeting that kind.
     private static (string? PromptId, int ExitCode) ResolveNewSessionPrompt(
-        AltaCommandContext context, string? projectRoot, string? requested, SpaceDescriptor? space, bool subSession = false)
+        AltaCommandContext context, ProjectDescriptor? project, string? requested, SpaceDescriptor? space, bool subSession = false, string? sessionKind = null)
     {
         var globalRoot = context.Services.Get<CatalogOptions>()?.GlobalRoot ?? GetGlobalRootOrCwd(context);
+        var projectRoot = project?.ProjectPath;
+        var inheritedRoots = project?.InheritedRoots is { Count: > 0 } declaredInherited
+            ? declaredInherited
+            : (!string.IsNullOrWhiteSpace(projectRoot)
+                ? context.Services.Get<ProjectCatalog>()?.GetInheritedRootsOfFolder(projectRoot) ?? []
+                : []);
         var query = new AgentPromptCatalogQuery
         {
             ProjectRoot = projectRoot,
+            InheritedProjectRoots = inheritedRoots,
             ProjectPromptResourcesTrusted = !string.IsNullOrWhiteSpace(projectRoot),
             UserCodeAltaRoot = globalRoot,
             UserProfileRoot = UserHomeOf(context),
         };
         var resources = SpaceFilter.Load(context.Services.Get<CodeAltaConfigStore>() ?? new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = globalRoot }), space?.Id);
         var prompts = PromptCatalogOf(context).ListEffectivePrompts(query);
-        var available = AgentPromptCatalog.InSpace(prompts, resources).Where(static p => p.IsSelectable(null)).Select(static prompt => prompt.PromptName).ToArray();
-        var promptId = subSession && NormalizeOptionalText(requested) is null
-                && available.Contains(AgentPromptCatalog.DefaultPromptName, StringComparer.OrdinalIgnoreCase)
-            ? AgentPromptCatalog.DefaultPromptName
-            : AgentPromptCatalog.ResolveNewSessionPromptId(requested, available, space);
-        var exitCode = ValidateAgentPromptId(context, prompts, promptId, resources);
+        var available = AgentPromptCatalog.InSpace(prompts, resources).Where(p => p.IsSelectable(sessionKind)).Select(static prompt => prompt.PromptName).ToArray();
+        string promptId;
+        if (NormalizeOptionalText(requested) is { } chosen)
+        {
+            promptId = chosen;
+        }
+        else if (sessionKind is not null && !string.Equals(PromptTargets.Normalize(sessionKind), PromptTargets.Session, StringComparison.Ordinal))
+        {
+            var spaceDefault = !subSession && space?.Settings.NewSessions?.AgentPrompt is { } preferred
+                ? available.FirstOrDefault(candidate => string.Equals(candidate, preferred, StringComparison.OrdinalIgnoreCase))
+                : null;
+            promptId = spaceDefault
+                ?? SystemPromptBuilder.SelectFallback(prompts, sessionKind, resources)?.PromptName
+                ?? AgentPromptCatalog.ResolveNewSessionPromptId(null, available, space);
+        }
+        else
+        {
+            promptId = subSession && available.Contains(AgentPromptCatalog.DefaultPromptName, StringComparer.OrdinalIgnoreCase)
+                ? AgentPromptCatalog.DefaultPromptName
+                : AgentPromptCatalog.ResolveNewSessionPromptId(null, available, space);
+        }
+
+        var exitCode = ValidateAgentPromptId(context, prompts, promptId, resources, sessionKind);
         return exitCode == AltaExitCodes.Success ? (promptId, exitCode) : (null, exitCode);
     }
 
@@ -8360,6 +8434,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         public string? Project { get; set; }
 
         public bool Global { get; set; }
+
+        public string? SessionKind { get; set; }
 
         public string? Title { get; set; }
 

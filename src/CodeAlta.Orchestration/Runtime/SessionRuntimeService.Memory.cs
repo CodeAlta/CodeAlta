@@ -4,6 +4,7 @@ using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Memory;
 using CodeAlta.Orchestration.Runtime.Memory;
+using CodeAlta.Orchestration.Runtime.SystemPrompts;
 
 namespace CodeAlta.Orchestration.Runtime;
 
@@ -71,7 +72,8 @@ public sealed partial class SessionRuntimeService
         var projectPath = project?.ProjectPath ?? session.WorkingDirectory;
         var spaceEnabled = space.Settings.Memory?.Enabled != false;
         var projectDisabled = _configStore.IsProjectMemoryDisabled(projectPath);
-        var memoryEnabled = settings.Enabled && spaceEnabled && !projectDisabled;
+        var hostMemoryEnabled = !_instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.Memory);
+        var memoryEnabled = hostMemoryEnabled && settings.Enabled && spaceEnabled && !projectDisabled;
 
         string? projectKey = null;
         if (!string.IsNullOrWhiteSpace(projectPath))
@@ -259,6 +261,7 @@ public sealed partial class SessionRuntimeService
         string? model,
         CancellationToken cancellationToken)
     {
+        if (_instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.Memory)) return null;
         try
         {
             var principal = await ResolveSessionMemoryPrincipalAsync(session, project, cancellationToken).ConfigureAwait(false);
@@ -334,8 +337,13 @@ public sealed partial class SessionRuntimeService
     {
         try
         {
-            var principal = await ResolveSessionMemoryPrincipalAsync(session, project, cancellationToken).ConfigureAwait(false);
-            if (principal.EffectiveMode == MemoryMode.Off) return false;
+            // When the host disables memory (e.g. `altacli run` by default), also disable provider native
+            // auto-memory so the provider CLI/SDK does not maintain its own persistent memory unless opted in.
+            if (!_instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.Memory))
+            {
+                var principal = await ResolveSessionMemoryPrincipalAsync(session, project, cancellationToken).ConfigureAwait(false);
+                if (principal.EffectiveMode == MemoryMode.Off) return false;
+            }
 
             var resolvedKey = providerKey ?? session.ResolvedProviderKey;
             var isClaude = string.Equals(session.ProviderId, "claude-code", StringComparison.OrdinalIgnoreCase);
@@ -394,6 +402,7 @@ public sealed partial class SessionRuntimeService
         AgentInput input,
         CancellationToken cancellationToken)
     {
+        if (_instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.Memory)) return null;
         try
         {
             var project = await ResolveProjectAsync(session, cancellationToken).ConfigureAwait(false);

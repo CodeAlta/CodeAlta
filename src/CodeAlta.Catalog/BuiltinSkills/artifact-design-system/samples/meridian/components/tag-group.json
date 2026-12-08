@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "id": "tag-group",
+  "name": "Tag Group",
+  "category": "Data \u0026 Display",
+  "description": "Removable filter tags with an overflow count and an add affordance.",
+  "states": [
+    "rest",
+    "hover",
+    "focus"
+  ],
+  "variants": [
+    {
+      "id": "filters",
+      "label": "Active filters",
+      "root": {
+        "tag": "div",
+        "className": "tags",
+        "children": [
+          {
+            "tag": "span",
+            "className": "tag",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "env"
+              },
+              {
+                "tag": "span",
+                "className": "v",
+                "text": "production"
+              },
+              {
+                "tag": "button",
+                "className": "x",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Remove env filter"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "tag",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "service"
+              },
+              {
+                "tag": "span",
+                "className": "v",
+                "text": "ingest-batcher"
+              },
+              {
+                "tag": "button",
+                "className": "x",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Remove service filter"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "tag is-hover",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "status"
+              },
+              {
+                "tag": "span",
+                "className": "v",
+                "text": "failed"
+              },
+              {
+                "tag": "button",
+                "className": "x",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Remove status filter"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "tag tag-more",
+            "text": "\u002B4 more"
+          },
+          {
+            "tag": "button",
+            "className": "add",
+            "text": "\uFF0B Add filter",
+            "attributes": {
+              "type": "button"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "topics",
+      "label": "Topic tags",
+      "root": {
+        "tag": "div",
+        "className": "tags",
+        "children": [
+          {
+            "tag": "span",
+            "className": "tag tag-topic",
+            "text": "latency"
+          },
+          {
+            "tag": "span",
+            "className": "tag tag-topic",
+            "text": "eu-west"
+          },
+          {
+            "tag": "span",
+            "className": "tag tag-topic is-focus",
+            "text": "release 4.2"
+          },
+          {
+            "tag": "span",
+            "className": "tag tag-topic",
+            "text": "postmortem"
+          },
+          {
+            "tag": "span",
+            "className": "tag tag-topic",
+            "text": "sla"
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 260px;} *{box-sizing:border-box;} .tags{display:flex;flex-wrap:wrap;gap:var(--ds-space-xs);align-items:center;max-width:100%;} .tag{display:inline-flex;align-items:center;gap:var(--ds-space-2xs);height:28px;padding:0 var(--ds-space-2xs) 0 var(--ds-space-xs);border-radius:var(--ds-radius-sm);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);font:var(--ds-typography-body-sm);color:var(--ds-color-ink);max-width:100%;} .tag.is-hover{background:var(--ds-color-surface-subtle);} .tag.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;} .k{color:var(--ds-color-ink-muted);} .k::after{content:\u0022:\u0022;} .v{font-weight:var(--ds-font-weight-medium);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .x{border:none;background:transparent;color:var(--ds-color-ink-muted);cursor:pointer;font-size:11px;width:20px;height:20px;border-radius:var(--ds-radius-xs);} .x:hover{background:var(--ds-color-surface-inset);color:var(--ds-color-ink);} .tag-more{padding:0 var(--ds-space-xs);color:var(--ds-color-ink-muted);border-style:dashed;} .add{height:28px;padding:0 var(--ds-space-xs);border-radius:var(--ds-radius-sm);border:var(--ds-border-width-thin) dashed var(--ds-color-border-strong);background:transparent;color:var(--ds-color-accent);font:var(--ds-typography-label);cursor:pointer;} .add:hover{background:var(--ds-color-accent-subtle);} .tag-topic{border-radius:var(--ds-radius-pill);padding:0 var(--ds-space-sm);background:var(--ds-color-accent-subtle);border-color:transparent;color:var(--ds-color-accent);font-weight:var(--ds-font-weight-medium);}"
+}

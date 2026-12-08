@@ -61,7 +61,8 @@ public static class SensitivePathPolicy
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
 
-        var fileName = Path.GetFileName(path);
+        var parts = path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        var fileName = parts.Length > 0 ? parts[^1] : string.Empty;
         if (!string.IsNullOrEmpty(fileName))
         {
             if (SecretFileNames.Contains(fileName)) return true;
@@ -70,7 +71,6 @@ public static class SensitivePathPolicy
             if (!string.IsNullOrEmpty(ext) && SecretExtensions.Contains(ext)) return true;
         }
 
-        var parts = path.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
         for (var i = 0; i < parts.Length; i++)
         {
             var segment = parts[i];
@@ -129,7 +129,7 @@ public static class SensitivePathPolicy
             if (full.StartsWith(root + Path.DirectorySeparatorChar, comparison))
             {
                 var rel = Path.GetRelativePath(root, full);
-                var relParts = rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+                var relParts = rel.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
                 var isAllowedUserInstruction =
                     (relParts.Length == 1 && (string.Equals(relParts[0], "AGENTS.md", StringComparison.OrdinalIgnoreCase) || string.Equals(relParts[0], "AGENTS.local.md", StringComparison.OrdinalIgnoreCase))) ||
                     (relParts.Length >= 2 && string.Equals(relParts[0], "rules", StringComparison.OrdinalIgnoreCase)) ||

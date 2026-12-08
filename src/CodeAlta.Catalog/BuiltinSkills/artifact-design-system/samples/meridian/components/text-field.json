@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "id": "text-field",
+  "name": "Text Field",
+  "category": "Inputs",
+  "description": "Single-line input with label, hint and validation message.",
+  "states": [
+    "rest",
+    "focus",
+    "error",
+    "disabled"
+  ],
+  "variants": [
+    {
+      "id": "default",
+      "label": "Default",
+      "root": {
+        "tag": "div",
+        "className": "field ",
+        "children": [
+          {
+            "tag": "label",
+            "className": "lbl",
+            "text": "Workspace name"
+          },
+          {
+            "tag": "input",
+            "className": "inp",
+            "attributes": {
+              "type": "text",
+              "value": "Atlas telemetry"
+            }
+          },
+          {
+            "tag": "small",
+            "className": "hint ",
+            "text": "Shown in the sidebar and briefings."
+          }
+        ]
+      }
+    },
+    {
+      "id": "focused",
+      "label": "Focused",
+      "root": {
+        "tag": "div",
+        "className": "field is-focus",
+        "children": [
+          {
+            "tag": "label",
+            "className": "lbl",
+            "text": "Owner email"
+          },
+          {
+            "tag": "input",
+            "className": "inp",
+            "attributes": {
+              "type": "email",
+              "placeholder": "name@meridian.io"
+            }
+          },
+          {
+            "tag": "small",
+            "className": "hint ",
+            "text": "We only notify on failed runs."
+          }
+        ]
+      }
+    },
+    {
+      "id": "error",
+      "label": "Error",
+      "root": {
+        "tag": "div",
+        "className": "field is-error",
+        "children": [
+          {
+            "tag": "label",
+            "className": "lbl",
+            "text": "Threshold (ms)"
+          },
+          {
+            "tag": "input",
+            "className": "inp",
+            "attributes": {
+              "type": "text",
+              "value": "abc",
+              "aria-invalid": "true"
+            }
+          },
+          {
+            "tag": "small",
+            "className": "hint hint-error",
+            "text": "Enter a whole number between 50 and 5000."
+          }
+        ]
+      }
+    },
+    {
+      "id": "disabled",
+      "label": "Disabled",
+      "root": {
+        "tag": "div",
+        "className": "field is-disabled",
+        "children": [
+          {
+            "tag": "label",
+            "className": "lbl",
+            "text": "Region"
+          },
+          {
+            "tag": "input",
+            "className": "inp",
+            "attributes": {
+              "type": "text",
+              "value": "eu-west-1",
+              "disabled": "disabled"
+            }
+          },
+          {
+            "tag": "small",
+            "className": "hint ",
+            "text": "Set by the organisation policy."
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 170px;} *{box-sizing:border-box;} .field{display:flex;flex-direction:column;gap:var(--ds-space-xs);max-width:100%;} .lbl{font:var(--ds-typography-label);color:var(--ds-color-ink);} .inp{font:var(--ds-typography-body);height:var(--ds-size-control-md);padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-sm);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);width:100%;max-width:100%;transition:border-color var(--ds-duration-fast) var(--ds-easing-standard),box-shadow var(--ds-duration-fast) var(--ds-easing-standard);} .inp::placeholder{color:var(--ds-color-ink-subtle);} .inp:focus-visible,.is-focus .inp{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;border-color:var(--ds-color-accent);} .is-error .inp{border-color:var(--ds-color-danger);border-width:var(--ds-border-width-medium);} .hint{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .hint-error{color:var(--ds-color-danger);} .is-disabled .inp{background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);cursor:not-allowed;border-color:var(--ds-color-border);} .is-disabled .lbl,.is-disabled .hint{opacity:var(--ds-opacity-muted);}"
+}

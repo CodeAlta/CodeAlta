@@ -7,6 +7,7 @@ using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
 using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Orchestration.Runtime.Plugins;
+using CodeAlta.Orchestration.Runtime.SystemPrompts;
 using CodeAlta.Plugin.Acp;
 using CodeAlta.Plugin.Artifacts;
 using CodeAlta.Plugin.DesignSystem;
@@ -243,9 +244,15 @@ internal sealed class CliHost : IAsyncDisposable
             browser.ReservedPorts = () => [2582, 2583, .. mcpPorts.Current()];
             // The alta commands without those of a user (ask, review), of a window, of a host that outlives the run (reminders,
             // automations) and of search; --code-mode wins over the settings, for every session.
+            var altaRegistry = request.ListsSkills ? AltaCommandRegistryOptions.Cli : WithoutSkills(AltaCommandRegistryOptions.Cli);
+            if (request.DisabledPromptFeatures.Contains(PromptFeatures.Memory, StringComparer.Ordinal))
+            {
+                altaRegistry = WithoutMemory(altaRegistry);
+            }
+
             var alta = HeadlessAltaTools.Attach(host, new HeadlessAltaToolsOptions
             {
-                Registry = request.ListsSkills ? AltaCommandRegistryOptions.Cli : WithoutSkills(AltaCommandRegistryOptions.Cli),
+                Registry = altaRegistry,
                 CodeMode = request.CodeMode,
                 ShowsArtifacts = request.ShowsArtifacts,
             }).Dispatcher;
@@ -496,6 +503,14 @@ internal sealed class CliHost : IAsyncDisposable
         => options with
         {
             AllowedBuiltInRoots = options.AllowedBuiltInRoots!.Where(static root => root is not ("skill" or "skills" or "skills_activate"))
+                .ToHashSet(StringComparer.Ordinal),
+        };
+
+    // Memory turned off (the default of `altacli run`, or `--disable memory`): the agents are offered no `alta memory` command.
+    private static AltaCommandRegistryOptions WithoutMemory(AltaCommandRegistryOptions options)
+        => options with
+        {
+            AllowedBuiltInRoots = options.AllowedBuiltInRoots!.Where(static root => root is not "memory")
                 .ToHashSet(StringComparer.Ordinal),
         };
 

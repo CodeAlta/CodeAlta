@@ -20,7 +20,7 @@ internal static partial class ArtifactBoardCheck
     private const double MinArtboardWidth = 200.0;
     private const double MaxArtboardWidth = 4096.0;
     private const double MinArtboardHeight = 160.0;
-    private const double MaxArtboardHeight = 4096.0;
+    private const double MaxArtboardHeight = 16384.0;
     private const double HeaderHeadroom = 40.0;
     private const double ArtboardTitleHeight = 28.0;
     private const double RecommendedVerticalGap = 80.0;

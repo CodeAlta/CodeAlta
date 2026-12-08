@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "id": "card",
+  "name": "Card",
+  "category": "Data \u0026 Display",
+  "description": "Elevated, inset and interactive cards with header, body and footer slots.",
+  "states": [
+    "rest",
+    "hover",
+    "focus"
+  ],
+  "variants": [
+    {
+      "id": "elevated",
+      "label": "Elevated",
+      "root": {
+        "tag": "div",
+        "className": "card c-elev",
+        "children": [
+          {
+            "tag": "div",
+            "className": "hd",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ov",
+                "text": "Dashboard"
+              },
+              {
+                "tag": "h3",
+                "className": "ttl",
+                "text": "Ingest pipeline health"
+              }
+            ]
+          },
+          {
+            "tag": "p",
+            "className": "bd",
+            "text": "p95 latency, error budget burn and queue depth for the batching tier across all regions."
+          },
+          {
+            "tag": "div",
+            "className": "ft",
+            "children": [
+              {
+                "tag": "span",
+                "className": "meta",
+                "text": "Updated 4 min ago"
+              },
+              {
+                "tag": "span",
+                "className": "link",
+                "text": "Open \u2192"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "inset",
+      "label": "Inset",
+      "root": {
+        "tag": "div",
+        "className": "card c-inset",
+        "children": [
+          {
+            "tag": "div",
+            "className": "hd",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ov",
+                "text": "Note"
+              },
+              {
+                "tag": "h3",
+                "className": "ttl",
+                "text": "Why the window is 7 days"
+              }
+            ]
+          },
+          {
+            "tag": "p",
+            "className": "bd",
+            "text": "Weekly seasonality in ingest volume hides single-day regressions; the default range smooths it without masking trends."
+          }
+        ]
+      }
+    },
+    {
+      "id": "interactive",
+      "label": "Interactive (hover)",
+      "root": {
+        "tag": "div",
+        "className": "card c-elev c-inter is-hover",
+        "children": [
+          {
+            "tag": "div",
+            "className": "hd",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ov",
+                "text": "Briefing"
+              },
+              {
+                "tag": "h3",
+                "className": "ttl",
+                "text": "Q4 reliability review"
+              }
+            ]
+          },
+          {
+            "tag": "p",
+            "className": "bd",
+            "text": "12 slides \u00B7 shared with Leadership \u00B7 last edited by MK"
+          },
+          {
+            "tag": "div",
+            "className": "ft",
+            "children": [
+              {
+                "tag": "span",
+                "className": "chip",
+                "text": "Ready to present"
+              },
+              {
+                "tag": "span",
+                "className": "link",
+                "text": "Present \u25B8"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 240px;} *{box-sizing:border-box;} .card{display:flex;flex-direction:column;gap:var(--ds-space-sm);padding:var(--ds-space-md);border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid var(--ds-color-border);max-width:100%;transition:box-shadow var(--ds-duration-base) var(--ds-easing-standard),transform var(--ds-duration-base) var(--ds-easing-standard);} .c-elev{background:var(--ds-color-card-bg);box-shadow:var(--ds-shadow-sm);} .c-inset{background:var(--ds-color-surface-inset);border-color:transparent;} .c-inter{cursor:pointer;} .c-inter:hover,.c-inter.is-hover{box-shadow:var(--ds-shadow-md);border-color:var(--ds-color-border-strong);transform:translateY(-1px);} .c-inter:focus-visible,.c-inter.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;} .hd{display:flex;flex-direction:column;gap:var(--ds-space-2xs);} .ov{font:var(--ds-typography-overline);letter-spacing:var(--ds-typography-overline-tracking);text-transform:uppercase;color:var(--ds-color-ink-subtle);} .ttl{margin:0;font:var(--ds-typography-heading);letter-spacing:var(--ds-typography-heading-tracking);color:var(--ds-color-text-primary);} .bd{margin:0;font:var(--ds-typography-body-sm);color:var(--ds-color-text-secondary);} .ft{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:var(--ds-space-xs);padding-top:var(--ds-space-xs);border-top:var(--ds-border-width-thin) solid var(--ds-color-border);} .meta{font:var(--ds-typography-caption);color:var(--ds-color-ink-subtle);} .link{font:var(--ds-typography-label);color:var(--ds-color-link);} .chip{font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-semibold);color:var(--ds-color-success);background:var(--ds-color-success-subtle);border-radius:var(--ds-radius-pill);padding:2px var(--ds-space-xs);}"
+}

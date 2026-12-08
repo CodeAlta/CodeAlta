@@ -1,0 +1,202 @@
+{
+  "schemaVersion": 1,
+  "id": "sidebar-nav",
+  "name": "Sidebar Navigation",
+  "category": "Navigation",
+  "description": "Workspace sidebar with grouped sections, active marker, counts and an account footer.",
+  "states": [
+    "rest",
+    "hover",
+    "active",
+    "focus"
+  ],
+  "variants": [
+    {
+      "id": "expanded",
+      "label": "Expanded",
+      "root": {
+        "tag": "div",
+        "className": "sb",
+        "children": [
+          {
+            "tag": "div",
+            "className": "ws",
+            "children": [
+              {
+                "tag": "span",
+                "className": "wsi",
+                "text": "M"
+              },
+              {
+                "tag": "div",
+                "className": "wst",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "wsn",
+                    "text": "Meridian \u00B7 Atlas"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "wss",
+                    "text": "Platform Data"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "chev",
+                "text": "\u2304"
+              }
+            ]
+          },
+          {
+            "tag": "ul",
+            "className": "sec",
+            "children": [
+              {
+                "tag": "li",
+                "className": "sh",
+                "text": "Workspace"
+              },
+              {
+                "tag": "li",
+                "className": "ni is-active",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "g",
+                    "text": "\u25A6"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "nl",
+                    "text": "Dashboards"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "ni ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "g",
+                    "text": "\u25D4"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "nl",
+                    "text": "Telemetry"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "cnt",
+                    "text": "3"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "ni is-hover",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "g",
+                    "text": "\u2261"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "nl",
+                    "text": "Runs"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "ni ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "g",
+                    "text": "\u270E"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "nl",
+                    "text": "Docs"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "ul",
+            "className": "sec",
+            "children": [
+              {
+                "tag": "li",
+                "className": "sh",
+                "text": "Briefings"
+              },
+              {
+                "tag": "li",
+                "className": "ni is-focus",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "g",
+                    "text": "\u25A4"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "nl",
+                    "text": "Q4 reliability review"
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "ni ",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "g",
+                    "text": "\u25A4"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "nl",
+                    "text": "Roadmap \u00B7 H1"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "ft",
+            "children": [
+              {
+                "tag": "span",
+                "className": "av",
+                "text": "MK"
+              },
+              {
+                "tag": "span",
+                "className": "ftn",
+                "text": "Mika K."
+              },
+              {
+                "tag": "span",
+                "className": "kbd",
+                "text": "\u2318K"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:0 1 280px;} *{box-sizing:border-box;} .sb{display:flex;flex-direction:column;gap:var(--ds-space-sm);width:100%;max-width:100%;padding:var(--ds-space-sm);border-radius:var(--ds-radius-md);background:var(--ds-color-surface-subtle);border:var(--ds-border-width-thin) solid var(--ds-color-border);} .ws{display:flex;align-items:center;gap:var(--ds-space-xs);padding:var(--ds-space-2xs);border-radius:var(--ds-radius-sm);} .wsi{width:28px;height:28px;border-radius:var(--ds-radius-sm);background:var(--ds-color-accent);color:var(--ds-color-on-accent);display:inline-flex;align-items:center;justify-content:center;font:var(--ds-typography-title);letter-spacing:var(--ds-typography-title-tracking);font-size:15px;line-height:1;flex:none;} .wst{display:flex;flex-direction:column;min-width:0;flex:1 1 auto;} .wsn{font:var(--ds-typography-label);color:var(--ds-color-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .wss{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .chev{color:var(--ds-color-ink-subtle);} .sec{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;} .sh{font:var(--ds-typography-overline);letter-spacing:var(--ds-typography-overline-tracking);text-transform:uppercase;color:var(--ds-color-ink-subtle);padding:var(--ds-space-xs) var(--ds-space-xs) var(--ds-space-2xs);} .ni{display:flex;align-items:center;gap:var(--ds-space-xs);height:32px;padding:0 var(--ds-space-xs);border-radius:var(--ds-radius-sm);font:var(--ds-typography-body-sm);font-weight:var(--ds-font-weight-medium);color:var(--ds-color-ink-muted);cursor:pointer;} .ni:hover,.ni.is-hover{background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);} .ni.is-active{background:var(--ds-color-accent-subtle);color:var(--ds-color-accent);box-shadow:inset var(--ds-border-width-focus) 0 0 var(--ds-color-accent);} .ni.is-active .g{color:var(--ds-color-accent);} .ni.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;} .g{width:18px;text-align:center;color:var(--ds-color-ink-subtle);flex:none;} .nl{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .cnt{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:11px;padding:0 var(--ds-space-xs);border-radius:var(--ds-radius-pill);background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);} .ft{display:flex;align-items:center;gap:var(--ds-space-xs);padding-top:var(--ds-space-xs);border-top:var(--ds-border-width-thin) solid var(--ds-color-border);} .av{width:var(--ds-size-avatar-sm);height:var(--ds-size-avatar-sm);border-radius:var(--ds-radius-pill);background:var(--ds-color-secondary-subtle);color:var(--ds-color-secondary);display:inline-flex;align-items:center;justify-content:center;font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-bold);font-size:10px;} .ftn{flex:1 1 auto;font:var(--ds-typography-body-sm);color:var(--ds-color-ink);} .kbd{font:var(--ds-typography-code);font-size:11px;color:var(--ds-color-ink-muted);border:var(--ds-border-width-thin) solid var(--ds-color-border);border-radius:var(--ds-radius-xs);padding:1px var(--ds-space-2xs);}"
+}

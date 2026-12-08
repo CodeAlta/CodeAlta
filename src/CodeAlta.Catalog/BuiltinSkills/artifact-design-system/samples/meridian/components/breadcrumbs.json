@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 1,
+  "id": "breadcrumbs",
+  "name": "Breadcrumbs",
+  "category": "Navigation",
+  "description": "Location trail with collapsed middle segments and a current-page terminal.",
+  "states": [
+    "rest",
+    "hover"
+  ],
+  "variants": [
+    {
+      "id": "full",
+      "label": "Full trail",
+      "root": {
+        "tag": "ul",
+        "className": "bc",
+        "children": [
+          {
+            "tag": "li",
+            "className": "seg",
+            "children": [
+              {
+                "tag": "span",
+                "className": "lnk",
+                "text": "Atlas"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "seg",
+            "children": [
+              {
+                "tag": "span",
+                "className": "lnk is-hover",
+                "text": "Dashboards"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "seg",
+            "children": [
+              {
+                "tag": "span",
+                "className": "lnk",
+                "text": "Ingest pipeline health"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "seg seg-cur",
+            "children": [
+              {
+                "tag": "span",
+                "className": "cur",
+                "text": "Run #4821"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "collapsed",
+      "label": "Collapsed",
+      "root": {
+        "tag": "ul",
+        "className": "bc",
+        "children": [
+          {
+            "tag": "li",
+            "className": "seg",
+            "children": [
+              {
+                "tag": "span",
+                "className": "lnk",
+                "text": "Atlas"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "seg",
+            "children": [
+              {
+                "tag": "button",
+                "className": "more",
+                "text": "\u2026",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Show hidden path segments"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "seg",
+            "children": [
+              {
+                "tag": "span",
+                "className": "lnk",
+                "text": "Postmortems"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "seg seg-cur",
+            "children": [
+              {
+                "tag": "span",
+                "className": "cur",
+                "text": "INC-2291 \u00B7 ingest latency"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .bc{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--ds-space-2xs);max-width:100%;} .seg{display:flex;align-items:center;gap:var(--ds-space-2xs);min-width:0;} .seg::after{content:\u0022\u203A\u0022;color:var(--ds-color-ink-subtle);font:var(--ds-typography-body-sm);} .seg-cur::after{display:none;} .lnk{font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);cursor:pointer;border-radius:var(--ds-radius-xs);padding:2px var(--ds-space-2xs);white-space:nowrap;} .lnk:hover,.lnk.is-hover{color:var(--ds-color-link);background:var(--ds-color-accent-subtle);} .cur{font:var(--ds-typography-body-sm);font-weight:var(--ds-font-weight-semibold);color:var(--ds-color-ink);padding:2px var(--ds-space-2xs);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .more{border:none;background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);border-radius:var(--ds-radius-xs);padding:0 var(--ds-space-xs);height:22px;cursor:pointer;font:var(--ds-typography-body-sm);} .more:hover{color:var(--ds-color-ink);}"
+}

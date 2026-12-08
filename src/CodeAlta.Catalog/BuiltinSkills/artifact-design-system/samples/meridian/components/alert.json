@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "id": "alert",
+  "name": "Alert",
+  "category": "Feedback \u0026 Overlays",
+  "description": "Inline banners in info, success, warning and danger tones with title, body and optional action.",
+  "states": [
+    "rest"
+  ],
+  "variants": [
+    {
+      "id": "stack",
+      "label": "All tones",
+      "root": {
+        "tag": "div",
+        "className": "stack",
+        "children": [
+          {
+            "tag": "div",
+            "className": "al al-info",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ag",
+                "text": "i"
+              },
+              {
+                "tag": "div",
+                "className": "ab",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "at",
+                    "text": "Schema change detected"
+                  },
+                  {
+                    "tag": "p",
+                    "className": "am",
+                    "text": "Field region_code was added to ingest events at 11:48. Downstream dashboards update on the next run."
+                  },
+                  {
+                    "tag": "span",
+                    "className": "aa",
+                    "text": "Review diff \u2192"
+                  }
+                ]
+              },
+              {
+                "tag": "button",
+                "className": "ax",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Dismiss"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "al al-success",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ag",
+                "text": "\u2713"
+              },
+              {
+                "tag": "div",
+                "className": "ab",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "at",
+                    "text": "Rollback complete"
+                  },
+                  {
+                    "tag": "p",
+                    "className": "am",
+                    "text": "ingest-batcher is pinned to 4.1.9 in eu-west-1. p95 latency recovered to 182 ms."
+                  }
+                ]
+              },
+              {
+                "tag": "button",
+                "className": "ax",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Dismiss"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "al al-warning",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ag",
+                "text": "!"
+              },
+              {
+                "tag": "div",
+                "className": "ab",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "at",
+                    "text": "Error budget at 63.8%"
+                  },
+                  {
+                    "tag": "p",
+                    "className": "am",
+                    "text": "At the current burn rate the monthly budget is exhausted on Dec 19."
+                  },
+                  {
+                    "tag": "span",
+                    "className": "aa",
+                    "text": "Open burn chart \u2192"
+                  }
+                ]
+              },
+              {
+                "tag": "button",
+                "className": "ax",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Dismiss"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "al al-danger",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ag",
+                "text": "\u2715"
+              },
+              {
+                "tag": "div",
+                "className": "ab",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "at",
+                    "text": "3 runs failed in the last hour"
+                  },
+                  {
+                    "tag": "p",
+                    "className": "am",
+                    "text": "report-renderer exits with code 137 (out of memory). Retries are paused."
+                  },
+                  {
+                    "tag": "span",
+                    "className": "aa",
+                    "text": "Inspect runs \u2192"
+                  }
+                ]
+              },
+              {
+                "tag": "button",
+                "className": "ax",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Dismiss"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .stack{display:flex;flex-direction:column;gap:var(--ds-space-sm);max-width:100%;} .al{display:flex;gap:var(--ds-space-sm);padding:var(--ds-space-sm) var(--ds-space-md);border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid;border-left-width:var(--ds-border-width-focus);max-width:100%;} .al-info{background:var(--ds-color-info-subtle);border-color:var(--ds-color-info);} .al-success{background:var(--ds-color-success-subtle);border-color:var(--ds-color-success);} .al-warning{background:var(--ds-color-warning-subtle);border-color:var(--ds-color-warning);} .al-danger{background:var(--ds-color-danger-subtle);border-color:var(--ds-color-danger);} .ag{width:20px;height:20px;border-radius:var(--ds-radius-pill);display:inline-flex;align-items:center;justify-content:center;font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-bold);flex:none;margin-top:1px;} .al-info .ag{background:var(--ds-color-info);color:var(--ds-color-info-subtle);} .al-success .ag{background:var(--ds-color-success);color:var(--ds-color-success-subtle);} .al-warning .ag{background:var(--ds-color-warning);color:var(--ds-color-warning-subtle);} .al-danger .ag{background:var(--ds-color-danger);color:var(--ds-color-on-danger);} .ab{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-width:0;} .at{margin:0;font:var(--ds-typography-label);} .al-info .at,.al-info .aa{color:var(--ds-color-info);} .al-success .at,.al-success .aa{color:var(--ds-color-success);} .al-warning .at,.al-warning .aa{color:var(--ds-color-warning);} .al-danger .at,.al-danger .aa{color:var(--ds-color-danger);} .am{margin:0;font:var(--ds-typography-body-sm);color:var(--ds-color-ink);overflow-wrap:anywhere;} .aa{font:var(--ds-typography-label);margin-top:var(--ds-space-2xs);cursor:pointer;} .ax{border:none;background:transparent;color:var(--ds-color-ink-muted);cursor:pointer;width:24px;height:24px;border-radius:var(--ds-radius-xs);flex:none;font-size:12px;} .ax:hover{background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);}"
+}

@@ -1,0 +1,167 @@
+{
+  "schemaVersion": 1,
+  "id": "skeleton",
+  "name": "Skeleton",
+  "category": "Feedback \u0026 Overlays",
+  "description": "Loading placeholders that mirror the card, table row and KPI shapes they replace.",
+  "states": [
+    "loading"
+  ],
+  "variants": [
+    {
+      "id": "card",
+      "label": "Card",
+      "root": {
+        "tag": "div",
+        "className": "sk-card",
+        "children": [
+          {
+            "tag": "div",
+            "className": "row",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sk sk-av"
+              },
+              {
+                "tag": "div",
+                "className": "col",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "sk sk-line w-60"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "sk sk-line w-40 sk-thin"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "sk sk-block"
+          },
+          {
+            "tag": "div",
+            "className": "col",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sk sk-line w-100"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-90"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-70"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "rows",
+      "label": "Table rows",
+      "root": {
+        "tag": "div",
+        "className": "sk-rows",
+        "children": [
+          {
+            "tag": "div",
+            "className": "sk-row",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sk sk-line w-20"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-40"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-20"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-pill"
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "sk-row",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sk sk-line w-20"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-40"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-20"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-pill"
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "sk-row",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sk sk-line w-20"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-40"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-20"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-pill"
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "sk-row",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sk sk-line w-20"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-40"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-line w-20"
+              },
+              {
+                "tag": "span",
+                "className": "sk sk-pill"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 240px;} *{box-sizing:border-box;} .sk-card{display:flex;flex-direction:column;gap:var(--ds-space-sm);padding:var(--ds-space-md);border-radius:var(--ds-radius-md);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);max-width:100%;} .row{display:flex;align-items:center;gap:var(--ds-space-sm);} .col{display:flex;flex-direction:column;gap:var(--ds-space-xs);flex:1 1 auto;min-width:0;} .sk{display:block;background:var(--ds-color-surface-subtle);border:var(--ds-border-width-thin) solid var(--ds-color-border);border-radius:var(--ds-radius-sm);animation:pulse var(--ds-duration-deliberate) var(--ds-easing-standard) infinite alternate;} @keyframes pulse{from{opacity:1;}to{opacity:var(--ds-opacity-disabled);}} .sk-av{width:var(--ds-size-avatar-md);height:var(--ds-size-avatar-md);border-radius:var(--ds-radius-pill);flex:none;} .sk-line{height:12px;} .sk-thin{height:8px;} .sk-block{height:72px;border-radius:var(--ds-radius-md);} .sk-pill{width:64px;height:18px;border-radius:var(--ds-radius-pill);flex:none;} .w-100{width:100%;} .w-90{width:90%;} .w-70{width:70%;} .w-60{width:60%;} .w-40{width:40%;} .w-20{width:20%;} .sk-rows{display:flex;flex-direction:column;border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid var(--ds-color-border);background:var(--ds-color-surface-elevated);max-width:100%;overflow:hidden;} .sk-row{display:flex;align-items:center;gap:var(--ds-space-md);padding:var(--ds-space-sm) var(--ds-space-md);border-top:var(--ds-border-width-hairline) solid var(--ds-color-border);} .sk-row:first-child{border-top:none;}"
+}

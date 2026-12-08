@@ -1,0 +1,188 @@
+{
+  "schemaVersion": 1,
+  "id": "pagination",
+  "name": "Pagination",
+  "category": "Navigation",
+  "description": "Page controls with range summary, page-size select and ellipsis gaps.",
+  "states": [
+    "rest",
+    "hover",
+    "focus",
+    "disabled"
+  ],
+  "variants": [
+    {
+      "id": "full",
+      "label": "Full",
+      "root": {
+        "tag": "div",
+        "className": "pg",
+        "children": [
+          {
+            "tag": "span",
+            "className": "sum",
+            "children": [
+              {
+                "tag": "span",
+                "className": "num",
+                "text": "1\u201325"
+              },
+              {
+                "tag": "span",
+                "text": " of "
+              },
+              {
+                "tag": "span",
+                "className": "num",
+                "text": "1,284"
+              },
+              {
+                "tag": "span",
+                "text": " runs"
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "pages",
+            "children": [
+              {
+                "tag": "button",
+                "className": "p is-disabled",
+                "text": "\u2039",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Previous page",
+                  "disabled": "disabled"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "p is-active",
+                "text": "1",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "p is-hover",
+                "text": "2",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "p",
+                "text": "3",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "span",
+                "className": "gap",
+                "text": "\u2026"
+              },
+              {
+                "tag": "button",
+                "className": "p",
+                "text": "51",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "p",
+                "text": "52",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "p is-focus",
+                "text": "\u203A",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Next page"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "label",
+            "className": "ps",
+            "children": [
+              {
+                "tag": "span",
+                "text": "Rows"
+              },
+              {
+                "tag": "span",
+                "className": "sel",
+                "children": [
+                  {
+                    "tag": "span",
+                    "text": "25"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "chev",
+                    "text": "\u25BE"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "compact",
+      "label": "Compact",
+      "root": {
+        "tag": "div",
+        "className": "pg pg-compact",
+        "children": [
+          {
+            "tag": "button",
+            "className": "p",
+            "text": "\u2039",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Previous page"
+            }
+          },
+          {
+            "tag": "span",
+            "className": "sum",
+            "children": [
+              {
+                "tag": "span",
+                "className": "num",
+                "text": "Page 7"
+              },
+              {
+                "tag": "span",
+                "text": " / 52"
+              }
+            ]
+          },
+          {
+            "tag": "button",
+            "className": "p",
+            "text": "\u203A",
+            "attributes": {
+              "type": "button",
+              "aria-label": "Next page"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 320px;} *{box-sizing:border-box;} .pg{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--ds-space-sm);max-width:100%;} .pg-compact{justify-content:flex-start;} .sum{font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);} .num{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:13px;color:var(--ds-color-ink);} .pages{display:flex;flex-wrap:wrap;align-items:center;gap:2px;} .p{min-width:var(--ds-size-control-sm);height:var(--ds-size-control-sm);padding:0 var(--ds-space-xs);border-radius:var(--ds-radius-sm);border:var(--ds-border-width-thin) solid transparent;background:transparent;color:var(--ds-color-ink-muted);font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:13px;cursor:pointer;} .p:hover,.p.is-hover{background:var(--ds-color-surface-subtle);color:var(--ds-color-ink);} .p.is-active{background:var(--ds-color-ink);color:var(--ds-color-surface);} .p:focus-visible,.p.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;} .p:disabled,.p.is-disabled{opacity:var(--ds-opacity-disabled);cursor:not-allowed;} .gap{color:var(--ds-color-ink-subtle);padding:0 var(--ds-space-2xs);} .ps{display:flex;align-items:center;gap:var(--ds-space-xs);font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);} .sel{display:inline-flex;align-items:center;gap:var(--ds-space-2xs);height:var(--ds-size-control-sm);padding:0 var(--ds-space-xs);border-radius:var(--ds-radius-sm);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:13px;} .chev{color:var(--ds-color-ink-muted);font-size:11px;}"
+}

@@ -115,4 +115,4 @@ When a deck is open in CodeAlta Desktop (or after opening it with `alta artifact
 - `alta artifact view do <ref> present.start --input '{"from":1,"speaker":false}'` — start Present mode, then drive with `present.next`, `present.previous`, `present.goto`, `present.blackout`, `present.pause`, `present.speaker`, `present.timer`, `present.state`, `present.restart`, and `present.stop`.
 - `alta artifact view close <ref>` — close the open tab.
 
-Reference decks shipped in `samples/`: `codealta-presentation` (dark developer keynote with shaders, Magic Move, LaTeX, Mermaid, and code) and `quarterly-review` (executive corporate review with KPIs, native charts, tables, sections, and speaker notes).
+Reference decks shipped in `samples/`: `codealta-presentation` (dark developer keynote with shaders, Magic Move, LaTeX, Mermaid, and code) and `quarterly-review` (executive corporate review with KPIs, native charts, tables, sections, and speaker notes). For a complete `design.deck-theme/v1` reference design system that decks can bind via `--use theme=<ref>`, see `samples/meridian` in the `artifact-design-system` skill.

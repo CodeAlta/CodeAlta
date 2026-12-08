@@ -102,7 +102,8 @@ alta memory promote <id> --target agents|claude|alta-rule|claude-rule
 ```
 
 - Every command enforces the same host authority, confidentiality, sandbox, and secret-scanning rules whether called directly or through `exec`.
-- In **CodeAlta TUI** (`altatui`) and **CodeAlta CLI** (`altacli`), agents get the same project instructions, memory snapshot, and `alta memory` commands (using a fast file-scan fallback when the desktop search index is unavailable; `altacli` keeps global state read-only).
+- In **CodeAlta TUI** (`altatui`), agents get the same project instructions, memory snapshot, and `alta memory` commands (using a fast file-scan fallback when the desktop search index is unavailable).
+- In **CodeAlta CLI** (`altacli`), `altacli run` disables memory by default (no memory snapshot, turn-level recall, `alta memory` commands, or provider native auto-memory) so scripts and headless runs do not rely on or maintain persistent memory; pass `--enable memory` (or `--enable all`) to activate read-only memory access for a run (`altacli` keeps global state read-only). `altacli acp` keeps read-only memory enabled for interactive editor sessions (pass `--disable memory` to turn it off), and `altacli alta memory ...` inspects memories directly from the command line.
 
 ## Configuration reference
 

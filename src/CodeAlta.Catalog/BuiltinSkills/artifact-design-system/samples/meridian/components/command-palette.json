@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "id": "command-palette",
+  "name": "Command Palette",
+  "category": "Navigation",
+  "description": "\u2318K launcher with typed query, grouped results, keyboard hints and the scrim beneath.",
+  "states": [
+    "open"
+  ],
+  "variants": [
+    {
+      "id": "open",
+      "label": "Open",
+      "root": {
+        "tag": "div",
+        "className": "scrim",
+        "children": [
+          {
+            "tag": "div",
+            "className": "cp",
+            "children": [
+              {
+                "tag": "div",
+                "className": "q",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "qg",
+                    "text": "\u2315"
+                  },
+                  {
+                    "tag": "input",
+                    "className": "qi",
+                    "attributes": {
+                      "type": "text",
+                      "value": "lat"
+                    }
+                  },
+                  {
+                    "tag": "span",
+                    "className": "kbd",
+                    "text": "esc"
+                  }
+                ]
+              },
+              {
+                "tag": "ul",
+                "className": "grp",
+                "children": [
+                  {
+                    "tag": "li",
+                    "className": "gh",
+                    "text": "Dashboards"
+                  },
+                  {
+                    "tag": "li",
+                    "className": "ci is-active",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "cg",
+                        "text": "\u25A6"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "cl",
+                        "text": "Ingest pipeline health \u00B7 p95 latency"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "ck",
+                        "text": "Open"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "kbd",
+                        "text": "\u21B5"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "li",
+                    "className": "ci ",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "cg",
+                        "text": "\u25A6"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "cl",
+                        "text": "Latency by region"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "ck",
+                        "text": "Open"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "ul",
+                "className": "grp",
+                "children": [
+                  {
+                    "tag": "li",
+                    "className": "gh",
+                    "text": "Actions"
+                  },
+                  {
+                    "tag": "li",
+                    "className": "ci ",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "cg",
+                        "text": "\u21AF"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "cl",
+                        "text": "Create latency alert\u2026"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "ck",
+                        "text": "Action"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "kbd",
+                        "text": "\u2318\u21E7A"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "li",
+                    "className": "ci ",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "cg",
+                        "text": "\u25D4"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "cl",
+                        "text": "Compare latency: 7d vs 30d"
+                      },
+                      {
+                        "tag": "span",
+                        "className": "ck",
+                        "text": "Action"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "div",
+                "className": "cf",
+                "children": [
+                  {
+                    "tag": "span",
+                    "text": "\u2191\u2193 to navigate"
+                  },
+                  {
+                    "tag": "span",
+                    "text": "\u21B5 to open"
+                  },
+                  {
+                    "tag": "span",
+                    "text": "\u2318\u21B5 in new tab"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .scrim{padding:var(--ds-space-lg) var(--ds-space-md);background:var(--ds-color-scrim);border-radius:var(--ds-radius-lg);display:flex;justify-content:center;max-width:100%;} .cp{width:100%;max-width:560px;display:flex;flex-direction:column;border-radius:var(--ds-radius-lg);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);box-shadow:var(--ds-shadow-lg);overflow:hidden;} .q{display:flex;align-items:center;gap:var(--ds-space-xs);height:var(--ds-size-control-lg);padding:0 var(--ds-space-md);border-bottom:var(--ds-border-width-thin) solid var(--ds-color-border);} .qg{color:var(--ds-color-ink-muted);font-size:18px;} .qi{flex:1 1 auto;min-width:0;border:none;background:transparent;font:var(--ds-typography-body-lg);color:var(--ds-color-ink);outline:none;} .kbd{font:var(--ds-typography-code);font-size:11px;color:var(--ds-color-ink-muted);border:var(--ds-border-width-thin) solid var(--ds-color-border);border-radius:var(--ds-radius-xs);padding:1px var(--ds-space-2xs);background:var(--ds-color-surface-subtle);white-space:nowrap;} .grp{list-style:none;margin:0;padding:var(--ds-space-2xs);} .gh{font:var(--ds-typography-overline);letter-spacing:var(--ds-typography-overline-tracking);text-transform:uppercase;color:var(--ds-color-ink-subtle);padding:var(--ds-space-xs) var(--ds-space-sm) var(--ds-space-2xs);} .ci{display:flex;align-items:center;gap:var(--ds-space-sm);padding:var(--ds-space-xs) var(--ds-space-sm);border-radius:var(--ds-radius-sm);cursor:pointer;min-width:0;} .ci:hover{background:var(--ds-color-surface-subtle);} .ci.is-active{background:var(--ds-color-accent-subtle);} .ci.is-active .cl{color:var(--ds-color-accent);font-weight:var(--ds-font-weight-semibold);} .cg{width:20px;text-align:center;color:var(--ds-color-ink-muted);flex:none;} .cl{flex:1 1 auto;font:var(--ds-typography-body-sm);color:var(--ds-color-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .ck{font:var(--ds-typography-caption);color:var(--ds-color-ink-subtle);} .cf{display:flex;flex-wrap:wrap;gap:var(--ds-space-md);padding:var(--ds-space-xs) var(--ds-space-md);border-top:var(--ds-border-width-thin) solid var(--ds-color-border);background:var(--ds-color-surface-subtle);font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);}"
+}

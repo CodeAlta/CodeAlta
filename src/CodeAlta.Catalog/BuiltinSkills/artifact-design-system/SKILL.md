@@ -18,6 +18,8 @@ A `design-system` artifact is a first-class, reusable visual language kept as a 
 
 Every `design-system` artifact offers two versioned protocols to consumers: `design.tokens/v1` and `design.deck-theme/v1`. Consumers bind it optionally via `--use theme=<ref>` (or `--use partner=<ref>`) into pinned, offline-portable `inputs/<slot>/` snapshots.
 
+For a complete, exhaustive reference design system covering three calibrated modes (`light`, `dark`, `high-contrast`), bundled offline Fontsource typography (`Fraunces`, `Plus Jakarta Sans`, `JetBrains Mono`), 112 W3C DTCG 2025.10 tokens with aliases and custom groups, 13 named typography styles, 32 Shadow-DOM component recipes across six categories, 9 16:9 deck masters, 7 board pages (40 artboards), and a full Brand Book, inspect the bundled flagship sample under `samples/meridian/`: [samples/meridian/DESIGN.md](samples/meridian/DESIGN.md), [samples/meridian/tokens/base.tokens.json](samples/meridian/tokens/base.tokens.json), [samples/meridian/tokens/theme.resolver.json](samples/meridian/tokens/theme.resolver.json), [samples/meridian/patterns/deck.json](samples/meridian/patterns/deck.json), and [samples/meridian/meta/pages.json](samples/meridian/meta/pages.json) (plus `components/*.json` and `docs/*.md`).
+
 ## 1. Choose the Right Creation Workflow
 
 Before writing tokens, identify which of the 4 workflows fits the user's request:
@@ -109,7 +111,7 @@ Run `alta artifact check <ref>` (and `alta artifact op <ref> audit` for full con
 4. **Offline portability & font rights:**
    - Never rely on external CDN font URLs (`fonts.googleapis.com` is blocked by the offline artifact CSP). Prefer pairing expressive open-source fonts installed with `alta artifact font search` and `alta artifact font install <ref> <font-id>` — they are bundled offline under `assets/fonts/` and cataloged in `assets/catalog.json` with license-derived `rights` (`redistributable` for verified open-source licenses such as OFL/Apache/MIT, otherwise `unknown`, and automatically projected to bound decks and pages when `redistributable`) — or crisp system stacks when appropriate.
 5. **Visual browser check & cleanup:**
-   - Open `generated/boards/components-light.html` and `generated/boards/components-dark.html` with `alta browser open` (uses CodeAlta's built-in browser beside the session in Artifact Mode) and take screenshots to catch overflowing components, clipped tables/dates, or dark-mode contrast flaws.
+   - Open `generated/boards/components-light.html` and `generated/boards/components-dark.html` with `alta browser open` (uses CodeAlta's built-in browser beside the session in Artifact Mode), use `resize_page` to inspect at artboard width, and take screenshots to catch overflowing components, clipped tables/dates, or dark-mode contrast flaws. If the built-in browser cannot capture (for example on a minimized or headless window), fall back to `alta browser activate --browser edge --headless` (or `--browser chrome --headless`).
    - Once visual verification finishes, **always call `alta browser close` and `alta browser deactivate`** so the browser closes cleanly and returns focus to the artifact (unless the user asked to keep it open).
 
 ## 5. Using the Design System in Other Artifacts
@@ -122,3 +124,5 @@ alta artifact inputs preview <consumer-ref> theme
 alta artifact inputs update <consumer-ref> theme
 ```
 Consumers read their pinned copy from `inputs/theme/tokens.css` and `inputs/theme/DESIGN.md`. Editing the design system never silently mutates existing consumers until they explicitly update their pin.
+
+Reference design system shipped in `samples/`: `meridian` (Meridian Design System — warm editorial precision across `light`, `dark`, and `high-contrast` modes, offline Fontsource typography, 112 DTCG tokens, 32 Shadow-DOM component recipes, 9 deck masters, 8 Markdown guides, and 7 board pages).

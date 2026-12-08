@@ -1,0 +1,153 @@
+{
+  "schemaVersion": 1,
+  "id": "button",
+  "name": "Button",
+  "category": "Actions",
+  "description": "Primary, secondary, ghost and danger triggers in rest, hover, focus and disabled states.",
+  "states": [
+    "rest",
+    "hover",
+    "focus",
+    "disabled"
+  ],
+  "variants": [
+    {
+      "id": "kinds",
+      "label": "Kinds",
+      "root": {
+        "tag": "div",
+        "className": "row",
+        "children": [
+          {
+            "tag": "button",
+            "className": "btn btn-primary",
+            "text": "Create brief",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "btn btn-secondary",
+            "text": "Save draft",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "btn btn-ghost",
+            "text": "Cancel",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "btn btn-danger",
+            "text": "Delete run",
+            "attributes": {
+              "type": "button"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "states",
+      "label": "States",
+      "root": {
+        "tag": "div",
+        "className": "row",
+        "children": [
+          {
+            "tag": "button",
+            "className": "btn btn-primary",
+            "text": "Rest",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "btn btn-primary is-hover",
+            "text": "Hover",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "btn btn-primary is-focus",
+            "text": "Focus",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "btn btn-primary is-disabled",
+            "text": "Disabled",
+            "attributes": {
+              "type": "button",
+              "disabled": "disabled"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "sizes",
+      "label": "Sizes",
+      "root": {
+        "tag": "div",
+        "className": "row row-end",
+        "children": [
+          {
+            "tag": "button",
+            "className": "btn btn-secondary btn-sm",
+            "text": "Small",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "btn btn-secondary",
+            "text": "Medium",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "btn btn-secondary btn-lg",
+            "text": "Large",
+            "attributes": {
+              "type": "button"
+            }
+          },
+          {
+            "tag": "button",
+            "className": "btn btn-primary btn-icon-leading",
+            "attributes": {
+              "type": "button"
+            },
+            "children": [
+              {
+                "tag": "span",
+                "className": "glyph",
+                "text": "\uFF0B"
+              },
+              {
+                "tag": "span",
+                "text": "New dashboard"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:0 1 auto;} *{box-sizing:border-box;} .row{display:flex;gap:var(--ds-space-xs);flex-wrap:wrap;align-items:center;max-width:100%;} .row-end{align-items:center;} .btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--ds-space-xs);font:var(--ds-typography-label);height:var(--ds-size-control-md);padding:0 var(--ds-space-md);border-radius:var(--ds-radius-md);border:var(--ds-border-width-thin) solid transparent;cursor:pointer;white-space:nowrap;max-width:100%;transition:background-color var(--ds-duration-fast) var(--ds-easing-standard),box-shadow var(--ds-duration-fast) var(--ds-easing-standard);} .btn-sm{height:var(--ds-size-control-sm);padding:0 var(--ds-space-sm);font:var(--ds-typography-body-sm);font-weight:var(--ds-font-weight-medium);} .btn-lg{height:var(--ds-size-control-lg);padding:0 var(--ds-space-lg);} .btn-primary{background:var(--ds-color-accent);color:var(--ds-color-on-accent);} .btn-primary:hover,.btn-primary.is-hover{background:var(--ds-color-accent-hover);box-shadow:var(--ds-shadow-sm);} .btn-secondary{background:var(--ds-color-surface-elevated);color:var(--ds-color-ink);border-color:var(--ds-color-border-strong);} .btn-secondary:hover,.btn-secondary.is-hover{background:var(--ds-color-surface-subtle);} .btn-ghost{background:transparent;color:var(--ds-color-accent);} .btn-ghost:hover,.btn-ghost.is-hover{background:var(--ds-color-accent-subtle);} .btn-danger{background:var(--ds-color-danger);color:var(--ds-color-on-danger);} .btn-danger:hover,.btn-danger.is-hover{box-shadow:var(--ds-shadow-sm);} .btn:focus-visible,.btn.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;box-shadow:var(--ds-shadow-focus);} .btn:disabled,.btn.is-disabled{opacity:var(--ds-opacity-disabled);cursor:not-allowed;box-shadow:none;} .glyph{font-size:var(--ds-typography-body-size);line-height:1;}"
+}

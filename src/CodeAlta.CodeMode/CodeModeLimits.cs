@@ -52,5 +52,5 @@ public sealed record CodeModeLimits
     /// Gets how long a script may wait with no call in flight and no JavaScript running before the run fails as
     /// stalled: nothing could ever resume it.
     /// </summary>
-    public TimeSpan StallDelay { get; init; } = TimeSpan.FromMilliseconds(250);
+    public TimeSpan StallDelay { get; init; } = TimeSpan.FromSeconds(1);
 }

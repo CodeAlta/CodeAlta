@@ -1012,6 +1012,111 @@ public sealed class DesignSystemTests
         Assert.IsGreaterThanOrEqualTo(3, chartDiags.Count, "Expected invalidChartColor diagnostics for unresolved path, non-color token, and rgb(bogus).");
     }
 
+    [TestMethod]
+    public async Task ComponentBoards_SupportTallHeights_ResponsiveGrid_ClampingDiagnostics_AndDynamicSectionLabels()
+    {
+        var folder = Path.Combine(_root, "tall-boards");
+        Directory.CreateDirectory(folder);
+        DesignSystemPresets.Scaffold(folder, "Tall DS", DesignSystemPresets.Find("swiss-editorial"));
+        Directory.CreateDirectory(Path.Combine(folder, "assets"));
+        File.WriteAllText(Path.Combine(folder, "assets", "logo.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"></svg>");
+        File.WriteAllText(Path.Combine(folder, "assets", "catalog.json"), """{"schemaVersion":1,"assets":[{"path":"assets/logo.svg","kind":"logo","rights":"redistributable"}]}""");
+        var manifest = new ArtifactManifest
+        {
+            SchemaVersion = 1,
+            Id = "01a2528c-1111-7000-8000-000000000002",
+            Type = DesignSystemArtifactType.TypeId,
+            TypeVersion = 1,
+            BridgeVersion = "1.0",
+            Entry = "index.html",
+            Card = new ArtifactCard { Title = "Tall DS" },
+        };
+        File.WriteAllText(Path.Combine(folder, ArtifactManifest.FileName), JsonSerializer.Serialize(manifest));
+        DesignSystemCompiler.Compile(folder, "Tall DS", force: true);
+
+        var dsType = new DesignSystemArtifactType();
+        var resizeOp = dsType.Operations.Single(static o => o.Name == "resize-artboard");
+        var moveOp = dsType.Operations.Single(static o => o.Name == "move-artboards");
+        var upsertBoardOp = dsType.Operations.Single(static o => o.Name == "upsert-artboard");
+
+        // 1. Component boards use the responsive multi-column .ds-comp-grid class.
+        var compLightHtml = File.ReadAllText(Path.Combine(folder, "generated", "boards", "components-light.html"));
+        StringAssert.Contains(compLightHtml, "ds-comp-grid");
+
+        // 2. Resizing components-light past 4096px (e.g. 7600px) succeeds without clamping.
+        var tallResult = await resizeOp.Handler(new CodeAlta.Plugins.Abstractions.ArtifactOperationContext(
+            folder,
+            manifest,
+            Json("""{"id":"components-light","width":1440,"height":7600}""")), CancellationToken.None);
+        Assert.IsNotNull(tallResult.Output);
+        Assert.AreEqual(1440, tallResult.Output.Value.GetProperty("width").GetDouble());
+        Assert.AreEqual(7600, tallResult.Output.Value.GetProperty("height").GetDouble());
+        Assert.IsFalse(tallResult.Output.Value.TryGetProperty("clamped", out _), "Height 7600 is within range and must not clamp.");
+
+        // 3. Moving deck-masters and assets below the tall component board moves sec-decks and sec-assets cleanly with zero sectionOverlap.
+        await moveOp.Handler(new CodeAlta.Plugins.Abstractions.ArtifactOperationContext(
+            folder,
+            manifest,
+            Json("""{"moves":[{"id":"components-dark","x":1504,"y":0},{"id":"deck-masters","x":0,"y":7760},{"id":"assets","x":0,"y":8600}]}""")), CancellationToken.None);
+
+        var boardAfterMove = DesignSystemCompiler.TryLoadExistingBoard(folder)!;
+        var secUi = boardAfterMove.Sections.Single(static s => s.Id == "sec-ui");
+        var secDecks = boardAfterMove.Sections.Single(static s => s.Id == "sec-decks");
+        Assert.AreEqual(-56, secUi.Y);
+        Assert.AreEqual(7704, secDecks.Y);
+
+        var check = ArtifactCheck.Run(folder);
+        Assert.IsFalse(check.Warnings.Any(static w => w.Code == "board.invalidSize"), string.Join("; ", check.Warnings.Select(static w => w.Message)));
+        Assert.IsFalse(check.Warnings.Any(static w => w.Code == "board.sectionOverlap"), string.Join("; ", check.Warnings.Select(static w => w.Message)));
+        Assert.IsFalse(check.Warnings.Any(static w => w.Code == "board.overlap"), string.Join("; ", check.Warnings.Select(static w => w.Message)));
+
+        // 4. Requesting a height above MaxArtboardHeight (16384) clamps AND reports diagnostics in output.
+        var clampedResize = await resizeOp.Handler(new CodeAlta.Plugins.Abstractions.ArtifactOperationContext(
+            folder,
+            manifest,
+            Json("""{"id":"components-light","height":25000}""")), CancellationToken.None);
+        Assert.AreEqual(DesignSystemArtifactType.MaxArtboardHeight, clampedResize.Output!.Value.GetProperty("height").GetDouble());
+        Assert.AreEqual("height", clampedResize.Output.Value.GetProperty("clamped")[0].GetString());
+        StringAssert.Contains(clampedResize.Output.Value.GetProperty("warnings")[0].GetString()!, "clamped to 16384");
+
+        // 5. upsert-artboard also accepts tall heights, updates existing board.json dimensions when supplied, preserves omitted ones, and reports clamping.
+        var clampedUpsert = await upsertBoardOp.Handler(new CodeAlta.Plugins.Abstractions.ArtifactOperationContext(
+            folder,
+            manifest,
+            Json("""{"id":"giant-notes","page":"foundations","title":"Giant Notes","kind":"notes","markdown":"# Hi","height":20000}""")), CancellationToken.None);
+        Assert.AreEqual(DesignSystemArtifactType.MaxArtboardHeight, clampedUpsert.Output!.Value.GetProperty("height").GetDouble());
+        Assert.AreEqual("height", clampedUpsert.Output.Value.GetProperty("clamped")[0].GetString());
+        Assert.AreEqual(DesignSystemArtifactType.MaxArtboardHeight, DesignSystemCompiler.TryLoadExistingBoard(folder)!.Artboards.Single(static b => b.Id == "giant-notes").Height);
+
+        var updatedExistingHeight = await upsertBoardOp.Handler(new CodeAlta.Plugins.Abstractions.ArtifactOperationContext(
+            folder,
+            manifest,
+            Json("""{"id":"giant-notes","page":"foundations","title":"Giant Notes v2","kind":"notes","markdown":"# Hi 2","height":7600}""")), CancellationToken.None);
+        Assert.AreEqual(7600, updatedExistingHeight.Output!.Value.GetProperty("height").GetDouble());
+        Assert.AreEqual(7600, DesignSystemCompiler.TryLoadExistingBoard(folder)!.Artboards.Single(static b => b.Id == "giant-notes").Height);
+
+        var omittedHeight = await upsertBoardOp.Handler(new CodeAlta.Plugins.Abstractions.ArtifactOperationContext(
+            folder,
+            manifest,
+            Json("""{"id":"giant-notes","page":"foundations","title":"Giant Notes v3","kind":"notes","markdown":"# Hi 3"}""")), CancellationToken.None);
+        Assert.AreEqual(7600, omittedHeight.Output!.Value.GetProperty("height").GetDouble());
+        Assert.AreEqual(7600, DesignSystemCompiler.TryLoadExistingBoard(folder)!.Artboards.Single(static b => b.Id == "giant-notes").Height);
+
+        // 6. Tight 64px vertical gap between aligned specimen boards still places sec-decks cleanly at anchorY - 24 with zero sectionOverlap.
+        await resizeOp.Handler(new CodeAlta.Plugins.Abstractions.ArtifactOperationContext(
+            folder,
+            manifest,
+            Json("""{"id":"components-light","width":960,"height":700}""")), CancellationToken.None);
+        await moveOp.Handler(new CodeAlta.Plugins.Abstractions.ArtifactOperationContext(
+            folder,
+            manifest,
+            Json("""{"moves":[{"id":"deck-masters","x":0,"y":764},{"id":"assets","x":0,"y":1600}]}""")), CancellationToken.None);
+        var tightBoard = DesignSystemCompiler.TryLoadExistingBoard(folder)!;
+        Assert.AreEqual(740, tightBoard.Sections.Single(static s => s.Id == "sec-decks").Y);
+        var tightCheck = ArtifactCheck.Run(folder);
+        Assert.IsFalse(tightCheck.Warnings.Any(static w => w.Code == "board.sectionOverlap"), string.Join("; ", tightCheck.Warnings.Select(static w => w.Message)));
+    }
+
     private sealed class DiagnosticTestArtifactType(Func<IReadOnlyList<ArtifactProblem>> onValidate) : CodeAlta.Plugins.Abstractions.IArtifactType
     {
         public IReadOnlyList<CodeAlta.Plugins.Abstractions.ArtifactOperation> Operations =>

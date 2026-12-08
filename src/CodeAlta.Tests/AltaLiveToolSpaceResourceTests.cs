@@ -48,6 +48,93 @@ public sealed partial class AltaLiveToolTests
     }
 
     [TestMethod]
+    public async Task SessionCreate_SupportsExplicitAndArtifactDerivedSessionKinds_AndValidatesMatchingPrompts()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync().ConfigureAwait(false);
+        var repoPath = Path.Combine(fixture.Root, "repo");
+        var dsFolder = Path.Combine(repoPath, "artifacts", "brand-ds");
+        Directory.CreateDirectory(Path.Combine(repoPath, ".alta"));
+        Directory.CreateDirectory(dsFolder);
+        await File.WriteAllTextAsync(Path.Combine(repoPath, ".alta", "projects.toml"), """
+            [artifacts.brand-ds]
+            path = "artifacts/brand-ds"
+            """).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(dsFolder, "artifact.json"), """
+            {
+              "schemaVersion": 1,
+              "id": "01a2528c-0000-7000-8000-000000000001",
+              "type": "design-system",
+              "typeVersion": 1,
+              "bridgeVersion": "1.0",
+              "entry": "index.html",
+              "card": { "title": "Brand DS" }
+            }
+            """).ConfigureAwait(false);
+        var repoProject = await fixture.Projects.UpsertFromPathAsync(repoPath, origin: null).ConfigureAwait(false);
+        var loaded = await fixture.Projects.LoadReadableAsync().ConfigureAwait(false);
+        var artifactProject = loaded.Projects.Single(p => p.Kind == ProjectKind.Artifact && string.Equals(p.DeclaredKey, "brand-ds", StringComparison.Ordinal));
+
+        // 1. Explicit --session-kind on a normal repository project allows selecting artifact-design-system.
+        var explicitSession = await fixture.CreateAsync(
+            AltaCallerIdentity.Cli,
+            "--project", repoProject.Id,
+            "--session-kind", "artifact/design-system",
+            "--prompt-id", "artifact-design-system").ConfigureAwait(false);
+        Assert.AreEqual("artifact-design-system", explicitSession.GetProperty("modelSelection").GetProperty("promptId").GetString());
+        Assert.AreEqual("artifact/design-system", explicitSession.GetProperty("sessionKind").GetString());
+        var storedExplicit = await fixture.Runtime.TryGetResumableSessionAsync(Id(explicitSession)).ConfigureAwait(false);
+        Assert.AreEqual("artifact/design-system", storedExplicit?.SessionKind);
+
+        // 2. Omitting --prompt-id with --session-kind picks the matching artifact prompt automatically.
+        var inferredPrompt = await fixture.CreateAsync(
+            AltaCallerIdentity.Cli,
+            "--project", repoProject.Id,
+            "--session-kind", "artifact/slides").ConfigureAwait(false);
+        Assert.AreEqual("artifact-slides", inferredPrompt.GetProperty("modelSelection").GetProperty("promptId").GetString());
+        Assert.AreEqual("artifact/slides", inferredPrompt.GetProperty("sessionKind").GetString());
+
+        // 3. Targeting an artifact project automatically derives sessionKind = "artifact/design-system".
+        var artifactSession = await fixture.CreateAsync(
+            AltaCallerIdentity.Cli,
+            "--project", artifactProject.Id).ConfigureAwait(false);
+        Assert.AreEqual("artifact-design-system", artifactSession.GetProperty("modelSelection").GetProperty("promptId").GetString());
+        Assert.AreEqual("artifact/design-system", artifactSession.GetProperty("sessionKind").GetString());
+
+        // 3b. An artifact sub-project inherits artifact-targeted prompts from its containing repository, and honors a matching space default.
+        var repoPromptsDir = Path.Combine(repoPath, ".alta", "prompts", "agents");
+        Directory.CreateDirectory(repoPromptsDir);
+        await File.WriteAllTextAsync(Path.Combine(repoPromptsDir, "repo-ds.prompt.md"),
+            "---\nname: Repo DS\ndescription: Repo design system architect.\nsystem: default\ntargets: [artifact/design-system]\n---\nRepo DS.\n").ConfigureAwait(false);
+        var inheritedPromptSession = await fixture.CreateAsync(
+            AltaCallerIdentity.Cli,
+            "--project", artifactProject.Id,
+            "--prompt-id", "repo-ds").ConfigureAwait(false);
+        Assert.AreEqual("repo-ds", inheritedPromptSession.GetProperty("modelSelection").GetProperty("promptId").GetString());
+
+        Assert.AreEqual(SpaceChangeStatus.Ok, (await fixture.Spaces.UpdateSettingsAsync("business", settings => settings with { NewSessions = new SpaceNewSessions("repo-ds") }).ConfigureAwait(false)).Status);
+        var spaceDefaultArtifact = await fixture.CreateAsync(
+            AltaCallerIdentity.Cli,
+            "--project", artifactProject.Id,
+            "--space", "business").ConfigureAwait(false);
+        Assert.AreEqual("repo-ds", spaceDefaultArtifact.GetProperty("modelSelection").GetProperty("promptId").GetString());
+
+        // 4. Mismatched prompt or invalid --session-kind is refused cleanly.
+        fixture.AssertRefused(
+            await fixture.Dispatcher.InvokeAsync(["session", "create", "--project", artifactProject.Id, "--prompt-id", "artifact-slides"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false),
+            "prompt.notSelectable");
+        fixture.AssertRefused(
+            await fixture.Dispatcher.InvokeAsync(["session", "create", "--project", repoProject.Id, "--session-kind", "artifact/page", "--prompt-id", "default"], caller: AltaCallerIdentity.Cli).ConfigureAwait(false),
+            "prompt.notSelectable");
+        foreach (var badKind in new[] { "*", "bad/kind!" })
+        {
+            var bad = await fixture.Dispatcher.InvokeAsync(["session", "create", "--project", repoProject.Id, "--session-kind", badKind], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+            Assert.AreEqual(AltaExitCodes.Usage, bad.ExitCode, bad.Stdout + bad.Stderr);
+            var err = ReadJsonLines(bad.Stdout + bad.Stderr).First(static line => line.GetProperty("type").GetString() == "alta.error");
+            Assert.AreEqual("usage.invalidSessionKind", err.GetProperty("code").GetString());
+        }
+    }
+
+    [TestMethod]
     public async Task ASubSession_RunsTheDefaultAgent_EvenUnderAPlanSessionOfASpaceThatStartsInPlan_UnlessAnotherIsAskedFor()
     {
         await using var fixture = await SpaceResourceFixture.CreateAsync().ConfigureAwait(false);
@@ -770,9 +857,13 @@ public sealed partial class AltaLiveToolTests
         private readonly TempDirectory _root;
         private readonly SessionRuntimeService _runtime;
 
-        private SpaceResourceFixture(TempDirectory root, CatalogOptions options, SpaceCatalog spaces, SessionRuntimeService runtime, AltaCommandDispatcher dispatcher, ShownSpaceView view,
+        private SpaceResourceFixture(TempDirectory root, CatalogOptions options, ProjectCatalog projects, SpaceCatalog spaces, SessionRuntimeService runtime, AltaCommandDispatcher dispatcher, ShownSpaceView view,
             CodeAlta.Orchestration.Runtime.Scripts.CodeModeRunRegistry? runs)
-            => (_root, Options, Spaces, _runtime, Dispatcher, View, Runs) = (root, options, spaces, runtime, dispatcher, view, runs);
+            => (_root, Options, Projects, Spaces, _runtime, Dispatcher, View, Runs) = (root, options, projects, spaces, runtime, dispatcher, view, runs);
+
+        public string Root => _root.Path;
+
+        public ProjectCatalog Projects { get; }
 
         // The runs of the scripts of Code Mode, with the library.
         public CodeAlta.Orchestration.Runtime.Scripts.CodeModeRunRegistry? Runs { get; }
@@ -835,7 +926,7 @@ public sealed partial class AltaLiveToolTests
                 .Add(runtime)
                 .Add(new Catalog.Skills.SkillCatalog())
                 .Add<IReadOnlyList<ModelProviderDescriptor>>(descriptors));
-            return new SpaceResourceFixture(root, options, spaces, runtime, dispatcher, view, runs);
+            return new SpaceResourceFixture(root, options, projectCatalog, spaces, runtime, dispatcher, view, runs);
         }
 
         public void WriteConfig(string content) => File.WriteAllText(Path.Combine(Options.GlobalRoot!, "config.toml"), content);

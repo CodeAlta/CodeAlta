@@ -759,28 +759,43 @@ public static partial class DesignSystemCompiler
         // 2. Specimens & Assets page (Components, Deck Masters, Assets)
         var specimenBoards = new List<DesignSystemArtboard>();
         double nextSpecY = 0;
+        const double specimenSectionGap = 136.0;
         if (hasComponents)
         {
+            var componentBoards = new List<DesignSystemArtboard>();
             if (!hidden.Contains("components-light"))
-                specimenBoards.Add(Board("components-light", "specimens", "Components — Light Mode", "generated/boards/components-light.html", 0, nextSpecY, 960, 660, "light"));
+                componentBoards.Add(Board("components-light", "specimens", "Components — Light Mode", "generated/boards/components-light.html", 0, nextSpecY, 960, 660, "light"));
             if (!hidden.Contains("components-dark"))
-                specimenBoards.Add(Board("components-dark", "specimens", "Components — Dark Mode", "generated/boards/components-dark.html", 1024, nextSpecY, 960, 660, "dark"));
-            if (specimenBoards.Count > 0)
+                componentBoards.Add(Board("components-dark", "specimens", "Components — Dark Mode", "generated/boards/components-dark.html", 1024, nextSpecY, 960, 660, "dark"));
+            if (componentBoards.Count > 0)
             {
-                sections.Add(new("sec-ui", "specimens", "Light vs. Dark Component Specimens", 0, nextSpecY - 56));
-                nextSpecY += 796;
+                specimenBoards.AddRange(componentBoards);
+                var onSpecimens = componentBoards.Where(static b => string.Equals(b.Page, "specimens", StringComparison.Ordinal)).ToArray();
+                if (onSpecimens.Length > 0)
+                {
+                    sections.Add(new("sec-ui", "specimens", "Light vs. Dark Component Specimens", onSpecimens.Min(static b => b.X), onSpecimens.Min(static b => b.Y) - 56));
+                    nextSpecY = Math.Max(nextSpecY, onSpecimens.Max(static b => b.Y + b.Height) + specimenSectionGap);
+                }
             }
         }
         if (hasDecks && !hidden.Contains("deck-masters"))
         {
-            sections.Add(new("sec-decks", "specimens", "Presentation Deck Masters (16:9)", 0, nextSpecY - 56));
-            specimenBoards.Add(Board("deck-masters", "specimens", "Presentation Deck Masters", "generated/boards/deck-masters.html", 0, nextSpecY, 1984, 680));
-            nextSpecY += 796;
+            var deckBoard = Board("deck-masters", "specimens", "Presentation Deck Masters", "generated/boards/deck-masters.html", 0, nextSpecY, 1984, 680);
+            specimenBoards.Add(deckBoard);
+            if (string.Equals(deckBoard.Page, "specimens", StringComparison.Ordinal))
+            {
+                sections.Add(new("sec-decks", "specimens", "Presentation Deck Masters (16:9)", deckBoard.X, deckBoard.Y - 56));
+                nextSpecY = Math.Max(nextSpecY, deckBoard.Y + deckBoard.Height + specimenSectionGap);
+            }
         }
         if (hasAssets && !hidden.Contains("assets"))
         {
-            sections.Add(new("sec-assets", "specimens", "Brand Assets & Fonts", 0, nextSpecY - 56));
-            specimenBoards.Add(Board("assets", "specimens", "Assets & Media", "generated/boards/assets.html", 0, nextSpecY, 1120, 680));
+            var assetsBoard = Board("assets", "specimens", "Assets & Media", "generated/boards/assets.html", 0, nextSpecY, 1120, 680);
+            specimenBoards.Add(assetsBoard);
+            if (string.Equals(assetsBoard.Page, "specimens", StringComparison.Ordinal))
+            {
+                sections.Add(new("sec-assets", "specimens", "Brand Assets & Fonts", assetsBoard.X, assetsBoard.Y - 56));
+            }
         }
         if (specimenBoards.Count > 0 || pagesConfig.CustomArtboards.Any(static a => a.Page == "specimens") || movedInPages.Contains("specimens"))
         {
@@ -966,7 +981,7 @@ public static partial class DesignSystemCompiler
             ? prevCover
             : artboards[0].Id;
 
-        return new DesignSystemBoardManifest
+        var manifest = new DesignSystemBoardManifest
         {
             SchemaVersion = 1,
             DefaultView = existing?.DefaultView ?? "board",
@@ -975,6 +990,134 @@ public static partial class DesignSystemCompiler
             Sections = sections,
             Artboards = artboards,
         };
+        return SyncSectionLabels(manifest);
+    }
+
+    /// <summary>
+    /// Repositions built-in section labels so they follow their anchored artboards and never collide with
+    /// adjacent artboards after moves, resizes, or recompilation.
+    /// </summary>
+    internal static DesignSystemBoardManifest SyncSectionLabels(DesignSystemBoardManifest board)
+    {
+        if (board.Sections.Count == 0) return board;
+
+        var byId = board.Artboards.ToDictionary(static b => b.Id, StringComparer.Ordinal);
+        var updated = new List<DesignSystemBoardSection>(board.Sections.Count);
+
+        foreach (var sec in board.Sections)
+        {
+            IReadOnlyList<DesignSystemArtboard> anchors = sec.Id switch
+            {
+                "sec-ui" => SelectPresent(byId, sec.Page, "components-light", "components-dark"),
+                "sec-decks" => SelectPresent(byId, sec.Page, "deck-masters"),
+                "sec-assets" => SelectPresent(byId, sec.Page, "assets"),
+                "sec-foundations" => board.Artboards.Where(b => string.Equals(b.Page, sec.Page, StringComparison.Ordinal)).ToArray(),
+                "sec-guidelines" => board.Artboards.Where(b => string.Equals(b.Page, sec.Page, StringComparison.Ordinal)).ToArray(),
+                _ => [],
+            };
+
+            if (sec.Id is "sec-ui" or "sec-decks" or "sec-assets")
+            {
+                if (anchors.Count == 0) continue;
+                var anchorX = anchors.Min(static b => b.X);
+                var anchorY = anchors.Min(static b => b.Y);
+                var labelY = ChooseNonOverlappingSectionY(board.Artboards, sec.Page, anchorX, anchorY);
+                updated.Add(sec with { X = Math.Round(anchorX, 1), Y = Math.Round(labelY, 1) });
+            }
+            else if (sec.Id is "sec-foundations" or "sec-guidelines")
+            {
+                if (anchors.Count == 0)
+                {
+                    updated.Add(sec);
+                    continue;
+                }
+
+                var anchorX = anchors.Min(static b => b.X);
+                var anchorY = anchors.Min(static b => b.Y);
+                var labelY = ChooseNonOverlappingSectionY(board.Artboards, sec.Page, anchorX, anchorY);
+                updated.Add(sec with { X = Math.Round(anchorX, 1), Y = Math.Round(labelY, 1) });
+            }
+            else
+            {
+                updated.Add(sec);
+            }
+        }
+
+        return board with { Sections = updated };
+
+        static DesignSystemArtboard[] SelectPresent(Dictionary<string, DesignSystemArtboard> lookup, string page, params string[] ids)
+        {
+            var found = new List<DesignSystemArtboard>(ids.Length);
+            foreach (var id in ids)
+            {
+                if (lookup.TryGetValue(id, out var b) && string.Equals(b.Page, page, StringComparison.Ordinal))
+                    found.Add(b);
+            }
+
+            return [.. found];
+        }
+
+        static double ChooseNonOverlappingSectionY(IReadOnlyList<DesignSystemArtboard> allBoards, string page, double secX, double anchorY)
+        {
+            // Matches ArtifactBoardCheck collision bounds exactly:
+            // label occupies [secY - 40, secY - 4] horizontally in [secX, secX + 320];
+            // artboard occupies [b.Y - 28, b.Y + b.Height].
+            // A collision occurs iff secY > b.Y - 24 && secY < b.Y + b.Height + 40.
+            const double labelWidth = 320.0;
+            const double labelTopOffset = 40.0;
+            const double labelBottomOffset = 4.0;
+            const double artboardTitleHeight = 28.0;
+            const double minGapFromAnchor = artboardTitleHeight - labelBottomOffset; // 24px
+            var preferredY = anchorY - 56.0;
+            var maxAllowedY = anchorY - minGapFromAnchor;
+
+            var forbidden = new List<(double Start, double End)>();
+            foreach (var b in allBoards)
+            {
+                if (!string.Equals(b.Page, page, StringComparison.Ordinal)) continue;
+                if (b.X < secX + labelWidth && b.X + b.Width > secX)
+                {
+                    forbidden.Add((b.Y - minGapFromAnchor, b.Y + b.Height + labelTopOffset));
+                }
+            }
+
+            bool Collides(double y)
+            {
+                foreach (var (start, end) in forbidden)
+                {
+                    if (y > start && y < end) return true;
+                }
+
+                return false;
+            }
+
+            if (!Collides(preferredY)) return preferredY;
+
+            // Collect exact boundary candidates in [minCandidate, maxAllowedY] — every valid non-colliding interval
+            // touching preferredY has an endpoint at maxAllowedY or at a forbidden interval's Start/End.
+            double? bestY = null;
+            var bestDistance = double.PositiveInfinity;
+
+            void Consider(double candidate)
+            {
+                if (candidate > maxAllowedY || Collides(candidate)) return;
+                var dist = Math.Abs(candidate - preferredY);
+                if (dist < bestDistance)
+                {
+                    bestDistance = dist;
+                    bestY = candidate;
+                }
+            }
+
+            Consider(maxAllowedY);
+            foreach (var (start, end) in forbidden)
+            {
+                Consider(end);
+                Consider(start);
+            }
+
+            return bestY ?? preferredY;
+        }
     }
 
     /// <summary>

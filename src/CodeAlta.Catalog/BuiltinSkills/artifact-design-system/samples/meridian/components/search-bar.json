@@ -1,0 +1,180 @@
+{
+  "schemaVersion": 1,
+  "id": "search-bar",
+  "name": "Search Bar",
+  "category": "Inputs",
+  "description": "Global search with keyboard hint, scoped filter chips and typed suggestions.",
+  "states": [
+    "rest",
+    "focus"
+  ],
+  "variants": [
+    {
+      "id": "rest",
+      "label": "Rest",
+      "root": {
+        "tag": "div",
+        "className": "sb",
+        "children": [
+          {
+            "tag": "span",
+            "className": "ico",
+            "text": "\u2315"
+          },
+          {
+            "tag": "input",
+            "className": "inp",
+            "attributes": {
+              "type": "text",
+              "placeholder": "Search runs, dashboards, people\u2026"
+            }
+          },
+          {
+            "tag": "span",
+            "className": "kbd",
+            "text": "\u2318K"
+          }
+        ]
+      }
+    },
+    {
+      "id": "active",
+      "label": "Active with suggestions",
+      "root": {
+        "tag": "div",
+        "className": "wrap",
+        "children": [
+          {
+            "tag": "div",
+            "className": "sb is-focus",
+            "children": [
+              {
+                "tag": "span",
+                "className": "ico",
+                "text": "\u2315"
+              },
+              {
+                "tag": "input",
+                "className": "inp",
+                "attributes": {
+                  "type": "text",
+                  "value": "ingest lat"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "clear",
+                "text": "\u2715",
+                "attributes": {
+                  "type": "button",
+                  "aria-label": "Clear"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "scopes",
+            "children": [
+              {
+                "tag": "span",
+                "className": "scope is-active",
+                "text": "All"
+              },
+              {
+                "tag": "span",
+                "className": "scope",
+                "text": "Dashboards"
+              },
+              {
+                "tag": "span",
+                "className": "scope",
+                "text": "Runs"
+              },
+              {
+                "tag": "span",
+                "className": "scope",
+                "text": "Docs"
+              }
+            ]
+          },
+          {
+            "tag": "ul",
+            "className": "sugg",
+            "children": [
+              {
+                "tag": "li",
+                "className": "s is-hover",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "s-kind",
+                    "text": "Dashboard"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "s-text",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "hl",
+                        "text": "Ingest lat"
+                      },
+                      {
+                        "tag": "span",
+                        "text": "ency \u00B7 eu-west"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "s",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "s-kind",
+                    "text": "Run"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "s-text",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "hl",
+                        "text": "ingest-lat"
+                      },
+                      {
+                        "tag": "span",
+                        "text": "-backfill #4821"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "li",
+                "className": "s",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "s-kind",
+                    "text": "Doc"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "s-text",
+                    "text": "Reducing ingest latency with batching"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .wrap{display:flex;flex-direction:column;gap:var(--ds-space-xs);width:100%;max-width:520px;} .sb{display:flex;align-items:center;gap:var(--ds-space-xs);height:var(--ds-size-control-md);padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-pill);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);background:var(--ds-color-surface-elevated);width:100%;max-width:520px;} .sb.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;border-color:var(--ds-color-accent);} .ico{color:var(--ds-color-ink-muted);font-size:16px;} .inp{flex:1 1 auto;min-width:0;border:none;background:transparent;font:var(--ds-typography-body-sm);color:var(--ds-color-ink);outline:none;} .inp::placeholder{color:var(--ds-color-ink-subtle);} .kbd{font:var(--ds-typography-code);font-size:11px;color:var(--ds-color-ink-muted);border:var(--ds-border-width-thin) solid var(--ds-color-border);border-radius:var(--ds-radius-xs);padding:1px var(--ds-space-2xs);background:var(--ds-color-surface-subtle);} .clear{border:none;background:transparent;color:var(--ds-color-ink-muted);cursor:pointer;font-size:12px;} .scopes{display:flex;flex-wrap:wrap;gap:var(--ds-space-2xs);} .scope{font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-medium);padding:2px var(--ds-space-xs);border-radius:var(--ds-radius-pill);color:var(--ds-color-ink-muted);border:var(--ds-border-width-thin) solid var(--ds-color-border);} .scope.is-active{background:var(--ds-color-ink);color:var(--ds-color-surface);border-color:var(--ds-color-ink);} .sugg{list-style:none;margin:0;padding:var(--ds-space-2xs);border-radius:var(--ds-radius-md);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);box-shadow:var(--ds-shadow-md);} .s{display:flex;gap:var(--ds-space-sm);align-items:center;padding:var(--ds-space-xs) var(--ds-space-sm);border-radius:var(--ds-radius-sm);cursor:pointer;min-width:0;} .s:hover,.s.is-hover{background:var(--ds-color-surface-subtle);} .s-kind{font:var(--ds-typography-overline);letter-spacing:var(--ds-typography-overline-tracking);text-transform:uppercase;color:var(--ds-color-ink-subtle);width:92px;flex:none;} .s-text{font:var(--ds-typography-body-sm);color:var(--ds-color-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .hl{background:var(--ds-color-highlight);color:var(--ds-color-ink);border-radius:var(--ds-radius-xs);}"
+}

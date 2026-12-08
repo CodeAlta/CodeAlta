@@ -150,7 +150,7 @@ export function parseBoardManifest(raw: unknown): BoardManifest | null {
         x: finite(rec.x, 0),
         y: finite(rec.y, 0),
         width: Math.max(200, Math.min(4096, finite(rec.width, 960))),
-        height: Math.max(160, Math.min(4096, finite(rec.height, 680))),
+        height: Math.max(160, Math.min(16384, finite(rec.height, 680))),
         sizing: rec.sizing === "flow" ? "flow" : "fixed",
         background: typeof rec.background === "string" && rec.background.length <= 80 ? rec.background : null,
         radius: Math.max(0, Math.min(64, finite(rec.radius, 12))),

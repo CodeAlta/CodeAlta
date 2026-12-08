@@ -1,0 +1,193 @@
+{
+  "schemaVersion": 1,
+  "id": "key-value-list",
+  "name": "Key-Value List",
+  "category": "Data \u0026 Display",
+  "description": "Definition pairs for properties panels; uses the text-primary and text-secondary aliases.",
+  "states": [
+    "rest"
+  ],
+  "variants": [
+    {
+      "id": "props",
+      "label": "Run properties",
+      "root": {
+        "tag": "ul",
+        "className": "list",
+        "children": [
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "Run ID"
+              },
+              {
+                "tag": "span",
+                "className": "v mono",
+                "text": "#4821"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "Service"
+              },
+              {
+                "tag": "span",
+                "className": "v ",
+                "text": "ingest-batcher"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "Trigger"
+              },
+              {
+                "tag": "span",
+                "className": "v ",
+                "text": "Schedule \u00B7 every 15 min"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "Duration"
+              },
+              {
+                "tag": "span",
+                "className": "v num",
+                "text": "3m 41s"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "Rows"
+              },
+              {
+                "tag": "span",
+                "className": "v num",
+                "text": "1,204,118"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "Owner"
+              },
+              {
+                "tag": "span",
+                "className": "v ",
+                "text": "Platform Data \u00B7 MK"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "Commit"
+              },
+              {
+                "tag": "span",
+                "className": "v mono",
+                "text": "b79f4dd"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "inline",
+      "label": "Inline meta",
+      "root": {
+        "tag": "ul",
+        "className": "list list-inline",
+        "children": [
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "Region"
+              },
+              {
+                "tag": "span",
+                "className": "v ",
+                "text": "eu-west-1"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "Version"
+              },
+              {
+                "tag": "span",
+                "className": "v mono",
+                "text": "4.1.9"
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "kv",
+            "children": [
+              {
+                "tag": "span",
+                "className": "k",
+                "text": "SLA"
+              },
+              {
+                "tag": "span",
+                "className": "v num",
+                "text": "99.95%"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 240px;} *{box-sizing:border-box;} .list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;border:var(--ds-border-width-thin) solid var(--ds-color-border);border-radius:var(--ds-radius-md);background:var(--ds-color-surface-elevated);max-width:100%;overflow:hidden;} .kv{display:flex;justify-content:space-between;align-items:baseline;gap:var(--ds-space-md);padding:var(--ds-space-xs) var(--ds-space-sm);border-top:var(--ds-border-width-hairline) solid var(--ds-color-border);min-width:0;} .kv:first-child{border-top:none;} .k{font:var(--ds-typography-body-sm);color:var(--ds-color-text-secondary);flex:none;} .v{font:var(--ds-typography-body-sm);font-weight:var(--ds-font-weight-medium);color:var(--ds-color-text-primary);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;} .mono{font:var(--ds-typography-code);font-size:12px;} .num{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:13px;} .list-inline{flex-direction:row;flex-wrap:wrap;border:none;background:transparent;} .list-inline .kv{align-items:baseline;border-top:none;gap:var(--ds-space-2xs);padding:0 var(--ds-space-sm) 0 0;} .list-inline .k::after{content:\u0022:\u0022;}"
+}

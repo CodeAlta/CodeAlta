@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 1,
+  "id": "timeline-feed",
+  "name": "Timeline Feed",
+  "category": "Data \u0026 Display",
+  "description": "Chronological activity with semantic markers, quoted context and relative timestamps.",
+  "states": [
+    "rest"
+  ],
+  "variants": [
+    {
+      "id": "activity",
+      "label": "Incident activity",
+      "root": {
+        "tag": "ul",
+        "className": "feed",
+        "children": [
+          {
+            "tag": "li",
+            "className": "ev",
+            "children": [
+              {
+                "tag": "span",
+                "className": "mk m-danger",
+                "text": "!"
+              },
+              {
+                "tag": "div",
+                "className": "evb",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "evt",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "who",
+                        "text": "Alert router"
+                      },
+                      {
+                        "tag": "span",
+                        "text": " opened INC-2291 \u00B7 p95 latency above 500 ms for 10 min"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "small",
+                    "className": "when",
+                    "text": "12:06 \u00B7 2 h ago"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "ev",
+            "children": [
+              {
+                "tag": "span",
+                "className": "mk m-info",
+                "text": "\u270E"
+              },
+              {
+                "tag": "div",
+                "className": "evb",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "evt",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "who",
+                        "text": "MK"
+                      },
+                      {
+                        "tag": "span",
+                        "text": " pinned ingest-batcher to 4.1.9 in eu-west-1"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "div",
+                    "className": "evx",
+                    "text": "Rollback completed in 3m 41s across 14 nodes."
+                  },
+                  {
+                    "tag": "small",
+                    "className": "when",
+                    "text": "12:14 \u00B7 2 h ago"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "ev",
+            "children": [
+              {
+                "tag": "span",
+                "className": "mk m-accent",
+                "text": "\u2713"
+              },
+              {
+                "tag": "div",
+                "className": "evb",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "evt",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "who",
+                        "text": "JO"
+                      },
+                      {
+                        "tag": "span",
+                        "text": " confirmed p95 recovered to 182 ms"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "small",
+                    "className": "when",
+                    "text": "12:31 \u00B7 1 h ago"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "ev",
+            "children": [
+              {
+                "tag": "span",
+                "className": "mk m-success",
+                "text": "\u2605"
+              },
+              {
+                "tag": "div",
+                "className": "evb",
+                "children": [
+                  {
+                    "tag": "p",
+                    "className": "evt",
+                    "children": [
+                      {
+                        "tag": "span",
+                        "className": "who",
+                        "text": "AR"
+                      },
+                      {
+                        "tag": "span",
+                        "text": " marked incident resolved \u00B7 postmortem scheduled Thu"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "small",
+                    "className": "when",
+                    "text": "13:02 \u00B7 1 h ago"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 300px;} *{box-sizing:border-box;} .feed{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;max-width:100%;} .ev{display:flex;gap:var(--ds-space-sm);position:relative;padding-bottom:var(--ds-space-md);} .ev::before{content:\u0022\u0022;position:absolute;left:11px;top:26px;bottom:0;width:2px;background:var(--ds-color-border);} .ev:last-child::before{display:none;} .mk{width:24px;height:24px;border-radius:var(--ds-radius-pill);display:inline-flex;align-items:center;justify-content:center;font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-bold);flex:none;border:var(--ds-border-width-medium) solid var(--ds-color-surface);} .m-danger{background:var(--ds-color-danger);color:var(--ds-color-on-danger);} .m-info{background:var(--ds-color-info-subtle);color:var(--ds-color-info);} .m-accent{background:var(--ds-color-accent);color:var(--ds-color-on-accent);} .m-success{background:var(--ds-color-success-subtle);color:var(--ds-color-success);} .evb{display:flex;flex-direction:column;gap:var(--ds-space-2xs);min-width:0;} .evt{margin:0;font:var(--ds-typography-body-sm);color:var(--ds-color-ink-muted);overflow-wrap:anywhere;} .who{font-weight:var(--ds-font-weight-semibold);color:var(--ds-color-ink);} .evx{font:var(--ds-typography-body-sm);color:var(--ds-color-ink);background:var(--ds-color-surface-inset);border-left:var(--ds-border-width-medium) solid var(--ds-color-border-strong);padding:var(--ds-space-xs) var(--ds-space-sm);border-radius:0 var(--ds-radius-sm) var(--ds-radius-sm) 0;} .when{font:var(--ds-typography-caption);color:var(--ds-color-ink-subtle);}"
+}

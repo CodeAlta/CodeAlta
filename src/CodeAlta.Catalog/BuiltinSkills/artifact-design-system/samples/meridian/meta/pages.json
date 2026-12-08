@@ -1,0 +1,272 @@
+{
+  "schemaVersion": 1,
+  "customPages": [
+    {
+      "id": "system-tokens",
+      "name": "System Tokens"
+    },
+    {
+      "id": "modes-contrast",
+      "name": "Modes \u0026 Contrast"
+    },
+    {
+      "id": "brand-book",
+      "name": "Brand Book"
+    },
+    {
+      "id": "reference-governance",
+      "name": "Reference \u0026 Governance"
+    }
+  ],
+  "customArtboards": [
+    {
+      "id": "tokens-size",
+      "page": "system-tokens",
+      "title": "Size \u00B7 Controls, Avatars \u0026 Measure",
+      "kind": "tokens",
+      "group": "size",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-border-width",
+      "page": "system-tokens",
+      "title": "Border Width",
+      "kind": "tokens",
+      "group": "border-width",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-font-weight",
+      "page": "system-tokens",
+      "title": "Font Weight",
+      "kind": "tokens",
+      "group": "font-weight",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-opacity",
+      "page": "system-tokens",
+      "title": "Opacity",
+      "kind": "tokens",
+      "group": "opacity",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-z-index",
+      "page": "system-tokens",
+      "title": "Z-Index \u00B7 Stacking Order",
+      "kind": "tokens",
+      "group": "z-index",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-duration",
+      "page": "system-tokens",
+      "title": "Duration",
+      "kind": "tokens",
+      "group": "duration",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-easing",
+      "page": "system-tokens",
+      "title": "Easing Curves",
+      "kind": "tokens",
+      "group": "easing",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-breakpoint",
+      "page": "system-tokens",
+      "title": "Breakpoints",
+      "kind": "tokens",
+      "group": "breakpoint",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-space",
+      "page": "foundations",
+      "title": "Spacing Scale \u00B7 4px Grid",
+      "kind": "tokens",
+      "group": "space",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-radius",
+      "page": "foundations",
+      "title": "Corner Radii",
+      "kind": "tokens",
+      "group": "radius",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "tokens-shadow",
+      "page": "foundations",
+      "title": "Elevation \u0026 Focus Shadows",
+      "kind": "tokens",
+      "group": "shadow",
+      "width": 760,
+      "height": 560
+    },
+    {
+      "id": "colors-light",
+      "page": "modes-contrast",
+      "title": "Color Tokens \u2014 Light Mode",
+      "kind": "tokens",
+      "group": "color",
+      "width": 760,
+      "height": 1400,
+      "mode": "light"
+    },
+    {
+      "id": "colors-dark",
+      "page": "modes-contrast",
+      "title": "Color Tokens \u2014 Dark Mode",
+      "kind": "tokens",
+      "group": "color",
+      "width": 760,
+      "height": 1400,
+      "mode": "dark"
+    },
+    {
+      "id": "colors-high-contrast",
+      "page": "modes-contrast",
+      "title": "Color Tokens \u2014 High Contrast Mode",
+      "kind": "tokens",
+      "group": "color",
+      "width": 760,
+      "height": 1400,
+      "mode": "high-contrast"
+    },
+    {
+      "id": "shadows-light",
+      "page": "modes-contrast",
+      "title": "Elevation \u2014 Light Mode",
+      "kind": "tokens",
+      "group": "shadow",
+      "width": 760,
+      "height": 420,
+      "mode": "light"
+    },
+    {
+      "id": "shadows-dark",
+      "page": "modes-contrast",
+      "title": "Elevation \u2014 Dark Mode",
+      "kind": "tokens",
+      "group": "shadow",
+      "width": 760,
+      "height": 420,
+      "mode": "dark"
+    },
+    {
+      "id": "shadows-high-contrast",
+      "page": "modes-contrast",
+      "title": "Elevation \u2014 High Contrast Mode",
+      "kind": "tokens",
+      "group": "shadow",
+      "width": 760,
+      "height": 420,
+      "mode": "high-contrast"
+    },
+    {
+      "id": "notes-mode-pairing",
+      "page": "modes-contrast",
+      "title": "Mode Pairing Rules \u0026 APCA Targets",
+      "kind": "notes",
+      "markdown": "# Mode Pairing Rules \u0026 APCA Targets\n\nMeridian ships three calibrated modes. A component never names a hex value; it names a role, and the mode decides the value.\n\n## Switching\n\n| Mode | Attribute | Ink on canvas |\n| --- | --- | --- |\n| \u0060light\u0060 | \u0060data-ds-mode=\u0022light\u0022\u0060 | \u0060#1C1F22\u0060 on \u0060#FAF8F4\u0060 \u00B7 15.61:1 \u00B7 Lc 99 |\n| \u0060dark\u0060 | \u0060data-ds-mode=\u0022dark\u0022\u0060 | \u0060#F1EFEA\u0060 on \u0060#101518\u0060 \u00B7 16.00:1 \u00B7 Lc -97 |\n| \u0060high-contrast\u0060 | \u0060data-ds-mode=\u0022high-contrast\u0022\u0060 | \u0060#000000\u0060 on \u0060#FFFFFF\u0060 \u00B7 21.00:1 \u00B7 Lc 106 |\n\n## Targets\n\n| Content | WCAG 2.2 | APCA |\n| --- | --- | --- |\n| Body text | \u003E= 4.5:1 (primary ink \u003E= 7:1) | \u0060|Lc| \u003E= 60\u0060, ideal 75 |\n| Large text, \u0060title\u0060 and up | \u003E= 3:1 | \u0060|Lc| \u003E= 45\u0060 |\n| Control borders, focus ring, chart marks | \u003E= 3:1 | not applicable |\n\n## Pairing Rules\n\n1. **Ink goes on surfaces and tints.** \u0060ink\u0060, \u0060ink-muted\u0060 and \u0060ink-subtle\u0060 pass on all four surface tiers in every mode.\n2. **\u0060on-\u0060 colours go on their own fill only.** \u0060on-accent\u0060 on \u0060accent\u0060, \u0060on-danger\u0060 on \u0060danger\u0060, \u0060on-secondary\u0060 on \u0060secondary\u0060.\n3. **Status ink goes on its own \u0060-subtle\u0060 tint** or on a surface. Never cross tints.\n4. **Dark mode lifts, it does not invert.** Accent and status inks are lightened until they reach Lc 60 on their near-black tints; \u0060on-accent\u0060 becomes dark ink.\n5. **High contrast replaces blur with line.** Shadows are solid outlines, \u0060border-strong\u0060 is pure black and the focus ring is vivid blue (\u0060#1A1AE6\u0060).\n6. **Aliases follow automatically.** \u0060color.link\u0060, \u0060color.canvas\u0060, \u0060color.card-bg\u0060, \u0060color.text-primary\u0060 and \u0060color.text-secondary\u0060 have no per-mode value.\n\n## Lowest Measured Text Pairs\n\n| Mode | Tightest pair | Ratio | Lc |\n| --- | --- | --- | --- |\n| \u0060light\u0060 | \u0060ink-subtle\u0060 on \u0060surface-inset\u0060 | 4.69:1 | 64 |\n| \u0060dark\u0060 | \u0060ink-subtle\u0060 on \u0060surface-subtle\u0060 | 7.72:1 | -62 |\n| \u0060high-contrast\u0060 | \u0060danger\u0060 on \u0060danger-subtle\u0060 | 6.62:1 | 72 |\n\nRe-run \u0060alta artifact op meridian-design-system audit\u0060 after any colour change. The full matrix is in \u0060docs/accessibility.md\u0060.",
+      "width": 1120,
+      "height": 900
+    },
+    {
+      "id": "notes-quick-reference",
+      "page": "brand-book",
+      "title": "Quick Reference \u0026 Governance",
+      "kind": "notes",
+      "markdown": "# Quick Reference \u0026 Governance\n\nThe one-page summary of Meridian. Each line points to the guide that explains it.\n\n## The System in Seven Lines\n\n1. **Canvas** is warm paper (\u0060color.surface\u0060), cards are white (\u0060color.surface-elevated\u0060).\n2. **One teal action per view** (\u0060color.accent\u0060). Terracotta (\u0060color.secondary\u0060) annotates.\n3. **Fraunces** for \u0060display\u0060, \u0060headline\u0060, \u0060title\u0060. **Plus Jakarta Sans** for everything else. **JetBrains Mono** for numbers and code.\n4. **4px grid**: \u0060space.2xs\u0060 4 to \u0060space.4xl\u0060 96. Default corner \u0060radius.md\u0060 8px. Default control \u0060size.control-md\u0060 40px.\n5. **Focus** is a 3px \u0060color.focus-ring\u0060 outline with a 2px offset, always.\n6. **Charts** take \u0060chart-1\u0060 to \u0060chart-6\u0060 in order. Status colours are never series.\n7. **Three modes** pass WCAG 2.2 AA and APCA Lc 60: \u0060light\u0060, \u0060dark\u0060, \u0060high-contrast\u0060.\n\n## Where to Look\n\n| Question | Guide |\n| --- | --- |\n| How should this button or error read? | Writing \u0026 Voice |\n| Is this colour pair allowed? | Accessibility \u0026 Contrast |\n| How long should this transition take? | Motion, Spacing \u0026 Layout |\n| Which colour does the third series get? | Data Visualization \u0026 Charts |\n| Which master fits this slide? | 16:9 Presentation Decks |\n| Alert, toast or dialog? | Patterns \u0026 Composition |\n| How do I rename or export a token? | Tokens \u0026 Governance |\n\n## Governance\n\n| Role | Decides |\n| --- | --- |\n| Design system owner | Token names, new groups, new modes, releases |\n| Accessibility reviewer | Any colour change, any new text pair |\n| Component author | Recipes, within existing tokens |\n| Consumer owner | When a page or deck takes a new revision (\u0060inputs update\u0060) |\n\nA change is ready when \u0060alta artifact check\u0060 is clean, the audit passes in all three modes, and the boards were looked at in each mode.",
+      "width": 1120,
+      "height": 900
+    },
+    {
+      "id": "notes-consumer-binding",
+      "page": "reference-governance",
+      "title": "Consumer Binding Recipes",
+      "kind": "notes",
+      "markdown": "# Consumer Binding Recipes\n\nPages and decks consume Meridian through a pinned, offline copy. Nothing changes in a consumer until its owner asks.\n\n## Bind\n\n\u0060\u0060\u0060text\n# A new deck that uses Meridian from the start\nalta artifact create q4-reliability --type slides --title \u0022Q4 Reliability Review\u0022 --use theme=meridian-design-system\n\n# A new page\nalta artifact create ingest-report --type page --title \u0022Ingest Report\u0022 --use theme=meridian-design-system\n\n# An existing artifact\nalta artifact inputs bind ingest-report theme meridian-design-system\n\u0060\u0060\u0060\n\n## Review and Update\n\n\u0060\u0060\u0060text\nalta artifact inputs list ingest-report\nalta artifact inputs preview ingest-report theme\nalta artifact inputs update ingest-report theme\nalta artifact inputs detach ingest-report theme\n\u0060\u0060\u0060\n\n## What the Consumer Receives\n\n| File | Content |\n| --- | --- |\n| \u0060inputs/theme/tokens.css\u0060 | Every \u0060--ds-*\u0060 variable for \u0060light\u0060, \u0060dark\u0060 and \u0060high-contrast\u0060, plus \u0060@font-face\u0060 rules |\n| \u0060inputs/theme/DESIGN.md\u0060 | The brief, for people and agents |\n| Slide variables | \u0060--ds-slide-width\u0060, \u0060--ds-slide-margin-x\u0060, \u0060--ds-slide-font-display\u0060 and the rest, for decks |\n| Fonts | Fraunces, Plus Jakarta Sans, JetBrains Mono (all \u0060redistributable\u0060) |\n\n## Using the Tokens\n\n\u0060\u0060\u0060css\n.report-card {\n  background: var(--ds-color-card-bg);\n  color: var(--ds-color-text-primary);\n  border: var(--ds-border-width-thin) solid var(--ds-color-border);\n  border-radius: var(--ds-radius-md);\n  padding: var(--ds-space-md);\n  font: var(--ds-typography-body);\n}\n.report-card h2 {\n  font: var(--ds-typography-title);\n  letter-spacing: var(--ds-typography-title-tracking);\n}\n\u0060\u0060\u0060\n\nSet \u0060data-ds-mode=\u0022dark\u0022\u0060 or \u0060data-ds-mode=\u0022high-contrast\u0022\u0060 on the root element to switch mode.\n\n## Protocols\n\n| Protocol | Offers |\n| --- | --- |\n| \u0060design.tokens/v1\u0060 | Tokens, modes, fonts, the brief |\n| \u0060design.deck-theme/v1\u0060 | Slide canvas, masters, chart series |",
+      "width": 1120,
+      "height": 900
+    },
+    {
+      "id": "notes-export-fidelity",
+      "page": "reference-governance",
+      "title": "Export Fidelity Matrix",
+      "kind": "notes",
+      "markdown": "# Export Fidelity Matrix\n\nEvery export answers with \u0060losses\u0060. This matrix says in advance what each format keeps.\n\n| Format | Tokens | Modes | Aliases | Type styles | Recipes | Prose | Fonts |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| \u0060dtcg\u0060 | Full, source-preserving | All, with resolver | Kept | Kept | No | No | With \u0060includeAssets\u0060 |\n| \u0060css-tailwind\u0060 | CSS variables and \u0060@theme\u0060 | All in \u0060tokens.css\u0060 | Resolved | As variables | No | No | \u0060@font-face\u0060 only |\n| \u0060figma-variables\u0060 | Per collection | All | Variable aliases | Omitted | No | No | Family name only |\n| \u0060tokens-studio\u0060 | Multi-set JSON | All, as \u0060$themes\u0060 | Converted | Kept | No | No | No |\n| \u0060shadcn-theme\u0060 | Mapped roles only | \u0060light\u0060, \u0060dark\u0060 | Resolved | No | No | No | No |\n| \u0060design-md\u0060 | Front matter summary | One mode | Resolved | Summary | No | Full | No |\n| \u0060zip\u0060 | Everything | All | Kept | Kept | Yes | Yes | Yes |\n\n## Commands\n\n\u0060\u0060\u0060text\nalta artifact export meridian-design-system --format dtcg --out out/meridian.dtcg.zip\nalta artifact export meridian-design-system --format css-tailwind --out out/meridian.css\nalta artifact export meridian-design-system --format figma-variables --out out/meridian.figma-variables.json\nalta artifact export meridian-design-system --format tokens-studio --out out/meridian.tokens-studio.json\nalta artifact export meridian-design-system --format shadcn-theme --out out/meridian.shadcn.json\nalta artifact export meridian-design-system --format design-md --out out/MERIDIAN.md\n\u0060\u0060\u0060\n\n## Choosing a Format\n\n| Destination | Format | Watch for |\n| --- | --- | --- |\n| Another token pipeline (Style Dictionary, Terrazzo) | \u0060dtcg\u0060 | Nothing is lost |\n| A web app with Tailwind v4 | \u0060css-tailwind\u0060 | \u0060@theme\u0060 shows one mode; ship \u0060tokens.css\u0060 for the others |\n| Figma | \u0060figma-variables\u0060 | Recreate the 13 text styles by hand |\n| Tokens Studio plugin | \u0060tokens-studio\u0060 | References are converted; check alias chains |\n| A shadcn/ui project | \u0060shadcn-theme\u0060 | No \u0060high-contrast\u0060, no status tints, no chart series |\n| An agent or a README | \u0060design-md\u0060 | One mode only |\n| Another CodeAlta | \u0060zip\u0060 | Complete |\n\nPreview any text format without writing a file: \u0060alta artifact op meridian-design-system export-format\u0060 with \u0060{\u0022format\u0022:\u0022css\u0022}\u0060, \u0060tailwind-v4\u0060, \u0060dtcg\u0060, \u0060design-md\u0060, \u0060shadcn\u0060 or \u0060tokens-json\u0060.",
+      "width": 1120,
+      "height": 900
+    },
+    {
+      "id": "notes-release-checklist",
+      "page": "reference-governance",
+      "title": "Release \u0026 Versioning Checklist",
+      "kind": "notes",
+      "markdown": "# Release \u0026 Versioning Checklist\n\n## Versioning\n\n| Change | Bump | Consumers |\n| --- | --- | --- |\n| A value changes (colour, size, duration) | Patch | See it after \u0060inputs update\u0060 |\n| A token, a recipe, a master or a mode is added | Minor | Unaffected until they use it |\n| A token is renamed or removed | Major | CSS that used the old variable breaks |\n| A type style changes size or family | Minor | Layout may reflow |\n\n## Before a Release\n\n- [ ] \u0060alta artifact check meridian-design-system\u0060 \u2192 \u0060valid: true\u0060, 0 errors, 0 warnings\n- [ ] \u0060alta artifact op meridian-design-system audit\u0060 \u2192 \u0060wcagFailureCount: 0\u0060 in \u0060light\u0060, \u0060dark\u0060, \u0060high-contrast\u0060\n- [ ] No \u0060ds.contrast.apcaLow\u0060, \u0060ds.component.undefinedVar\u0060, \u0060board.overlap\u0060 or \u0060ds.drift.*\u0060\n- [ ] Component boards inspected in all three modes; nothing clips or overflows\n- [ ] Deck masters inspected; text stays inside the 96px and 72px margins\n- [ ] \u0060DESIGN.md\u0060 and \u0060docs/accessibility.md\u0060 tables match the token values\n- [ ] Every font in \u0060assets/catalog.json\u0060 is \u0060redistributable\u0060\n- [ ] Exports previewed: \u0060css\u0060, \u0060tailwind-v4\u0060, \u0060dtcg\u0060, \u0060design-md\u0060, \u0060shadcn\u0060\n\n## Release Note Template\n\n\u0060\u0060\u0060text\nMeridian Design System 1.3.0\n\nAdded    color.chart-6 (olive) in all three modes\nChanged  color.ink-subtle (dark) #A7AEB5 -\u003E #B4BBC2 for Lc 60 on surface-subtle\nRenamed  none\nRemoved  none\nAction   run \u0060alta artifact inputs update \u003Cconsumer\u003E theme\u0060 to take this revision\n\u0060\u0060\u0060\n\n## After a Release\n\n- [ ] Flagship consumers updated and looked at\n- [ ] Renamed tokens announced with their replacement\n- [ ] The next audit date is set",
+      "width": 1120,
+      "height": 900
+    },
+    {
+      "id": "notes-component-index",
+      "page": "specimens",
+      "title": "Component Index \u0026 State Conventions",
+      "kind": "notes",
+      "markdown": "# Component Index \u0026 State Conventions\n\n32 Shadow-DOM recipes, each data only, each built from \u0060--ds-*\u0060 variables.\n\n| Category | Recipes |\n| --- | --- |\n| Actions (4) | \u0060button\u0060, \u0060icon-button\u0060, \u0060segmented-control\u0060, \u0060split-action\u0060 |\n| Inputs (6) | \u0060text-field\u0060, \u0060select-field\u0060, \u0060toggle-controls\u0060, \u0060date-range-filter\u0060, \u0060composer\u0060, \u0060search-bar\u0060 |\n| Data \u0026 Display (8) | \u0060badge\u0060, \u0060tag-group\u0060, \u0060avatar\u0060, \u0060card\u0060, \u0060metric-tile\u0060, \u0060data-table\u0060, \u0060timeline-feed\u0060, \u0060key-value-list\u0060 |\n| Navigation (5) | \u0060tabs\u0060, \u0060sidebar-nav\u0060, \u0060breadcrumbs\u0060, \u0060pagination\u0060, \u0060command-palette\u0060 |\n| Feedback \u0026 Overlays (7) | \u0060alert\u0060, \u0060toast\u0060, \u0060dialog\u0060, \u0060tooltip-popover\u0060, \u0060progress-steps\u0060, \u0060empty-state\u0060, \u0060skeleton\u0060 |\n| Domain Composition (2) | \u0060workspace-preview\u0060, \u0060review-thread\u0060 |\n\n## State Classes\n\n| Class | Mirrors | Visual |\n| --- | --- | --- |\n| \u0060is-hover\u0060 | \u0060:hover\u0060 | One surface tier up, or \u0060accent-hover\u0060 |\n| \u0060is-focus\u0060 | \u0060:focus-visible\u0060 | 3px \u0060focus-ring\u0060 outline, 2px offset |\n| \u0060is-active\u0060, \u0060is-selected\u0060 | current item | \u0060accent-subtle\u0060 fill, accent ink |\n| \u0060is-disabled\u0060 | \u0060:disabled\u0060 | \u0060opacity.disabled\u0060 (0.45) |\n| \u0060is-error\u0060 | \u0060aria-invalid\u0060 | 2px \u0060danger\u0060 border and message |\n\nStatic specimens show these classes side by side so every state is visible without a pointer.",
+      "width": 1120,
+      "height": 760
+    },
+    {
+      "id": "notes-audit-howto",
+      "page": "guidelines",
+      "title": "Audit Summary \u0026 How to Re-run",
+      "kind": "notes",
+      "markdown": "# Audit Summary \u0026 How to Re-run\n\n## Commands\n\n\u0060\u0060\u0060text\nalta artifact check meridian-design-system\nalta artifact op meridian-design-system audit\nalta artifact op meridian-design-system describe-role --stdin\n{\u0022path\u0022:\u0022color.link\u0022}\n\u0060\u0060\u0060\n\n## What the Audit Checks in Every Mode\n\n| Pair | Role | Required |\n| --- | --- | --- |\n| \u0060ink\u0060 on \u0060surface\u0060 and on \u0060surface-elevated\u0060 | Text | 4.5:1 |\n| \u0060ink-muted\u0060 on \u0060surface\u0060 | Text | 4.5:1 |\n| \u0060on-accent\u0060 on \u0060accent\u0060 | Text | 4.5:1 |\n| \u0060on-danger\u0060 on \u0060danger\u0060 | Text | 4.5:1 |\n| \u0060accent\u0060, \u0060danger\u0060, \u0060border-strong\u0060 on \u0060surface\u0060 | UI | 3:1 |\n\n## Current Result\n\n| Mode | WCAG failures | Lowest text ratio | Lowest text Lc |\n| --- | --- | --- | --- |\n| \u0060light\u0060 | 0 | 6.33:1 (\u0060on-accent\u0060 on \u0060accent\u0060) | 85 |\n| \u0060dark\u0060 | 0 | 8.82:1 (\u0060on-accent\u0060 on \u0060accent\u0060) | 65 |\n| \u0060high-contrast\u0060 | 0 | 8.26:1 (\u0060on-danger\u0060 on \u0060danger\u0060) | 92 |\n\nPairs beyond the built-in audit (status ink on tints, \u0060ink-subtle\u0060 on every surface tier) are measured in \u0060docs/accessibility.md\u0060.",
+      "width": 1120,
+      "height": 760
+    }
+  ],
+  "pageRenames": {},
+  "artboardRenames": {},
+  "hiddenBuiltInArtboards": [],
+  "pageOrder": [],
+  "artboardPages": {
+    "doc-writing-and-voice": "brand-book",
+    "doc-accessibility": "brand-book",
+    "doc-motion-and-layout": "brand-book",
+    "doc-data-visualization": "brand-book",
+    "doc-presentation-decks": "brand-book",
+    "doc-patterns-and-composition": "brand-book",
+    "doc-tokens-and-governance": "brand-book"
+  },
+  "artboardOrder": {
+    "guidelines": [
+      "guidelines"
+    ],
+    "brand-book": [
+      "doc-writing-and-voice",
+      "doc-accessibility",
+      "doc-motion-and-layout",
+      "doc-data-visualization",
+      "doc-presentation-decks",
+      "doc-patterns-and-composition",
+      "doc-tokens-and-governance"
+    ]
+  }
+}

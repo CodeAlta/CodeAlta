@@ -449,3 +449,21 @@ test("selectSlidesBoardRenderTiers renders all 38 visible overview slides via st
   assert.equal(giant.liveIds.size, 1);
   assert.equal(giant.previewIds.size, MAX_SLIDES_BOARD_PREVIEW_IFRAMES);
 });
+
+test("parseBoardManifest preserves tall component artboard heights up to 16384px and clamps above", async () => {
+  const { parseBoardManifest } = await import("./boardModel");
+  const parsed = parseBoardManifest({
+    schemaVersion: 1,
+    defaultView: "board",
+    coverArtboard: "tall",
+    pages: [{ id: "specimens", name: "Specimens" }],
+    sections: [],
+    artboards: [
+      { id: "tall", page: "specimens", title: "Components", file: "generated/boards/components-light.html", x: 0, y: 0, width: 1440, height: 7576, sizing: "fixed", radius: 12 },
+      { id: "clamped", page: "specimens", title: "Too Tall", file: "generated/boards/components-dark.html", x: 1504, y: 0, width: 1440, height: 25000, sizing: "fixed", radius: 12 },
+    ],
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.artboards[0]!.height, 7576);
+  assert.equal(parsed.artboards[1]!.height, 16384);
+});

@@ -327,28 +327,41 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
     public async Task<byte[]> ScreenshotAsync(ScreenshotRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.FullPage) throw new BrowserToolException("not-supported", "The built-in browser captures what the page shows, not the whole document.");
         var options = new NeoCaptureOptions
         {
             Format = request.Format == "jpeg" ? NeoCaptureFormat.Jpeg : NeoCaptureFormat.Png,
             Quality = request.Quality is { } quality ? Math.Clamp(quality, 1, 100) : null,
+            FullPage = request.FullPage,
             Region = request.Clip is { } clip ? new NeoRect((int)Math.Floor(clip.X), (int)Math.Floor(clip.Y), (int)Math.Ceiling(clip.Width), (int)Math.Ceiling(clip.Height)) : null,
         };
-        var (image, failure, hidden) = await DriveAsync(async driver =>
+        var (image, failure, hidden, unsupported) = await DriveAsync(async driver =>
         {
             try
             {
-                return ((NeoCapturedImage?)await driver.View.CaptureAsync(options, cancellationToken).ConfigureAwait(true), (Exception?)null, false);
+                return ((byte[]?)await driver.CaptureOffscreenAsync(options, cancellationToken).ConfigureAwait(true), (Exception?)null, false, false);
+            }
+            catch (NotSupportedException exception)
+            {
+                return (null, (Exception)exception, false, true);
             }
             catch (Exception exception) when (exception is NeoAstraException or InvalidOperationException or ArgumentException)
             {
-                return (null, exception, !driver.View.IsVisible);
+                return (null, exception, !driver.IsVisible, false);
             }
         }).ConfigureAwait(false);
-        if (image is not null) return image.Data.ToArray();
-        // WebView2 draws no frame of a hidden view, and a page has no other picture than what its view draws.
+        if (image is not null) return image;
+        if (unsupported)
+        {
+            throw new BrowserToolException("not-supported",
+                request.FullPage
+                    ? "The built-in browser on this system cannot capture the whole document: capture the viewport instead, or switch to a headless external browser with `alta browser activate --browser edge --headless` (or `--browser chrome --headless`)."
+                    : $"The built-in browser does not support this capture: {failure!.Message}", failure);
+        }
+
         throw hidden
-            ? new BrowserToolException("screenshot", "The tab of the built-in browser is not shown, and this system draws no page that is not shown: show its tab, then take the screenshot again.", failure)
+            ? new BrowserToolException("screenshot",
+                "The built-in browser could not capture this hidden tab (for example while the window is minimized): show its tab, or switch to a headless external browser with `alta browser activate --browser edge --headless` (or `--browser chrome --headless`).",
+                failure)
             : new BrowserToolException("screenshot", $"The page could not be captured: {failure!.Message}", failure);
     }
 
@@ -392,8 +405,13 @@ internal sealed partial class EmbeddedPage : IBrowserPage, IAsyncDisposable
         => throw new BrowserToolException("not-supported", "The built-in browser prints no PDF. Use Chrome or Edge for it.");
 
     /// <inheritdoc />
-    public Task<(int Width, int Height)?> ResizeAsync(int width, int height, CancellationToken cancellationToken)
-        => throw new BrowserToolException("not-supported", "The built-in browser takes the size of its tab: make the tab wider or narrower instead.");
+    public async Task<(int Width, int Height)?> ResizeAsync(int width, int height, CancellationToken cancellationToken)
+    {
+        var resized = await DriveAsync(driver => driver.ResizeViewportAsync(width, height, cancellationToken)).ConfigureAwait(false);
+        if (resized is { } actual) return actual;
+        throw new BrowserToolException("not-supported",
+            "The built-in browser could not resize this view: switch to a headless external browser with `alta browser activate --browser edge --headless` (or `--browser chrome --headless`).");
+    }
 
     /// <inheritdoc />
     public Task EmulateAsync(EmulationSettings settings, CancellationToken cancellationToken)

@@ -1,0 +1,288 @@
+{
+  "schemaVersion": 1,
+  "id": "progress-steps",
+  "name": "Progress \u0026 Steps",
+  "category": "Feedback \u0026 Overlays",
+  "description": "Horizontal stepper for multi-step flows plus determinate and segmented progress bars.",
+  "states": [
+    "done",
+    "current",
+    "upcoming",
+    "error"
+  ],
+  "variants": [
+    {
+      "id": "stepper",
+      "label": "Stepper",
+      "root": {
+        "tag": "ul",
+        "className": "steps",
+        "children": [
+          {
+            "tag": "li",
+            "className": "st is-done",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sn",
+                "text": "\u2713"
+              },
+              {
+                "tag": "div",
+                "className": "sbd",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "sl",
+                    "text": "Connect source"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ss",
+                    "text": "Postgres \u00B7 atlas-prod"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "st is-done",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sn",
+                "text": "\u2713"
+              },
+              {
+                "tag": "div",
+                "className": "sbd",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "sl",
+                    "text": "Map schema"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ss",
+                    "text": "42 fields"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "st is-current",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sn",
+                "text": "3"
+              },
+              {
+                "tag": "div",
+                "className": "sbd",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "sl",
+                    "text": "Set thresholds"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ss",
+                    "text": "p95, error budget"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "st is-error",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sn",
+                "text": "!"
+              },
+              {
+                "tag": "div",
+                "className": "sbd",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "sl",
+                    "text": "Route alerts"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ss",
+                    "text": "Slack token expired"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "li",
+            "className": "st ",
+            "children": [
+              {
+                "tag": "span",
+                "className": "sn",
+                "text": "5"
+              },
+              {
+                "tag": "div",
+                "className": "sbd",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "sl",
+                    "text": "Review \u0026 enable"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "ss",
+                    "text": "Not started"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "bars",
+      "label": "Progress bars",
+      "root": {
+        "tag": "div",
+        "className": "bars",
+        "children": [
+          {
+            "tag": "div",
+            "className": "pb",
+            "children": [
+              {
+                "tag": "div",
+                "className": "pl",
+                "children": [
+                  {
+                    "tag": "span",
+                    "text": "Backfill \u00B7 ingest-latency"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "pn",
+                    "text": "41%"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "track",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "fill f-41"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "pb",
+            "children": [
+              {
+                "tag": "div",
+                "className": "pl",
+                "children": [
+                  {
+                    "tag": "span",
+                    "text": "Error budget consumed"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "pn",
+                    "text": "36.2%"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "track",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "fill f-36 f-warn"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "pb",
+            "children": [
+              {
+                "tag": "div",
+                "className": "pl",
+                "children": [
+                  {
+                    "tag": "span",
+                    "text": "Checks passed"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "pn",
+                    "text": "5 / 7"
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "segs",
+                "children": [
+                  {
+                    "tag": "span",
+                    "className": "seg on"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "seg on"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "seg on"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "seg on"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "seg on"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "seg"
+                  },
+                  {
+                    "tag": "span",
+                    "className": "seg"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:var(--ds-space-sm) var(--ds-space-md);max-width:100%;} .st{display:flex;align-items:flex-start;gap:var(--ds-space-xs);flex:1 1 128px;min-width:0;} .sn{width:24px;height:24px;border-radius:var(--ds-radius-pill);display:inline-flex;align-items:center;justify-content:center;font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:12px;border:var(--ds-border-width-medium) solid var(--ds-color-border-strong);color:var(--ds-color-ink-muted);background:var(--ds-color-surface-elevated);flex:none;} .is-done .sn{background:var(--ds-color-accent);border-color:var(--ds-color-accent);color:var(--ds-color-on-accent);} .is-current .sn{border-color:var(--ds-color-accent);color:var(--ds-color-accent);box-shadow:var(--ds-shadow-focus);} .is-error .sn{background:var(--ds-color-danger);border-color:var(--ds-color-danger);color:var(--ds-color-on-danger);} .sbd{display:flex;flex-direction:column;min-width:0;} .sl{font:var(--ds-typography-label);color:var(--ds-color-ink-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .is-done .sl,.is-current .sl{color:var(--ds-color-ink);} .is-error .sl{color:var(--ds-color-danger);} .ss{font:var(--ds-typography-caption);color:var(--ds-color-ink-subtle);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;} .bars{display:flex;flex-direction:column;gap:var(--ds-space-sm);width:100%;max-width:100%;} .pb{display:flex;flex-direction:column;gap:var(--ds-space-2xs);} .pl{display:flex;justify-content:space-between;gap:var(--ds-space-sm);font:var(--ds-typography-body-sm);color:var(--ds-color-ink);} .pn{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:13px;color:var(--ds-color-ink-muted);} .track{display:block;height:8px;border-radius:var(--ds-radius-pill);background:var(--ds-color-surface-inset);overflow:hidden;} .fill{display:block;height:100%;background:var(--ds-color-accent);border-radius:var(--ds-radius-pill);transition:width var(--ds-duration-slow) var(--ds-easing-decelerate);} .f-41{width:41%;} .f-36{width:36%;} .f-warn{background:var(--ds-color-warning);} .segs{display:flex;gap:3px;} .seg{flex:1 1 0;height:8px;border-radius:2px;background:var(--ds-color-surface-inset);} .seg.on{background:var(--ds-color-success);}"
+}

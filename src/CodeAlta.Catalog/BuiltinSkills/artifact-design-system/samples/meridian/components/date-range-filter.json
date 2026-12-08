@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "id": "date-range-filter",
+  "name": "Date Range Filter",
+  "category": "Inputs",
+  "description": "Preset chips plus explicit start and end dates for telemetry queries.",
+  "states": [
+    "rest",
+    "hover",
+    "focus"
+  ],
+  "variants": [
+    {
+      "id": "bar",
+      "label": "Filter bar",
+      "root": {
+        "tag": "div",
+        "className": "bar",
+        "children": [
+          {
+            "tag": "div",
+            "className": "presets",
+            "children": [
+              {
+                "tag": "button",
+                "className": "chip",
+                "text": "Today",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "chip is-active",
+                "text": "Last 7 days",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "chip is-hover",
+                "text": "Last 30 days",
+                "attributes": {
+                  "type": "button"
+                }
+              },
+              {
+                "tag": "button",
+                "className": "chip",
+                "text": "Quarter to date",
+                "attributes": {
+                  "type": "button"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "div",
+            "className": "dates",
+            "children": [
+              {
+                "tag": "div",
+                "className": "d",
+                "children": [
+                  {
+                    "tag": "label",
+                    "className": "lbl",
+                    "text": "From"
+                  },
+                  {
+                    "tag": "input",
+                    "className": "inp",
+                    "attributes": {
+                      "type": "text",
+                      "value": "2026-11-30"
+                    }
+                  }
+                ]
+              },
+              {
+                "tag": "span",
+                "className": "sep",
+                "text": "\u2192"
+              },
+              {
+                "tag": "div",
+                "className": "d",
+                "children": [
+                  {
+                    "tag": "label",
+                    "className": "lbl",
+                    "text": "To"
+                  },
+                  {
+                    "tag": "input",
+                    "className": "inp is-focus",
+                    "attributes": {
+                      "type": "text",
+                      "value": "2026-12-07"
+                    }
+                  }
+                ]
+              },
+              {
+                "tag": "button",
+                "className": "apply",
+                "text": "Apply",
+                "attributes": {
+                  "type": "button"
+                }
+              }
+            ]
+          },
+          {
+            "tag": "small",
+            "className": "note",
+            "text": "Times shown in UTC \u00B7 1,284 runs match"
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:1 1 100%;} *{box-sizing:border-box;} .bar{display:flex;flex-direction:column;gap:var(--ds-space-sm);padding:var(--ds-space-md);border-radius:var(--ds-radius-md);background:var(--ds-color-surface-elevated);border:var(--ds-border-width-thin) solid var(--ds-color-border);max-width:100%;} .presets{display:flex;flex-wrap:wrap;gap:var(--ds-space-xs);} .chip{font:var(--ds-typography-body-sm);font-weight:var(--ds-font-weight-medium);height:var(--ds-size-control-sm);padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-pill);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);background:transparent;color:var(--ds-color-ink-muted);cursor:pointer;} .chip:hover,.chip.is-hover{background:var(--ds-color-surface-subtle);color:var(--ds-color-ink);} .chip.is-active{background:var(--ds-color-accent-subtle);border-color:var(--ds-color-accent);color:var(--ds-color-accent);} .dates{display:flex;flex-wrap:wrap;gap:var(--ds-space-xs);align-items:flex-end;} .d{display:flex;flex-direction:column;gap:var(--ds-space-2xs);flex:1 1 130px;min-width:0;} .lbl{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);} .inp{font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-weight:var(--ds-font-weight-regular);font-size:var(--ds-typography-body-sm-size);height:var(--ds-size-control-sm);padding:0 var(--ds-space-sm);border-radius:var(--ds-radius-sm);border:var(--ds-border-width-thin) solid var(--ds-color-border-strong);background:var(--ds-color-surface);color:var(--ds-color-ink);width:100%;} .inp:focus-visible,.inp.is-focus{outline:var(--ds-border-width-focus) solid var(--ds-color-focus-ring);outline-offset:2px;border-color:var(--ds-color-accent);} .sep{color:var(--ds-color-ink-subtle);padding-bottom:var(--ds-space-xs);} .apply{font:var(--ds-typography-label);height:var(--ds-size-control-sm);padding:0 var(--ds-space-md);border-radius:var(--ds-radius-md);border:none;background:var(--ds-color-accent);color:var(--ds-color-on-accent);cursor:pointer;} .apply:hover{background:var(--ds-color-accent-hover);} .note{font:var(--ds-typography-caption);color:var(--ds-color-ink-muted);}"
+}

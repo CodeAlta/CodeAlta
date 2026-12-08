@@ -283,6 +283,21 @@ public sealed class ArtifactCheckTests
         Assert.IsFalse(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Clear Header")));
         Assert.IsFalse(boardCheck.Warnings.Any(w => w.Code == "board.sectionOverlap" && w.Message.Contains("Clear Below")));
 
+        // 2b. Tall component artboards up to 16384px pass without board.invalidSize; > 16384px warns.
+        Write("generated/board.json", """
+            {
+              "schemaVersion": 1,
+              "pages": [{ "id": "p1", "name": "Page 1" }],
+              "artboards": [
+                { "id": "tall-ok", "page": "p1", "title": "Tall OK", "file": "generated/boards/a.html", "x": 0, "y": 0, "width": 1440, "height": 7576 },
+                { "id": "too-tall", "page": "p1", "title": "Too Tall", "file": "generated/boards/b.html", "x": 1600, "y": 0, "width": 960, "height": 20000 }
+              ]
+            }
+            """);
+        var tallCheck = ArtifactCheck.Run(_folder);
+        Assert.IsFalse(tallCheck.Warnings.Any(w => w.Code == "board.invalidSize" && w.Message.Contains("`tall-ok`")));
+        Assert.IsTrue(tallCheck.Warnings.Any(w => w.Code == "board.invalidSize" && w.Message.Contains("`too-tall`")));
+
         // 3. Board > 256 KiB emits board.tooLarge.
         Write("generated/board.json", "{\"padding\":\"" + new string('x', 270 * 1024) + "\"}");
         var hugeCheck = ArtifactCheck.Run(_folder);

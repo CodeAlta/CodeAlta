@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "id": "badge",
+  "name": "Badge",
+  "category": "Data \u0026 Display",
+  "description": "Status and category labels in neutral, accent, secondary and the four semantic tones; dot and count forms.",
+  "states": [
+    "rest"
+  ],
+  "variants": [
+    {
+      "id": "tones",
+      "label": "Tones",
+      "root": {
+        "tag": "div",
+        "className": "row",
+        "children": [
+          {
+            "tag": "span",
+            "className": "bdg b-neutral",
+            "text": "Draft"
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-accent",
+            "text": "Pinned"
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-secondary",
+            "text": "Owner"
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-success",
+            "text": "Healthy"
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-warning",
+            "text": "Degraded"
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-danger",
+            "text": "Failing"
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-info",
+            "text": "Scheduled"
+          }
+        ]
+      }
+    },
+    {
+      "id": "dots",
+      "label": "With status dot",
+      "root": {
+        "tag": "div",
+        "className": "row",
+        "children": [
+          {
+            "tag": "span",
+            "className": "bdg b-neutral",
+            "children": [
+              {
+                "tag": "span",
+                "className": "dot d-success"
+              },
+              {
+                "tag": "span",
+                "text": "eu-west-1 \u00B7 up"
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-neutral",
+            "children": [
+              {
+                "tag": "span",
+                "className": "dot d-warning"
+              },
+              {
+                "tag": "span",
+                "text": "us-east-2 \u00B7 slow"
+              }
+            ]
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-neutral",
+            "children": [
+              {
+                "tag": "span",
+                "className": "dot d-danger"
+              },
+              {
+                "tag": "span",
+                "text": "ap-south-1 \u00B7 down"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "counts",
+      "label": "Counts \u0026 outline",
+      "root": {
+        "tag": "div",
+        "className": "row",
+        "children": [
+          {
+            "tag": "span",
+            "className": "bdg b-count",
+            "text": "12"
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-count b-count-accent",
+            "text": "3 new"
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-outline",
+            "text": "v4.2.0"
+          },
+          {
+            "tag": "span",
+            "className": "bdg b-outline b-mono",
+            "text": "run-4821"
+          }
+        ]
+      }
+    }
+  ],
+  "css": ":host{display:block;max-width:100%;min-width:0;box-sizing:border-box;flex:0 1 auto;} *{box-sizing:border-box;} .row{display:flex;flex-wrap:wrap;gap:var(--ds-space-xs);align-items:center;max-width:100%;} .bdg{display:inline-flex;align-items:center;gap:var(--ds-space-2xs);font:var(--ds-typography-caption);font-weight:var(--ds-font-weight-semibold);padding:2px var(--ds-space-xs);border-radius:var(--ds-radius-pill);white-space:nowrap;border:var(--ds-border-width-thin) solid transparent;} .b-neutral{background:var(--ds-color-surface-inset);color:var(--ds-color-ink-muted);} .b-accent{background:var(--ds-color-accent-subtle);color:var(--ds-color-accent);} .b-secondary{background:var(--ds-color-secondary-subtle);color:var(--ds-color-secondary);} .b-success{background:var(--ds-color-success-subtle);color:var(--ds-color-success);} .b-warning{background:var(--ds-color-warning-subtle);color:var(--ds-color-warning);} .b-danger{background:var(--ds-color-danger-subtle);color:var(--ds-color-danger);} .b-info{background:var(--ds-color-info-subtle);color:var(--ds-color-info);} .dot{width:8px;height:8px;border-radius:var(--ds-radius-pill);flex:none;} .d-success{background:var(--ds-color-success);} .d-warning{background:var(--ds-color-warning);} .d-danger{background:var(--ds-color-danger);} .b-count{background:var(--ds-color-ink);color:var(--ds-color-surface);font:var(--ds-typography-numeric);letter-spacing:var(--ds-typography-numeric-tracking);font-size:11px;padding:2px var(--ds-space-xs);} .b-count-accent{background:var(--ds-color-accent);color:var(--ds-color-on-accent);} .b-outline{background:transparent;border-color:var(--ds-color-border-strong);color:var(--ds-color-ink);border-radius:var(--ds-radius-sm);} .b-mono{font:var(--ds-typography-code);font-size:11px;}"
+}
