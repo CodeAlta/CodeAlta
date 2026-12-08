@@ -74,7 +74,8 @@ A normal prompt:
 
 Prompt input is typed (`AgentInputItem`): text, images, files and directories (`@path` references, resolved by the
 host against the catalog root of the project when the send is admitted, as paths and line ranges, never file
-contents), and `HostContext` notes. Queue and steer take literal text.
+contents), and `HostContext` notes. Queue and steer take literal text, and the owned steer of the desktop takes the
+images and files of a prompt as its send does.
 
 ## Turn executors and the local agent loop
 

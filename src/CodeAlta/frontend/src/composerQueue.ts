@@ -10,7 +10,7 @@ type QueueImages = NonNullable<SessionSendRequest["images"]>;
  */
 export type ComposerQueueItem = Readonly<{
   id: string; kind: "Queue" | "Steer"; epoch: string; sessionId: string; text: string;
-  /** Attachments of a queued prompt or a remote steer. */
+  /** Attachments of a queued prompt or a steer. */
   images: QueueImages | null;
   /** An explicitly requested next-send selection travels with an admitted programmatic prompt. */
   selection?: SessionSendRequest["selection"];

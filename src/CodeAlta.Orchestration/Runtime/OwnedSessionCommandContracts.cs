@@ -107,7 +107,7 @@ public sealed record OwnedTextSteerRequest(string ClientRequestId, string Sessio
     /// <summary>Gets session-owned copies to deliver to this run.</summary>
     public IReadOnlyList<AgentInputItem>? Attachments { get; init; }
 
-    /// <summary>Gets encoded copies for a steer forwarded to a remote host.</summary>
+    /// <summary>Gets encoded copies of pictures and files: a local steer saves them with the session, a steer forwarded to a remote host uploads them.</summary>
     public IReadOnlyList<OwnedPromptImage>? Images { get; init; }
 
     /// <summary>Gets whether each skill the text names as <c>/name</c> is given to the model, as for <see cref="OwnedTextSendRequest.Skills"/>.</summary>

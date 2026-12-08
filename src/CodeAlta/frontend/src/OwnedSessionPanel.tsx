@@ -631,7 +631,9 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
   const editLatest = useRef<(value: string) => void>(() => {});
   const activeChoices = choices?.epoch === epoch && choices.sessionId === sessionId && choices.status === "ok" ? choices : undefined;
   const acceptsFiles = allowsAttachments(remote, activeChoices?.remoteAttachments);
-  const busyKind = images.length && (!remote || !acceptsFiles || !text.trim()) ? "Queue" : "Steer";
+  // A prompt with attachments steers the running turn when it has text and the model reads its pictures, the selection of the
+  // composer standing for the model of the turn (the host checks the one the session runs); otherwise it waits for the next turn.
+  const busyKind = () => images.length && (!acceptsFiles || !text.trim() || hasImages && imageCapability !== true) ? "Queue" : "Steer";
   // Above the composer and never refused: a queued prompt waits for the session to be idle, a steering prompt
   // for the running turn. Only the composer's own text takes its images along. The composer's text is the one the
   // editor holds (`latestText`), not the one drawn last: a key can come before the draft it typed is drawn.
@@ -845,7 +847,7 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     // The status line already says why; it goes once the session has another provider.
     if (spaceProblem) { setSelectionOpenRequest(value => value + 1); return; }
     const retained = ownPending();
-    if (!retained && !queuePrompt && composerBusy) { stagePrompt(busyKind); return; }
+    if (!retained && !queuePrompt && composerBusy) { stagePrompt(busyKind()); return; }
     // Enqueue waits for idle; normal Send keeps its place behind prompts already waiting.
     if (!retained && (queuePrompt || composerBusy || !!submissions.pending(sessionId)
       || staged.some(item => item.kind === "Queue" && item.state !== "failed"))) { stagePrompt("Queue"); return; }
@@ -1178,11 +1180,11 @@ export function OwnedSessionPanel({ headless = false, remote = false, composerOw
     if (shell.take() || takeSideQuestion()) return;
     if (!latestText.current.trim() && !images.length) {
       const next = staged.find(item => item.kind === "Queue" && item.state === "waiting" && !queue.isHeld(item));
-      if (next && composerBusy) queue.steerNow(next, remote && acceptsFiles);
+      if (next && composerBusy) queue.steerNow(next, acceptsFiles);
       return;
     }
     if (!composerBusy) { submit(); return; }
-    stagePrompt(busyKind);
+    stagePrompt(busyKind());
   }
   function steer(fromComposer = false) {
     if (!canAdmit()) return;
@@ -1702,7 +1704,7 @@ ${value}` : value);
       showSkill={showPermissionSkill} />}
     <WaitingSubSessionsPanel sessions={waitingSubSessions} epoch={epoch} createReviewer={createSubSessionReviewer}
       canReview={() => capability.canMutate() && (inputLifetime?.current() ?? true)} onAnswered={() => promptInput.current?.focus()} showSkill={showPermissionSkill} />
-    <ComposerQueueStrip steerFiles={remote && acceptsFiles} owner={queue} epoch={epoch} sessionId={sessionId} disabled={invalidEpoch} running={composerBusy} retry={retryStaged} withdraw={withdrawSteering} commandTarget={active} />
+    <ComposerQueueStrip steerFiles={acceptsFiles} owner={queue} epoch={epoch} sessionId={sessionId} disabled={invalidEpoch} running={composerBusy} retry={retryStaged} withdraw={withdrawSteering} commandTarget={active} />
     {pendingSteer && !staged.some(item => item.request?.clientRequestId === pendingSteer.request.clientRequestId) &&
       <div className="composer-queue-row"><AppIcon name="steer" size={15} /><span className="composer-queue-preview">{pendingSteer.request.text}</span>
         <Button icon={<AppIcon name="refresh" size={14} />} aria-label={t("Retry exact request")} disabled={invalidEpoch || pendingSteer.inFlight} onClick={() => steer()} /></div>}

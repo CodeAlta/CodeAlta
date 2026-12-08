@@ -470,6 +470,20 @@ public sealed class DesktopOwnedSessionTests
     }
 
     [TestMethod]
+    public void SteerRpc_GivesTheImagesToTheHostAndNeedsTextWithThem()
+    {
+        OwnedTextSteerRequest? seen = null;
+        var service = new SessionOperationsService("current", _ => throw new AssertFailedException("Send called"),
+            _ => throw new AssertFailedException("Abort called"), steer => { seen = steer; return new(OwnedSessionCommandAdmissionKind.Closed); });
+        var request = new SessionSteerRequest("current", "key", "session", "abcdefab-1234-5678-9abc-abcdefabcdef", "1", "run", "");
+        Assert.AreEqual("invalid_request", service.Steer(request with { Images = [new("Shot", "image/png", "AAAA")] }, CancellationToken.None).Status);
+        Assert.IsNull(seen);
+        Assert.AreEqual("closed", service.Steer(request with { Text = "look", Images = [new("Shot", "image/png", "AAAA")] }, CancellationToken.None).Status);
+        Assert.AreEqual("look", seen!.Text);
+        Assert.AreEqual(new OwnedPromptImage("Shot", "image/png", "AAAA"), seen.Images!.Single());
+    }
+
+    [TestMethod]
     public Task SteerRpc_ActualOwnedRouteRetainsReplayAndKind() => RealFixture.RunAsync(async f =>
     {
         var service = new SessionOperationsService(f.Host.Commands, "fixture-epoch");

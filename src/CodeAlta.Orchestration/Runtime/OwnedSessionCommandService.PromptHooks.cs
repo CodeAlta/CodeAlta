@@ -19,6 +19,11 @@ public sealed partial class OwnedSessionCommandService
     public const string PluginCancelledCode = "plugin_cancelled";
 
     /// <summary>
+    /// The code of a steer whose images the model of the session cannot read: the receipt failed, and nothing reached the turn.
+    /// </summary>
+    public const string ImageUnsupportedCode = "image_unsupported";
+
+    /// <summary>
     /// The code of a send that the policy of the organization refused (<see cref="CodeAlta.Agent.ManagedPolicy.SendRefusal"/>):
     /// the receipt is cancelled, nothing was sent to the agent, and <see cref="OwnedSessionCommandResult.Message"/> says why.
     /// </summary>
@@ -57,9 +62,8 @@ public sealed partial class OwnedSessionCommandService
     }
 
     // A prompt the user steers into the running turn goes through the same hooks as one they send. The prompt parts of a hook are dropped: the instructions of a turn that runs do not change.
-    private async Task<SubmittedPrompt> SubmitSteeringPromptAsync(SteerOperation operation)
+    private async Task<SubmittedPrompt> SubmitSteeringPromptAsync(SteerOperation operation, OwnedTextSteerRequest request)
     {
-        var request = operation.Request;
         if (Plugins is null) return new(request.Text, request.Attachments, null, []);
         var token = operation.Execution.Token;
         var session = await _runtime.ResolveOwnedSessionAsync(request.SessionId, token).ConfigureAwait(false);
