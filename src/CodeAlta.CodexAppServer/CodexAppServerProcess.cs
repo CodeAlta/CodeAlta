@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using System.Threading.Channels;
 using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
@@ -72,22 +71,8 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
         Name = name;
         _logger = logger;
         StandardInput = process.StandardInput.BaseStream;
-        var output = new StreamReader(process.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
         // Read ahead of the transport: its wait for a line can be cancelled without losing one.
-        var lines = Channel.CreateBounded<string>(new BoundedChannelOptions(ReadAheadLines) { FullMode = BoundedChannelFullMode.Wait, SingleReader = true, SingleWriter = true });
-        _ = Task.Run(() => PumpOutputAsync(output, lines.Writer));
-        _readLine = async cancellationToken =>
-        {
-            while (await lines.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                if (lines.Reader.TryRead(out var line))
-                {
-                    return line;
-                }
-            }
-
-            return null;
-        };
+        _readLine = ProcessOutputLineReader.Start(new StreamReader(process.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false), ReadAheadLines).ReadLineAsync;
         _ = Task.Run(() => ReadErrorsAsync(process.StandardError));
         Exited = WaitForExitAsync(process.Process);
         _end = () => new ValueTask(EndChildAsync(process));
@@ -232,30 +217,6 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
             return -1;
         }
     }
-
-    private static async Task PumpOutputAsync(StreamReader reader, ChannelWriter<string> lines)
-    {
-        try
-        {
-            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
-            {
-                while (!lines.TryWrite(line))
-                {
-                    if (!await lines.WaitToWriteAsync().ConfigureAwait(false))
-                    {
-                        return;
-                    }
-                }
-            }
-
-            lines.TryComplete();
-        }
-        catch (Exception ex)
-        {
-            lines.TryComplete(ex);
-        }
-    }
-
 
     private async Task ReadErrorsAsync(StreamReader reader)
     {

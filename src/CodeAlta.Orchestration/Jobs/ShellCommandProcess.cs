@@ -44,7 +44,6 @@ public sealed class ShellCommandProcess : IShellCommandProcess
     private static readonly TimeSpan OutputGrace = TimeSpan.FromSeconds(2);
 
     private readonly ChildProcess _child;
-    private readonly Process _process;
     // The processes of the command, also those whose parent exited: null where the system has no job objects.
     private readonly ShellProcessJob? _job;
     private readonly CancellationTokenSource _reading = new();
@@ -53,12 +52,11 @@ public sealed class ShellCommandProcess : IShellCommandProcess
     private ShellCommandProcess(ChildProcess child, ShellProcessJob? job, Action<string> onOutput)
     {
         _child = child;
-        var process = _process = child.Process;
         _job = job;
-        try { ProcessId = process.Id; }
+        try { ProcessId = child.Id; }
         catch (InvalidOperationException) { ProcessId = null; }
-        var output = PumpAsync(process.StandardOutput, onOutput, _reading.Token);
-        var error = PumpAsync(process.StandardError, onOutput, _reading.Token);
+        var output = PumpAsync(child.StandardOutput, onOutput, _reading.Token);
+        var error = PumpAsync(child.StandardError, onOutput, _reading.Token);
         Completion = WaitAsync(output, error);
     }
 
@@ -133,23 +131,16 @@ public sealed class ShellCommandProcess : IShellCommandProcess
     // exited leaves running what it launched.
     private void EndTree()
     {
-        if (AgentBuiltInToolFactory.HasExited(_process)) return;
+        if (_child.HasExited) return;
         _job?.Terminate();
-        try
-        {
-            _process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
-        {
-            // The process ended in between, or a part of its tree could not be ended: there is nothing more to do.
-        }
+        _child.Kill();
     }
 
     private async Task<int> WaitAsync(Task output, Task error)
     {
         try
         {
-            await _process.WaitForExitAsync().ConfigureAwait(false);
+            var exitCode = await _child.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             var read = Task.WhenAll(output, error);
             if (await Task.WhenAny(read, Task.Delay(OutputGrace)).ConfigureAwait(false) != read)
             {
@@ -158,7 +149,7 @@ public sealed class ShellCommandProcess : IShellCommandProcess
             }
 
             await read.ConfigureAwait(false);
-            return _process.ExitCode;
+            return exitCode;
         }
         catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or ObjectDisposedException or OperationCanceledException)
         {

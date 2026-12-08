@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using CodeAlta.Core.Processes;
+using static CodeAlta.Tests.ProcessTestSupport;
 
 namespace CodeAlta.Tests;
 
@@ -46,18 +47,11 @@ public sealed class ProcessLauncherTests
         Assert.IsTrue(ProcessLauncher.TryStart(EndsAtOnce())); // What the first start loads stays open.
 
         const int starts = 40;
-        using var process = Process.GetCurrentProcess();
-        var before = process.HandleCount;
+        var before = OpenHandles();
         for (var start = 0; start < starts; start++) Assert.IsTrue(ProcessLauncher.TryStart(EndsAtOnce()));
 
-        process.Refresh();
-        if (OperatingSystem.IsWindows()) Assert.IsLessThan(starts / 2, process.HandleCount - before, $"Handles kept for {starts} programs.");
+        Assert.IsLessThan(starts / 2, OpenHandles() - before, $"Handles kept for {starts} programs.");
     }
 
-    private static ProcessStartInfo EndsAtOnce()
-    {
-        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh") { CreateNoWindow = true };
-        foreach (var argument in OperatingSystem.IsWindows() ? (ReadOnlySpan<string>)["/d", "/c", "exit 0"] : ["-c", "exit 0"]) start.ArgumentList.Add(argument);
-        return start;
-    }
+    private static ProcessStartInfo EndsAtOnce() => Shell("exit 0", "exit 0");
 }

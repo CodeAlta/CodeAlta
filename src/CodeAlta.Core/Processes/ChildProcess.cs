@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace CodeAlta.Core.Processes;
 
@@ -77,11 +78,31 @@ public sealed class ChildProcess : IDisposable
         }
     }
 
+    /// <summary>
+    /// Gets the exit code of the process; null while it runs, and for a process that can no longer be asked (it was
+    /// disposed).
+    /// </summary>
+    public int? ExitCode
+    {
+        get
+        {
+            try
+            {
+                return Process.HasExited ? Process.ExitCode : null;
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+            {
+                return null;
+            }
+        }
+    }
+
     /// <summary>Starts a process.</summary>
     /// <param name="startInfo">
-    /// The program, its arguments, folder, environment, encodings and whether it gets a window. Set on it here: no
-    /// shell, the streams of <paramref name="streams"/> redirected and the others not, and no inherited handle unless
-    /// it lists some.
+    /// The program, its arguments, folder, environment, encodings and whether it gets a window. Set on it here: the
+    /// streams of <paramref name="streams"/> redirected and the others not, no shell, and no inherited handle unless it
+    /// lists some. A process that shares the streams of this one may ask for the shell
+    /// (<see cref="ProcessStartInfo.UseShellExecute"/>), which starts it as the system does and gives it none of them.
     /// </param>
     /// <param name="streams">The streams the owner reads or writes.</param>
     /// <returns>The process, which its owner disposes.</returns>
@@ -91,11 +112,12 @@ public sealed class ChildProcess : IDisposable
     public static ChildProcess Start(ProcessStartInfo startInfo, ChildProcessStreams streams)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
-        startInfo.UseShellExecute = false;
+        if (streams != ChildProcessStreams.None) startInfo.UseShellExecute = false;
         startInfo.RedirectStandardInput = streams.HasFlag(ChildProcessStreams.Input);
         startInfo.RedirectStandardOutput = streams.HasFlag(ChildProcessStreams.Output);
         startInfo.RedirectStandardError = streams.HasFlag(ChildProcessStreams.Error);
-        startInfo.InheritedHandles ??= [];
+        // The shell starts a process its own way: the list of handles is for the ones this process starts itself.
+        if (!startInfo.UseShellExecute) startInfo.InheritedHandles ??= Array.Empty<SafeHandle>();
         var process = Process.Start(startInfo) ?? throw new InvalidOperationException($"{startInfo.FileName} did not start.");
         return new ChildProcess(process, streams);
     }
@@ -106,6 +128,21 @@ public sealed class ChildProcess : IDisposable
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     public async Task<int> WaitForExitAsync(CancellationToken cancellationToken)
         => (await Process.SafeHandle.WaitForExitAsync(cancellationToken).ConfigureAwait(false)).ExitCode;
+
+    /// <summary>Waits for the end of the process, blocking the thread.</summary>
+    /// <param name="timeout">How long to wait at most.</param>
+    /// <returns>Whether the process ended; a process that can no longer be asked has.</returns>
+    public bool WaitForExit(TimeSpan timeout)
+    {
+        try
+        {
+            return Process.WaitForExit(timeout);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+        {
+            return true;
+        }
+    }
 
     /// <summary>Ends the process with the processes it started. One that ended is left alone.</summary>
     public void Kill() => ProcessRunner.Kill(Process);

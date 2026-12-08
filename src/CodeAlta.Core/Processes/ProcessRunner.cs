@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace CodeAlta.Core.Processes;
@@ -27,9 +28,6 @@ public sealed record ProcessRunResult(ProcessRunStatus Status, int ExitCode, str
 {
     /// <summary>Gets whether the command ran to its end and exited with 0.</summary>
     public bool Succeeded => Status == ProcessRunStatus.Exited && ExitCode == 0;
-
-    /// <summary>Gets whether the command closed its input before all of it was written: it ended first, or it reads none.</summary>
-    public bool InputRefused { get; init; }
 }
 
 /// <summary>The end of a command and what was read of its outputs.</summary>
@@ -42,9 +40,6 @@ public sealed record ProcessRunResult<T>(ProcessRunStatus Status, int ExitCode, 
 {
     /// <summary>Gets whether the command ran to its end and exited with 0.</summary>
     public bool Succeeded => Status == ProcessRunStatus.Exited && ExitCode == 0;
-
-    /// <summary>Gets whether the command closed its input before all of it was written: it ended first, or it reads none.</summary>
-    public bool InputRefused { get; init; }
 }
 
 /// <summary>
@@ -63,7 +58,7 @@ public static class ProcessRunner
     private static readonly TimeSpan OutputGrace = TimeSpan.FromSeconds(2);
 
     /// <summary>Runs a command with nothing on its input and returns the text of its two outputs.</summary>
-    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; <see cref="RunAsync{T}"/> says what is set on it.</param>
+    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; the overload that takes a reader of the outputs says what is set on it.</param>
     /// <param name="timeout">How long the command and its outputs may take; <see cref="Timeout.InfiniteTimeSpan"/> for no limit.</param>
     /// <param name="cancellationToken">Ends the command and the processes it started.</param>
     /// <returns>How the command ended and what it wrote.</returns>
@@ -74,7 +69,7 @@ public static class ProcessRunner
         => RunAsync(startInfo, timeout, input: null, cancellationToken);
 
     /// <summary>Runs a command and returns the text of its two outputs.</summary>
-    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; <see cref="RunAsync{T}"/> says what is set on it.</param>
+    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; the overload that takes a reader of the outputs says what is set on it.</param>
     /// <param name="timeout">How long the command and its outputs may take; <see cref="Timeout.InfiniteTimeSpan"/> for no limit.</param>
     /// <param name="input">What the command reads on its input, which is closed after it; null for nothing.</param>
     /// <param name="cancellationToken">Ends the command and the processes it started.</param>
@@ -85,14 +80,11 @@ public static class ProcessRunner
     public static async Task<ProcessRunResult> RunAsync(ProcessStartInfo startInfo, TimeSpan timeout, string? input, CancellationToken cancellationToken)
     {
         var result = await RunAsync(startInfo, timeout, input, static (process, token) => process.ReadAllTextAsync(token), cancellationToken).ConfigureAwait(false);
-        return new(result.Status, result.ExitCode, result.Output.StandardOutput ?? string.Empty, result.Output.StandardError ?? string.Empty, result.StartFailure)
-        {
-            InputRefused = result.InputRefused,
-        };
+        return new(result.Status, result.ExitCode, result.Output.StandardOutput ?? string.Empty, result.Output.StandardError ?? string.Empty, result.StartFailure);
     }
 
     /// <summary>Runs a command with nothing on its input, for a caller that cannot wait asynchronously: it blocks its thread until the command ended.</summary>
-    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; <see cref="RunAsync{T}"/> says what is set on it.</param>
+    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; the overload that takes a reader of the outputs says what is set on it.</param>
     /// <param name="timeout">How long the command and its outputs may take; <see cref="Timeout.InfiniteTimeSpan"/> for no limit.</param>
     /// <returns>How the command ended and what it wrote.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> is null.</exception>
@@ -100,7 +92,7 @@ public static class ProcessRunner
     public static ProcessRunResult Run(ProcessStartInfo startInfo, TimeSpan timeout) => Run(startInfo, timeout, input: null);
 
     /// <summary>Runs a command, for a caller that cannot wait asynchronously: it blocks its thread until the command ended.</summary>
-    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; <see cref="RunAsync{T}"/> says what is set on it.</param>
+    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; the overload that takes a reader of the outputs says what is set on it.</param>
     /// <param name="timeout">How long the command and its outputs may take; <see cref="Timeout.InfiniteTimeSpan"/> for no limit.</param>
     /// <param name="input">What the command reads on its input, which is closed after it; null for nothing.</param>
     /// <returns>How the command ended and what it wrote.</returns>
@@ -128,29 +120,52 @@ public static class ProcessRunner
     /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> or <paramref name="read"/> is null.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled; the command was ended.</exception>
-    public static async Task<ProcessRunResult<T>> RunAsync<T>(ProcessStartInfo startInfo, TimeSpan timeout, string? input, Func<Process, CancellationToken, Task<T>> read,
+    public static Task<ProcessRunResult<T>> RunAsync<T>(ProcessStartInfo startInfo, TimeSpan timeout, string? input, Func<Process, CancellationToken, Task<T>> read,
         CancellationToken cancellationToken)
+        => RunAsync(startInfo, timeout, input is null ? null : (standardInput, token) => standardInput.WriteAsync(input.AsMemory(), token), read, cancellationToken);
+
+    /// <summary>Runs a command whose input is written by <paramref name="writeInput"/> and returns what <paramref name="read"/> makes of its two outputs.</summary>
+    /// <typeparam name="T">What the reader of the outputs gives.</typeparam>
+    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; the overload that takes the input as text says what is set on it.</param>
+    /// <param name="timeout">How long the command and its outputs may take; <see cref="Timeout.InfiniteTimeSpan"/> for no limit.</param>
+    /// <param name="writeInput">
+    /// Writes what the command reads on its input, which is closed after it; null for nothing. A command that closes
+    /// its input first ends the writing: what it throws then (<see cref="IOException"/>) is not thrown further.
+    /// </param>
+    /// <param name="read">
+    /// Reads both outputs of the started process to their end, together, and stops when its token is canceled. It may
+    /// end the process to read no further. The outputs are closed after it.
+    /// </param>
+    /// <param name="cancellationToken">Ends the command and the processes it started.</param>
+    /// <returns>How the command ended and what was read.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> or <paramref name="read"/> is null.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled; the command was ended.</exception>
+    public static async Task<ProcessRunResult<T>> RunAsync<T>(ProcessStartInfo startInfo, TimeSpan timeout, Func<StreamWriter, CancellationToken, Task>? writeInput,
+        Func<Process, CancellationToken, Task<T>> read, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
         ArgumentNullException.ThrowIfNull(read);
         cancellationToken.ThrowIfCancellationRequested();
-        if (Start(startInfo, input is not null, out var failure) is not { } process) return new(ProcessRunStatus.NotStarted, -1, default, failure);
+        if (Start(startInfo, writeInput is not null, out var failure) is not { } process) return new(ProcessRunStatus.NotStarted, -1, default, failure);
         using (process)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             if (timeout != Timeout.InfiniteTimeSpan) stop.CancelAfter(timeout);
             using var reading = new CancellationTokenSource();
             Task<T>? output = null;
-            var refused = false;
+            // Known to have ended: asking the process again costs a call to the system for each command.
+            var ended = false;
             try
             {
                 // Whatever stops the command ends it at once: a write to an input it does not read, like the wait for
                 // an output it holds, ends only with it.
                 using var kill = stop.Token.UnsafeRegister(static state => Kill((Process)state!), process);
                 output = read(process, reading.Token);
-                if (input is not null) refused = !await WriteInputAsync(process, input, stop.Token).ConfigureAwait(false);
+                if (writeInput is not null) await WriteInputAsync(process, writeInput, stop.Token).ConfigureAwait(false);
                 var exit = await process.SafeHandle.WaitForExitAsync(stop.Token).ConfigureAwait(false);
-                return new(ProcessRunStatus.Exited, exit.ExitCode, await output.WaitAsync(stop.Token).ConfigureAwait(false), null) { InputRefused = refused };
+                ended = true;
+                return new(ProcessRunStatus.Exited, exit.ExitCode, await output.WaitAsync(stop.Token).ConfigureAwait(false), null);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested && output is not null)
             {
@@ -158,11 +173,11 @@ public static class ProcessRunner
                 // What a command wrote before its time ran out still says why; a canceled caller wants nothing of it.
                 var written = await EndReadingAsync(output, reading, cancellationToken.IsCancellationRequested ? TimeSpan.Zero : OutputGrace).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                return new(ProcessRunStatus.TimedOut, -1, written, null) { InputRefused = refused };
+                return new(ProcessRunStatus.TimedOut, -1, written, null);
             }
             finally
             {
-                Kill(process);
+                if (!ended) Kill(process);
                 if (output is { IsCompleted: false }) _ = EndReadingAsync(output, reading, TimeSpan.Zero);
                 CloseOutputs(process);
             }
@@ -176,7 +191,7 @@ public static class ProcessRunner
         startInfo.RedirectStandardOutput = true;
         startInfo.RedirectStandardError = true;
         startInfo.RedirectStandardInput = hasInput;
-        startInfo.InheritedHandles ??= [];
+        startInfo.InheritedHandles ??= Array.Empty<SafeHandle>();
         if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) startInfo.KillOnParentExit = true;
         // Without an input of its own a command would read the one of this process: the keys of a terminal.
         SafeFileHandle? nothing = hasInput ? null : File.OpenNullHandle();
@@ -201,25 +216,22 @@ public static class ProcessRunner
         }
     }
 
-    // False when the command closed its input before everything was written: its exit code and what it wrote say why.
-    private static async Task<bool> WriteInputAsync(Process process, string input, CancellationToken cancellationToken)
+    private static async Task WriteInputAsync(Process process, Func<StreamWriter, CancellationToken, Task> write, CancellationToken cancellationToken)
     {
         try
         {
             try
             {
-                await process.StandardInput.WriteAsync(input.AsMemory(), cancellationToken).ConfigureAwait(false);
+                await write(process.StandardInput, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
                 process.StandardInput.Close();
             }
-
-            return true;
         }
         catch (IOException)
         {
-            return false;
+            // The command closed its input before everything was written: its exit code and what it wrote say why.
         }
     }
 

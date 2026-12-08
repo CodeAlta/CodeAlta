@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace CodeAlta.Core.Processes;
 
@@ -53,7 +54,7 @@ public static class ProcessLauncher
             return;
         }
 
-        startInfo.InheritedHandles ??= [];
+        startInfo.InheritedHandles ??= Array.Empty<SafeHandle>();
         Process.StartAndForget(startInfo);
     }
 }

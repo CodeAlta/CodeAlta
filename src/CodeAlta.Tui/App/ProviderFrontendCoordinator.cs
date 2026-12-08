@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Copilot;

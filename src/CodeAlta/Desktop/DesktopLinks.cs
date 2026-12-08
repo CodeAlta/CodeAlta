@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop;

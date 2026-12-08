@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using CodeAlta.Core.Processes;
 using CodeAlta.Plugins.Abstractions;
@@ -1125,7 +1124,6 @@ internal sealed class McpServersDialog
 
         SetSelectedServerIndex(selectedIndex);
     }
-
 
     private async Task OpenSelectedPolicyAsync()
     {

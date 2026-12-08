@@ -322,7 +322,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
             try
             {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
+                ProcessRunner.Kill(process);
                 await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException)

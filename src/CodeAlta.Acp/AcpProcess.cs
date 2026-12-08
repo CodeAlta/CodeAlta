@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using System.Threading.Channels;
 using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
@@ -21,55 +20,32 @@ internal sealed class AcpProcess : IAsyncDisposable
     internal const int ErrorTailLines = 40;
 
     private readonly ChildProcess _child;
-    private readonly Process _process;
     private readonly Logger? _logger;
     private readonly Queue<string> _errorTail = new();
     private readonly Lock _errorTailLock = new();
-    private readonly Channel<string> _outputLines;
+    private readonly ProcessOutputLineReader _output;
     private readonly ManualResetEventSlim _errorsEnded = new(false);
-    private readonly StreamReader _output;
     private int _disposed;
 
     private AcpProcess(ChildProcess child, Logger? logger)
     {
         _child = child;
-        _process = child.Process;
         _logger = logger;
-        _output = new StreamReader(child.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
-        _outputLines = Channel.CreateBounded<string>(new BoundedChannelOptions(ReadAheadLines)
-        {
-            FullMode = BoundedChannelFullMode.Wait,
-            SingleReader = true,
-            SingleWriter = true,
-        });
-        _ = Task.Run(() => PumpOutputAsync(_output, _outputLines.Writer));
+        _output = ProcessOutputLineReader.Start(new StreamReader(child.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false), ReadAheadLines);
         _ = Task.Run(PumpErrorsAsync);
     }
 
     /// <summary>Gets the standard input of the agent.</summary>
-    public Stream StandardInput => _process.StandardInput.BaseStream;
+    public Stream StandardInput => _child.StandardInput.BaseStream;
 
     /// <summary>Gets the process id of the agent.</summary>
-    public int Id => _process.Id;
+    public int Id => _child.Id;
 
     /// <summary>Gets whether the agent exited.</summary>
-    public bool HasExited
-    {
-        get
-        {
-            try
-            {
-                return _process.HasExited;
-            }
-            catch (InvalidOperationException)
-            {
-                return true;
-            }
-        }
-    }
+    public bool HasExited => _child.HasExited;
 
     /// <summary>Gets the exit code of the agent, or <see langword="null" /> while it runs.</summary>
-    public int? ExitCode => HasExited ? TryGetExitCode() : null;
+    public int? ExitCode => _child.ExitCode;
 
     /// <summary>
     /// Waits a little for the process to exit and its standard error to be read to its end, then returns its exit code
@@ -78,14 +54,7 @@ internal sealed class AcpProcess : IAsyncDisposable
     /// <param name="wait">How long to wait at most.</param>
     public (int? ExitCode, string ErrorTail) DescribeExit(TimeSpan wait)
     {
-        try
-        {
-            _process.WaitForExit(wait);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-            // Disposed or never started.
-        }
+        _child.WaitForExit(wait);
 
         _errorsEnded.Wait(wait);
         return (ExitCode, ErrorTail);
@@ -153,19 +122,7 @@ internal sealed class AcpProcess : IAsyncDisposable
     }
 
     /// <summary>Reads the next protocol line, or <see langword="null" /> at the end of the output.</summary>
-    public async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
-    {
-        var lines = _outputLines.Reader;
-        while (await lines.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            if (lines.TryRead(out var line))
-            {
-                return line;
-            }
-        }
-
-        return null;
-    }
+    public ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken) => _output.ReadLineAsync(cancellationToken);
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
@@ -175,23 +132,12 @@ internal sealed class AcpProcess : IAsyncDisposable
             return;
         }
 
-        _outputLines.Writer.TryComplete();
-        try
-        {
-            if (!_process.HasExited)
-            {
-                _process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
-        {
-            // The process ended by itself in the meantime.
-        }
-
+        _output.Dispose();
+        _child.Kill();
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await _process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            await _child.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException)
         {
@@ -199,30 +145,6 @@ internal sealed class AcpProcess : IAsyncDisposable
         }
 
         _child.Dispose();
-    }
-
-    private static async Task PumpOutputAsync(StreamReader reader, ChannelWriter<string> lines)
-    {
-        try
-        {
-            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
-            {
-                while (!lines.TryWrite(line))
-                {
-                    // The transport is that many lines behind: wait for it. Once disposed it takes no more.
-                    if (!await lines.WaitToWriteAsync().ConfigureAwait(false))
-                    {
-                        return;
-                    }
-                }
-            }
-
-            lines.TryComplete();
-        }
-        catch (Exception ex)
-        {
-            lines.TryComplete(ex);
-        }
     }
 
     private async Task PumpErrorsAsync()
@@ -249,18 +171,6 @@ internal sealed class AcpProcess : IAsyncDisposable
         finally
         {
             _errorsEnded.Set();
-        }
-    }
-
-    private int? TryGetExitCode()
-    {
-        try
-        {
-            return _process.ExitCode;
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
         }
     }
 }

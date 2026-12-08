@@ -594,7 +594,8 @@ internal sealed class ProjectGitService
     // At most maximumBytes of what git prints; what it says of its errors is read and dropped.
     private static async Task<GitOutput> ReadAsync(Process process, int maximumBytes, CancellationToken cancellationToken)
     {
-        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, cancellationToken);
+        // A small buffer: git says little of its errors, and the default one is rented from the large objects twice a second.
+        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, 4096, cancellationToken);
         using var output = new MemoryStream();
         var buffer = new byte[16 * 1024];
         var truncated = false;

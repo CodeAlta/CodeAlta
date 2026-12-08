@@ -942,12 +942,12 @@ public static partial class AgentBuiltInToolFactory
         {
             // A shell that still runs is ended with everything it started, also what a process that exited left behind. A
             // shell that already exited leaves running what it launched, such as a program that keeps the pipes open.
-            if (!HasExited(process))
+            if (!child.HasExited)
             {
                 job?.Terminate();
             }
 
-            TryKill(process);
+            child.Kill();
             // Killing only asks the system to end the shell: wait a bounded time for it to be gone, so the tool does not report
             // the end of a command whose shell still runs in its folder (and holds it as its working directory).
             await WaitForKilledProcessAsync(process).ConfigureAwait(false);
@@ -2369,9 +2369,8 @@ public static partial class AgentBuiltInToolFactory
     {
         string? line;
         var firstLine = true;
-        // Read ahead of this loop: its wait for a line can be cancelled without losing one.
-        using var lines = ProcessOutputLineReader.Start(reader, "shell_command " + streamName, dedicatedThread: false);
-        while ((line = await lines.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
+        // A cancellation ends the command: the line a cancelled read loses is not read again.
+        while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
         {
             if (!firstLine)
             {
@@ -2406,32 +2405,6 @@ public static partial class AgentBuiltInToolFactory
         }
 
         return JsonDocument.Parse(stream.ToArray()).RootElement.Clone();
-    }
-
-    internal static bool HasExited(Process process)
-    {
-        try
-        {
-            return process.HasExited;
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
-        {
-            return true;
-        }
-    }
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
-        {
-        }
     }
 
     private static async Task WaitForKilledProcessAsync(Process process)

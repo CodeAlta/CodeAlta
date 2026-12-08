@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using CodeAlta.Agent;
 using CodeAlta.Tui.App;
 using CodeAlta.Catalog;
@@ -2418,7 +2417,6 @@ internal sealed class ModelProvidersDialog
         XaiBrowserLogin,
         XaiDeviceLogin,
     }
-
 
     private Visual BuildProviderListItem(DataTemplateValue<ModelProviderEditorItemViewModel> value)
     {

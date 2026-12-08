@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -144,7 +143,7 @@ internal sealed class ExternalEditors
         ArgumentNullException.ThrowIfNull(choice);
         _choice = choice;
         _environment = environment ?? ExternalEditorEnvironment.Current();
-        _start = start ?? Start;
+        _start = start ?? ProcessLauncher.TryStart;
     }
 
     /// <summary><c>windows</c>, <c>macos</c> or <c>linux</c>.</summary>
@@ -384,6 +383,4 @@ internal sealed class ExternalEditors
         var extension = Path.GetExtension(path.TrimEnd('.', ' '));
         return extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) || extension.Equals(".bat", StringComparison.OrdinalIgnoreCase);
     }
-
-    private static bool Start(ProcessStartInfo start) => ProcessLauncher.TryStart(start);
 }

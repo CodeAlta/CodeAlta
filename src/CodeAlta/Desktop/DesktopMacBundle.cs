@@ -189,21 +189,13 @@ internal static class DesktopMacBundle
     // Signs the bundle for this computer: the system then knows the process as the bundle, CodeAlta.
     private static bool Sign(string bundle)
     {
-        try
-        {
-            var start = new ProcessStartInfo("/usr/bin/codesign");
-            foreach (var argument in new[] { "--force", "--sign", "-", bundle }) start.ArgumentList.Add(argument);
-            var run = ProcessRunner.Run(start, TimeSpan.FromSeconds(60));
-            if (run.Succeeded) return true;
-            if (run.Status != ProcessRunStatus.TimedOut)
-                LogManager.GetLogger("CodeAlta.Desktop").Warn($"The bundle could not be signed: {run.StartFailure ?? run.StandardError.Trim()}");
-            return false;
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            LogManager.GetLogger("CodeAlta.Desktop").Warn($"The bundle could not be signed: {exception.Message}");
-            return false;
-        }
+        var start = new ProcessStartInfo("/usr/bin/codesign");
+        foreach (var argument in new[] { "--force", "--sign", "-", bundle }) start.ArgumentList.Add(argument);
+        var run = ProcessRunner.Run(start, TimeSpan.FromSeconds(60));
+        if (run.Succeeded) return true;
+        if (run.Status != ProcessRunStatus.TimedOut)
+            LogManager.GetLogger("CodeAlta.Desktop").Warn($"The bundle could not be signed: {run.StartFailure ?? run.StandardError.Trim()}");
+        return false;
     }
 
     private static void SetExecutable(string path)

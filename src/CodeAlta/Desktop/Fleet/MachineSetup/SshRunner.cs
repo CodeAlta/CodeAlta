@@ -442,67 +442,36 @@ internal sealed class OpenSshRunner : ISshRunner
 
     private async Task<SshResult> RunProcessAsync(IReadOnlyList<string> arguments, Stream input, Action<string>? onOutput, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(_ssh)
-        {
-            CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
-        };
+        var start = new ProcessStartInfo(_ssh) { StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        ChildProcess child;
-        try
-        {
-            child = ChildProcess.Start(start, ChildProcessStreams.All);
-        }
-        catch (System.ComponentModel.Win32Exception exception)
-        {
-            return new SshResult(SshResult.ConnectionFailed, "", $"{_ssh} could not start: {exception.Message}");
-        }
-
-        using var owned = child;
-        var process = child.Process;
-        var output = new StringBuilder();
-        var error = new StringBuilder();
-        process.OutputDataReceived += (_, line) =>
-        {
-            if (line.Data is null) return;
-            lock (output) output.Append(line.Data).Append('\n');
-            onOutput?.Invoke(line.Data);
-        };
-        process.ErrorDataReceived += (_, line) =>
-        {
-            if (line.Data is null) return;
-            lock (error) error.Append(line.Data).Append('\n');
-        };
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-        try
-        {
-            try
+        // An ssh that ends before it read everything (it could not connect) says why with its exit code and its error.
+        var run = await ProcessRunner.RunAsync(start, Timeout.InfiniteTimeSpan,
+            async (standardInput, token) =>
             {
-                await input.CopyToAsync(process.StandardInput.BaseStream, cancellationToken).ConfigureAwait(false);
-                await process.StandardInput.BaseStream.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (IOException)
+                await input.CopyToAsync(standardInput.BaseStream, token).ConfigureAwait(false);
+                await standardInput.BaseStream.FlushAsync(token).ConfigureAwait(false);
+            },
+            async (process, token) =>
             {
-                // ssh ended before it read everything (it could not connect): its exit code and its error say why.
-            }
-            finally
-            {
-                try { process.StandardInput.Close(); }
-                catch (IOException) { }
-            }
+                var output = new StringBuilder();
+                var error = new StringBuilder();
+                await foreach (var line in process.ReadAllLinesAsync(token).ConfigureAwait(false))
+                {
+                    if (line.StandardError)
+                    {
+                        error.Append(line.Content).Append('\n');
+                        continue;
+                    }
 
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-            throw;
-        }
+                    output.Append(line.Content).Append('\n');
+                    onOutput?.Invoke(line.Content);
+                }
 
-        // The last lines come after the exit.
-        process.WaitForExit();
-        lock (output) lock (error) return new SshResult(process.ExitCode, output.ToString(), error.ToString());
+                return (Output: output.ToString(), Error: error.ToString());
+            }, cancellationToken).ConfigureAwait(false);
+        return run.Status == ProcessRunStatus.NotStarted
+            ? new SshResult(SshResult.ConnectionFailed, "", $"{_ssh} could not start: {run.StartFailure}")
+            : new SshResult(run.ExitCode, run.Output.Output, run.Output.Error);
     }
 
     // The clients of Windows are in System32\OpenSSH, which a desktop started from Explorer may not have on its PATH.

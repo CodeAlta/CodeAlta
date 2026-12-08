@@ -58,26 +58,13 @@ public sealed class ArchitectureGuardrailTests
     {
         var sourceRoot = GetSourceRoot();
         var call = new Regex(@"\.Execute(Standalone)?TurnAsync\(", RegexOptions.CultureInvariant);
-        var offenders = Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories)
-            .Select(path => Path.GetRelativePath(sourceRoot, path).Replace('\\', '/'))
-            .Where(static path => !path.Contains("/bin/", StringComparison.Ordinal) && !path.Contains("/obj/", StringComparison.Ordinal))
-            .Where(static path => !path.Split('/')[0].EndsWith(".Tests", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Benchmarks/", StringComparison.Ordinal)
-                && !path.StartsWith("CodeAlta.Evals/", StringComparison.Ordinal) && !path.StartsWith("TestSupport/", StringComparison.Ordinal)
-                && !path.StartsWith("prototypes/", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Tests.", StringComparison.Ordinal))
+        var offenders = ProductionSources(sourceRoot)
             .Where(path => call.IsMatch(File.ReadAllText(Path.Combine(sourceRoot, path))))
             .Except(AllowedTurnExecutorCallers, StringComparer.Ordinal)
             .ToArray();
 
         Assert.IsEmpty(offenders, "These files call a turn executor directly, outside the boundary of confidential sessions: " + string.Join(", ", offenders));
     }
-
-    // The files that start a process by themselves, each for a reason CodeAlta.Core/Processes does not cover. Nothing
-    // is added to it without one.
-    private static readonly string[] ProcessStartsOfTheirOwn =
-    [
-        // The launcher starts the application as the Start Menu does (through the shell on Windows) and watches it end.
-        "CodeAlta/Desktop/DesktopTerminalStart.cs",
-    ];
 
     [TestMethod]
     public void Processes_AreStartedByTheSharedCodeAlone()
@@ -86,23 +73,17 @@ public sealed class ArchitectureGuardrailTests
         // .NET 11.0 never releases the pipe of an output read asynchronously. CodeAlta.Core/Processes closes them:
         // ProcessRunner runs a command to its end, ChildProcess keeps a process, ProcessLauncher starts what goes on by itself.
         var sourceRoot = GetSourceRoot();
-        var start = new Regex(@"\bnew Process\b(?!StartInfo)|\bProcess\.Start\(|\bSafeProcessHandle\.Start\(|\bRedirectStandard(Output|Error|Input)\s*=", RegexOptions.CultureInvariant);
-        var starters = Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories)
-            .Select(path => Path.GetRelativePath(sourceRoot, path).Replace('\\', '/'))
-            .Where(static path => !path.Contains("/bin/", StringComparison.Ordinal) && !path.Contains("/obj/", StringComparison.Ordinal) && !path.Contains("/node_modules/", StringComparison.Ordinal))
-            .Where(static path => !path.Split('/')[0].EndsWith(".Tests", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Benchmarks/", StringComparison.Ordinal)
-                && !path.StartsWith("CodeAlta.Evals/", StringComparison.Ordinal) && !path.StartsWith("TestSupport/", StringComparison.Ordinal)
-                && !path.StartsWith("prototypes/", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Tests.", StringComparison.Ordinal))
+        // Every way .NET starts a process, the helpers of .NET 11 included: Process.RunAndCaptureTextAsync leaves its pipes open too.
+        var start = new Regex(@"\bnew Process\b(?!StartInfo)|\bProcess\.(Start|StartAndForget|Run|RunAsync|RunAndCapture\w*)\(|\bSafeProcessHandle\.Start\(|\bRedirectStandard(Output|Error|Input)\s*=",
+            RegexOptions.CultureInvariant);
+        var starters = ProductionSources(sourceRoot)
             // The scripts of a skill and the generators of protocol types are programs of their own, run by a developer.
             .Where(static path => !path.StartsWith("CodeAlta.Core/Processes/", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Catalog/BuiltinSkills/", StringComparison.Ordinal)
                 && !path.Split('/')[0].EndsWith(".Generator", StringComparison.Ordinal))
             .Where(path => start.IsMatch(File.ReadAllText(Path.Combine(sourceRoot, path))))
             .ToArray();
 
-        var added = starters.Except(ProcessStartsOfTheirOwn, StringComparer.Ordinal).ToArray();
-        Assert.IsEmpty(added, "These files start a process by themselves; start it through CodeAlta.Core/Processes: " + string.Join(", ", added));
-        var moved = ProcessStartsOfTheirOwn.Except(starters, StringComparer.Ordinal).ToArray();
-        Assert.IsEmpty(moved, "These files start no process by themselves any more; remove them from the list: " + string.Join(", ", moved));
+        Assert.IsEmpty(starters, "These files start a process by themselves; start it through CodeAlta.Core/Processes: " + string.Join(", ", starters));
     }
 
     [TestMethod]
@@ -311,6 +292,15 @@ public sealed class ArchitectureGuardrailTests
 
         CollectionAssert.AreEqual(Array.Empty<string>(), actorPublicTypes);
     }
+
+    // The C# files of the product, as paths below the source root with forward slashes: no test, benchmark, evaluation or prototype.
+    private static IEnumerable<string> ProductionSources(string sourceRoot)
+        => Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(sourceRoot, path).Replace('\\', '/'))
+            .Where(static path => !path.Contains("/bin/", StringComparison.Ordinal) && !path.Contains("/obj/", StringComparison.Ordinal) && !path.Contains("/node_modules/", StringComparison.Ordinal))
+            .Where(static path => !path.Split('/')[0].EndsWith(".Tests", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Benchmarks/", StringComparison.Ordinal)
+                && !path.StartsWith("CodeAlta.Evals/", StringComparison.Ordinal) && !path.StartsWith("TestSupport/", StringComparison.Ordinal)
+                && !path.StartsWith("prototypes/", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Tests.", StringComparison.Ordinal));
 
     private static void AssertSourceDoesNotContain(IEnumerable<string> sourceFiles, string pattern)
     {

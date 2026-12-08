@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using CodeAlta.Catalog;
 using CodeAlta.Core.Processes;
 using XenoAtom.Ansi;

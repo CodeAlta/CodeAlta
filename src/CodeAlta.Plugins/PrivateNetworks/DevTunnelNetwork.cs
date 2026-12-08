@@ -341,14 +341,13 @@ internal sealed class DevTunnelCli : IDevTunnelCli
     private sealed class Hosted : IHostedCommand
     {
         private readonly ChildProcess _child;
-        private readonly Process _process;
         private readonly Channel<string> _lines = Channel.CreateUnbounded<string>();
         private int _open = 2;
 
         internal Hosted(ChildProcess child)
         {
             _child = child;
-            var process = _process = child.Process;
+            var process = child.Process;
             process.OutputDataReceived += (_, line) => Write(line.Data);
             process.ErrorDataReceived += (_, line) => Write(line.Data);
             process.BeginOutputReadLine();
@@ -357,14 +356,7 @@ internal sealed class DevTunnelCli : IDevTunnelCli
 
         public ChannelReader<string> Lines => _lines.Reader;
 
-        public bool IsRunning
-        {
-            get
-            {
-                try { return !_process.HasExited; }
-                catch (InvalidOperationException) { return false; }
-            }
-        }
+        public bool IsRunning => !_child.HasExited;
 
         private void Write(string? line)
         {
@@ -382,9 +374,9 @@ internal sealed class DevTunnelCli : IDevTunnelCli
         {
             try
             {
-                if (!_process.HasExited) _process.Kill(entireProcessTree: true);
+                _child.Kill();
                 using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await _process.WaitForExitAsync(patience.Token).ConfigureAwait(false);
+                await _child.WaitForExitAsync(patience.Token).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception)
             {

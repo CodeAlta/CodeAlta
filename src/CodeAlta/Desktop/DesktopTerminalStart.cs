@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using CodeAlta.Core.Processes;
 using CodeAlta.Hosting;
 
 namespace CodeAlta.Desktop;
@@ -125,7 +126,7 @@ internal static class DesktopTerminalStart
             Environment.SetEnvironmentVariable(Variable, token);
             try
             {
-                if (Process.Start(start) is { } application) return application;
+                return ChildProcess.Start(start, ChildProcessStreams.None).Process;
             }
             finally { Environment.SetEnvironmentVariable(Variable, null); }
         }

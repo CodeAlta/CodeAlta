@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime.Tools;

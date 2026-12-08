@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using CodeAlta.Core.Processes;
+using static CodeAlta.Tests.ProcessTestSupport;
 
 namespace CodeAlta.Tests;
 
@@ -147,20 +148,5 @@ public sealed class ProcessRunnerTests
         GC.Collect();
         GC.WaitForPendingFinalizers();
         Assert.IsLessThan(runs / 2, OpenHandles() - before, $"Handles left open by {runs} commands.");
-    }
-
-    private static ProcessStartInfo Shell(string windows, string unix)
-    {
-        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh");
-        foreach (var argument in OperatingSystem.IsWindows() ? (ReadOnlySpan<string>)["/d", "/c", windows] : ["-c", unix]) start.ArgumentList.Add(argument);
-        return start;
-    }
-
-    // The handles (Windows) or file descriptors (elsewhere) this process holds.
-    private static int OpenHandles()
-    {
-        if (!OperatingSystem.IsWindows()) return Directory.GetFileSystemEntries(OperatingSystem.IsLinux() ? "/proc/self/fd" : "/dev/fd").Length;
-        using var process = Process.GetCurrentProcess();
-        return process.HandleCount;
     }
 }

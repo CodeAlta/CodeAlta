@@ -87,9 +87,7 @@ internal sealed class DesktopFileTrash : IDesktopFileTrash
         }
 
         start.ArgumentList.Add(fullPath);
-        var run = await ProcessRunner.RunAsync(start, CommandTimeout, cancellationToken).ConfigureAwait(false);
-        if (run.Status == ProcessRunStatus.NotStarted) throw new Win32Exception(run.StartFailure);
-        return run.Succeeded;
+        return (await ProcessRunner.RunAsync(start, CommandTimeout, cancellationToken).ConfigureAwait(false)).Succeeded;
     }
 
     // The shell may show a window (a file too large for the bin): it runs on a thread of its own, as the shell expects.
@@ -168,39 +166,31 @@ internal static class DesktopFileReveal
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fullPath);
         if (!Path.IsPathFullyQualified(fullPath)) return false;
-        try
+        ProcessStartInfo start;
+        if (OperatingSystem.IsWindows())
         {
-            ProcessStartInfo start;
-            if (OperatingSystem.IsWindows())
-            {
-                // Explorer reads its own command line: the path is quoted, and a Windows path holds no quote.
-                if (fullPath.Contains('"')) return false;
-                start = new ProcessStartInfo("explorer.exe", $"/select,\"{fullPath}\"");
-            }
-            else if (OperatingSystem.IsMacOS())
-            {
-                start = new ProcessStartInfo("/usr/bin/open");
-                start.ArgumentList.Add("-R");
-                start.ArgumentList.Add(fullPath);
-            }
-            else if (OperatingSystem.IsLinux())
-            {
-                start = new ProcessStartInfo("xdg-open");
-                start.ArgumentList.Add(Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath) ?? fullPath);
-            }
-            else
-            {
-                return false;
-            }
-
-            start.UseShellExecute = false;
-            start.CreateNoWindow = true;
-            return ProcessLauncher.TryStart(start);
+            // Explorer reads its own command line: the path is quoted, and a Windows path holds no quote.
+            if (fullPath.Contains('"')) return false;
+            start = new ProcessStartInfo("explorer.exe", $"/select,\"{fullPath}\"");
         }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException or NotSupportedException)
+        else if (OperatingSystem.IsMacOS())
+        {
+            start = new ProcessStartInfo("/usr/bin/open");
+            start.ArgumentList.Add("-R");
+            start.ArgumentList.Add(fullPath);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            start = new ProcessStartInfo("xdg-open");
+            start.ArgumentList.Add(Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath) ?? fullPath);
+        }
+        else
         {
             return false;
         }
+
+        start.CreateNoWindow = true;
+        return ProcessLauncher.TryStart(start);
     }
 
     /// <summary>Opens a folder in the file manager, showing what it holds.</summary>
@@ -210,20 +200,9 @@ internal static class DesktopFileReveal
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fullPath);
         if (!Path.IsPathFullyQualified(fullPath)) return false;
-        try
-        {
-            var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "explorer.exe" : OperatingSystem.IsMacOS() ? "/usr/bin/open" : "xdg-open")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            // Explorer reads a folder that ends with a separator as another one: the root of a drive keeps its own.
-            start.ArgumentList.Add(Path.GetPathRoot(fullPath) == fullPath ? fullPath : Path.TrimEndingDirectorySeparator(fullPath));
-            return ProcessLauncher.TryStart(start);
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException or NotSupportedException)
-        {
-            return false;
-        }
+        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "explorer.exe" : OperatingSystem.IsMacOS() ? "/usr/bin/open" : "xdg-open") { CreateNoWindow = true };
+        // Explorer reads a folder that ends with a separator as another one: the root of a drive keeps its own.
+        start.ArgumentList.Add(Path.GetPathRoot(fullPath) == fullPath ? fullPath : Path.TrimEndingDirectorySeparator(fullPath));
+        return ProcessLauncher.TryStart(start);
     }
 }

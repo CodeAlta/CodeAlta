@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using CodeAlta.Core.Processes;
 using CodeAlta.Hosting;
@@ -60,7 +59,7 @@ internal sealed class AppUpdateService : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(version);
         _version = version;
         _check = check ?? ((package, current, prerelease, token) => CodeAltaNuGetUpdateChecker.CheckNuGetOrgAsync(package, current, prerelease, token));
-        _open = open ?? OpenInBrowser;
+        _open = open ?? ProcessLauncher.TryOpen;
         _disposal = new(DisposeCoreAsync);
     }
 
@@ -289,8 +288,6 @@ internal sealed class AppUpdateService : IAsyncDisposable
             return _available ?? new("failed", PackageId, current.ToNormalizedString(), null, null, null);
         }
     }
-
-    private static bool OpenInBrowser(string address) => ProcessLauncher.TryOpen(address);
 }
 
 internal sealed record AppUpdateRequest;

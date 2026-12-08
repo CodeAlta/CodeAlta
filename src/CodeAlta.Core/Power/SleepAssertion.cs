@@ -190,7 +190,7 @@ public static class SleepAssertion
                 try
                 {
                     process.StandardInput.Close(); // cat ends, and with it the inhibitor.
-                    if (!process.Process.WaitForExit(2_000)) process.Kill();
+                    if (!process.WaitForExit(TimeSpan.FromSeconds(2))) process.Kill();
                 }
                 catch (Exception exception) when (exception is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
                 {

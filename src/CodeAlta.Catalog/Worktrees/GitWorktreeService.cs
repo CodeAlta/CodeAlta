@@ -1237,14 +1237,20 @@ public sealed class GitWorktreeService
             }
         }
 
-        var run = await ProcessRunner.RunAsync(start, timeout, input, (process, token) => ReadAsync(process, progress, token), cancellationToken).ConfigureAwait(false);
+        // Git can close its input before reading it to report a failure, which is then its answer. One that ends well
+        // without reading it did not do what it was asked.
+        var refused = false;
+        Func<StreamWriter, CancellationToken, Task>? write = input is null ? null : async (standardInput, token) =>
+        {
+            try { await standardInput.WriteAsync(input.AsMemory(), token).ConfigureAwait(false); }
+            catch (IOException) { refused = true; }
+        };
+        var run = await ProcessRunner.RunAsync(start, timeout, write, (process, token) => ReadAsync(process, progress, token), cancellationToken).ConfigureAwait(false);
         return run.Status switch
         {
             ProcessRunStatus.NotStarted => new(GitRun.NotStarted, string.Empty, string.Empty),
             ProcessRunStatus.TimedOut => new(GitRun.TimedOut, string.Empty, "git did not answer in time."),
-            // Git can close its input before reading it to report a failure, which is then its answer. One that ends
-            // well without reading it did not do what it was asked.
-            _ when run.ExitCode == 0 && run.InputRefused => throw new IOException("Git did not read its input."),
+            _ when run.ExitCode == 0 && refused => throw new IOException("Git did not read its input."),
             _ => new(run.ExitCode, run.Output.Output, run.Output.Error),
         };
     }

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using CodeAlta.Agent.Runtime.Tools;
 using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Agent.Claude;
@@ -114,7 +113,6 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
     private static readonly byte[] NewLine = [(byte)'\n'];
 
     private readonly ChildProcess _child;
-    private readonly Process _process;
     private readonly Stream _input;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly StringBuilder _standardError = new();
@@ -132,11 +130,10 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
     internal ClaudeCodeProcessTransport(ChildProcess child, bool dedicatedReaderThreads)
     {
         _child = child;
-        var process = _process = child.Process;
-        ProcessId = TryGetId(process);
-        _input = process.StandardInput.BaseStream;
-        _output = ProcessOutputLineReader.Start(process.StandardOutput, "Claude Code output", dedicatedReaderThreads);
-        _error = ProcessOutputLineReader.Start(process.StandardError, "Claude Code error output", dedicatedReaderThreads);
+        ProcessId = TryGetId(child.Process);
+        _input = child.StandardInput.BaseStream;
+        _output = dedicatedReaderThreads ? ProcessOutputLineReader.StartOnThread(child.StandardOutput, "Claude Code output") : ProcessOutputLineReader.Start(child.StandardOutput);
+        _error = dedicatedReaderThreads ? ProcessOutputLineReader.StartOnThread(child.StandardError, "Claude Code error output") : ProcessOutputLineReader.Start(child.StandardError);
         _standardErrorPump = PumpStandardErrorAsync();
     }
 
@@ -153,20 +150,7 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
 
     public int? ProcessId { get; }
 
-    public int? ExitCode
-    {
-        get
-        {
-            try
-            {
-                return _process.HasExited ? _process.ExitCode : null;
-            }
-            catch (InvalidOperationException)
-            {
-                return null;
-            }
-        }
-    }
+    public int? ExitCode => _child.ExitCode;
 
     public async ValueTask WriteLineAsync(ReadOnlyMemory<byte> utf8Line, CancellationToken cancellationToken)
     {
@@ -210,7 +194,7 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
         // The CLI saves its transcript and exits when its input ends: it is given the time to do so.
         try
         {
-            _process.StandardInput.Close();
+            _child.StandardInput.Close();
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
         {
@@ -219,17 +203,17 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
         try
         {
             using var graceful = new CancellationTokenSource(GracefulExit);
-            await _process.WaitForExitAsync(graceful.Token).ConfigureAwait(false);
+            await _child.WaitForExitAsync(graceful.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
+            _child.Kill();
             try
             {
-                _process.Kill(entireProcessTree: true);
                 using var forced = new CancellationTokenSource(GracefulExit);
-                await _process.WaitForExitAsync(forced.Token).ConfigureAwait(false);
+                await _child.WaitForExitAsync(forced.Token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException or NotSupportedException)
+            catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException)
             {
             }
         }

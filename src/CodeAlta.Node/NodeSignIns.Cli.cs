@@ -131,22 +131,21 @@ internal sealed partial class NodeSignIns
             child = StartInfo(target.Login, target.Environment) is { } login
                 ? ChildProcess.Start(login, ChildProcessStreams.All)
                 : throw new InvalidOperationException($"{target.Login[0]} could not start on this machine.");
-            var process = child.Process;
-            var started = process;
+            var started = child;
             attempt.AcceptCode = code =>
             {
                 started.StandardInput.WriteLine(code);
                 started.StandardInput.Flush();
             };
-            using var kill = attempt.Lifetime.Token.Register(() => Kill(started));
+            using var kill = attempt.Lifetime.Token.Register(started.Kill);
             var output = new StringBuilder();
-            var reading = Task.WhenAll(ReadAsync(process.StandardOutput), ReadAsync(process.StandardError));
-            await process.WaitForExitAsync(attempt.Lifetime.Token).ConfigureAwait(false);
+            var reading = Task.WhenAll(ReadAsync(started.StandardOutput), ReadAsync(started.StandardError));
+            var exitCode = await started.WaitForExitAsync(attempt.Lifetime.Token).ConfigureAwait(false);
             await reading.ConfigureAwait(false);
-            if (process.ExitCode != 0)
+            if (exitCode != 0)
             {
-                attempt.Prompt.TrySetException(new InvalidOperationException($"{target.Title}: its login ended with the code {process.ExitCode} before it gave a page to open."));
-                return new FleetMachineSignInState(attempt.Id, FleetMachineSignInStates.Failed, null, "login_failed", $"Its login ended with the code {process.ExitCode}.");
+                attempt.Prompt.TrySetException(new InvalidOperationException($"{target.Title}: its login ended with the code {exitCode} before it gave a page to open."));
+                return new FleetMachineSignInState(attempt.Id, FleetMachineSignInStates.Failed, null, "login_failed", $"Its login ended with the code {exitCode}.");
             }
 
             var (_, account) = await CheckAsync(target, CancellationToken.None).ConfigureAwait(false);
@@ -182,20 +181,6 @@ internal sealed partial class NodeSignIns
             child?.Dispose();
         }
     });
-
-
-    // Ends a process this node started, with the processes it started.
-    private static void Kill(Process? process)
-    {
-        try
-        {
-            if (process is { HasExited: false }) process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
-        {
-            // It ended meanwhile, or was never started.
-        }
-    }
 
     /// <summary>Whether a word passes through <c>cmd.exe /c</c> as itself: none of the characters cmd reads (<c>&amp; | &lt; &gt; ^ % ! " ( )</c>, line ends).</summary>
     /// <param name="word">The word.</param>

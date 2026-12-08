@@ -16,7 +16,6 @@ internal sealed class BrowserProcess : IAsyncDisposable
     private const int KeptLines = 40;
 
     private readonly ChildProcess _child;
-    private readonly Process _process;
     private readonly Queue<string> _lines = new();
     private readonly Lock _gate = new();
     private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -25,7 +24,6 @@ internal sealed class BrowserProcess : IAsyncDisposable
     private BrowserProcess(ChildProcess child, string? temporaryProfile)
     {
         _child = child;
-        _process = child.Process;
         TemporaryProfile = temporaryProfile;
     }
 
@@ -33,7 +31,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
     public string? TemporaryProfile { get; }
 
     /// <summary>Gets the id of the process.</summary>
-    public int Id => _process.Id;
+    public int Id => _child.Id;
 
     /// <summary>Gets a task that completes when the process exits.</summary>
     public Task Exited => _exited.Task;
@@ -111,11 +109,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
         {
             if (await Task.WhenAny(Exited, Task.Delay(grace)).ConfigureAwait(false) != Exited)
             {
-                try { _process.Kill(entireProcessTree: true); }
-                catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
-                {
-                    // It exited meanwhile.
-                }
+                _child.Kill();
 
                 await Task.WhenAny(Exited, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
             }
@@ -147,8 +141,8 @@ internal sealed class BrowserProcess : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try
         {
-            _process.CancelOutputRead();
-            _process.CancelErrorRead();
+            _child.Process.CancelOutputRead();
+            _child.Process.CancelErrorRead();
         }
         catch (InvalidOperationException)
         {

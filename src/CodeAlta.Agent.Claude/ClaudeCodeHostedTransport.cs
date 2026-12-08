@@ -1,6 +1,6 @@
 using System.Text;
 using CodeAlta.Agent.Runtime;
-using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Agent.Claude;
 
@@ -25,8 +25,8 @@ internal sealed class ClaudeCodeHostedTransport : IClaudeCodeTransport
     private ClaudeCodeHostedTransport(IAgentHostedProcess process)
     {
         _process = process;
-        _output = ProcessOutputLineReader.Start(new StreamReader(process.StandardOutput, Encoding.UTF8), "Claude Code output");
-        _error = ProcessOutputLineReader.Start(new StreamReader(process.StandardError, Encoding.UTF8), "Claude Code error output");
+        _output = ProcessOutputLineReader.StartForBlockingStream(new StreamReader(process.StandardOutput, Encoding.UTF8), "Claude Code output");
+        _error = ProcessOutputLineReader.StartForBlockingStream(new StreamReader(process.StandardError, Encoding.UTF8), "Claude Code error output");
         _standardErrorPump = PumpStandardErrorAsync();
     }
 
