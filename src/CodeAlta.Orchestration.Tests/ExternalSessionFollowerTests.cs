@@ -215,8 +215,10 @@ public sealed class ExternalSessionFollowerTests
 
         await WaitUntilAsync(() => markers.List().Count == 0, "The marker is projected at the follow pace, not the listing period.", TimeSpan.FromSeconds(3)); // not a limit: shorter than the listing period
         Assert.IsTrue(await ListsAsync(desktop, session.SessionId), "The session the marker named is listed.");
+        // The marker goes once its session was told: the change is there when the marker is gone.
         CollectionAssert.AreEqual(new[] { (session.SessionId, ExternalSessionChangeKind.Listed) },
-            changes.Select(static change => (change.SessionId, change.Kind)).ToArray());
+            changes.Select(static change => (change.SessionId, change.Kind)).ToArray(),
+            $"changes: {string.Join(", ", changes.Select(static change => change.Kind))}");
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, string message, TimeSpan? within = null)

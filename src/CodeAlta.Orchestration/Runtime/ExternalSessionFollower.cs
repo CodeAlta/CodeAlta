@@ -312,8 +312,9 @@ public sealed class ExternalSessionFollower : IAsyncDisposable
                 if (_followed.TryGetValue(marker.SessionId, out var followed)) followed.Journal = journal;
             }
 
-            Drop(marker.SessionId);
+            // Told before its marker goes: who sees the marker gone knows that the session was told.
             Raise(new ExternalSessionChange(marker.SessionId, ExternalSessionChangeKind.Listed, null));
+            Drop(marker.SessionId);
         }
 
         return kept;
