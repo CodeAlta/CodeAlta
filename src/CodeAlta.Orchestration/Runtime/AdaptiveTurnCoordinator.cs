@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.ModelTiers;
+using CodeAlta.Core.Processes;
 using CodeAlta.Orchestration.Runtime.Plugins;
 using XenoAtom.Logging;
 
@@ -839,53 +840,36 @@ internal sealed partial class AdaptiveTurnCoordinator
     // The output of a git command, or null when it failed, took too long or git is not there.
     private static async Task<string?> GitAsync(string folder, IReadOnlyDictionary<string, string>? environment, CancellationToken cancellationToken, params string[] arguments)
     {
-        var start = new ProcessStartInfo("git")
-        {
-            WorkingDirectory = folder,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        var start = new ProcessStartInfo("git") { WorkingDirectory = folder };
         start.ArgumentList.Add("-c");
         start.ArgumentList.Add("core.quotepath=false");
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         foreach (var (name, value) in environment ?? new Dictionary<string, string>()) start.Environment[name] = value;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(GitTimeout);
-        Process? process = null;
+        ProcessRunResult run;
         try
         {
-            process = Process.Start(start);
-            if (process is null) return null;
-            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var error = process.StandardError.ReadToEndAsync(timeout.Token);
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            var text = await output.ConfigureAwait(false);
-            var failure = await error.ConfigureAwait(false);
-            if (process.ExitCode == 0) return text;
-            // A folder without git fails here too: the line says why git gave nothing.
-            LogFailure($"exit code {process.ExitCode}: {failure.Trim().Split('\n')[0].Trim()}");
-            return null;
+            run = await ProcessRunner.RunAsync(start, GitTimeout, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            LogFailure($"no answer within {GitTimeout.TotalSeconds:0} s");
-            return null;
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        catch (Exception exception) when (exception is IOException or InvalidOperationException)
         {
             LogFailure(exception.Message);
             return null;
         }
-        finally
+
+        switch (run.Status)
         {
-            if (process is not null)
-            {
-                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-                catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-                process.Dispose();
-            }
+            case ProcessRunStatus.NotStarted:
+                LogFailure(run.StartFailure ?? "git did not start");
+                return null;
+            case ProcessRunStatus.TimedOut:
+                LogFailure($"no answer within {GitTimeout.TotalSeconds:0} s");
+                return null;
+            case ProcessRunStatus.Exited when run.ExitCode == 0:
+                return run.StandardOutput;
+            default:
+                // A folder without git fails here too: the line says why git gave nothing.
+                LogFailure($"exit code {run.ExitCode}: {run.StandardError.Trim().Split('\n')[0].Trim()}");
+                return null;
         }
 
         void LogFailure(string why) => Log?.Debug($"Adaptive: git {string.Join(' ', arguments)} in {folder} gave nothing ({why}).");

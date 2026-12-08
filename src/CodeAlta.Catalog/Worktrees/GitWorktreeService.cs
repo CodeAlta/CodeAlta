@@ -1,7 +1,7 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Catalog.Worktrees;
 
@@ -1205,11 +1205,6 @@ public sealed class GitWorktreeService
         var start = new ProcessStartInfo("git")
         {
             WorkingDirectory = folder,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
             StandardInputEncoding = input is null ? null : new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
@@ -1242,63 +1237,28 @@ public sealed class GitWorktreeService
             }
         }
 
-        using var process = new Process { StartInfo = start };
-        try
+        var run = await ProcessRunner.RunAsync(start, timeout, input, (process, token) => ReadAsync(process, progress, token), cancellationToken).ConfigureAwait(false);
+        return run.Status switch
         {
-            if (!process.Start())
-            {
-                return new(GitRun.NotStarted, string.Empty, string.Empty);
-            }
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException)
-        {
-            return new(GitRun.NotStarted, string.Empty, string.Empty);
-        }
+            ProcessRunStatus.NotStarted => new(GitRun.NotStarted, string.Empty, string.Empty),
+            ProcessRunStatus.TimedOut => new(GitRun.TimedOut, string.Empty, "git did not answer in time."),
+            // Git can close its input before reading it to report a failure, which is then its answer. One that ends
+            // well without reading it did not do what it was asked.
+            _ when run.ExitCode == 0 && run.InputRefused => throw new IOException("Git did not read its input."),
+            _ => new(run.ExitCode, run.Output.Output, run.Output.Error),
+        };
+    }
 
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(timeout);
-        // A pipe read cannot always be canceled: stopping the process ends it.
-        using var stop = limit.Token.Register(static state => Kill((Process)state!), process);
-        try
-        {
-            var output = ReadAsync(process.StandardOutput);
-            var error = ReadAsync(process.StandardError, progress);
-            IOException? inputFailure = null;
-            try
-            {
-                using var stdin = process.StandardInput;
-                if (input is not null)
-                {
-                    await stdin.WriteAsync(input.AsMemory(), limit.Token).ConfigureAwait(false);
-                }
-            }
-            catch (IOException exception) when (input is not null)
-            {
-                // Git can close its input before reading it to report a failure. Keep that failure if it does.
-                inputFailure = exception;
-            }
-
-            await process.WaitForExitAsync(limit.Token).ConfigureAwait(false);
-            if (process.ExitCode == 0 && inputFailure is not null)
-            {
-                throw new IOException("Git did not read its input.", inputFailure);
-            }
-
-            return new(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return new(GitRun.TimedOut, string.Empty, "git did not answer in time.");
-        }
-        finally
-        {
-            Kill(process);
-        }
+    private static async Task<(string Output, string Error)> ReadAsync(Process process, Action<string>? progress, CancellationToken cancellationToken)
+    {
+        var output = ReadAsync(process.StandardOutput, null, cancellationToken);
+        var error = ReadAsync(process.StandardError, progress, cancellationToken);
+        return (await output.ConfigureAwait(false), await error.ConfigureAwait(false));
     }
 
     // What is read of an output is bounded; the rest is drained so that git never waits on a full pipe. Each line
     // is told as it ends, with a carriage return (a progress line git rewrites) or a line feed.
-    private static async Task<string> ReadAsync(StreamReader reader, Action<string>? lines = null)
+    private static async Task<string> ReadAsync(StreamReader reader, Action<string>? lines, CancellationToken cancellationToken)
     {
         var text = new StringBuilder();
         var line = new StringBuilder();
@@ -1306,7 +1266,7 @@ public sealed class GitWorktreeService
         try
         {
             int read;
-            while ((read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) > 0)
+            while ((read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
             {
                 if (text.Length < MaximumOutputCharacters)
                 {
@@ -1329,27 +1289,12 @@ public sealed class GitWorktreeService
 
             if (lines is not null && line.Length > 0) lines(line.ToString().Trim());
         }
-        catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
         {
             // The process was stopped: what was read is what there is.
         }
 
         return text.ToString();
-    }
-
-    private static void Kill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException)
-        {
-            // Already gone.
-        }
     }
 
     // Git ignores everything in a folder that holds this file, the file included: the worktrees inside a

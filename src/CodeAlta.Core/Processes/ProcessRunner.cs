@@ -27,6 +27,9 @@ public sealed record ProcessRunResult(ProcessRunStatus Status, int ExitCode, str
 {
     /// <summary>Gets whether the command ran to its end and exited with 0.</summary>
     public bool Succeeded => Status == ProcessRunStatus.Exited && ExitCode == 0;
+
+    /// <summary>Gets whether the command closed its input before all of it was written: it ended first, or it reads none.</summary>
+    public bool InputRefused { get; init; }
 }
 
 /// <summary>The end of a command and what was read of its outputs.</summary>
@@ -39,6 +42,9 @@ public sealed record ProcessRunResult<T>(ProcessRunStatus Status, int ExitCode, 
 {
     /// <summary>Gets whether the command ran to its end and exited with 0.</summary>
     public bool Succeeded => Status == ProcessRunStatus.Exited && ExitCode == 0;
+
+    /// <summary>Gets whether the command closed its input before all of it was written: it ended first, or it reads none.</summary>
+    public bool InputRefused { get; init; }
 }
 
 /// <summary>
@@ -79,7 +85,10 @@ public static class ProcessRunner
     public static async Task<ProcessRunResult> RunAsync(ProcessStartInfo startInfo, TimeSpan timeout, string? input, CancellationToken cancellationToken)
     {
         var result = await RunAsync(startInfo, timeout, input, static (process, token) => process.ReadAllTextAsync(token), cancellationToken).ConfigureAwait(false);
-        return new(result.Status, result.ExitCode, result.Output.StandardOutput ?? string.Empty, result.Output.StandardError ?? string.Empty, result.StartFailure);
+        return new(result.Status, result.ExitCode, result.Output.StandardOutput ?? string.Empty, result.Output.StandardError ?? string.Empty, result.StartFailure)
+        {
+            InputRefused = result.InputRefused,
+        };
     }
 
     /// <summary>Runs a command and returns what <paramref name="read"/> makes of its two outputs.</summary>
@@ -113,15 +122,16 @@ public static class ProcessRunner
             if (timeout != Timeout.InfiniteTimeSpan) stop.CancelAfter(timeout);
             using var reading = new CancellationTokenSource();
             Task<T>? output = null;
+            var refused = false;
             try
             {
                 // Whatever stops the command ends it at once: a write to an input it does not read, like the wait for
                 // an output it holds, ends only with it.
                 using var kill = stop.Token.UnsafeRegister(static state => Kill((Process)state!), process);
                 output = read(process, reading.Token);
-                if (input is not null) await WriteInputAsync(process, input, stop.Token).ConfigureAwait(false);
+                if (input is not null) refused = !await WriteInputAsync(process, input, stop.Token).ConfigureAwait(false);
                 var exit = await process.SafeHandle.WaitForExitAsync(stop.Token).ConfigureAwait(false);
-                return new(ProcessRunStatus.Exited, exit.ExitCode, await output.WaitAsync(stop.Token).ConfigureAwait(false), null);
+                return new(ProcessRunStatus.Exited, exit.ExitCode, await output.WaitAsync(stop.Token).ConfigureAwait(false), null) { InputRefused = refused };
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested && output is not null)
             {
@@ -129,7 +139,7 @@ public static class ProcessRunner
                 // What a command wrote before its time ran out still says why; a canceled caller wants nothing of it.
                 var written = await EndReadingAsync(output, reading, cancellationToken.IsCancellationRequested ? TimeSpan.Zero : OutputGrace).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                return new(ProcessRunStatus.TimedOut, -1, written, null);
+                return new(ProcessRunStatus.TimedOut, -1, written, null) { InputRefused = refused };
             }
             finally
             {
@@ -172,20 +182,25 @@ public static class ProcessRunner
         }
     }
 
-    private static async Task WriteInputAsync(Process process, string input, CancellationToken cancellationToken)
+    // False when the command closed its input before everything was written: its exit code and what it wrote say why.
+    private static async Task<bool> WriteInputAsync(Process process, string input, CancellationToken cancellationToken)
     {
         try
         {
-            await process.StandardInput.WriteAsync(input.AsMemory(), cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await process.StandardInput.WriteAsync(input.AsMemory(), cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                process.StandardInput.Close();
+            }
+
+            return true;
         }
         catch (IOException)
         {
-            // It ended before it read everything: its exit code and what it wrote say why.
-        }
-        finally
-        {
-            try { process.StandardInput.Close(); }
-            catch (IOException) { }
+            return false;
         }
     }
 
@@ -216,8 +231,12 @@ public static class ProcessRunner
         return default;
     }
 
-    private static void Kill(Process process)
+    /// <summary>Ends a process with the processes it started. One that ended is left alone.</summary>
+    /// <param name="process">The process.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="process"/> is null.</exception>
+    public static void Kill(Process process)
     {
+        ArgumentNullException.ThrowIfNull(process);
         try
         {
             if (!process.HasExited) process.Kill(entireProcessTree: true);

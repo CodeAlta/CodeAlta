@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using CodeAlta.Agent;
+using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Plugin.Git;
@@ -10,45 +11,21 @@ internal static class GitCommandLine
     public static async Task<GitCommandLineResult> RunAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan timeout, CancellationToken cancellationToken,
         AgentProcessEnvironment? environment = null)
     {
-        using var process = new Process
-        {
-            StartInfo = new ProcessStartInfo
-            {
-                FileName = fileName,
-                WorkingDirectory = workingDirectory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                // The desktop has no console to share: without this each command opens a console window,
-                // which takes the foreground from the application's own window.
-                CreateNoWindow = true,
-            },
-            EnableRaisingEvents = true,
-        };
+        var start = new ProcessStartInfo(fileName) { WorkingDirectory = workingDirectory };
         foreach (var argument in arguments)
         {
-            process.StartInfo.ArgumentList.Add(argument);
+            start.ArgumentList.Add(argument);
         }
 
         // The identity of the session the command is run for, such as the GitHub profile of its space.
-        environment?.ApplyTo(process.StartInfo.Environment);
-        process.Start();
-        using var timeoutCts = new CancellationTokenSource(timeout);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(linkedCts.Token);
-        var stderrTask = process.StandardError.ReadToEndAsync(linkedCts.Token);
-        try
+        environment?.ApplyTo(start.Environment);
+        var run = await ProcessRunner.RunAsync(start, timeout, cancellationToken).ConfigureAwait(false);
+        return run.Status switch
         {
-            await process.WaitForExitAsync(linkedCts.Token).ConfigureAwait(false);
-            var stdout = await stdoutTask.ConfigureAwait(false);
-            var stderr = await stderrTask.ConfigureAwait(false);
-            return new GitCommandLineResult(process.ExitCode, workingDirectory, stdout, stderr);
-        }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            TryKill(process);
-            return new GitCommandLineResult(-1, workingDirectory, string.Empty, fileName + " timed out.");
-        }
+            ProcessRunStatus.NotStarted => throw new InvalidOperationException(run.StartFailure),
+            ProcessRunStatus.TimedOut => new GitCommandLineResult(-1, workingDirectory, string.Empty, fileName + " timed out."),
+            _ => new GitCommandLineResult(run.ExitCode, workingDirectory, run.StandardOutput, run.StandardError),
+        };
     }
 
     /// <summary>Runs a located CLI with its leading arguments followed by <paramref name="arguments"/>.</summary>
@@ -154,20 +131,6 @@ internal static class GitCommandLine
         {
             log?.Warn(ex, $"'{commandLine}' could not be run.");
             return null;
-        }
-    }
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch
-        {
         }
     }
 }
