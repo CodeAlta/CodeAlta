@@ -48,6 +48,8 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
     private readonly ClaudeCodeLiveSessions _liveSessions;
     private readonly string _sessionId;
     private readonly object _gate = new();
+    // Held by the reader of the connection while it hands a message over: never taken while _gate is held.
+    private readonly Lock _handOver = new();
     private readonly SemaphoreSlim _turnGate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
 
@@ -1384,9 +1386,13 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
         }
         else
         {
-            // What the CLI wrote for the interrupted turn is not part of a later answer.
-            while (reader.TryRead(out _))
+            // What the CLI wrote for the interrupted turn is not part of a later answer. The result that ended the turn
+            // is among it: the reader of the connection hands it over before this can look.
+            lock (_handOver)
             {
+                while (reader.TryRead(out _))
+                {
+                }
             }
 
             ForgetOwnTurns();

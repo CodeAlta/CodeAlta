@@ -61,9 +61,19 @@ internal sealed partial class ClaudeCodeSession
 
         public void OnMessage(string type, JsonElement message)
         {
-            if (IsCurrent && session.OnMessage(type, message) is { } @event)
+            if (!IsCurrent)
             {
-                events.TryWrite(@event);
+                return;
+            }
+
+            // A message is handed over with what it changes in the state of the session: an interrupt that sees the
+            // turn ended by a result finds that result among the events it withdraws.
+            lock (session._handOver)
+            {
+                if (session.OnMessage(type, message) is { } @event)
+                {
+                    events.TryWrite(@event);
+                }
             }
         }
 
