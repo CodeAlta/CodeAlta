@@ -126,7 +126,7 @@ public sealed class CopilotManagedSettingsReader
         var host = CopilotDirectAuthUtilities.NormalizeGitHubHost(gitHubHost);
         var home = Directory.CreateDirectory(Path.Combine(_home, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(host))))).FullName;
 
-        // SDK 2.0.8 passes a replacement environment. Runtime 1.0.121 resolves both the token and the
+        // SDK 2.0.10 passes a replacement environment. Runtime 1.0.123 resolves both the token and the
         // server policy using COPILOT_GH_HOST; COPILOT_DEBUG_GITHUB_API_URL overrides even that origin.
         // Forward only system, transport and trust settings, never ambient auth or endpoint overrides.
         var environment = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)

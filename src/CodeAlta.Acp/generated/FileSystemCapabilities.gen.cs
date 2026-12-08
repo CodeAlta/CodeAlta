@@ -9,7 +9,7 @@ namespace CodeAlta.Acp;
 /// <summary>
 /// File system capabilities that a client may support.
 /// 
-/// See protocol docs: [FileSystem](https://agentclientprotocol.com/protocol/v1/draft/initialization#filesystem)
+/// See protocol docs: [FileSystem](https://agentclientprotocol.com/protocol/v1/draft/initialization#file-system)
 /// </summary>
 public sealed partial record FileSystemCapabilities
 {

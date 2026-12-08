@@ -7,26 +7,25 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
-/// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
-/// 
-/// An account or credential the agent has configured, such as a signed-in user
+/// An account or credential the Agent has configured, such as a signed-in user
 /// account or an API key.
 /// 
-/// All fields are display information only. Clients MUST NOT use them as stable
-/// account identifiers, and SHOULD NOT log them or send them elsewhere, such as to
-/// telemetry.
+/// All fields are for display only. Agents MUST NOT put secrets in any field.
+/// Clients MUST NOT use the fields as stable account identifiers.
+/// Clients SHOULD NOT log `name`, `email`, or `organization`, or send them
+/// elsewhere, such as to telemetry.
+/// 
+/// See protocol docs: [Accounts](https://agentclientprotocol.com/protocol/v1/draft/authentication#accounts)
 /// </summary>
 public sealed partial record AuthAccount
 {
-    /// <summary>Human-readable name for the account, suitable for display on its own, for example `Claude Max`, `OpenAI API key`, or `Vertex AI`.</summary>
+    /// <summary>Human-readable name for the account, for example `Claude Max`, `OpenAI API key`, or `Vertex AI`. Clients can show it on its own.</summary>
     [JsonPropertyName("label")]
     public string Label { get; set; } = string.Empty;
-    /// <summary>Whether the agent currently uses this account by default.  Several accounts MAY be active, for example one per provider.  Optional. Omitted and `null` are equivalent and mean the agent does not indicate whether this account is in effect.</summary>
+    /// <summary>Whether the Agent currently uses this account by default.  Several accounts can be active, for example one per provider.  Optional. Omitted and `null` are equivalent and mean the Agent does not say whether it uses this account.</summary>
     [JsonPropertyName("active")]
     public bool? Active { get; set; }
-    /// <summary>Short text shown with the label, such as the credential source, for example `API key helper`. MUST NOT contain credentials.  Optional. Omitted and `null` are equivalent and mean no description is reported.</summary>
+    /// <summary>Short description shown with the label, such as the credential source `API key helper`. Agents MUST NOT put credentials in this field.  Optional. Omitted and `null` are equivalent and mean no description is reported.</summary>
     [JsonPropertyName("description")]
     public string? Description { get; set; }
     /// <summary>Email address of the user.  Optional. Omitted and `null` are equivalent and mean no email is reported.</summary>

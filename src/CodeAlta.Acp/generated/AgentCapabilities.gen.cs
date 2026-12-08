@@ -34,6 +34,9 @@ public sealed partial record AgentCapabilities
     /// <summary>**UNSTABLE**  This capability is not part of the spec yet, and may be removed or changed at any point.  Provider configuration capabilities supported by the agent.  Optional. Omitted or `null` both mean the agent does not advertise support. Supplying `{}` means the agent supports provider configuration methods.</summary>
     [JsonPropertyName("providers")]
     public ProvidersCapabilities? Providers { get; set; }
+    /// <summary>**UNSTABLE**  This capability is not part of the spec yet, and may be removed or changed at any point.  Quota capabilities supported by the Agent.  Optional. Omitted and `null` are equivalent and mean the Agent does not advertise support. Supplying `{}` means the Agent supports the `quota/status` method and can send `quota/status_update` notifications.</summary>
+    [JsonPropertyName("quota")]
+    public QuotaCapabilities? Quota { get; set; }
     /// <summary>Session lifecycle and prompt capabilities advertised by the agent.</summary>
     [JsonPropertyName("sessionCapabilities")]
     public SessionCapabilities SessionCapabilities { get; set; } = default!;

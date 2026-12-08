@@ -16,7 +16,7 @@ namespace CodeAlta.Acp;
 /// Creates a new session based on the context of an existing one, allowing
 /// operations like generating summaries without affecting the original session's history.
 /// 
-/// Only available if the Agent supports the `session.fork` capability.
+/// Only available if the Agent supports the `sessionCapabilities.fork` capability.
 /// </summary>
 public sealed partial record ForkSessionRequest
 {
