@@ -7,8 +7,8 @@ using CodeAlta.Core.Processes;
 namespace CodeAlta.Tests;
 
 /// <summary>
-/// The reader of a redirected output of a process gives, on a thread of its own (as on Windows), what an asynchronous
-/// read of the stream gives elsewhere: the same lines, in order, the end, the errors, and cancellable waits.
+/// The reader of a redirected output of a process gives, on a thread of its own or asynchronously, what a read of the
+/// stream gives: the same lines, in order, the end, the errors; and waits that can be cancelled without losing a line.
 /// </summary>
 [TestClass]
 public sealed class ProcessOutputLineReaderTests
@@ -57,10 +57,12 @@ public sealed class ProcessOutputLineReaderTests
     }
 
     [TestMethod]
-    public async Task CancelledWait_ReturnsWhileTheThreadReads_AndLosesNoLine()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task CancelledWait_ReturnsWhileTheOutputIsRead_AndLosesNoLine(bool dedicatedThread)
     {
         var stream = new GatedStream();
-        using var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread: true);
+        using var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread);
         using var cancellation = new CancellationTokenSource();
         var waiting = reader.ReadLineAsync(cancellation.Token).AsTask();
 
@@ -74,10 +76,12 @@ public sealed class ProcessOutputLineReaderTests
     }
 
     [TestMethod]
-    public async Task ErrorOfARead_ComesAfterTheLinesReadBeforeIt()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ErrorOfARead_ComesAfterTheLinesReadBeforeIt(bool dedicatedThread)
     {
         var stream = new GatedStream();
-        using var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread: true);
+        using var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread);
         stream.Push("one\ntwo\n");
         stream.Fail(new IOException("The pipe broke."));
 
@@ -88,10 +92,12 @@ public sealed class ProcessOutputLineReaderTests
     }
 
     [TestMethod]
-    public async Task Dispose_EndsAWaitingRead_AfterTheLinesReadAlready()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Dispose_EndsAWaitingRead_AfterTheLinesReadAlready(bool dedicatedThread)
     {
         var stream = new GatedStream();
-        var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread: true);
+        var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread);
         stream.Push("kept\n");
         await stream.WaitForReadsAsync(2).WithinAsync(Hang);
 
