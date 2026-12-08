@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Processes;
 using CodeAlta.Fleet.Protocol.Api;
 
 namespace CodeAlta.Server.Hosting;
@@ -263,29 +264,27 @@ internal sealed class ServerDevTunnelCommands(string? executable = null) : IServ
     public async Task<DevTunnelCommandResult> RunAsync(IReadOnlyList<string> arguments, TimeSpan patience, Action<string>? output, bool capture, CancellationToken cancellationToken)
     {
         if (Executable is null) throw new InvalidOperationException("devtunnel is not installed for the service account.");
-        var start = new ProcessStartInfo(Executable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var start = new ProcessStartInfo(Executable);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("devtunnel did not start.");
-        process.StandardInput.Close();
-        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (patience != Timeout.InfiniteTimeSpan) waiting.CancelAfter(patience);
-        using var kill = waiting.Token.Register(() =>
+        var run = await ProcessRunner.RunAsync(start, patience, input: null, async (process, token) =>
         {
-            try { process.Kill(entireProcessTree: true); }
-            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-        });
-        var text = new StringBuilder();
-        async Task ReadAsync(StreamReader reader)
-        {
-            while (await reader.ReadLineAsync(waiting.Token).ConfigureAwait(false) is { } line)
+            var text = new StringBuilder();
+            // The lines of both outputs, in the order they are read.
+            await foreach (var line in process.ReadAllLinesAsync(token).ConfigureAwait(false))
             {
-                if (capture) lock (text) { if (text.Length < 65536) text.AppendLine(line); }
-                output?.Invoke(line);
+                if (capture && text.Length < 65536) text.AppendLine(line.Content);
+                output?.Invoke(line.Content);
             }
-        }
 
-        await Task.WhenAll(ReadAsync(process.StandardOutput), ReadAsync(process.StandardError), process.WaitForExitAsync(waiting.Token)).ConfigureAwait(false);
-        return new(process.ExitCode, text.ToString());
+            return text.ToString();
+        }, cancellationToken).ConfigureAwait(false);
+        return run.Status switch
+        {
+            ProcessRunStatus.NotStarted => throw new InvalidOperationException($"devtunnel did not start: {run.StartFailure}"),
+            // A command that did not end in time is told as one that was stopped.
+            ProcessRunStatus.TimedOut => throw new OperationCanceledException("devtunnel did not end in time."),
+            _ => new(run.ExitCode, run.Output ?? string.Empty),
+        };
     }
 
     private static string? Find()

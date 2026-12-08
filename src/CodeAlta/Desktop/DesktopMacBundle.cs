@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Desktop;
@@ -190,15 +191,12 @@ internal static class DesktopMacBundle
     {
         try
         {
-            var start = new ProcessStartInfo("/usr/bin/codesign") { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };
+            var start = new ProcessStartInfo("/usr/bin/codesign");
             foreach (var argument in new[] { "--force", "--sign", "-", bundle }) start.ArgumentList.Add(argument);
-            using var process = Process.Start(start);
-            if (process is null) return false;
-            var error = process.StandardError.ReadToEndAsync();
-            _ = process.StandardOutput.ReadToEndAsync();
-            if (!process.WaitForExit(TimeSpan.FromSeconds(60))) { process.Kill(); return false; }
-            if (process.ExitCode == 0) return true;
-            LogManager.GetLogger("CodeAlta.Desktop").Warn($"The bundle could not be signed: {error.Result.Trim()}");
+            var run = ProcessRunner.Run(start, TimeSpan.FromSeconds(60));
+            if (run.Succeeded) return true;
+            if (run.Status != ProcessRunStatus.TimedOut)
+                LogManager.GetLogger("CodeAlta.Desktop").Warn($"The bundle could not be signed: {run.StartFailure ?? run.StandardError.Trim()}");
             return false;
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)

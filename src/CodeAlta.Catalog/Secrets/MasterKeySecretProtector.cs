@@ -3,6 +3,7 @@ using CodeAlta.Agent.Runtime;
 using System.Security.Cryptography;
 using System.Text;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Catalog.Secrets;
 
@@ -277,46 +278,14 @@ public sealed class CommandSecretKeyStore : ISecretKeyStore
 
     private static (int Exit, string Output, string Error) Run(string command, IReadOnlyList<string> arguments, string? input)
     {
-        var start = new ProcessStartInfo(command)
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        var start = new ProcessStartInfo(command);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        Process process;
-        try
+        var run = ProcessRunner.Run(start, Timeout, input);
+        return run.Status switch
         {
-            process = Process.Start(start) ?? throw new SecretStoreUnavailableException($"{command} did not start.");
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            throw new SecretStoreUnavailableException($"{command} cannot be run: {exception.Message}", exception);
-        }
-
-        using (process)
-        {
-            var output = process.StandardOutput.ReadToEndAsync();
-            var error = process.StandardError.ReadToEndAsync();
-            try
-            {
-                if (input is not null) process.StandardInput.Write(input);
-                process.StandardInput.Close();
-            }
-            catch (IOException)
-            {
-                // It ended without reading: its exit code says why.
-            }
-
-            if (!process.WaitForExit(Timeout))
-            {
-                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-                throw new SecretStoreUnavailableException($"{command} did not answer within {Timeout.TotalSeconds:0} seconds: the store may be locked.");
-            }
-
-            return (process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
-        }
+            ProcessRunStatus.NotStarted => throw new SecretStoreUnavailableException($"{command} cannot be run: {run.StartFailure}"),
+            ProcessRunStatus.TimedOut => throw new SecretStoreUnavailableException($"{command} did not answer within {Timeout.TotalSeconds:0} seconds: the store may be locked."),
+            _ => (run.ExitCode, run.StandardOutput, run.StandardError),
+        };
     }
 }

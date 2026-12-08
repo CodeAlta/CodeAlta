@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Orchestration.Runtime;
@@ -100,11 +101,6 @@ public sealed class AttachedDocumentConverter
         {
             FileName = dotnet,
             WorkingDirectory = Path.GetDirectoryName(source) ?? Environment.CurrentDirectory,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            // A host without a console (the desktop) must not get a console window for the conversion.
-            CreateNoWindow = true,
         };
         foreach (var argument in new[] { "dnx", $"{PackageId}@{PackageVersion}", "--yes", "--", source, "--quiet", "--output", destination })
         {
@@ -147,36 +143,14 @@ public sealed class AttachedDocumentConverter
 
     private static async Task<int> RunAsync(ProcessStartInfo start, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("The converter did not start.");
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(timeout);
-        // Both outputs are read to their end, or a full pipe stops the tool; what it says is not used.
-        var output = process.StandardOutput.ReadToEndAsync(limit.Token);
-        var error = process.StandardError.ReadToEndAsync(limit.Token);
-        try
-        {
-            await process.WaitForExitAsync(limit.Token).ConfigureAwait(false);
-            await Task.WhenAll(output, error).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            throw new TimeoutException($"The conversion took longer than {timeout.TotalMinutes:0} minutes.");
-        }
-
-        if (process.ExitCode != 0 && error.IsCompletedSuccessfully && error.Result.Trim() is { Length: > 0 } message)
+        var run = await ProcessRunner.RunAsync(start, timeout, cancellationToken).ConfigureAwait(false);
+        if (run.Status == ProcessRunStatus.NotStarted) throw new InvalidOperationException($"The converter did not start: {run.StartFailure}");
+        if (run.Status == ProcessRunStatus.TimedOut) throw new TimeoutException($"The conversion took longer than {timeout.TotalMinutes:0} minutes.");
+        if (run.ExitCode != 0 && run.StandardError.Trim() is { Length: > 0 } message)
         {
             Warn($"MarkItDotNet: {(message.Length > 500 ? message[..500] : message)}");
         }
 
-        return process.ExitCode;
+        return run.ExitCode;
     }
 }

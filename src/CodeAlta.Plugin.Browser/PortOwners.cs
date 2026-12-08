@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using CodeAlta.Browser.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Plugin.Browser;
 
@@ -294,34 +295,16 @@ internal sealed class SystemPortOwners : IPortOwners
 
     private static async Task<string?> RunAsync(string program, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        var start = new ProcessStartInfo(program);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         try
         {
-            using var process = Process.Start(start);
-            if (process is null) return null;
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(Timeout);
-            var output = process.StandardOutput.ReadToEndAsync(limit.Token);
-            var errors = process.StandardError.ReadToEndAsync(limit.Token);
-            try
-            {
-                await process.WaitForExitAsync(limit.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { /* it ended */ }
-                if (cancellationToken.IsCancellationRequested) throw;
-                return null;
-            }
-
-            await errors.ConfigureAwait(false);
-            return await output.ConfigureAwait(false);
+            var run = await ProcessRunner.RunAsync(start, Timeout, cancellationToken).ConfigureAwait(false);
+            // The program is not there, or did not answer in time.
+            return run.Status == ProcessRunStatus.Exited ? run.StandardOutput : null;
         }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        catch (Exception exception) when (exception is InvalidOperationException or IOException)
         {
-            // The program is not there.
             return null;
         }
     }

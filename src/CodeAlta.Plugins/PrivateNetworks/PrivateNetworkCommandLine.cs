@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CodeAlta.Core.Processes;
 
 using CodeAlta.Plugins.Abstractions;
 
@@ -38,12 +39,9 @@ internal static class PrivateNetworkCommandLine
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
     internal static async Task<CommandLineResult> RunAsync(string path, IReadOnlyList<string> args, TimeSpan patience, CancellationToken cancellationToken)
     {
-        using var process = Process.Start(Info(path, args)) ?? throw new InvalidOperationException($"{Path.GetFileName(path)} did not start.");
-        var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
-        var errors = process.StandardError.ReadToEndAsync(CancellationToken.None);
-        var ended = await WaitAsync(process, patience, cancellationToken).ConfigureAwait(false);
-        var text = await output.ConfigureAwait(false) + await errors.ConfigureAwait(false);
-        return new(ended ? process.ExitCode : -1, text, !ended);
+        var run = await ProcessRunner.RunAsync(Info(path, args), patience, cancellationToken).ConfigureAwait(false);
+        if (run.Status == ProcessRunStatus.NotStarted) throw new InvalidOperationException($"{Path.GetFileName(path)} did not start: {run.StartFailure}");
+        return new(run.ExitCode, run.StandardOutput + run.StandardError, run.Status == ProcessRunStatus.TimedOut);
     }
 
     /// <summary>How a command starts: its output and its errors redirected, without a window.</summary>
@@ -52,25 +50,5 @@ internal static class PrivateNetworkCommandLine
         var info = new ProcessStartInfo(path) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
         foreach (var arg in args) info.ArgumentList.Add(arg);
         return info;
-    }
-
-    // Waits for the end of a process; one that does not end in time is killed. A cancellation of the caller is thrown again.
-    private static async Task<bool> WaitAsync(Process process, TimeSpan patience, CancellationToken cancellationToken)
-    {
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        wait.CancelAfter(patience);
-        try
-        {
-            await process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-
-            if (cancellationToken.IsCancellationRequested) throw;
-            return false;
-        }
     }
 }

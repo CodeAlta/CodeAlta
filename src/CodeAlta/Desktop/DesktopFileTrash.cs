@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop;
 
@@ -78,7 +79,7 @@ internal sealed class DesktopFileTrash : IDesktopFileTrash
     // Without a shell: the path is one argument, whatever it holds.
     private static async Task<bool> RunAsync(string command, string fullPath, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(command) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var start = new ProcessStartInfo(command);
         if (OperatingSystem.IsLinux())
         {
             start.ArgumentList.Add("trash");
@@ -86,23 +87,9 @@ internal sealed class DesktopFileTrash : IDesktopFileTrash
         }
 
         start.ArgumentList.Add(fullPath);
-        using var process = Process.Start(start);
-        if (process is null) return false;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(CommandTimeout);
-        try
-        {
-            // What the command prints is read so that it never waits on a full pipe.
-            await Task.WhenAll(process.StandardOutput.ReadToEndAsync(timeout.Token), process.StandardError.ReadToEndAsync(timeout.Token)).ConfigureAwait(false);
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            return process.ExitCode == 0;
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); } catch (Exception exception) when (exception is InvalidOperationException or Win32Exception) { /* Already gone. */ }
-            cancellationToken.ThrowIfCancellationRequested();
-            return false;
-        }
+        var run = await ProcessRunner.RunAsync(start, CommandTimeout, cancellationToken).ConfigureAwait(false);
+        if (run.Status == ProcessRunStatus.NotStarted) throw new Win32Exception(run.StartFailure);
+        return run.Succeeded;
     }
 
     // The shell may show a window (a file too large for the bin): it runs on a thread of its own, as the shell expects.

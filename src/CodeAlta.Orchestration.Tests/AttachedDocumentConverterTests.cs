@@ -13,8 +13,6 @@ public sealed class AttachedDocumentConverterTests
         Assert.AreEqual("/sdk/dotnet", start.FileName);
         CollectionAssert.AreEqual(new[] { "dnx", "ElBruno.MarkItDotNet.Cli@0.9.2", "--yes", "--", "/attachments/plan.docx", "--quiet", "--output", "/attachments/plan.docx.md.tmp" },
             start.ArgumentList.ToArray());
-        Assert.IsFalse(start.UseShellExecute);
-        Assert.IsTrue(start.CreateNoWindow);
         Assert.AreEqual("1", start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"]);
     }
 

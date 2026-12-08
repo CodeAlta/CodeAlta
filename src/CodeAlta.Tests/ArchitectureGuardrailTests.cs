@@ -75,41 +75,26 @@ public sealed class ArchitectureGuardrailTests
     // command whose result is waited for) and leaves this list, which only shrinks: nothing is added to it.
     private static readonly string[] ProcessStartsNotYetMoved =
     [
-        "CodeAlta.Acp/AcpInstaller.cs",
         "CodeAlta.Acp/AcpProcess.cs",
-        "CodeAlta.Agent.Claude/ClaudeCodeCliVersion.cs",
-        "CodeAlta.Agent.Claude/ClaudeCodeCloud.cs",
         "CodeAlta.Agent.Claude/ClaudeCodeTransport.cs",
         "CodeAlta.Agent.OpenAI/Codex/CodexAccountUsage.cs",
-        "CodeAlta.Agent/AntigravityAccountUsage.cs",
         "CodeAlta.Agent/Runtime/Tools/AgentBuiltInToolFactory.cs",
         "CodeAlta.Artifacts/ArtifactBrowserServer.cs",
         "CodeAlta.Browser/Launch/BrowserProcess.cs",
-        "CodeAlta.Catalog/Secrets/MasterKeySecretProtector.cs",
-        "CodeAlta.CodexAppServer.Generator/CodexSchemaSource.cs",
         "CodeAlta.CodexAppServer/CodexAppServerProcess.cs",
         "CodeAlta.Core/Power/SleepAssertion.cs",
-        "CodeAlta.Credentials/VaultCommandRunner.cs",
-        "CodeAlta.Fleet.Update/Service/ServiceEnvironment.cs",
         "CodeAlta.Fleet.Update/UpdateProcesses.cs",
-        "CodeAlta.ModelServers/Hardware/HardwareProbe.cs",
-        "CodeAlta.ModelServers/LlamaCpp/LlamaBuilds.cs",
         "CodeAlta.ModelServers/Servers/ServerSupervisor.cs",
         "CodeAlta.NativeEngines/WorkerProcess.cs",
         "CodeAlta.Node/NodeProviderCommands.cs",
         "CodeAlta.Node/NodeSignIns.Cli.cs",
         "CodeAlta.Orchestration/Jobs/ShellCommandProcess.cs",
-        "CodeAlta.Orchestration/Runtime/AttachedDocumentConverter.cs",
         "CodeAlta.Plugin.ArtifactDrives/ArtifactDrivesPlugin.cs",
-        "CodeAlta.Plugin.Browser/PortOwners.cs",
-        "CodeAlta.Plugin.Jira/JiraCli.cs",
         "CodeAlta.Plugin.Mcp/McpOAuthOptions.cs",
         "CodeAlta.Plugins/PluginBuildService.cs",
         "CodeAlta.Plugins/PrivateNetworks/DevTunnelNetwork.cs",
         "CodeAlta.Plugins/PrivateNetworks/PrivateNetworkCommandLine.cs",
-        "CodeAlta.Sandbox/Mxc/LinuxNetworkNamespaces.cs",
         "CodeAlta.Sandbox/Worker/SandboxWorker.cs",
-        "CodeAlta.Server/Hosting/ServerDevTunnel.cs",
         "CodeAlta.Tui/App/ProviderFrontendCoordinator.cs",
         "CodeAlta.Tui/Plugins/Git/GitIssuePromptAttachment.cs",
         "CodeAlta.Tui/Plugins/Mcp/McpServersDialog.cs",
@@ -119,17 +104,13 @@ public sealed class ArchitectureGuardrailTests
         "CodeAlta/Desktop/DesktopFileTrash.cs",
         "CodeAlta/Desktop/DesktopLinkOpener.cs",
         "CodeAlta/Desktop/DesktopLinks.cs",
-        "CodeAlta/Desktop/DesktopMacBundle.cs",
         "CodeAlta/Desktop/DesktopStartupFailure.cs",
         "CodeAlta/Desktop/DesktopTerminalStart.cs",
         "CodeAlta/Desktop/DesktopUpdateInstaller.cs",
         "CodeAlta/Desktop/ExternalEditors.cs",
-        "CodeAlta/Desktop/Fleet/MachineSetup/LocalServerSetup.cs",
         "CodeAlta/Desktop/Fleet/MachineSetup/SshRunner.cs",
-        "CodeAlta/Desktop/Fleet/PersonName.cs",
         "CodeAlta/Desktop/Rpc/AppUpdateRpc.cs",
         "CodeAlta/Desktop/Rpc/ProviderLoginRpc.cs",
-        "CodeAlta/Desktop/Spaces/SpaceIdentityChecks.cs",
     ];
 
     [TestMethod]
@@ -145,8 +126,9 @@ public sealed class ArchitectureGuardrailTests
             .Where(static path => !path.Split('/')[0].EndsWith(".Tests", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Benchmarks/", StringComparison.Ordinal)
                 && !path.StartsWith("CodeAlta.Evals/", StringComparison.Ordinal) && !path.StartsWith("TestSupport/", StringComparison.Ordinal)
                 && !path.StartsWith("prototypes/", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Tests.", StringComparison.Ordinal))
-            // The scripts of a skill are programs of their own, which reference nothing of CodeAlta.
-            .Where(static path => !path.StartsWith("CodeAlta.Core/Processes/", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Catalog/BuiltinSkills/", StringComparison.Ordinal))
+            // The scripts of a skill and the generators of protocol types are programs of their own, run by a developer.
+            .Where(static path => !path.StartsWith("CodeAlta.Core/Processes/", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Catalog/BuiltinSkills/", StringComparison.Ordinal)
+                && !path.Split('/')[0].EndsWith(".Generator", StringComparison.Ordinal))
             .Where(path => start.IsMatch(File.ReadAllText(Path.Combine(sourceRoot, path))))
             .ToArray();
 

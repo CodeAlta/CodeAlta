@@ -9,6 +9,7 @@ using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Secrets;
+using CodeAlta.Core.Processes;
 using CodeAlta.Plugin.Jira;
 
 namespace CodeAlta.Desktop.Spaces;
@@ -341,43 +342,19 @@ internal sealed partial class SpaceIdentityChecks : IDisposable
         {
             FileName = fileName,
             WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         environment.ApplyTo(start.Environment);
         // A tool never waits for a prompt it could ask.
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
         start.Environment["GH_PROMPT_DISABLED"] = "1";
-        using var process = new Process { StartInfo = start };
-        try
+        var run = await ProcessRunner.RunAsync(start, ToolPatience, cancellationToken).ConfigureAwait(false);
+        return run.Status switch
         {
-            if (!process.Start()) return new(-1, string.Empty, string.Empty);
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
-        {
-            return new(-1, string.Empty, string.Empty);
-        }
-
-        process.StandardInput.Close();
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(ToolPatience);
-        try
-        {
-            var output = process.StandardOutput.ReadToEndAsync(limit.Token);
-            var error = process.StandardError.ReadToEndAsync(limit.Token);
-            await process.WaitForExitAsync(limit.Token).ConfigureAwait(false);
-            return new(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            try { process.Kill(entireProcessTree: true); }
-            catch (Exception exception) when (exception is InvalidOperationException or Win32Exception) { }
-            return new(124, string.Empty, fileName + " did not answer in time.");
-        }
+            ProcessRunStatus.NotStarted => new(-1, string.Empty, string.Empty),
+            ProcessRunStatus.TimedOut => new(124, string.Empty, fileName + " did not answer in time."),
+            _ => new(run.ExitCode, run.StandardOutput, run.StandardError),
+        };
     }
 
     // A check command in the shell of shell_command, started in the folder of the user, nothing on its input, its two

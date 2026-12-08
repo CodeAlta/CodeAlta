@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Acp;
 
@@ -137,25 +138,21 @@ public sealed class AcpInstaller : IDisposable
 
         var tarCommand = AcpCommandLocator.FindCommandPath("tar")
             ?? throw new InvalidOperationException("Extracting ACP binary archives requires 'tar' to be available on PATH.");
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = tarCommand,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        var startInfo = new ProcessStartInfo(tarCommand);
         startInfo.ArgumentList.Add("-xf");
         startInfo.ArgumentList.Add(archivePath);
         startInfo.ArgumentList.Add("-C");
         startInfo.ArgumentList.Add(destinationDirectory);
 
-        using var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException($"Failed to start archive extractor '{tarCommand}'.");
-        process.WaitForExit();
-        if (process.ExitCode != 0)
+        var run = ProcessRunner.Run(startInfo, Timeout.InfiniteTimeSpan);
+        if (run.Status == ProcessRunStatus.NotStarted)
         {
-            var error = process.StandardError.ReadToEnd().Trim();
+            throw new InvalidOperationException($"Failed to start archive extractor '{tarCommand}': {run.StartFailure}");
+        }
+
+        if (run.ExitCode != 0)
+        {
+            var error = run.StandardError.Trim();
             throw new InvalidOperationException(
                 string.IsNullOrWhiteSpace(error)
                     ? $"Failed to extract archive '{archivePath}'."

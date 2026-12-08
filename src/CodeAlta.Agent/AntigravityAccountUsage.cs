@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Agent;
 
@@ -332,11 +333,6 @@ public static class AntigravityAccountUsage
         var workingDirectory = usageHome ?? (string.IsNullOrWhiteSpace(home) ? Environment.CurrentDirectory : home);
         var start = new ProcessStartInfo(executable)
         {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             WorkingDirectory = workingDirectory,
         };
         if (environmentVariables is { Count: > 0 })
@@ -364,52 +360,37 @@ public static class AntigravityAccountUsage
             start.ArgumentList.Add(argument);
         }
 
-        using var process = new Process { StartInfo = start };
-        try
+        var promptedForSignIn = false;
+        var run = await ProcessRunner.RunAsync(start, Timeout, input: null, async (process, token) =>
         {
-            process.Start();
-        }
-        catch (Win32Exception)
+            var written = process.StandardOutput.ReadToEndAsync(token);
+            var errors = new System.Text.StringBuilder();
+            while (await process.StandardError.ReadLineAsync(token).ConfigureAwait(false) is { } line)
+            {
+                if (errors.Length > 0)
+                {
+                    errors.Append('\n');
+                }
+
+                errors.Append(line);
+                if (LooksSignedOut(line))
+                {
+                    // It waits for an answer nobody gives.
+                    promptedForSignIn = true;
+                    ProcessRunner.Kill(process);
+                    break;
+                }
+            }
+
+            return (Output: await written.ConfigureAwait(false), Error: errors.ToString());
+        }, cancellationToken).ConfigureAwait(false);
+        if (run.Status == ProcessRunStatus.NotStarted)
         {
             return AgentSubscriptionUsageReading.NoTool;
         }
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(Timeout);
-        string output;
-        string error;
-        var promptedForSignIn = false;
-        try
+        if (run.Status == ProcessRunStatus.TimedOut)
         {
-            process.StandardInput.Close();
-            var errorBuilder = new System.Text.StringBuilder();
-            var errorTask = Task.Run(async () =>
-            {
-                while (await process.StandardError.ReadLineAsync(timeout.Token).ConfigureAwait(false) is { } line)
-                {
-                    if (errorBuilder.Length > 0)
-                    {
-                        errorBuilder.Append('\n');
-                    }
-
-                    errorBuilder.Append(line);
-                    if (LooksSignedOut(line))
-                    {
-                        promptedForSignIn = true;
-                        Stop(process);
-                        break;
-                    }
-                }
-            }, CancellationToken.None);
-            output = await process.StandardOutput.ReadToEndAsync(timeout.Token).ConfigureAwait(false);
-            await errorTask.ConfigureAwait(false);
-            error = errorBuilder.ToString();
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            Stop(process);
-            cancellationToken.ThrowIfCancellationRequested();
             if (promptedForSignIn)
             {
                 return AgentSubscriptionUsageReading.NotSignedIn;
@@ -418,13 +399,15 @@ public static class AntigravityAccountUsage
             throw new InvalidOperationException($"The Antigravity CLI at '{executable}' did not answer.");
         }
 
+        var (output, error) = run.Output;
+
         if (promptedForSignIn && !output.Contains("\"groups\"", StringComparison.Ordinal))
         {
             return AgentSubscriptionUsageReading.NotSignedIn;
         }
 
         return Parse(output, error, DateTimeOffset.UtcNow)
-            ?? throw new InvalidOperationException($"The Antigravity CLI at '{executable}' did not answer with its usage (exit code {process.ExitCode}).");
+            ?? throw new InvalidOperationException($"The Antigravity CLI at '{executable}' did not answer with its usage (exit code {run.ExitCode}).");
     }
 
     /// <summary>
@@ -517,16 +500,4 @@ public static class AntigravityAccountUsage
         => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())
             ? value.GetString()!.Trim()
             : null;
-
-    private static void Stop(Process process)
-    {
-        try
-        {
-            process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException)
-        {
-            // It ended by itself.
-        }
-    }
 }

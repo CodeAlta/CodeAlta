@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Sandbox.Mxc;
 
@@ -26,19 +27,12 @@ internal static class LinuxNetworkNamespaces
         string error;
         try
         {
-            var start = new ProcessStartInfo(unshare) { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
+            var start = new ProcessStartInfo(unshare);
             foreach (var argument in ProbeArguments) start.ArgumentList.Add(argument);
-            using var process = Process.Start(start);
-            if (process is null) return Refused(RealPath(unshare), null);
-            var read = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(ProbeTime))
-            {
-                process.Kill(entireProcessTree: true);
-                return Refused(RealPath(unshare), $"no answer in {ProbeTime.TotalSeconds:0} s");
-            }
-
-            if (process.ExitCode == 0) return null;
-            error = read.Wait(ProbeTime) ? read.Result.Trim() : "";
+            var run = ProcessRunner.Run(start, ProbeTime);
+            if (run.Status == ProcessRunStatus.TimedOut) return Refused(RealPath(unshare), $"no answer in {ProbeTime.TotalSeconds:0} s");
+            if (run.Succeeded) return null;
+            error = run.Status == ProcessRunStatus.NotStarted ? run.StartFailure ?? "" : run.StandardError.Trim();
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {

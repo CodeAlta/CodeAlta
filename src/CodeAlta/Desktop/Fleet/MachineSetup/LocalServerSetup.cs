@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop.Fleet.MachineSetup;
 
@@ -56,39 +57,15 @@ internal sealed class SystemProcesses : ILocalProcesses
     {
         var start = new ProcessStartInfo(executable)
         {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         start.Environment["DOTNET_NOLOGO"] = "1";
-        Process process;
-        try
-        {
-            process = Process.Start(start) ?? throw new InvalidOperationException($"{executable} did not start.");
-        }
-        catch (System.ComponentModel.Win32Exception exception)
-        {
-            return new SshResult(127, "", $"{executable} could not start: {exception.Message}");
-        }
-
-        using (process)
-        {
-            var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var error = process.StandardError.ReadToEndAsync(cancellationToken);
-            try
-            {
-                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-                throw;
-            }
-
-            return new SshResult(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
-        }
+        var run = await ProcessRunner.RunAsync(start, Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        return run.Status == ProcessRunStatus.NotStarted
+            ? new SshResult(127, "", $"{executable} could not start: {run.StartFailure}")
+            : new SshResult(run.ExitCode, run.StandardOutput, run.StandardError);
     }
 
     /// <inheritdoc />

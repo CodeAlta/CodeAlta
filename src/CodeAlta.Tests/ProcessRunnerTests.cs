@@ -25,6 +25,30 @@ public sealed class ProcessRunnerTests
     }
 
     [TestMethod]
+    public async Task Run_StartsACommandWithoutAShellOrAWindow_AndWithNoHandleOfThisProcess()
+    {
+        // A host without a console (the desktop) must not get a console window for each command it runs.
+        var start = Shell("echo written", "echo written");
+        start.CreateNoWindow = false;
+
+        Assert.IsTrue((await ProcessRunner.RunAsync(start, TestTime.Seconds(30), default)).Succeeded);
+
+        Assert.IsFalse(start.UseShellExecute);
+        Assert.IsTrue(start.CreateNoWindow);
+        Assert.IsEmpty(start.InheritedHandles!);
+        Assert.IsNull(start.StandardInputHandle, "The null device given as input is closed once the command has it.");
+    }
+
+    [TestMethod]
+    public void Run_BlocksUntilTheCommandEnded()
+    {
+        var result = ProcessRunner.Run(new ProcessStartInfo("sort"), TestTime.Seconds(30), "second\nfirst\n");
+
+        Assert.IsTrue(result.Succeeded, result.StandardError);
+        CollectionAssert.AreEqual(new[] { "first", "second" }, result.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    [TestMethod]
     public async Task Run_GivesACommandNothingToRead()
     {
         // `sort` reads its input to the end: with the input of this process it would wait for it.

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Plugin.Jira;
 
@@ -165,44 +166,19 @@ internal sealed class JiraCli : IJiraCli, IDisposable
         {
             FileName = path,
             WorkingDirectory = _cacheDirectory is { } directory && Directory.Exists(directory) ? directory : Environment.CurrentDirectory,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             StandardOutputEncoding = System.Text.Encoding.UTF8,
             StandardErrorEncoding = System.Text.Encoding.UTF8,
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         // The CLI draws colors and marks for a terminal: plain text is what is read here.
         start.Environment["NO_COLOR"] = "1";
-        using var process = new Process { StartInfo = start };
-        try
+        var run = await ProcessRunner.RunAsync(start, timeout, input, cancellationToken).ConfigureAwait(false);
+        return run.Status switch
         {
-            if (!process.Start()) return new(127, string.Empty, "The Atlassian CLI could not be started.");
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            return new(127, string.Empty, "The Atlassian CLI could not be started.");
-        }
-
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(timeout);
-        try
-        {
-            var output = process.StandardOutput.ReadToEndAsync(limit.Token);
-            var error = process.StandardError.ReadToEndAsync(limit.Token);
-            if (input is not null) await process.StandardInput.WriteAsync(input.AsMemory(), limit.Token).ConfigureAwait(false);
-            process.StandardInput.Close();
-            await process.WaitForExitAsync(limit.Token).ConfigureAwait(false);
-            return new(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); } catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-            cancellationToken.ThrowIfCancellationRequested();
-            return new(-1, string.Empty, "The Atlassian CLI did not answer in time.");
-        }
+            ProcessRunStatus.NotStarted => new(127, string.Empty, "The Atlassian CLI could not be started."),
+            ProcessRunStatus.TimedOut => new(-1, string.Empty, "The Atlassian CLI did not answer in time."),
+            _ => new(run.ExitCode, run.StandardOutput, run.StandardError),
+        };
     }
 
     /// <inheritdoc />

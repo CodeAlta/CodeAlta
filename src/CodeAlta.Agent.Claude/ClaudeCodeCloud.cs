@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Agent.Claude;
 
@@ -215,11 +216,6 @@ internal static partial class ClaudeCodeCloud
         var startInfo = new ProcessStartInfo
         {
             FileName = launch.FileName,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
@@ -232,50 +228,9 @@ internal static partial class ClaudeCodeCloud
             else startInfo.Environment[name] = value;
         }
 
-        Process process;
-        try
-        {
-            process = Process.Start(startInfo) ?? throw new InvalidOperationException($"Claude Code could not be started from '{launch.FileName}'.");
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
-        {
-            throw new InvalidOperationException($"Claude Code could not be started from '{launch.FileName}': {ex.Message}", ex);
-        }
-
-        using (process)
-        {
-            var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
-            var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
-            // The time limit covers the whole run, the writing of its input included: a CLI that does not read is ended too.
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(timeout);
-            var timedOut = false;
-            try
-            {
-                try
-                {
-                    if (input is not null) await process.StandardInput.WriteAsync(input.AsMemory(), limit.Token).ConfigureAwait(false);
-                    process.StandardInput.Close();
-                }
-                catch (IOException)
-                {
-                    // It ended before it read its input: what it wrote says why.
-                }
-
-                await process.WaitForExitAsync(limit.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                timedOut = !cancellationToken.IsCancellationRequested;
-                try { process.Kill(entireProcessTree: true); }
-                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
-                if (!timedOut) throw;
-            }
-
-            var written = await output.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
-            var errors = await error.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
-            return new ClaudeCodeCommandResult(timedOut ? null : process.ExitCode, written, errors);
-        }
+        var run = await ProcessRunner.RunAsync(startInfo, timeout, input, cancellationToken).ConfigureAwait(false);
+        if (run.Status == ProcessRunStatus.NotStarted) throw new InvalidOperationException($"Claude Code could not be started from '{launch.FileName}': {run.StartFailure}");
+        return new ClaudeCodeCommandResult(run.Status == ProcessRunStatus.TimedOut ? null : run.ExitCode, run.StandardOutput, run.StandardError);
     }
 
     /// <summary>How long a send may take.</summary>

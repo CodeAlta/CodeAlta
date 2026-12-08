@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.ModelServers.Hardware;
 
@@ -428,29 +429,14 @@ public sealed partial class HardwareProbe
     /// <returns>Its output, or null when it is missing, fails or does not answer in time.</returns>
     public static async Task<string?> RunProgramAsync(string fileName, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(fileName) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        var start = new ProcessStartInfo(fileName);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(ToolTimeout);
         try
         {
-            using var process = Process.Start(start);
-            if (process is null) return null;
-            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            _ = process.StandardError.ReadToEndAsync(timeout.Token);
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-                return null;
-            }
-
-            return process.ExitCode == 0 ? await output.ConfigureAwait(false) : null;
+            var run = await ProcessRunner.RunAsync(start, ToolTimeout, cancellationToken).ConfigureAwait(false);
+            return run.Succeeded ? run.StandardOutput : null;
         }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException or IOException)
         {
             return null;
         }

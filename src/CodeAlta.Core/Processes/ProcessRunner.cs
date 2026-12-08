@@ -91,6 +91,25 @@ public static class ProcessRunner
         };
     }
 
+    /// <summary>Runs a command with nothing on its input, for a caller that cannot wait asynchronously: it blocks its thread until the command ended.</summary>
+    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; <see cref="RunAsync{T}"/> says what is set on it.</param>
+    /// <param name="timeout">How long the command and its outputs may take; <see cref="Timeout.InfiniteTimeSpan"/> for no limit.</param>
+    /// <returns>How the command ended and what it wrote.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> is null.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program.</exception>
+    public static ProcessRunResult Run(ProcessStartInfo startInfo, TimeSpan timeout) => Run(startInfo, timeout, input: null);
+
+    /// <summary>Runs a command, for a caller that cannot wait asynchronously: it blocks its thread until the command ended.</summary>
+    /// <param name="startInfo">The program, its arguments, folder, environment and encodings; <see cref="RunAsync{T}"/> says what is set on it.</param>
+    /// <param name="timeout">How long the command and its outputs may take; <see cref="Timeout.InfiniteTimeSpan"/> for no limit.</param>
+    /// <param name="input">What the command reads on its input, which is closed after it; null for nothing.</param>
+    /// <returns>How the command ended and what it wrote.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> is null.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program.</exception>
+    public static ProcessRunResult Run(ProcessStartInfo startInfo, TimeSpan timeout, string? input)
+        // Nothing in the run goes back to the context of the caller: waiting here cannot block it.
+        => RunAsync(startInfo, timeout, input, CancellationToken.None).GetAwaiter().GetResult();
+
     /// <summary>Runs a command and returns what <paramref name="read"/> makes of its two outputs.</summary>
     /// <typeparam name="T">What the reader of the outputs gives.</typeparam>
     /// <param name="startInfo">

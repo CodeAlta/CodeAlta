@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Credentials;
 
@@ -142,11 +143,6 @@ public sealed class VaultCommandRunner
 
         var start = new ProcessStartInfo(program)
         {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
             WorkingDirectory = _workingDirectory,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
@@ -159,90 +155,55 @@ public sealed class VaultCommandRunner
             foreach (var (name, value) in environment) start.Environment[name] = value;
         }
 
-        using var process = Process.Start(start) ?? throw new Win32Exception($"{Path.GetFileName(program)} did not start.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(options.Timeout);
-        // Whatever stops it (its time, the caller) ends the program at once, in every step after its start: a write to an input it
-        // does not read blocks on a full pipe, and only the end of the program unblocks it.
-        using var stop = timeout.Token.UnsafeRegister(static state => Kill((Process)state!), process);
-        var output = ReadBoundedAsync(process.StandardOutput.BaseStream, options.MaximumOutput, timeout.Token);
-        var error = ReadBoundedAsync(process.StandardError.BaseStream, 64 * 1024, timeout.Token);
+        // What was read is zeroed here whenever it is not handed to the caller.
+        byte[] output = [], error = [];
         try
         {
-            try
+            var run = await ProcessRunner.RunAsync(start, options.Timeout, options.Input, async (process, token) =>
             {
-                if (options.Input is not null) await process.StandardInput.WriteAsync(options.Input.AsMemory(), timeout.Token).ConfigureAwait(false);
-                process.StandardInput.Close();
-            }
-            catch (Exception exception) when (exception is IOException or ObjectDisposedException)
-            {
-                // It ended without reading (or was ended): its exit code, or the token, says why.
-            }
-
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            var bytes = await output.ConfigureAwait(false);
-            var errorBytes = await error.ConfigureAwait(false);
-            return new VaultCommandResult(process.ExitCode, bytes, Encoding.UTF8.GetString(errorBytes), TimedOut: false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            Kill(process);
-            await DrainAsync(output, error).ConfigureAwait(false);
+                var outputs = ReadBoundedAsync(process.StandardOutput.BaseStream, options.MaximumOutput, token);
+                var errors = ReadBoundedAsync(process.StandardError.BaseStream, 64 * 1024, token);
+                // Each is kept as soon as it is read, whatever stops the other.
+                try { output = await outputs.ConfigureAwait(false); }
+                finally { error = await errors.ConfigureAwait(false); }
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+            if (run.Status == ProcessRunStatus.NotStarted) throw new Win32Exception(run.StartFailure);
+            if (run.Status == ProcessRunStatus.Exited) return new VaultCommandResult(run.ExitCode, output, Encoding.UTF8.GetString(error), TimedOut: false);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(output);
             return new VaultCommandResult(-1, [], $"{Path.GetFileName(program)} did not answer within {options.Timeout.TotalSeconds:0} seconds.", TimedOut: true);
         }
         catch (OperationCanceledException)
         {
-            Kill(process);
-            await DrainAsync(output, error).ConfigureAwait(false);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(output);
             throw;
         }
     }
 
-    // The readers of a program that was stopped end with it: what they read is dropped, and nothing they throw is left unobserved.
-    private static async Task DrainAsync(Task<byte[]> output, Task<byte[]> error)
-    {
-        foreach (var reader in new[] { output, error })
-        {
-            try
-            {
-                System.Security.Cryptography.CryptographicOperations.ZeroMemory(await reader.ConfigureAwait(false));
-            }
-            catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException)
-            {
-                // Stopped with the program.
-            }
-        }
-    }
-
-    private static void Kill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
-        {
-            // It ended meanwhile.
-        }
-    }
 
     private static async Task<byte[]> ReadBoundedAsync(Stream stream, int maximum, CancellationToken cancellationToken)
     {
         using var buffer = new MemoryStream();
         var chunk = new byte[16 * 1024];
-        int read;
-        while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+        try
         {
-            // What goes beyond the bound is read and dropped, so that the program is not blocked on a full pipe.
-            var room = maximum - (int)buffer.Length;
-            if (room > 0) buffer.Write(chunk, 0, Math.Min(room, read));
-        }
+            int read;
+            while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                // What goes beyond the bound is read and dropped, so that the program is not blocked on a full pipe.
+                var room = maximum - (int)buffer.Length;
+                if (room > 0) buffer.Write(chunk, 0, Math.Min(room, read));
+            }
 
-        System.Security.Cryptography.CryptographicOperations.ZeroMemory(chunk);
-        var all = buffer.ToArray();
-        // The caller zeroes what it is given: the copy the stream holds is not left behind it.
-        if (buffer.TryGetBuffer(out var held)) System.Security.Cryptography.CryptographicOperations.ZeroMemory(held.Array);
-        return all;
+            // The caller zeroes what it is given.
+            return buffer.ToArray();
+        }
+        finally
+        {
+            // Nothing else read is left behind, also when the program is stopped: neither the last piece nor the copy the stream holds.
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(chunk);
+            if (buffer.TryGetBuffer(out var held)) System.Security.Cryptography.CryptographicOperations.ZeroMemory(held.Array);
+        }
     }
 
     private static IEnumerable<string> SearchFolders()
