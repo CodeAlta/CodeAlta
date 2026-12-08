@@ -349,13 +349,7 @@ internal sealed class GitIssuePromptAttachment : IAsyncDisposable
             return;
         }
 
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch
-        {
-        }
+        CodeAlta.Core.Processes.ProcessLauncher.TryOpen(url);
     }
 
     private void TryDispatchToHost(Action action)

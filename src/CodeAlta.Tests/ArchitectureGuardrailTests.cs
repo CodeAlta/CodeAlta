@@ -71,35 +71,20 @@ public sealed class ArchitectureGuardrailTests
         Assert.IsEmpty(offenders, "These files call a turn executor directly, outside the boundary of confidential sessions: " + string.Join(", ", offenders));
     }
 
-    // The files that still start a process by themselves. Each one moves to CodeAlta.Core/Processes (ProcessRunner for a
-    // command whose result is waited for) and leaves this list, which only shrinks: nothing is added to it.
-    private static readonly string[] ProcessStartsNotYetMoved =
+    // The files that start a process by themselves, each for a reason CodeAlta.Core/Processes does not cover. Nothing
+    // is added to it without one.
+    private static readonly string[] ProcessStartsOfTheirOwn =
     [
-        "CodeAlta.Artifacts/ArtifactBrowserServer.cs",
-        "CodeAlta.Plugin.ArtifactDrives/ArtifactDrivesPlugin.cs",
-        "CodeAlta.Plugin.Mcp/McpOAuthOptions.cs",
-        "CodeAlta.Tui/App/ProviderFrontendCoordinator.cs",
-        "CodeAlta.Tui/Plugins/Git/GitIssuePromptAttachment.cs",
-        "CodeAlta.Tui/Plugins/Mcp/McpServersDialog.cs",
-        "CodeAlta.Tui/Views/AboutDialog.cs",
-        "CodeAlta.Tui/Views/CodeAltaUpdateVisualFactory.cs",
-        "CodeAlta.Tui/Views/ModelProvidersDialog.cs",
-        "CodeAlta/Desktop/DesktopFileTrash.cs",
-        "CodeAlta/Desktop/DesktopLinkOpener.cs",
-        "CodeAlta/Desktop/DesktopLinks.cs",
-        "CodeAlta/Desktop/DesktopStartupFailure.cs",
+        // The launcher starts the application as the Start Menu does (through the shell on Windows) and watches it end.
         "CodeAlta/Desktop/DesktopTerminalStart.cs",
-        "CodeAlta/Desktop/DesktopUpdateInstaller.cs",
-        "CodeAlta/Desktop/ExternalEditors.cs",
-        "CodeAlta/Desktop/Rpc/AppUpdateRpc.cs",
-        "CodeAlta/Desktop/Rpc/ProviderLoginRpc.cs",
     ];
 
     [TestMethod]
     public void Processes_AreStartedByTheSharedCodeAlone()
     {
         // A process started by hand leaves its outputs open: disposing it does not close an output its owner read, and
-        // .NET 11.0 never releases the pipe of an output read asynchronously. CodeAlta.Core/Processes closes them.
+        // .NET 11.0 never releases the pipe of an output read asynchronously. CodeAlta.Core/Processes closes them:
+        // ProcessRunner runs a command to its end, ChildProcess keeps a process, ProcessLauncher starts what goes on by itself.
         var sourceRoot = GetSourceRoot();
         var start = new Regex(@"\bnew Process\b(?!StartInfo)|\bProcess\.Start\(|\bSafeProcessHandle\.Start\(|\bRedirectStandard(Output|Error|Input)\s*=", RegexOptions.CultureInvariant);
         var starters = Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories)
@@ -114,9 +99,9 @@ public sealed class ArchitectureGuardrailTests
             .Where(path => start.IsMatch(File.ReadAllText(Path.Combine(sourceRoot, path))))
             .ToArray();
 
-        var added = starters.Except(ProcessStartsNotYetMoved, StringComparer.Ordinal).ToArray();
+        var added = starters.Except(ProcessStartsOfTheirOwn, StringComparer.Ordinal).ToArray();
         Assert.IsEmpty(added, "These files start a process by themselves; start it through CodeAlta.Core/Processes: " + string.Join(", ", added));
-        var moved = ProcessStartsNotYetMoved.Except(starters, StringComparer.Ordinal).ToArray();
+        var moved = ProcessStartsOfTheirOwn.Except(starters, StringComparer.Ordinal).ToArray();
         Assert.IsEmpty(moved, "These files start no process by themselves any more; remove them from the list: " + string.Join(", ", moved));
     }
 

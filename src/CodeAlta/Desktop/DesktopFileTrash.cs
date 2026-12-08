@@ -195,8 +195,7 @@ internal static class DesktopFileReveal
 
             start.UseShellExecute = false;
             start.CreateNoWindow = true;
-            using var process = Process.Start(start);
-            return process is not null;
+            return ProcessLauncher.TryStart(start);
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException or NotSupportedException)
         {
@@ -220,8 +219,7 @@ internal static class DesktopFileReveal
             };
             // Explorer reads a folder that ends with a separator as another one: the root of a drive keeps its own.
             start.ArgumentList.Add(Path.GetPathRoot(fullPath) == fullPath ? fullPath : Path.TrimEndingDirectorySeparator(fullPath));
-            using var process = Process.Start(start);
-            return process is not null;
+            return ProcessLauncher.TryStart(start);
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException or NotSupportedException)
         {

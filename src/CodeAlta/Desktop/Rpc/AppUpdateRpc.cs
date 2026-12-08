@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using CodeAlta.Core.Processes;
 using CodeAlta.Hosting;
 using NeoAstra.Rpc;
 using NuGet.Versioning;
@@ -289,18 +290,7 @@ internal sealed class AppUpdateService : IAsyncDisposable
         }
     }
 
-    private static bool OpenInBrowser(string address)
-    {
-        try
-        {
-            using var process = Process.Start(new ProcessStartInfo { FileName = address, UseShellExecute = true });
-            return true;
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or PlatformNotSupportedException)
-        {
-            return false;
-        }
-    }
+    private static bool OpenInBrowser(string address) => ProcessLauncher.TryOpen(address);
 }
 
 internal sealed record AppUpdateRequest;

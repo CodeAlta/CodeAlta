@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using CodeAlta.Core.Processes;
 using NeoAstra;
 
 namespace CodeAlta.Desktop;
@@ -228,16 +229,8 @@ internal static class DesktopStartupFailure
         var start = OperatingSystem.IsMacOS()
             ? new ProcessStartInfo("osascript") { ArgumentList = { "-e", "on run argv", "-e", "display alert (item 1 of argv) message (item 2 of argv) as critical", "-e", "end run", "CodeAlta could not start", body } }
             : new ProcessStartInfo("notify-send") { ArgumentList = { "--app-name=CodeAlta", "--urgency=critical", "CodeAlta could not start", body } };
-        start.UseShellExecute = false;
-        try
-        {
-            using var process = Process.Start(start);
-            process?.WaitForExit(TimeSpan.FromSeconds(OperatingSystem.IsMacOS() ? 600 : 5));
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
-        {
-            // Not installed: the log has it.
-        }
+        // Not installed, or the alert stays open too long: the log has it.
+        ProcessRunner.Run(start, TimeSpan.FromSeconds(OperatingSystem.IsMacOS() ? 600 : 5));
     }
 
     private static string? ReadProc(string path)

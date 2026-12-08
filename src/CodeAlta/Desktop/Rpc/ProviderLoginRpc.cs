@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Processes;
 using CodeAlta.Hosting;
 using NeoAstra.Rpc;
 using XenoAtom.Logging;
@@ -297,18 +298,7 @@ internal sealed class ProviderLoginService
     }
 
     // Hands an https address to the system browser, as the TUI does; a headless or locked-down host just reports false.
-    internal static bool OpenBrowser(Uri uri)
-    {
-        try
-        {
-            using var process = Process.Start(new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true });
-            return true;
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or PlatformNotSupportedException or IOException)
-        {
-            return false;
-        }
-    }
+    internal static bool OpenBrowser(Uri uri) => ProcessLauncher.TryOpen(uri.AbsoluteUri);
 
     private static ProviderLoginEvent Failed(string code, string? detail) => new("failed", null, null, null, false, false, null, detail, code);
 

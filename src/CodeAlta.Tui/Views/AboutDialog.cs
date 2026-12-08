@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Processes;
 using CodeAlta.Tui.Presentation.Shell;
 using XenoAtom.Ansi;
 using XenoAtom.Terminal;
@@ -177,18 +178,8 @@ internal sealed class AboutDialog
 
     private static void TryOpenBrowser(string uri)
     {
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = uri,
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception)
-        {
-            // The link still renders as an OSC 8 terminal hyperlink when shell launch is unavailable.
-        }
+        // The link still renders as an OSC 8 terminal hyperlink when shell launch is unavailable.
+        ProcessLauncher.TryOpen(uri);
     }
 
     private Visual BuildUpdateStatusVisual()

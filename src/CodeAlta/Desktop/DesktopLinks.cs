@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop;
 
@@ -23,16 +24,5 @@ internal static class DesktopLinks
     /// to be one (<see cref="DesktopFileLinks.IsDocument"/>): the system starts what is registered for it.
     /// </summary>
     /// <returns>False when the system could not open it.</returns>
-    internal static bool Open(string address)
-    {
-        try
-        {
-            using var process = Process.Start(new ProcessStartInfo { FileName = address, UseShellExecute = true });
-            return true;
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or PlatformNotSupportedException)
-        {
-            return false;
-        }
-    }
+    internal static bool Open(string address) => ProcessLauncher.TryOpen(address);
 }

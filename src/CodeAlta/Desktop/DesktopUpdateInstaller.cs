@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Desktop;
@@ -208,9 +209,9 @@ internal static class DesktopUpdateInstaller
                 start.ArgumentList.Add("-n");
                 start.ArgumentList.Add("-g");
                 start.ArgumentList.Add(helper);
-                using var opening = Process.Start(start);
-                if (opening is null) return false;
-                if (opening.WaitForExit(OpenPatience) && opening.ExitCode == 0) return true;
+                var opening = ProcessRunner.Run(start, OpenPatience);
+                if (opening.Status == ProcessRunStatus.NotStarted) throw new System.ComponentModel.Win32Exception(opening.StartFailure);
+                if (opening.Succeeded) return true;
                 LogManager.GetLogger("CodeAlta.Desktop").Warn($"The update could not be started: {start.FileName} did not open {helper}.");
                 // A helper that started all the same must not update once the application exits later.
                 Cancel(dataRoot);
@@ -226,8 +227,8 @@ internal static class DesktopUpdateInstaller
                 // Detached from this process, which is about to end.
                 start.ArgumentList.Add("nohup /bin/sh " + DesktopIntegration.ShellQuote(script) + " >/dev/null 2>&1 &");
             }
-            using var process = Process.Start(start);
-            return process is not null;
+            ProcessLauncher.Start(start);
+            return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
             or InvalidOperationException or NotSupportedException or ArgumentException)

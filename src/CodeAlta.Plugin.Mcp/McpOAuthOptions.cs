@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Catalog.Secrets;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Processes;
 using ModelContextProtocol.Authentication;
 
 namespace CodeAlta.Plugin.Mcp;
@@ -554,17 +555,7 @@ internal sealed class McpOAuthBrowserAuthorization
             return;
         }
 
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = uri.ToString(),
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception)
-        {
-            // Headless terminals can use the reported authorization URL instead.
-        }
+        // Headless terminals can use the reported authorization URL instead.
+        ProcessLauncher.TryOpen(uri.ToString());
     }
 }
