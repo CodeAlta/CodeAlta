@@ -1775,6 +1775,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             PermissionMode = NormalizeOptionalText(options.PermissionMode),
             Sandbox = await CreatedSandboxAsync(options.Sandbox, createdBy, options.ProviderKey ?? options.ProviderId.Value, options.Model, null, spaceId,
                 cancellationToken).ConfigureAwait(false),
+            MemoryMode = NormalizeCreatedMemoryMode(options.MemoryMode),
             SessionKind = NormalizeOptionalText(options.SessionKind)?.ToLowerInvariant(),
             AgentPromptId = creationPrompt,
         };
@@ -1989,6 +1990,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             PermissionMode = NormalizeOptionalText(options.PermissionMode),
             Sandbox = await CreatedSandboxAsync(options.Sandbox, createdBy, options.ProviderKey ?? options.ProviderId.Value, options.Model, project.Id, spaceId,
                 cancellationToken).ConfigureAwait(false),
+            MemoryMode = NormalizeCreatedMemoryMode(options.MemoryMode),
             SessionKind = NormalizeOptionalText(options.SessionKind)?.ToLowerInvariant(),
             AgentPromptId = creationPrompt,
             // A child reviews before commit when its parent does: its changes reach the user through it.
@@ -2566,7 +2568,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             // The modes a session is created with are saved with it: the next attachment reads them from there.
             await UpdateSessionLocalStateAsync(session, actorCancellationToken, startNewSession ? permissionMode : null,
                 startNewSession ? session.TitleMode : null, createdReviewBeforeCommit: startNewSession ? session.ReviewBeforeCommit : null,
-                createdSandbox: startNewSession ? ownSandbox : keptSandbox, createdOptions: startNewSession ? session.Options : null).ConfigureAwait(false);
+                createdSandbox: startNewSession ? ownSandbox : keptSandbox, createdOptions: startNewSession ? session.Options : null,
+                createdMemoryMode: startNewSession ? session.MemoryMode : null).ConfigureAwait(false);
             return true;
         }, CancellationToken.None).ConfigureAwait(false);
         if (startNewSession)
@@ -6828,7 +6831,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     // update leaves the saved modes as they are: only the owner of the session changes them.
     private async Task UpdateSessionLocalStateAsync(SessionViewDescriptor session, CancellationToken cancellationToken, string? createdPermissionMode,
         string? createdTitleMode = null, bool archive = false, bool? createdReviewBeforeCommit = null, string? createdSandbox = null,
-        AgentSessionOptions? createdOptions = null)
+        AgentSessionOptions? createdOptions = null, string? createdMemoryMode = null)
     {
         using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
         var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false) ?? new SessionViewLocalState();
@@ -6837,6 +6840,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         if (AgentSessionOptions.Stored(createdOptions) is { } options) localState.Options = options;
         if (createdTitleMode is not null) localState.TitleMode = createdTitleMode;
         if (createdReviewBeforeCommit is not null) localState.ReviewBeforeCommit = createdReviewBeforeCommit;
+        if (createdMemoryMode is not null) localState.MemoryMode = createdMemoryMode;
         localState.ProviderKey = session.ResolvedProviderKey;
         localState.ModelId = session.ModelId;
         localState.ReasoningEffort = session.ReasoningEffort;

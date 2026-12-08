@@ -17,6 +17,8 @@ public sealed partial class SessionRuntimeService
         "webget",
         "web_fetch",
         "fetch_url",
+        // ACP maps external fetch tool calls (`kind: "fetch"`) to the generic name `fetch`.
+        "fetch",
         "navigate_page",
         "take_snapshot",
         "take_screenshot",
@@ -153,7 +155,16 @@ public sealed partial class SessionRuntimeService
         };
     }
 
-    /// <summary>Resolves the effective <see cref="MemoryPrincipal"/> for a new draft session before it is created, applying global/space/project settings, sandbox, and confidentiality.</summary>
+    /// <summary>Validates and formats an optional memory mode supplied on session creation.</summary>
+    private static string? NormalizeCreatedMemoryMode(string? memoryMode)
+    {
+        if (string.IsNullOrWhiteSpace(memoryMode)) return null;
+        if (MemoryModes.Parse(memoryMode) is not { } parsed)
+            throw new ArgumentException($"The memory mode '{memoryMode}' is not valid.", nameof(memoryMode));
+        return MemoryModes.Format(parsed);
+    }
+
+    /// <summary>Resolves the effective <see cref="MemoryPrincipal"/> for a new draft session before it is created, applying global/space/project settings, sandbox, and project pseudonymization confidentiality.</summary>
     public async Task<MemoryPrincipal> ResolveDraftMemoryPrincipalAsync(
         string? spaceId,
         ProjectDescriptor? project,
@@ -161,7 +172,6 @@ public sealed partial class SessionRuntimeService
         string? modelId,
         string? ownSandbox,
         MemoryMode? requestedMode,
-        bool isConfidential,
         CancellationToken cancellationToken = default)
     {
         var settings = _configStore.LoadGlobalMemorySettings();
@@ -172,11 +182,8 @@ public sealed partial class SessionRuntimeService
         var hostMemoryEnabled = !_instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.Memory);
         var memoryEnabled = hostMemoryEnabled && settings.Enabled && spaceEnabled && !projectDisabled;
 
-        var confidential = isConfidential;
-        if (!confidential && !string.IsNullOrWhiteSpace(projectPath))
-        {
-            confidential = new ConfidentialLineage(Recorded: false, [projectPath]).IsConfidential(_configStore) != false;
-        }
+        var confidential = !string.IsNullOrWhiteSpace(projectPath)
+            && new ConfidentialLineage(Recorded: false, [projectPath]).IsConfidential(_configStore) != false;
 
         string? projectKey = null;
         if (!string.IsNullOrWhiteSpace(projectPath))

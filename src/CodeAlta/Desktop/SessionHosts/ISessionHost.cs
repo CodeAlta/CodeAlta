@@ -202,4 +202,9 @@ internal interface ISessionHost
     Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
         string? spaceId, string? permissionMode, AgentSessionOptions? options, string? agentPromptId, string? sessionKind = null)
         => PromptTargets.Normalize(sessionKind) != PromptTargets.Session ? throw new NotSupportedException("This host does not support typed sessions.") : CreateSessionAsync(project, provider, title, worktreeDirectory, spaceId, permissionMode, options);
+
+    /// <summary>Creates a session on the host with an explicit agent prompt identifier, session kind, and initial memory mode.</summary>
+    Task<SessionViewDescriptor> CreateSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title, string? worktreeDirectory,
+        string? spaceId, string? permissionMode, AgentSessionOptions? options, string? agentPromptId, string? sessionKind, string? memoryMode)
+        => CreateSessionAsync(project, provider, title, worktreeDirectory, spaceId, permissionMode, options, agentPromptId, sessionKind);
 }

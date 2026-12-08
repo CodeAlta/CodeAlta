@@ -1,28 +1,37 @@
+using System.Runtime.CompilerServices;
+using CodeAlta.Agent;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Memory;
 using CodeAlta.Desktop.Rpc;
 using CodeAlta.Orchestration.Hosting;
+using CodeAlta.Orchestration.Runtime;
 
 namespace CodeAlta.Desktop.Tests;
 
 [TestClass]
 public sealed class MemoryRpcTests
 {
-    private const string Epoch = "epoch-1";
+    private const string Epoch = "11111111-1111-4111-8111-111111111111";
+    private static readonly ModelProviderDescriptor Provider = new(new("memory-test-provider"), "Memory test provider")
+    {
+        IsDefault = true,
+        DefaultModelId = "memory-test-model",
+    };
 
     [TestMethod]
-    public async Task GetDraftMode_ResolvesDefaultOverrideSandboxAndConfidentiality()
+    public async Task GetDraftMode_ResolvesDefaultOverrideSandboxSoleSpaceAndPseudonymization()
     {
         await using var f = await Fixture.CreateAsync();
         var project = await f.Host.ProjectCatalog.UpsertFromPathAsync(f.Host.CurrentProject!.ProjectPath);
 
         Assert.AreEqual("stale_epoch", (await f.Service.GetDraftModeAsync(
-            new("other", null, project.Id, "acp:antigravity", "gemini-4-neon", null, null, false), CancellationToken.None)).Status);
+            new("other", null, project.Id, "acp:antigravity", "gemini-4-neon", null, null), CancellationToken.None)).Status);
         Assert.AreEqual("invalid", (await f.Service.GetDraftModeAsync(
-            new(Epoch, null, project.Id, "acp:antigravity", "gemini-4-neon", null, "bogus", false), CancellationToken.None)).Status);
+            new(Epoch, null, project.Id, "acp:antigravity", "gemini-4-neon", null, "bogus"), CancellationToken.None)).Status);
 
         var defaultDraft = await f.Service.GetDraftModeAsync(
-            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "acp:antigravity", "gemini-4-neon", null, null, false), CancellationToken.None);
+            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "acp:antigravity", "gemini-4-neon", null, null), CancellationToken.None);
         Assert.AreEqual("ok", defaultDraft.Status);
         Assert.AreEqual("read_write", defaultDraft.RequestedMode);
         Assert.AreEqual("read_write", defaultDraft.EffectiveMode);
@@ -31,20 +40,41 @@ public sealed class MemoryRpcTests
         Assert.IsFalse(defaultDraft.WritesPendingOnly);
 
         var readOnlyDraft = await f.Service.GetDraftModeAsync(
-            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "acp:antigravity", "gemini-4-neon", null, "read_only", false), CancellationToken.None);
+            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "acp:antigravity", "gemini-4-neon", null, "read_only"), CancellationToken.None);
         Assert.AreEqual("ok", readOnlyDraft.Status);
         Assert.AreEqual("read_only", readOnlyDraft.RequestedMode);
         Assert.AreEqual("read_only", readOnlyDraft.EffectiveMode);
 
         var sandboxedDraft = await f.Service.GetDraftModeAsync(
-            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "acp:antigravity", "gemini-4-neon", "workspace", "read_write", false), CancellationToken.None);
+            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "acp:antigravity", "gemini-4-neon", "workspace", "read_write"), CancellationToken.None);
         Assert.AreEqual("ok", sandboxedDraft.Status);
         Assert.IsTrue(sandboxedDraft.IsSandboxed);
         Assert.IsTrue(sandboxedDraft.WritesPendingOnly);
         Assert.IsTrue(sandboxedDraft.ProjectScopeOnly);
 
+        // A project belonging solely to a non-default space whose memory is disabled resolves that space when spaceId is omitted.
+        var spaceProjectPath = Directory.CreateDirectory(Path.Combine(f.Root, "space-project")).FullName;
+        var spaceProject = await f.Host.ProjectCatalog.UpsertFromPathAsync(spaceProjectPath);
+        var createdSpace = await f.Host.SpaceCatalog.CreateAsync("Restricted", cancellationToken: CancellationToken.None);
+        Assert.AreEqual(SpaceChangeStatus.Ok, createdSpace.Status);
+        var restricted = createdSpace.Space!;
+        await f.Host.ProjectCatalog.UpdateSpacesAsync(spaceProject.Id, _ => [restricted.Id], CancellationToken.None);
+        await f.Host.SpaceCatalog.UpdateSettingsAsync(restricted.Id, s => s with { Memory = new SpaceMemory(Enabled: false) }, CancellationToken.None);
+
+        var soleSpaceDraft = await f.Service.GetDraftModeAsync(
+            new(Epoch, null, spaceProject.Id, "acp:antigravity", "gemini-4-neon", null, "read_write"), CancellationToken.None);
+        Assert.AreEqual("ok", soleSpaceDraft.Status);
+        Assert.AreEqual("read_write", soleSpaceDraft.RequestedMode);
+        Assert.AreEqual("off", soleSpaceDraft.EffectiveMode, "omitted spaceId must resolve the project's sole space");
+
+        // A pseudonymized project makes the draft confidential and forces effective memory off.
+        var secureProjectPath = Directory.CreateDirectory(Path.Combine(f.Root, "secure-project")).FullName;
+        var altaDir = Directory.CreateDirectory(Path.Combine(secureProjectPath, ".alta")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(altaDir, "config.toml"), "[privacy]\npseudonymize = true\n");
+        var secureProject = await f.Host.ProjectCatalog.UpsertFromPathAsync(secureProjectPath);
+
         var confidentialDraft = await f.Service.GetDraftModeAsync(
-            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "acp:antigravity", "gemini-4-neon", null, "read_write", true), CancellationToken.None);
+            new(Epoch, SpaceDescriptor.DefaultId, secureProject.Id, "acp:antigravity", "gemini-4-neon", null, "read_write"), CancellationToken.None);
         Assert.AreEqual("ok", confidentialDraft.Status);
         Assert.IsTrue(confidentialDraft.IsConfidential);
         Assert.AreEqual("read_write", confidentialDraft.RequestedMode);
@@ -54,21 +84,127 @@ public sealed class MemoryRpcTests
         var configStore = new CodeAltaConfigStore(f.Host.CatalogOptions);
         configStore.SaveGlobalMemorySettings(configStore.LoadGlobalMemorySettings() with { Enabled = false });
         var disabledDraft = await f.Service.GetDraftModeAsync(
-            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "acp:antigravity", "gemini-4-neon", null, "read_write", false), CancellationToken.None);
+            new(Epoch, SpaceDescriptor.DefaultId, project.Id, "acp:antigravity", "gemini-4-neon", null, "read_write"), CancellationToken.None);
         Assert.AreEqual("ok", disabledDraft.Status);
         Assert.AreEqual("read_write", disabledDraft.RequestedMode);
         Assert.AreEqual("off", disabledDraft.EffectiveMode);
     }
 
+    [TestMethod]
+    public async Task CreateSession_WithMemoryModeOff_OmitsMemoryIndexFromInitialProviderInstructions()
+    {
+        await using var f = await Fixture.CreateAsync();
+        var project = await f.Host.ProjectCatalog.UpsertFromPathAsync(f.Host.CurrentProject!.ProjectPath);
+
+        // Seed both a project memory and a user memory so they would appear in the initial index if memory were enabled.
+        var person = await f.Host.RuntimeService.ResolvePersonMemoryPrincipalAsync(SpaceDescriptor.DefaultId, project.ProjectPath, CancellationToken.None);
+        await f.Host.RuntimeService.MemoryStore.SaveAsync(person, new MemorySaveRequest(
+            MemoryScope.Project,
+            null,
+            MemoryType.Feedback,
+            "unique-project-memory-marker",
+            "Should never leak when draft memory mode is off.",
+            "Project memory body."), cancellationToken: CancellationToken.None);
+        await f.Host.RuntimeService.MemoryStore.SaveAsync(person, new MemorySaveRequest(
+            MemoryScope.User,
+            null,
+            MemoryType.User,
+            "unique-user-memory-marker",
+            "Should never leak in global session when draft memory mode is off.",
+            "User memory body."), cancellationToken: CancellationToken.None);
+
+        var workspace = new WorkspaceService(f.Host, Epoch);
+        try
+        {
+            // Invalid memory mode is rejected before admission.
+            var invalidReply = await workspace.CreateSessionAsync(new WorkspaceCreateSessionRequest(
+                Epoch, "project", project.Id, project.ProjectPath, "Invalid", Provider.ProviderId.Value, MemoryMode: "bogus"), CancellationToken.None);
+            Assert.AreEqual("invalid_scope", invalidReply.Status);
+
+            // Default session (no memoryMode override) includes the memory index in provider instructions.
+            var defaultReply = await workspace.CreateSessionAsync(new WorkspaceCreateSessionRequest(
+                Epoch, "project", project.Id, project.ProjectPath, "Default memory", Provider.ProviderId.Value, SpaceId: SpaceDescriptor.DefaultId), CancellationToken.None);
+            Assert.AreEqual("ok", defaultReply.Status);
+            Assert.IsTrue(f.Runtime.CreatedInstructions.TryGetValue(defaultReply.SessionId!, out var defaultInstructions));
+            Assert.Contains("unique-project-memory-marker", defaultInstructions);
+
+            // Project session created with memoryMode = "off": persisted mode is off and no memory index reaches the provider.
+            var offProjectReply = await workspace.CreateSessionAsync(new WorkspaceCreateSessionRequest(
+                Epoch, "project", project.Id, project.ProjectPath, "Off project", Provider.ProviderId.Value, SpaceId: SpaceDescriptor.DefaultId, MemoryMode: "off"), CancellationToken.None);
+            Assert.AreEqual("ok", offProjectReply.Status);
+            var offProjectMode = await f.Service.GetSessionModeAsync(new(Epoch, offProjectReply.SessionId!), CancellationToken.None);
+            Assert.AreEqual("ok", offProjectMode.Status);
+            Assert.AreEqual("off", offProjectMode.RequestedMode);
+            Assert.AreEqual("off", offProjectMode.EffectiveMode);
+            Assert.IsTrue(f.Runtime.CreatedInstructions.TryGetValue(offProjectReply.SessionId!, out var offProjectInstructions));
+            Assert.DoesNotContain("unique-project-memory-marker", offProjectInstructions);
+            Assert.DoesNotContain("unique-user-memory-marker", offProjectInstructions);
+
+            // Global session created with memoryMode = "off": persisted mode is off and no user memory index reaches the provider.
+            var offGlobalReply = await workspace.CreateSessionAsync(new WorkspaceCreateSessionRequest(
+                Epoch, "global", null, null, "Off global", Provider.ProviderId.Value, SpaceId: SpaceDescriptor.DefaultId, MemoryMode: "off"), CancellationToken.None);
+            Assert.AreEqual("ok", offGlobalReply.Status);
+            var offGlobalMode = await f.Service.GetSessionModeAsync(new(Epoch, offGlobalReply.SessionId!), CancellationToken.None);
+            Assert.AreEqual("ok", offGlobalMode.Status);
+            Assert.AreEqual("off", offGlobalMode.RequestedMode);
+            Assert.AreEqual("off", offGlobalMode.EffectiveMode);
+            Assert.IsTrue(f.Runtime.CreatedInstructions.TryGetValue(offGlobalReply.SessionId!, out var offGlobalInstructions));
+            Assert.DoesNotContain("unique-user-memory-marker", offGlobalInstructions);
+        }
+        finally
+        {
+            await workspace.CloseSessionsAsync();
+            await workspace.CloseImportsAsync();
+        }
+    }
+
+    [TestMethod]
+    public async Task AcpFetchToolCall_IsClassifiedAsUntrustedExternalActivity_AndRoutesAgentSavesToPending()
+    {
+        var providerId = new ModelProviderId("acp:antigravity");
+        var fetchEvent = new AgentActivityEvent(
+            providerId, "sess-acp", DateTimeOffset.UtcNow, null,
+            AgentActivityKind.ToolCall, AgentActivityPhase.Started, "act-1", null, "fetch", "Fetching https://example.com");
+        var searchEvent = new AgentActivityEvent(
+            providerId, "sess-acp", DateTimeOffset.UtcNow, null,
+            AgentActivityKind.ToolCall, AgentActivityPhase.Started, "act-2", null, "search", "Searching workspace files");
+
+        Assert.IsTrue(SessionRuntimeService.IsUntrustedExternalActivity(fetchEvent), "ACP fetch tool calls must taint the session.");
+        Assert.IsFalse(SessionRuntimeService.IsUntrustedExternalActivity(searchEvent), "Generic search can be local and must not blanket-taint.");
+
+        await using var f = await Fixture.CreateAsync();
+        var project = await f.Host.ProjectCatalog.UpsertFromPathAsync(f.Host.CurrentProject!.ProjectPath);
+        var session = await f.Host.Commands.CreateDraftSessionAsync(
+            project, Provider, "ACP fetch taint", null, null, SpaceDescriptor.DefaultId, null, null, null, null, null, null, memoryMode: "read_write");
+
+        await f.Host.RuntimeService.MarkSessionMemoryTaintedAsync(session.SessionId, CancellationToken.None);
+        var principal = await f.Host.RuntimeService.ResolveSessionMemoryPrincipalAsync(session, project, CancellationToken.None);
+        Assert.IsTrue(principal.IsTainted);
+
+        var saved = await f.Host.RuntimeService.MemoryStore.SaveAsync(principal, new MemorySaveRequest(
+            MemoryScope.Project,
+            null,
+            MemoryType.Reference,
+            "fetched-doc-note",
+            "Captured after an ACP fetch.",
+            "Details from external fetch."), cancellationToken: CancellationToken.None);
+        Assert.IsTrue(saved.Succeeded);
+        Assert.IsTrue(saved.IsPending, "Tainted ACP session saves must wait in pending review.");
+        Assert.AreEqual(MemoryBucket.Pending, saved.Record!.Bucket);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
-        private readonly string _root;
+        private Fixture(string root, CodeAltaHost host, MemoryService service, CapturingRuntime runtime)
+            => (Root, Host, Service, Runtime) = (root, host, service, runtime);
 
-        private Fixture(string root, CodeAltaHost host, MemoryService service) => (_root, Host, Service) = (root, host, service);
+        public string Root { get; }
 
         public CodeAltaHost Host { get; }
 
         public MemoryService Service { get; }
+
+        public CapturingRuntime Runtime { get; }
 
         public static async Task<Fixture> CreateAsync()
         {
@@ -77,13 +213,53 @@ public sealed class MemoryRpcTests
             var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
             var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions { GlobalRoot = global, CurrentProjectPath = project, IsHeadless = true, StartPlugins = false },
                 CancellationToken.None);
-            return new(root, host, new MemoryService(host, Epoch));
+            var runtime = new CapturingRuntime();
+            host.ModelProviderRegistry.RegisterOrReplace(Provider, () => runtime);
+            return new(root, host, new MemoryService(host, Epoch), runtime);
         }
 
         public async ValueTask DisposeAsync()
         {
             await Host.DisposeAsync();
-            try { Directory.Delete(_root, recursive: true); } catch { }
+            try { Directory.Delete(Root, recursive: true); } catch { }
         }
+    }
+
+    private sealed class CapturingRuntime : IModelProviderSessionRuntime
+    {
+        public Dictionary<string, string> CreatedInstructions { get; } = new(StringComparer.Ordinal);
+        public ModelProviderDescriptor Descriptor => Provider;
+        public Task StartAsync(CancellationToken token = default) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken token = default) => Task.CompletedTask;
+        public Task<ModelProviderProbeResult> ProbeAsync(CancellationToken token = default) => throw new NotSupportedException();
+        public IModelProviderTurnExecutor CreateTurnExecutor() => throw new NotSupportedException();
+        public Task<IAgentSession> CreateSessionAsync(AgentSessionCreateOptions options, CancellationToken token = default)
+        {
+            CreatedInstructions[options.SessionId!] = string.Join("\n",
+                options.SystemMessage ?? string.Empty,
+                options.DeveloperInstructions ?? string.Empty,
+                options.SessionInstructions ?? string.Empty);
+            return Task.FromResult<IAgentSession>(new CapturingSession(options.SessionId!, options.WorkingDirectory));
+        }
+        public Task<IAgentSession> ResumeSessionAsync(string id, AgentSessionResumeOptions options, CancellationToken token = default)
+            => Task.FromResult<IAgentSession>(new CapturingSession(id, options.WorkingDirectory));
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class CapturingSession(string id, string? path) : IAgentSession
+    {
+        public ModelProviderId ProviderId => Provider.ProviderId;
+        public string SessionId => id;
+        public string? WorkspacePath => path;
+        public async IAsyncEnumerable<AgentEvent> StreamEventsAsync([EnumeratorCancellation] CancellationToken token = default)
+        { await Task.CompletedTask; yield break; }
+        public IDisposable Subscribe(Action<AgentEvent> handler) => new Subscription();
+        public Task<AgentRunId> SendAsync(AgentSendOptions options, CancellationToken token = default) => throw new NotSupportedException();
+        public Task AbortAsync(CancellationToken token = default) => Task.CompletedTask;
+        public Task<AgentRunId> SteerAsync(AgentSteerOptions options, CancellationToken token = default) => throw new NotSupportedException();
+        public Task CompactAsync(CancellationToken token = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<AgentEvent>> GetHistoryAsync(CancellationToken token = default) => Task.FromResult<IReadOnlyList<AgentEvent>>([]);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        private sealed class Subscription : IDisposable { public void Dispose() { } }
     }
 }

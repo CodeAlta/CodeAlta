@@ -513,8 +513,31 @@ internal sealed class MemoryService
             if (requestedMode is null) return MemorySessionModeResponse.Error("invalid", "Invalid memory mode.");
         }
 
-        var (ok, status, error, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
-        if (!ok) return MemorySessionModeResponse.Error(status, error ?? "Target could not be resolved.");
+        ProjectDescriptor? project = null;
+        if (!string.IsNullOrWhiteSpace(request.ProjectId))
+        {
+            var resolved = await SettingsProjectScope.ResolveAsync(_host.ProjectCatalog, request.ProjectId, allowArchived: false, cancellationToken).ConfigureAwait(false);
+            if (resolved.Status != "ok")
+            {
+                return MemorySessionModeResponse.Error("invalid_project", "The selected project is unavailable or archived.");
+            }
+
+            project = resolved.Project;
+        }
+
+        // Preserve null spaceId so ResolveSpaceAsync(null, project) selects the project's sole space, matching actual session creation.
+        string? spaceId = null;
+        if (!string.IsNullOrWhiteSpace(request.SpaceId))
+        {
+            var spaces = await new SpaceCatalog(_host.ProjectCatalog).LoadAsync(cancellationToken).ConfigureAwait(false);
+            var matched = spaces.FirstOrDefault(s => string.Equals(s.Id, request.SpaceId.Trim(), StringComparison.Ordinal));
+            if (matched is null)
+            {
+                return MemorySessionModeResponse.Error("invalid_space", $"Space '{request.SpaceId}' was not found.");
+            }
+
+            spaceId = matched.Id;
+        }
 
         var principal = await _host.RuntimeService.ResolveDraftMemoryPrincipalAsync(
             spaceId,
@@ -523,7 +546,6 @@ internal sealed class MemoryService
             request.ModelId,
             request.Sandbox,
             requestedMode,
-            request.Confidential,
             cancellationToken).ConfigureAwait(false);
         return ToSessionModeResponse(principal);
     }
@@ -911,8 +933,7 @@ internal sealed record MemoryDraftModeGetRequest(
     string? ProviderKey,
     string? ModelId,
     string? Sandbox,
-    string? Mode,
-    bool Confidential);
+    string? Mode);
 internal sealed record MemorySessionModeGetRequest(string ExpectedEpoch, string SessionId);
 internal sealed record MemorySessionModeSetRequest(string ExpectedEpoch, string SessionId, string Mode);
 internal sealed record MemorySessionModeResponse(

@@ -1492,10 +1492,10 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
     return () => controller.abort();
   }, [epoch, sessionId, reviewKey, invalidEpoch, composerBusy]);
   const shownSandbox = sandbox?.key === reviewKey ? sandbox : null;
-  // The memory mode of the session: read with the session, again after each turn or when sandbox/private changes,
+  // The memory mode of the session: read with the session, again after each turn or when sandbox changes,
   // and changed at once from the form of the Agent chip.
   const sessionMemory = useSessionMemoryMode({ epoch, sessionId, enabled: !headless && !invalidEpoch,
-    refresh: `${composerBusy}:${shownSandbox?.reply.profile ?? ""}:${shownOptions?.private ? 1 : 0}` });
+    refresh: `${composerBusy}:${shownSandbox?.reply.profile ?? ""}` });
   const openMemorySettings = useContext(OpenMemorySettingsContext);
   const memorySpace = useContext(MemorySpaceContext);
   async function applySandbox(value: string | null) {

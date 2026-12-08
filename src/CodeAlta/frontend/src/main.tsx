@@ -3921,8 +3921,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const [draftSandbox, setDraftSandbox] = useState<string | null>(null);
   const [draftSandboxScopes, setDraftSandboxScopes] = useState<SandboxSessionResponse | null>(null);
   // The memory mode of the new session: the default from settings, unless the draft composer gives it a choice of its
-  // own, applied once it is created, before its first prompt.
-  const [draftMemory, setDraftMemory] = useState<string | null>(null);
+  // own (scoped to the current space/project draft and sent with session creation before initial instructions compose).
+  const [draftMemory, setDraftMemory] = useState<Readonly<{ target: string; mode: string }> | null>(null);
   const [draftMemoryState, setDraftMemoryState] = useState<SessionMemoryState | null>(null);
   // The options of the new session (sub-sessions), sent with its creation; null for the defaults.
   const [draftOptions, setDraftOptions] = useState<SessionOptionsChoice | null>(null);
@@ -3930,7 +3930,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const draftContextModel = draftChoices.models.find(model => model.id === draftChoices.value.modelId);
   const draftContextTokens = sessionContextSize(draftContextModel, draftOptions) ?? draftContextModel?.contextTokens ?? null;
   const draftSandboxProvider = draftChoices.value.providerKey || null, draftSandboxModel = draftChoices.value.modelId || null;
-  const draftPrivate = !!sessionOptionsOf(draftOptions).private;
+  const draftMemoryTarget = `${spacesState.available ? spaceId ?? "" : ""}:${projectId ?? ""}`;
+  const activeDraftMemory = draftMemory?.target === draftMemoryTarget ? draftMemory.mode : null;
+  const draftMemoryKey = `${status?.hostEpoch ?? ""}:${draftMemoryTarget}:${draftSandboxProvider ?? ""}:${draftSandboxModel ?? ""}:${draftSandbox ?? ""}:${activeDraftMemory ?? ""}`;
   useEffect(() => {
     if (!status?.hostEpoch || !owned) { setDraftSandboxScopes(null); return; }
     const controller = new AbortController();
@@ -3942,14 +3944,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   useEffect(() => {
     if (!status?.hostEpoch || !owned) { setDraftMemoryState(null); return; }
     const controller = new AbortController();
-    const key = `${status.hostEpoch}:draft`;
     void memoryApi.getDraftMode({ expectedEpoch: status.hostEpoch, spaceId: spacesState.available ? spaceId : null, projectId,
-      providerKey: draftSandboxProvider, modelId: draftSandboxModel, sandbox: draftSandbox, mode: draftMemory, confidential: draftPrivate },
+      providerKey: draftSandboxProvider, modelId: draftSandboxModel, sandbox: draftSandbox, mode: activeDraftMemory },
       { signal: controller.signal, timeoutMilliseconds: 8000 })
-      .then(reply => { if (!controller.signal.aborted) setDraftMemoryState(current => keepIfSame(current, reply.status === "ok" ? sessionMemoryStateOf(key, reply) : null)); })
-      .catch(() => { /* No row then. */ });
+      .then(reply => { if (!controller.signal.aborted) setDraftMemoryState(current => keepIfSame(current, reply.status === "ok" ? sessionMemoryStateOf(draftMemoryKey, reply) : null)); })
+      .catch(() => { if (!controller.signal.aborted) setDraftMemoryState(null); });
     return () => controller.abort();
-  }, [status?.hostEpoch, owned, draftSandboxProvider, draftSandboxModel, draftSandbox, draftMemory, draftPrivate, projectId, spacesState.available, spaceId, creatingVisible, settingsSection, settingsOpen]);
+  }, [status?.hostEpoch, owned, draftMemoryKey, draftSandboxProvider, draftSandboxModel, draftSandbox, activeDraftMemory, projectId, spacesState.available, spaceId, creatingVisible, settingsSection, settingsOpen]);
+  const shownDraftMemory = draftMemoryState?.key === draftMemoryKey ? draftMemoryState : null;
   const currentHostEpoch = useRef(status?.hostEpoch);
   currentHostEpoch.current = status?.hostEpoch;
   // Answers are held only by this window, not by the session, its journal, or a project.
@@ -6084,14 +6086,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         review: reviewSetting === null ? null : draftReview ?? reviewSetting,
         sandbox: !draftSandboxScopes ? null : draftSandbox === null ? sessionSandboxSummary(draftSandboxScopes)
           : { profile: draftSandbox.toLowerCase() === notSandboxed ? null : draftSandbox, source: "session", problem: null },
-        memory: draftMemoryState?.effective ?? null,
+        memory: shownDraftMemory?.effective ?? null,
         subSessions: sessionOptionsOf(draftOptions).subSessions, fastMode: sessionFastMode(draftModel, draftOptions) }}
       review={reviewSetting !== null && <ReviewBeforeCommitSelect id={`composer-review-${choiceId}`} own={draftReview} setting={reviewSetting} disabled={locked}
         onChange={next => setDraftReview(next)} />}
       sandbox={draftSandboxScopes && <SessionSandboxSelect id={`composer-sandbox-${choiceId}`} own={draftSandbox} inherited={draftSandboxScopes.profile}
         choices={draftSandboxScopes.choices} disabled={locked} onChange={next => setDraftSandbox(next)} />}
-      memory={draftMemoryState && <SessionMemoryModeSelect id={`composer-memory-${choiceId}`} state={draftMemoryState} draft disabled={locked}
-        onChange={next => setDraftMemory(next)} onOpenSettings={() => { if (inPopover) setCreatingVisible(false); openMemorySettings(); }} />}
+      memory={shownDraftMemory && <SessionMemoryModeSelect id={`composer-memory-${choiceId}`} state={shownDraftMemory} draft disabled={locked}
+        onChange={next => setDraftMemory({ target: draftMemoryTarget, mode: next })} onOpenSettings={() => { if (inPopover) setCreatingVisible(false); openMemorySettings(); }} />}
       options={{ changed: changedSessionOptions(draftOptions, draftModel),
         content: <SessionOptionsFields id={choiceId} value={draftOptions} disabled={locked} onChange={next => setDraftOptions(next)}
           context={draftModel} /> }}
@@ -6370,9 +6372,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     })();
     try {
       const result = await createSession(epoch, target, title, capability, providerId, place, spacesState.available ? spaceId : null, requestId,
-        creationPermissionMode, preparedWorktreeId, draftOptions, creationSelection.agentPromptId, draftSessionKind).finally(() => { creating = false; });
-      // The options were for this session: the next one starts with the defaults.
-      if (result.kind === "created") setDraftOptions(null);
+        creationPermissionMode, preparedWorktreeId, draftOptions, creationSelection.agentPromptId, draftSessionKind, activeDraftMemory).finally(() => { creating = false; });
+      // The options and memory mode were for this session: the next one starts with the defaults.
+      if (result.kind === "created") { setDraftOptions(null); setDraftMemory(null); }
       // The session took the worktree, or it is still free for the next one.
       if (worktreeProject !== null && preparedWorktreeId !== null) void preparedWorktrees.settle(worktreeProject, preparedWorktreeId);
       // A session that made its own worktree after a failure: the failure no longer stands under the next prompt.
@@ -6395,14 +6397,6 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         if (reply?.status !== "ok") showToast({ message: say("The sandbox was not changed ({status}).", { status: reply?.status ?? "no_answer" }),
           intent: "warning", icon: "warning-sign", timeout: 8000 });
         setDraftSandbox(null);
-        if (!creationAlive.current) return;
-      }
-      // The memory mode the draft chose for the session, before anything is sent to it.
-      if (result.kind === "created" && draftMemory !== null) {
-        const reply = await memoryApi.setSessionMode({ expectedEpoch: epoch, sessionId: result.id, mode: draftMemory }, { timeoutMilliseconds: 30_000 }).catch(() => null);
-        if (reply?.status !== "ok") showToast({ message: say("The memory mode was not changed ({status}).", { status: reply?.status ?? "no_answer" }),
-          intent: "warning", icon: "warning-sign", timeout: 8000 });
-        setDraftMemory(null);
         if (!creationAlive.current) return;
       }
       if (result.kind === "created") {

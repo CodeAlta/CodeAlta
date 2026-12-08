@@ -90,6 +90,20 @@ public static class SessionExecutionPolicy
     public static SessionExecutionOptions BuildOptions(
         SessionExecutionRequest request, IReadOnlyList<AgentToolDefinition>? tools,
         AgentPermissionRequestHandler onPermissionRequest, AgentUserInputRequestHandler? onUserInputRequest, string? permissionMode, AgentSessionOptions? sessionOptions)
+        => BuildOptions(request, tools, onPermissionRequest, onUserInputRequest, permissionMode, sessionOptions, memoryMode: null);
+
+    /// <summary>Assembles options from captured policy and host-specific tools and interaction adapters, for a session created with permission mode, options, and memory mode.</summary>
+    /// <param name="request">The captured policy.</param>
+    /// <param name="tools">The tools of the session.</param>
+    /// <param name="onPermissionRequest">The permission request handler.</param>
+    /// <param name="onUserInputRequest">The user-input request handler.</param>
+    /// <param name="permissionMode">The mode a new session is created with (<see cref="SessionExecutionOptions.PermissionMode"/>); null for none.</param>
+    /// <param name="sessionOptions">The options a new session is created with (<see cref="SessionExecutionOptions.SessionOptions"/>); null for the defaults.</param>
+    /// <param name="memoryMode">The memory mode a new session is created with (<see cref="SessionExecutionOptions.MemoryMode"/>); null for default.</param>
+    /// <exception cref="ArgumentNullException">The request or permission handler is null.</exception>
+    public static SessionExecutionOptions BuildOptions(
+        SessionExecutionRequest request, IReadOnlyList<AgentToolDefinition>? tools,
+        AgentPermissionRequestHandler onPermissionRequest, AgentUserInputRequestHandler? onUserInputRequest, string? permissionMode, AgentSessionOptions? sessionOptions, string? memoryMode)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(onPermissionRequest);
@@ -103,6 +117,7 @@ public static class SessionExecutionPolicy
             Model = request.Model,
             ReasoningEffort = request.ReasoningEffort,
             PermissionMode = permissionMode,
+            MemoryMode = memoryMode,
             AgentPromptId = request.AgentPromptId,
             SessionKind = request.SessionKind,
             Tools = tools is null ? null : Array.AsReadOnly(tools.ToArray()),
