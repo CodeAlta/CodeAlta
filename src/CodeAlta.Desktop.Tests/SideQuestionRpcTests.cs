@@ -9,9 +9,10 @@ public sealed class SideQuestionRpcTests
     public async Task Stream_ReportsTextThenAnswer_AndRejectsInvalidOrStaleRequests()
     {
         var calls = 0;
-        var service = new SideQuestionService(async (session, question, onText, token) =>
+        var service = new SideQuestionService(async (session, thread, question, onText, token) =>
         {
             calls++;
+            Assert.AreEqual(0, thread.Count);
             Assert.AreEqual("session", session);
             Assert.AreEqual("question", question);
             await onText("first", token);
@@ -32,10 +33,36 @@ public sealed class SideQuestionRpcTests
     }
 
     [TestMethod]
+    public async Task Thread_ReachesTheAnswer_AndOversizedThreadsAreRejected()
+    {
+        IReadOnlyList<(string Question, string Answer)>? received = null;
+        var service = new SideQuestionService((_, thread, _, _, _) => { received = thread; return Task.FromResult("answer"); }, "epoch");
+        var tooMany = Enumerable.Range(0, SideQuestionService.MaximumThreadTurns + 1).Select(static i => new SideQuestionTurn($"q{i}", $"a{i}")).ToArray();
+        var tooLong = new string('x', SideQuestionService.MaximumQuestionLength + 1);
+        var tooLongAnswer = new string('x', SideQuestionService.MaximumAnswerLength + 1);
+        foreach (var thread in new IReadOnlyList<SideQuestionTurn>[] { tooMany, [new(tooLong, "a")], [new("q", tooLongAnswer)], [new(" ", "a")] })
+        {
+            var events = await CollectAsync(service.AskAsync(new("epoch", "session", "q", thread), default));
+            Assert.AreEqual("invalid_request", events.Single().Status);
+        }
+        Assert.IsNull(received);
+
+        var result = await CollectAsync(service.AskAsync(new("epoch", "session", "third", [new(" first ", "one"), new("second", "two")]), default));
+        Assert.AreEqual("done", result.Single().Kind);
+        Assert.IsNotNull(received);
+        CollectionAssert.AreEqual(new[] { ("first", "one"), ("second", "two") }, received.ToArray());
+
+        // An answer is longer than a question may be: a follow-up is asked with it.
+        result = await CollectAsync(service.AskAsync(new("epoch", "session", "next", [new("q", tooLong)]), default));
+        Assert.AreEqual("done", result.Single().Kind);
+        Assert.AreEqual(tooLong, received.Single().Answer);
+    }
+
+    [TestMethod]
     public async Task ClosingStream_CancelsProvider()
     {
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var service = new SideQuestionService(async (_, _, onText, token) =>
+        var service = new SideQuestionService(async (_, _, _, onText, token) =>
         {
             await onText("partial", token);
             try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
@@ -55,7 +82,7 @@ public sealed class SideQuestionRpcTests
     {
         var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var service = new SideQuestionService(async (_, _, onText, token) =>
+        var service = new SideQuestionService(async (_, _, _, onText, token) =>
         {
             try
             {
@@ -79,7 +106,7 @@ public sealed class SideQuestionRpcTests
     [TestMethod]
     public async Task Failure_ProducesAnErrorEvent()
     {
-        var service = new SideQuestionService((_, _, _, _) => Task.FromException<string>(new NotSupportedException("provider")), "epoch");
+        var service = new SideQuestionService((_, _, _, _, _) => Task.FromException<string>(new NotSupportedException("provider")), "epoch");
         var result = await CollectAsync(service.AskAsync(new("epoch", "session", "q"), default));
         Assert.AreEqual("unsupported", result.Single().Status);
     }

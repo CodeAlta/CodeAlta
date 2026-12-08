@@ -20,15 +20,63 @@ internal static class SideQuestionTranscript
     internal static int BudgetFor(long? contextTokens)
         => contextTokens is > 0 ? (int)(Math.Min(contextTokens.Value, MaximumBudget / 2) * 2) : DefaultBudget;
 
-    /// <summary>The prompt of the request: the transcript, then the question.</summary>
-    internal static string Prompt(string transcript, string question)
-        => $"""
-            <session_transcript>
-            {transcript}
-            </session_transcript>
+    /// <summary>The prompt of the request: the transcript, the earlier turns of the side thread when there are some, then the question.</summary>
+    internal static string Prompt(string transcript, string thread, string question)
+        => thread.Length == 0
+            ? $"""
+              <session_transcript>
+              {transcript}
+              </session_transcript>
 
-            Side question: {question}
-            """;
+              Side question: {question}
+              """
+            : $"""
+              <session_transcript>
+              {transcript}
+              </session_transcript>
+
+              <side_thread>
+              {thread}
+              </side_thread>
+
+              Side question: {question}
+              """;
+
+    /// <summary>
+    /// Writes the earlier turns of a side thread, keeping its latest turns within <paramref name="budget"/> characters:
+    /// the oldest go first, and the end of the latest one stays even when it alone exceeds the budget.
+    /// </summary>
+    internal static string Thread(IReadOnlyList<(string Question, string Answer)> turns, int budget)
+    {
+        ArgumentNullException.ThrowIfNull(turns);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(budget);
+        var blocks = new List<string>();
+        var length = 0;
+        for (var i = turns.Count - 1; i >= 0; i--)
+        {
+            var block = $"Side question: {turns[i].Question.Trim()}\nAnswer: {turns[i].Answer.Trim()}";
+            var separator = blocks.Count == 0 ? 0 : 2;
+            if (block.Length > budget - length - separator)
+            {
+                if (blocks.Count == 0)
+                {
+                    blocks.Add(budget == 1 ? "…" : "…" + block[^(budget - 1)..]);
+                }
+                else
+                {
+                    const string omitted = "[earlier side questions omitted]";
+                    if (omitted.Length + 2 <= budget - length) blocks.Add(omitted);
+                }
+                break;
+            }
+
+            blocks.Add(block);
+            length += block.Length + separator;
+        }
+
+        blocks.Reverse();
+        return string.Join("\n\n", blocks);
+    }
 
     /// <summary>Writes the conversation, keeping its latest messages within <paramref name="budget"/> characters.</summary>
     internal static string Build(IReadOnlyList<AgentConversationMessage> conversation, int budget)

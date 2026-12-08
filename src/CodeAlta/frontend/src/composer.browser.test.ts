@@ -309,7 +309,7 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       assert.equal(await wait("!!document.querySelector('.side-question-body li button')"), true);
       await evaluate("document.querySelector('.side-question-body li button').click()");
       assert.equal(await wait("document.querySelector('.side-question-body')?.textContent.includes('Answer to why?')"), true);
-      assert.equal(await evaluate("fixture.sideQuestions.view('fixture-session').entries[0].state"), "stopped");
+      assert.equal(await evaluate("fixture.sideQuestions.view('fixture-session').threads[0].turns[0].state"), "stopped");
       await compareTimeline();
       // The list says when each question was asked; the button of the composer counts them.
       await key("Escape", "Escape", 27);
@@ -323,18 +323,34 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       assert.equal(await wait("document.querySelector('.side-question-body')?.textContent.includes('Answer to queued?')"), true);
       assert.deepEqual(await rows(), []);
       assert.deepEqual(await sends(), []);
-      // Another question from the foot of the panel: its answer takes the place of the one shown, and nothing is sent.
-      await evaluate(`(() => { const input = document.querySelector('.side-question-ask input'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-        set.call(input, 'follow?'); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-      await evaluate("document.querySelector('.side-question-ask button[type=submit]').click()");
-      assert.equal(await wait("document.querySelector('.side-question-body')?.textContent.includes('Answer to follow?')"), true);
-      assert.equal(await evaluate("document.querySelector('.composer-side-count')?.textContent"), "3");
+      const askInPanel = async (text: string) => {
+        await evaluate(`(() => { const input = document.querySelector('.side-question-ask input'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          set.call(input, ${JSON.stringify(text)}); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+        await evaluate("document.querySelector('.side-question-ask button[type=submit]').click()");
+      };
+      // A follow-up from the foot of the panel: it goes on in the same thread, with the earlier answer, and nothing is sent.
+      assert.equal(await wait("document.querySelector('.side-question-ask input')?.placeholder === 'Follow up…'"), true);
+      await askInPanel("follow?");
+      assert.equal(await wait("document.querySelector('.side-question-body')?.textContent.includes('Follow-up to follow? with 1 earlier turns')"), true);
+      assert.equal(await evaluate("document.querySelector('.side-question-body').textContent.includes('Answer to queued?')"), true);
+      assert.equal(await evaluate("document.querySelectorAll('.side-question-turn').length"), 2);
+      assert.equal(await evaluate("document.querySelector('.composer-side-count')?.textContent"), "2");
       assert.deepEqual(await sends(), []);
-      // The button of the composer hides the panel, and shows the list again.
+      // New starts an empty thread, its field focused: its question opens a thread of its own.
+      await evaluate("document.querySelector('.side-question-new').click()");
+      assert.equal(await wait("document.activeElement === document.querySelector('.side-question-ask input') && !document.querySelector('.side-question-turn')"), true);
+      await askInPanel("fresh?");
+      assert.equal(await wait("document.querySelector('.side-question-body')?.textContent.includes('Answer to fresh?')"), true);
+      assert.equal(await evaluate("document.querySelectorAll('.side-question-turn').length"), 1);
+      assert.equal(await evaluate("document.querySelector('.composer-side-count')?.textContent"), "3");
+      // The button of the composer hides the panel, and shows the list of the threads again, with how many turns each has.
       await evaluate("document.querySelector('.composer-side-questions').click()");
       assert.equal(await wait("!document.querySelector('.side-question')"), true);
       await evaluate("document.querySelector('.composer-side-questions').click()");
       assert.equal(await wait("document.querySelectorAll('.side-question-list li').length === 3"), true);
+      assert.equal(await evaluate("document.querySelectorAll('.side-question-list li')[1].textContent.includes('2 turns')"), true);
+      await evaluate("document.querySelectorAll('.side-question-list li button')[1].click()");
+      assert.equal(await wait("document.querySelectorAll('.side-question-turn').length === 2"), true);
       // A failed answer says what failed in words, not the status of the host.
       await key("Escape", "Escape", 27);
       await write("/ask unsupported?");
