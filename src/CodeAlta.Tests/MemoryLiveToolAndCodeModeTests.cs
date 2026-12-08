@@ -389,12 +389,15 @@ public sealed class MemoryLiveToolAndCodeModeTests
         Assert.AreEqual(0, cliExec.ExitCode);
         Assert.IsFalse(cliWrite, "CLI caller sending to a human session must not write memories.");
 
-        var mcpWrite = true;
-        provider.OnExecute = async (_, _) => mcpWrite = await TrySaveDuringRunAsync("From Mcp Caller");
+        // A client of the MCP server hands its prompt over and goes on: the send returns while the run it started goes on.
+        var mcpWrite = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        provider.OnExecute = async (_, _) => mcpWrite.TrySetResult(await TrySaveDuringRunAsync("From Mcp Caller"));
         var mcpCaller = new AltaCallerIdentity { Kind = "mcp" };
         var mcpExec = await dispatcher.InvokeAsync(["session", "send", session.SessionId, "--stdin"], stdin: "Run from MCP", caller: mcpCaller, cwd: projectDir, cancellationToken: CancellationToken.None);
         Assert.AreEqual(0, mcpExec.ExitCode);
-        Assert.IsFalse(mcpWrite, "MCP caller sending to a human session must not write memories.");
+        Assert.IsFalse(await mcpWrite.Task.WithinAsync(TestTime.Seconds(10)), "MCP caller sending to a human session must not write memories.");
+        // Its run ends before the next caller sends: that one runs with its own handler.
+        await runtime.WhenSettledAsync(session.SessionId).WithinAsync(TestTime.Seconds(10));
 
         var onBehalfWrite = false;
         provider.OnExecute = async (_, _) => onBehalfWrite = await TrySaveDuringRunAsync("From OnBehalfOfUser Caller");
