@@ -480,6 +480,7 @@ export const memory = Object.freeze({
   applyClaudeImport: async () => ({ status: "unavailable", found: false, sourceDirectory: null, candidateCount: 0, importedOrNewCount: 0, duplicateCount: 0, rejectedCount: 0,
     rejectedReasons: [], errorMessage: null }),
   saveSettings: async () => ({ status: "unavailable", settings: null, errorMessage: null }),
+  getDraftMode: async () => ({ status: "unavailable", requestedMode: "off", effectiveMode: "off", isConfidential: false, isTainted: false, isSandboxed: false, writesPendingOnly: false, projectScopeOnly: false, errorMessage: null }),
   getSessionMode: async () => ({ status: "unavailable", requestedMode: "off", effectiveMode: "off", isConfidential: false, isTainted: false, isSandboxed: false, writesPendingOnly: false, projectScopeOnly: false, errorMessage: null }),
   setSessionMode: async () => ({ status: "unavailable", requestedMode: "off", effectiveMode: "off", isConfidential: false, isTainted: false, isSandboxed: false, writesPendingOnly: false, projectScopeOnly: false, errorMessage: null }),
   forgetSession: async () => ({ status: "unavailable", removedCount: 0, errorMessage: null }),

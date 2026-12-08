@@ -153,6 +153,63 @@ public sealed partial class SessionRuntimeService
         };
     }
 
+    /// <summary>Resolves the effective <see cref="MemoryPrincipal"/> for a new draft session before it is created, applying global/space/project settings, sandbox, and confidentiality.</summary>
+    public async Task<MemoryPrincipal> ResolveDraftMemoryPrincipalAsync(
+        string? spaceId,
+        ProjectDescriptor? project,
+        string? providerKey,
+        string? modelId,
+        string? ownSandbox,
+        MemoryMode? requestedMode,
+        bool isConfidential,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = _configStore.LoadGlobalMemorySettings();
+        var space = await ResolveSpaceAsync(spaceId, project, cancellationToken).ConfigureAwait(false);
+        var projectPath = project?.ProjectPath;
+        var spaceEnabled = space.Settings.Memory?.Enabled != false;
+        var projectDisabled = _configStore.IsProjectMemoryDisabled(projectPath);
+        var hostMemoryEnabled = !_instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.Memory);
+        var memoryEnabled = hostMemoryEnabled && settings.Enabled && spaceEnabled && !projectDisabled;
+
+        var confidential = isConfidential;
+        if (!confidential && !string.IsNullOrWhiteSpace(projectPath))
+        {
+            confidential = new ConfidentialLineage(Recorded: false, [projectPath]).IsConfidential(_configStore) != false;
+        }
+
+        string? projectKey = null;
+        if (!string.IsNullOrWhiteSpace(projectPath))
+        {
+            projectKey = await MemoryStore.ProjectKeys.ResolveAsync(projectPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        var resolvedSandbox = await ResolveSandboxAsync(
+            NormalizeOptionalText(ownSandbox),
+            NormalizeOptionalText(providerKey),
+            NormalizeOptionalText(modelId),
+            project?.Id,
+            space.Id,
+            cancellationToken).ConfigureAwait(false);
+
+        return new MemoryPrincipal
+        {
+            IsPerson = false,
+            Mode = requestedMode ?? settings.DefaultSessionMode,
+            IsConfidential = confidential,
+            IsSandboxed = resolvedSandbox.IsSandboxed,
+            IsTainted = false,
+            IsChildSession = false,
+            IsNonHumanTurn = false,
+            IsReadOnlyHost = ReadOnlyGlobalState,
+            SessionId = null,
+            ProjectKey = projectKey,
+            SpaceId = space.Id,
+            MemoryEnabled = memoryEnabled,
+            IgnoreExternalContext = settings.IgnoreExternalContext,
+        };
+    }
+
     /// <summary>
     /// Returns true when a prompt submitter actor represents a non-interactive external/automated actor
     /// (such as CLI, MCP, agent, automation, workflow, plugin, or reminder) without <c>OnBehalfOfUser</c>.

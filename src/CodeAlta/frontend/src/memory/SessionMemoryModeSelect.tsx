@@ -13,7 +13,7 @@ import { memoryModes, modeLabels, modeName, type SessionMemoryApi } from "./memo
 export type SessionMemoryState = Readonly<{ key: string; requested: string; effective: string; confidential: boolean; tainted: boolean;
   sandboxed: boolean; pendingOnly: boolean; projectOnly: boolean }>;
 
-const stateOf = (key: string, reply: MemorySessionModeResponse): SessionMemoryState =>
+export const sessionMemoryStateOf = (key: string, reply: MemorySessionModeResponse): SessionMemoryState =>
   ({ key, requested: reply.requestedMode, effective: reply.effectiveMode, confidential: reply.isConfidential, tainted: reply.isTainted,
     sandboxed: reply.isSandboxed, pendingOnly: reply.writesPendingOnly, projectOnly: reply.projectScopeOnly });
 
@@ -32,7 +32,7 @@ export function useSessionMemoryMode({ epoch, sessionId, enabled, refresh, api =
     if (!enabled) return;
     const controller = new AbortController();
     void api.getSessionMode({ expectedEpoch: epoch, sessionId }, { signal: controller.signal, timeoutMilliseconds: 8000 }).then(reply => {
-      if (!controller.signal.aborted && reply.status === "ok") setState(stateOf(key, reply));
+      if (!controller.signal.aborted && reply.status === "ok") setState(sessionMemoryStateOf(key, reply));
     }).catch(() => { /* The row is shown once the mode is known. */ });
     return () => controller.abort();
   }, [api, key, enabled, refresh]);
@@ -44,7 +44,7 @@ export function useSessionMemoryMode({ epoch, sessionId, enabled, refresh, api =
         showToast({ message: t("The memory mode was not changed ({status}).", { status: reply?.status ?? "no_answer" }), intent: "warning", icon: "warning-sign", timeout: 6000 });
         return;
       }
-      setState(stateOf(key, reply));
+      setState(sessionMemoryStateOf(key, reply));
     } finally { setBusy(false); }
   }
   async function forget(spaceId: string | null, projectId: string | null) {
@@ -90,8 +90,10 @@ export function sessionMemoryNote(state: Pick<SessionMemoryState, "requested" | 
  * what the session saved. A change applies with the next prompt; what earlier turns already read stays in the
  * conversation, which Off says.
  */
-export function SessionMemoryModeSelect({ id, state, disabled = false, onChange, onForget, onOpenSettings }: {
+export function SessionMemoryModeSelect({ id, state, disabled = false, draft = false, onChange, onForget, onOpenSettings }: {
   id: string; state: SessionMemoryState; disabled?: boolean;
+  /** Draft session before its first turn: omits notes that refer to earlier turns. */
+  draft?: boolean;
   onChange: (mode: string) => void;
   /** Moves the memories this session saved to the Trash; left out where it cannot. */
   onForget?: () => void;
@@ -109,7 +111,7 @@ export function SessionMemoryModeSelect({ id, state, disabled = false, onChange,
     </HTMLSelect>
     {note && <p className="composer-memory-note" role="note">
       {note.lock && <AppIcon name="lock" size={12} />}<span>{note.text}</span></p>}
-    {state.requested === "off" && !state.confidential && <p className="composer-memory-note">{t("What earlier turns read stays in this conversation: start a new session to leave it behind.")}</p>}
+    {!draft && state.requested === "off" && !state.confidential && <p className="composer-memory-note">{t("What earlier turns read stays in this conversation: start a new session to leave it behind.")}</p>}
     <div className="composer-memory-actions">
       {onForget && <PopoverNext placement="top-start" content={<div className="provider-settings-confirm">
         <p>{t("Move the memories this session saved to the Trash? They can be restored in Settings.")}</p>

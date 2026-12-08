@@ -339,8 +339,9 @@ test("the memory mode of a session says what applies when it is not what was ask
   assert.match(confidential, /<select[^>]*disabled/);
   assert.match(confidential, /data-confidential="true"/);
   assert.equal(confidential.includes("Forget memories"), false, "without the action, the button is left out");
-  // Off says that what was already read stays in the conversation.
+  // Off says that what was already read stays in the conversation, except in a draft before its first turn.
   assert.match(render(createElement(SessionMemoryModeSelect, { id: "m", state: state({ requested: "off", effective: "off" }), onChange: never })), /start a new session to leave it behind/);
+  assert.doesNotMatch(render(createElement(SessionMemoryModeSelect, { id: "m", state: state({ requested: "off", effective: "off" }), draft: true, onChange: never })), /start a new session to leave it behind/);
 });
 
 test("a prompt carries what the host said of memory, and the note is a link to Settings > Memory", () => {

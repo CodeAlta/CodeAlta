@@ -828,6 +828,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(MemoryClaudeImportResponse))]
 [JsonSerializable(typeof(MemorySaveSettingsRequest))]
 [JsonSerializable(typeof(MemorySaveSettingsResponse))]
+[JsonSerializable(typeof(MemoryDraftModeGetRequest))]
 [JsonSerializable(typeof(MemorySessionModeGetRequest))]
 [JsonSerializable(typeof(MemorySessionModeSetRequest))]
 [JsonSerializable(typeof(MemorySessionModeResponse))]

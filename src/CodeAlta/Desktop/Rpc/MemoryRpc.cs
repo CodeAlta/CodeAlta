@@ -500,6 +500,34 @@ internal sealed class MemoryService
         return new("ok", ToSettingsDto(saved), null);
     }
 
+    [NeoRpcMethod("getDraftMode")]
+    public async Task<MemorySessionModeResponse> GetDraftModeAsync(MemoryDraftModeGetRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!ValidEpoch(request.ExpectedEpoch)) return MemorySessionModeResponse.Error("stale_epoch", "Host epoch changed.");
+
+        MemoryMode? requestedMode = null;
+        if (!string.IsNullOrWhiteSpace(request.Mode))
+        {
+            requestedMode = MemoryModes.Parse(request.Mode);
+            if (requestedMode is null) return MemorySessionModeResponse.Error("invalid", "Invalid memory mode.");
+        }
+
+        var (ok, status, error, project, spaceId) = await TryResolveTargetAsync(request.SpaceId, request.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (!ok) return MemorySessionModeResponse.Error(status, error ?? "Target could not be resolved.");
+
+        var principal = await _host.RuntimeService.ResolveDraftMemoryPrincipalAsync(
+            spaceId,
+            project,
+            request.ProviderKey,
+            request.ModelId,
+            request.Sandbox,
+            requestedMode,
+            request.Confidential,
+            cancellationToken).ConfigureAwait(false);
+        return ToSessionModeResponse(principal);
+    }
+
     [NeoRpcMethod("getSessionMode")]
     public async Task<MemorySessionModeResponse> GetSessionModeAsync(MemorySessionModeGetRequest request, CancellationToken cancellationToken)
     {
@@ -876,6 +904,15 @@ internal sealed record MemoryClaudeImportResponse(string Status, bool Found, str
 internal sealed record MemorySaveSettingsRequest(string ExpectedEpoch, MemorySettingsDto Settings);
 internal sealed record MemorySaveSettingsResponse(string Status, MemorySettingsDto? Settings, string? ErrorMessage);
 
+internal sealed record MemoryDraftModeGetRequest(
+    string ExpectedEpoch,
+    string? SpaceId,
+    string? ProjectId,
+    string? ProviderKey,
+    string? ModelId,
+    string? Sandbox,
+    string? Mode,
+    bool Confidential);
 internal sealed record MemorySessionModeGetRequest(string ExpectedEpoch, string SessionId);
 internal sealed record MemorySessionModeSetRequest(string ExpectedEpoch, string SessionId, string Mode);
 internal sealed record MemorySessionModeResponse(

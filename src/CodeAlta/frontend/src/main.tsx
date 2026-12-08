@@ -126,6 +126,7 @@ import { CodeModeSettings } from "./CodeModeSettings";
 import { MemorySettings } from "./memory/MemorySettings";
 import { memoryPageLink, readMemoryPageLink, type MemoryTabFocus } from "./memory/memoryTabs";
 import { MemorySpaceContext, OpenMemorySettingsContext } from "./memory/memoryTimeline";
+import { SessionMemoryModeSelect, sessionMemoryStateOf, type SessionMemoryState } from "./memory/SessionMemoryModeSelect";
 import { verifiedReminderCountTarget } from "./reminderListObservation";
 import { applyCatalogNextSend, createNextSendSelectionStore } from "./nextSendSelection";
 import { createMutationCapability, createOwnedSubmissions, noOutgoing } from "./sessionOperations";
@@ -530,7 +531,7 @@ import { contentTarget } from "./search/contentResults";
 import { worktrees as worktreesApi } from "#neoastra";
 import { settings as settingsRpc, type SettingsEvent } from "#neoastra";
 import { externalEditors as externalEditorsApi } from "#neoastra";
-import { sandboxSettings, type SandboxScopeItem, type SandboxSessionResponse } from "#neoastra";
+import { memory as memoryApi, sandboxSettings, type SandboxScopeItem, type SandboxSessionResponse } from "#neoastra";
 import { notSandboxed, sessionSandboxSummary } from "./sandbox/sandboxChoices";
 import { SessionOptionsFields } from "./sessionSettings/SessionOptionsFields";
 import { changedSessionOptions, sessionContextSize, sessionFastMode, sessionOptionsOf } from "./sessionSettings/sessionOptions";
@@ -3919,12 +3920,17 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // session), unless the draft composer gives it a choice of its own, applied once it is created, before its first prompt.
   const [draftSandbox, setDraftSandbox] = useState<string | null>(null);
   const [draftSandboxScopes, setDraftSandboxScopes] = useState<SandboxSessionResponse | null>(null);
+  // The memory mode of the new session: the default from settings, unless the draft composer gives it a choice of its
+  // own, applied once it is created, before its first prompt.
+  const [draftMemory, setDraftMemory] = useState<string | null>(null);
+  const [draftMemoryState, setDraftMemoryState] = useState<SessionMemoryState | null>(null);
   // The options of the new session (sub-sessions), sent with its creation; null for the defaults.
   const [draftOptions, setDraftOptions] = useState<SessionOptionsChoice | null>(null);
   // The model of the draft; what its meter measures: the size of context chosen under More options, else its window.
   const draftContextModel = draftChoices.models.find(model => model.id === draftChoices.value.modelId);
   const draftContextTokens = sessionContextSize(draftContextModel, draftOptions) ?? draftContextModel?.contextTokens ?? null;
   const draftSandboxProvider = draftChoices.value.providerKey || null, draftSandboxModel = draftChoices.value.modelId || null;
+  const draftPrivate = !!sessionOptionsOf(draftOptions).private;
   useEffect(() => {
     if (!status?.hostEpoch || !owned) { setDraftSandboxScopes(null); return; }
     const controller = new AbortController();
@@ -3933,6 +3939,17 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       .then(reply => { if (!controller.signal.aborted) setDraftSandboxScopes(scopes => keepIfSame(scopes, reply.status === "ok" ? reply : null)); }).catch(() => { /* No row then. */ });
     return () => controller.abort();
   }, [status?.hostEpoch, owned, draftSandboxProvider, draftSandboxModel, projectId, spacesState.available, spaceId, creatingVisible, settingsSection, settingsOpen]);
+  useEffect(() => {
+    if (!status?.hostEpoch || !owned) { setDraftMemoryState(null); return; }
+    const controller = new AbortController();
+    const key = `${status.hostEpoch}:draft`;
+    void memoryApi.getDraftMode({ expectedEpoch: status.hostEpoch, spaceId: spacesState.available ? spaceId : null, projectId,
+      providerKey: draftSandboxProvider, modelId: draftSandboxModel, sandbox: draftSandbox, mode: draftMemory, confidential: draftPrivate },
+      { signal: controller.signal, timeoutMilliseconds: 8000 })
+      .then(reply => { if (!controller.signal.aborted) setDraftMemoryState(current => keepIfSame(current, reply.status === "ok" ? sessionMemoryStateOf(key, reply) : null)); })
+      .catch(() => { /* No row then. */ });
+    return () => controller.abort();
+  }, [status?.hostEpoch, owned, draftSandboxProvider, draftSandboxModel, draftSandbox, draftMemory, draftPrivate, projectId, spacesState.available, spaceId, creatingVisible, settingsSection, settingsOpen]);
   const currentHostEpoch = useRef(status?.hostEpoch);
   currentHostEpoch.current = status?.hostEpoch;
   // Answers are held only by this window, not by the session, its journal, or a project.
@@ -6067,11 +6084,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         review: reviewSetting === null ? null : draftReview ?? reviewSetting,
         sandbox: !draftSandboxScopes ? null : draftSandbox === null ? sessionSandboxSummary(draftSandboxScopes)
           : { profile: draftSandbox.toLowerCase() === notSandboxed ? null : draftSandbox, source: "session", problem: null },
+        memory: draftMemoryState?.effective ?? null,
         subSessions: sessionOptionsOf(draftOptions).subSessions, fastMode: sessionFastMode(draftModel, draftOptions) }}
       review={reviewSetting !== null && <ReviewBeforeCommitSelect id={`composer-review-${choiceId}`} own={draftReview} setting={reviewSetting} disabled={locked}
         onChange={next => setDraftReview(next)} />}
       sandbox={draftSandboxScopes && <SessionSandboxSelect id={`composer-sandbox-${choiceId}`} own={draftSandbox} inherited={draftSandboxScopes.profile}
         choices={draftSandboxScopes.choices} disabled={locked} onChange={next => setDraftSandbox(next)} />}
+      memory={draftMemoryState && <SessionMemoryModeSelect id={`composer-memory-${choiceId}`} state={draftMemoryState} draft disabled={locked}
+        onChange={next => setDraftMemory(next)} onOpenSettings={() => { if (inPopover) setCreatingVisible(false); openMemorySettings(); }} />}
       options={{ changed: changedSessionOptions(draftOptions, draftModel),
         content: <SessionOptionsFields id={choiceId} value={draftOptions} disabled={locked} onChange={next => setDraftOptions(next)}
           context={draftModel} /> }}
@@ -6375,6 +6395,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         if (reply?.status !== "ok") showToast({ message: say("The sandbox was not changed ({status}).", { status: reply?.status ?? "no_answer" }),
           intent: "warning", icon: "warning-sign", timeout: 8000 });
         setDraftSandbox(null);
+        if (!creationAlive.current) return;
+      }
+      // The memory mode the draft chose for the session, before anything is sent to it.
+      if (result.kind === "created" && draftMemory !== null) {
+        const reply = await memoryApi.setSessionMode({ expectedEpoch: epoch, sessionId: result.id, mode: draftMemory }, { timeoutMilliseconds: 30_000 }).catch(() => null);
+        if (reply?.status !== "ok") showToast({ message: say("The memory mode was not changed ({status}).", { status: reply?.status ?? "no_answer" }),
+          intent: "warning", icon: "warning-sign", timeout: 8000 });
+        setDraftMemory(null);
         if (!creationAlive.current) return;
       }
       if (result.kind === "created") {
