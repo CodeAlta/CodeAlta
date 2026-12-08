@@ -4153,8 +4153,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     public Task AbortAsync(string sessionId, CancellationToken cancellationToken = default)
         => AbortAsync(sessionId, ifAttached: false, cancellationToken);
 
-    // The abort of a send by the owner of its command. The send attached the session: one detached since ended its
-    // runs with its attachment, and has nothing left to abort.
+    // The abort of a send by the owner of its command. The send attached the session: one that is being detached, or
+    // was detached since, has its runs ended by the retirement of its attachment, and has nothing left to abort.
     internal Task AbortIfAttachedAsync(string sessionId, CancellationToken cancellationToken)
         => AbortAsync(sessionId, ifAttached: true, cancellationToken);
 
@@ -4209,6 +4209,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         handleUse = entry.Attachment.TryAcquireHandleUse();
                         // The runtime that closes retires its attachments and ends their runs: nothing is left to abort.
                         if (handleUse is null && _disposed) return;
+                        // So does the retirement of an attachment: the owner of a send has nothing to add to it.
+                        if (handleUse is null && ifAttached && entry.Attachment.HasRetirement) return;
                         if (handleUse is null) throw new InvalidOperationException("The coordinator attachment is retiring.");
                         capturedEntry = entry;
                     },

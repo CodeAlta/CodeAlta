@@ -1626,6 +1626,27 @@ public sealed class OwnedSessionCommandServiceTests
     });
 
     [TestMethod]
+    public Task Dispose_HasNothingToAbortForASendWhoseSessionIsBeingDetached() => Fixture.RunAsync(async f =>
+    {
+        var send = f.Send();
+        await f.ObserveReadiness(f.Provider.SendStarted.Task, send, "send");
+        // The detach cancels the send, aborts it, and waits for it.
+        var closing = f.Track(f.Host.RuntimeService.DetachRuntimeSessionAsync(f.SessionId));
+        await f.Observe(f.Provider.SendCancelled.Task);
+        await f.Observe(f.Provider.AbortStarted.Task);
+        Assert.IsFalse(closing.IsCompleted);
+        // The control of the send finds the attachment retiring, which ends its runs itself: the disposal joins the
+        // send and does not fail on it.
+        var disposal = f.Track(f.Host.Commands.DisposeAsync().AsTask());
+        Assert.IsFalse(disposal.IsCompleted);
+        f.Provider.ReleaseAll();
+        Assert.IsTrue(await f.Observe(closing));
+        await f.Observe(disposal);
+        Assert.IsTrue(send.Completion.IsCompleted);
+        Assert.AreEqual(1, f.Provider.Aborts);
+    });
+
+    [TestMethod]
     public Task ProviderFault_IsObservedAndRetainedInReceipt() => Fixture.RunAsync(async f =>
     {
         f.Provider.FailSend = true;

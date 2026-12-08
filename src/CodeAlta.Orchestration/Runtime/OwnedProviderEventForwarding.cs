@@ -497,6 +497,9 @@ internal sealed class OwnedProviderEventForwarding
         internal int ActiveCallbacks { get; set; }
         internal bool Stopped { get; set; }
         internal bool IsRetiring { get { lock (_owner._gate) return !HandleAdmission; } }
+        // A retirement began: it cancels and aborts the runs of the attachment itself. A retained use alone closes
+        // the admission of handles without one.
+        internal bool HasRetirement { get { lock (_owner._gate) return Retirement is not null; } }
         internal Use? TryAcquireHandleUse() => TryAcquireHandleUse(work: false);
         // A handle use of work that changes the conversation: see WorkUses.
         internal Use? TryAcquireWorkUse() => TryAcquireHandleUse(work: true);
