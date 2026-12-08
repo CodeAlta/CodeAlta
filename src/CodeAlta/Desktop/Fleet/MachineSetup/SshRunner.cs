@@ -225,13 +225,23 @@ internal sealed class OpenSshRunner : ISshRunner
         arguments.InsertRange(0, ["-N", "-o", "ExitOnForwardFailure=yes", "-L", $"127.0.0.1:{localPort}:127.0.0.1:{remotePort}"]);
         var start = new ProcessStartInfo(_ssh) { CreateNoWindow = true };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        var child = ChildProcess.Start(start, ChildProcessStreams.All);
-        var process = child.Process;
-        ForwardStarted?.Invoke(process);
-        process.BeginOutputReadLine();
+        // What ssh prints goes nowhere, and its input stays open: its errors alone say why a forward did not open.
+        var child = ChildProcess.Start(start, ChildProcessStreams.Input | ChildProcessStreams.Error, ChildProcessStreams.Output);
+        ForwardStarted?.Invoke(child.Process);
         var error = new StringBuilder();
-        process.ErrorDataReceived += (_, line) => { if (line.Data is not null) lock (error) error.Append(line.Data).Append('\n'); };
-        process.BeginErrorReadLine();
+        var errors = ReadErrorsAsync();
+        async Task ReadErrorsAsync()
+        {
+            try
+            {
+                while (await child.StandardError.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line) lock (error) error.Append(line).Append('\n');
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
+            {
+                // ssh was ended.
+            }
+        }
+
         void Close()
         {
             child.Kill();
@@ -245,8 +255,10 @@ internal sealed class OpenSshRunner : ISshRunner
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
             while (true)
             {
-                if (process.HasExited)
+                if (child.HasExited)
                 {
+                    // What it wrote last is read by now, or a moment later.
+                    await Task.WhenAny(errors, Task.Delay(TimeSpan.FromSeconds(1), cancellationToken)).ConfigureAwait(false);
                     string why;
                     lock (error) why = error.ToString().Trim();
                     throw new IOException(why.Length > 0 ? why : "ssh ended before the forward opened.");

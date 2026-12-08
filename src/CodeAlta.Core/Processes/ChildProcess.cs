@@ -29,9 +29,10 @@ public enum ChildProcessStreams
 /// started. A command whose result is waited for is run by <see cref="ProcessRunner"/> instead.
 /// </summary>
 /// <remarks>
-/// The process inherits no handle of this one but its standard ones. Disposing it closes the streams its owner read
-/// or wrote, which disposing a <see cref="System.Diagnostics.Process"/> does not, and releases the process; it does
-/// not end it.
+/// The process inherits no handle of this one but its standard ones. Each of its streams is read or written by its
+/// owner, is nothing (an input that ends at once, an output that is dropped), or is the one of this process. Disposing
+/// it closes the streams its owner read or wrote, which disposing a <see cref="System.Diagnostics.Process"/> does not,
+/// and releases the process; it does not end it: <see cref="StopAsync"/> does.
 /// </remarks>
 public sealed class ChildProcess : IDisposable
 {
@@ -104,22 +105,97 @@ public sealed class ChildProcess : IDisposable
     /// lists some. A process that shares the streams of this one may ask for the shell
     /// (<see cref="ProcessStartInfo.UseShellExecute"/>), which starts it as the system does and gives it none of them.
     /// </param>
-    /// <param name="streams">The streams the owner reads or writes.</param>
+    /// <param name="streams">The streams the owner reads or writes; the others are those of this process.</param>
     /// <returns>The process, which its owner disposes.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> is null.</exception>
     /// <exception cref="Win32Exception">The program is missing or cannot be run.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program, or the process did not start.</exception>
-    public static ChildProcess Start(ProcessStartInfo startInfo, ChildProcessStreams streams)
+    public static ChildProcess Start(ProcessStartInfo startInfo, ChildProcessStreams streams) => Start(startInfo, streams, ChildProcessStreams.None);
+
+    /// <summary>Starts a process, some of whose streams are nothing.</summary>
+    /// <param name="startInfo">The program, its arguments, folder, environment, encodings and whether it gets a window; the other overload says what is set on it.</param>
+    /// <param name="streams">The streams the owner reads or writes.</param>
+    /// <param name="nothing">
+    /// The streams that are the null device: an input that ends at once, an output that is dropped without a pipe to
+    /// drain. The streams in neither set are those of this process.
+    /// </param>
+    /// <returns>The process, which its owner disposes.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> is null.</exception>
+    /// <exception cref="ArgumentException">A stream is in both sets.</exception>
+    /// <exception cref="Win32Exception">The program is missing or cannot be run.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program, or the process did not start.</exception>
+    public static ChildProcess Start(ProcessStartInfo startInfo, ChildProcessStreams streams, ChildProcessStreams nothing)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
-        if (streams != ChildProcessStreams.None) startInfo.UseShellExecute = false;
+        if ((streams & nothing) != ChildProcessStreams.None) throw new ArgumentException("A stream is either read or written by the owner, or nothing.", nameof(nothing));
+        if ((streams | nothing) != ChildProcessStreams.None) startInfo.UseShellExecute = false;
         startInfo.RedirectStandardInput = streams.HasFlag(ChildProcessStreams.Input);
         startInfo.RedirectStandardOutput = streams.HasFlag(ChildProcessStreams.Output);
         startInfo.RedirectStandardError = streams.HasFlag(ChildProcessStreams.Error);
         // The shell starts a process its own way: the list of handles is for the ones this process starts itself.
         if (!startInfo.UseShellExecute) startInfo.InheritedHandles ??= Array.Empty<SafeHandle>();
-        var process = Process.Start(startInfo) ?? throw new InvalidOperationException($"{startInfo.FileName} did not start.");
-        return new ChildProcess(process, streams);
+        // One handle of the null device serves the three streams; the process gets its own copies.
+        using var nullDevice = nothing == ChildProcessStreams.None ? null : File.OpenNullHandle();
+        if (nothing.HasFlag(ChildProcessStreams.Input)) startInfo.StandardInputHandle = nullDevice;
+        if (nothing.HasFlag(ChildProcessStreams.Output)) startInfo.StandardOutputHandle = nullDevice;
+        if (nothing.HasFlag(ChildProcessStreams.Error)) startInfo.StandardErrorHandle = nullDevice;
+        try
+        {
+            var process = Process.Start(startInfo) ?? throw new InvalidOperationException($"{startInfo.FileName} did not start.");
+            return new ChildProcess(process, streams);
+        }
+        finally
+        {
+            if (nothing.HasFlag(ChildProcessStreams.Input)) startInfo.StandardInputHandle = null;
+            if (nothing.HasFlag(ChildProcessStreams.Output)) startInfo.StandardOutputHandle = null;
+            if (nothing.HasFlag(ChildProcessStreams.Error)) startInfo.StandardErrorHandle = null;
+        }
+    }
+
+    /// <summary>Takes a process that already runs, which this one did not start: none of its streams is read or written here.</summary>
+    /// <param name="process">The process, which is released with the result.</param>
+    /// <returns>The process, which its owner disposes.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="process"/> is null.</exception>
+    public static ChildProcess Attach(Process process)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+        return new ChildProcess(process, ChildProcessStreams.None);
+    }
+
+    /// <summary>
+    /// Reads the lines of both outputs as they come, in the order they are read, to their end. The owner reads both
+    /// outputs, and reads them this way once.
+    /// </summary>
+    /// <param name="cancellationToken">Ends the reading; it cannot be started again.</param>
+    /// <returns>The lines, each with the output it came from.</returns>
+    /// <exception cref="InvalidOperationException">The owner does not read both outputs, or they are read already.</exception>
+    public IAsyncEnumerable<ProcessOutputLine> ReadAllLinesAsync(CancellationToken cancellationToken) => Process.ReadAllLinesAsync(cancellationToken);
+
+    /// <summary>Closes the input the owner writes: a process that reads it to its end sees that end. An input that is closed, or whose process ended, is left alone.</summary>
+    public void CloseInput()
+    {
+        try
+        {
+            Process.StandardInput.Close();
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // What was left to write has nowhere to go, or there is no input to close.
+        }
+    }
+
+    /// <summary>
+    /// Ends the process: waits for it to end by itself, then ends it with the processes it started and waits for it to
+    /// be gone. It is not disposed.
+    /// </summary>
+    /// <param name="grace">How long the process may take to end by itself; <see cref="TimeSpan.Zero"/> to end it at once.</param>
+    /// <param name="patience">How long to wait for it to be gone once it was ended.</param>
+    /// <returns>Whether the process ended; false when it is still there after <paramref name="patience"/>.</returns>
+    public async Task<bool> StopAsync(TimeSpan grace, TimeSpan patience)
+    {
+        if (HasExited || (grace > TimeSpan.Zero && await EndsWithinAsync(grace).ConfigureAwait(false))) return true;
+        Kill();
+        return await EndsWithinAsync(patience).ConfigureAwait(false);
     }
 
     /// <summary>Waits for the end of the process.</summary>
@@ -146,6 +222,25 @@ public sealed class ChildProcess : IDisposable
 
     /// <summary>Ends the process with the processes it started. One that ended is left alone.</summary>
     public void Kill() => ProcessRunner.Kill(Process);
+
+    private async Task<bool> EndsWithinAsync(TimeSpan time)
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(time);
+            await Process.SafeHandle.WaitForExitAsync(limit.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or ObjectDisposedException)
+        {
+            // It can no longer be asked: it is gone.
+            return true;
+        }
+    }
 
     /// <summary>Closes the streams the owner read or wrote and releases the process, which is not ended.</summary>
     public void Dispose()

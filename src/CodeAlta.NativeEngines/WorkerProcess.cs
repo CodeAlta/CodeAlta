@@ -26,12 +26,23 @@ public sealed class WorkerProcess : IWorkerProcess
     private WorkerProcess(ChildProcess process, Action<string>? errorLine)
     {
         _process = process;
-        // A native engine writes what it refuses on its error stream, which may be all it says before it ends.
-        process.Process.ErrorDataReceived += (_, line) =>
+        _ = ReadErrorsAsync(process.StandardError, errorLine);
+    }
+
+    // A native engine writes what it refuses on its error stream, which may be all it says before it ends.
+    private static async Task ReadErrorsAsync(StreamReader errors, Action<string>? errorLine)
+    {
+        try
         {
-            if (!string.IsNullOrWhiteSpace(line.Data)) errorLine?.Invoke(line.Data);
-        };
-        process.Process.BeginErrorReadLine();
+            while (await errors.ReadLineAsync().ConfigureAwait(false) is { } line)
+            {
+                if (!string.IsNullOrWhiteSpace(line)) errorLine?.Invoke(line);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The worker ended.
+        }
     }
 
     /// <inheritdoc />

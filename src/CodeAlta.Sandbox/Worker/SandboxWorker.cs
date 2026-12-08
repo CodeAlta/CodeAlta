@@ -227,9 +227,8 @@ public static class SandboxWorker
             try
             {
                 var startInfo = AgentBuiltInToolFactory.CreateShellStartInfo(message.Command ?? string.Empty, message.Folder ?? Environment.CurrentDirectory);
-                var process = ChildProcess.Start(startInfo, ChildProcessStreams.All);
+                var process = ChildProcess.Start(startInfo, ChildProcessStreams.Output | ChildProcessStreams.Error, ChildProcessStreams.Input);
                 managed = new ManagedProcess(process);
-                process.StandardInput.Close();
                 _processes[message.Id] = managed;
                 await _channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Started, Id = message.Id, ProcessId = process.Id }, CancellationToken.None).ConfigureAwait(false);
                 await Task.WhenAll(Pump(process.StandardOutput), Pump(process.StandardError)).ConfigureAwait(false);

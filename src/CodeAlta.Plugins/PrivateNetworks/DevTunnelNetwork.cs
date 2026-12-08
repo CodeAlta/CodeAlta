@@ -342,46 +342,38 @@ internal sealed class DevTunnelCli : IDevTunnelCli
     {
         private readonly ChildProcess _child;
         private readonly Channel<string> _lines = Channel.CreateUnbounded<string>();
-        private int _open = 2;
 
         internal Hosted(ChildProcess child)
         {
             _child = child;
-            var process = child.Process;
-            process.OutputDataReceived += (_, line) => Write(line.Data);
-            process.ErrorDataReceived += (_, line) => Write(line.Data);
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
+            _ = ReadLinesAsync();
         }
 
         public ChannelReader<string> Lines => _lines.Reader;
 
         public bool IsRunning => !_child.HasExited;
 
-        private void Write(string? line)
+        // The channel completes when both outputs have ended.
+        private async Task ReadLinesAsync()
         {
-            // Null ends a stream: the channel completes when both have ended.
-            if (line is null)
+            try
             {
-                if (Interlocked.Decrement(ref _open) == 0) _lines.Writer.TryComplete();
-                return;
+                await foreach (var line in _child.ReadAllLinesAsync(CancellationToken.None).ConfigureAwait(false)) _lines.Writer.TryWrite(line.Content);
             }
-
-            _lines.Writer.TryWrite(line);
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
+            {
+                // Its outputs closed with it.
+            }
+            finally
+            {
+                _lines.Writer.TryComplete();
+            }
         }
 
         public async ValueTask DisposeAsync()
         {
-            try
-            {
-                _child.Kill();
-                using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await _child.WaitForExitAsync(patience.Token).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception)
-            {
-                // Already gone, or it does not end in time: it is left to the system.
-            }
+            // One that does not end in time is left to the system.
+            await _child.StopAsync(TimeSpan.Zero, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
 
             _child.Dispose();
             _lines.Writer.TryComplete();

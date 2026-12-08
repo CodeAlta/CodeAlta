@@ -68,13 +68,10 @@ public static class CodexAccountUsage
         ChildProcess? child = null;
         try
         {
-            child = ChildProcess.Start(CreateStartInfo(cli, CodexHomeResolver.ExpandCodexHome(codexHome)), ChildProcessStreams.All);
-            var process = child.Process;
-            // What the CLI logs is not read: left unread, it would fill the pipe and stop the CLI.
-            process.ErrorDataReceived += static (_, _) => { };
-            process.BeginErrorReadLine();
-            var input = process.StandardInput;
-            var output = process.StandardOutput;
+            // What the CLI logs is not read: it goes nowhere.
+            child = ChildProcess.Start(CreateStartInfo(cli, CodexHomeResolver.ExpandCodexHome(codexHome)), ChildProcessStreams.Input | ChildProcessStreams.Output, ChildProcessStreams.Error);
+            var input = child.StandardInput;
+            var output = child.StandardOutput;
             return await ExchangeAsync(
                 async (line, token) =>
                 {

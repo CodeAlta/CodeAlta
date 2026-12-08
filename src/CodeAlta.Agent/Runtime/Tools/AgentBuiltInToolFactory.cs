@@ -947,10 +947,10 @@ public static partial class AgentBuiltInToolFactory
                 job?.Terminate();
             }
 
-            child.Kill();
             // Killing only asks the system to end the shell: wait a bounded time for it to be gone, so the tool does not report
-            // the end of a command whose shell still runs in its folder (and holds it as its working directory).
-            await WaitForKilledProcessAsync(process).ConfigureAwait(false);
+            // the end of a command whose shell still runs in its folder (and holds it as its working directory). The shell's
+            // own exit, not the end of its output: a child that outlives it may still hold the pipes.
+            await child.StopAsync(TimeSpan.Zero, KilledProcessExitTimeout).ConfigureAwait(false);
             // Join both canceled readers before disposing their process/stream owners.
             // Do not try to rediscover orphaned children by PID after the shell has exited.
             try
@@ -2405,18 +2405,6 @@ public static partial class AgentBuiltInToolFactory
         }
 
         return JsonDocument.Parse(stream.ToArray()).RootElement.Clone();
-    }
-
-    private static async Task WaitForKilledProcessAsync(Process process)
-    {
-        try
-        {
-            // The shell's own exit, not the end of its output: a child that outlives it may still hold the pipes.
-            await process.WaitForExitAsync().WaitAsync(KilledProcessExitTimeout).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is TimeoutException or InvalidOperationException)
-        {
-        }
     }
 
     private static string GetRequiredString(JsonElement element, string propertyName)

@@ -19,6 +19,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
     private readonly Queue<string> _lines = new();
     private readonly Lock _gate = new();
     private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly CancellationTokenSource _reading = new();
     private int _disposed;
 
     private BrowserProcess(ChildProcess child, string? temporaryProfile)
@@ -73,15 +74,36 @@ internal sealed class BrowserProcess : IAsyncDisposable
         }
 
         var browser = new BrowserProcess(child, temporaryProfile);
-        var process = child.Process;
-        process.OutputDataReceived += (_, line) => browser.Record(line.Data);
-        process.ErrorDataReceived += (_, line) => browser.Record(line.Data);
-        // Subscribed before the event is asked for: a browser that ended already is told too.
-        process.Exited += (_, _) => browser._exited.TrySetResult();
-        process.EnableRaisingEvents = true;
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        _ = browser.ReadLinesAsync();
+        _ = browser.WatchExitAsync();
         return browser;
+    }
+
+    // The lines of both outputs, until the browser ends or is let go.
+    private async Task ReadLinesAsync()
+    {
+        try
+        {
+            await foreach (var line in _child.ReadAllLinesAsync(_reading.Token).ConfigureAwait(false)) Record(line.Content);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // It was let go, or its outputs closed with it.
+        }
+    }
+
+    private async Task WatchExitAsync()
+    {
+        try
+        {
+            await _child.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
+        {
+            // It can no longer be asked: it is gone, or it was let go.
+        }
+
+        _exited.TrySetResult();
     }
 
     /// <summary>Gets the last lines the browser wrote.</summary>
@@ -90,9 +112,8 @@ internal sealed class BrowserProcess : IAsyncDisposable
         lock (_gate) return string.Join('\n', _lines);
     }
 
-    private void Record(string? line)
+    private void Record(string line)
     {
-        if (line is null) return;
         lock (_gate)
         {
             _lines.Enqueue(line.Length > 500 ? line[..500] : line);
@@ -105,15 +126,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
     /// <summary>Waits for the process to exit by itself for a while, then ends it and what it started.</summary>
     public async Task StopAsync(TimeSpan grace)
     {
-        if (!HasExited)
-        {
-            if (await Task.WhenAny(Exited, Task.Delay(grace)).ConfigureAwait(false) != Exited)
-            {
-                _child.Kill();
-
-                await Task.WhenAny(Exited, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
-            }
-        }
+        await _child.StopAsync(grace, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
 
         if (TemporaryProfile is not null) await DeleteDirectoryAsync(TemporaryProfile).ConfigureAwait(false);
     }
@@ -139,16 +152,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
     public void Release()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        try
-        {
-            _child.Process.CancelOutputRead();
-            _child.Process.CancelErrorRead();
-        }
-        catch (InvalidOperationException)
-        {
-            // It exited meanwhile.
-        }
-
+        _reading.Cancel();
         _child.Dispose();
     }
 

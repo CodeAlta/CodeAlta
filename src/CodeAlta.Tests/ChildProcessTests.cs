@@ -41,6 +41,61 @@ public sealed class ChildProcessTests
     }
 
     [TestMethod]
+    public async Task Start_GivesAProcessNothingToReadWhereAsked()
+    {
+        // `sort` reads its input to the end: with the null device it ends at once, without a pipe to close.
+        var start = new ProcessStartInfo("sort");
+        using var process = ChildProcess.Start(start, ChildProcessStreams.Output, ChildProcessStreams.Input | ChildProcessStreams.Error);
+
+        Assert.AreEqual(string.Empty, await process.StandardOutput.ReadToEndAsync().WithinAsync(TestTime.Seconds(30)));
+        Assert.AreEqual(0, await process.WaitForExitAsync(default).WithinAsync(TestTime.Seconds(30)));
+        Assert.IsFalse(start.RedirectStandardInput || start.RedirectStandardError);
+        Assert.IsNull(start.StandardInputHandle, "The handle of the null device is closed once the process has it.");
+        Assert.ThrowsExactly<ArgumentException>(() => ChildProcess.Start(new ProcessStartInfo("sort"), ChildProcessStreams.Input, ChildProcessStreams.Input));
+    }
+
+    [TestMethod]
+    public async Task ReadAllLines_GivesTheLinesOfBothOutputs()
+    {
+        using var process = ChildProcess.Start(Shell("echo written& echo failed 1>&2", "echo written; echo failed 1>&2"), ChildProcessStreams.Output | ChildProcessStreams.Error,
+            ChildProcessStreams.Input);
+        var lines = new List<(string Content, bool Error)>();
+
+        await foreach (var line in process.ReadAllLinesAsync(TestContext.CancellationToken)) lines.Add((line.Content.Trim(), line.StandardError));
+
+        CollectionAssert.AreEquivalent(new[] { ("written", false), ("failed", true) }, lines);
+    }
+
+    [TestMethod]
+    public async Task Stop_LetsAProcessEndByItself_ThenEndsOneThatDoesNot()
+    {
+        using var ending = ChildProcess.Start(new ProcessStartInfo("sort"), ChildProcessStreams.All);
+        ending.CloseInput();
+        ending.CloseInput();
+        Assert.IsTrue(await ending.StopAsync(TestTime.Seconds(30), TestTime.Seconds(30)));
+        Assert.AreEqual(0, ending.ExitCode, "It ended by itself: it was not ended.");
+
+        using var staying = ChildProcess.Start(Shell("ping -n 600 127.0.0.1", "sleep 600"), ChildProcessStreams.None, ChildProcessStreams.All);
+        Assert.IsNull(staying.ExitCode);
+        Assert.IsTrue(await staying.StopAsync(TimeSpan.Zero, TestTime.Seconds(30)));
+        Assert.IsTrue(staying.HasExited);
+        Assert.AreNotEqual(0, staying.ExitCode);
+        Assert.IsTrue(await staying.StopAsync(TimeSpan.Zero, TimeSpan.Zero), "One that ended is left alone.");
+    }
+
+    [TestMethod]
+    public void Attach_TakesAProcessThatAlreadyRuns()
+    {
+        using var process = ChildProcess.Attach(Process.GetCurrentProcess());
+
+        Assert.AreEqual(Environment.ProcessId, process.Id);
+        Assert.IsFalse(process.HasExited);
+        Assert.IsNull(process.ExitCode);
+    }
+
+    public TestContext TestContext { get; set; } = null!;
+
+    [TestMethod]
     public void Start_ThrowsForAProgramThatIsNotThere()
         => Assert.ThrowsExactly<Win32Exception>(() => ChildProcess.Start(new ProcessStartInfo("codealta-no-such-program"), ChildProcessStreams.All));
 

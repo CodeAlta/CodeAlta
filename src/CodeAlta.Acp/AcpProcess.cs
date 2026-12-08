@@ -133,13 +133,7 @@ internal sealed class AcpProcess : IAsyncDisposable
         }
 
         _output.Dispose();
-        _child.Kill();
-        try
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await _child.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException)
+        if (!await _child.StopAsync(TimeSpan.Zero, TimeSpan.FromSeconds(10)).ConfigureAwait(false))
         {
             _logger?.Warn($"The ACP agent process did not exit in time after it was killed.");
         }

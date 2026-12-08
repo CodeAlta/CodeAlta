@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using CodeAlta.Core.Processes;
 using CodeAlta.ModelServers;
 using CodeAlta.ModelServers.Hardware;
 
@@ -106,7 +107,7 @@ public sealed class ModelHostUpdateTests
         await using var host = machine.CreateHost();
         var before = await machine.PrepareAsync(host, "b12000");
         var supervisor = host.Find(host.ListServers().Single().Definition.Id)!;
-        using var replaced = Process.GetProcessById(before.ProcessId!.Value);
+        using var replaced = ChildProcess.Attach(Process.GetProcessById(before.ProcessId!.Value));
 
         await supervisor.RestartAsync(CancellationToken.None);
         var after = await machine.WaitReadyAsync(host, "b12000");

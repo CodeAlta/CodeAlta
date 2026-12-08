@@ -192,34 +192,8 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
         }
 
         // The CLI saves its transcript and exits when its input ends: it is given the time to do so.
-        try
-        {
-            _child.StandardInput.Close();
-        }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
-        {
-        }
-
-        try
-        {
-            using var graceful = new CancellationTokenSource(GracefulExit);
-            await _child.WaitForExitAsync(graceful.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            _child.Kill();
-            try
-            {
-                using var forced = new CancellationTokenSource(GracefulExit);
-                await _child.WaitForExitAsync(forced.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException)
-            {
-            }
-        }
-        catch (InvalidOperationException)
-        {
-        }
+        _child.CloseInput();
+        await _child.StopAsync(GracefulExit, GracefulExit).ConfigureAwait(false);
 
         try
         {

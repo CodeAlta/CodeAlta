@@ -95,18 +95,15 @@ public sealed class ShellCommandProcess : IShellCommandProcess
         ChildProcess child;
         try
         {
-            child = ChildProcess.Start(startInfo, ChildProcessStreams.All);
+            // Nobody types in a command that runs by itself: one that reads its input gets the end of it at once.
+            child = ChildProcess.Start(startInfo, ChildProcessStreams.Output | ChildProcessStreams.Error, ChildProcessStreams.Input);
         }
         catch (Exception exception) when (exception is Win32Exception or FileNotFoundException or DirectoryNotFoundException)
         {
             throw new InvalidOperationException($"The shell could not be started: {exception.Message}", exception);
         }
 
-        var job = ShellProcessJob.TryJoin(child.Process);
-        // Nobody types in a command that runs by itself: one that reads its input gets the end of it at once.
-        try { child.StandardInput.Close(); }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException) { }
-        return new ShellCommandProcess(child, job, onOutput);
+        return new ShellCommandProcess(child, ShellProcessJob.TryJoin(child.Process), onOutput);
     }
 
     /// <inheritdoc />
