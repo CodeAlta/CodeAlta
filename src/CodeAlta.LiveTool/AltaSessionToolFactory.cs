@@ -155,7 +155,7 @@ public static class AltaSessionToolFactory
         if (invocation.ScriptRunId is not null)
         {
             return await InvokeForScriptAsync(dispatcher, args, stdin, caller,
-                cwd ?? options.WorkingDirectoryProvider?.Invoke() ?? options.WorkingDirectory, effectiveCancellationToken).ConfigureAwait(false);
+                cwd ?? options.WorkingDirectoryProvider?.Invoke() ?? options.WorkingDirectory, timeLimit, effectiveCancellationToken).ConfigureAwait(false);
         }
 
         var result = await dispatcher.InvokeAsync(
@@ -192,9 +192,9 @@ public static class AltaSessionToolFactory
     // A script reads the records of a command, not a transcript made for a model: its call goes through this tool, so that
     // what turns the tool off or checks its calls applies, and is answered with all the command wrote, uncapped.
     private static async Task<AgentToolResult> InvokeForScriptAsync(AltaCommandDispatcher dispatcher, IReadOnlyList<string> args, string? stdin, AltaCallerIdentity caller,
-        string? cwd, CancellationToken cancellationToken)
+        string? cwd, AltaTimeLimit? timeLimit, CancellationToken cancellationToken)
     {
-        var result = await dispatcher.InvokeRawAsync(args, stdin, caller, cwd, cancellationToken).ConfigureAwait(false);
+        var result = await dispatcher.InvokeRawAsync(args, stdin, caller, cwd, timeLimit, cancellationToken).ConfigureAwait(false);
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
         {

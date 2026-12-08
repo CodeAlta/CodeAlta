@@ -43,6 +43,7 @@ public sealed class FleetMachinePermissions(Func<CancellationToken, ValueTask<Fl
         {
             RequestId = request.Id.ToString("D"), Kind = request.Kind, Command = request.Command, WorkingDirectory = request.WorkingDirectory, GrantRoot = request.GrantRoot,
             Reason = request.Reason, Shortened = request.Shortened, OutsideSandbox = request.OutsideSandbox, SkillServer = request.SkillServer, SkillName = request.SkillName,
+            Detail = request.SessionDeletionDetail, Count = request.SessionDeletionCount,
         })], page.HasMore);
     }
 

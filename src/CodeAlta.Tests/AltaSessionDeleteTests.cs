@@ -141,8 +141,10 @@ public sealed partial class AltaLiveToolTests
         var caller = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
         var first = await fixture.CreateAsync(Agent(caller), "--global").ConfigureAwait(false);
         var second = await fixture.CreateAsync(Agent(caller), "--global").ConfigureAwait(false);
+        var third = await fixture.CreateAsync(Agent(caller), "--global").ConfigureAwait(false);
         await ArchiveAsync(fixture, Id(first)).ConfigureAwait(false);
         await ArchiveAsync(fixture, Id(second)).ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(third)).ConfigureAwait(false);
         // The limit of the call is for the work of the command: the user answers the card when they see it.
         var tool = AltaSessionToolFactory.Create(fixture.Dispatcher, new AltaSessionToolOptions { SourceSessionId = Id(caller), DefaultTimeout = TimeSpan.FromMilliseconds(300) });
         static JsonElement Delete(string id) => JsonDocument.Parse(JsonSerializer.Serialize(new { args = new[] { "session", "delete", id } })).RootElement;
@@ -155,6 +157,16 @@ public sealed partial class AltaLiveToolTests
         var result = await allowed.ConfigureAwait(false);
         Assert.IsTrue(result.Success, result.Error);
         Assert.IsNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(first), CancellationToken.None).ConfigureAwait(false));
+
+        // The call of a script of Code Mode waits for the card the same way.
+        var scripted = tool.Handler(CreateInvocation(Delete(Id(third))) with { ScriptRunId = "run" }, CancellationToken.None);
+        card = await WaitForCardAsync(fixture, Id(caller), scripted).ConfigureAwait(false);
+        await Task.Delay(TimeSpan.FromMilliseconds(1000)).ConfigureAwait(false);
+        Assert.IsFalse(scripted.IsCompleted, "the card of a script still waits past the time limit");
+        Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.AllowOnce, CancellationToken.None));
+        result = await scripted.ConfigureAwait(false);
+        Assert.IsTrue(result.Success, result.Error);
+        Assert.IsNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(third), CancellationToken.None).ConfigureAwait(false));
 
         // The run stops while the card waits: the card goes, and the agent is not told that the user refused.
         using var run = new CancellationTokenSource();
@@ -226,6 +238,11 @@ public sealed partial class AltaLiveToolTests
         Assert.IsLessThan(200, lines[0].Length, "a long title is shortened");
         StringAssert.Contains(lines[1], "\"Session 1\" — chat, updated ");
         StringAssert.EndsWith(lines[1], ", 2 bookmarks");
+
+        // A title is cut between two characters, never in the middle of one: the review refuses half a character.
+        var emoji = new BuiltInAltaCommandContributor.DeletionRow(
+            new SessionTreeForDeletion("e", null, "C:/work", [new("e", null, new string('x', 58) + "😀 and more", true, updated)]), null, 0);
+        StringAssert.StartsWith(BuiltInAltaCommandContributor.DeletionCardDetail([emoji]), "\"" + new string('x', 58) + "…\" — chat");
     }
 
     // One session at a time: the fixture lists no sessions, which --with-children reads.

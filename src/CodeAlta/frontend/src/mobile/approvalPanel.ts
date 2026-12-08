@@ -1,5 +1,5 @@
 import { ApiError, failureText, SignedOutError, type Api } from "./api";
-import { approvalKey, approvalMarkKey, approvalQuestion, approvalSubject, approvalTakeOver } from "./approval";
+import { approvalIsBlind, approvalKey, approvalMarkKey, approvalQuestion, approvalSubject, approvalTakeOver } from "./approval";
 import type { ApprovalAutomation, ApprovalRequest, Live } from "./contract";
 import { el, icon } from "./dom";
 
@@ -113,7 +113,10 @@ export function createApprovalPanel(options: Readonly<{
     if (request.workingDirectory) card.append(el(document, "p", "approval-detail approval-folder", request.workingDirectory));
     if (request.reason?.trim()) card.append(el(document, "p", "approval-detail approval-reason", request.reason));
     if (request.outsideSandbox) card.append(el(document, "p", "approval-warning", "This runs outside the sandbox of the session."));
-    if (request.kind === "sessionDeletion") card.append(el(document, "p", "approval-warning", "These sessions and the sessions below them are deleted with their history: they cannot be restored."));
+    const blind = approvalIsBlind(request);
+    if (request.kind === "sessionDeletion") card.append(el(document, "p", "approval-warning", blind
+      ? "The machine of this session does not say which sessions: answer this request on the computer."
+      : "These sessions and the sessions below them are deleted with their history: they cannot be restored."));
     if (request.shortened) card.append(el(document, "p", "approval-warning", "This request is too long to show in full: allowing it allows more than what is shown here."));
     if (state.note) {
       const note = el(document, "p", "ask-note", state.note);
@@ -126,7 +129,7 @@ export function createApprovalPanel(options: Readonly<{
       const button = el(document, "button", className, label);
       button.type = "button";
       button.dataset.decision = decision;
-      button.disabled = !armed || state.sending;
+      button.disabled = !armed || state.sending || (blind && decision === "allow_once");
       button.addEventListener("click", () => void decide(id, request, decision));
       actions.append(button);
     }

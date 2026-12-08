@@ -267,7 +267,14 @@ internal sealed partial class BuiltInAltaCommandContributor
             shown--;
         }
 
-        static string Shorten(string text) => text.Length <= MaximumDeletionCardText ? text : string.Concat(text.AsSpan(0, MaximumDeletionCardText - 1), "…");
+        // Never half of a character: the review shows no text that holds one (SessionPermissionService.ValidOwnedText).
+        static string Shorten(string text)
+        {
+            if (text.Length <= MaximumDeletionCardText) return text;
+            var kept = MaximumDeletionCardText - 1;
+            if (char.IsHighSurrogate(text[kept - 1])) kept--;
+            return string.Concat(text.AsSpan(0, kept), "…");
+        }
     }
 
     private static bool IsMobileCaller(AltaCommandContext context)

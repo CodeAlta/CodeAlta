@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { approvalKey, approvalMarkKey, approvalQuestion, approvalSubject, approvalTakeOver, approvalWaiting } from "./approval";
+import { approvalIsBlind, approvalKey, approvalMarkKey, approvalQuestion, approvalSubject, approvalTakeOver, approvalWaiting } from "./approval";
 import type { ApprovalRequest, Live } from "./contract";
 
 const command: ApprovalRequest = { id: "r1", kind: "commandExecution", command: "git push", workingDirectory: "C:/code", grantRoot: null, reason: null, shortened: false, outsideSandbox: false, skill: null };
@@ -35,6 +35,9 @@ test("a card says what is asked, for each kind of request", () => {
   assert.equal(approvalQuestion(deletion), "Delete 3 archived sessions?");
   assert.equal(approvalQuestion({ ...deletion, count: 1 }), "Delete this archived session?");
   assert.equal(approvalSubject(deletion), "\"Old work\" — chat, updated 2026-11-01, 2 sessions below", "never a folder: the sessions it deletes");
+  assert.equal(approvalIsBlind(deletion), false);
+  assert.equal(approvalIsBlind({ ...deletion, detail: null, count: 0 }), true, "a machine that does not say the sessions: the phone cannot delete them");
+  assert.equal(approvalIsBlind(command), false);
 });
 
 test("a card is drawn again only when what it shows changes", () => {

@@ -57,6 +57,7 @@ public sealed class RemoteSessionInteractionFidelityTests
         var attempt = new SessionPermissionHandle("session-1", "run-1", "attempt", Guid.NewGuid());
         var plain = RemoteSessionHost.ToSnapshot(attempt, new FleetPermissionRequest(Guid.NewGuid(), "run-1", "shell", "ls", "/work", null, null, DateTimeOffset.UnixEpoch));
         Assert.AreEqual((false, false, null), (plain.Shortened, plain.OutsideSandbox, plain.Skill));
+        Assert.IsNull(plain.SessionDeletion);
 
         var request = new FleetPermissionRequest(Guid.NewGuid(), "run-1", "shell", "rm -rf …", "/work", null, "It cleans.", DateTimeOffset.UnixEpoch)
             { Shortened = true, OutsideSandbox = true, SkillServer = "docs", SkillName = "writer" };
@@ -64,5 +65,11 @@ public sealed class RemoteSessionInteractionFidelityTests
         Assert.IsTrue(snapshot.Shortened, "What is allowed is longer than what is shown.");
         Assert.IsTrue(snapshot.OutsideSandbox, "No mode answers a request to leave the sandbox.");
         Assert.AreEqual(("docs", "writer", true), (snapshot.Skill!.Server, snapshot.Skill.Name, snapshot.Skill.Dynamic), "A skill the node names alone is allowed once at most.");
+
+        var deletion = RemoteSessionHost.ToSnapshot(attempt, new FleetPermissionRequest(Guid.NewGuid(), "run-1", "sessionDeletion", null, null, null, null, DateTimeOffset.UnixEpoch)
+            { SessionDeletionDetail = "\"Old work\" — chat, updated 2026-11-01", SessionDeletionCount = 3 });
+        Assert.AreEqual(new SessionPermissionSessionDeletion(3, "\"Old work\" — chat, updated 2026-11-01"), deletion.SessionDeletion, "The sessions a deletion names are what the user answers.");
+        var silent = RemoteSessionHost.ToSnapshot(attempt, new FleetPermissionRequest(Guid.NewGuid(), "run-1", "sessionDeletion", null, null, null, null, DateTimeOffset.UnixEpoch));
+        Assert.IsNull(silent.SessionDeletion, "A node that does not say them: the window does not show the request.");
     }
 }

@@ -339,6 +339,8 @@ internal sealed partial class RemoteSessionHost
         OutsideSandbox = request.OutsideSandbox,
         // The node names the skill and its server only: what it would load is not known here, so it is allowed once at most, as a skill a server generates is.
         Skill = request.SkillName is { Length: > 0 } skill ? new SessionPermissionSkill(request.SkillServer ?? "", skill, "", 0, 0, Dynamic: true) : null,
+        // A node that does not say the sessions of a deletion leaves it without them: the window then refuses to show it.
+        SessionDeletion = request.SessionDeletionDetail is { Length: > 0 } detail ? new SessionPermissionSessionDeletion(request.SessionDeletionCount, detail) : null,
     };
 
     /// <inheritdoc />

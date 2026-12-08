@@ -95,6 +95,27 @@ public sealed class AltaCommandDispatcher
         AltaCallerIdentity caller,
         string? cwd,
         CancellationToken cancellationToken)
+        => InvokeRawAsync(args, stdin, caller, cwd, null, cancellationToken);
+
+    /// <summary>
+    /// Invokes <c>alta</c> for a script of Code Mode within a time limit: the records as the command wrote them, without
+    /// the caps of the transcript the model reads.
+    /// </summary>
+    /// <param name="args">Command arguments excluding the executable name.</param>
+    /// <param name="stdin">The text the command reads with <c>--stdin</c>.</param>
+    /// <param name="caller">The caller: the session of the script, with its run and step.</param>
+    /// <param name="cwd">The folder of the call.</param>
+    /// <param name="timeLimit">The time limit of the call, which the command pauses while it waits for the user; null for none.</param>
+    /// <param name="cancellationToken">Cancels the command: the token of <paramref name="timeLimit"/> when there is one.</param>
+    /// <returns>The result, with the raw JSONL of its output and its diagnostics.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="args"/> or <paramref name="caller"/> is null.</exception>
+    public ValueTask<AltaCommandResult> InvokeRawAsync(
+        IReadOnlyList<string> args,
+        string? stdin,
+        AltaCallerIdentity caller,
+        string? cwd,
+        AltaTimeLimit? timeLimit,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(caller);
@@ -108,6 +129,7 @@ public sealed class AltaCommandDispatcher
             Cwd = cwd,
             CorrelationId = CreateCorrelationId(),
             CancellationToken = cancellationToken,
+            TimeLimit = timeLimit,
         };
         return _registry.InvokeAsync(args, context);
     }

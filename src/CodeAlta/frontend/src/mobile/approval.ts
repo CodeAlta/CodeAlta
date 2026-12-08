@@ -24,6 +24,9 @@ export function approvalSubject(request: ApprovalRequest): string {
   return request.grantRoot ?? "";
 }
 
+/** Whether a request to delete sessions came without them (a machine that does not say them): the phone then cannot allow it. */
+export const approvalIsBlind = (request: ApprovalRequest): boolean => request.kind === "sessionDeletion" && !request.detail?.trim();
+
 /** What tells a card to draw itself again, so that what the user reads does not move while nothing changed. */
 export const approvalKey = (request: ApprovalRequest, hasMore: boolean, sending: boolean, armed: boolean, note: string, takeOver = ""): string =>
   JSON.stringify([request.id, request.kind, request.count, approvalSubject(request), request.workingDirectory, request.reason, request.shortened, request.outsideSandbox, hasMore, sending, armed, note, takeOver]);
