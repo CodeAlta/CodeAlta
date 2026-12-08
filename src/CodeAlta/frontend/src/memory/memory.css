@@ -5,6 +5,15 @@
 .memory-settings .memory-wide { grid-column: 1 / -1; }
 .memory-settings .memory-grid { align-items: start; }
 
+/* Scope and project switcher bar: clarifies global settings vs. inspected project memories. */
+.memory-scope-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font-size: 12.5px; }
+.memory-scope-picker { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.memory-scope-label { color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.memory-project-select { max-width: 280px; }
+.memory-scope-space.bp6-tag { flex: none; font-size: 11.5px; }
+.memory-scope-summary { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.memory-explorer-project.bp6-tag { flex: none; font-size: 11.5px; }
+
 /* The two tabs of the page, as the tabs of Settings > Models: the memories, and the settings of [memory]. */
 .memory-tabs-frame { flex: none; container-type: inline-size; }
 .space-section-nav.memory-page-tabs { grid-template-columns: repeat(2, minmax(0, 220px)); }

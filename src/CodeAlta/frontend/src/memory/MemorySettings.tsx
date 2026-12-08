@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Button, Callout, Tag } from "@blueprintjs/core";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Button, Callout, HTMLSelect, Tag } from "@blueprintjs/core";
 import { memory, type MemoryBatchActionResponse, type MemoryBatchItemsRequest, type MemoryRecordDto, type MemorySettingsDto } from "#neoastra";
 import { AppIcon } from "../AppIcon";
-import type { MessageKey } from "../localization";
+import { formatLocale, type MessageKey } from "../localization";
 import { SettingsFileLocations } from "../SettingsFileLocation";
 import { useSettingsFiles, type SettingsFilesApi } from "../settingsFiles";
 import { SettingsPage, SettingsUnavailable, useSettingsEditor, type SettingsProject } from "../SettingsPage";
@@ -45,12 +45,16 @@ const batchCall = { timeoutMilliseconds: 120_000 };
  * hundreds of memories are not gone through one at a time.
  * Every memory shown is a Markdown file under the folders the page names.
  */
-export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi, focus = null, onOpenFile, onPromoted }: {
+export function MemorySettings({ epoch, spaceId, spaceName = null, project, projects, api = memory, filesApi, focus = null, onOpenFile, onPromoted }: {
   epoch: string | null;
   /** The space the window shows, whose memories the page lists. */
   spaceId: string | null;
-  /** The project selected, whose memories the page lists and whose instructions a memory is promoted to. */
+  /** Display name of the active space when known. */
+  spaceName?: string | null;
+  /** The project selected in the workspace; used as the initial project scope. */
   project: SettingsProject;
+  /** All non-archived projects available to inspect in Settings > Memory; defaults to the active workspace project. */
+  projects?: readonly NonNullable<SettingsProject>[];
   api?: MemoryApi;
   /** Says where the folders of the memories are and opens them; the host by default. */
   filesApi?: SettingsFilesApi;
@@ -61,11 +65,36 @@ export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi
   /** Called once a memory was promoted to a file of the project: the window may show its changes. */
   onPromoted?: (projectId: string, path: string) => void;
 }) {
-  const { t } = useShellLanguage();
-  const target: MemoryTarget = { expectedEpoch: epoch ?? "", spaceId, projectId: project?.id ?? null };
-  const targetKey = `${epoch}:${spaceId}:${project?.id ?? ""}`;
-  const { listing, loading, busy, notice, setNotice, reload, refresh, mutate } = useSettingsEditor(options => api.overview(target, options), targetKey);
-  const files = useSettingsFiles({ page: "memory", epoch, projectId: null, revision: listing, onOpened: onOpenFile, setNotice, api: filesApi });
+  const { t, locale } = useShellLanguage();
+  const projectChoices = useMemo(() => {
+    const map = new Map<string, NonNullable<SettingsProject>>();
+    for (const item of projects ?? []) map.set(item.id, item);
+    if (project && !map.has(project.id)) map.set(project.id, project);
+    const collator = new Intl.Collator(formatLocale(locale), { numeric: true, sensitivity: "base" });
+    return [...map.values()].sort((a, b) => collator.compare(a.name, b.name));
+  }, [projects, project, locale]);
+  const workspaceProjectId = project?.id ?? null;
+  const [projectOverride, setProjectOverride] = useState<{ forWorkspaceId: string | null; selectedId: string | null } | null>(null);
+  // Reset any in-page override when the workspace switches to a different project, while deriving immediately on render.
+  useEffect(() => { setProjectOverride(null); }, [workspaceProjectId]);
+  const selectedProjectId = projectOverride && projectOverride.forWorkspaceId === workspaceProjectId
+    ? projectOverride.selectedId
+    : workspaceProjectId;
+  const selectProjectId = (nextId: string | null) =>
+    setProjectOverride(nextId === workspaceProjectId ? null : { forWorkspaceId: workspaceProjectId, selectedId: nextId });
+  const inspectedProject: SettingsProject = selectedProjectId === null ? null
+    : projectChoices.find(item => item.id === selectedProjectId) ?? (project?.id === selectedProjectId ? project : null);
+
+  const target: MemoryTarget = { expectedEpoch: epoch ?? "", spaceId, projectId: inspectedProject?.id ?? null };
+  const targetKey = `${epoch}:${spaceId}:${inspectedProject?.id ?? ""}`;
+  // Tag every overview response with the exact targetKey it was requested for so switching projects never
+  // renders or acts on stale overview data against a newly selected project.
+  const { listing: keyedListing, loading, busy, notice, setNotice, reload, refresh, mutate } = useSettingsEditor(async options => {
+    const data = await api.overview(target, options);
+    return { status: data.status, key: targetKey, data };
+  }, targetKey);
+  const listing = keyedListing?.key === targetKey ? keyedListing.data : null;
+  const files = useSettingsFiles({ page: "memory", epoch, projectId: inspectedProject?.id ?? null, revision: listing, onOpened: onOpenFile, setNotice, api: filesApi });
   const [opened, setOpened] = useState<Opened | null>(null);
   const open = (form: Form) => setOpened({ ...form, key: targetKey, target });
   // A form opened for another host, space or project is closed, not pointed at this one: what was typed in it was for the other.
@@ -84,19 +113,21 @@ export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi
     setTab(target);
     tabs.current?.querySelector<HTMLElement>(`[data-memory-page-tab="${target}"]`)?.focus();
   }
-  const [pending, setPending] = useState<readonly MemoryRecordDto[] | null>(null);
+  const [keyedPending, setKeyedPending] = useState<Readonly<{ key: string; items: readonly MemoryRecordDto[] }> | null>(null);
+  const pending = keyedPending?.key === targetKey ? keyedPending.items : null;
   const settings = listing?.settings ?? null;
   const pendingCount = listing?.pendingCount ?? 0;
 
   // The memories that wait are read when some do, and again whenever the page read its overview again.
   useEffect(() => {
-    if (!listing || pendingCount === 0) { setPending(null); return; }
+    if (!listing || pendingCount === 0) { setKeyedPending(null); return; }
+    const requestKey = targetKey;
     const controller = new AbortController();
     void api.list({ ...target, scope: null, type: null, bucket: "pending", query: null }, { signal: controller.signal, timeoutMilliseconds: 20_000 }).then(value => {
-      if (!controller.signal.aborted) setPending(value.status === "ok" ? value.items : []);
-    }, () => { if (!controller.signal.aborted) setPending([]); });
+      if (!controller.signal.aborted) setKeyedPending({ key: requestKey, items: value.status === "ok" ? value.items : [] });
+    }, () => { if (!controller.signal.aborted) setKeyedPending({ key: requestKey, items: [] }); });
     return () => controller.abort();
-  }, [api, listing]);
+  }, [api, listing, targetKey]);
 
   // A refusal of the host comes with its own words, shown under the notice.
   const failed = (key: SettingsNotice["key"]) => (status: string, message?: string | null): SettingsNotice =>
@@ -144,15 +175,35 @@ export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi
   }
   const disabled = listing ? memoryDisabledReasons(listing) : [];
 
+  const isLoadingCurrent = loading || (keyedListing !== null && keyedListing.key !== targetKey);
+
   return <SettingsPage className="memory-settings" label={t("Memory")} group="Agent & models" title="Memory"
-    description="What CodeAlta remembers for you across sessions and providers, in files you can read and edit." notice={notice} loading={loading} busy={busy} onReload={reload}>
-    {!listing || !settings ? <SettingsUnavailable loading={loading} icon="memory" title="Memory settings unavailable" /> : <>
-      <SettingsFileLocations files={files} disabled={busy} icon={location => <AppIcon name={location.id === "user" ? "user" : "memory"} size={11} />} />
+    description="What CodeAlta remembers for you across sessions and providers, in files you can read and edit." notice={notice} loading={isLoadingCurrent} busy={busy} onReload={reload}>
+    <div className="memory-scope-bar" data-project-id={inspectedProject?.id ?? ""}>
+      <label className="memory-scope-picker" htmlFor="settings-memory-project">
+        <span className="memory-scope-label">{t("Project")}</span>
+        <HTMLSelect id="settings-memory-project" className="memory-project-select" value={inspectedProject?.id ?? ""} disabled={busy}
+          onChange={event => selectProjectId(event.target.value || null)}>
+          <option value="">{t("No project (Space & User only)")}</option>
+          {projectChoices.map(item => <option key={item.id} value={item.id}>
+            {project && item.id === project.id ? t("{project} (current)", { project: item.name }) : item.name}
+          </option>)}
+        </HTMLSelect>
+      </label>
+      {spaceName && <Tag minimal className="memory-scope-space" icon={<AppIcon name="space" size={12} />}>{spaceName}</Tag>}
+      <span className="memory-scope-summary">
+        {inspectedProject
+          ? t("Settings apply globally. Project memories and index usage below are for {project}.", { project: inspectedProject.name })
+          : t("Settings apply globally. Choose a project to view its project memories.")}
+      </span>
+    </div>
+    {!listing || !settings ? <SettingsUnavailable loading={isLoadingCurrent} icon="memory" title="Memory settings unavailable" /> : <>
+      <SettingsFileLocations files={files} disabled={busy} icon={location => <AppIcon name={location.id === "user" ? "user" : location.id === "project" ? "folder" : "memory"} size={11} />} />
       {disabled.length > 0 && <Callout className="memory-disabled" intent="warning" compact icon={<AppIcon name="warning" size={16} className="bp6-icon" />} role="note" data-reasons={disabled.join(" ")}>
         {disabled.includes("global") ? t("Memory is off: sessions neither read nor save memories. What is kept below stays on this computer.")
           : disabled.includes("space") && disabled.includes("project") ? t("Memory is off in this space and in the selected project: their sessions neither read nor save memories.")
           : disabled.includes("space") ? t("Memory is off in this space: its sessions neither read nor save memories. Turn it on in the settings of the space.")
-          : t("Memory is off in {project}: its configuration file turns it off, and its sessions neither read nor save memories.", { project: project?.name ?? "" })}
+          : t("Memory is off in {project}: its configuration file turns it off, and its sessions neither read nor save memories.", { project: inspectedProject?.name ?? "" })}
       </Callout>}
       <div className="memory-tabs-frame">
         <div className="space-section-nav memory-page-tabs" role="tablist" aria-label={t("Memory")} ref={tabs} onKeyDown={moveTab}>
@@ -170,7 +221,7 @@ export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi
         </div>
       </div>
       {tab === "settings" ? <div className="settings-grid memory-grid memory-panel" role="tabpanel" id="memory-panel" aria-labelledby="memory-tab-settings" data-memory-panel="settings">
-        <MemoryControls overview={listing} settings={settings} busy={busy} onSave={saveSettings} />
+        <MemoryControls overview={listing} settings={settings} projectName={inspectedProject?.name ?? null} busy={busy} onSave={saveSettings} />
       </div> : <div className="memory-panel" role="tabpanel" id="memory-panel" aria-labelledby="memory-tab-memories" data-memory-panel="memories">
         <MemoryPendingBanner count={pendingCount} items={pending} busy={busy}
           onAccept={item => void act(() => api.acceptPending(id(item, true), { timeoutMilliseconds: 30_000 }), "The memory was accepted.", "The memory could not be accepted.")
@@ -179,10 +230,10 @@ export function MemorySettings({ epoch, spaceId, project, api = memory, filesApi
           onReject={item => void act(() => api.rejectPending(id(item), { timeoutMilliseconds: 30_000 }), "The memory was rejected and deleted.", "The memory could not be rejected.")}
           onAcceptBatch={(items, routineOnly) => void actBatch(items, request => api.acceptPendingBatch(request, batchCall), batchWords.accepted, { routineOnly, bound: true })}
           onRejectBatch={items => void actBatch(items, request => api.rejectPendingBatch(request, batchCall), batchWords.rejected)} />
-        <MemoryExplorer api={api} target={target} overview={listing} revision={listing} busy={busy} canPromote={!!project}
+        <MemoryExplorer api={api} target={target} overview={listing} revision={listing} projectName={inspectedProject?.name ?? null} busy={busy} canPromote={!!inspectedProject}
           onNew={scope => open({ kind: "edit", item: null, scope, hasProject: !!listing.projectKey })}
           onEdit={item => open({ kind: "edit", item, scope: item.scope, hasProject: !!listing.projectKey })}
-          onPromote={item => { if (project) open({ kind: "promote", item, project }); }}
+          onPromote={item => { if (inspectedProject) open({ kind: "promote", item, project: inspectedProject }); }}
           onDelete={item => void act(() => api.delete(id(item), { timeoutMilliseconds: 30_000 }), "Moved to the Trash.", "The memory could not be moved to the Trash.")}
           onRestore={item => void act(() => api.restore(id(item), { timeoutMilliseconds: 30_000 }), "The memory was restored.", "The memory could not be restored.")}
           onDeleteBatch={items => void actBatch(items, request => api.deleteBatch(request, batchCall), batchWords.deleted)}

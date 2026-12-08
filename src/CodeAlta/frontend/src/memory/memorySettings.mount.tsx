@@ -54,14 +54,17 @@ const held = {
   promotion: { targetHash: "9f2c4e6a8b0d1f3a5c7e", stale: false },
   session: { requested: "read_write", effective: "read_write", confidential: false, tainted: false, sandboxed: false },
   forget: { status: "ok", removedCount: 2 },
-  // How long a list takes to answer, in milliseconds.
+  // How long a list or overview takes to answer, in milliseconds, and an optional project whose overview fails.
   listDelay: 0,
+  overviewDelay: 0,
+  failOverviewProjectId: null as string | null,
 };
 const state = { calls: [] as { name: string; request: Record<string, unknown> }[], opened: 0, promoted: [] as string[] };
 const call = <T,>(name: string, request: object, reply: T): T => { state.calls.push({ name, request: request as Record<string, unknown> }); return reply; };
 const lines = () => held.active.length * 2;
 
-const overview = (): MemoryOverviewResponse => ({ status: "ok", settings: held.settings, spaceId: "personal", spaceEnabled: held.spaceEnabled, projectKey: "github.com/acme/app",
+const overview = (projectId: string | null = "project-1"): MemoryOverviewResponse => ({ status: "ok", settings: held.settings, spaceId: "personal", spaceEnabled: held.spaceEnabled,
+  projectKey: projectId ? (projectId === "project-1" ? "github.com/acme/app" : `github.com/acme/${projectId}`) : null,
   projectDisabled: held.projectDisabled, activeCount: held.active.length, pendingCount: held.pending.length, trashCount: held.trash.length, snapshotLines: lines(),
   snapshotMaxLines: held.settings.indexMaxLines, snapshotBytes: lines() * 131, snapshotMaxBytes: held.settings.indexMaxBytes, snapshotTruncated: false, proposals: held.proposals,
   recentLog: held.log, claudeImportAvailable: true, diagnostics: [] });
@@ -116,8 +119,12 @@ const diff = (path: string, name: string) => `--- a/${path}\n+++ b/${path}\n@@ -
 const importReply = (applied: boolean): MemoryClaudeImportResponse => ({ status: "ok", found: true, sourceDirectory: "C:\\Users\\dev\\.claude\\projects\\C--code-app\\memory", candidateCount: 5,
   importedOrNewCount: 3, duplicateCount: 1, rejectedCount: 1, rejectedReasons: ["api_token.md: secret detected (generic-api-key)"], errorMessage: applied ? null : null });
 
+const laterOverview = <T,>(value: T) => held.overviewDelay > 0 ? new Promise<T>(resolve => setTimeout(() => resolve(value), held.overviewDelay)) : Promise.resolve(value);
 const api: MemoryApi = {
-  overview: async request => call("overview", request, overview()),
+  overview: async request => laterOverview(call("overview", request,
+    held.failOverviewProjectId && request.projectId === held.failOverviewProjectId
+      ? { ...overview(request.projectId), status: "failed" }
+      : overview(request.projectId))),
   list: async request => {
     const bucket = request.bucket ?? "active";
     const source = bucket === "pending" ? held.pending : bucket === "trash" ? held.trash : held.active;
@@ -208,9 +215,10 @@ const sessionApi: SessionMemoryApi = {
   setSessionMode: async request => { held.session = { ...held.session, requested: request.mode, effective: held.session.confidential ? "off" : request.mode }; return call("setSessionMode", request, sessionReply()); },
   forgetSession: async request => call("forgetSession", request, { ...held.forget, errorMessage: null }),
 };
-const filesApi = { list: async () => ({ status: "ok", platform: "windows", locations: [
+const filesApi = { list: async (request: { projectId?: string | null }) => call("files.list", request, { status: "ok", platform: "windows", locations: [
   { kind: "memory", scope: "Global", id: "root", path: "C:\\Users\\dev\\.alta\\memory", folder: true, exists: true, readOnly: false, canOpen: true },
-  { kind: "memory", scope: "Global", id: "user", path: "C:\\Users\\dev\\.alta\\memory\\user", folder: true, exists: false, readOnly: false, canOpen: true }] }),
+  { kind: "memory", scope: "Global", id: "user", path: "C:\\Users\\dev\\.alta\\memory\\user", folder: true, exists: false, readOnly: false, canOpen: true },
+  ...(request.projectId ? [{ kind: "memory", scope: "Project", id: "project", path: `C:\\Users\\dev\\.alta\\memory\\projects\\${request.projectId}`, folder: true, exists: true, readOnly: false, canOpen: true }] : [])] }),
   open: async () => ({ status: "ok" }), reveal: async () => ({ status: "ok" }) };
 
 const receipts = [{ path: "AGENTS.md", kind: "shared", status: "loaded", reason: null, bytes: 5120 }, { path: "CLAUDE.md", kind: "shared", status: "delegated", reason: "native Claude Code loader", bytes: 0 },
@@ -237,7 +245,8 @@ function Fixture() {
     focus: (tab: MemoryPageTab) => setFocus(current => ({ tab, ticket: (current?.ticket ?? 0) + 1 })) } });
   return <OpenMemorySettingsContext.Provider value={() => { state.opened++; }}>
     <div className="ide-shell" style={{ display: "block", padding: 12, overflow: "auto", height: "100%", boxSizing: "border-box" }}>
-      <MemorySettings key={generation} epoch="epoch" spaceId="personal" project={project} api={api} filesApi={filesApi} focus={focus} onOpenFile={() => { }}
+      <MemorySettings key={generation} epoch="epoch" spaceId="personal" spaceName="Personal" project={project}
+        projects={[{ id: "project-1", name: "app" }, { id: "project-2", name: "other" }]} api={api} filesApi={filesApi} focus={focus} onOpenFile={() => { }}
         onPromoted={(_project, path) => state.promoted.push(path)} />
       <div style={{ display: "grid", gap: 12, maxWidth: 520, marginTop: 16 }}>
         <SessionRow key={generation} />

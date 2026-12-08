@@ -7,6 +7,7 @@ using CodeAlta.Catalog;
 using CodeAlta.Catalog.Skills;
 using CodeAlta.Orchestration.Jobs;
 using CodeAlta.Orchestration.Runtime.Actors;
+using CodeAlta.Orchestration.Runtime.Memory;
 using CodeAlta.Orchestration.Runtime.SystemPrompts;
 
 namespace CodeAlta.Orchestration.Runtime;
@@ -2896,7 +2897,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 }
 
                 // And Memory mode changes (plus opt-in turn-level auto-recall), carried as turn context to preserve prompt cache.
-                var memoryNotes = await MemoryNoteForAsync(session, candidate, sendOptions.Input, execution.Token).ConfigureAwait(false);
+                var isHumanTurn = !sendOptions.IsProviderInitiated
+                    && !sendOptions.IsNonHumanCaller
+                    && MemoryTranscriptExtractor.IsHumanTurnProvenance(sendOptions.Provenance, sendOptions.SourceSessionId);
+                var memoryNotes = await MemoryNoteForAsync(session, candidate, sendOptions.Input, isHumanTurn, execution.Token).ConfigureAwait(false);
                 if (memoryNotes?.ModeNote is { } memoryModeText)
                 {
                     sendOptions = sendOptions.WithInput(new AgentInput([.. sendOptions.Input.Items, new AgentInputItem.HostContext("memory", memoryModeText)]));
@@ -5509,6 +5513,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                     {
                         Input = QueuedInput(work.Prompt), SourceSessionId = AgentSource(work.Prompt.SubmittedBy),
                         Provenance = SessionPromptProvenance.Of(work.Prompt.Kind, work.Prompt.SubmittedBy),
+                        IsNonHumanCaller = IsNonHumanActor(work.Prompt.SubmittedBy),
                     };
                     if (askExecution is not null) sendOptions = ComposeRunAsk(askExecution, work.Entry, sendOptions);
                     sendOptions = WithWorkFolderNote(sessionId, sendOptions, out var workFolderNoted);
@@ -7014,6 +7019,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         private string? _memoryModeNoted;
         private int _memoryTainted;
         private int _memorySnapshotInvalidated;
+        private string? _nonHumanRunId;
 
         /// <summary>Last memory mode noted to the agent on this attachment; cleared on compaction.</summary>
         public string? MemoryModeNoted
@@ -7027,6 +7033,22 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         {
             get => Volatile.Read(ref _memoryTainted) != 0;
             set => Volatile.Write(ref _memoryTainted, value ? 1 : 0);
+        }
+
+        /// <summary>
+        /// True while the currently executing run on this attachment admitted a non-human prompt or consumed a
+        /// non-human steering input (agent, CLI/MCP, provider-initiated, job, reminder, automation, workflow).
+        /// Bound strictly to the executing <see cref="ActiveRunId"/> via <see cref="ObserveEvent"/>.
+        /// </summary>
+        public bool IsActiveRunNonHuman
+        {
+            get
+            {
+                var nonHumanRunId = Volatile.Read(ref _nonHumanRunId);
+                if (nonHumanRunId is null) return false;
+                var active = ActiveRunId?.Value;
+                return active is null || string.Equals(active, nonHumanRunId, StringComparison.Ordinal);
+            }
         }
 
         /// <summary>Set on compaction so the next idle turn re-composes the attachment with a refreshed memory snapshot.</summary>
@@ -7218,10 +7240,41 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 PromptSuggestionRunId = suggested.AnsweredRunId?.Value;
             }
 
+            if (@event is AgentContentCompletedEvent { Kind: AgentContentKind.User, RunId: { } userRunId } userCompleted)
+            {
+                if (!MemoryTranscriptExtractor.IsHumanUserEvent(userCompleted))
+                {
+                    Volatile.Write(ref _nonHumanRunId, userRunId.Value);
+                }
+                else
+                {
+                    // A new human run clears any stale non-human mark from a previous run, but a later human
+                    // steer on the same run must never clear a non-human restriction already applied to it.
+                    var existing = Volatile.Read(ref _nonHumanRunId);
+                    if (existing is not null && !string.Equals(existing, userRunId.Value, StringComparison.Ordinal))
+                    {
+                        Interlocked.CompareExchange(ref _nonHumanRunId, null, existing);
+                    }
+                }
+            }
+
             if (@event is AgentErrorEvent or AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle or AgentSessionUpdateKind.Shutdown })
             {
                 ActiveRunId = null;
                 ActiveRunFromQueue = false;
+                if (@event is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Shutdown } || @event.RunId is not { } terminalRunId)
+                {
+                    Volatile.Write(ref _nonHumanRunId, null);
+                }
+                else
+                {
+                    var existing = Volatile.Read(ref _nonHumanRunId);
+                    if (existing is not null && string.Equals(existing, terminalRunId.Value, StringComparison.Ordinal))
+                    {
+                        Interlocked.CompareExchange(ref _nonHumanRunId, null, existing);
+                    }
+                }
+
                 LastTerminalEventAt = @event.Timestamp;
             }
 

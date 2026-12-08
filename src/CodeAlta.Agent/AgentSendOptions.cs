@@ -30,6 +30,13 @@ public sealed class AgentSendOptions
     public string? Provenance { get; init; }
 
     /// <summary>
+    /// Gets a value indicating whether the prompt was submitted by a non-interactive external caller (such as a CLI
+    /// script or MCP client without <c>OnBehalfOfUser</c>) rather than a person interacting directly, without changing
+    /// its timeline provenance badge.
+    /// </summary>
+    public bool IsNonHumanCaller { get; init; }
+
+    /// <summary>
     /// Gets or initializes an optional permission callback for this send.
     /// </summary>
     /// <remarks>
@@ -109,6 +116,7 @@ public sealed class AgentSendOptions
             RunLifecycle = RunLifecycle,
             AdditionalTools = AdditionalTools,
             IsProviderInitiated = IsProviderInitiated,
+            IsNonHumanCaller = IsNonHumanCaller,
         };
     }
 }

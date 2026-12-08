@@ -7764,8 +7764,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "sandbox" ? <SandboxSettings epoch={owned ? status?.hostEpoch ?? null : null} onOpenScope={openSandboxScope} />
       : settingsSection === "codeMode" ? <CodeModeSettings epoch={owned ? status!.hostEpoch : null} onOpenFile={owned ? closeSettings : undefined}
         onOpenScope={scope => { navigate("providers"); setProviderFocus(scope.providerKey); }} />
-      : settingsSection === "memory" ? <MemorySettings epoch={owned ? status!.hostEpoch : null} spaceId={spaceId} project={settingsProject} focus={memoryFocus}
-        onOpenFile={owned ? closeSettings : undefined} />
+      : settingsSection === "memory" ? <MemorySettings epoch={owned ? status!.hostEpoch : null} spaceId={spaceId} spaceName={settingsSpace?.name ?? null}
+        project={settingsProject} projects={(catalog.current?.projects ?? []).filter(entry => !entry.archived).map(entry => ({ id: entry.id, name: entry.name }))}
+        focus={memoryFocus} onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "spaces" ? <SpaceSettings hub={spacesHub} spaces={spacesState.spaces} projects={catalog.current?.projects ?? []} shownId={spaceId}
         chats={spaceChatCounts(catalog.current?.sessions ?? [])} showOthers={showOthers} onShowOthers={setShowOthers}
         activity={spacesState.activity} canEdit={owned && !!mutation?.capability.canMutate()} onShow={id => { showSpace(id); }} onCreate={() => setSpaceDialog(true)}

@@ -4170,6 +4170,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                         {
                             Input = agentInput, SourceSessionId = IsAgentCaller(context) ? context.Caller.SourceSessionId : null,
                             Provenance = PromptProvenanceOf(context), WithdrawalId = withdrawalId,
+                            IsNonHumanCaller = IsNonHumanCaller(context),
                         },
                         context.CancellationToken)).ConfigureAwait(false);
                 }
@@ -4206,6 +4207,7 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 {
                     Input = agentInput, SourceSessionId = IsAgentCaller(context) ? context.Caller.SourceSessionId : null,
                     Provenance = PromptProvenanceOf(context),
+                    IsNonHumanCaller = IsNonHumanCaller(context),
                 },
                 detach ? CancellationToken.None : context.CancellationToken);
 
@@ -7220,6 +7222,15 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
     // sends what the user asked for on its page (the phone).
     private static string? PromptProvenanceOf(AltaCommandContext context)
         => SessionPromptProvenance.Of(context.Caller.PromptProvenance, dispatchKind: null, context.Caller.OnBehalfOfUser ? null : context.Caller.Kind);
+
+    private static bool IsNonHumanCaller(AltaCommandContext context)
+    {
+        if (context.Caller.OnBehalfOfUser) return false;
+        var kind = context.Caller.Kind?.Trim();
+        return !string.IsNullOrEmpty(kind)
+            && !string.Equals(kind, "user", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(kind, "host", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool IsTargetingCallingAgentSession(AltaCommandContext context, string sessionId)
         => IsAgentCaller(context) &&

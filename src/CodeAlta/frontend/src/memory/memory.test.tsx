@@ -142,10 +142,12 @@ test("the meter of the index follows the fuller of its lines and its bytes, and 
   assert.deepEqual(snapshotUsage({ ...overview, snapshotMaxLines: 0, snapshotMaxBytes: 0 }), { ratio: 0, state: "ok" });
   assert.equal(formatBytes(900, "en"), "900 B");
   assert.equal(formatBytes(1843, "en"), "1.8 KiB");
-  const html = render(createElement(MemoryControls, { overview: { ...overview, snapshotLines: 60, snapshotTruncated: true }, settings, busy: false, onSave: never }));
+  const html = render(createElement(MemoryControls, { overview: { ...overview, snapshotLines: 60, snapshotTruncated: true }, settings, projectName: "app", busy: false, onSave: never }));
   assert.match(html, /data-state="full"/);
+  assert.match(html, /Index given to sessions of app/);
   assert.match(html, /60 \/ 60 lines · 1\.8 KiB \/ 6 KiB/);
   assert.match(html, /The index is full/);
+  assert.match(render(createElement(MemoryControls, { overview, settings, projectName: null, busy: false, onSave: never })), /Space and user index/);
 });
 
 test("the page says why memory is not in use: everywhere, in the space, in the project", () => {

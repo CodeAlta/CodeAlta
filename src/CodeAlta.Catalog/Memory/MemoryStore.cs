@@ -245,7 +245,7 @@ public sealed class MemoryStore
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
         var now = DateTimeOffset.UtcNow;
-        var id = string.IsNullOrWhiteSpace(request.Id) ? GenerateId(request.Type, name) : request.Id.Trim();
+        var id = string.IsNullOrWhiteSpace(request.Id) ? GenerateAvailableId(name, scopeDir) : request.Id.Trim();
         if (!IsValidId(id))
         {
             return new MemorySaveResult(false, null, false, "invalid_id", "Memory id may contain only ASCII letters, digits, '-' and '_' (max 80 characters).");
@@ -401,8 +401,8 @@ public sealed class MemoryStore
         }
 
         var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
-        var trashPath = Path.Combine(trashDir, $"{stamp}-{existing.Id}.md");
-        File.Move(existing.FilePath, trashPath, overwrite: true);
+        var trashPath = AllocateTrashPath(trashDir, stamp, existing.Id);
+        File.Move(existing.FilePath, trashPath, overwrite: false);
         _onScopeChanged?.Invoke(existing.ScopeKey);
         return (true, null);
     }
@@ -550,27 +550,23 @@ public sealed class MemoryStore
         ArgumentNullException.ThrowIfNull(principal);
         if (!principal.IsPerson) return (false, "Only a person can restore trashed memories.");
         if (principal.EffectiveMode != MemoryMode.ReadWrite) return (false, "Host or memory scope is read-only.");
-        if (!IsValidId(trashFileId)) return (false, "Invalid trash file id.");
+        if (!TryParseTrashFileId(trashFileId, out var restoredBaseId)) return (false, "Invalid trash file id.");
 
         var scopeId = ResolveScopeIdentifier(principal, scope, scopeIdentifier);
         if (!principal.CanReadScope(scope, scopeId)) return (false, "Not authorized for scope.");
 
         var scopeDir = GetScopeDirectory(scope, scopeId);
-        var trashPath = Path.Combine(scopeDir, ".trash", trashFileId + ".md");
+        var trashPath = Path.Combine(scopeDir, ".trash", trashFileId.Trim() + ".md");
         if (!File.Exists(trashPath)) return (false, "Trashed memory was not found.");
-
-        // Strip leading yyyyMMddHHmmss- prefix when restoring original id.
-        var restoredId = trashFileId.Length > 15 && trashFileId[14] == '-' && trashFileId[..14].All(char.IsAsciiDigit)
-            ? trashFileId[15..]
-            : trashFileId;
-        if (!IsValidId(restoredId)) return (false, "Invalid restored memory id.");
 
         var lockPath = Path.Combine(scopeDir, ".scope.lock");
         using var processLock = await _locks.AcquireAsync(lockPath, cancellationToken).ConfigureAwait(false);
         await using var fileLock = await LockFile.AcquireAsync(lockPath, LockTimeout, cancellationToken).ConfigureAwait(false);
 
+        if (!File.Exists(trashPath)) return (false, "Trashed memory was not found.");
+        var restoredId = GenerateAvailableIdFromStem(restoredBaseId, scopeDir);
         var activePath = Path.Combine(scopeDir, restoredId + ".md");
-        File.Move(trashPath, activePath, overwrite: true);
+        File.Move(trashPath, activePath, overwrite: false);
         _onScopeChanged?.Invoke(MemoryTaxonomy.ScopeKey(scope, scopeId));
         return (true, null);
     }
@@ -787,8 +783,9 @@ public sealed class MemoryStore
     }
 
     /// <summary>
-    /// Builds a deterministic, cache-stable bounded prompt index snapshot from active memories. Ordering depends strictly
-    /// on immutable metadata (<see cref="MemoryOrigin.User"/> first, then <see cref="MemoryRecord.Created"/> desc, then
+    /// Builds a deterministic, cache-stable bounded prompt index snapshot from active memories grouped once by
+    /// scope and type so per-line prefixes are never duplicated. Priority selection depends strictly on immutable
+    /// metadata (<see cref="MemoryOrigin.User"/> first, then <see cref="MemoryRecord.Created"/> desc, then
     /// <see cref="MemoryRecord.Id"/> ordinal) — never read counts or wall-clock time.
     /// </summary>
     public static MemoryIndexProjection BuildIndexProjection(
@@ -797,45 +794,115 @@ public sealed class MemoryStore
         int maxBytes = MemorySettings.DefaultIndexMaxBytes)
     {
         ArgumentNullException.ThrowIfNull(activeRecords);
-        if (activeRecords.Count == 0)
+        if (activeRecords.Count == 0 || maxLines <= 0 || maxBytes <= 0)
         {
-            return new MemoryIndexProjection(string.Empty, 0, 0, 0, 0, false);
+            return new MemoryIndexProjection(string.Empty, 0, activeRecords.Count, 0, 0, activeRecords.Count > 0);
         }
 
         var ordered = OrderDeterministically(activeRecords);
-        var sb = new StringBuilder();
-        var included = 0;
-        var lineCount = 0;
-        var truncated = false;
-        var overflowBytes = Utf8NoBom.GetByteCount("\n" + OverflowNotice);
 
-        foreach (var record in ordered)
+        // Test the full non-truncated index first (without OverflowNotice) before binary-searching
+        // strictly over truncated prefixes (where appending OverflowNotice is monotonic in takeCount).
+        var (fullMarkdown, fullLines, fullBytes) = RenderGroupedIndex(ordered, ordered.Count, appendOverflowNotice: false);
+        if (fullLines <= maxLines && fullBytes <= maxBytes)
         {
-            var scopeTag = MemoryTaxonomy.FormatScope(record.Scope);
-            var typeTag = MemoryTaxonomy.FormatType(record.Type);
-            var originTag = record.Origin == MemoryOrigin.User ? "user-confirmed" : MemoryTaxonomy.FormatOrigin(record.Origin);
-            var safeName = EscapePromptInline(record.Name);
-            var safeDesc = EscapePromptInline(record.Description);
-            var line = $"- [{scopeTag}/{typeTag}, {originTag}] `{record.Id}` — {safeName}: {safeDesc}";
-
-            var prefix = sb.Length == 0 ? string.Empty : "\n";
-            var projectedBytes = Utf8NoBom.GetByteCount(sb.ToString()) + Utf8NoBom.GetByteCount(prefix + line);
-            var hasMoreAfterThis = included + 1 < ordered.Count;
-            var reserveBytes = hasMoreAfterThis ? overflowBytes : 0;
-            var reserveLines = hasMoreAfterThis ? 1 : 0;
-
-            if (lineCount + 1 + reserveLines > maxLines || projectedBytes + reserveBytes > maxBytes)
-            {
-                truncated = true;
-                break;
-            }
-
-            sb.Append(prefix).Append(line);
-            included++;
-            lineCount++;
+            return new MemoryIndexProjection(fullMarkdown, ordered.Count, ordered.Count, fullLines, fullBytes, Truncated: false);
         }
 
-        if (truncated)
+        var low = 0;
+        var high = ordered.Count - 1;
+        var bestCount = 0;
+        string bestMarkdown = string.Empty;
+        var bestLines = 0;
+        var bestBytes = 0;
+
+        while (low <= high)
+        {
+            var mid = low + ((high - low) / 2);
+            var (markdown, lineCount, byteCount) = RenderGroupedIndex(ordered, mid, appendOverflowNotice: true);
+            if (lineCount <= maxLines && byteCount <= maxBytes)
+            {
+                bestCount = mid;
+                bestMarkdown = markdown;
+                bestLines = lineCount;
+                bestBytes = byteCount;
+                low = mid + 1;
+            }
+            else
+            {
+                high = mid - 1;
+            }
+        }
+
+        if (bestCount == 0 && string.IsNullOrEmpty(bestMarkdown))
+        {
+            var noticeBytes = Utf8NoBom.GetByteCount(OverflowNotice);
+            if (maxLines >= 1 && noticeBytes <= maxBytes)
+            {
+                bestMarkdown = OverflowNotice;
+                bestLines = 1;
+                bestBytes = noticeBytes;
+            }
+        }
+
+        return new MemoryIndexProjection(bestMarkdown, bestCount, ordered.Count, bestLines, bestBytes, Truncated: true);
+    }
+
+    private static (string Markdown, int LineCount, int ByteCount) RenderGroupedIndex(
+        IReadOnlyList<MemoryRecord> ordered,
+        int takeCount,
+        bool appendOverflowNotice)
+    {
+        var sb = new StringBuilder();
+        var lineCount = 0;
+
+        if (takeCount > 0)
+        {
+            var groups = new SortedDictionary<(int ScopeRank, int TypeRank), List<MemoryRecord>>();
+            for (var i = 0; i < takeCount; i++)
+            {
+                var record = ordered[i];
+                var key = (ScopeRank(record.Scope), TypeRank(record.Type));
+                if (!groups.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    groups[key] = list;
+                }
+
+                list.Add(record);
+            }
+
+            foreach (var (_, items) in groups)
+            {
+                var first = items[0];
+                if (sb.Length > 0)
+                {
+                    sb.Append('\n');
+                }
+
+                sb.Append("## ")
+                    .Append(FormatScopeHeading(first.Scope))
+                    .Append(" (")
+                    .Append(MemoryTaxonomy.FormatType(first.Type))
+                    .Append(')');
+                lineCount++;
+
+                foreach (var record in items)
+                {
+                    var safeName = EscapePromptInline(record.Name);
+                    var safeDesc = EscapePromptInline(record.Description);
+                    sb.Append("\n- `")
+                        .Append(record.Id)
+                        .Append("` — ")
+                        .Append(safeName)
+                        .Append(": ")
+                        .Append(safeDesc);
+                    lineCount++;
+                }
+            }
+        }
+
+        if (appendOverflowNotice)
         {
             if (sb.Length > 0) sb.Append('\n');
             sb.Append(OverflowNotice);
@@ -843,8 +910,33 @@ public sealed class MemoryStore
         }
 
         var markdown = sb.ToString();
-        return new MemoryIndexProjection(markdown, included, ordered.Count, lineCount, Utf8NoBom.GetByteCount(markdown), truncated);
+        return (markdown, lineCount, Utf8NoBom.GetByteCount(markdown));
     }
+
+    private static int ScopeRank(MemoryScope scope) => scope switch
+    {
+        MemoryScope.Project => 0,
+        MemoryScope.Space => 1,
+        MemoryScope.User => 2,
+        _ => 3,
+    };
+
+    private static int TypeRank(MemoryType type) => type switch
+    {
+        MemoryType.Feedback => 0,
+        MemoryType.Project => 1,
+        MemoryType.Reference => 2,
+        MemoryType.User => 3,
+        _ => 4,
+    };
+
+    private static string FormatScopeHeading(MemoryScope scope) => scope switch
+    {
+        MemoryScope.Project => "Project",
+        MemoryScope.Space => "Space",
+        MemoryScope.User => "User",
+        _ => "Project",
+    };
 
     private static List<MemoryRecord> OrderDeterministically(IEnumerable<MemoryRecord> items)
         => [.. items
@@ -921,7 +1013,8 @@ public sealed class MemoryStore
             }
 
             var id = Path.GetFileNameWithoutExtension(info.Name);
-            if (!IsValidId(id))
+            var validId = bucket == MemoryBucket.Trash ? TryParseTrashFileId(id, out _) : IsValidId(id);
+            if (!validId)
             {
                 diagnostics.Add(new("invalid_memory_id", $"Skipped memory '{info.Name}': filename is not a valid memory id.", filePath));
                 return null;
@@ -1473,19 +1566,87 @@ public sealed class MemoryStore
         var trimmed = id.Trim();
         if (trimmed.Length is 0 or > 80) return false;
         if (ReservedDeviceNames.Contains(trimmed)) return false;
+        if (string.Equals(trimmed, "memory", StringComparison.OrdinalIgnoreCase)) return false;
         if (!char.IsAsciiLetterOrDigit(trimmed[0])) return false;
         return trimmed.All(static ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
     }
 
-    private static string GenerateId(MemoryType type, string name)
+    /// <summary>
+    /// Validates a trash entry identifier (<c>yyyyMMddHHmmss[_N]-&lt;memory-id&gt;</c> or legacy <c>&lt;memory-id&gt;</c>)
+    /// separately from the enclosed memory ID so long active IDs round-trip cleanly through <c>.trash/</c>.
+    /// </summary>
+    internal static bool TryParseTrashFileId(string? trashFileId, out string enclosedId)
     {
-        var prefix = MemoryTaxonomy.FormatType(type);
-        var sb = new StringBuilder(48);
-        sb.Append(prefix).Append('-');
+        enclosedId = string.Empty;
+        if (string.IsNullOrWhiteSpace(trashFileId)) return false;
+        var trimmed = trashFileId.Trim();
+        if (trimmed.Length > 120) return false;
+
+        if (trimmed.Length > 15 && trimmed[..14].All(char.IsAsciiDigit))
+        {
+            if (trimmed[14] == '-')
+            {
+                var rest = trimmed[15..];
+                if (IsValidId(rest))
+                {
+                    enclosedId = rest;
+                    return true;
+                }
+
+                return false;
+            }
+
+            // Collision counter envelope when multiple deletes happen within the same second: yyyyMMddHHmmss_<suffix>-<id>.
+            if (trimmed[14] == '_')
+            {
+                var dash = trimmed.IndexOf('-', 15);
+                if (dash > 15 && dash <= 28 && trimmed[15..dash].All(char.IsAsciiLetterOrDigit) && trimmed.Length > dash + 1)
+                {
+                    var rest = trimmed[(dash + 1)..];
+                    if (IsValidId(rest))
+                    {
+                        enclosedId = rest;
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        if (IsValidId(trimmed))
+        {
+            enclosedId = trimmed;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string AllocateTrashPath(string trashDir, string stamp, string id)
+    {
+        var candidate = Path.Combine(trashDir, $"{stamp}-{id}.md");
+        if (!File.Exists(candidate)) return candidate;
+        for (var suffix = 1; suffix < 10_000; suffix++)
+        {
+            candidate = Path.Combine(trashDir, $"{stamp}_{suffix.ToString(CultureInfo.InvariantCulture)}-{id}.md");
+            if (!File.Exists(candidate)) return candidate;
+        }
+
+        Span<byte> fallback = stackalloc byte[3];
+        RandomNumberGenerator.Fill(fallback);
+        return Path.Combine(trashDir, $"{stamp}_{Convert.ToHexStringLower(fallback)}-{id}.md");
+    }
+
+    /// <summary>Builds a plain, human-readable ASCII kebab-case slug from a memory title (no type prefix or random hash).</summary>
+    internal static string BuildSlugStem(string name)
+    {
+        const int maxStemLength = 64;
+        var sb = new StringBuilder(maxStemLength);
         var lastDash = true;
         foreach (var ch in name.ToLowerInvariant())
         {
-            if (sb.Length >= 40) break;
+            if (sb.Length >= maxStemLength) break;
             if (char.IsAsciiLetterOrDigit(ch))
             {
                 sb.Append(ch);
@@ -1499,11 +1660,48 @@ public sealed class MemoryStore
         }
 
         var stem = sb.ToString().TrimEnd('-');
-        Span<byte> random = stackalloc byte[3];
-        RandomNumberGenerator.Fill(random);
-        var suffix = Convert.ToHexStringLower(random);
-        return $"{stem}-{suffix}";
+        if (string.IsNullOrEmpty(stem))
+        {
+            stem = "note";
+        }
+        else if (ReservedDeviceNames.Contains(stem) || string.Equals(stem, "memory", StringComparison.OrdinalIgnoreCase))
+        {
+            stem += "-note";
+        }
+
+        return stem;
     }
+
+    private static string GenerateAvailableId(string name, string scopeDir)
+        => GenerateAvailableIdFromStem(BuildSlugStem(name), scopeDir);
+
+    private static string GenerateAvailableIdFromStem(string stem, string scopeDir)
+    {
+        var pendingDir = Path.Combine(scopeDir, "pending");
+        if (!IdExistsInScope(stem, scopeDir, pendingDir))
+        {
+            return stem;
+        }
+
+        for (var suffix = 1; suffix < 10_000; suffix++)
+        {
+            var suffixText = "-" + suffix.ToString(CultureInfo.InvariantCulture);
+            var trimmedStem = stem.Length + suffixText.Length <= 80 ? stem : stem[..(80 - suffixText.Length)].TrimEnd('-');
+            if (string.IsNullOrEmpty(trimmedStem) || string.Equals(trimmedStem, "memory", StringComparison.OrdinalIgnoreCase)) trimmedStem = "note";
+            var candidate = trimmedStem + suffixText;
+            if (!IdExistsInScope(candidate, scopeDir, pendingDir))
+            {
+                return candidate;
+            }
+        }
+
+        Span<byte> fallback = stackalloc byte[3];
+        RandomNumberGenerator.Fill(fallback);
+        return $"{stem[..Math.Min(stem.Length, 70)].TrimEnd('-')}-{Convert.ToHexStringLower(fallback)}";
+    }
+
+    private static bool IdExistsInScope(string id, string scopeDir, string pendingDir)
+        => File.Exists(Path.Combine(scopeDir, id + ".md")) || File.Exists(Path.Combine(pendingDir, id + ".md"));
 
     private static (int Count, long TotalBytes) MeasureBucket(string dir)
     {

@@ -188,11 +188,12 @@ public sealed class MemoryBackgroundAndHygieneTests
         var (agentOk, _) = await hygiene.AcceptProposalAsync(agent, MemoryScope.Project, "repo-hyg", proposals[0].Id);
         Assert.IsFalse(agentOk);
 
-        // Person accepts merge -> new merged memory created & both source IDs moved to .trash/!
+        // Person accepts merge -> new merged memory created with plain-slug id & both source IDs moved to .trash/!
         var (mergeOk, mergeErr) = await hygiene.AcceptProposalAsync(person, MemoryScope.Project, "repo-hyg", proposals[0].Id);
         Assert.IsTrue(mergeOk, mergeErr);
         Assert.IsNull(await store.ReadAsync(person, "fb_a", MemoryScope.Project));
         Assert.IsNull(await store.ReadAsync(person, "fb_b", MemoryScope.Project));
+        Assert.IsNotNull(await store.ReadAsync(person, "build-with-debug-config", MemoryScope.Project), "Merged memory should use a plain human-readable slug without hash suffix.");
 
         // Rejecting an already-accepted proposal must fail (history cannot be rewritten).
         var (reRejectOk, _) = await hygiene.RejectProposalAsync(person, MemoryScope.Project, "repo-hyg", proposals[0].Id);
@@ -219,6 +220,38 @@ public sealed class MemoryBackgroundAndHygieneTests
 
         var trashed = await store.ListAsync(person, MemoryScope.Project, bucket: MemoryBucket.Trash);
         Assert.AreEqual(3, trashed.Items.Count);
+
+        // Reused-target merge branch: when a target ID matches the merged slug, merge updates it in place
+        // AND passes ExpectedRevision so an intervening edit is refused!
+        var dup1 = await store.SaveAsync(person, new MemorySaveRequest(MemoryScope.Project, null, MemoryType.Feedback, "Use Debug config", "First copy", "Body 1"));
+        var dup2 = await store.SaveAsync(person, new MemorySaveRequest(MemoryScope.Project, null, MemoryType.Feedback, "Use Debug config", "Second copy", "Body 2"));
+        Assert.AreEqual("use-debug-config", dup1.Record!.Id);
+        Assert.AreEqual("use-debug-config-1", dup2.Record!.Id);
+
+        var dupById = (await store.ListAsync(person, MemoryScope.Project)).Items.ToDictionary(static r => r.Id, StringComparer.Ordinal);
+        var dupProps = MemoryHygienePlanner.ParseHygieneResponse("""
+            {
+              "proposals": [
+                {
+                  "kind": "merge",
+                  "target_ids": ["use-debug-config", "use-debug-config-1"],
+                  "type": "feedback",
+                  "name": "Use Debug config",
+                  "description": "Consolidated debug guidance",
+                  "body": "Always pass -c Debug.",
+                  "rationale": "Exact duplicate."
+                }
+              ]
+            }
+            """, MemoryScope.Project, "repo-hyg", dupById);
+        Assert.AreEqual(1, dupProps.Count);
+        await hygiene.SaveProposalsAsync(MemoryScope.Project, "repo-hyg", dupProps);
+        var (reuseOk, reuseErr) = await hygiene.AcceptProposalAsync(person, MemoryScope.Project, "repo-hyg", dupProps[0].Id);
+        Assert.IsTrue(reuseOk, reuseErr);
+        var reused = await store.ReadAsync(person, "use-debug-config", MemoryScope.Project);
+        Assert.IsNotNull(reused);
+        Assert.AreEqual("Always pass -c Debug.", reused.Body);
+        Assert.IsNull(await store.ReadAsync(person, "use-debug-config-1", MemoryScope.Project));
     }
 
     [TestMethod]
@@ -527,5 +560,131 @@ public sealed class MemoryBackgroundAndHygieneTests
         CollectionAssert.Contains(m1Hints.ToList(), "missing_path:src/legacy_worker.cs");
         CollectionAssert.DoesNotContain(m1Hints.ToList(), "missing_path:src/app.cs");
         Assert.IsFalse(findings.ContainsKey("m2"), "HTTPS URLs must never be flagged as missing repository paths.");
+    }
+
+    [TestMethod]
+    public void HumanOnlyMemoryGuard_RejectsNonUserDrivenSessionsAndNonHumanTurns()
+    {
+        static SessionViewDescriptor MakeSession(SessionViewKind kind = SessionViewKind.ProjectSession, string? parentId = null, AltaActorProvenance? createdBy = null) => new()
+        {
+            SessionId = "s-test",
+            Kind = kind,
+            ParentSessionId = parentId,
+            CreatedBy = createdBy,
+            Title = "Test",
+            ProviderId = "openai",
+            WorkingDirectory = "C:\\repo",
+            CreatedAt = DateTimeOffset.UtcNow,
+        };
+
+        // Human interactive sessions are allowed.
+        Assert.IsFalse(SessionRuntimeService.IsNonUserDrivenSession(MakeSession()));
+        Assert.IsFalse(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(createdBy: new AltaActorProvenance { Kind = "user" })));
+        Assert.IsFalse(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(createdBy: new AltaActorProvenance { Kind = "mobile", OnBehalfOfUser = true })));
+
+        // Child sessions, --no-parent agent sessions, automations, workflows, MCP/plugin/CLI, and internal sessions are rejected.
+        Assert.IsTrue(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(parentId: "parent-1")));
+        Assert.IsTrue(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(kind: SessionViewKind.InternalSession)));
+        Assert.IsTrue(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(createdBy: new AltaActorProvenance { Kind = "agent", SourceSessionId = "parent-1" })));
+        Assert.IsTrue(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(createdBy: new AltaActorProvenance { Kind = "agent" })));
+        Assert.IsTrue(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(createdBy: new AltaActorProvenance { Kind = "automation", AutomationId = "auto-1" })));
+        Assert.IsTrue(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(createdBy: new AltaActorProvenance { Kind = "workflow" })));
+        Assert.IsTrue(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(createdBy: new AltaActorProvenance { Kind = "mcp" })));
+        Assert.IsTrue(SessionRuntimeService.IsNonUserDrivenSession(MakeSession(createdBy: new AltaActorProvenance { Kind = "cli" })));
+
+        // Turn-level provenance checks.
+        Assert.IsTrue(MemoryTranscriptExtractor.IsHumanTurnProvenance(null, null));
+        Assert.IsTrue(MemoryTranscriptExtractor.IsHumanTurnProvenance("", null));
+        Assert.IsTrue(MemoryTranscriptExtractor.IsHumanTurnProvenance(AgentPromptProvenance.UserAnswer, null));
+        Assert.IsTrue(MemoryTranscriptExtractor.IsHumanTurnProvenance(AgentPromptProvenance.UserReview, null));
+
+        Assert.IsFalse(MemoryTranscriptExtractor.IsHumanTurnProvenance(AgentPromptProvenance.AgentSession, null));
+        Assert.IsFalse(MemoryTranscriptExtractor.IsHumanTurnProvenance(AgentPromptProvenance.BackgroundJob, null));
+        Assert.IsFalse(MemoryTranscriptExtractor.IsHumanTurnProvenance(AgentPromptProvenance.Reminder, null));
+        Assert.IsFalse(MemoryTranscriptExtractor.IsHumanTurnProvenance(AgentPromptProvenance.Automation, null));
+        Assert.IsFalse(MemoryTranscriptExtractor.IsHumanTurnProvenance(AgentPromptProvenance.Workflow, null));
+        Assert.IsFalse(MemoryTranscriptExtractor.IsHumanTurnProvenance(null, "other-session-id"));
+
+        // Transcript extraction filters out non-human turns (and their assistant replies) while keeping real human turns.
+        var providerId = new ModelProviderId("openai");
+        var sessionId = "sess-human-filter";
+        var now = DateTimeOffset.UtcNow;
+        var runHuman = new AgentRunId("run-human");
+        var runAgent = new AgentRunId("run-agent");
+        var runJob = new AgentRunId("run-job");
+        var userType = AgentJsonSerializerContext.Default.AgentInput;
+        var msgType = AgentJsonSerializerContext.Default.AgentConversationMessage;
+
+        var history = new List<AgentEvent>
+        {
+            // Non-human agent-session turn: must NOT count as a user turn or appear in transcript.
+            new AgentContentCompletedEvent(providerId, sessionId, now, runAgent, AgentContentKind.User, "c-agent", null, "Agent peer says hi.", SourceSessionId: "peer-1", Provenance: AgentPromptProvenance.AgentSession),
+            new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text("AGENT_PEER_PROMPT_MUST_BE_SKIPPED")]), userType), runAgent),
+            new AgentRawEvent(providerId, sessionId, now, "local.assistantMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text("AGENT_PEER_REPLY_MUST_BE_SKIPPED")]), msgType), runAgent),
+
+            // Non-human background-job turn: must also be skipped.
+            new AgentContentCompletedEvent(providerId, sessionId, now, runJob, AgentContentKind.User, "c-job", null, "Job done.", Provenance: AgentPromptProvenance.BackgroundJob),
+            new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text("BACKGROUND_JOB_OUTPUT_MUST_BE_SKIPPED")]), userType), runJob),
+            new AgentRawEvent(providerId, sessionId, now, "local.assistantMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text("BACKGROUND_JOB_REPLY_MUST_BE_SKIPPED")]), msgType), runJob),
+
+            // Legacy synthetic delegated prompt without run metadata: must also be skipped.
+            new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text("[CodeAlta delegated-agent message]\nFrom peer agent.")]), userType)),
+
+            // Real human turn: MUST be included!
+            new AgentContentCompletedEvent(providerId, sessionId, now, runHuman, AgentContentKind.User, "c-human", null, "Always run integration tests against real SQLite."),
+            new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text("Always run integration tests against real SQLite.")]), userType), runHuman),
+            new AgentRawEvent(providerId, sessionId, now, "local.assistantMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text("Understood, using real SQLite.")]), msgType), runHuman),
+        };
+
+        var (transcript, humanTurns, _) = MemoryTranscriptExtractor.BuildIncrementalTranscriptFromJournal(history, lastDurableOffset: 0, minUserTurns: 1, knownSecrets: []);
+        Assert.AreEqual(1, humanTurns, "Only real human turns may count toward extraction threshold.");
+        Assert.IsNotNull(transcript);
+        StringAssert.Contains(transcript, "Always run integration tests against real SQLite.");
+        StringAssert.Contains(transcript, "Understood, using real SQLite.");
+        Assert.IsFalse(transcript.Contains("AGENT_PEER_PROMPT_MUST_BE_SKIPPED", StringComparison.Ordinal));
+        Assert.IsFalse(transcript.Contains("AGENT_PEER_REPLY_MUST_BE_SKIPPED", StringComparison.Ordinal));
+        Assert.IsFalse(transcript.Contains("BACKGROUND_JOB_OUTPUT_MUST_BE_SKIPPED", StringComparison.Ordinal));
+        Assert.IsFalse(transcript.Contains("BACKGROUND_JOB_REPLY_MUST_BE_SKIPPED", StringComparison.Ordinal));
+        Assert.IsFalse(transcript.Contains("CodeAlta delegated-agent message", StringComparison.Ordinal));
+
+        // Mixed-run granularity: a human prompt steered mid-run by a background job preserves the human prompt
+        // while excluding the synthetic steer and the assistant text that follows the steer.
+        var mixedRun = new AgentRunId("run-mixed");
+        var mixedHistory = new List<AgentEvent>
+        {
+            new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text("Keep SQLite migrations idempotent.")]), userType), mixedRun),
+            new AgentContentCompletedEvent(providerId, sessionId, now, mixedRun, AgentContentKind.User, "user:1", null, "Keep SQLite migrations idempotent."),
+            new AgentRawEvent(providerId, sessionId, now, "local.assistantMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text("Confirmed idempotent migrations.")]), msgType), mixedRun),
+            new AgentRawEvent(providerId, sessionId, now, "local.userMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentInput([new AgentInputItem.Text("STEERED_JOB_OUTPUT_SKIP")]), userType), mixedRun),
+            new AgentContentCompletedEvent(providerId, sessionId, now, mixedRun, AgentContentKind.User, "user:2", null, "STEERED_JOB_OUTPUT_SKIP", Provenance: AgentPromptProvenance.BackgroundJob),
+            new AgentRawEvent(providerId, sessionId, now, "local.assistantMessage",
+                System.Text.Json.JsonSerializer.SerializeToElement(new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text("ASSISTANT_AFTER_STEER_SKIP")]), msgType), mixedRun),
+        };
+        var (mixedTranscript, mixedHumanTurns, _) = MemoryTranscriptExtractor.BuildIncrementalTranscriptFromJournal(mixedHistory, lastDurableOffset: 0, minUserTurns: 1, knownSecrets: []);
+        Assert.AreEqual(1, mixedHumanTurns);
+        Assert.IsNotNull(mixedTranscript);
+        StringAssert.Contains(mixedTranscript, "Keep SQLite migrations idempotent.");
+        StringAssert.Contains(mixedTranscript, "Confirmed idempotent migrations.");
+        Assert.IsFalse(mixedTranscript.Contains("STEERED_JOB_OUTPUT_SKIP", StringComparison.Ordinal));
+        Assert.IsFalse(mixedTranscript.Contains("ASSISTANT_AFTER_STEER_SKIP", StringComparison.Ordinal));
+
+        // CLI/MCP caller (IsNonHumanCaller) and provider-initiated content IDs are rejected by IsHumanUserEvent.
+        Assert.IsFalse(MemoryTranscriptExtractor.IsHumanUserEvent(new AgentContentCompletedEvent(providerId, sessionId, now, mixedRun, AgentContentKind.User, "user:cli", null, "cli send", IsNonHumanCaller: true)));
+        Assert.IsFalse(MemoryTranscriptExtractor.IsHumanUserEvent(new AgentContentCompletedEvent(providerId, sessionId, now, mixedRun, AgentContentKind.User, AgentSessionTurn.ProviderPromptPrefix + "1", null, "CLI own turn")));
+        Assert.IsTrue(MemoryTranscriptExtractor.IsHumanUserEvent(new AgentContentCompletedEvent(providerId, sessionId, now, mixedRun, AgentContentKind.User, "user:ok", null, "human send")));
+        Assert.IsTrue(SessionRuntimeService.IsNonHumanActor(new AltaActorProvenance { Kind = "cli" }));
+        Assert.IsTrue(SessionRuntimeService.IsNonHumanActor(new AltaActorProvenance { Kind = "mcp" }));
+        Assert.IsFalse(SessionRuntimeService.IsNonHumanActor(new AltaActorProvenance { Kind = "cli", OnBehalfOfUser = true }));
+        Assert.IsFalse(SessionRuntimeService.IsNonHumanActor(new AltaActorProvenance { Kind = "user" }));
     }
 }

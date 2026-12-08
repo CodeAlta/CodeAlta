@@ -35,8 +35,8 @@ const help = (text: string) => <p className="settings-field-help">{text}</p>;
  * from text that came from outside, and the work done in the background, off unless it is turned on. A change is saved
  * at once.
  */
-export function MemoryControls({ overview, settings, busy, onSave }: {
-  overview: MemoryOverviewResponse; settings: MemorySettingsDto; busy: boolean; onSave: (change: Partial<MemorySettingsDto>) => void;
+export function MemoryControls({ overview, settings, projectName = null, busy, onSave }: {
+  overview: MemoryOverviewResponse; settings: MemorySettingsDto; projectName?: string | null; busy: boolean; onSave: (change: Partial<MemorySettingsDto>) => void;
 }) {
   const { t, locale } = useShellLanguage();
   const off = busy || !settings.enabled;
@@ -62,7 +62,9 @@ export function MemoryControls({ overview, settings, busy, onSave }: {
         </HTMLSelect>
       </Field>
       <div className="settings-field memory-budget" data-state={usage.state}>
-        <span className="settings-field-label">{t("Index given to every session")}</span>
+        <span className="settings-field-label">
+          {projectName ? t("Index given to sessions of {project}", { project: projectName }) : t("Space and user index")}
+        </span>
         <span className="memory-budget-numbers" role="status">
           {t("{lines} / {maxLines} lines · {bytes} / {maxBytes}", { lines: overview.snapshotLines, maxLines: overview.snapshotMaxLines,
             bytes: formatBytes(overview.snapshotBytes, locale), maxBytes: formatBytes(overview.snapshotMaxBytes, locale) })}

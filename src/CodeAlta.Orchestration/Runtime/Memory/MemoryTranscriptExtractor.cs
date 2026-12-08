@@ -46,9 +46,54 @@ public static class MemoryTranscriptExtractor
     private const string CompactionCheckpointEventType = "local.compactionCheckpoint";
 
     /// <summary>
+    /// Returns true only when a recorded user-content event originated from a real human interaction
+    /// (excluding provider-initiated turns, non-interactive CLI/MCP/agent callers, and host-generated prompts).
+    /// </summary>
+    public static bool IsHumanUserEvent(AgentContentCompletedEvent completed)
+    {
+        ArgumentNullException.ThrowIfNull(completed);
+        if (completed.IsNonHumanCaller) return false;
+        if (!string.IsNullOrEmpty(completed.ContentId) &&
+            completed.ContentId.StartsWith(AgentSessionTurn.ProviderPromptPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return IsHumanTurnProvenance(completed.Provenance, completed.SourceSessionId);
+    }
+
+    /// <summary>
+    /// Returns true only when a turn was initiated directly by a human user (typed in composer, answering <c>alta ask</c>,
+    /// or submitting review comments) — never by another agent session, sub-agent, automation, workflow, job, or reminder.
+    /// </summary>
+    public static bool IsHumanTurnProvenance(string? provenance, string? sourceSessionId)
+    {
+        if (!string.IsNullOrWhiteSpace(sourceSessionId))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(provenance))
+        {
+            return true;
+        }
+
+        return string.Equals(provenance, AgentPromptProvenance.UserAnswer, StringComparison.Ordinal) ||
+            string.Equals(provenance, AgentPromptProvenance.UserReview, StringComparison.Ordinal);
+    }
+
+    private static bool LooksLikeSyntheticHostPrompt(string text)
+        => text.StartsWith("[CodeAlta delegated-agent message]", StringComparison.Ordinal) ||
+           text.StartsWith("[CodeAlta child-session", StringComparison.Ordinal) ||
+           text.StartsWith("[CodeAlta background job]", StringComparison.Ordinal) ||
+           text.StartsWith("[CodeAlta reminder]", StringComparison.Ordinal) ||
+           text.StartsWith("[CodeAlta resume]", StringComparison.Ordinal);
+
+    /// <summary>
     /// Builds an incremental transcript directly from the append-only session event journal starting after
-    /// <paramref name="lastDurableOffset"/>, excluding compaction checkpoints/snapshots and tool messages,
-    /// keeping ONLY original human text and final (non-tool-call) assistant text, and omitting any message
+    /// <paramref name="lastDurableOffset"/>, excluding compaction checkpoints/snapshots, non-human turns
+    /// (agent-to-agent, automation, workflow, background-job, reminder), and tool messages,
+    /// keeping ONLY real human user text and final (non-tool-call) assistant text, and omitting any message
     /// containing sensitive material fail-closed.
     /// </summary>
     public static (string? Transcript, int NewUserTurns, int NextDurableOffset) BuildIncrementalTranscriptFromJournal(
@@ -64,6 +109,25 @@ public static class MemoryTranscriptExtractor
         var blocks = new List<string>();
         var newUserTurns = 0;
 
+        // Pre-scan all user-message content events per run at message granularity so mixed runs
+        // (e.g. a real human prompt later steered by a background job or reminder) preserve the
+        // human prompt while excluding the synthetic steer and any assistant reply that follows it.
+        var userEventIsHumanByRun = new Dictionary<string, Queue<bool>>(StringComparer.Ordinal);
+        foreach (var @event in history)
+        {
+            if (@event is AgentContentCompletedEvent { Kind: AgentContentKind.User, RunId: { } runId } completed)
+            {
+                if (!userEventIsHumanByRun.TryGetValue(runId.Value, out var queue))
+                {
+                    queue = new Queue<bool>();
+                    userEventIsHumanByRun[runId.Value] = queue;
+                }
+
+                queue.Enqueue(IsHumanUserEvent(completed));
+            }
+        }
+
+        var lastTurnWasNonHuman = false;
         foreach (var @event in history)
         {
             if (@event is AgentContentDeltaEvent)
@@ -72,10 +136,6 @@ public static class MemoryTranscriptExtractor
             }
 
             durableOffset++;
-            if (durableOffset <= watermark)
-            {
-                continue;
-            }
 
             if (@event is not AgentRawEvent rawEvent)
             {
@@ -91,6 +151,30 @@ public static class MemoryTranscriptExtractor
 
             if (string.Equals(rawEvent.BackendEventType, UserMessageEventType, StringComparison.Ordinal))
             {
+                var pairedHumanFlag = (bool?)null;
+                if (rawEvent.RunId is { } userRunId &&
+                    userEventIsHumanByRun.TryGetValue(userRunId.Value, out var runQueue) &&
+                    runQueue.Count > 0)
+                {
+                    pairedHumanFlag = runQueue.Dequeue();
+                }
+
+                if (durableOffset <= watermark)
+                {
+                    if (pairedHumanFlag is { } beforeWatermarkHuman)
+                    {
+                        lastTurnWasNonHuman = !beforeWatermarkHuman;
+                    }
+
+                    continue;
+                }
+
+                if (pairedHumanFlag == false)
+                {
+                    lastTurnWasNonHuman = true;
+                    continue;
+                }
+
                 AgentInput? input;
                 try
                 {
@@ -110,14 +194,30 @@ public static class MemoryTranscriptExtractor
                 if (textParts.Count == 0) continue;
 
                 var combined = string.Join("\n", textParts);
+                if (LooksLikeSyntheticHostPrompt(combined))
+                {
+                    lastTurnWasNonHuman = true;
+                    continue;
+                }
+
+                lastTurnWasNonHuman = false;
                 var sanitized = RedactSensitiveText(combined, knownSecrets);
                 newUserTurns++;
                 blocks.Add($"### User\n{sanitized}");
                 continue;
             }
 
+            if (durableOffset <= watermark)
+            {
+                continue;
+            }
+
             if (string.Equals(rawEvent.BackendEventType, AssistantMessageEventType, StringComparison.Ordinal))
             {
+                if (lastTurnWasNonHuman)
+                {
+                    continue;
+                }
                 AgentConversationMessage? message;
                 try
                 {

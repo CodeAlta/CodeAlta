@@ -8,7 +8,7 @@ CodeAlta gives every provider the same view of your project instructions and a g
 
 ## Settings and memories in CodeAlta Desktop
 
-Open **Settings › Memory** (or type `/memory` in any prompt) to configure memory and browse everything CodeAlta remembers. The page has two tabs:
+Open **Settings › Memory** (or type `/memory` in any prompt) to configure memory and browse everything CodeAlta remembers. A project selector at the top of the page defaults to your active workspace project (tagged `(current)`) and lets you switch to any other project — or **No project (Space & User only)** — to inspect its memories, index budget, and on-disk folder while keeping global `[memory]` settings clear. The page has two tabs:
 
 - **Settings** controls global memory, the default mode for new sessions (**Read & learn**, **Read only**, or **Off**), the bounded index given at the start of each conversation (`60` lines / `6 KiB` by default, with a live usage meter), optional turn-level recall, the external-context guard, opt-in background extraction and hygiene, and one-time import from Claude Code.
 - **Memories** lists every memory across scopes and types, shows a badge for items waiting for review or hygiene proposals, lets you search, sort, group, edit, restore from Trash, or promote a memory into shared repository instructions.
@@ -75,7 +75,8 @@ CodeAlta loads project and user instructions through one deterministic pipeline 
 | **Space** | `spaces/<space-id>/` | Private to that [space](spaces.md); can be turned off per space in Space settings. |
 | **User** | `user/` | Personal preferences shared across your projects and spaces. |
 
-- **Prompt-cache stability**: each conversation captures a bounded snapshot of its memory index at the start of the context window and keeps it byte-identical across turns and restarts, refreshing only on compaction or a new session.
+- **Prompt-cache stability**: each conversation captures a bounded snapshot of its memory index (grouped once by scope and type, with plain human-readable IDs) at the start of the context window and keeps it byte-identical across turns and restarts, refreshing only on compaction or a new session.
+- **Interactive user sessions only**: memories are only created or updated from real user–LLM conversations — never from sub-sessions, agent-created sessions, automations, workflows, or non-human turns (such as background-job or reminder wakes), which remain read-only for memory.
 - **Secret scanning**: every save, edit, import, and background pass runs a fail-closed secret scanner that rejects credentials and known machine secrets before anything is written to disk.
 - **Confidential and sandboxed sessions**: pseudonymized (confidential) sessions neither read nor write memory. [Sandboxed](sessions/sandbox.md) sessions may read/search project scope only and their saves always wait in `pending/`.
 - **Reversible deletes**: deleting a memory moves it to `.trash/` (restorable in **Memories › Trash** and purged after 30 days).

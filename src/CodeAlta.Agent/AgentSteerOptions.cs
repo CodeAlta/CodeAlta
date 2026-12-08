@@ -35,6 +35,12 @@ public sealed class AgentSteerOptions
     public string? Provenance { get; init; }
 
     /// <summary>
+    /// Gets a value indicating whether the steering input was submitted by a non-interactive external caller
+    /// (such as a CLI script or MCP client without <c>OnBehalfOfUser</c>) rather than a person interacting directly.
+    /// </summary>
+    public bool IsNonHumanCaller { get; init; }
+
+    /// <summary>
     /// Gets what is called when the run that accepted the input ended without giving it to the model: the run failed
     /// or was aborted before its next request. The input is then neither in the conversation nor in a later run, and
     /// the caller sends it again (queues it as a prompt of the session). It is called at most once, after the run

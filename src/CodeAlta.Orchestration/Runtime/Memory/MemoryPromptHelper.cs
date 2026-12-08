@@ -99,18 +99,43 @@ public static class MemoryPromptHelper
         };
     }
 
-    /// <summary>Builds a bounded <c>&lt;codealta-context&gt;</c> recall note for opt-in turn-level auto-recall.</summary>
+    /// <summary>Builds a bounded <c>&lt;codealta-context&gt;</c> recall note for opt-in turn-level auto-recall, grouped by scope and type.</summary>
     public static string? BuildAutoRecallNote(IReadOnlyList<MemoryRecord> recalled)
     {
         if (recalled.Count == 0) return null;
         var sb = new StringBuilder();
         sb.AppendLine("<codealta-context>Recalled relevant memories (historical context; verify against current files before acting):");
+        var groups = new SortedDictionary<(int ScopeRank, int TypeRank), List<MemoryRecord>>();
         foreach (var item in recalled)
         {
-            var body = item.Body.Length <= 400 ? item.Body : item.Body[..397].TrimEnd() + "...";
-            body = body.Replace("</codealta-context>", string.Empty, StringComparison.OrdinalIgnoreCase);
-            sb.Append("- `").Append(item.Id).Append("` (").Append(MemoryTaxonomy.FormatScope(item.Scope)).Append('/')
-                .Append(MemoryTaxonomy.FormatType(item.Type)).Append(") — ").Append(item.Name).Append(": ").AppendLine(body);
+            var key = (item.Scope switch { MemoryScope.Project => 0, MemoryScope.Space => 1, MemoryScope.User => 2, _ => 3 },
+                item.Type switch { MemoryType.Feedback => 0, MemoryType.Project => 1, MemoryType.User => 2, MemoryType.Reference => 3, _ => 4 });
+            if (!groups.TryGetValue(key, out var list))
+            {
+                list = [];
+                groups[key] = list;
+            }
+
+            list.Add(item);
+        }
+
+        foreach (var (_, items) in groups)
+        {
+            var first = items[0];
+            var scopeHeading = first.Scope switch
+            {
+                MemoryScope.Project => "Project",
+                MemoryScope.Space => "Space",
+                MemoryScope.User => "User",
+                _ => MemoryTaxonomy.FormatScope(first.Scope),
+            };
+            sb.Append("## ").Append(scopeHeading).Append(" (").Append(MemoryTaxonomy.FormatType(first.Type)).AppendLine(")");
+            foreach (var item in items)
+            {
+                var body = item.Body.Length <= 400 ? item.Body : item.Body[..397].TrimEnd() + "...";
+                body = body.Replace("</codealta-context>", string.Empty, StringComparison.OrdinalIgnoreCase);
+                sb.Append("- `").Append(item.Id).Append("` — ").Append(item.Name).Append(": ").AppendLine(body);
+            }
         }
 
         sb.Append("</codealta-context>");

@@ -195,8 +195,11 @@ public sealed record MemoryPrincipal
     /// <summary>True when the calling session has been tainted by untrusted external context.</summary>
     public bool IsTainted { get; init; }
 
-    /// <summary>True when the calling session is a child/sub-agent session (capped at ReadOnly).</summary>
+    /// <summary>True when the calling session is a child/sub-agent or non-user-driven session (capped at ReadOnly).</summary>
     public bool IsChildSession { get; init; }
+
+    /// <summary>True when the currently executing turn was submitted by a non-human actor (agent, automation, workflow, job, reminder).</summary>
+    public bool IsNonHumanTurn { get; init; }
 
     /// <summary>True when the host is read-only (<c>ReadOnlyGlobalState</c>).</summary>
     public bool IsReadOnlyHost { get; init; }
@@ -224,7 +227,7 @@ public sealed record MemoryPrincipal
             if (IsConfidential || !MemoryEnabled) return MemoryMode.Off;
             if (IsPerson) return IsReadOnlyHost ? MemoryMode.ReadOnly : MemoryMode.ReadWrite;
             var mode = Mode;
-            if (IsChildSession) mode = MemoryModes.Cap(mode, MemoryMode.ReadOnly);
+            if (IsChildSession || IsNonHumanTurn) mode = MemoryModes.Cap(mode, MemoryMode.ReadOnly);
             if (IsReadOnlyHost) mode = MemoryModes.Cap(mode, MemoryMode.ReadOnly);
             return mode;
         }
@@ -284,6 +287,11 @@ public sealed record MemoryPrincipal
 
         if (EffectiveMode != MemoryMode.ReadWrite)
         {
+            if (IsChildSession || IsNonHumanTurn)
+            {
+                return (false, false, MemoryOrigin.Agent, "Only interactive user-driven sessions and turns may create or modify memories.");
+            }
+
             return (false, false, MemoryOrigin.Agent, $"Memory mode is '{MemoryModes.Format(EffectiveMode)}'; saving is not permitted.");
         }
 
@@ -317,7 +325,15 @@ public sealed record MemoryPrincipal
             return CanReadScope(record.Scope, record.ScopeIdentifier) ? (true, null) : (false, "Not authorized for this memory scope.");
         }
 
-        if (EffectiveMode != MemoryMode.ReadWrite) return (false, $"Memory mode is '{MemoryModes.Format(EffectiveMode)}'.");
+        if (EffectiveMode != MemoryMode.ReadWrite)
+        {
+            if (IsChildSession || IsNonHumanTurn)
+            {
+                return (false, "Only interactive user-driven sessions and turns may create or modify memories.");
+            }
+
+            return (false, $"Memory mode is '{MemoryModes.Format(EffectiveMode)}'.");
+        }
         if (IsSandboxed) return (false, "Sandboxed sessions cannot delete memories.");
         if (IsTainted && IgnoreExternalContext) return (false, "Sessions with untrusted external context cannot delete memories.");
         if (record.Scope != MemoryScope.Project || !CanReadScope(record.Scope, record.ScopeIdentifier))

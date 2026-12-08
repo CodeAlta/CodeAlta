@@ -22,6 +22,26 @@ export const memoryMessages = {
   "Memory settings unavailable": ["Ajustes de memoria no disponibles", "Réglages de la mémoire indisponibles", "Gedächtnis-Einstellungen nicht verfügbar", "メモリの設定を利用できません", "记忆设置不可用"],
   "Open Memory": ["Abrir Memoria", "Ouvrir Mémoire", "Gedächtnis öffnen", "メモリを開く", "打开记忆"],
   "Open Memory in Settings": ["Abrir Memoria en Ajustes", "Ouvrir Mémoire dans les réglages", "Gedächtnis in den Einstellungen öffnen", "設定でメモリを開く", "在设置中打开记忆"],
+  "No project (Space & User only)": ["Sin proyecto (solo espacio y usuario)", "Aucun projet (espace et utilisateur uniquement)", "Kein Projekt (nur Bereich & Benutzer)", "プロジェクトなし（スペースとユーザーのみ）", "无项目（仅空间和用户）"],
+  "{project} (current)": ["{project} (actual)", "{project} (actuel)", "{project} (aktuell)", "{project}（現在）", "{project}（当前）"],
+  "Settings apply globally. Project memories and index usage below are for {project}.": [
+    "Los ajustes se aplican globalmente. Los recuerdos de proyecto y el uso del índice de abajo son para {project}.",
+    "Les réglages s’appliquent globalement. Les souvenirs de projet et l’utilisation de l’index ci-dessous concernent {project}.",
+    "Einstellungen gelten global. Projekterinnerungen und die Indexauslastung unten gelten für {project}.",
+    "設定は全体に適用されます。以下のプロジェクトメモリとインデックス使用量は {project} のものです。",
+    "设置全局生效。下方的项目记忆和索引使用量对应 {project}。"],
+  "Settings apply globally. Choose a project to view its project memories.": [
+    "Los ajustes se aplican globalmente. Elige un proyecto para ver sus recuerdos de proyecto.",
+    "Les réglages s’appliquent globalement. Choisissez un projet pour voir ses souvenirs de projet.",
+    "Einstellungen gelten global. Wählen Sie ein Projekt, um dessen Projekterinnerungen anzuzeigen.",
+    "設定は全体に適用されます。プロジェクトを選択すると、そのプロジェクトのメモリを表示できます。",
+    "设置全局生效。选择一个项目以查看其项目记忆。"],
+  "Index given to sessions of {project}": [
+    "Índice enviado a las sesiones de {project}",
+    "Index donné aux sessions de {project}",
+    "Index für Sitzungen von {project}",
+    "{project} のセッションに渡されるインデックス",
+    "提供给 {project} 会话的索引"],
 
   // Why memory is not in use here.
   "Memory is off: sessions neither read nor save memories. What is kept below stays on this computer.": [
@@ -83,6 +103,7 @@ export const memoryMessages = {
     "エージェントはメモリを読み取らず、保存もしません。",
     "智能体既不读取也不保存记忆。"],
   "Index given to every session": ["Índice entregado a cada sesión", "Index donné à chaque session", "Index für jede Sitzung", "各セッションに渡されるインデックス", "提供给每个会话的索引"],
+  "Space and user index": ["Índice del espacio y del usuario", "Index de l’espace et de l’utilisateur", "Bereichs- und Benutzerindex", "スペースとユーザーのインデックス", "空间和用户索引"],
   "{lines} / {maxLines} lines · {bytes} / {maxBytes}": ["{lines} / {maxLines} líneas · {bytes} / {maxBytes}", "{lines} / {maxLines} lignes · {bytes} / {maxBytes}",
     "{lines} / {maxLines} Zeilen · {bytes} / {maxBytes}", "{lines} / {maxLines} 行 · {bytes} / {maxBytes}", "{lines} / {maxLines} 行 · {bytes} / {maxBytes}"],
   "The index is full: the memories that do not fit are found with alta memory search. Promote or delete some, or raise the limits.": [

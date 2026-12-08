@@ -825,7 +825,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     linkedCts.Token)
                 .ConfigureAwait(false);
             await AppendUserMessageAsync(options.Input, runId, options.AskId, linkedCts.Token, options.SourceSessionId, options.Provenance,
-                options.IsProviderInitiated).ConfigureAwait(false);
+                options.IsProviderInitiated, options.IsNonHumanCaller).ConfigureAwait(false);
 
             _state = _state with
             {
@@ -2593,11 +2593,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     }
 
     private async Task AppendUserMessageAsync(AgentInput input, AgentRunId runId, string? askId, CancellationToken cancellationToken, string? sourceSessionId = null,
-        string? provenance = null, bool providerInitiated = false)
+        string? provenance = null, bool providerInitiated = false, bool isNonHumanCaller = false)
     {
         // What the host says the prompt is; else what its identity says: a turn the provider started by itself, or the
         // answer to a question. A prompt with neither is one the user typed.
-        var interactive = _options.HasInteractiveUser && !providerInitiated && sourceSessionId is null
+        var interactive = _options.HasInteractiveUser && !providerInitiated && !isNonHumanCaller && sourceSessionId is null
             && provenance is null or AgentPromptProvenance.UserAnswer or AgentPromptProvenance.UserReview;
         provenance = AgentPromptProvenance.Normalize(provenance)
             ?? (providerInitiated ? AgentPromptProvenance.Provider : !string.IsNullOrWhiteSpace(askId) ? AgentPromptProvenance.UserAnswer : null);
@@ -2627,7 +2627,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             SerializeAgentInput(input),
             askId,
             string.IsNullOrWhiteSpace(sourceSessionId) ? null : sourceSessionId.Trim(),
-            provenance);
+            provenance,
+            isNonHumanCaller);
         var events = new List<AgentEvent> { rawEvent, userContent };
         var activatedSkills = CreateUserActivatedSkillStates(input);
         foreach (var activatedSkill in activatedSkills)
@@ -2689,7 +2690,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
 
         foreach (var steer in pendingInputs)
         {
-            await AppendUserMessageAsync(steer.Input, runId, askId: null, cancellationToken, steer.SourceSessionId, steer.Provenance).ConfigureAwait(false);
+            await AppendUserMessageAsync(steer.Input, runId, askId: null, cancellationToken, steer.SourceSessionId, steer.Provenance, isNonHumanCaller: steer.IsNonHumanCaller).ConfigureAwait(false);
         }
 
         return true;

@@ -346,6 +346,29 @@ public sealed class SettingsFilesRpcTests
         Assert.AreEqual(new ProjectFileShowEvent(project, ".alta/issues.toml", null, null), fixture.Shown.Single());
     }
 
+    [TestMethod]
+    public async Task TheFoldersOfMemory_IncludeTheProjectMemoryFolderWhenAProjectIsSelected()
+    {
+        using var fixture = await Fixture.CreateAsync();
+        var project = fixture.Project.Id;
+        var memoryRoot = Path.Combine(fixture.Global, "memory");
+
+        var globalOnly = (await fixture.Service.ListAsync(new(Epoch, null, "memory"), default)).Locations;
+        CollectionAssert.AreEqual(
+            new[] { memoryRoot, Path.Combine(memoryRoot, "user") },
+            globalOnly.Select(static l => l.Path).ToArray());
+
+        var withProject = (await fixture.Service.ListAsync(new(Epoch, project, "memory"), default)).Locations;
+        Assert.HasCount(3, withProject);
+        Assert.AreEqual("Global", withProject[0].Scope);
+        Assert.AreEqual("root", withProject[0].Id);
+        Assert.AreEqual("Global", withProject[1].Scope);
+        Assert.AreEqual("user", withProject[1].Id);
+        Assert.AreEqual("Project", withProject[2].Scope);
+        Assert.AreEqual("project", withProject[2].Id);
+        StringAssert.StartsWith(withProject[2].Path, Path.Combine(memoryRoot, "projects") + Path.DirectorySeparatorChar);
+    }
+
     private static string McpConfigDiscoveryPath(string global) => Path.Combine(global, "mcp.json");
 
     private sealed class Fixture : IDisposable

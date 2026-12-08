@@ -50,11 +50,51 @@ test("the Memory page has two tabs: its settings first, which a setting of the s
       tab.querySelector('.space-section-tab-status').textContent, tab.getAttribute('aria-selected')].join('|'))`), ["Settings|Read & learn|true", "Memories4|4 · 4 to review|false"]);
     assert.equal(await page.evaluate(`document.querySelector('.memory-review-count').textContent`), "4", "two memories and two proposals wait");
     assert.equal(await page.evaluate(`document.querySelector('.memory-explorer')`), null, "the memories are on their own tab");
+    // The scope bar names the current project and clarifies that settings are global while memories & index apply to the selected project.
+    assert.equal(await page.evaluate(`document.querySelector('#settings-memory-project').value`), "project-1");
+    assert.deepEqual(await page.evaluate(`[...document.querySelector('#settings-memory-project').options].map(option => option.value + '=' + option.textContent)`),
+      ["=No project (Space & User only)", "project-1=app (current)", "project-2=other"]);
+    assert.equal(await page.evaluate(`document.querySelector('.memory-scope-space').textContent`), "Personal");
+    assert.equal(await page.evaluate(`document.querySelector('.memory-scope-summary').textContent`),
+      "Settings apply globally. Project memories and index usage below are for app.");
+    assert.equal(await page.evaluate(`document.querySelector('.memory-budget .settings-field-label').textContent`), "Index given to sessions of app");
+
     await ready(page);
     assert.equal(await page.evaluate(`!!document.querySelector('#settings-memory-enabled')`), false, "one tab is shown at a time");
-    // Where the memories are: the folders, with what is not there yet said.
+    assert.equal(await page.evaluate(`document.querySelector('.memory-explorer-project').textContent`), "app");
+    // Where the memories are: the folders, including the inspected project's memory folder, with what is not there yet said.
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.settings-file-location')].map(row => row.querySelector('code').textContent + (row.dataset.missing ? ' (missing)' : ''))`),
-      ["C:\\Users\\dev\\.alta\\memory", "C:\\Users\\dev\\.alta\\memory\\user (missing)"]);
+      ["C:\\Users\\dev\\.alta\\memory", "C:\\Users\\dev\\.alta\\memory\\user (missing)", "C:\\Users\\dev\\.alta\\memory\\projects\\project-1"]);
+
+    // Switching projects inside Settings > Memory reloads overview, list, and project folder without changing the workspace project.
+    await page.evaluate(set("#settings-memory-project", "project-2", "HTMLSelectElement"));
+    await page.until(`${calls("overview")}.at(-1).projectId === 'project-2' && document.querySelector('.memory-explorer-project')?.textContent === 'other'`, "switched to project-2");
+    assert.equal(await page.evaluate(`document.querySelector('.memory-scope-summary').textContent`),
+      "Settings apply globally. Project memories and index usage below are for other.");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.settings-file-location')].map(row => row.querySelector('code').textContent)`),
+      ["C:\\Users\\dev\\.alta\\memory", "C:\\Users\\dev\\.alta\\memory\\user", "C:\\Users\\dev\\.alta\\memory\\projects\\project-2"]);
+    // Choosing no project inspects Space & User memories only and hides the project folder.
+    await page.evaluate(set("#settings-memory-project", "", "HTMLSelectElement"));
+    await page.until(`${calls("overview")}.at(-1).projectId === null && !document.querySelector('.memory-explorer-project')`, "switched to no project");
+    assert.equal(await page.evaluate(`document.querySelector('.memory-scope-summary').textContent`),
+      "Settings apply globally. Choose a project to view its project memories.");
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.settings-file-location')].map(row => row.querySelector('code').textContent)`),
+      ["C:\\Users\\dev\\.alta\\memory", "C:\\Users\\dev\\.alta\\memory\\user"]);
+    // While another project's overview is still loading, stale pending items from the previous project are hidden synchronously so they cannot be acted on against the new project,
+    // and if a project's overview fails, the project picker remains usable to switch back.
+    await page.evaluate(set("#settings-memory-project", "project-1", "HTMLSelectElement"));
+    await page.until(`${calls("overview")}.at(-1).projectId === 'project-1' && document.querySelector('.memory-explorer-project')?.textContent === 'app'`, "back to project-1");
+    await page.click(".memory-pending-review");
+    await page.until(`document.querySelectorAll('.memory-pending .memory-triage-list > li').length === 2`, "pending queue open on project-1");
+    await page.evaluate(`memoryFixture.held.overviewDelay = 400; memoryFixture.held.failOverviewProjectId = 'project-2'; true`);
+    await page.evaluate(set("#settings-memory-project", "project-2", "HTMLSelectElement"));
+    assert.equal(await page.evaluate(`document.querySelector('.memory-pending')`), null, "stale pending banner hides synchronously on project switch");
+    assert.equal(await page.evaluate(`document.querySelector('#settings-memory-project').disabled`), false, "project picker remains enabled while loading");
+    await page.until(`document.querySelector('.memory-settings .bp6-non-ideal-state') && !document.querySelector('.memory-settings .bp6-spinner')`, "failed overview state for project-2");
+    assert.equal(await page.evaluate(`document.querySelector('#settings-memory-project').disabled`), false, "project picker stays usable when overview fails");
+    await page.evaluate(`memoryFixture.held.overviewDelay = 0; memoryFixture.held.failOverviewProjectId = null; true`);
+    await page.evaluate(set("#settings-memory-project", "project-1", "HTMLSelectElement"));
+    await page.until(`${calls("overview")}.at(-1).projectId === 'project-1' && document.querySelector('.memory-explorer-project')?.textContent === 'app'`, "recovered back to project-1");
 
     // The memories in use, each with its type; the first is shown whole beside the list.
     assert.deepEqual(await page.evaluate(names), ["Staging DB reset needs --seed-minimal", "Release train leaves on Thursdays", "Prefers terse answers", "Latency dashboards"]);

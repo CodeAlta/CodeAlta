@@ -124,10 +124,10 @@ public sealed class MemoryBackgroundService : IAsyncDisposable
             return new(false, "skipped", "Host is running with read-only global state.");
         }
 
-        // Only interactive root sessions are eligible (never child/sub-agent sessions).
-        if (!string.IsNullOrWhiteSpace(session.ParentSessionId) || !string.IsNullOrWhiteSpace(session.CreatedBy?.SourceSessionId))
+        // Only interactive user-driven root sessions are eligible (never sub-sessions, automations, workflows, or agent-created sessions).
+        if (SessionRuntimeService.IsNonUserDrivenSession(session))
         {
-            return new(false, "skipped", "Child sessions are not extracted.");
+            return new(false, "skipped", "Non-user-driven sessions are not extracted.");
         }
 
         var settings = _runtime.ConfigStore.LoadGlobalMemorySettings();

@@ -30,7 +30,11 @@ public sealed class MemoryProjectKeyResolver
     }
 
     /// <summary>Resolves (and caches) the stable project memory key for <paramref name="projectPath"/>.</summary>
-    public async Task<string?> ResolveAsync(string? projectPath, CancellationToken cancellationToken = default)
+    public Task<string?> ResolveAsync(string? projectPath, CancellationToken cancellationToken = default)
+        => Task.FromResult(Resolve(projectPath));
+
+    /// <summary>Resolves (and caches) the stable project memory key synchronously from verified local repository identity.</summary>
+    public string? Resolve(string? projectPath)
     {
         if (string.IsNullOrWhiteSpace(projectPath)) return null;
         string canonicalPath;

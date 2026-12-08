@@ -187,6 +187,7 @@ public sealed class MemoryHygieneStore
         }
 
         // Revalidate that every target still exists in Active bucket and matches its proposed revision.
+        var validatedRevisions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var targetId in proposal.TargetIds)
         {
             var current = await _memoryStore.ReadAsync(principal, targetId, scope, MemoryBucket.Active, cancellationToken).ConfigureAwait(false);
@@ -202,6 +203,8 @@ public sealed class MemoryHygieneStore
             {
                 return (false, $"Target memory '{targetId}' changed since this proposal was generated; re-run hygiene.");
             }
+
+            validatedRevisions[targetId] = current.Revision;
         }
 
         switch (proposal.Kind)
@@ -217,6 +220,7 @@ public sealed class MemoryHygieneStore
                 }
 
                 // Update/NormalizeDate strictly updates the single target in place — NEVER deletes any memories.
+                var updateTargetId = proposal.TargetIds[0];
                 var saveReq = new MemorySaveRequest(
                     scope,
                     scopeIdentifier,
@@ -224,7 +228,8 @@ public sealed class MemoryHygieneStore
                     proposal.ProposedName,
                     proposal.ProposedDescription,
                     proposal.ProposedBody,
-                    Id: proposal.TargetIds[0]);
+                    Id: updateTargetId,
+                    ExpectedRevision: validatedRevisions[updateTargetId]);
 
                 var saved = await _memoryStore.SaveAsync(principal, saveReq, internalOrigin: MemoryOrigin.User, cancellationToken).ConfigureAwait(false);
                 if (!saved.Succeeded || saved.Record is null)
@@ -243,6 +248,8 @@ public sealed class MemoryHygieneStore
                     return (false, "Proposal is missing required name, description, or body.");
                 }
 
+                var targetSlug = MemoryStore.BuildSlugStem(proposal.ProposedName);
+                var reusedTargetId = proposal.TargetIds.FirstOrDefault(tid => string.Equals(tid, targetSlug, StringComparison.OrdinalIgnoreCase));
                 var saveReq = new MemorySaveRequest(
                     scope,
                     scopeIdentifier,
@@ -250,7 +257,8 @@ public sealed class MemoryHygieneStore
                     proposal.ProposedName,
                     proposal.ProposedDescription,
                     proposal.ProposedBody,
-                    Id: null);
+                    Id: reusedTargetId,
+                    ExpectedRevision: reusedTargetId is not null ? validatedRevisions[reusedTargetId] : null);
 
                 var saved = await _memoryStore.SaveAsync(principal, saveReq, internalOrigin: MemoryOrigin.User, cancellationToken).ConfigureAwait(false);
                 if (!saved.Succeeded || saved.Record is null)

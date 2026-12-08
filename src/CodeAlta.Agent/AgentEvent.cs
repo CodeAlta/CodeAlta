@@ -465,7 +465,8 @@ public sealed record AgentContentCompletedEvent(
     JsonElement? Details = null,
     [property: JsonPropertyName("ask_id")] string? AskId = null,
     [property: JsonPropertyName("source_session_id")] string? SourceSessionId = null,
-    [property: JsonPropertyName("provenance")] string? Provenance = null)
+    [property: JsonPropertyName("provenance")] string? Provenance = null,
+    [property: JsonPropertyName("non_human_caller"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsNonHumanCaller = false)
     : AgentEvent(ProviderId, SessionId, Timestamp, RunId);
 
 /// <summary>

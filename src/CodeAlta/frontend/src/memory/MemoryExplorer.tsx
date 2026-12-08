@@ -25,10 +25,12 @@ const ranking = "relevance";
  * scrolls, so that hundreds of memories leave the page as short as a few. It is read again whenever the page read its
  * overview again (`revision`).
  */
-export function MemoryExplorer({ api, target, overview, revision, busy, canPromote, onNew, onEdit, onPromote, onDelete, onRestore, onDeleteBatch, onRestoreBatch }: {
+export function MemoryExplorer({ api, target, overview, revision, projectName = null, busy, canPromote, onNew, onEdit, onPromote, onDelete, onRestore, onDeleteBatch, onRestoreBatch }: {
   api: MemoryApi; target: MemoryTarget; overview: MemoryOverviewResponse;
   /** Changes when the memories may have changed. */
   revision: unknown;
+  /** Display name of the project currently inspected; null when browsing Space and User memories only. */
+  projectName?: string | null;
   busy: boolean;
   /** Whether a project is selected, whose instructions a memory can be promoted to. */
   canPromote: boolean;
@@ -106,6 +108,7 @@ export function MemoryExplorer({ api, target, overview, revision, busy, canPromo
   return <Card className="appearance-settings memory-explorer" aria-labelledby="settings-memory-explorer-title" data-setting="memory.memories">
     <div className="memory-explorer-heading">
       <h2 id="settings-memory-explorer-title">{t("Memories")}</h2>
+      {projectName && <Tag minimal className="memory-explorer-project" icon={<AppIcon name="folder" size={12} />}>{projectName}</Tag>}
       {!current && <ActivitySpinner size={13} />}
       <span className="memory-spacer" />
       <Button size="small" intent="primary" icon={<AppIcon name="plus" size={14} />} disabled={busy || trash} onClick={() => onNew(newScope)}>{t("New memory")}</Button>

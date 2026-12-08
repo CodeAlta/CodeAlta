@@ -242,8 +242,14 @@ internal sealed class SettingsFilesService
                 if (projectRoot is not null) yield return new("pullRequests", Project, null, PullRequestPromptCatalog.ProjectFolder(projectRoot), Folder: true, Owned: true);
                 break;
             case "memory":
-                yield return new("memory", Global, "root", Path.Combine(global, "memory"), Folder: true, Owned: true);
-                yield return new("memory", Global, "user", Path.Combine(global, "memory", "user"), Folder: true, Owned: true);
+                var memoryRoot = Path.Combine(global, "memory");
+                yield return new("memory", Global, "root", memoryRoot, Folder: true, Owned: true);
+                yield return new("memory", Global, "user", Path.Combine(memoryRoot, "user"), Folder: true, Owned: true);
+                if (projectRoot is not null && new CodeAlta.Catalog.Memory.MemoryProjectKeyResolver(memoryRoot).Resolve(projectRoot) is { } projectKey)
+                {
+                    yield return new("memory", Project, "project", Path.Combine(memoryRoot, "projects", projectKey), Folder: true, Owned: true);
+                }
+
                 break;
         }
     }

@@ -58,6 +58,30 @@ public sealed partial class SessionRuntimeService
         }
     }
 
+    /// <summary>
+    /// Returns true when a session is a sub-session, internal session, automation, workflow, or otherwise created by a
+    /// non-human actor rather than a real user. Non-user-driven sessions may read memories when authorized, but must never
+    /// create, modify, delete, or auto-extract memories.
+    /// </summary>
+    internal static bool IsNonUserDrivenSession(SessionViewDescriptor session)
+    {
+        if (session.Kind == SessionViewKind.InternalSession) return true;
+        if (!string.IsNullOrWhiteSpace(session.ParentSessionId)) return true;
+        if (session.CreatedBy is { } creator)
+        {
+            if (creator.OnBehalfOfUser) return false;
+            if (!string.IsNullOrWhiteSpace(creator.SourceSessionId)) return true;
+            if (!string.IsNullOrWhiteSpace(creator.AutomationId)) return true;
+            if (!string.IsNullOrWhiteSpace(creator.Kind) &&
+                !string.Equals(creator.Kind, "user", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>Resolves the effective <see cref="MemoryPrincipal"/> for a session, enforcing confidentiality, space/project settings, sandbox, child-session ceiling, and taint.</summary>
     public async Task<MemoryPrincipal> ResolveSessionMemoryPrincipalAsync(
         SessionViewDescriptor session,
@@ -99,12 +123,13 @@ public sealed partial class SessionRuntimeService
             isSandboxed = resolvedSandbox.IsSandboxed;
         }
 
-        var isChild = !string.IsNullOrWhiteSpace(session.ParentSessionId)
-            || !string.IsNullOrWhiteSpace(session.CreatedBy?.SourceSessionId);
+        var isChild = IsNonUserDrivenSession(session);
 
-        var activeTainted = !string.IsNullOrWhiteSpace(session.SessionId)
-            && _entries.TryGetValue(session.SessionId, out var activeEntry)
-            && activeEntry.MemoryTainted;
+        RuntimeSessionEntry? activeEntry = null;
+        var hasActiveEntry = !string.IsNullOrWhiteSpace(session.SessionId)
+            && _entries.TryGetValue(session.SessionId, out activeEntry);
+        var activeTainted = hasActiveEntry && activeEntry!.MemoryTainted;
+        var activeNonHumanTurn = hasActiveEntry && activeEntry!.IsActiveRunNonHuman;
 
         var requestedMode = MemoryModes.Parse(localState?.MemoryMode)
             ?? MemoryModes.Parse(session.MemoryMode)
@@ -118,6 +143,7 @@ public sealed partial class SessionRuntimeService
             IsSandboxed = isSandboxed,
             IsTainted = localState?.MemoryTainted == true || activeTainted,
             IsChildSession = isChild,
+            IsNonHumanTurn = activeNonHumanTurn,
             IsReadOnlyHost = ReadOnlyGlobalState,
             SessionId = NormalizeOptionalText(session.SessionId),
             ProjectKey = projectKey,
@@ -125,6 +151,20 @@ public sealed partial class SessionRuntimeService
             MemoryEnabled = memoryEnabled,
             IgnoreExternalContext = settings.IgnoreExternalContext,
         };
+    }
+
+    /// <summary>
+    /// Returns true when a prompt submitter actor represents a non-interactive external/automated actor
+    /// (such as CLI, MCP, agent, automation, workflow, plugin, or reminder) without <c>OnBehalfOfUser</c>.
+    /// </summary>
+    internal static bool IsNonHumanActor(AltaActorProvenance? actor)
+    {
+        if (actor is null || actor.OnBehalfOfUser) return false;
+        if (!string.IsNullOrWhiteSpace(actor.SourceSessionId) || !string.IsNullOrWhiteSpace(actor.AutomationId)) return true;
+        var kind = actor.Kind?.Trim();
+        return !string.IsNullOrEmpty(kind)
+            && !string.Equals(kind, "user", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(kind, "host", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Resolves a person-authority <see cref="MemoryPrincipal"/> for Desktop UI/RPC calls scoped to a space and optional project.</summary>
@@ -400,6 +440,7 @@ public sealed partial class SessionRuntimeService
         SessionViewDescriptor session,
         RuntimeSessionEntry entry,
         AgentInput input,
+        bool isHumanTurn,
         CancellationToken cancellationToken)
     {
         if (_instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.Memory)) return null;
@@ -427,7 +468,7 @@ public sealed partial class SessionRuntimeService
             string? recallNote = null;
             List<string>? newlyRecalled = null;
             var settings = _configStore.LoadGlobalMemorySettings();
-            if (settings.AutoRecall && principal.EffectiveMode != MemoryMode.Off)
+            if (isHumanTurn && settings.AutoRecall && principal.EffectiveMode != MemoryMode.Off)
             {
                 var userPrompt = string.Join(" ", input.Items.OfType<AgentInputItem.Text>().Select(static t => t.Value)).Trim();
                 if (userPrompt.Length >= 8)
@@ -436,16 +477,19 @@ public sealed partial class SessionRuntimeService
                     var alreadyRecalled = new HashSet<string>(localState?.AutoRecalledMemoryIds ?? [], StringComparer.Ordinal);
                     var hits = await SearchMemoriesAsync(principal, userPrompt, limit: 6, cancellationToken: cancellationToken).ConfigureAwait(false);
                     var records = new List<MemoryRecord>(3);
+                    var seenRefs = new HashSet<string>(StringComparer.Ordinal);
                     var charBudget = 0;
                     foreach (var hit in hits)
                     {
                         if (records.Count >= 3 || charBudget >= 4500) break;
-                        if (alreadyRecalled.Contains(hit.Id)) continue;
+                        var canonicalRef = MemoryTaxonomy.SearchRef(hit.ScopeKey, hit.Id);
+                        if (!seenRefs.Add(canonicalRef)) continue;
+                        if (alreadyRecalled.Contains(canonicalRef) || alreadyRecalled.Contains(hit.Id)) continue;
                         var record = await MemoryStore.ReadAsync(principal, hit.Id, hit.Scope, MemoryBucket.Active, cancellationToken).ConfigureAwait(false);
                         if (record is null) continue;
                         records.Add(record);
                         charBudget += record.Name.Length + record.Body.Length;
-                        (newlyRecalled ??= []).Add(record.Id);
+                        (newlyRecalled ??= []).Add(canonicalRef);
                     }
 
                     if (records.Count > 0)
