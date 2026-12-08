@@ -107,7 +107,8 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }
-  const followsUp = thread !== undefined;
+  // A thread that holds as many questions as it may takes no follow-up: the field starts another thread.
+  const followsUp = thread !== undefined && !store.isFull(sessionId, thread.id);
   const canAsk = !followsUp || store.canFollowUp(sessionId, thread.id);
   function ask() {
     const question = draft.trim();
@@ -146,7 +147,7 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
       <span className="side-question-hint">{t("Not added to the conversation")}</span>
       {!view.composing && <Button className="side-question-new" variant="minimal" size="small" icon={<AppIcon name="plus" size={14} />}
         title={t("New side question")} onClick={() => { store.compose(sessionId); field.current?.focus(); }}>{t("New thread")}</Button>}
-      {!view.listing && count > (followsUp ? 1 : 0) && <Button className="side-question-recent" variant="minimal" size="small" icon={<AppIcon name="history" size={14} />}
+      {!view.listing && count > (thread ? 1 : 0) && <Button className="side-question-recent" variant="minimal" size="small" icon={<AppIcon name="history" size={14} />}
         title={t("Recent side questions")} onClick={() => store.list(sessionId)}>{t("Recent")}<Tag minimal round>{count}</Tag></Button>}
       <Button variant="minimal" size="small" icon={<AppIcon name="close" size={14} />} aria-label={t("Close")} title={t("Close (Esc)")} onClick={() => store.close(sessionId)} />
     </header>
@@ -173,7 +174,7 @@ export function SideQuestionPanel({ store, sessionId, active }: { store: SideQue
       : <div className="side-question-empty"><AppIcon name="chat" size={26} /><strong>{t("New side question")}</strong>
         <span>{t("Ask one below: the session goes on, and nothing is added to its conversation.")}</span></div>}
     </div>
-    {/* A follow-up in the thread shown, sent once its latest answer has come, or the first question of a thread: the panel stays. */}
+    {/* A follow-up in the thread shown, sent once its latest answer has come, or the first question of another thread: the panel stays. */}
     <form className="side-question-ask" onSubmit={event => { event.preventDefault(); ask(); }}>
       <InputGroup inputRef={field} size="small" value={draft} onValueChange={setDraft} maxLength={16_384} aria-label={placeholder}
         placeholder={placeholder} leftIcon={<AppIcon name="chat" size={14} className="bp6-icon" />} />

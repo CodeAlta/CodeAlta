@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { answerPreview, createSideQuestions, parseSideQuestion, type SideQuestionEvent, type SideQuestionPrior, type SideQuestions } from "./sideQuestions";
+import { answerPreview, createSideQuestions, parseSideQuestion, sideQuestionAnswerLimit, type SideQuestionEvent, type SideQuestionPrior, type SideQuestions } from "./sideQuestions";
 
 const first = (store: SideQuestions, session: string, thread = 0) => store.view(session).threads[thread]?.turns[0];
 
@@ -120,6 +120,7 @@ test("a follow-up joins its thread with only the earlier answered turns", async 
   assert.equal(calls.at(-1)!.signal.aborted, true, "the list stops the question that runs in the thread shown");
   store.show("a", id);
   assert.equal(store.followUp("a", id, "third"), null, "a thread holds at most its turn limit");
+  assert.equal(store.isFull("a", id), true);
   const view = store.view("a");
   assert.equal(view.threads.length, 1);
   assert.deepEqual(view.threads[0].turns.map(turn => [turn.question, turn.state]), [["first", "done"], ["fails", "failed"], ["held", "stopped"]]);
@@ -128,6 +129,22 @@ test("a follow-up joins its thread with only the earlier answered turns", async 
     ["fails", [{ question: "first", answer: "answer to first" }]],
     ["held", [{ question: "first", answer: "answer to first" }]],
   ]);
+});
+
+test("a follow-up takes an earlier answer up to what the host takes", async () => {
+  const asked: (readonly SideQuestionPrior[])[] = [];
+  const store = createSideQuestions(async (_session, _question, thread) => {
+    asked.push(thread);
+    return (async function* (): AsyncGenerator<SideQuestionEvent> { yield { kind: "done", value: "x".repeat(sideQuestionAnswerLimit + 10) }; })();
+  });
+  const answered = new Promise<void>(resolve => store.subscribe(() => { if (first(store, "a")?.state === "done") resolve(); }));
+  const id = store.ask("a", "long?")!;
+  await answered;
+  assert.equal(store.isFull("a", id), false);
+  store.followUp("a", id, "and then?");
+  assert.equal(first(store, "a").answer.length, sideQuestionAnswerLimit + 10, "the answer shown stays whole");
+  assert.equal(asked[1][0].answer.length, sideQuestionAnswerLimit);
+  store.dispose();
 });
 
 test("a follow-up waits for the latest answer of its thread", async () => {

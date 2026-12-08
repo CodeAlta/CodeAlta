@@ -15,6 +15,8 @@ internal sealed class SideQuestionService
 {
     internal const int MaximumQuestionLength = 16_384;
     internal const int MaximumThreadTurns = 20;
+    /// <summary>The most an earlier answer of a thread may hold: the page cuts a longer one before it sends it.</summary>
+    internal const int MaximumAnswerLength = 131_072;
     private readonly Func<string, IReadOnlyList<(string Question, string Answer)>, string, Func<string, CancellationToken, ValueTask>, CancellationToken, Task<string>> _ask;
     private readonly string _epoch;
 
@@ -75,11 +77,11 @@ internal sealed class SideQuestionService
         }
     }
 
-    // At most 20 turns, each with a question and an answer that fit the length of a question.
+    // At most 20 turns, each with a question that fits the length of a question and an answer that fits the length of an answer.
     private static bool IsValid(IReadOnlyList<SideQuestionTurn?>? thread)
         => thread is null || thread.Count <= MaximumThreadTurns && thread.All(static turn => turn is not null
             && !string.IsNullOrWhiteSpace(turn.Question) && turn.Question.Length <= MaximumQuestionLength
-            && turn.Answer is not null && turn.Answer.Length <= MaximumQuestionLength);
+            && turn.Answer is not null && turn.Answer.Length <= MaximumAnswerLength);
 
     private async Task RunAsync(string sessionId, IReadOnlyList<(string Question, string Answer)> thread, string question,
         ChannelWriter<SideQuestionEvent> events, CancellationToken cancellationToken)

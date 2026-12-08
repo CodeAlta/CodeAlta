@@ -39,7 +39,8 @@ public sealed class SideQuestionRpcTests
         var service = new SideQuestionService((_, thread, _, _, _) => { received = thread; return Task.FromResult("answer"); }, "epoch");
         var tooMany = Enumerable.Range(0, SideQuestionService.MaximumThreadTurns + 1).Select(static i => new SideQuestionTurn($"q{i}", $"a{i}")).ToArray();
         var tooLong = new string('x', SideQuestionService.MaximumQuestionLength + 1);
-        foreach (var thread in new IReadOnlyList<SideQuestionTurn>[] { tooMany, [new(tooLong, "a")], [new("q", tooLong)], [new(" ", "a")] })
+        var tooLongAnswer = new string('x', SideQuestionService.MaximumAnswerLength + 1);
+        foreach (var thread in new IReadOnlyList<SideQuestionTurn>[] { tooMany, [new(tooLong, "a")], [new("q", tooLongAnswer)], [new(" ", "a")] })
         {
             var events = await CollectAsync(service.AskAsync(new("epoch", "session", "q", thread), default));
             Assert.AreEqual("invalid_request", events.Single().Status);
@@ -50,6 +51,11 @@ public sealed class SideQuestionRpcTests
         Assert.AreEqual("done", result.Single().Kind);
         Assert.IsNotNull(received);
         CollectionAssert.AreEqual(new[] { ("first", "one"), ("second", "two") }, received.ToArray());
+
+        // An answer is longer than a question may be: a follow-up is asked with it.
+        result = await CollectAsync(service.AskAsync(new("epoch", "session", "next", [new("q", tooLong)]), default));
+        Assert.AreEqual("done", result.Single().Kind);
+        Assert.AreEqual(tooLong, received.Single().Answer);
     }
 
     [TestMethod]

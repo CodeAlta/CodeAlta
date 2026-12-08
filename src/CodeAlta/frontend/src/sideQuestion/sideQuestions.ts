@@ -27,6 +27,8 @@ export type SideQuestionView = Readonly<{ threads: readonly SideQuestionThread[]
 export const sideQuestionLimit = 50;
 /** How many questions a thread holds, as many as the host takes. */
 export const sideQuestionTurnLimit = 20;
+/** How much of an earlier answer goes with a follow-up, as much as the host takes: a longer answer is cut there. */
+export const sideQuestionAnswerLimit = 131_072;
 const empty: SideQuestionView = Object.freeze({ threads: Object.freeze([]), shown: null, listing: false, composing: false });
 
 /**
@@ -61,9 +63,11 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
     controller.abort();
     update(sessionId, latest.id, turn => turn.state === "running" ? { ...turn, state: "stopped" } : turn);
   };
+  const isFull = (sessionId: string, threadId: number) =>
+    (current(sessionId).threads.find(item => item.id === threadId)?.turns.length ?? 0) >= turnLimit;
   const canFollowUp = (sessionId: string, threadId: number) => {
     const thread = current(sessionId).threads.find(item => item.id === threadId);
-    return !!thread && thread.turns.length < turnLimit && thread.turns.at(-1)?.state !== "running";
+    return !!thread && !isFull(sessionId, threadId) && thread.turns.at(-1)?.state !== "running";
   };
   const isOpen = (sessionId: string) => {
     const view = views.get(sessionId);
@@ -119,6 +123,8 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
     },
     /** Whether a thread takes a follow-up: its latest question no longer runs, and it holds fewer than the most it may. */
     canFollowUp(sessionId: string, threadId: number): boolean { return canFollowUp(sessionId, threadId); },
+    /** Whether a thread holds as many questions as it may: the next question starts another thread. */
+    isFull(sessionId: string, threadId: number): boolean { return isFull(sessionId, threadId); },
     /**
      * Asks a follow-up in a thread, with its earlier answered questions in view (those stopped or failed are left out),
      * and shows its answer as it comes. Null when the thread takes none.
@@ -127,7 +133,7 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
       const text = question.trim();
       if (!text || !canFollowUp(sessionId, threadId)) return null;
       const thread = current(sessionId).threads.find(item => item.id === threadId)!;
-      const prior = thread.turns.filter(item => item.state === "done").map(item => ({ question: item.question, answer: item.answer }));
+      const prior = thread.turns.filter(item => item.state === "done").map(item => ({ question: item.question, answer: item.answer.slice(0, sideQuestionAnswerLimit) }));
       const added = turn(text);
       start(sessionId, { ...thread, turns: [...thread.turns, added] }, prior);
       return added.id;
