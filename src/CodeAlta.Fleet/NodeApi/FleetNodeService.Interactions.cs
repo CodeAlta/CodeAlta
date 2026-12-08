@@ -21,6 +21,7 @@ public sealed partial class FleetNodeService
             entry.Request.Kind, entry.Request.Command, entry.Request.WorkingDirectory, entry.Request.GrantRoot, entry.Request.Reason, entry.Request.Timestamp)
         {
             Shortened = entry.Request.Shortened, OutsideSandbox = entry.Request.OutsideSandbox, SkillServer = entry.Request.Skill?.Server, SkillName = entry.Request.Skill?.Name,
+            SessionDeletionDetail = entry.Request.SessionDeletion?.Detail, SessionDeletionCount = entry.Request.SessionDeletion?.Count ?? 0,
         })], page.HasMore);
     }
 

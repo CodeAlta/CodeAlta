@@ -32,6 +32,8 @@ public static class AltaSessionToolFactory
         "and activate CodeAlta-managed skills. Pass CLI-style args excluding `alta`. " +
         "Call a command your instructions already give (such as `alta job start --command ...`) directly, without reading help first; " +
         "read help only for a command or an option they do not give: args [\"--help\"] for the quick-start and the list of commands, then narrower help such as [\"session\",\"send\",\"--help\"]. " +
+        // An agent decides how to split its calls before it reads the help of a command: a card per call is said here.
+        "A command that asks the user on a card (`session delete`, `credential`) asks once per call: give it all its items in one call, never one call per item or calls in parallel. " +
         "Calls are finite/non-streaming; non-help results are compact JSONL headed by alta.result.";
     private const string InputSchemaJson = """
         {
@@ -133,11 +135,8 @@ public static class AltaSessionToolFactory
             return CreateArgumentError(error);
         }
 
-        using var timeoutCancellation = CreateTimeoutCancellationTokenSource(
-            cancellationToken,
-            timeout,
-            options.DefaultTimeout);
-        var effectiveCancellationToken = timeoutCancellation?.Token ?? cancellationToken;
+        using var timeLimit = (timeout ?? options.DefaultTimeout) is { } limit ? new AltaTimeLimit(limit, cancellationToken) : null;
+        var effectiveCancellationToken = timeLimit?.Token ?? cancellationToken;
 
         var caller = new AltaCallerIdentity
         {
@@ -156,7 +155,7 @@ public static class AltaSessionToolFactory
         if (invocation.ScriptRunId is not null)
         {
             return await InvokeForScriptAsync(dispatcher, args, stdin, caller,
-                cwd ?? options.WorkingDirectoryProvider?.Invoke() ?? options.WorkingDirectory, effectiveCancellationToken).ConfigureAwait(false);
+                cwd ?? options.WorkingDirectoryProvider?.Invoke() ?? options.WorkingDirectory, timeLimit, effectiveCancellationToken).ConfigureAwait(false);
         }
 
         var result = await dispatcher.InvokeAsync(
@@ -166,6 +165,7 @@ public static class AltaSessionToolFactory
                 cwd ?? options.WorkingDirectoryProvider?.Invoke() ?? options.WorkingDirectory,
                 maxOutputRecords ?? options.DefaultMaxOutputRecords,
                 maxOutputBytes ?? options.DefaultMaxOutputBytes,
+                timeLimit,
                 effectiveCancellationToken)
             .ConfigureAwait(false);
         var transcript = result.Transcript;
@@ -192,9 +192,9 @@ public static class AltaSessionToolFactory
     // A script reads the records of a command, not a transcript made for a model: its call goes through this tool, so that
     // what turns the tool off or checks its calls applies, and is answered with all the command wrote, uncapped.
     private static async Task<AgentToolResult> InvokeForScriptAsync(AltaCommandDispatcher dispatcher, IReadOnlyList<string> args, string? stdin, AltaCallerIdentity caller,
-        string? cwd, CancellationToken cancellationToken)
+        string? cwd, AltaTimeLimit? timeLimit, CancellationToken cancellationToken)
     {
-        var result = await dispatcher.InvokeRawAsync(args, stdin, caller, cwd, cancellationToken).ConfigureAwait(false);
+        var result = await dispatcher.InvokeRawAsync(args, stdin, caller, cwd, timeLimit, cancellationToken).ConfigureAwait(false);
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
         {
@@ -342,22 +342,6 @@ public static class AltaSessionToolFactory
             ToolName,
             "Call the alta tool with an args string array, for example {\"args\":[\"--help\"]}.");
         return new AgentToolResult(false, [new AgentToolResultItem.Text(writer.ToString())], message);
-    }
-
-    private static CancellationTokenSource? CreateTimeoutCancellationTokenSource(
-        CancellationToken cancellationToken,
-        TimeSpan? timeoutOverride,
-        TimeSpan? defaultTimeout)
-    {
-        var timeout = timeoutOverride ?? defaultTimeout;
-        if (timeout is null)
-        {
-            return null;
-        }
-
-        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cancellation.CancelAfter(timeout.Value);
-        return cancellation;
     }
 
     private static string? ExtractErrorMessage(string? error)

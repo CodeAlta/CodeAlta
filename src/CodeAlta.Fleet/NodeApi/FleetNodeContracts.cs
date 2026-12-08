@@ -902,6 +902,12 @@ public sealed record FleetPermissionRequest(Guid Id, string? RunId, string Kind,
 
     /// <summary>Gets the name of the skill the request asks to load; null for another request, or a node that does not say.</summary>
     public string? SkillName { get; init; }
+
+    /// <summary>Gets the sessions a <c>sessionDeletion</c> asks to delete, one per line; null for another request, or a node that does not say.</summary>
+    public string? SessionDeletionDetail { get; init; }
+
+    /// <summary>Gets how many sessions a <c>sessionDeletion</c> deletes, the sessions below them included; 0 for another request, or a node that does not say.</summary>
+    public int SessionDeletionCount { get; init; }
 }
 
 /// <summary>The result of <c>sessions.permissions.list</c>.</summary>
