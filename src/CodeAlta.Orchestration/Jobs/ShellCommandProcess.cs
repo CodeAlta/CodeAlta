@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Orchestration.Jobs;
 
@@ -42,20 +43,20 @@ public sealed class ShellCommandProcess : IShellCommandProcess
     // How long the outputs are still read once the shell has exited: a process it left behind may hold them open.
     private static readonly TimeSpan OutputGrace = TimeSpan.FromSeconds(2);
 
-    private readonly Process _process;
+    private readonly ChildProcess _child;
     // The processes of the command, also those whose parent exited: null where the system has no job objects.
     private readonly ShellProcessJob? _job;
     private readonly CancellationTokenSource _reading = new();
     private int _disposed;
 
-    private ShellCommandProcess(Process process, ShellProcessJob? job, Action<string> onOutput)
+    private ShellCommandProcess(ChildProcess child, ShellProcessJob? job, Action<string> onOutput)
     {
-        _process = process;
+        _child = child;
         _job = job;
-        try { ProcessId = process.Id; }
+        try { ProcessId = child.Id; }
         catch (InvalidOperationException) { ProcessId = null; }
-        var output = PumpAsync(process.StandardOutput, onOutput, _reading.Token);
-        var error = PumpAsync(process.StandardError, onOutput, _reading.Token);
+        var output = PumpAsync(child.StandardOutput, onOutput, _reading.Token);
+        var error = PumpAsync(child.StandardError, onOutput, _reading.Token);
         Completion = WaitAsync(output, error);
     }
 
@@ -91,27 +92,18 @@ public sealed class ShellCommandProcess : IShellCommandProcess
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         ArgumentNullException.ThrowIfNull(onOutput);
         var startInfo = AgentBuiltInToolFactory.CreateShellStartInfo(command, folder, environment);
-        // Nobody types in a command that runs by itself: one that reads its input gets the end of it at once.
-        startInfo.RedirectStandardInput = true;
-        var process = new Process { StartInfo = startInfo };
+        ChildProcess child;
         try
         {
-            if (!process.Start())
-            {
-                process.Dispose();
-                throw new InvalidOperationException("The shell did not start a process.");
-            }
+            // Nobody types in a command that runs by itself: one that reads its input gets the end of it at once.
+            child = ChildProcess.Start(startInfo, ChildProcessStreams.Output | ChildProcessStreams.Error, ChildProcessStreams.Input);
         }
         catch (Exception exception) when (exception is Win32Exception or FileNotFoundException or DirectoryNotFoundException)
         {
-            process.Dispose();
             throw new InvalidOperationException($"The shell could not be started: {exception.Message}", exception);
         }
 
-        var job = ShellProcessJob.TryJoin(process);
-        try { process.StandardInput.Close(); }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException) { }
-        return new ShellCommandProcess(process, job, onOutput);
+        return new ShellCommandProcess(child, ShellProcessJob.TryJoin(child.Process), onOutput);
     }
 
     /// <inheritdoc />
@@ -128,7 +120,7 @@ public sealed class ShellCommandProcess : IShellCommandProcess
         EndTree();
         _reading.Cancel();
         _job?.Dispose();
-        _process.Dispose();
+        _child.Dispose();
         _reading.Dispose();
     }
 
@@ -136,23 +128,16 @@ public sealed class ShellCommandProcess : IShellCommandProcess
     // exited leaves running what it launched.
     private void EndTree()
     {
-        if (AgentBuiltInToolFactory.HasExited(_process)) return;
+        if (_child.HasExited) return;
         _job?.Terminate();
-        try
-        {
-            _process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
-        {
-            // The process ended in between, or a part of its tree could not be ended: there is nothing more to do.
-        }
+        _child.Kill();
     }
 
     private async Task<int> WaitAsync(Task output, Task error)
     {
         try
         {
-            await _process.WaitForExitAsync().ConfigureAwait(false);
+            var exitCode = await _child.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             var read = Task.WhenAll(output, error);
             if (await Task.WhenAny(read, Task.Delay(OutputGrace)).ConfigureAwait(false) != read)
             {
@@ -161,7 +146,7 @@ public sealed class ShellCommandProcess : IShellCommandProcess
             }
 
             await read.ConfigureAwait(false);
-            return _process.ExitCode;
+            return exitCode;
         }
         catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or ObjectDisposedException or OperationCanceledException)
         {

@@ -1,6 +1,6 @@
 using System.Text;
 using CodeAlta.Agent.Runtime;
-using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Agent.Claude;
 
@@ -22,11 +22,16 @@ internal sealed class ClaudeCodeHostedTransport : IClaudeCodeTransport
     private readonly Task _standardErrorPump;
     private int _disposed;
 
+    // On Windows the pipes of a sandboxed process block: a read of one would hold a thread of the pool for as long as the
+    // CLI lives, so a thread of its own reads each there.
+    private static ProcessOutputLineReader Lines(StreamReader reader, string threadName)
+        => OperatingSystem.IsWindows() ? ProcessOutputLineReader.StartOnThread(reader, threadName) : ProcessOutputLineReader.Start(reader);
+
     private ClaudeCodeHostedTransport(IAgentHostedProcess process)
     {
         _process = process;
-        _output = ProcessOutputLineReader.Start(new StreamReader(process.StandardOutput, Encoding.UTF8), "Claude Code output");
-        _error = ProcessOutputLineReader.Start(new StreamReader(process.StandardError, Encoding.UTF8), "Claude Code error output");
+        _output = Lines(new StreamReader(process.StandardOutput, Encoding.UTF8), "Claude Code output");
+        _error = Lines(new StreamReader(process.StandardError, Encoding.UTF8), "Claude Code error output");
         _standardErrorPump = PumpStandardErrorAsync();
     }
 

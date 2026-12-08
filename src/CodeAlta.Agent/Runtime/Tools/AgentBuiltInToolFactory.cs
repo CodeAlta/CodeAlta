@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Agent.Runtime.Images;
+using CodeAlta.Core.Processes;
 using XenoAtom.Glob;
 using XenoAtom.Glob.Git;
 using XenoAtom.Glob.IO;
@@ -893,25 +894,18 @@ public static partial class AgentBuiltInToolFactory
         }
 
         var processSpec = CreateShellProcessSpec(command, workdir, login, options.Environment);
-        using var process = new Process
-        {
-            StartInfo = processSpec.StartInfo,
-            EnableRaisingEvents = true,
-        };
-
+        ChildProcess child;
         try
         {
-            if (!process.Start())
-            {
-                return Failure("shell_command did not start a process.");
-            }
+            child = ChildProcess.Start(processSpec.StartInfo, ChildProcessStreams.Output | ChildProcessStreams.Error);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
             return Failure($"shell_command failed to start: {DescribeShellStartFailure(ex)}");
         }
 
-        using var job = ShellProcessJob.TryJoin(process);
+        using var owned = child;
+        using var job = ShellProcessJob.TryJoin(child.Process);
 
         // A child may retain the redirected pipes after the shell exits. Keep the same
         // deadline alive until both streams finish, not merely until WaitForExitAsync.
@@ -924,37 +918,38 @@ public static partial class AgentBuiltInToolFactory
         var stdoutBuilder = new StringBuilder();
         var stderrBuilder = new StringBuilder();
         var stdoutTask = PumpProcessStreamAsync(
-            process.StandardOutput,
+            child.StandardOutput,
             "stdout",
             stdoutBuilder,
             invocation.Progress,
             executionCts.Token);
         var stderrTask = PumpProcessStreamAsync(
-            process.StandardError,
+            child.StandardError,
             "stderr",
             stderrBuilder,
             invocation.Progress,
             executionCts.Token);
         var outputTask = Task.WhenAll(stdoutTask, stderrTask);
 
+        int exitCode;
         try
         {
-            await process.WaitForExitAsync(executionCts.Token).ConfigureAwait(false);
+            exitCode = await child.WaitForExitAsync(executionCts.Token).ConfigureAwait(false);
             await outputTask.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (executionCts.IsCancellationRequested)
         {
             // A shell that still runs is ended with everything it started, also what a process that exited left behind. A
             // shell that already exited leaves running what it launched, such as a program that keeps the pipes open.
-            if (!HasExited(process))
+            if (!child.HasExited)
             {
                 job?.Terminate();
             }
 
-            TryKill(process);
             // Killing only asks the system to end the shell: wait a bounded time for it to be gone, so the tool does not report
-            // the end of a command whose shell still runs in its folder (and holds it as its working directory).
-            await WaitForKilledProcessAsync(process).ConfigureAwait(false);
+            // the end of a command whose shell still runs in its folder (and holds it as its working directory). The shell's
+            // own exit, not the end of its output: a child that outlives it may still hold the pipes.
+            await child.KillAsync(KilledProcessExitTimeout).ConfigureAwait(false);
             // Join both canceled readers before disposing their process/stream owners.
             // Do not try to rediscover orphaned children by PID after the shell has exited.
             try
@@ -979,24 +974,24 @@ public static partial class AgentBuiltInToolFactory
             stderr = masker.MaskText(stderr);
         }
 
-        var output = FormatShellCommandOutput(process.ExitCode, stdout, stderr, workdir);
-        var structured = CreateShellCommandValue(process.ExitCode, stdout, stderr, workdir);
+        var output = FormatShellCommandOutput(exitCode, stdout, stderr, workdir);
+        var structured = CreateShellCommandValue(exitCode, stdout, stderr, workdir);
         // A long output keeps its head and tail for the model; the user and a script have the whole of it.
         string? display = null;
         var limit = ShellCommandOutputLimit(options, GetOptionalInt(invocation.Arguments, ShellMaxOutputTokensArgument));
         if (limit > 0 && output.Length > limit)
         {
             display = output;
-            output = await CutShellCommandOutputAsync(options, limit, invocation.ToolCallId, process.ExitCode, stdout, stderr, workdir, output, cancellationToken)
+            output = await CutShellCommandOutputAsync(options, limit, invocation.ToolCallId, exitCode, stdout, stderr, workdir, output, cancellationToken)
                 .ConfigureAwait(false);
         }
 
-        if (process.ExitCode != 0)
+        if (exitCode != 0)
         {
             return new AgentToolResult(
                 false,
                 [new AgentToolResultItem.Text(output)],
-                $"shell_command exited with code {process.ExitCode}.")
+                $"shell_command exited with code {exitCode}.")
             { Structured = structured, Display = display };
         }
 
@@ -2157,10 +2152,6 @@ public static partial class AgentBuiltInToolFactory
         {
             FileName = fileName,
             WorkingDirectory = workdir,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = false,
-            UseShellExecute = false,
             CreateNoWindow = true,
         };
 
@@ -2377,9 +2368,8 @@ public static partial class AgentBuiltInToolFactory
     {
         string? line;
         var firstLine = true;
-        // On Windows a thread of its own reads the pipe: a read of it would hold a thread of the pool while the command runs.
-        using var lines = ProcessOutputLineReader.Start(reader, "shell_command " + streamName);
-        while ((line = await lines.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
+        // A cancellation ends the command: the line a cancelled read loses is not read again.
+        while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
         {
             if (!firstLine)
             {
@@ -2414,44 +2404,6 @@ public static partial class AgentBuiltInToolFactory
         }
 
         return JsonDocument.Parse(stream.ToArray()).RootElement.Clone();
-    }
-
-    internal static bool HasExited(Process process)
-    {
-        try
-        {
-            return process.HasExited;
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
-        {
-            return true;
-        }
-    }
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
-        {
-        }
-    }
-
-    private static async Task WaitForKilledProcessAsync(Process process)
-    {
-        try
-        {
-            // The shell's own exit, not the end of its output: a child that outlives it may still hold the pipes.
-            await process.WaitForExitAsync().WaitAsync(KilledProcessExitTimeout).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is TimeoutException or InvalidOperationException)
-        {
-        }
     }
 
     private static string GetRequiredString(JsonElement element, string propertyName)

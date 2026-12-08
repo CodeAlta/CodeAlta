@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Text;
-using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Agent.Claude;
 
@@ -65,11 +65,7 @@ internal sealed class ClaudeCodeProcessTransportFactory : IClaudeCodeTransportFa
         var startInfo = new ProcessStartInfo
         {
             FileName = launch.FileName,
-            UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
@@ -96,10 +92,10 @@ internal sealed class ClaudeCodeProcessTransportFactory : IClaudeCodeTransportFa
             }
         }
 
-        Process process;
+        ChildProcess process;
         try
         {
-            process = Process.Start(startInfo) ?? throw new InvalidOperationException($"Claude Code could not be started from '{launch.FileName}'.");
+            process = ChildProcess.Start(startInfo, ChildProcessStreams.All);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
         {
@@ -116,7 +112,7 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
     private static readonly TimeSpan GracefulExit = TimeSpan.FromSeconds(3);
     private static readonly byte[] NewLine = [(byte)'\n'];
 
-    private readonly Process _process;
+    private readonly ChildProcess _child;
     private readonly Stream _input;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly StringBuilder _standardError = new();
@@ -125,20 +121,17 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
     private readonly Task _standardErrorPump;
     private int _disposed;
 
-    // On Windows a thread of its own reads each pipe: a read of one would hold a thread of the pool for as long as the
-    // CLI lives, idle or not.
-    public ClaudeCodeProcessTransport(Process process)
-        : this(process, OperatingSystem.IsWindows())
+    public ClaudeCodeProcessTransport(ChildProcess child)
     {
-    }
-
-    internal ClaudeCodeProcessTransport(Process process, bool dedicatedReaderThreads)
-    {
-        _process = process;
-        ProcessId = TryGetId(process);
-        _input = process.StandardInput.BaseStream;
-        _output = ProcessOutputLineReader.Start(process.StandardOutput, "Claude Code output", dedicatedReaderThreads);
-        _error = ProcessOutputLineReader.Start(process.StandardError, "Claude Code error output", dedicatedReaderThreads);
+        _child = child;
+        // The executable is the CLI itself (a shim that would start it as a child is refused when it is located): the
+        // identifier of the process started is the one the CLI registers.
+        try { ProcessId = child.Id; }
+        catch (InvalidOperationException) { ProcessId = null; }
+        _input = child.StandardInput.BaseStream;
+        // The outputs of the CLI are read asynchronously: a read that waits holds no thread, however long the CLI is idle.
+        _output = ProcessOutputLineReader.Start(child.StandardOutput);
+        _error = ProcessOutputLineReader.Start(child.StandardError);
         _standardErrorPump = PumpStandardErrorAsync();
     }
 
@@ -155,20 +148,7 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
 
     public int? ProcessId { get; }
 
-    public int? ExitCode
-    {
-        get
-        {
-            try
-            {
-                return _process.HasExited ? _process.ExitCode : null;
-            }
-            catch (InvalidOperationException)
-            {
-                return null;
-            }
-        }
-    }
+    public int? ExitCode => _child.ExitCode;
 
     public async ValueTask WriteLineAsync(ReadOnlyMemory<byte> utf8Line, CancellationToken cancellationToken)
     {
@@ -210,34 +190,8 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
         }
 
         // The CLI saves its transcript and exits when its input ends: it is given the time to do so.
-        try
-        {
-            _process.StandardInput.Close();
-        }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
-        {
-        }
-
-        try
-        {
-            using var graceful = new CancellationTokenSource(GracefulExit);
-            await _process.WaitForExitAsync(graceful.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                _process.Kill(entireProcessTree: true);
-                using var forced = new CancellationTokenSource(GracefulExit);
-                await _process.WaitForExitAsync(forced.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException or NotSupportedException)
-            {
-            }
-        }
-        catch (InvalidOperationException)
-        {
-        }
+        _child.CloseInput();
+        await _child.StopAsync(GracefulExit, GracefulExit).ConfigureAwait(false);
 
         try
         {
@@ -251,22 +205,8 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
         // keeps a pipe open.
         _output.Dispose();
         _error.Dispose();
-        _process.Dispose();
+        _child.Dispose();
         _writeGate.Dispose();
-    }
-
-    // The executable is the CLI itself (a shim that would start it as a child is refused when it is located): the
-    // identifier of the process started is the one the CLI registers.
-    private static int? TryGetId(Process process)
-    {
-        try
-        {
-            return process.Id;
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
     }
 
     private async Task PumpStandardErrorAsync()

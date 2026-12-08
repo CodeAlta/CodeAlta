@@ -1,10 +1,10 @@
-using System.Diagnostics;
 using System.Globalization;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Copilot;
 using CodeAlta.Agent.Xai;
 using CodeAlta.Tui.App.Events;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Processes;
 using CodeAlta.Hosting;
 using CodeAlta.Tui.Models;
 using CodeAlta.Tui.Presentation.Chat;
@@ -593,18 +593,8 @@ internal sealed class ProviderFrontendCoordinator
 
     private static void TryOpenBrowser(Uri uri)
     {
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = uri.ToString(),
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception)
-        {
-            // Headless terminals can use the reported authorization URL instead.
-        }
+        // Headless terminals can use the reported authorization URL instead.
+        ProcessLauncher.TryOpen(uri.ToString());
     }
 
     private void SyncModelProviderCatalog()

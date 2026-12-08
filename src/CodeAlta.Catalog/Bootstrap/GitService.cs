@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Catalog.Bootstrap;
 
@@ -164,38 +165,22 @@ public sealed class GitService
             throw new DirectoryNotFoundException($"Working directory '{normalizedWorkingDirectory}' was not found.");
         }
 
-        var processStartInfo = new ProcessStartInfo("git", arguments)
-        {
-            WorkingDirectory = normalizedWorkingDirectory,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-
-        using var process = new Process
-        {
-            StartInfo = processStartInfo,
-            EnableRaisingEvents = false,
-        };
-
-        progress?.Report($"git {arguments}");
-        process.Start();
-
-        var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-
-        var output = await outputTask.ConfigureAwait(false);
-        var error = await errorTask.ConfigureAwait(false);
         var commandLine = $"git {arguments}";
+        progress?.Report(commandLine);
+        var run = await ProcessRunner.RunAsync(new ProcessStartInfo("git", arguments) { WorkingDirectory = normalizedWorkingDirectory }, Timeout.InfiniteTimeSpan, cancellationToken)
+            .ConfigureAwait(false);
+        if (run.Status == ProcessRunStatus.NotStarted)
+        {
+            throw new InvalidOperationException(run.StartFailure);
+        }
+
         var result = new GitCommandResult
         {
             CommandLine = commandLine,
             WorkingDirectory = normalizedWorkingDirectory,
-            ExitCode = process.ExitCode,
-            StandardOutput = output,
-            StandardError = error,
+            ExitCode = run.ExitCode,
+            StandardOutput = run.StandardOutput,
+            StandardError = run.StandardError,
         };
 
         if (!string.IsNullOrWhiteSpace(result.CombinedOutput))

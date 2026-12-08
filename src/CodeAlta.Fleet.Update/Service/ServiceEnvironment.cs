@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Fleet.Update.Service;
 
@@ -142,32 +143,15 @@ public sealed class ServiceEnvironment
     /// <returns>How it ended.</returns>
     public static ServiceCommandResult RunProcess(string fileName, IReadOnlyList<string> arguments)
     {
-        var start = new ProcessStartInfo(fileName)
-        {
-            RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true,
-        };
+        var start = new ProcessStartInfo(fileName);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        try
+        var run = ProcessRunner.Run(start, CommandTimeout);
+        return run.Status switch
         {
-            using var process = Process.Start(start);
-            if (process is null) return new ServiceCommandResult(-1, $"{fileName} did not start.");
-            process.StandardInput.Close();
-            var output = process.StandardOutput.ReadToEndAsync();
-            var error = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(CommandTimeout))
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-                return new ServiceCommandResult(-1, $"{fileName} did not end within {CommandTimeout.TotalSeconds} s.");
-            }
-
-            process.WaitForExit();
-            return new ServiceCommandResult(process.ExitCode, (output.GetAwaiter().GetResult() + error.GetAwaiter().GetResult()).Trim());
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            return new ServiceCommandResult(-1, $"{fileName} could not start: {exception.Message}");
-        }
+            ProcessRunStatus.NotStarted => new ServiceCommandResult(-1, $"{fileName} could not start: {run.StartFailure}"),
+            ProcessRunStatus.TimedOut => new ServiceCommandResult(-1, $"{fileName} did not end within {CommandTimeout.TotalSeconds} s."),
+            _ => new ServiceCommandResult(run.ExitCode, (run.StandardOutput + run.StandardError).Trim()),
+        };
     }
 
     [SupportedOSPlatform("windows")]

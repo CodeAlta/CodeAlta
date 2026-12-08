@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Text;
-using System.Threading.Channels;
+using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
 namespace CodeAlta.CodexAppServer;
@@ -27,8 +27,8 @@ public sealed class CodexAppServerStartInfo
 /// (<see cref="Start"/>), or a process another component started, such as the sandbox of a session.
 /// </summary>
 /// <remarks>
-/// On Windows the redirected pipes of a child are synchronous: an asynchronous read holds a thread of the pool for as
-/// long as the process runs. There a thread of its own reads each output.
+/// The outputs of a child are read asynchronously, its protocol lines at most a few ahead of the transport: a read that
+/// waits holds no thread, and a wait for a line that is cancelled loses none.
 /// </remarks>
 public sealed class CodexAppServerProcess : IAsyncDisposable
 {
@@ -39,6 +39,8 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
     private readonly Lock _errorTailLock = new();
     private readonly TaskCompletionSource _errorsEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Func<CancellationToken, ValueTask<string?>> _readLine;
+    // The lines read ahead of the transport, for a child of this process.
+    private readonly ProcessOutputLineReader? _output;
     private readonly Func<ValueTask> _end;
     private readonly Logger? _logger;
     private int _disposed;
@@ -66,35 +68,15 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
         _ = Task.Run(() => ReadErrorsAsync(new StreamReader(standardError, new UTF8Encoding(false))));
     }
 
-    private CodexAppServerProcess(string name, Process process, Logger? logger)
+    private CodexAppServerProcess(string name, ChildProcess process, Logger? logger)
     {
         Name = name;
         _logger = logger;
         StandardInput = process.StandardInput.BaseStream;
-        var output = new StreamReader(process.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
-        if (OperatingSystem.IsWindows())
-        {
-            var lines = Channel.CreateBounded<string>(new BoundedChannelOptions(ReadAheadLines) { FullMode = BoundedChannelFullMode.Wait, SingleReader = true, SingleWriter = true });
-            StartThread("Codex app-server output", () => PumpOutput(output, lines.Writer));
-            _readLine = async cancellationToken =>
-            {
-                while (await lines.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    if (lines.Reader.TryRead(out var line))
-                    {
-                        return line;
-                    }
-                }
-
-                return null;
-            };
-        }
-        else
-        {
-            _readLine = cancellationToken => output.ReadLineAsync(cancellationToken);
-        }
-
-        StartThread("Codex app-server errors", () => ReadErrorsAsync(process.StandardError).GetAwaiter().GetResult());
+        // Read ahead of the transport: its wait for a line can be cancelled without losing one.
+        _output = ProcessOutputLineReader.Start(new StreamReader(process.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false), ReadAheadLines);
+        _readLine = _output.ReadLineAsync;
+        _ = Task.Run(() => ReadErrorsAsync(process.StandardError));
         Exited = WaitForExitAsync(process);
         _end = () => new ValueTask(EndChildAsync(process));
     }
@@ -134,10 +116,6 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
         var start = new ProcessStartInfo
         {
             FileName = startInfo.FileName,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
             CreateNoWindow = true,
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
@@ -164,7 +142,7 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
             }
         }
 
-        var process = Process.Start(start) ?? throw new InvalidOperationException($"'{startInfo.FileName}' could not be started.");
+        var process = ChildProcess.Start(start, ChildProcessStreams.All);
         return new CodexAppServerProcess(Path.GetFileNameWithoutExtension(startInfo.FileName), process, logger);
     }
 
@@ -208,26 +186,17 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
         {
         }
 
+        _output?.Dispose();
         await _end().ConfigureAwait(false);
     }
 
-    private async Task EndChildAsync(Process process)
+    private async Task EndChildAsync(ChildProcess process)
     {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
-        {
-            // The process ended by itself in the meantime.
-        }
+        process.Kill();
 
         try
         {
-            // The task of the exit reads its code from the process: it ends before the process is disposed.
+            // The task of the exit waits on the process: it ends before the process is disposed.
             await Exited.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         }
         catch (TimeoutException)
@@ -240,42 +209,15 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
 
     // The exit code of the process; -1 when it was disposed before its code could be read (it did not exit in time
     // after it was killed): nothing waits on this task to see it fail.
-    private static async Task<int> WaitForExitAsync(Process process)
+    private static async Task<int> WaitForExitAsync(ChildProcess process)
     {
         try
         {
-            await process.WaitForExitAsync().ConfigureAwait(false);
-            return process.ExitCode;
+            return await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
         {
             return -1;
-        }
-    }
-
-    private static void StartThread(string name, Action body)
-        => new Thread(() => body()) { IsBackground = true, Name = name }.Start();
-
-    private static void PumpOutput(StreamReader reader, ChannelWriter<string> lines)
-    {
-        try
-        {
-            while (reader.ReadLine() is { } line)
-            {
-                while (!lines.TryWrite(line))
-                {
-                    if (!lines.WaitToWriteAsync().AsTask().GetAwaiter().GetResult())
-                    {
-                        return;
-                    }
-                }
-            }
-
-            lines.TryComplete();
-        }
-        catch (Exception ex)
-        {
-            lines.TryComplete(ex);
         }
     }
 

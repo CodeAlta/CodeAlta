@@ -27,4 +27,7 @@
     <InternalsVisibleTo Include="CodeAlta.Plugin.Browser" />
     <!-- The exports of a page that a browser prints (PDF, PNG). -->
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CodeAlta.Core/CodeAlta.Core.csproj" />
+  </ItemGroup>
 </Project>

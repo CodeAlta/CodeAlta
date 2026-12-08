@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -6,6 +5,7 @@ using System.Security;
 using System.Text;
 using System.Threading.Channels;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Processes;
 using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
@@ -576,15 +576,7 @@ internal sealed class ProjectGitService
     /// <exception cref="OperationCanceledException">Canceled; the process and its children were stopped.</exception>
     internal static async Task<GitOutput?> RunGitAsync(string workTree, IReadOnlyList<string> arguments, int maximumBytes, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo("git")
-        {
-            WorkingDirectory = workTree,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
+        var start = new ProcessStartInfo("git") { WorkingDirectory = workTree };
         // Paths are printed as they are, and a file name never starts a pager or an editor.
         foreach (var argument in (ReadOnlySpan<string>)["-C", workTree, "-c", "core.quotepath=off", "--no-pager"]) start.ArgumentList.Add(argument);
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
@@ -593,54 +585,41 @@ internal sealed class ProjectGitService
         start.Environment["LC_ALL"] = "C";
         // The folder decides the repository, not variables inherited from the process that started the host.
         foreach (var inherited in (ReadOnlySpan<string>)["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) start.Environment.Remove(inherited);
-        using var process = new Process { StartInfo = start };
-        try
-        {
-            if (!process.Start()) return null;
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException)
-        {
-            return null; // Git is not installed.
-        }
+        var run = await ProcessRunner.RunAsync(start, Timeout.InfiniteTimeSpan, input: null, (process, token) => ReadAsync(process, maximumBytes, token), cancellationToken)
+            .ConfigureAwait(false);
+        // Git is not installed, or it failed; a list cut short is given whatever the exit code of the git that was ended.
+        return run.Status == ProcessRunStatus.Exited && (run.Output.Truncated || run.ExitCode == 0) ? run.Output : null;
+    }
 
-        // A pipe read cannot always be canceled: stopping the process ends it.
-        using var stop = cancellationToken.Register(static state => Kill((Process)state!), process);
+    // At most maximumBytes of what git prints; what it says of its errors is read and dropped.
+    private static async Task<GitOutput> ReadAsync(ChildProcess process, int maximumBytes, CancellationToken cancellationToken)
+    {
+        // A small buffer: git says little of its errors, and the default one is rented from the large objects twice a second.
+        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, 4096, cancellationToken);
+        using var output = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        var truncated = false;
         try
         {
-            process.StandardInput.Close();
-            process.ErrorDataReceived += static (_, _) => { };
-            process.BeginErrorReadLine();
-            using var output = new MemoryStream();
-            var buffer = new byte[16 * 1024];
             int read;
             while ((read = await process.StandardOutput.BaseStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
             {
                 var room = maximumBytes - (int)output.Length;
                 output.Write(buffer, 0, Math.Min(read, room));
-                // The rest is not needed: what was read is a list cut short.
-                if (read > room) return new(output.ToArray(), true);
+                if (read <= room) continue;
+                // The rest is not needed: what was read is a list cut short, and git stops listing.
+                truncated = true;
+                process.Kill();
+                break;
             }
-
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            return process.ExitCode == 0 ? new(output.ToArray(), false) : null;
         }
         finally
         {
-            Kill(process);
+            try { await errors.ConfigureAwait(false); }
+            catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException) { }
         }
-    }
 
-    private static void Kill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException)
-        {
-            // Already gone.
-        }
+        return new(output.ToArray(), truncated);
     }
 
     // The first MaximumHeadBytes of a file as text, or null when there is no such file.

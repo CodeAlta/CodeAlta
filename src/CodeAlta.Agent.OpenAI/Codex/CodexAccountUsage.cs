@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Agent.OpenAI.Codex;
 
@@ -64,15 +65,13 @@ public static class CodexAccountUsage
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(Timeout);
-        Process? process = null;
+        ChildProcess? child = null;
         try
         {
-            process = Process.Start(CreateStartInfo(cli, CodexHomeResolver.ExpandCodexHome(codexHome))) ?? throw new InvalidOperationException($"The Codex CLI at '{cli}' did not start.");
-            // What the CLI logs is not read: left unread, it would fill the pipe and stop the CLI.
-            process.ErrorDataReceived += static (_, _) => { };
-            process.BeginErrorReadLine();
-            var input = process.StandardInput;
-            var output = process.StandardOutput;
+            // What the CLI logs is not read: it goes nowhere.
+            child = ChildProcess.Start(CreateStartInfo(cli, CodexHomeResolver.ExpandCodexHome(codexHome)), ChildProcessStreams.Input | ChildProcessStreams.Output, ChildProcessStreams.Error);
+            var input = child.StandardInput;
+            var output = child.StandardOutput;
             return await ExchangeAsync(
                 async (line, token) =>
                 {
@@ -94,22 +93,8 @@ public static class CodexAccountUsage
         }
         finally
         {
-            if (process is not null)
-            {
-                try
-                {
-                    if (!process.HasExited)
-                    {
-                        process.Kill(entireProcessTree: true);
-                    }
-                }
-                catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
-                {
-                    // The process ended on its own.
-                }
-
-                process.Dispose();
-            }
+            child?.Kill();
+            child?.Dispose();
         }
     }
 
@@ -254,14 +239,9 @@ public static class CodexAccountUsage
     {
         var start = new ProcessStartInfo
         {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
             CreateNoWindow = true,
             StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
             WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         };
         if (OperatingSystem.IsWindows() && Path.GetExtension(cli).ToLowerInvariant() is ".cmd" or ".bat")

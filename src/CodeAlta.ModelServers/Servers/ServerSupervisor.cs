@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Processes;
 using CodeAlta.ModelServers.LlamaCpp;
 
 namespace CodeAlta.ModelServers.Servers;
@@ -48,7 +49,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     private readonly Dictionary<string, int> _contexts = new(StringComparer.Ordinal);
     private ServerDefinition _definition;
     private ServerStatus _status = ServerStatus.Stopped;
-    private Process? _process;
+    private ChildProcess? _process;
     private RouterClient? _client;
     private Task? _monitor;
     private bool _stopping;
@@ -189,12 +190,14 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
             return false;
         }
 
+        // A server this host did not start: it is watched and stopped as one it started.
+        var adopted = ChildProcess.Attach(process);
         lock (_gate)
         {
-            _process = process;
+            _process = adopted;
             _client = client;
-            _status = _status with { State = "ready", ProcessId = process.Id, Address = client.Address, BuildTag = run.BuildTag, StartedAt = new DateTimeOffset(run.StartedTicks, TimeSpan.Zero), Reason = null };
-            _monitor = MonitorAsync(process, _disposed.Token);
+            _status = _status with { State = "ready", ProcessId = adopted.Id, Address = client.Address, BuildTag = run.BuildTag, StartedAt = new DateTimeOffset(run.StartedTicks, TimeSpan.Zero), Reason = null };
+            _monitor = MonitorAsync(adopted, _disposed.Token);
         }
 
         Changed?.Invoke();
@@ -246,11 +249,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         var arguments = ServerArguments.CommandLine(definition, build.Build, Path.Combine(_folder, "keys"), presetPath, LogPath, _paths);
         _ = Key; // made before the server reads it
         var program = LlamaBuilds.ServerProgram(build);
-        var start = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo(program) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = build.Folder }
-            // The standard streams go nowhere through a shell that becomes the server, so that its life does not hang on
-            // a pipe of the host (a write to a closed pipe would end it).
-            : new ProcessStartInfo("/bin/sh") { UseShellExecute = false, WorkingDirectory = build.Folder, ArgumentList = { "-c", "exec \"$0\" \"$@\" </dev/null >/dev/null 2>&1", program } };
+        var start = new ProcessStartInfo(program) { CreateNoWindow = true, WorkingDirectory = build.Folder };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         // Only the server's own settings: no stray key, cache, token or options of the person's shell.
         foreach (var name in start.Environment.Keys.Where(static name => name.StartsWith("LLAMA_", StringComparison.OrdinalIgnoreCase)
@@ -262,18 +261,20 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         var configuration = Directory.CreateDirectory(Path.Combine(_folder, "config")).FullName;
         foreach (var name in new[] { "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME" }) start.Environment[name] = configuration;
         if (!OperatingSystem.IsWindows()) start.Environment["HOME"] = configuration;
-        Process process;
+        ChildProcess process;
         try
         {
-            process = Process.Start(start) ?? throw new ModelHostException("cannot_start", "The server did not start.");
+            // The standard streams of the server go nowhere, so that its life does not hang on a pipe of the host (a write
+            // to a closed pipe would end it): it outlives this object, and the next host takes it back.
+            process = ChildProcess.Start(start, ChildProcessStreams.None, ChildProcessStreams.All);
         }
-        catch (System.ComponentModel.Win32Exception exception)
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             throw new ModelHostException("cannot_start", $"llama-server does not start: {exception.Message}");
         }
 
         var client = new RouterClient(_http, definition.Port, Key);
-        var run = new ServerRun { ProcessId = process.Id, StartedTicks = SafeStartTicks(process), Port = definition.Port, BuildTag = build.Tag, BuildFolder = build.Folder };
+        var run = new ServerRun { ProcessId = process.Id, StartedTicks = SafeStartTicks(process.Process), Port = definition.Port, BuildTag = build.Tag, BuildFolder = build.Folder };
         SafeFile.WriteAllText(Path.Combine(_folder, "run.json"), JsonSerializer.Serialize(run, ModelServersJsonContext.Default.ServerRun));
         lock (_gate)
         {
@@ -300,7 +301,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
 
     private async Task StopCoreAsync(CancellationToken cancellationToken)
     {
-        Process? process;
+        ChildProcess? process;
         RouterClient? client;
         lock (_gate)
         {
@@ -309,6 +310,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
             client = _client;
         }
 
+        var exited = true;
         if (process is not null)
         {
             // llama.cpp only handles Ctrl+C on Windows: unloading first lets the model processes end cleanly.
@@ -318,17 +320,10 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                     await client.UnloadAsync(RouterName(model.Model), cancellationToken).ConfigureAwait(false);
             }
 
-            try
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or TimeoutException)
-            {
-            }
+            exited = await process.KillAsync(TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         }
 
-        DeleteRun();
+        if (exited) DeleteRun();
         lock (_gate)
         {
             _process?.Dispose();
@@ -441,7 +436,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         }
     }
 
-    private async Task MonitorAsync(Process process, CancellationToken cancellationToken)
+    private async Task MonitorAsync(ChildProcess process, CancellationToken cancellationToken)
     {
         await Task.Yield();
         var tick = 0;
@@ -457,9 +452,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
             }
 
             tick++;
-            bool exited;
-            try { exited = process.HasExited; }
-            catch (InvalidOperationException) { exited = true; }
+            var exited = process.HasExited;
             lock (_gate)
             {
                 if (_process != process) return; // stopped or replaced
@@ -565,11 +558,9 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
     }
 
     // Internal for the test of an end told late: the monitor reads that a process ended, then acts on it here.
-    internal async Task OnExitedAsync(Process process, CancellationToken cancellationToken)
+    internal async Task OnExitedAsync(ChildProcess process, CancellationToken cancellationToken)
     {
-        int code;
-        try { code = process.ExitCode; }
-        catch (InvalidOperationException) { code = -1; }
+        var code = process.ExitCode ?? -1;
         bool stopping;
         lock (_gate)
         {

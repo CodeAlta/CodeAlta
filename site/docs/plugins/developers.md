@@ -397,13 +397,15 @@ public sealed class PwshCheckPlugin : PluginBase
         var start = new ProcessStartInfo("pwsh") { RedirectStandardInput = true, RedirectStandardOutput = true };
         foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command", ParseScript }) start.ArgumentList.Add(argument);
         using var process = Process.Start(start)!;
+        // Disposing the process leaves the output it read open: it is closed here, with each command checked.
+        using var output = process.StandardOutput;
         try
         {
             await process.StandardInput.WriteAsync(command);
             process.StandardInput.Close();
-            var output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
+            var errors = await output.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken);
-            return output.Trim();
+            return errors.Trim();
         }
         finally
         {

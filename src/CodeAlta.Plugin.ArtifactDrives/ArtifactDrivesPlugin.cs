@@ -101,16 +101,5 @@ public sealed class ArtifactDrivesPlugin : PluginBase
         };
     }
 
-    private static bool OpenInBrowser(Uri address)
-    {
-        try
-        {
-            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = address.AbsoluteUri, UseShellExecute = true });
-            return true;
-        }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or PlatformNotSupportedException)
-        {
-            return false;
-        }
-    }
+    private static bool OpenInBrowser(Uri address) => CodeAlta.Core.Processes.ProcessLauncher.TryOpen(address.AbsoluteUri);
 }

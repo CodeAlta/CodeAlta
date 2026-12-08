@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Processes;
 using CodeAlta.Fleet.NodeApi;
 
 namespace CodeAlta.Node;
@@ -99,40 +100,48 @@ internal sealed partial class NodeSignIns
     private async Task<(string State, string? Account)> CheckAsync(CliTarget target, CancellationToken cancellationToken)
     {
         if (target.Check is null) return (FleetMachineSignInStates.Unknown, null);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(CheckTimeout);
-        Process? process = null;
         try
         {
-            process = Start(target.Check, target.Environment);
-            if (process is null) return (FleetMachineSignInStates.Unknown, null);
-            process.StandardInput.Close();
-            var text = new StringBuilder();
-            var reading = Task.WhenAll(ReadBoundedAsync(process.StandardOutput, text, timeout.Token), ReadBoundedAsync(process.StandardError, text, timeout.Token));
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            await reading.ConfigureAwait(false);
-            if (process.ExitCode != 0) return (FleetMachineSignInStates.SignedOut, null);
-            string output;
-            lock (text) output = text.ToString();
-            var account = target.Key == GitHubKey && GitHubAccountPattern().Match(output) is { Success: true } match ? match.Groups["account"].Value : null;
+            if (StartInfo(target.Check, target.Environment) is not { } start) return (FleetMachineSignInStates.Unknown, null);
+            // A check that hangs is ended with what it started: a list read again does not leave one more behind.
+            var run = await ProcessRunner.RunAsync(start, CheckTimeout, input: null, ReadCheckOutputAsync, cancellationToken).ConfigureAwait(false);
+            if (run.Status != ProcessRunStatus.Exited) return (FleetMachineSignInStates.Unknown, null);
+            if (run.ExitCode != 0) return (FleetMachineSignInStates.SignedOut, null);
+            var account = target.Key == GitHubKey && GitHubAccountPattern().Match(run.Output ?? string.Empty) is { Success: true } match ? match.Groups["account"].Value : null;
             return (FleetMachineSignInStates.SignedIn, account);
         }
-        catch (Exception exception) when (exception is OperationCanceledException or System.ComponentModel.Win32Exception or InvalidOperationException or IOException or NotSupportedException)
+        catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException or IOException or NotSupportedException)
         {
-            // A check that hangs is ended with what it started: a list read again does not leave one more behind.
-            Kill(process);
             return (FleetMachineSignInStates.Unknown, null);
         }
-        finally
+    }
+
+    // Drains both outputs concurrently while retaining at most MaxOutput characters combined.
+    private static async Task<string> ReadCheckOutputAsync(ChildProcess process, CancellationToken cancellationToken)
+    {
+        var text = new StringBuilder();
+        await Task.WhenAll(
+            ReadBoundedAsync(process.StandardOutput, text, cancellationToken),
+            ReadBoundedAsync(process.StandardError, text, cancellationToken)).ConfigureAwait(false);
+        lock (text) return text.ToString();
+    }
+
+    private static async Task ReadBoundedAsync(StreamReader reader, StringBuilder text, CancellationToken cancellationToken)
+    {
+        var buffer = new char[4096];
+        while (await reader.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) is var read and > 0)
         {
-            process?.Dispose();
+            lock (text)
+            {
+                if (text.Length < MaxOutput) text.Append(buffer, 0, Math.Min(read, MaxOutput - text.Length));
+            }
         }
     }
 
     // A tool: its login runs here, the page and the code it prints go to the desktop, and what the person pastes goes to its input. Never throws.
     private Task<FleetMachineSignInState> RunCli(Attempt attempt, FleetMachineSignInStartParams parameters) => Task.Run(async () =>
     {
-        Process? process = null;
+        ChildProcess? child = null;
         try
         {
             var target = (await CliTargetsAsync(attempt.Lifetime.Token).ConfigureAwait(false))
@@ -141,22 +150,24 @@ internal sealed partial class NodeSignIns
             if (target.Login is null) throw new NotSupportedException("Its login command is not one this machine runs from another computer: sign in on the machine.");
             if (parameters.Way is { } asked && asked is not (FleetMachineSignInWays.Device or FleetMachineSignInWays.Code))
                 throw new NotSupportedException($"{target.Title} signs in with a code, not a browser of another computer.");
-            process = Start(target.Login, target.Environment) ?? throw new InvalidOperationException($"{target.Login[0]} could not start on this machine.");
-            var started = process;
+            child = StartInfo(target.Login, target.Environment) is { } login
+                ? ChildProcess.Start(login, ChildProcessStreams.All)
+                : throw new InvalidOperationException($"{target.Login[0]} could not start on this machine.");
+            var started = child;
             attempt.AcceptCode = code =>
             {
                 started.StandardInput.WriteLine(code);
                 started.StandardInput.Flush();
             };
-            using var kill = attempt.Lifetime.Token.Register(() => Kill(started));
+            using var kill = attempt.Lifetime.Token.Register(started.Kill);
             var output = new StringBuilder();
-            var reading = Task.WhenAll(ReadAsync(process.StandardOutput), ReadAsync(process.StandardError));
-            await process.WaitForExitAsync(attempt.Lifetime.Token).ConfigureAwait(false);
+            var reading = Task.WhenAll(ReadAsync(started.StandardOutput), ReadAsync(started.StandardError));
+            var exitCode = await started.WaitForExitAsync(attempt.Lifetime.Token).ConfigureAwait(false);
             await reading.ConfigureAwait(false);
-            if (process.ExitCode != 0)
+            if (exitCode != 0)
             {
-                attempt.Prompt.TrySetException(new InvalidOperationException($"{target.Title}: its login ended with the code {process.ExitCode} before it gave a page to open."));
-                return new FleetMachineSignInState(attempt.Id, FleetMachineSignInStates.Failed, null, "login_failed", $"Its login ended with the code {process.ExitCode}.");
+                attempt.Prompt.TrySetException(new InvalidOperationException($"{target.Title}: its login ended with the code {exitCode} before it gave a page to open."));
+                return new FleetMachineSignInState(attempt.Id, FleetMachineSignInStates.Failed, null, "login_failed", $"Its login ended with the code {exitCode}.");
             }
 
             var (_, account) = await CheckAsync(target, CancellationToken.None).ConfigureAwait(false);
@@ -189,35 +200,9 @@ internal sealed partial class NodeSignIns
         }
         finally
         {
-            process?.Dispose();
+            child?.Dispose();
         }
     });
-
-    // Reads what a process prints into a shared text, at most MaxOutput characters; the rest is read and dropped.
-    private static async Task ReadBoundedAsync(StreamReader reader, StringBuilder text, CancellationToken cancellationToken)
-    {
-        var buffer = new char[4096];
-        while (await reader.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) is var read and > 0)
-        {
-            lock (text)
-            {
-                if (text.Length < MaxOutput) text.Append(buffer, 0, Math.Min(read, MaxOutput - text.Length));
-            }
-        }
-    }
-
-    // Ends a process this node started, with the processes it started.
-    private static void Kill(Process? process)
-    {
-        try
-        {
-            if (process is { HasExited: false }) process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
-        {
-            // It ended meanwhile, or was never started.
-        }
-    }
 
     /// <summary>Whether a word passes through <c>cmd.exe /c</c> as itself: none of the characters cmd reads (<c>&amp; | &lt; &gt; ^ % ! " ( )</c>, line ends).</summary>
     /// <param name="word">The word.</param>
@@ -266,14 +251,14 @@ internal sealed partial class NodeSignIns
         return words;
     }
 
-    // Starts a tool of the allowlist with the variables of the space, without a browser of its own on this machine.
-    private static Process? Start(IReadOnlyList<string> words, IReadOnlyList<KeyValuePair<string, string>> environment)
+    // How a tool of the allowlist starts, with the variables of the space and without a browser of its own on this machine; null for a tool that is not there.
+    private static ProcessStartInfo? StartInfo(IReadOnlyList<string> words, IReadOnlyList<KeyValuePair<string, string>> environment)
     {
         if (words.Count == 0 || !AllowedTools.Contains(words[0]) || FindExecutable(words[0]) is not { } executable) return null;
         var batch = OperatingSystem.IsWindows() && (executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
         var start = new ProcessStartInfo(batch ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : executable)
         {
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
+            CreateNoWindow = true,
         };
         if (batch)
         {
@@ -296,7 +281,7 @@ internal sealed partial class NodeSignIns
         }
 
         start.Environment["NO_COLOR"] = "1";
-        return Process.Start(start);
+        return start;
     }
 
     // The executable of a tool on the PATH of the node.

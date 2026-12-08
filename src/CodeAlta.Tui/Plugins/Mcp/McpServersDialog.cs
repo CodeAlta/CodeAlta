@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using System.Text;
+using CodeAlta.Core.Processes;
 using CodeAlta.Plugins.Abstractions;
 using CodeAlta.Plugins.Tui;
 using XenoAtom.Ansi;
@@ -1125,7 +1125,6 @@ internal sealed class McpServersDialog
         SetSelectedServerIndex(selectedIndex);
     }
 
-
     private async Task OpenSelectedPolicyAsync()
     {
         var scope = GetSelectedRow()?.Entry.SourceScope ?? _snapshot?.DefaultWriteScope ?? McpManagementScope.Global;
@@ -1460,17 +1459,7 @@ internal sealed class McpServersDialog
 
     private static void TryOpenBrowser(string uri)
     {
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = uri,
-                UseShellExecute = true,
-            });
-        }
-        catch
-        {
-        }
+        ProcessLauncher.TryOpen(uri);
     }
 
     private bool IsClosed()

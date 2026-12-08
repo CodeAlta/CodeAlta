@@ -1,7 +1,7 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using CodeAlta.Browser.Links;
 using CodeAlta.Catalog;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop;
 
@@ -86,17 +86,9 @@ internal sealed class DesktopLinkOpener
     internal static bool Start(LinkLaunch launch)
     {
         ArgumentNullException.ThrowIfNull(launch);
-        var start = new ProcessStartInfo(launch.FileName) { UseShellExecute = false };
+        var start = new ProcessStartInfo(launch.FileName);
         foreach (var argument in launch.Arguments) start.ArgumentList.Add(argument);
-        try
-        {
-            using var process = Process.Start(start);
-            return process is not null;
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or PlatformNotSupportedException or IOException)
-        {
-            return false;
-        }
+        return ProcessLauncher.TryStart(start);
     }
 
     private static string? Blank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();

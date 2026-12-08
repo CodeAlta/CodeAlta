@@ -1,7 +1,7 @@
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Agent.Claude;
 
@@ -28,60 +28,16 @@ public static partial class ClaudeCodeCliVersion
     public static async Task<string?> ReadAsync(string executable, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
-        var start = new ProcessStartInfo(executable)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-        };
+        var start = new ProcessStartInfo(executable) { StandardOutputEncoding = Encoding.UTF8 };
         start.ArgumentList.Add("--version");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(Timeout);
-        Process? process = null;
         try
         {
-            process = Process.Start(start);
-            if (process is null)
-            {
-                return null;
-            }
-
-            process.StandardInput.Close();
-            process.ErrorDataReceived += static (_, _) => { };
-            process.BeginErrorReadLine();
-            var output = await process.StandardOutput.ReadToEndAsync(timeout.Token).ConfigureAwait(false);
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            return Parse(output);
+            var run = await ProcessRunner.RunAsync(start, Timeout, cancellationToken).ConfigureAwait(false);
+            return run.Status == ProcessRunStatus.Exited ? Parse(run.StandardOutput) : null;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (exception is IOException or InvalidOperationException)
         {
             return null;
-        }
-        catch (Exception exception) when (exception is Win32Exception or IOException or InvalidOperationException)
-        {
-            return null;
-        }
-        finally
-        {
-            if (process is not null)
-            {
-                try
-                {
-                    if (!process.HasExited)
-                    {
-                        process.Kill(entireProcessTree: true);
-                    }
-                }
-                catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException)
-                {
-                    // The process ended on its own.
-                }
-
-                process.Dispose();
-            }
         }
     }
 

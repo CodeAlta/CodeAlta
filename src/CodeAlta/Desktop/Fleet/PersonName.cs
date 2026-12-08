@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop.Fleet;
 
@@ -66,20 +67,10 @@ internal static class PersonName
 
     private static string? Run(string program, params string[] arguments)
     {
-        var start = new ProcessStartInfo(program) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8 };
+        var start = new ProcessStartInfo(program) { StandardOutputEncoding = Encoding.UTF8 };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start);
-        if (process is null) return null;
-        var output = process.StandardOutput.ReadToEnd();
-        if (!process.WaitForExit(5000))
-        {
-            try { process.Kill(); }
-            catch (InvalidOperationException) { }
-            return null;
-        }
-
-        return process.ExitCode == 0 ? output.Trim() : null;
+        var run = ProcessRunner.Run(start, TimeSpan.FromSeconds(5));
+        return run.Succeeded ? run.StandardOutput.Trim() : null;
     }
 
     // USER_INFO_10 of the local account: usri10_name, usri10_comment, usri10_usr_comment, usri10_full_name. A domain account is not

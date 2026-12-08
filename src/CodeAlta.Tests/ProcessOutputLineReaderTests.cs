@@ -1,13 +1,13 @@
 using System.Diagnostics;
 using System.Text;
 using CodeAlta.Agent.Claude;
-using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Tests;
 
 /// <summary>
-/// The reader of a redirected output of a process gives, on a thread of its own (as on Windows), what an asynchronous
-/// read of the stream gives elsewhere: the same lines, in order, the end, the errors, and cancellable waits.
+/// The reader of a redirected output of a process gives, on a thread of its own or asynchronously, what a read of the
+/// stream gives: the same lines, in order, the end, the errors; and waits that can be cancelled without losing a line.
 /// </summary>
 [TestClass]
 public sealed class ProcessOutputLineReaderTests
@@ -41,25 +41,25 @@ public sealed class ProcessOutputLineReaderTests
     public async Task DedicatedThread_IsABackgroundThreadOfItsOwn()
     {
         var stream = new GatedStream();
-        using var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread: true);
+        using var reader = ProcessOutputLineReader.StartOnThread(new StreamReader(stream), "test output");
         stream.Push("line\n");
         stream.End();
 
-        Assert.IsTrue(reader.UsesDedicatedThread);
         Assert.AreEqual("line", await reader.ReadLineAsync(CancellationToken.None).AsTask().WithinAsync(Hang));
         Assert.IsNull(await reader.ReadLineAsync(CancellationToken.None).AsTask().WithinAsync(Hang));
         var (isBackground, isThreadPoolThread, name) = stream.ReadingThread!.Value;
         Assert.IsTrue(isBackground);
         Assert.IsFalse(isThreadPoolThread);
         Assert.AreEqual("test output", name);
-        Assert.IsFalse(ProcessOutputLineReader.Start(new StreamReader(new MemoryStream()), "unused", dedicatedThread: false).UsesDedicatedThread);
     }
 
     [TestMethod]
-    public async Task CancelledWait_ReturnsWhileTheThreadReads_AndLosesNoLine()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task CancelledWait_ReturnsWhileTheOutputIsRead_AndLosesNoLine(bool dedicatedThread)
     {
         var stream = new GatedStream();
-        using var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread: true);
+        using var reader = Start(new StreamReader(stream), dedicatedThread);
         using var cancellation = new CancellationTokenSource();
         var waiting = reader.ReadLineAsync(cancellation.Token).AsTask();
 
@@ -73,10 +73,12 @@ public sealed class ProcessOutputLineReaderTests
     }
 
     [TestMethod]
-    public async Task ErrorOfARead_ComesAfterTheLinesReadBeforeIt()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ErrorOfARead_ComesAfterTheLinesReadBeforeIt(bool dedicatedThread)
     {
         var stream = new GatedStream();
-        using var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread: true);
+        using var reader = Start(new StreamReader(stream), dedicatedThread);
         stream.Push("one\ntwo\n");
         stream.Fail(new IOException("The pipe broke."));
 
@@ -87,10 +89,12 @@ public sealed class ProcessOutputLineReaderTests
     }
 
     [TestMethod]
-    public async Task Dispose_EndsAWaitingRead_AfterTheLinesReadAlready()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Dispose_EndsAWaitingRead_AfterTheLinesReadAlready(bool dedicatedThread)
     {
         var stream = new GatedStream();
-        var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread: true);
+        var reader = Start(new StreamReader(stream), dedicatedThread);
         stream.Push("kept\n");
         await stream.WaitForReadsAsync(2).WithinAsync(Hang);
 
@@ -104,7 +108,7 @@ public sealed class ProcessOutputLineReaderTests
     public async Task DedicatedThread_ReadsAtMostItsReadAheadBeforeTheConsumer()
     {
         var stream = new GatedStream();
-        using var reader = ProcessOutputLineReader.Start(new StreamReader(stream), "test output", dedicatedThread: true);
+        using var reader = ProcessOutputLineReader.StartOnThread(new StreamReader(stream), "test output");
         for (var index = 0; index < 100; index++)
         {
             stream.Push(index.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n");
@@ -125,27 +129,18 @@ public sealed class ProcessOutputLineReaderTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task ClaudeCodeProcessTransport_ReadsTheOutputsOfTheProcess(bool dedicatedReaderThreads)
+    public async Task ClaudeCodeProcessTransport_ReadsTheOutputsOfTheProcess()
     {
         if (OperatingSystem.IsWindows())
         {
-            // The command below is a POSIX shell's; on Windows the production path itself reads on threads of their own.
+            // The command below is a POSIX shell's.
             return;
         }
 
-        var startInfo = new ProcessStartInfo("/bin/sh")
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
+        var startInfo = new ProcessStartInfo("/bin/sh");
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add("echo started >&2; while read line; do echo \"got $line\"; done; echo ended >&2");
-        var process = Process.Start(startInfo)!;
-        var transport = new ClaudeCodeProcessTransport(process, dedicatedReaderThreads);
+        var transport = new ClaudeCodeProcessTransport(ChildProcess.Start(startInfo, ChildProcessStreams.All));
         try
         {
             await transport.WriteLineAsync(Encoding.UTF8.GetBytes("{\"a\":1}"), CancellationToken.None).AsTask().WithinAsync(Hang);
@@ -159,6 +154,9 @@ public sealed class ProcessOutputLineReaderTests
         Assert.IsNull(await transport.ReadLineAsync(CancellationToken.None).AsTask().WithinAsync(Hang));
         Assert.AreEqual("started" + Environment.NewLine + "ended", transport.StandardErrorTail);
     }
+
+    private static ProcessOutputLineReader Start(StreamReader reader, bool dedicatedThread)
+        => dedicatedThread ? ProcessOutputLineReader.StartOnThread(reader, "test output") : ProcessOutputLineReader.Start(reader);
 
     private static string[] ReadWithStreamReader(string text)
     {
@@ -178,7 +176,7 @@ public sealed class ProcessOutputLineReaderTests
         var stream = new GatedStream(maxChunk: 7);
         stream.Push(text);
         stream.End();
-        using var reader = ProcessOutputLineReader.Start(new StreamReader(stream, Encoding.UTF8), "test output", dedicatedThread);
+        using var reader = Start(new StreamReader(stream, Encoding.UTF8), dedicatedThread);
         var lines = new List<string>();
         while (await reader.ReadLineAsync(CancellationToken.None).AsTask().WithinAsync(Hang) is { } line)
         {

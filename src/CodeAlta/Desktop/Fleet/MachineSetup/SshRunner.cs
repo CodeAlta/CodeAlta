@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop.Fleet.MachineSetup;
 
@@ -222,19 +223,36 @@ internal sealed class OpenSshRunner : ISshRunner
         // -N: no command; the forward only. ExitOnForwardFailure: a port taken meanwhile ends ssh, and the wait below sees it.
         arguments.RemoveAt(arguments.Count - 1);
         arguments.InsertRange(0, ["-N", "-o", "ExitOnForwardFailure=yes", "-L", $"127.0.0.1:{localPort}:127.0.0.1:{remotePort}"]);
-        var start = new ProcessStartInfo(_ssh) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var start = new ProcessStartInfo(_ssh) { CreateNoWindow = true };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        var process = Process.Start(start) ?? throw new IOException("ssh did not start.");
-        ForwardStarted?.Invoke(process);
-        process.BeginOutputReadLine();
+        // What ssh prints goes nowhere, and its input stays open: its errors alone say why a forward did not open.
+        var child = ChildProcess.Start(start, ChildProcessStreams.Input | ChildProcessStreams.Error, ChildProcessStreams.Output);
+        ForwardStarted?.Invoke(child.Process);
         var error = new StringBuilder();
-        process.ErrorDataReceived += (_, line) => { if (line.Data is not null) lock (error) error.Append(line.Data).Append('\n'); };
-        process.BeginErrorReadLine();
+        var errors = ReadErrorsAsync();
+        async Task ReadErrorsAsync()
+        {
+            try
+            {
+                // Only the first of what it says is kept: it explains a forward that did not open.
+                while (await child.StandardError.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line)
+                {
+                    lock (error)
+                    {
+                        if (error.Length < 4096) error.Append(line).Append('\n');
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
+            {
+                // ssh was ended.
+            }
+        }
+
         void Close()
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-            process.Dispose();
+            child.Kill();
+            child.Dispose();
         }
 
         // Whatever ends the wait but the forward (ssh exited, the deadline, a cancellation) ends ssh too: none is left running.
@@ -244,8 +262,10 @@ internal sealed class OpenSshRunner : ISshRunner
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
             while (true)
             {
-                if (process.HasExited)
+                if (child.HasExited)
                 {
+                    // What it wrote last is read by now, or a moment later.
+                    await Task.WhenAny(errors, Task.Delay(TimeSpan.FromSeconds(1), cancellationToken)).ConfigureAwait(false);
                     string why;
                     lock (error) why = error.ToString().Trim();
                     throw new IOException(why.Length > 0 ? why : "ssh ended before the forward opened.");
@@ -441,66 +461,36 @@ internal sealed class OpenSshRunner : ISshRunner
 
     private async Task<SshResult> RunProcessAsync(IReadOnlyList<string> arguments, Stream input, Action<string>? onOutput, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(_ssh)
-        {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
-        };
+        var start = new ProcessStartInfo(_ssh) { StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var process = new Process { StartInfo = start };
-        var output = new StringBuilder();
-        var error = new StringBuilder();
-        process.OutputDataReceived += (_, line) =>
-        {
-            if (line.Data is null) return;
-            lock (output) output.Append(line.Data).Append('\n');
-            onOutput?.Invoke(line.Data);
-        };
-        process.ErrorDataReceived += (_, line) =>
-        {
-            if (line.Data is null) return;
-            lock (error) error.Append(line.Data).Append('\n');
-        };
-        try
-        {
-            process.Start();
-        }
-        catch (System.ComponentModel.Win32Exception exception)
-        {
-            return new SshResult(SshResult.ConnectionFailed, "", $"{_ssh} could not start: {exception.Message}");
-        }
-
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-        try
-        {
-            try
+        // An ssh that ends before it read everything (it could not connect) says why with its exit code and its error.
+        var run = await ProcessRunner.RunAsync(start, Timeout.InfiniteTimeSpan,
+            async (standardInput, token) =>
             {
-                await input.CopyToAsync(process.StandardInput.BaseStream, cancellationToken).ConfigureAwait(false);
-                await process.StandardInput.BaseStream.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (IOException)
+                await input.CopyToAsync(standardInput.BaseStream, token).ConfigureAwait(false);
+                await standardInput.BaseStream.FlushAsync(token).ConfigureAwait(false);
+            },
+            async (process, token) =>
             {
-                // ssh ended before it read everything (it could not connect): its exit code and its error say why.
-            }
-            finally
-            {
-                try { process.StandardInput.Close(); }
-                catch (IOException) { }
-            }
+                var output = new StringBuilder();
+                var error = new StringBuilder();
+                await foreach (var line in process.ReadAllLinesAsync(token).ConfigureAwait(false))
+                {
+                    if (line.StandardError)
+                    {
+                        error.Append(line.Content).Append('\n');
+                        continue;
+                    }
 
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-            throw;
-        }
+                    output.Append(line.Content).Append('\n');
+                    onOutput?.Invoke(line.Content);
+                }
 
-        // The last lines come after the exit.
-        process.WaitForExit();
-        lock (output) lock (error) return new SshResult(process.ExitCode, output.ToString(), error.ToString());
+                return (Output: output.ToString(), Error: error.ToString());
+            }, cancellationToken).ConfigureAwait(false);
+        return run.Status == ProcessRunStatus.NotStarted
+            ? new SshResult(SshResult.ConnectionFailed, "", $"{_ssh} could not start: {run.StartFailure}")
+            : new SshResult(run.ExitCode, run.Output.Output, run.Output.Error);
     }
 
     // The clients of Windows are in System32\OpenSSH, which a desktop started from Explorer may not have on its PATH.

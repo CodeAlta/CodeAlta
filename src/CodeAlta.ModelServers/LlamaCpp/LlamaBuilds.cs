@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Processes;
 using CodeAlta.ModelServers.Downloads;
 
 namespace CodeAlta.ModelServers.LlamaCpp;
@@ -429,33 +430,15 @@ public sealed partial class LlamaBuilds
 
     private static async Task<(string Output, string Error)> RunAsync(string program, string[] arguments, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
-            WorkingDirectory = Path.GetDirectoryName(program)! };
+        var start = new ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program)! };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(ProbeTimeout);
-        using var process = new Process { StartInfo = start };
-        try
+        var run = await ProcessRunner.RunAsync(start, ProbeTimeout, cancellationToken).ConfigureAwait(false);
+        return run.Status switch
         {
-            process.Start();
-        }
-        catch (System.ComponentModel.Win32Exception exception)
-        {
-            throw new ModelHostException("cannot_start", $"{program} does not start on this machine: {exception.Message}");
-        }
-
-        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-        var error = process.StandardError.ReadToEndAsync(timeout.Token);
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            return (await output.ConfigureAwait(false), await error.ConfigureAwait(false));
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-            throw new ModelHostException("timeout", $"{Path.GetFileName(program)} did not answer within {ProbeTimeout.TotalSeconds:0} s.");
-        }
+            ProcessRunStatus.NotStarted => throw new ModelHostException("cannot_start", $"{program} does not start on this machine: {run.StartFailure}"),
+            ProcessRunStatus.TimedOut => throw new ModelHostException("timeout", $"{Path.GetFileName(program)} did not answer within {ProbeTimeout.TotalSeconds:0} s."),
+            _ => (run.StandardOutput, run.StandardError),
+        };
     }
 
     private static void Extract(string archive, string target)

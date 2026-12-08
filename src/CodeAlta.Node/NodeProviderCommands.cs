@@ -231,12 +231,12 @@ internal sealed class NodeProviderCommands(TextWriter output, TextWriter error, 
             start.Environment["CLAUDE_CONFIG_DIR"] = folder;
         }
 
-        using (var process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("Claude Code did not start."))
+        using (var process = CodeAlta.Core.Processes.ChildProcess.Start(start, CodeAlta.Core.Processes.ChildProcessStreams.None))
         {
-            await process.WaitForExitAsync(Stop).ConfigureAwait(false);
-            if (process.ExitCode != 0)
+            var code = await process.WaitForExitAsync(Stop).ConfigureAwait(false);
+            if (code != 0)
             {
-                await error.WriteLineAsync($"altanode providers: the sign-in of Claude Code ended with the code {process.ExitCode}.").ConfigureAwait(false);
+                await error.WriteLineAsync($"altanode providers: the sign-in of Claude Code ended with the code {code}.").ConfigureAwait(false);
                 return NodeExitCodes.Failure;
             }
         }

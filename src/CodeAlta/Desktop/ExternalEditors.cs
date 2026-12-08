@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop;
 
@@ -136,14 +136,14 @@ internal sealed class ExternalEditors
 
     /// <param name="choice">The choice of the user, as it is now.</param>
     /// <param name="environment">The machine; this one by default.</param>
-    /// <param name="start">Starts a program; <see cref="Process.Start(ProcessStartInfo)"/> by default.</param>
+    /// <param name="start">Starts a program; <see cref="ProcessLauncher.TryStart"/> by default.</param>
     /// <exception cref="ArgumentNullException"><paramref name="choice"/> is null.</exception>
     internal ExternalEditors(Func<ExternalEditorChoice> choice, ExternalEditorEnvironment? environment = null, Func<ProcessStartInfo, bool>? start = null)
     {
         ArgumentNullException.ThrowIfNull(choice);
         _choice = choice;
         _environment = environment ?? ExternalEditorEnvironment.Current();
-        _start = start ?? Start;
+        _start = start ?? ProcessLauncher.TryStart;
     }
 
     /// <summary><c>windows</c>, <c>macos</c> or <c>linux</c>.</summary>
@@ -382,18 +382,5 @@ internal sealed class ExternalEditors
     {
         var extension = Path.GetExtension(path.TrimEnd('.', ' '));
         return extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase) || extension.Equals(".bat", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool Start(ProcessStartInfo start)
-    {
-        try
-        {
-            using var process = Process.Start(start);
-            return process is not null;
-        }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException or NotSupportedException or UnauthorizedAccessException)
-        {
-            return false;
-        }
     }
 }

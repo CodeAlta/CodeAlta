@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Fleet.Update;
 
@@ -55,28 +56,22 @@ public sealed class UpdateProcessRunner : IUpdateProcessRunner
             else info.Environment[name] = value;
         }
 
-        var process = Process.Start(info) ?? throw new InvalidOperationException($"{command.FileName} did not start.");
-        return new ChildProcess(process);
+        return new StartedVersion(ChildProcess.Start(info, ChildProcessStreams.None));
     }
 
-    private sealed class ChildProcess(Process process) : IUpdateProcess
+    private sealed class StartedVersion(ChildProcess process) : IUpdateProcess
     {
         public int Id => process.Id;
 
-        public async Task<int> WaitForExitAsync(CancellationToken cancellationToken)
-        {
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            return process.ExitCode;
-        }
+        public Task<int> WaitForExitAsync(CancellationToken cancellationToken) => process.WaitForExitAsync(cancellationToken);
 
         public bool RequestStop()
         {
             if (OperatingSystem.IsWindows()) return false;
             try
             {
-                using var kill = Process.Start(new ProcessStartInfo("kill") { ArgumentList = { "-TERM", process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) }, UseShellExecute = false });
-                kill?.WaitForExit(5000);
-                return kill is not null;
+                var kill = new ProcessStartInfo("kill") { ArgumentList = { "-TERM", process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) } };
+                return ProcessRunner.Run(kill, TimeSpan.FromSeconds(5)).Status != ProcessRunStatus.NotStarted;
             }
             catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
@@ -84,17 +79,7 @@ public sealed class UpdateProcessRunner : IUpdateProcessRunner
             }
         }
 
-        public void Kill()
-        {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                // It exited meanwhile.
-            }
-        }
+        public void Kill() => process.Kill();
 
         public void Dispose() => process.Dispose();
     }

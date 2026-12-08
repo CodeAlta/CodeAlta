@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Browser.Launch;
 
@@ -14,15 +15,16 @@ internal sealed class BrowserProcess : IAsyncDisposable
 {
     private const int KeptLines = 40;
 
-    private readonly Process _process;
+    private readonly ChildProcess _child;
     private readonly Queue<string> _lines = new();
     private readonly Lock _gate = new();
     private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly CancellationTokenSource _reading = new();
     private int _disposed;
 
-    private BrowserProcess(Process process, string? temporaryProfile)
+    private BrowserProcess(ChildProcess child, string? temporaryProfile)
     {
-        _process = process;
+        _child = child;
         TemporaryProfile = temporaryProfile;
     }
 
@@ -30,7 +32,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
     public string? TemporaryProfile { get; }
 
     /// <summary>Gets the id of the process.</summary>
-    public int Id => _process.Id;
+    public int Id => _child.Id;
 
     /// <summary>Gets a task that completes when the process exits.</summary>
     public Task Exited => _exited.Task;
@@ -47,11 +49,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
     {
         var info = new ProcessStartInfo(program)
         {
-            UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = false,
             StandardErrorEncoding = Encoding.UTF8,
             StandardOutputEncoding = Encoding.UTF8,
         };
@@ -65,24 +63,51 @@ internal sealed class BrowserProcess : IAsyncDisposable
             }
         }
 
-        var process = new Process { StartInfo = info, EnableRaisingEvents = true };
-        var browser = new BrowserProcess(process, temporaryProfile);
-        process.OutputDataReceived += (_, line) => browser.Record(line.Data);
-        process.ErrorDataReceived += (_, line) => browser.Record(line.Data);
-        process.Exited += (_, _) => browser._exited.TrySetResult();
+        ChildProcess child;
         try
         {
-            if (!process.Start()) throw new BrowserLaunchException($"{program} did not start.");
+            child = ChildProcess.Start(info, ChildProcessStreams.Output | ChildProcessStreams.Error);
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            process.Dispose();
             throw new BrowserLaunchException($"{program} could not be started: {exception.Message}", exception);
         }
 
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        var browser = new BrowserProcess(child, temporaryProfile);
+        _ = browser.ReadLinesAsync();
+        _ = browser.WatchExitAsync();
         return browser;
+    }
+
+    // The lines of both outputs, until the browser ends or is let go.
+    private async Task ReadLinesAsync()
+    {
+        try
+        {
+            await foreach (var line in _child.ReadAllLinesAsync(_reading.Token).ConfigureAwait(false)) Record(line.Content);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // It was let go, or its outputs closed with it.
+        }
+    }
+
+    private async Task WatchExitAsync()
+    {
+        try
+        {
+            await _child.WaitForExitAsync(_reading.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // It was let go, and runs on.
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
+        {
+            // It can no longer be asked: it is gone.
+        }
+
+        _exited.TrySetResult();
     }
 
     /// <summary>Gets the last lines the browser wrote.</summary>
@@ -91,9 +116,8 @@ internal sealed class BrowserProcess : IAsyncDisposable
         lock (_gate) return string.Join('\n', _lines);
     }
 
-    private void Record(string? line)
+    private void Record(string line)
     {
-        if (line is null) return;
         lock (_gate)
         {
             _lines.Enqueue(line.Length > 500 ? line[..500] : line);
@@ -106,19 +130,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
     /// <summary>Waits for the process to exit by itself for a while, then ends it and what it started.</summary>
     public async Task StopAsync(TimeSpan grace)
     {
-        if (!HasExited)
-        {
-            if (await Task.WhenAny(Exited, Task.Delay(grace)).ConfigureAwait(false) != Exited)
-            {
-                try { _process.Kill(entireProcessTree: true); }
-                catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
-                {
-                    // It exited meanwhile.
-                }
-
-                await Task.WhenAny(Exited, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
-            }
-        }
+        await _child.StopAsync(grace, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
 
         if (TemporaryProfile is not null) await DeleteDirectoryAsync(TemporaryProfile).ConfigureAwait(false);
     }
@@ -144,17 +156,9 @@ internal sealed class BrowserProcess : IAsyncDisposable
     public void Release()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        try
-        {
-            _process.CancelOutputRead();
-            _process.CancelErrorRead();
-        }
-        catch (InvalidOperationException)
-        {
-            // It exited meanwhile.
-        }
-
-        _process.Dispose();
+        _reading.Cancel();
+        _reading.Dispose();
+        _child.Dispose();
     }
 
     /// <summary>Ends the browser at once, and deletes its temporary profile.</summary>
@@ -162,6 +166,9 @@ internal sealed class BrowserProcess : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await StopAsync(TimeSpan.Zero).ConfigureAwait(false);
-        _process.Dispose();
+        if (_child.HasExited) _exited.TrySetResult();
+        _reading.Cancel();
+        _reading.Dispose();
+        _child.Dispose();
     }
 }
