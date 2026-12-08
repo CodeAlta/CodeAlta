@@ -1,0 +1,208 @@
+using System.Text.Json;
+using CodeAlta.Agent;
+using CodeAlta.LiveTool;
+using CodeAlta.Orchestration.Runtime;
+
+namespace CodeAlta.Tests;
+
+// `alta session delete` of an agent: it deletes archived sessions with the sessions below them, after the user agrees on
+// a card of its session, through the deletion of the window.
+public sealed partial class AltaLiveToolTests
+{
+    [TestMethod]
+    public async Task SessionDelete_ByAnAgent_RefusesWhatIsNotArchived_NamesTheChild_AndListsTheTreeOnADryRun()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var caller = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+        var agent = Agent(caller);
+        var root = await fixture.CreateAsync(agent, "--global", "--title", "Old work").ConfigureAwait(false);
+        var leaf = await fixture.CreateAsync(Agent(root), "--global", "--title", "Old child").ConfigureAwait(false);
+
+        AssertDeleteRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(root), "--with-children"], caller: agent).ConfigureAwait(false), "session.notArchived", Id(root));
+        AssertDeleteRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(caller)], caller: agent).ConfigureAwait(false), "session.running", Id(caller));
+
+        // The session alone is archived: its child, which would go with it, is named.
+        await ArchiveAsync(fixture, Id(root)).ConfigureAwait(false);
+        AssertDeleteRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(root), "--with-children"], caller: agent).ConfigureAwait(false), "session.notArchived", Id(leaf));
+
+        await ArchiveAsync(fixture, Id(leaf)).ConfigureAwait(false);
+        // The child named too is deleted with its parent, once.
+        var plan = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(root), Id(leaf), "--with-children", "--dry-run"], caller: agent).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, plan.ExitCode, plan.Stdout + plan.Stderr);
+        var record = ReadJsonLines(plan.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.deletePlan");
+        Assert.AreEqual(2, record.GetProperty("count").GetInt32());
+        var session = record.GetProperty("sessions").EnumerateArray().Single();
+        Assert.AreEqual(Id(root), session.GetProperty("sessionId").GetString());
+        Assert.AreEqual("Old work", session.GetProperty("title").GetString());
+        CollectionAssert.AreEqual(new[] { Id(leaf) }, session.GetProperty("below").EnumerateArray().Select(static id => id.GetString()).ToArray());
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(root), CancellationToken.None).ConfigureAwait(false), "A dry run deletes nothing.");
+    }
+
+    [TestMethod]
+    public async Task SessionDelete_AsksTheUserOnACard_DeletesNothingOnDeny_AndTheWholeTreeOnDelete()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var caller = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+        var agent = Agent(caller);
+        var root = await fixture.CreateAsync(agent, "--global", "--title", "Old \"work\"").ConfigureAwait(false);
+        var leaf = await fixture.CreateAsync(Agent(root), "--global").ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(leaf)).ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(root)).ConfigureAwait(false);
+
+        // Denied: nothing goes.
+        var denied = fixture.Dispatcher.InvokeAsync(["session", "delete", Id(root), "--with-children"], caller: agent).AsTask();
+        var card = await WaitForCardAsync(fixture, Id(caller), denied).ConfigureAwait(false);
+        Assert.AreEqual(AgentSessionDeletionPermissionRequest.SessionDeletionKind, card.Request.Kind);
+        Assert.AreEqual(2, card.Request.SessionDeletion!.Count);
+        StringAssert.StartsWith(card.Request.SessionDeletion.Detail, "\"Old \\\"work\\\"\" — chat, updated ", "the title is quoted, so that it cannot pass for the card");
+        StringAssert.Contains(card.Request.SessionDeletion.Detail, "1 session below");
+        Assert.AreEqual(0, await fixture.Runtime.Permissions.GrantWaitingOwnedAsync(Id(caller), SessionPermissionPolicy.Approve), "no permission mode answers it");
+        Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.Deny, CancellationToken.None));
+        var refused = await denied.ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.PolicyDenied, refused.ExitCode, refused.Stdout + refused.Stderr);
+        StringAssert.Contains(refused.Stdout + refused.Stderr, "session.deleteDenied");
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(root), CancellationToken.None).ConfigureAwait(false));
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(leaf), CancellationToken.None).ConfigureAwait(false));
+
+        // Allowed: the child first, then its parent.
+        var allowed = fixture.Dispatcher.InvokeAsync(["session", "delete", Id(root), "--with-children"], caller: agent).AsTask();
+        card = await WaitForCardAsync(fixture, Id(caller), allowed).ConfigureAwait(false);
+        Assert.IsFalse(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.AllowAlways, CancellationToken.None), "a deletion is allowed once only");
+        Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.AllowOnce, CancellationToken.None));
+        var result = await allowed.ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Stdout + result.Stderr);
+        var deleted = ReadJsonLines(result.Stdout).Single(static line => line.GetProperty("type").GetString() == "alta.session.deleted");
+        CollectionAssert.AreEqual(new[] { Id(leaf), Id(root) }, deleted.GetProperty("deleted").EnumerateArray().Select(static id => id.GetString()).ToArray());
+        Assert.IsNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(root), CancellationToken.None).ConfigureAwait(false));
+        Assert.IsNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(leaf), CancellationToken.None).ConfigureAwait(false));
+    }
+
+    [TestMethod]
+    public async Task SessionDelete_OfSeveralSessions_AsksOnOneCard_AndDeletesThemAll()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var caller = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+        var agent = Agent(caller);
+        var first = await fixture.CreateAsync(agent, "--global", "--title", "First").ConfigureAwait(false);
+        var second = await fixture.CreateAsync(agent, "--global", "--title", "Second").ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(first)).ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(second)).ConfigureAwait(false);
+
+        var pending = fixture.Dispatcher.InvokeAsync(["session", "delete", Id(first), Id(second)], caller: agent).AsTask();
+        var card = await WaitForCardAsync(fixture, Id(caller), pending).ConfigureAwait(false);
+        Assert.AreEqual(2, card.Request.SessionDeletion!.Count);
+        var lines = card.Request.SessionDeletion.Detail.Split('\n');
+        Assert.HasCount(2, lines);
+        StringAssert.StartsWith(lines[0], "\"First\"");
+        StringAssert.StartsWith(lines[1], "\"Second\"");
+        Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.AllowOnce, CancellationToken.None));
+        var result = await pending.ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Stdout + result.Stderr);
+        Assert.HasCount(2, ReadJsonLines(result.Stdout).Where(static line => line.GetProperty("type").GetString() == "alta.session.deleted"), "one record per session named");
+        Assert.IsEmpty((await fixture.Runtime.Permissions.ListOwnedCommandsAsync(Id(caller), CancellationToken.None).ConfigureAwait(false)).Entries, "one card for the call");
+        Assert.IsNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(first), CancellationToken.None).ConfigureAwait(false));
+        Assert.IsNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(second), CancellationToken.None).ConfigureAwait(false));
+    }
+
+    [TestMethod]
+    public async Task SessionDelete_DeletesNothing_OfATreeRestoredOrGrownWhileTheCardWaited()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var caller = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+        var agent = Agent(caller);
+        var restored = await fixture.CreateAsync(agent, "--global").ConfigureAwait(false);
+        var grown = await fixture.CreateAsync(agent, "--global").ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(restored)).ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(grown)).ConfigureAwait(false);
+
+        // The user restores the session while the card waits, then agrees: the card showed an archived session.
+        var pending = fixture.Dispatcher.InvokeAsync(["session", "delete", Id(restored)], caller: agent).AsTask();
+        var card = await WaitForCardAsync(fixture, Id(caller), pending).ConfigureAwait(false);
+        var restore = await fixture.Dispatcher.InvokeAsync(["session", "restore", Id(restored)], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, restore.ExitCode, restore.Stdout + restore.Stderr);
+        Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.AllowOnce, CancellationToken.None));
+        AssertDeleteRefused(await pending.ConfigureAwait(false), "session.notArchived", Id(restored));
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(restored), CancellationToken.None).ConfigureAwait(false));
+
+        // A session below it starts while the card waits: the card did not show it.
+        pending = fixture.Dispatcher.InvokeAsync(["session", "delete", Id(grown), "--with-children"], caller: agent).AsTask();
+        card = await WaitForCardAsync(fixture, Id(caller), pending).ConfigureAwait(false);
+        var below = await fixture.CreateAsync(Agent(grown), "--global").ConfigureAwait(false);
+        Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.AllowOnce, CancellationToken.None));
+        AssertDeleteRefused(await pending.ConfigureAwait(false), "session.descendantsChanged", Id(below));
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(grown), CancellationToken.None).ConfigureAwait(false));
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(below), CancellationToken.None).ConfigureAwait(false));
+    }
+
+    [TestMethod]
+    public async Task SessionDelete_ReachesOnlySessionsOfTheOwnSpace_AndTheOwnDescendants()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var caller = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+        var agent = Agent(caller);
+        var unrelated = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "business").ConfigureAwait(false);
+        var own = await fixture.CreateAsync(agent, "--global", "--space", "personal").ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(unrelated)).ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(own)).ConfigureAwait(false);
+
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(unrelated), "--dry-run"], caller: agent).ConfigureAwait(false), "space.notOwnSpace");
+        var plan = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(own), "--dry-run"], caller: agent).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, plan.ExitCode, plan.Stdout + plan.Stderr);
+    }
+
+    [TestMethod]
+    public void SessionDeleteCard_NamesTwentySessions_AndCountsTheOthers()
+    {
+        var updated = new DateTimeOffset(2026, 11, 10, 12, 0, 0, TimeSpan.Zero);
+        var rows = Enumerable.Range(0, 23).Select(index => new BuiltInAltaCommandContributor.DeletionRow(
+            new SessionTreeForDeletion($"s{index}", index % 2 == 0 ? "p" : null, "C:/work",
+                [new($"s{index}", null, $"Session {index}" + new string('x', index == 0 ? 100 : 0), true, updated)]),
+            index % 2 == 0 ? "Project" : null, index == 1 ? 2 : 0)).ToArray();
+
+        var lines = BuiltInAltaCommandContributor.DeletionCardDetail(rows).Split('\n');
+
+        Assert.HasCount(BuiltInAltaCommandContributor.MaximumDeletionCardRows + 1, lines);
+        Assert.AreEqual("and 3 more", lines[^1]);
+        StringAssert.StartsWith(lines[0], "\"Session 0xxx");
+        StringAssert.Contains(lines[0], "…\" — project \"Project\", updated 2026-11-1");
+        Assert.IsLessThan(200, lines[0].Length, "a long title is shortened");
+        StringAssert.Contains(lines[1], "\"Session 1\" — chat, updated ");
+        StringAssert.EndsWith(lines[1], ", 2 bookmarks");
+    }
+
+    // One session at a time: the fixture lists no sessions, which --with-children reads.
+    private static async Task ArchiveAsync(SpaceResourceFixture fixture, string sessionId)
+    {
+        var archived = await fixture.Dispatcher.InvokeAsync(["session", "archive", sessionId], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, archived.ExitCode, archived.Stdout + archived.Stderr);
+    }
+
+    private static void AssertDeleteRefused(AltaCommandResult result, string code, string named)
+    {
+        Assert.AreEqual(AltaExitCodes.Unsupported, result.ExitCode, result.Stdout + result.Stderr);
+        var error = ReadJsonLines(result.Stdout + result.Stderr).First(static line => line.GetProperty("type").GetString() == "alta.error");
+        Assert.AreEqual(code, error.GetProperty("code").GetString());
+        StringAssert.Contains(error.GetProperty("message").GetString(), named);
+    }
+
+    // The card the command waits on, on the session of the agent.
+    private static async Task<SessionOwnedPermissionSnapshot> WaitForCardAsync(SpaceResourceFixture fixture, string sessionId, Task<AltaCommandResult> command)
+    {
+        var deadline = DateTime.UtcNow + TestTime.Seconds(20);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (command.IsCompleted)
+            {
+                var ended = await command.ConfigureAwait(false);
+                Assert.Fail($"The command ended without a card: {ended.Stdout}{ended.Stderr}");
+            }
+
+            var page = await fixture.Runtime.Permissions.ListOwnedCommandsAsync(sessionId, CancellationToken.None).ConfigureAwait(false);
+            if (page.Entries.Count != 0) return page.Entries[0];
+            await Task.Delay(20).ConfigureAwait(false);
+        }
+
+        Assert.Fail("No card was shown.");
+        return null!;
+    }
+}

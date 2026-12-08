@@ -649,7 +649,7 @@ public sealed partial class AltaLiveToolTests
     }
 
     [TestMethod]
-    public async Task SessionDelete_RemovesTheSessionForGood_NeedsItsChildrenToGoWithIt_AndAnAgentDeletesOnlyInItsOwnSpace()
+    public async Task SessionDelete_RemovesTheSessionForGood_NeedsItsChildrenToGoWithIt_AndAnAgentDeletesOnlyArchivedSessionsOfItsOwnSpace()
     {
         await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
         var business = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "business").ConfigureAwait(false);
@@ -668,7 +668,14 @@ public sealed partial class AltaLiveToolTests
         fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(parent)], caller: personalAgent).ConfigureAwait(false), "session.hasChildren");
         Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(child), CancellationToken.None).ConfigureAwait(false));
 
-        var tree = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(parent), "--with-children"], caller: personalAgent).ConfigureAwait(false);
+        // An agent deletes archived sessions only, once the user agrees on the card of its session.
+        fixture.AssertRefused(await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(parent), "--with-children"], caller: personalAgent).ConfigureAwait(false), "session.notArchived");
+        await ArchiveAsync(fixture, Id(child)).ConfigureAwait(false);
+        await ArchiveAsync(fixture, Id(parent)).ConfigureAwait(false);
+        var asked = fixture.Dispatcher.InvokeAsync(["session", "delete", Id(parent), "--with-children"], caller: personalAgent).AsTask();
+        var card = await WaitForCardAsync(fixture, Id(personal), asked).ConfigureAwait(false);
+        Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.AllowOnce, CancellationToken.None));
+        var tree = await asked.ConfigureAwait(false);
         Assert.AreEqual(AltaExitCodes.Success, tree.ExitCode, tree.Stdout + tree.Stderr);
         using (var record = JsonDocument.Parse(tree.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last()))
         {
