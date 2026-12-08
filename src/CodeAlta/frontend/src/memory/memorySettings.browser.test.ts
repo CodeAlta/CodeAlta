@@ -263,16 +263,22 @@ test("a memory is written and edited in its form, which says why a secret was re
     assert.equal(await page.evaluate(`document.querySelector('.memory-editor .app-window-titlebar h2').textContent.trim()`), "New memory");
     assert.equal(await page.evaluate(`document.querySelector('.memory-editor-surface').dataset.editorMode`), "markdown", "Markdown editor is the default");
     assert.equal(await page.evaluate(`document.querySelector('#memory-editor-scope').value + '|' + document.querySelector('#memory-editor-type').value + '|' + document.querySelector('.memory-editor-save').disabled`), "project|feedback|true");
-    // The dialog is a resizable AppWindow whose Larger button expands it and grows the editor.
-    const before = await page.evaluate<{ width: number; height: number }>(`(() => { const r = document.querySelector('.memory-editor .app-window').getBoundingClientRect(); return { width: r.width, height: r.height }; })()`);
+    // The dialog is a resizable AppWindow whose Larger button expands it and grows the editor surface itself.
+    const before = await page.evaluate<{ width: number; height: number; surfaceHeight: number }>(`(() => { const r = document.querySelector('.memory-editor .app-window').getBoundingClientRect(); const s = document.querySelector('.memory-editor-surface').getBoundingClientRect(); return { width: r.width, height: r.height, surfaceHeight: s.height }; })()`);
     await page.click(`.memory-editor .app-window-size button[aria-label="Larger"]`);
-    await page.until(`document.querySelector('.memory-editor .app-window').getBoundingClientRect().width > ${before.width}`, "the expanded memory editor window");
+    await page.until(`document.querySelector('.memory-editor .app-window').getBoundingClientRect().width > ${before.width} && document.querySelector('.memory-editor-surface').getBoundingClientRect().height > ${before.surfaceHeight}`, "the expanded memory editor window and editor surface");
 
     await page.evaluate(set("#memory-editor-name", "Deploy key"));
     await page.evaluate(set("#memory-editor-description", "How the deploy job signs in."));
     await page.click(".memory-editor-surface .cm-content");
     await page.type("token = ghp_0123456789abcdefghijklmnopqrstuvwxyz");
     await page.until(`!document.querySelector('.memory-editor-save').disabled`, "save enabled after typing in Markdown editor");
+    // Pressing Escape inside a nested dialog (Equation editor) closes only that child dialog, preserving the memory form and text.
+    await page.click(`.memory-editor .ca-md-toolbar button[aria-label="Insert equation"]`);
+    await page.until(`document.querySelectorAll('dialog[open]').length === 2`, "the nested equation editor dialog");
+    await page.key("Escape", 27);
+    await page.until(`document.querySelectorAll('dialog[open]').length === 1 && document.querySelector('.memory-editor #memory-editor-name')?.value === 'Deploy key'`, "only the nested dialog closed on Escape");
+    assert.match(await page.evaluate(`document.querySelector('.memory-editor-surface .cm-content').textContent`) as string, /ghp_0123456789abcdefghijklmnopqrstuvwxyz/);
     await page.evaluate(set("#memory-editor-type", "reference", "HTMLSelectElement"));
     // The host refuses a secret: the form says so, names the rule the host gave, and keeps what was typed.
     await page.evaluate(`memoryFixture.held.saveRefusal = { status: 'secret_detected', errorMessage: 'Rule github-pat matched.' }`);
@@ -282,24 +288,26 @@ test("a memory is written and edited in its form, which says why a secret was re
       "true|This looks like a secret, so it was not saved.|Rule github-pat matched.");
     assert.equal(await page.evaluate(`document.querySelector('.memory-editor-failure').textContent.includes('ghp_')`), false, "the secret is not repeated");
     assert.equal(await page.evaluate(`document.querySelector('#memory-editor-name').value`), "Deploy key");
-    // Switching to the Code editor keeps the text and lets the user replace it before saving.
+    // Switching to the Code editor preserves the existing text before replacing it and saving via Ctrl+S.
     await page.clickText(".memory-editor-mode button", "Code");
-    await page.until(`document.querySelector('.memory-editor-surface')?.dataset.editorMode === 'code' && document.querySelector('.memory-editor-surface .monaco-editor')`, "the Monaco code editor");
+    await page.until(`document.querySelector('.memory-editor-surface')?.dataset.editorMode === 'code' && document.querySelector('.memory-editor-surface .monaco-editor .view-lines')?.textContent?.includes('ghp_0123456789abcdefghijklmnopqrstuvwxyz')`, "the Monaco code editor with preserved text");
     await page.evaluate(`memoryFixture.held.saveRefusal = null`);
     await page.click(".memory-editor-surface .monaco-editor .view-lines");
     await page.command("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
     await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
     await page.type("The deploy job signs in with the key of the vault entry `deploy`.");
-    await page.click(".memory-editor-save");
+    await page.command("Input.dispatchKeyEvent", { type: "keyDown", key: "s", code: "KeyS", windowsVirtualKeyCode: 83, modifiers: 2 });
+    await page.command("Input.dispatchKeyEvent", { type: "keyUp", key: "s", code: "KeyS", windowsVirtualKeyCode: 83, modifiers: 2 });
     await page.until(`!document.querySelector('.memory-editor') && ${names}[0] === 'Deploy key'`, "the saved memory");
     assert.deepEqual(await page.evaluate(`${calls("save")}.at(-1)`), { expectedEpoch: "epoch", spaceId: "personal", projectId: "project-1", scope: "project", type: "reference", name: "Deploy key",
       description: "How the deploy job signs in.", body: "The deploy job signs in with the key of the vault entry `deploy`.", id: null, expectedRevision: null });
 
-    // Editing the memory shown sends the id and the revision the form was opened with; the scope stays.
+    // Editing the memory shown sends the id and the revision the form was opened with; the scope stays, and focus lands in the Markdown editor body.
     await select(page, "project-release-train-c3d4");
     await page.click(".memory-detail .memory-edit");
     await page.until(`document.querySelector('#memory-editor-name')?.value === 'Release train leaves on Thursdays' && document.querySelector('.memory-editor-surface .cm-content')`, "the form of the memory");
     assert.equal(await page.evaluate(`document.querySelector('#memory-editor-scope').disabled`), true);
+    await page.until(`document.activeElement?.closest('.memory-editor-surface .cm-content') !== null`, "Markdown editor focused when editing existing memory");
     await page.evaluate(set("#memory-editor-name", "Release train leaves on Fridays"));
     await page.click(".memory-editor-save");
     await page.until(`!document.querySelector('.memory-editor') && ${detail}.querySelector('h3').textContent === 'Release train leaves on Fridays'`, "the edited memory, still the one shown");

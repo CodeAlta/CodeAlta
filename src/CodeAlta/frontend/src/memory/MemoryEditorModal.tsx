@@ -4,8 +4,10 @@ import type { MemoryRecordDto } from "#neoastra";
 import { AppIcon } from "../AppIcon";
 import { AppWindow } from "../AppWindow";
 import type { MessageKey } from "../localization";
+import { MarkdownLinksContext } from "../MarkdownContent";
 import { MarkdownEditor, type MarkdownEditorHandle } from "../markdownEditor/MarkdownEditor";
 import { CodeEditor, type CodeEditorHandle } from "../monaco/CodeEditor";
+import { SessionLinksContext } from "../SessionReference";
 import { useShellLanguage } from "../shellLanguage";
 import { memoryScopes, memoryTypes, saveFailure, scopeLabels, typeLabels, type MemoryApi, type MemoryTarget } from "./memoryModel";
 
@@ -97,9 +99,15 @@ export function MemoryEditorModal({ api, target, item, scope: initialScope, hasP
     keepOnOutsidePress
     onClose={close}
     closeLabel={t("Close")}
-    onCancel={event => { event.preventDefault(); close(); }}
+    onCancel={event => {
+      if (event.target !== event.currentTarget) return;
+      event.preventDefault();
+      close();
+    }}
     onKeyDown={event => {
       event.stopPropagation();
+      const targetDialog = event.target instanceof Element ? event.target.closest("dialog") : null;
+      if (targetDialog && targetDialog !== event.currentTarget) return;
       if (!event.defaultPrevented && event.key === "Escape" && !event.nativeEvent.isComposing) {
         event.preventDefault();
         close();
@@ -107,8 +115,6 @@ export function MemoryEditorModal({ api, target, item, scope: initialScope, hasP
     }}
     onOpened={() => {
       if (!item) document.getElementById("memory-editor-name")?.focus();
-      else if (editorMode === "markdown") markdownRef.current?.focus();
-      else codeRef.current?.focus();
     }}>
     <div className="memory-editor-meta">
       {failure && <Callout compact intent="danger" className="memory-editor-failure" role="alert" data-secret={failure.secret || undefined}
@@ -155,18 +161,23 @@ export function MemoryEditorModal({ api, target, item, scope: initialScope, hasP
       </div>
       <div className="memory-editor-surface" data-editor-mode={editorMode}>
         {editorMode === "markdown" ? (
-          <MarkdownEditor
-            value={body}
-            onChange={setBody}
-            onSave={() => void save()}
-            readOnly={busy}
-            toolbar="visible"
-            toc="hidden"
-            placeholder={t("Write the memory in Markdown…")}
-            ariaLabel={t("Text")}
-            onOpenLink={ignoreMemoryLink}
-            handleRef={markdownRef}
-          />
+          <MarkdownLinksContext.Provider value={null}>
+            <SessionLinksContext.Provider value={null}>
+              <MarkdownEditor
+                value={body}
+                onChange={setBody}
+                onSave={() => void save()}
+                readOnly={busy}
+                toolbar="visible"
+                toc="hidden"
+                autoFocus={!!item}
+                placeholder={t("Write the memory in Markdown…")}
+                ariaLabel={t("Text")}
+                onOpenLink={ignoreMemoryLink}
+                handleRef={markdownRef}
+              />
+            </SessionLinksContext.Provider>
+          </MarkdownLinksContext.Provider>
         ) : (
           <CodeEditor
             language="markdown"
