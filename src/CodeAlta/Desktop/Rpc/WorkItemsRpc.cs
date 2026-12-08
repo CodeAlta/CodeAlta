@@ -23,8 +23,11 @@ internal sealed class WorkItemsService
     /// <summary>The most characters of the text of an item one answer holds.</summary>
     internal const int MaximumMarkdown = 200 * 1024;
 
-    /// <summary>The most tasks, and the most plans, of one project in an answer.</summary>
-    internal const int MaximumRows = 100;
+    /// <summary>
+    /// The most closed tasks, and the most plans that are done, of one project in an answer. The open ones are all in
+    /// it: the page counts them, and the chips of a conversation find them by their short id.
+    /// </summary>
+    internal const int MaximumClosedRows = 100;
 
     /// <summary>The most projects one request names.</summary>
     internal const int MaximumProjects = 32;
@@ -85,9 +88,9 @@ internal sealed class WorkItemsService
             if (tasks.Count == 0 && plans.Count == 0) continue;
             var tags = _items.ListTags(project, tasks);
             rows.Add(new(project.Id,
-                [.. tasks.Take(MaximumRows).Select(task => Row(task, links.GetValueOrDefault((project.Id, WorkItemKinds.Task, task.Id))))],
-                [.. plans.Take(MaximumRows).Select(plan => Row(plan, links.GetValueOrDefault((project.Id, WorkItemKinds.Plan, plan.Id))))],
-                tasks.Count > MaximumRows || plans.Count > MaximumRows,
+                [.. Shown(tasks, ClosedTask).Select(task => Row(task, links.GetValueOrDefault((project.Id, WorkItemKinds.Task, task.Id))))],
+                [.. Shown(plans, DonePlan).Select(plan => Row(plan, links.GetValueOrDefault((project.Id, WorkItemKinds.Plan, plan.Id))))],
+                tasks.Count(ClosedTask) > MaximumClosedRows || plans.Count(DonePlan) > MaximumClosedRows,
                 [.. tags.Tags.Select(static tag => new WorkItemTagRow(tag.Name, tag.Description, tag.OpenTasks, tag.Listed))],
                 tags.Declined,
                 [.. _items.ListTagProposals(project.Id).Select(static proposal => new WorkItemTagProposalRow(proposal.Name, proposal.Description, proposal.NewTag, proposal.SessionId,
@@ -209,7 +212,7 @@ internal sealed class WorkItemsService
         if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused);
         if (!Identifier(request.ProjectId) || !WorkItemFiles.IsTagName(request.Name) || request.Value is { Length: > WorkItemFiles.MaximumTagDescription }
             || request.Action is "rename" && !WorkItemFiles.IsTagName(request.Value)
-            || request.Tasks is { } named && (named.Count > MaximumRows || named.Any(static id => !WorkItemFiles.IsValidId(id)))) return new("invalid_request");
+            || request.Tasks is { } named && (named.Count > WorkItemService.MaximumItems || named.Any(static id => !WorkItemFiles.IsValidId(id)))) return new("invalid_request");
         if (await ProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false) is not { } project) return new("not_found");
         if (request.Action == "find")
         {
@@ -313,6 +316,20 @@ internal sealed class WorkItemsService
 
     private static bool Identifier(string? value) => value is { Length: > 0 and <= 256 } && !value.Any(char.IsControl);
 
+    private static bool ClosedTask(WorkTask task) => task.Status is WorkTaskStatus.Done or WorkTaskStatus.Dismissed;
+
+    private static bool DonePlan(WorkPlan plan) => plan.Status == WorkPlanStatus.Done;
+
+    // Every open item, and the newest closed ones up to MaximumClosedRows, in the order of the list.
+    private static IEnumerable<T> Shown<T>(IReadOnlyList<T> items, Func<T, bool> closed)
+    {
+        var kept = 0;
+        foreach (var item in items)
+        {
+            if (!closed(item) || kept++ < MaximumClosedRows) yield return item;
+        }
+    }
+
     private static WorkItemRow Row(WorkTask task, WorkItemLink? link)
         => new(task.Id, WorkItemKinds.Task, task.Title, task.Summary, task.Kind, WorkItemFiles.NameOf(task.Status), null, task.Created,
             WorkItemFiles.TasksFolder + "/" + task.Id + ".md", link?.ProposedBy, link?.Runner, link?.Acknowledged ?? false, RunsWith(link), task.ShortId, Updated(task.Path), task.Tags);
@@ -343,7 +360,7 @@ internal sealed record WorkItemsRequest(string? ExpectedEpoch, IReadOnlyList<str
 /// <param name="Settings">The user's choices; null when the answer is not <c>ok</c>.</param>
 internal sealed record WorkItemsListResponse(string Status, IReadOnlyList<WorkItemsProject> Projects, WorkItemsSettings? Settings);
 
-/// <param name="Truncated">The project has more tasks or plans than the answer holds.</param>
+/// <param name="Truncated">The project has more closed tasks or done plans than the answer holds.</param>
 /// <param name="Tags">The tags of the tasks of the project: those of its tags file, then those only found on its tasks.</param>
 /// <param name="DeclinedTags">The names the user declined when an agent proposed them.</param>
 /// <param name="TagProposals">The tag proposals of the project that wait for the user.</param>

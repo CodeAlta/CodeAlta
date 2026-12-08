@@ -72,6 +72,35 @@ public sealed class WorkItemHostTests
     }
 
     [TestMethod]
+    public async Task ThePage_GetsEveryOpenItem_WhenNewerClosedOnesPassTheLimit()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var tasks = Path.Combine(fixture.Project.ProjectPath, ".alta", "tasks");
+        var plans = Path.Combine(fixture.Project.ProjectPath, ".alta", "plans");
+        Directory.CreateDirectory(tasks);
+        Directory.CreateDirectory(plans);
+        // The open items are the oldest: the list is the newest first, and the closed ones fill its start.
+        File.WriteAllText(Path.Combine(tasks, "2026-01-01-pending-aaaa.md"), WorkItemFiles.SerializeTask("Pending", "gap", WorkTaskStatus.Pending, "2026-01-01", null, "Body."));
+        File.WriteAllText(Path.Combine(tasks, "2026-01-01-later-bbbb.md"), WorkItemFiles.SerializeTask("Later", "gap", WorkTaskStatus.Later, "2026-01-01", null, "Body."));
+        File.WriteAllText(Path.Combine(plans, "2026-01-01-ready.md"), "---\ntitle: Ready\nstatus: approved\n---\n\nBody.\n");
+        var closed = WorkItemsService.MaximumClosedRows + 5;
+        for (var i = 0; i < closed; i++)
+        {
+            var status = i % 2 == 0 ? WorkTaskStatus.Done : WorkTaskStatus.Dismissed;
+            File.WriteAllText(Path.Combine(tasks, $"2026-02-01-closed-{i:D3}-cc{i % 10}c.md"), WorkItemFiles.SerializeTask("Closed", "gap", status, "2026-02-01", null, "Body."));
+            File.WriteAllText(Path.Combine(plans, $"2026-02-01-done-{i:D3}.md"), "---\ntitle: Done\nstatus: done\n---\n\nBody.\n");
+        }
+
+        var project = (await fixture.Rpc.ListAsync(new(Epoch, [fixture.Project.Id]), default)).Projects.Single();
+        CollectionAssert.AreEquivalent(new[] { "2026-01-01-pending-aaaa", "2026-01-01-later-bbbb" },
+            project.Tasks.Where(static row => row.Status is "pending" or "later").Select(static row => row.Id).ToArray());
+        Assert.AreEqual(WorkItemsService.MaximumClosedRows, project.Tasks.Count(static row => row.Status is "done" or "dismissed"));
+        Assert.AreEqual("2026-01-01-ready", project.Plans.Single(static row => row.Status != "done").Id);
+        Assert.AreEqual(WorkItemsService.MaximumClosedRows, project.Plans.Count(static row => row.Status == "done"));
+        Assert.IsTrue(project.Truncated, "Closed items were left out.");
+    }
+
+    [TestMethod]
     public async Task Tags_AreTheUsers_AndAgentsApplyThemToTasks()
     {
         await using var fixture = await Fixture.CreateAsync();
