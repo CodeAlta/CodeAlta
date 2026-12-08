@@ -296,7 +296,7 @@ public sealed class MemoryLiveToolAndCodeModeTests
             Input = AgentInput.Text("Background job done"),
             Provenance = AgentPromptProvenance.BackgroundJob,
         }, CancellationToken.None);
-        await nonHumanEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await nonHumanEntered.Task.WithinAsync(TestTime.Seconds(10));
 
         // Queue a human send while the non-human run still holds the run gate!
         var humanSendTask = runtime.SendAsync(session, exec, new AgentSendOptions
@@ -305,7 +305,7 @@ public sealed class MemoryLiveToolAndCodeModeTests
         }, CancellationToken.None);
         await Task.Delay(50);
         releaseNonHuman.TrySetResult();
-        await Task.WhenAll(jobSendTask, humanSendTask).WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.WhenAll(jobSendTask, humanSendTask).WithinAsync(TestTime.Seconds(10));
 
         Assert.IsFalse(nonHumanWriteBeforeOverlap, "Background-job turn must not write memories.");
         Assert.IsFalse(nonHumanWriteWhileHumanWaits, "A waiting human send must not lift the active non-human run's memory restriction.");
@@ -320,7 +320,7 @@ public sealed class MemoryLiveToolAndCodeModeTests
             providerTurnRan.TrySetResult();
         };
         provider.TriggerProviderTurn(session.SessionId, "Claude Code started a turn by itself.");
-        await providerTurnRan.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await providerTurnRan.Task.WithinAsync(TestTime.Seconds(10));
         Assert.IsFalse(providerTurnWrite, "Provider-initiated turn must not write memories.");
 
         // 3. Non-human steer delivered to an active human turn: allowed BEFORE steer is consumed, refused AFTER steer is consumed!
@@ -348,7 +348,7 @@ public sealed class MemoryLiveToolAndCodeModeTests
         };
 
         var steeredRun = runtime.SendAsync(session, exec, new AgentSendOptions { Input = AgentInput.Text("Start work") }, CancellationToken.None);
-        await humanStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await humanStarted.Task.WithinAsync(TestTime.Seconds(10));
 
         // First steer a non-human input and immediately withdraw it — withdrawn steer must not restrict the run.
         await runtime.SteerAsync(session, exec, new AgentSteerOptions
@@ -366,7 +366,7 @@ public sealed class MemoryLiveToolAndCodeModeTests
             Provenance = AgentPromptProvenance.BackgroundJob,
         }, CancellationToken.None);
         releaseBeforeSteer.TrySetResult();
-        await steeredRun.WaitAsync(TimeSpan.FromSeconds(10));
+        await steeredRun.WithinAsync(TestTime.Seconds(10));
 
         Assert.IsTrue(writeBeforeSteerConsumed, "Unconsumed/withdrawn steer must not restrict the human turn yet.");
         Assert.IsFalse(writeAfterSteerConsumed, "Consuming a non-human steer must cap the executing run at ReadOnly.");

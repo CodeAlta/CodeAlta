@@ -149,12 +149,15 @@ public sealed partial class AltaLiveToolTests
         await ArchiveAsync(fixture, Id(second)).ConfigureAwait(false);
         await ArchiveAsync(fixture, Id(third)).ConfigureAwait(false);
         // The limit of the call is for the work of the command: the user answers the card when they see it.
-        var tool = AltaSessionToolFactory.Create(fixture.Dispatcher, new AltaSessionToolOptions { SourceSessionId = Id(caller), DefaultTimeout = TimeSpan.FromMilliseconds(300) });
+        // Scale with TestTime so busy CI runners do not exhaust the command budget during pre/post-card disk I/O.
+        var commandLimit = TestTime.Milliseconds(500);
+        var waitPastLimit = commandLimit + TestTime.Milliseconds(200);
+        var tool = AltaSessionToolFactory.Create(fixture.Dispatcher, new AltaSessionToolOptions { SourceSessionId = Id(caller), DefaultTimeout = commandLimit });
         static JsonElement Delete(string id) => JsonDocument.Parse(JsonSerializer.Serialize(new { args = new[] { "session", "delete", id } })).RootElement;
 
         var allowed = tool.Handler(CreateInvocation(Delete(Id(first))), CancellationToken.None);
         var card = await WaitForCardAsync(fixture, Id(caller), allowed).ConfigureAwait(false);
-        await Task.Delay(TimeSpan.FromMilliseconds(1000)).ConfigureAwait(false);
+        await Task.Delay(waitPastLimit).ConfigureAwait(false);
         Assert.IsFalse(allowed.IsCompleted, "the card still waits past the time limit");
         Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.AllowOnce, CancellationToken.None));
         var result = await allowed.ConfigureAwait(false);
@@ -164,7 +167,7 @@ public sealed partial class AltaLiveToolTests
         // The call of a script of Code Mode waits for the card the same way.
         var scripted = tool.Handler(CreateInvocation(Delete(Id(third))) with { ScriptRunId = "run" }, CancellationToken.None);
         card = await WaitForCardAsync(fixture, Id(caller), scripted).ConfigureAwait(false);
-        await Task.Delay(TimeSpan.FromMilliseconds(1000)).ConfigureAwait(false);
+        await Task.Delay(waitPastLimit).ConfigureAwait(false);
         Assert.IsFalse(scripted.IsCompleted, "the card of a script still waits past the time limit");
         Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.AllowOnce, CancellationToken.None));
         result = await scripted.ConfigureAwait(false);
