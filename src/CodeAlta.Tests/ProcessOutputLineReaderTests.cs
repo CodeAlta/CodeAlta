@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using CodeAlta.Agent.Claude;
 using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Tests;
 
@@ -131,21 +132,14 @@ public sealed class ProcessOutputLineReaderTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // The command below is a POSIX shell's; on Windows the production path itself reads on threads of their own.
+            // The command below is a POSIX shell's.
             return;
         }
 
-        var startInfo = new ProcessStartInfo("/bin/sh")
-        {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
+        var startInfo = new ProcessStartInfo("/bin/sh");
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add("echo started >&2; while read line; do echo \"got $line\"; done; echo ended >&2");
-        var process = Process.Start(startInfo)!;
-        var transport = new ClaudeCodeProcessTransport(process, dedicatedReaderThreads);
+        var transport = new ClaudeCodeProcessTransport(ChildProcess.Start(startInfo, ChildProcessStreams.All), dedicatedReaderThreads);
         try
         {
             await transport.WriteLineAsync(Encoding.UTF8.GetBytes("{\"a\":1}"), CancellationToken.None).AsTask().WithinAsync(Hang);

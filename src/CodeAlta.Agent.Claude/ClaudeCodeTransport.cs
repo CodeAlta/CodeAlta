@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Agent.Claude;
 
@@ -65,11 +66,7 @@ internal sealed class ClaudeCodeProcessTransportFactory : IClaudeCodeTransportFa
         var startInfo = new ProcessStartInfo
         {
             FileName = launch.FileName,
-            UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
@@ -96,10 +93,10 @@ internal sealed class ClaudeCodeProcessTransportFactory : IClaudeCodeTransportFa
             }
         }
 
-        Process process;
+        ChildProcess process;
         try
         {
-            process = Process.Start(startInfo) ?? throw new InvalidOperationException($"Claude Code could not be started from '{launch.FileName}'.");
+            process = ChildProcess.Start(startInfo, ChildProcessStreams.All);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
         {
@@ -116,6 +113,7 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
     private static readonly TimeSpan GracefulExit = TimeSpan.FromSeconds(3);
     private static readonly byte[] NewLine = [(byte)'\n'];
 
+    private readonly ChildProcess _child;
     private readonly Process _process;
     private readonly Stream _input;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -125,16 +123,16 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
     private readonly Task _standardErrorPump;
     private int _disposed;
 
-    // On Windows a thread of its own reads each pipe: a read of one would hold a thread of the pool for as long as the
-    // CLI lives, idle or not.
-    public ClaudeCodeProcessTransport(Process process)
-        : this(process, OperatingSystem.IsWindows())
+    // The outputs of the CLI are read asynchronously: a read that waits holds no thread, however long the CLI is idle.
+    public ClaudeCodeProcessTransport(ChildProcess process)
+        : this(process, dedicatedReaderThreads: false)
     {
     }
 
-    internal ClaudeCodeProcessTransport(Process process, bool dedicatedReaderThreads)
+    internal ClaudeCodeProcessTransport(ChildProcess child, bool dedicatedReaderThreads)
     {
-        _process = process;
+        _child = child;
+        var process = _process = child.Process;
         ProcessId = TryGetId(process);
         _input = process.StandardInput.BaseStream;
         _output = ProcessOutputLineReader.Start(process.StandardOutput, "Claude Code output", dedicatedReaderThreads);
@@ -251,7 +249,7 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
         // keeps a pipe open.
         _output.Dispose();
         _error.Dispose();
-        _process.Dispose();
+        _child.Dispose();
         _writeGate.Dispose();
     }
 

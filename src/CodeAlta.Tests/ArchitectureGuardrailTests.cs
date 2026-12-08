@@ -75,11 +75,7 @@ public sealed class ArchitectureGuardrailTests
     // command whose result is waited for) and leaves this list, which only shrinks: nothing is added to it.
     private static readonly string[] ProcessStartsNotYetMoved =
     [
-        "CodeAlta.Acp/AcpProcess.cs",
-        "CodeAlta.Agent.Claude/ClaudeCodeTransport.cs",
-        "CodeAlta.Agent/Runtime/Tools/AgentBuiltInToolFactory.cs",
         "CodeAlta.Artifacts/ArtifactBrowserServer.cs",
-        "CodeAlta.CodexAppServer/CodexAppServerProcess.cs",
         "CodeAlta.Plugin.ArtifactDrives/ArtifactDrivesPlugin.cs",
         "CodeAlta.Plugin.Mcp/McpOAuthOptions.cs",
         "CodeAlta.Tui/App/ProviderFrontendCoordinator.cs",

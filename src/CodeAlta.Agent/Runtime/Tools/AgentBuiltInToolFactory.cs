@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Agent.Runtime.Images;
+using CodeAlta.Core.Processes;
 using XenoAtom.Glob;
 using XenoAtom.Glob.Git;
 using XenoAtom.Glob.IO;
@@ -893,23 +894,18 @@ public static partial class AgentBuiltInToolFactory
         }
 
         var processSpec = CreateShellProcessSpec(command, workdir, login, options.Environment);
-        using var process = new Process
-        {
-            StartInfo = processSpec.StartInfo,
-            EnableRaisingEvents = true,
-        };
-
+        ChildProcess child;
         try
         {
-            if (!process.Start())
-            {
-                return Failure("shell_command did not start a process.");
-            }
+            child = ChildProcess.Start(processSpec.StartInfo, ChildProcessStreams.Output | ChildProcessStreams.Error);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
             return Failure($"shell_command failed to start: {DescribeShellStartFailure(ex)}");
         }
+
+        using var owned = child;
+        var process = child.Process;
 
         using var job = ShellProcessJob.TryJoin(process);
 
@@ -2157,10 +2153,6 @@ public static partial class AgentBuiltInToolFactory
         {
             FileName = fileName,
             WorkingDirectory = workdir,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = false,
-            UseShellExecute = false,
             CreateNoWindow = true,
         };
 
@@ -2377,8 +2369,8 @@ public static partial class AgentBuiltInToolFactory
     {
         string? line;
         var firstLine = true;
-        // On Windows a thread of its own reads the pipe: a read of it would hold a thread of the pool while the command runs.
-        using var lines = ProcessOutputLineReader.Start(reader, "shell_command " + streamName);
+        // Read ahead of this loop: its wait for a line can be cancelled without losing one.
+        using var lines = ProcessOutputLineReader.Start(reader, "shell_command " + streamName, dedicatedThread: false);
         while ((line = await lines.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
         {
             if (!firstLine)

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Threading.Channels;
+using CodeAlta.Core.Processes;
 using XenoAtom.Logging;
 
 namespace CodeAlta.Acp;
@@ -10,41 +11,39 @@ namespace CodeAlta.Acp;
 /// its last lines are kept to explain an exit.
 /// </summary>
 /// <remarks>
-/// On Windows the redirected pipes of a process are synchronous: an asynchronous read of one holds a thread of the pool
-/// for as long as the process runs. There a thread of its own reads each output, the protocol lines at most
-/// <see cref="ReadAheadLines"/> ahead of the transport (the pipe makes the agent wait beyond that).
+/// Both outputs are read asynchronously, so a read that waits holds no thread. The protocol lines are read at most
+/// <see cref="ReadAheadLines"/> ahead of the transport (the pipe makes the agent wait beyond that): a wait for a line
+/// that is cancelled loses none.
 /// </remarks>
 internal sealed class AcpProcess : IAsyncDisposable
 {
     internal const int ReadAheadLines = 64;
     internal const int ErrorTailLines = 40;
 
+    private readonly ChildProcess _child;
     private readonly Process _process;
     private readonly Logger? _logger;
     private readonly Queue<string> _errorTail = new();
     private readonly Lock _errorTailLock = new();
-    private readonly Channel<string>? _outputLines;
+    private readonly Channel<string> _outputLines;
     private readonly ManualResetEventSlim _errorsEnded = new(false);
     private readonly StreamReader _output;
     private int _disposed;
 
-    private AcpProcess(Process process, Logger? logger, bool dedicatedThreads)
+    private AcpProcess(ChildProcess child, Logger? logger)
     {
-        _process = process;
+        _child = child;
+        _process = child.Process;
         _logger = logger;
-        _output = new StreamReader(process.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
-        if (dedicatedThreads)
+        _output = new StreamReader(child.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
+        _outputLines = Channel.CreateBounded<string>(new BoundedChannelOptions(ReadAheadLines)
         {
-            _outputLines = Channel.CreateBounded<string>(new BoundedChannelOptions(ReadAheadLines)
-            {
-                FullMode = BoundedChannelFullMode.Wait,
-                SingleReader = true,
-                SingleWriter = true,
-            });
-            StartThread("ACP agent output", () => PumpOutput(_output, _outputLines.Writer));
-        }
-
-        StartThread("ACP agent errors", PumpErrors);
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = true,
+        });
+        _ = Task.Run(() => PumpOutputAsync(_output, _outputLines.Writer));
+        _ = Task.Run(PumpErrorsAsync);
     }
 
     /// <summary>Gets the standard input of the agent.</summary>
@@ -109,10 +108,6 @@ internal sealed class AcpProcess : IAsyncDisposable
     /// <exception cref="ArgumentException">Thrown when the file name is empty.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the process cannot be started.</exception>
     public static AcpProcess Start(AcpProcessOptions options, Logger? logger = null)
-        => Start(options, logger, OperatingSystem.IsWindows());
-
-    /// <summary>Starts the process of an agent, reading its outputs on threads of their own when asked.</summary>
-    internal static AcpProcess Start(AcpProcessOptions options, Logger? logger, bool dedicatedThreads)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.FileName);
@@ -120,10 +115,6 @@ internal sealed class AcpProcess : IAsyncDisposable
         var startInfo = new ProcessStartInfo
         {
             FileName = options.FileName,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
             CreateNoWindow = true,
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
@@ -158,19 +149,12 @@ internal sealed class AcpProcess : IAsyncDisposable
             }
         }
 
-        var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException($"Failed to start ACP process '{options.FileName}'.");
-        return new AcpProcess(process, logger, dedicatedThreads);
+        return new AcpProcess(ChildProcess.Start(startInfo, ChildProcessStreams.All), logger);
     }
 
     /// <summary>Reads the next protocol line, or <see langword="null" /> at the end of the output.</summary>
     public async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
     {
-        if (_outputLines is null)
-        {
-            return await _output.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-        }
-
         var lines = _outputLines.Reader;
         while (await lines.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -191,7 +175,7 @@ internal sealed class AcpProcess : IAsyncDisposable
             return;
         }
 
-        _outputLines?.Writer.TryComplete();
+        _outputLines.Writer.TryComplete();
         try
         {
             if (!_process.HasExited)
@@ -214,29 +198,19 @@ internal sealed class AcpProcess : IAsyncDisposable
             _logger?.Warn($"The ACP agent process did not exit in time after it was killed.");
         }
 
-        _process.Dispose();
+        _child.Dispose();
     }
 
-    private static void StartThread(string name, Action body)
-    {
-        var thread = new Thread(() => body())
-        {
-            IsBackground = true,
-            Name = name,
-        };
-        thread.Start();
-    }
-
-    private static void PumpOutput(StreamReader reader, ChannelWriter<string> lines)
+    private static async Task PumpOutputAsync(StreamReader reader, ChannelWriter<string> lines)
     {
         try
         {
-            while (reader.ReadLine() is { } line)
+            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
                 while (!lines.TryWrite(line))
                 {
                     // The transport is that many lines behind: wait for it. Once disposed it takes no more.
-                    if (!lines.WaitToWriteAsync().AsTask().GetAwaiter().GetResult())
+                    if (!await lines.WaitToWriteAsync().ConfigureAwait(false))
                     {
                         return;
                     }
@@ -251,11 +225,11 @@ internal sealed class AcpProcess : IAsyncDisposable
         }
     }
 
-    private void PumpErrors()
+    private async Task PumpErrorsAsync()
     {
         try
         {
-            while (_process.StandardError.ReadLine() is { } line)
+            while (await _child.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
                 _logger?.Debug($"ACP agent stderr: {line}");
                 lock (_errorTailLock)
