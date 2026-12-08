@@ -28,8 +28,7 @@ public static partial class ClaudeCodeCliVersion
     public static async Task<string?> ReadAsync(string executable, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
-        var start = new ProcessStartInfo(executable) { StandardOutputEncoding = Encoding.UTF8 };
-        start.ArgumentList.Add("--version");
+        var start = new ProcessStartInfo(executable, ["--version"]) { StandardOutputEncoding = Encoding.UTF8 };
         try
         {
             var run = await ProcessRunner.RunAsync(start, Timeout, cancellationToken).ConfigureAwait(false);

@@ -88,7 +88,7 @@ public sealed class AcpInstaller : IDisposable
         Directory.CreateDirectory(installRoot);
 
         await DownloadFileAsync(plan.ArchiveUri, downloadPath, cancellationToken).ConfigureAwait(false);
-        ExtractArchive(downloadPath, installRoot);
+        await ExtractArchiveAsync(downloadPath, installRoot, cancellationToken).ConfigureAwait(false);
 
         var commandPath = ResolveInstalledCommandPath(installRoot, plan.RelativeCommandPath ?? plan.Command);
         return new AcpResolvedInstall
@@ -128,7 +128,7 @@ public sealed class AcpInstaller : IDisposable
         return Path.GetFullPath(Path.Combine(installRoot, normalized));
     }
 
-    private static void ExtractArchive(string archivePath, string destinationDirectory)
+    private static async Task ExtractArchiveAsync(string archivePath, string destinationDirectory, CancellationToken cancellationToken)
     {
         if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
@@ -138,13 +138,9 @@ public sealed class AcpInstaller : IDisposable
 
         var tarCommand = AcpCommandLocator.FindCommandPath("tar")
             ?? throw new InvalidOperationException("Extracting ACP binary archives requires 'tar' to be available on PATH.");
-        var startInfo = new ProcessStartInfo(tarCommand);
-        startInfo.ArgumentList.Add("-xf");
-        startInfo.ArgumentList.Add(archivePath);
-        startInfo.ArgumentList.Add("-C");
-        startInfo.ArgumentList.Add(destinationDirectory);
+        var startInfo = new ProcessStartInfo(tarCommand, ["-xf", archivePath, "-C", destinationDirectory]);
 
-        var run = ProcessRunner.Run(startInfo, Timeout.InfiniteTimeSpan);
+        var run = await ProcessRunner.RunAsync(startInfo, Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
         if (run.Status == ProcessRunStatus.NotStarted)
         {
             throw new InvalidOperationException($"Failed to start archive extractor '{tarCommand}': {run.StartFailure}");

@@ -139,7 +139,7 @@ public sealed class FleetBudgetsEndToEndTests
         {
             foreach (var process in processes)
             {
-                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                try { process.Kill(entireProcessTree: true); await process.WaitForExitStatusAsync(); }
                 catch (InvalidOperationException) { }
                 process.Dispose();
             }
@@ -173,8 +173,7 @@ public sealed class FleetBudgetsEndToEndTests
 
     private static Process Launch(string program, string[] arguments, ConcurrentQueue<string> output, string name)
     {
-        var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true, InheritedHandles = [] };
         var process = new Process { StartInfo = start, EnableRaisingEvents = true };
         process.OutputDataReceived += (_, line) => { if (line.Data is { } data) output.Enqueue($"{name}: {data}"); };
         process.ErrorDataReceived += (_, line) => { if (line.Data is { } data) output.Enqueue($"{name}! {data}"); };
@@ -187,8 +186,9 @@ public sealed class FleetBudgetsEndToEndTests
     private static async Task<int> RunAsync(string program, string[] arguments, ConcurrentQueue<string> output, CancellationToken token)
     {
         using var process = Launch(program, arguments, output, Path.GetFileNameWithoutExtension(program));
-        await process.WaitForExitAsync(token);
-        return process.ExitCode;
+        ProcessExitStatus status = await process.SafeHandle.WaitForExitOrKillOnCancellationAsync(token);
+        token.ThrowIfCancellationRequested();
+        return status.ExitCode;
     }
 
     // Connectors that poll often and keep the events of the budgets, which wake what waits on this desktop.

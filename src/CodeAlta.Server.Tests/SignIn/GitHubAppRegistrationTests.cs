@@ -105,14 +105,12 @@ public sealed class GitHubAppRegistrationTests
 
     private static ScriptRun Run(FakeGitHubApps github, params string[] more)
     {
-        var start = new ProcessStartInfo("pwsh") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-File", Path.Combine(AppContext.BaseDirectory, "GitHubApp", "register-github-app.ps1"), "-NoBrowser",
-            "-GitHubUrl", github.Address.AbsoluteUri, "-ApiUrl", github.Address.AbsoluteUri, "-TimeoutSeconds", "120" }.Concat(more))
-            start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo("pwsh", ["-NoProfile", "-NonInteractive", "-File", Path.Combine(AppContext.BaseDirectory, "GitHubApp", "register-github-app.ps1"), "-NoBrowser",
+            "-GitHubUrl", github.Address.AbsoluteUri, "-ApiUrl", github.Address.AbsoluteUri, "-TimeoutSeconds", "120", .. more]) { RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [] };
         Process process;
         try
         {
-            process = Process.Start(start) ?? throw new InvalidOperationException("pwsh did not start.");
+            process = Process.Start(start)!;
         }
         catch (Win32Exception)
         {
@@ -146,7 +144,6 @@ public sealed class GitHubAppRegistrationTests
         public async Task<string> ExitAsync(int expected, CancellationToken cancellationToken)
         {
             await _process.WaitForExitAsync(cancellationToken).WithinAsync(TestTime.Seconds(60), cancellationToken);
-            _process.WaitForExit();
             var output = string.Join('\n', _lines);
             Assert.AreEqual(expected, _process.ExitCode, output);
             return output;
@@ -154,7 +151,8 @@ public sealed class GitHubAppRegistrationTests
 
         public void Dispose()
         {
-            if (!_process.HasExited) _process.Kill(entireProcessTree: true);
+            _process.Kill(entireProcessTree: true);
+            _process.WaitForExitStatus();
             _process.Dispose();
         }
 

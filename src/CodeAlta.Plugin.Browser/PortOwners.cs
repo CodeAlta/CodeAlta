@@ -295,8 +295,7 @@ internal sealed class SystemPortOwners : IPortOwners
 
     private static async Task<string?> RunAsync(string program, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(program);
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(program, arguments);
         try
         {
             var run = await ProcessRunner.RunAsync(start, Timeout, cancellationToken).ConfigureAwait(false);

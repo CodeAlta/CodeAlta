@@ -182,7 +182,7 @@ internal static class DesktopUpdateInstaller
             Directory.CreateDirectory(folder);
             var (log, result, cancel) = (Path.Combine(folder, "update.log"), Path.Combine(folder, "result.txt"), Path.Combine(folder, "cancel"));
             foreach (var stale in new[] { result, cancel }) File.Delete(stale);
-            var start = new ProcessStartInfo { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = folder };
+            var start = new ProcessStartInfo { CreateNoWindow = true, WorkingDirectory = folder };
             if (OperatingSystem.IsWindows())
             {
                 var script = Path.Combine(folder, "update.cmd");
@@ -223,9 +223,9 @@ internal static class DesktopUpdateInstaller
                 File.WriteAllText(script, UnixScript(Environment.ProcessId, dotnet, arguments, log, result, cancel, launcher, bundle: null, appLink: null, macOS: false, relaunch),
                     new UTF8Encoding(false));
                 start.FileName = "/bin/sh";
-                start.ArgumentList.Add("-c");
+                start.ArgumentList.Add(script);
                 // Detached from this process, which is about to end.
-                start.ArgumentList.Add("nohup /bin/sh " + DesktopIntegration.ShellQuote(script) + " >/dev/null 2>&1 &");
+                start.StartDetached = true;
             }
             ProcessLauncher.Start(start);
             return true;

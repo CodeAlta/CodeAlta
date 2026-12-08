@@ -147,12 +147,9 @@ public sealed class DesktopMacBundleTests
 
     private static string Run(string program, params string[] arguments)
     {
-        var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start)!;
-        var error = process.StandardError.ReadToEndAsync();
-        var output = process.StandardOutput.ReadToEnd();
-        Assert.IsTrue(process.WaitForExit(TestTime.Seconds(60)), program);
-        return output + error.Result;
+        var start = new ProcessStartInfo(program, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [] };
+        var result = Process.RunAndCaptureText(start, TestTime.Seconds(60));
+        Assert.IsFalse(result.ExitStatus.Canceled, program);
+        return result.StandardOutput + result.StandardError;
     }
 }

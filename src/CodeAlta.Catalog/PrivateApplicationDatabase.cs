@@ -146,10 +146,13 @@ public sealed class PrivateApplicationDatabase : IAsyncDisposable
     {
         try
         {
-            using var process = Process.GetProcessById(processId);
-            if (process.HasExited) return false;
+            if (!Process.TryGetProcessById(processId, out Process? process)) return false;
+            using (process)
+            {
+                if (process.HasExited) return false;
+            }
         }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        catch (InvalidOperationException)
         {
             // No such process.
             return false;

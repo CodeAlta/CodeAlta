@@ -49,20 +49,21 @@ internal sealed class EvalRunner(string altacli, EvalContext context, TimeSpan t
         Directory.CreateDirectory(Path.GetDirectoryName(transcript)!);
         try
         {
-            var start = new ProcessStartInfo(altacli)
+            ProcessStartInfo start = new(altacli, Arguments(model, mode, project))
             {
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8,
                 WorkingDirectory = project,
+                InheritedHandles = [],
             };
-            foreach (var argument in Arguments(model, mode, project)) start.ArgumentList.Add(argument);
             var clock = Stopwatch.StartNew();
-            using var process = Process.Start(start) ?? throw new InvalidOperationException($"{altacli} did not start.");
+            using Process process = Process.Start(start)!;
+            Task<ProcessExitStatus> exited = process.SafeHandle.WaitForExitOrKillOnCancellationAsync(cancellationToken);
+            var errors = process.StandardError.ReadToEndAsync(cancellationToken);
             await process.StandardInput.WriteAsync(task.Prompt).ConfigureAwait(false);
             process.StandardInput.Close();
-            var errors = process.StandardError.ReadToEndAsync(cancellationToken);
             var reading = new JsonlReading();
             await using (var writer = new StreamWriter(transcript, false, new UTF8Encoding(false)))
             {
@@ -73,14 +74,14 @@ internal sealed class EvalRunner(string altacli, EvalContext context, TimeSpan t
                 }
             }
 
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            ProcessExitStatus status = await exited.ConfigureAwait(false);
             var stderr = await errors.ConfigureAwait(false);
             if (reading.Status is null && stderr.Length > 0) await File.WriteAllTextAsync(Path.ChangeExtension(transcript, ".stderr.txt"), stderr, cancellationToken).ConfigureAwait(false);
             var succeeded = reading.Status == "completed" && Check(task, new EvalOutcome(reading.FinalMessage, project));
             return new EvalRun
             {
                 Task = task.Id, Family = task.Family, Model = model, Mode = mode, Repeat = repeat,
-                Succeeded = succeeded, Status = reading.Status ?? $"exit {process.ExitCode}", FailureKind = reading.FailureKind, FailureMessage = reading.FailureMessage,
+                Succeeded = succeeded, Status = reading.Status ?? $"exit {status.ExitCode}", FailureKind = reading.FailureKind, FailureMessage = reading.FailureMessage,
                 FinalMessage = reading.FinalMessage, ToolCalls = reading.ToolCalls, ScriptCalls = reading.ScriptCalls, Scripts = reading.Scripts, ChildSessions = reading.ChildSessions,
                 ScriptFailures = reading.ScriptFailures, InputTokens = reading.InputTokens, OutputTokens = reading.OutputTokens,
                 Cost = reading.Cost, CostCurrency = reading.CostCurrency, DurationMs = reading.DurationMs ?? clock.ElapsedMilliseconds,

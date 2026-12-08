@@ -161,11 +161,12 @@ public sealed class ArtifactFolderChangeTests
     [TestMethod]
     public async Task AChange_SucceedsWhileAProcessUsesTheArtifactFolderAsItsWorkingDirectory()
     {
+        using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
         var startInfo = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo("cmd.exe", "/D /Q /C \"echo READY & set /p _= & type artifact.json\"") { WorkingDirectory = _folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true }
-            : new ProcessStartInfo("/bin/sh", "-c \"echo READY; read _; cat artifact.json\"") { WorkingDirectory = _folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+            ? new ProcessStartInfo("cmd.exe", "/D /Q /C \"echo READY & set /p _= & type artifact.json\"") { WorkingDirectory = _folder, RedirectStandardInput = true, RedirectStandardOutput = true, StandardErrorHandle = nullHandle, CreateNoWindow = true, InheritedHandles = [] }
+            : new ProcessStartInfo("/bin/sh", ["-c", "echo READY; read _; cat artifact.json"]) { WorkingDirectory = _folder, RedirectStandardInput = true, RedirectStandardOutput = true, StandardErrorHandle = nullHandle, CreateNoWindow = true, InheritedHandles = [] };
 
-        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start child shell process.");
+        using var process = Process.Start(startInfo)!;
         try
         {
             var readyLine = await process.StandardOutput.ReadLineAsync().WithinAsync(TestTime.Seconds(10));
@@ -191,15 +192,13 @@ public sealed class ArtifactFolderChangeTests
             await process.StandardInput.FlushAsync();
             process.StandardInput.Close();
             var output = await process.StandardOutput.ReadToEndAsync().WithinAsync(TestTime.Seconds(10));
-            await process.WaitForExitAsync().WithinAsync(TestTime.Seconds(10));
+            await process.WaitForExitStatusAsync().WithinAsync(TestTime.Seconds(10));
             StringAssert.Contains(output, "version 2", "The process whose working directory is the artifact folder should still read updated files.");
         }
         finally
         {
-            if (!process.HasExited)
-            {
-                try { process.Kill(entireProcessTree: true); } catch { }
-            }
+            try { process.Kill(entireProcessTree: true); } catch { }
+            await process.WaitForExitStatusAsync();
         }
     }
 

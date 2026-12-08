@@ -148,11 +148,10 @@ public static class SleepAssertion
     {
         public static IDisposable Acquire(string reason)
         {
-            var start = new ProcessStartInfo("systemd-inhibit")
+            var start = new ProcessStartInfo("systemd-inhibit", ["--what=idle:sleep", "--who=CodeAlta", "--why=" + reason, "--mode=block", "cat"])
             {
                 CreateNoWindow = true,
             };
-            foreach (var argument in new[] { "--what=idle:sleep", "--who=CodeAlta", "--why=" + reason, "--mode=block", "cat" }) start.ArgumentList.Add(argument);
             ChildProcess child;
             try
             {
@@ -164,11 +163,10 @@ public static class SleepAssertion
                 throw new InvalidOperationException($"systemd-inhibit is unavailable ({exception.Message}).", exception);
             }
 
-            if (child.WaitForExit(TimeSpan.FromMilliseconds(200)))
+            if (child.Process.TryWaitForExitStatus(TimeSpan.FromMilliseconds(200), out ProcessExitStatus? status))
             {
-                var code = child.ExitCode;
                 child.Dispose();
-                throw new InvalidOperationException($"systemd-inhibit exited with code {code}.");
+                throw new InvalidOperationException($"systemd-inhibit exited with code {status!.ExitCode}.");
             }
 
             return new Inhibitor(child);
@@ -182,7 +180,11 @@ public static class SleepAssertion
             {
                 if (Interlocked.Exchange(ref _released, 1) != 0) return;
                 process.CloseInput(); // cat ends, and with it the inhibitor.
-                if (!process.WaitForExit(TimeSpan.FromSeconds(2))) process.Kill();
+                if (!process.WaitForExit(TimeSpan.FromSeconds(2)))
+                {
+                    process.Kill();
+                    process.Process.WaitForExitStatus();
+                }
                 process.Dispose();
             }
         }

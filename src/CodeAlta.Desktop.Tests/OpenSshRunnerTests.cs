@@ -36,11 +36,15 @@ public sealed class OpenSshRunnerTests
             await Assert.ThrowsAsync<OperationCanceledException>(() => runner.ForwardAsync(new SshTarget(null, "box", null), 2586, null, cancel.Token));
 
             Assert.IsNotNull(observed, "ssh started");
-            Assert.IsTrue(observed.WaitForExit(TestTime.Seconds(10)), "the ssh of a forward that was cancelled before it opened is ended, not left running");
+            await observed.WaitForExitAsync(TestContext.CancellationToken).WithinAsync(TestTime.Seconds(10));
         }
         finally
         {
-            if (observed is { HasExited: false }) observed.Kill(entireProcessTree: true);
+            if (observed is not null)
+            {
+                observed.Kill(entireProcessTree: true);
+                await observed.WaitForExitAsync();
+            }
             observed?.Dispose();
             try { Directory.Delete(folder, recursive: true); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }

@@ -190,13 +190,10 @@ public sealed class MxcContainerTests
 
     private static void RunGit(string git, string folder, params string[] arguments)
     {
-        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(git, arguments)
+        System.Diagnostics.ProcessTextOutput result = System.Diagnostics.Process.RunAndCaptureText(new System.Diagnostics.ProcessStartInfo(git, arguments)
         {
-            WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
-        })!;
-        var errors = process.StandardError.ReadToEnd();
-        process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        Assert.AreEqual(0, process.ExitCode, errors);
+            WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true, InheritedHandles = [],
+        });
+        Assert.AreEqual(0, result.ExitStatus.ExitCode, result.StandardError);
     }
 }

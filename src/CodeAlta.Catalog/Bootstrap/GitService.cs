@@ -26,7 +26,7 @@ public sealed class GitService
         }
 
         Directory.CreateDirectory(path);
-        return RunAsync(path, "init", progress, cancellationToken);
+        return RunAsync(path, ["init"], progress, cancellationToken);
     }
 
     /// <summary>
@@ -56,7 +56,7 @@ public sealed class GitService
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath)) ?? ".");
         return RunAsync(
             Environment.CurrentDirectory,
-            $"clone \"{repoUrl}\" \"{Path.GetFullPath(destinationPath)}\"",
+            ["clone", repoUrl, Path.GetFullPath(destinationPath)],
             progress,
             cancellationToken);
     }
@@ -69,7 +69,7 @@ public sealed class GitService
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        return RunAsync(repoPath, "pull --ff-only", progress, cancellationToken);
+        return RunAsync(repoPath, ["pull", "--ff-only"], progress, cancellationToken);
     }
 
     /// <summary>
@@ -80,7 +80,7 @@ public sealed class GitService
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        return RunAsync(repoPath, "status --porcelain", progress, cancellationToken);
+        return RunAsync(repoPath, ["status", "--porcelain"], progress, cancellationToken);
     }
 
     /// <summary>
@@ -91,7 +91,7 @@ public sealed class GitService
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        return RunAsync(repoPath, "add -A", progress, cancellationToken);
+        return RunAsync(repoPath, ["add", "-A"], progress, cancellationToken);
     }
 
     /// <summary>
@@ -108,7 +108,7 @@ public sealed class GitService
             throw new ArgumentException("Commit message is required.", nameof(message));
         }
 
-        return RunAsync(repoPath, $"commit -m \"{message.Replace("\"", "\\\"", StringComparison.Ordinal)}\"", progress, cancellationToken);
+        return RunAsync(repoPath, ["commit", "-m", message], progress, cancellationToken);
     }
 
     /// <summary>
@@ -119,7 +119,7 @@ public sealed class GitService
         IProgress<string>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        return RunAsync(repoPath, "push", progress, cancellationToken);
+        return RunAsync(repoPath, ["push"], progress, cancellationToken);
     }
 
     /// <summary>
@@ -136,7 +136,7 @@ public sealed class GitService
             throw new ArgumentException("Remote URL is required.", nameof(remoteUrl));
         }
 
-        var result = await RunAsync(repoPath, $"remote set-url origin \"{remoteUrl}\"", progress, cancellationToken)
+        var result = await RunAsync(repoPath, ["remote", "set-url", "origin", remoteUrl], progress, cancellationToken)
             .ConfigureAwait(false);
         if (result.Success)
         {
@@ -144,13 +144,13 @@ public sealed class GitService
         }
 
         // If origin does not exist, add it.
-        return await RunAsync(repoPath, $"remote add origin \"{remoteUrl}\"", progress, cancellationToken)
+        return await RunAsync(repoPath, ["remote", "add", "origin", remoteUrl], progress, cancellationToken)
             .ConfigureAwait(false);
     }
 
     private static async Task<GitCommandResult> RunAsync(
         string workingDirectory,
-        string arguments,
+        IReadOnlyList<string> arguments,
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
@@ -165,7 +165,7 @@ public sealed class GitService
             throw new DirectoryNotFoundException($"Working directory '{normalizedWorkingDirectory}' was not found.");
         }
 
-        var commandLine = $"git {arguments}";
+        var commandLine = "git " + string.Join(' ', arguments);
         progress?.Report(commandLine);
         var run = await ProcessRunner.RunAsync(new ProcessStartInfo("git", arguments) { WorkingDirectory = normalizedWorkingDirectory }, Timeout.InfiniteTimeSpan, cancellationToken)
             .ConfigureAwait(false);

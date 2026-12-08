@@ -78,14 +78,7 @@ internal sealed class DesktopFileTrash : IDesktopFileTrash
     // Without a shell: the path is one argument, whatever it holds.
     private static async Task<bool> RunAsync(string command, string fullPath, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(command);
-        if (OperatingSystem.IsLinux())
-        {
-            start.ArgumentList.Add("trash");
-            start.ArgumentList.Add("--");
-        }
-
-        start.ArgumentList.Add(fullPath);
+        var start = new ProcessStartInfo(command, OperatingSystem.IsLinux() ? new[] { "trash", "--", fullPath } : [fullPath]);
         return (await ProcessRunner.RunAsync(start, CommandTimeout, cancellationToken).ConfigureAwait(false)).Succeeded;
     }
 
@@ -174,14 +167,11 @@ internal static class DesktopFileReveal
         }
         else if (OperatingSystem.IsMacOS())
         {
-            start = new ProcessStartInfo("/usr/bin/open");
-            start.ArgumentList.Add("-R");
-            start.ArgumentList.Add(fullPath);
+            start = new ProcessStartInfo("/usr/bin/open", ["-R", fullPath]);
         }
         else if (OperatingSystem.IsLinux())
         {
-            start = new ProcessStartInfo("xdg-open");
-            start.ArgumentList.Add(Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath) ?? fullPath);
+            start = new ProcessStartInfo("xdg-open", [Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath) ?? fullPath]);
         }
         else
         {
@@ -199,9 +189,9 @@ internal static class DesktopFileReveal
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fullPath);
         if (!Path.IsPathFullyQualified(fullPath)) return false;
-        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "explorer.exe" : OperatingSystem.IsMacOS() ? "/usr/bin/open" : "xdg-open") { CreateNoWindow = true };
         // Explorer reads a folder that ends with a separator as another one: the root of a drive keeps its own.
-        start.ArgumentList.Add(Path.GetPathRoot(fullPath) == fullPath ? fullPath : Path.TrimEndingDirectorySeparator(fullPath));
+        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "explorer.exe" : OperatingSystem.IsMacOS() ? "/usr/bin/open" : "xdg-open",
+            [Path.GetPathRoot(fullPath) == fullPath ? fullPath : Path.TrimEndingDirectorySeparator(fullPath)]) { CreateNoWindow = true };
         return ProcessLauncher.TryStart(start);
     }
 }

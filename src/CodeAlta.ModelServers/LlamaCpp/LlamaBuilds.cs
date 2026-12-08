@@ -430,8 +430,7 @@ public sealed partial class LlamaBuilds
 
     private static async Task<(string Output, string Error)> RunAsync(string program, string[] arguments, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program)! };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(program, arguments) { WorkingDirectory = Path.GetDirectoryName(program)! };
         var run = await ProcessRunner.RunAsync(start, ProbeTimeout, cancellationToken).ConfigureAwait(false);
         return run.Status switch
         {

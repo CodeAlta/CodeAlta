@@ -207,8 +207,7 @@ internal sealed class ExternalEditors
             arguments = Arguments(Kinds.First(kind => kind.Id == editor.Id).Style, folder, file, line, column);
         }
 
-        var start = new ProcessStartInfo(editor.Program) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = folder };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(editor.Program, arguments) { CreateNoWindow = true, WorkingDirectory = folder };
         return _start(start) ? "ok" : "failed";
     }
 

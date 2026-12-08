@@ -553,14 +553,9 @@ public sealed class AdaptiveTurnTests
 
     private static void Git(string folder, params string[] arguments)
     {
-        var start = new ProcessStartInfo("git") { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        foreach (var argument in new[] { "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false" }.Concat(arguments))
-            start.ArgumentList.Add(argument);
-        using var process = Process.Start(start)!;
-        process.StandardOutput.ReadToEnd();
-        var error = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0) throw new InvalidOperationException($"git {string.Join(' ', arguments)}: {error}");
+        var start = new ProcessStartInfo("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", .. arguments]) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [] };
+        ProcessTextOutput result = Process.RunAndCaptureText(start);
+        if (result.ExitStatus.ExitCode != 0) throw new InvalidOperationException($"git {string.Join(' ', arguments)}: {result.StandardError}");
     }
 
     // Context is what the host tells the agent with the prompt (its `<codealta-context>` notes), apart from its text.

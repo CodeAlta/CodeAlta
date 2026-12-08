@@ -206,15 +206,8 @@ public sealed class ModelHostUpdateTests
 
     private static bool IsRunning(int processId)
     {
-        try
-        {
-            using var process = Process.GetProcessById(processId);
-            return !process.HasExited;
-        }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
-        {
-            return false;
-        }
+        if (!Process.TryGetProcessById(processId, out Process? process)) return false;
+        using (process) return !process.HasExited;
     }
 
     /// <summary>How a build of the fake behaves: its fake-llama.json.</summary>

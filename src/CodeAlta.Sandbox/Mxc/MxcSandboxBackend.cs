@@ -96,10 +96,10 @@ public sealed class MxcSandboxBackend : ISandboxBackend
         if (!OperatingSystem.IsWindows()) return null;
         try
         {
-            using var started = Process.GetProcessById((int)process.Id);
-            return ShellProcessJob.TryJoin(started);
+            if (!Process.TryGetProcessById((int)process.Id, out Process? started)) return null;
+            using (started) return ShellProcessJob.TryJoin(started);
         }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             // Already gone, or its handle is refused.
             return null;

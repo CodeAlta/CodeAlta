@@ -1026,20 +1026,24 @@ public sealed class DiskUsageRpcTests
         File.Copy(source, program);
         // macOS kills a copy of a program of the system that keeps its signature: it is signed again for this place.
         if (OperatingSystem.IsMacOS()) Assert.AreEqual(0, RunTool("codesign", "-s", "-", "-f", program));
-        using var running = Process.Start(new ProcessStartInfo(program, arguments) { UseShellExecute = false, RedirectStandardOutput = true })!;
-        try
+        // What it prints goes nowhere: a pipe that nobody reads would stop it once full.
+        using (var nothing = File.OpenNullHandle())
+        using (Process running = Process.Start(new ProcessStartInfo(program, arguments) { StandardOutputHandle = nothing, InheritedHandles = [] })!)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(300)); // not a limit
-            Assert.IsFalse(running.HasExited, "the program runs from the build folder");
-            var answer = await CleanAsync(service, project, repository.Root, "bin");
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(300)); // not a limit
+                Assert.IsFalse(running.HasExited, "the program runs from the build folder");
+                var answer = await CleanAsync(service, project, repository.Root, "bin");
 
-            Assert.AreEqual("running_application", answer.Status);
-            Assert.IsTrue(File.Exists(program));
-        }
-        finally
-        {
-            running.Kill(entireProcessTree: true);
-            await running.WaitForExitAsync().WithinAsync(Patience);
+                Assert.AreEqual("running_application", answer.Status);
+                Assert.IsTrue(File.Exists(program));
+            }
+            finally
+            {
+                running.Kill(entireProcessTree: true);
+                await running.WaitForExitStatusAsync().WithinAsync(Patience);
+            }
         }
     }
 
@@ -1329,15 +1333,7 @@ public sealed class DiskUsageRpcTests
     }
 
     private static int RunTool(string file, params string[] arguments)
-    {
-        var start = new ProcessStartInfo(file) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start)!;
-        process.StandardOutput.ReadToEnd();
-        process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        return process.ExitCode;
-    }
+        => Process.Run(file, arguments, silent: true).ExitCode;
 
     private static async Task<DiskUsageCheckout> ShownAsync(DiskUsageService service, ProjectDescriptor project, string checkout)
         => (await service.LastAsync(new(Epoch), default)).Measurement!.Projects.Single(record => record.Id == project.Id).Checkouts.Single(record => record.Path == checkout);
@@ -1593,17 +1589,14 @@ public sealed class DiskUsageRpcTests
         {
             var start = Start(folder, arguments);
             start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
-            using var process = Process.Start(start)!;
-            var error = process.StandardError.ReadToEndAsync(cancellationToken);
-            var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
-            return new(process.ExitCode, await output, await error);
+            var result = await Process.RunAndCaptureTextAsync(start, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return new(result.ExitStatus.ExitCode, result.StandardOutput, result.StandardError);
         }
 
         public ProcessStartInfo Start(string folder, IReadOnlyList<string> arguments)
         {
-            var start = new ProcessStartInfo("git") { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            var start = new ProcessStartInfo("git", arguments) { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true, InheritedHandles = [] };
             start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(Home, "no-global-config");
             start.Environment["LC_ALL"] = "C";
@@ -1647,12 +1640,9 @@ public sealed class DiskUsageRpcTests
 
         public string Git(params string[] arguments)
         {
-            using var process = Process.Start(fixture.Start(Root, arguments))!;
-            var error = process.StandardError.ReadToEndAsync();
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit();
-            Assert.AreEqual(0, process.ExitCode, $"git {string.Join(' ', arguments)}: {error.Result}");
-            return output;
+            var result = Process.RunAndCaptureText(fixture.Start(Root, arguments));
+            Assert.AreEqual(0, result.ExitStatus.ExitCode, $"git {string.Join(' ', arguments)}: {result.StandardError}");
+            return result.StandardOutput;
         }
     }
 }

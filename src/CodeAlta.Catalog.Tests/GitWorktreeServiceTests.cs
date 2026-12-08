@@ -882,28 +882,22 @@ public sealed partial class GitWorktreeServiceTests
 
         public string GitIn(string folder, params string[] arguments)
         {
-            using var process = Process.Start(Start(folder, arguments))!;
-            var error = process.StandardError.ReadToEndAsync();
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit();
-            Assert.AreEqual(0, process.ExitCode, $"git {string.Join(' ', arguments)}: {error.Result}");
-            return output;
+            ProcessTextOutput result = Process.RunAndCaptureText(Start(folder, arguments));
+            Assert.AreEqual(0, result.ExitStatus.ExitCode, $"git {string.Join(' ', arguments)}: {result.StandardError}");
+            return result.StandardOutput;
         }
 
         // What the service runs, with nothing of the machine's or the user's configuration deciding the outcome.
         private async Task<GitRun> RunAsync(string folder, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken)
         {
-            using var process = Process.Start(Start(folder, arguments))!;
-            var error = process.StandardError.ReadToEndAsync(cancellationToken);
-            var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
-            return new(process.ExitCode, await output, await error);
+            ProcessTextOutput result = await Process.RunAndCaptureTextAsync(Start(folder, arguments), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return new(result.ExitStatus.ExitCode, result.StandardOutput, result.StandardError);
         }
 
         private ProcessStartInfo Start(string folder, IReadOnlyList<string> arguments)
         {
-            var start = new ProcessStartInfo("git") { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            ProcessStartInfo start = new("git", arguments) { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true, InheritedHandles = [] };
             start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(Home, "no-global-config");
             // The submodules of these tests are folders: git clones them only when that is allowed.

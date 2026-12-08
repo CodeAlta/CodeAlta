@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace CodeAlta.Evals;
 
@@ -87,17 +88,14 @@ internal static class EvalJudge
 
         var file = Path.Combine(output, "judge-prompt.md");
         await File.WriteAllTextAsync(file, prompt.ToString()).ConfigureAwait(false);
-        var start = new ProcessStartInfo(altacli) { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
-        foreach (var argument in new[] { "run", "--ephemeral", "--quiet", "--no-mcp", "-m", model, "--timeout", ((int)timeout.TotalSeconds).ToString(CultureInfo.InvariantCulture), "--disable-tools", "*", "-" })
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        using var process = Process.Start(start)!;
+        // What altacli logs is not read: it goes to the null device, where it cannot fill a pipe and stop altacli.
+        using SafeFileHandle nullHandle = File.OpenNullHandle();
+        ProcessStartInfo start = new(altacli, ["run", "--ephemeral", "--quiet", "--no-mcp", "-m", model, "--timeout", ((int)timeout.TotalSeconds).ToString(CultureInfo.InvariantCulture), "--disable-tools", "*", "-"]) { RedirectStandardInput = true, RedirectStandardOutput = true, StandardErrorHandle = nullHandle, StandardOutputEncoding = Encoding.UTF8, InheritedHandles = [] };
+        using Process process = Process.Start(start)!;
         await process.StandardInput.WriteAsync(prompt.ToString()).ConfigureAwait(false);
         process.StandardInput.Close();
         var answer = await process.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
-        await process.WaitForExitAsync().ConfigureAwait(false);
+        await process.WaitForExitStatusAsync().ConfigureAwait(false);
         return $"\n## Judge ({model})\n\n{answer.Trim()}\n";
     }
 

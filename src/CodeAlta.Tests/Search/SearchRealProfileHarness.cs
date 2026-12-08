@@ -29,7 +29,7 @@ public sealed class SearchRealProfileHarness
         var indexer = new SearchIndexer(store, journals, host, () => [], TimeProvider.System, new SearchIndexerOptions { StartDelay = TimeSpan.FromHours(1), QuietStart = TimeSpan.Zero });
         try
         {
-            var peakBefore = Process.GetCurrentProcess().WorkingSet64;
+            var peakBefore = Environment.WorkingSet;
             var watch = Stopwatch.StartNew();
             indexer.Start();
             indexer.SignalPass();
@@ -51,7 +51,7 @@ public sealed class SearchRealProfileHarness
             Console.WriteLine($"journals: {counts.Sessions} sessions indexed, {bytes / (1024.0 * 1024):F1} MB of journals");
             Console.WriteLine($"items: {string.Join(", ", counts.Items.Select(static pair => $"{SearchNames.Of(pair.Key)} {pair.Value}"))}; chunks {counts.Chunks}");
             Console.WriteLine($"first build {first.TotalSeconds:F2} s; next pass with nothing new {second.TotalMilliseconds:F0} ms");
-            Console.WriteLine($"index {counts.Bytes / (1024.0 * 1024):F1} MB; working set {Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024)} MB (before {peakBefore / (1024 * 1024)} MB)");
+            Console.WriteLine($"index {counts.Bytes / (1024.0 * 1024):F1} MB; working set {Environment.WorkingSet / (1024 * 1024)} MB (before {peakBefore / (1024 * 1024)} MB)");
             Console.WriteLine($"a query: {query.TotalMilliseconds:F1} ms, {response.Hits.Count} hits");
             foreach (var hit in response.Hits.Take(5)) Console.WriteLine($"  {SearchNames.Of(hit.Kind)} {hit.Title} — {hit.Snippet[..Math.Min(90, hit.Snippet.Length)]}");
             Assert.IsTrue(counts.Items.GetValueOrDefault(SearchKind.Message) > 0);

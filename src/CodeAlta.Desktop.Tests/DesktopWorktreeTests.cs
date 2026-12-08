@@ -28,7 +28,7 @@ public sealed class DesktopWorktreeTests
     public async Task WorkStartedOnANamedBranch_InTheProjectFolder_MovesTheFolderToANewBranch()
     {
         using var repository = await Repository.CreateAsync();
-        repository.Git("branch", "Fix/7-Crash");
+        await repository.GitAsync("branch", "Fix/7-Crash");
         var provider = new FixtureProvider();
         await using var host = await repository.HostAsync(provider);
         var project = await host.ProjectCatalog.UpsertFromPathAsync(repository.Root);
@@ -39,14 +39,14 @@ public sealed class DesktopWorktreeTests
             // A branch that is there, also in another case, is not taken: nothing starts, and the folder stays where it is.
             var taken = await starter.StartAsync(project, "#7 Crash", _ => "Work on it.", false, null, "issue", new() { Branch = "fix/7-crash" });
             Assert.AreEqual(((string?)null, "branch_exists"), (taken.SessionId, taken.Reason), taken.Problem);
-            Assert.AreEqual("main", repository.Git("branch", "--show-current").Trim());
+            Assert.AreEqual("main", (await repository.GitAsync("branch", "--show-current")).Trim());
 
             // A new one: the folder moves to it before the session starts, with what is not committed.
             File.WriteAllText(Path.Combine(repository.Root, "notes.txt"), "not committed");
             var started = await starter.StartAsync(project, "#8 Export", _ => "Work on it.", false, null, "issue", new() { Branch = "feature/8-export" });
 
             Assert.IsNull(started.Problem, started.Problem);
-            Assert.AreEqual("feature/8-export", repository.Git("branch", "--show-current").Trim());
+            Assert.AreEqual("feature/8-export", (await repository.GitAsync("branch", "--show-current")).Trim());
             Assert.AreEqual("not committed", File.ReadAllText(Path.Combine(repository.Root, "notes.txt")));
             Assert.IsNull((await service.SnapshotAsync(new(), CancellationToken.None)).Sessions.Single(session => session.Id == started.SessionId).WorktreePath,
                 "The session works in the folder of the project.");
@@ -114,7 +114,7 @@ public sealed class DesktopWorktreeTests
     public async Task CreateSession_InANewWorktree_MakesTheCheckoutAndListsWhereTheSessionWorks()
     {
         using var repository = await Repository.CreateAsync();
-        repository.Git("branch", "feature");
+        await repository.GitAsync("branch", "feature");
         var provider = new FixtureProvider();
         await using var host = await repository.HostAsync(provider);
         var project = await host.ProjectCatalog.UpsertFromPathAsync(repository.Root);
@@ -136,7 +136,7 @@ public sealed class DesktopWorktreeTests
             var worktree = created.WorktreePath!;
             Assert.AreEqual(Path.Combine(host.CatalogOptions.WorktreesRoot, project.Slug), Path.GetDirectoryName(worktree));
             Assert.IsTrue(File.Exists(Path.Combine(worktree, "readme.md")));
-            StringAssert.Contains(repository.Git("branch", "--list", GitWorktreeService.BranchPrefix + Path.GetFileName(worktree)), Path.GetFileName(worktree));
+            StringAssert.Contains(await repository.GitAsync("branch", "--list", GitWorktreeService.BranchPrefix + Path.GetFileName(worktree)), Path.GetFileName(worktree));
 
             var listed = (await service.SnapshotAsync(new(), CancellationToken.None)).Sessions.Single(session => session.Id == created.SessionId);
             Assert.AreEqual(("project", project.Id, project.ProjectPath), (listed.ScopeKind, listed.ProjectId, listed.WorkspacePath));
@@ -361,8 +361,8 @@ public sealed class DesktopWorktreeTests
             var branch = (await ReadyAsync(service, unused)).Branch!;
             Assert.AreEqual("discarded", service.DiscardWorktree(new(Epoch, unused)).Status);
             // The worktree goes first and its branch after it: both are waited for.
-            await WaitUntilAsync(async () => (await worktrees.ListAsync(repository.Root))!.Count == 3 && repository.Git("branch", "--list", branch).Trim().Length == 0);
-            Assert.AreEqual("", repository.Git("branch", "--list", branch).Trim());
+            await WaitUntilAsync(async () => (await worktrees.ListAsync(repository.Root))!.Count == 3 && (await repository.GitAsync("branch", "--list", branch)).Trim().Length == 0);
+            Assert.AreEqual("", (await repository.GitAsync("branch", "--list", branch)).Trim());
             // Neither a discarded worktree nor an unknown one is used: the session gets a new one.
             var instead = await service.CreateSessionAsync(request with { PreparedWorktreeId = unused }, CancellationToken.None);
             Assert.AreEqual("ok", instead.Status, instead.Reason + " " + instead.Message);
@@ -441,7 +441,7 @@ public sealed class DesktopWorktreeTests
 
         // The window closed: the worktree no session took went with its branch, and nothing is prepared any more.
         Assert.HasCount(1, (await worktrees.ListAsync(repository.Root))!);
-        Assert.AreEqual("", repository.Git("branch", "--list", branch!).Trim());
+        Assert.AreEqual("", (await repository.GitAsync("branch", "--list", branch!)).Trim());
         Assert.AreEqual("closed", (await service.PrepareWorktreeAsync(new(Epoch, project.Id, project.ProjectPath, null, Guid.NewGuid().ToString("D")), CancellationToken.None)).Status);
     }
 
@@ -451,9 +451,9 @@ public sealed class DesktopWorktreeTests
         using var repository = await Repository.CreateAsync();
         // A submodule whose repository is not where `.gitmodules` says: a commit of this repository stands for its own.
         repository.Write(".gitmodules", $"[submodule \"lib\"]\n\tpath = lib\n\turl = {Path.Combine(repository.Home, "no-such-repository").Replace('\\', '/')}\n");
-        repository.Git("update-index", "--add", "--cacheinfo", "160000," + repository.Git("rev-parse", "HEAD").Trim() + ",lib");
-        repository.Git("add", ".gitmodules");
-        repository.Git("commit", "-q", "-m", "submodule");
+        await repository.GitAsync("update-index", "--add", "--cacheinfo", "160000," + (await repository.GitAsync("rev-parse", "HEAD")).Trim() + ",lib");
+        await repository.GitAsync("add", ".gitmodules");
+        await repository.GitAsync("commit", "-q", "-m", "submodule");
         var provider = new FixtureProvider();
         await using var host = await repository.HostAsync(provider);
         var project = await host.ProjectCatalog.UpsertFromPathAsync(repository.Root);
@@ -524,8 +524,8 @@ public sealed class DesktopWorktreeTests
 
         // A branch that holds commits of its own stays when its worktree goes.
         File.WriteAllText(Path.Combine(second.Root!, "work.txt"), "work");
-        repository.GitIn(second.Root!, "add", "-A");
-        repository.GitIn(second.Root!, "commit", "-q", "-m", "work");
+        await repository.GitInAsync(second.Root!, "add", "-A");
+        await repository.GitInAsync(second.Root!, "commit", "-q", "-m", "work");
         Assert.AreEqual(new WorktreeChangeResponse("ok", null, second.Branch), await service.RemoveAsync(new(Epoch, project.Id, second.Root), default));
         Assert.HasCount(1, (await service.ListAsync(new(Epoch, project.Id), default)).Worktrees);
 
@@ -593,7 +593,7 @@ public sealed class DesktopWorktreeTests
     {
         using var repository = await Repository.CreateAsync();
         repository.Write("src/app/main.txt", "app");
-        repository.Commit("app");
+        await repository.CommitAsync("app");
         var project = await repository.Projects.UpsertFromPathAsync(Path.Combine(repository.Root, "src", "app"));
         var service = repository.Service(static () => []);
         var created = await repository.Worktrees.CreateAsync(project);
@@ -612,7 +612,7 @@ public sealed class DesktopWorktreeTests
     public async Task Branches_AreListedAndACheckoutMovesToOne()
     {
         using var repository = await Repository.CreateAsync();
-        repository.Git("branch", "feature");
+        await repository.GitAsync("branch", "feature");
         var project = await repository.Projects.UpsertFromPathAsync(repository.Root);
         var service = repository.Service(static () => []);
         var created = await repository.Worktrees.CreateAsync(project);
@@ -761,7 +761,7 @@ public sealed class DesktopWorktreeTests
     {
         using var repository = await Repository.CreateAsync();
         repository.Write("src/app/main.txt", "app");
-        repository.Commit("app");
+        await repository.CommitAsync("app");
         var project = await repository.Projects.UpsertFromPathAsync(Path.Combine(repository.Root, "src", "app"));
         var created = await repository.Worktrees.CreateAsync(project);
 
@@ -840,10 +840,10 @@ public sealed class DesktopWorktreeTests
         busy.Clear();
 
         // What git keeps locked is not removed here.
-        repository.Git("worktree", "lock", orphan.Root!);
+        await repository.GitAsync("worktree", "lock", orphan.Root!);
         var locked = Item(await service.InventoryAsync(new(Epoch, project.Id), default), orphan.Root!);
         Assert.AreEqual((true, "locked"), (locked.Locked, locked.Protection));
-        repository.Git("worktree", "unlock", orphan.Root!);
+        await repository.GitAsync("worktree", "unlock", orphan.Root!);
 
         // A few sessions are named for a checkout; how many record it is said.
         sessions.AddRange(Enumerable.Range(0, 7).Select(index => Recorded("more-" + index, day.AddDays(10 + index), repository.Root, used.Root)));
@@ -871,12 +871,12 @@ public sealed class DesktopWorktreeTests
         using var repository = await Repository.CreateAsync();
         var project = await repository.Projects.UpsertFromPathAsync(repository.Root);
         var outer = Path.Combine(repository.Home, "outer");
-        repository.Git("worktree", "add", "-q", "-b", "outer", outer);
+        await repository.GitAsync("worktree", "add", "-q", "-b", "outer", outer);
         // A worktree inside its folder, which git ignores there: the outer one looks clean.
         Directory.CreateDirectory(Path.Combine(outer, "nested"));
         File.AppendAllText(Path.Combine(repository.Root, ".git", "info", "exclude"), "nested/\n");
         var inner = Path.Combine(outer, "nested", "inner");
-        repository.Git("worktree", "add", "-q", "-b", "inner", inner);
+        await repository.GitAsync("worktree", "add", "-q", "-b", "inner", inner);
         File.WriteAllText(Path.Combine(inner, "work.txt"), "not committed");
         var service = repository.Manager(static () => [], static () => []);
 
@@ -989,7 +989,7 @@ public sealed class DesktopWorktreeTests
         foreach (var (name, path) in new[] { ("w1", lower), ("w2", upper) })
         {
             var made = Path.Combine(repository.Home, name);
-            repository.Git("worktree", "add", "-q", "-b", name, made);
+            await repository.GitAsync("worktree", "add", "-q", "-b", name, made);
             File.WriteAllText(Path.Combine(repository.Root, ".git", "worktrees", name, "gitdir"), Path.Combine(path, ".git") + "\n");
             Repository.Delete(made);
         }
@@ -1080,7 +1080,7 @@ public sealed class DesktopWorktreeTests
         var forced = await service.RemoveManyAsync(new(Epoch, project.Id, [repository.Root, home.Root!], [repository.Root, home.Root!], DeleteMergedBranches: true), default);
         CollectionAssert.AreEqual(new[] { "main", "main" }, forced.Results.Select(static result => result.Status).ToArray());
         Assert.IsTrue(Directory.Exists(repository.Root) && Directory.Exists(home.Root));
-        StringAssert.Contains(repository.Git("branch", "--list", home.Branch!), home.Name!);
+        StringAssert.Contains(await repository.GitAsync("branch", "--list", home.Branch!), home.Name!);
         var removed = await service.RemoveManyAsync(new(Epoch, project.Id, [repository.Root, home.Root!, other.Root!]), default);
         CollectionAssert.AreEqual(new[] { "main", "main", "ok" }, removed.Results.Select(static result => result.Status).ToArray());
         Assert.IsTrue(Directory.Exists(repository.Root) && Directory.Exists(home.Root) && !Directory.Exists(other.Root));
@@ -1135,7 +1135,7 @@ public sealed class DesktopWorktreeTests
         using var repository = await Repository.CreateAsync();
         // The last removal forgets a worktree whose folder and the folder above it are gone. Before 2.46, git for Windows
         // does not find it by the path it is given, written with backslashes: "is not a working tree".
-        if (OperatingSystem.IsWindows() && repository.GitVersion() is var git && git < new Version(2, 46))
+        if (OperatingSystem.IsWindows() && await repository.GitVersionAsync() is var git && git < new Version(2, 46))
             Assert.Inconclusive($"On Windows, git {git} cannot forget a worktree whose folder and the folder above it are gone; git 2.46 or later can.");
         var project = await repository.Projects.UpsertFromPathAsync(repository.Root);
         var clean = await repository.Worktrees.CreateAsync(project);
@@ -1146,12 +1146,12 @@ public sealed class DesktopWorktreeTests
         var forgotten = await repository.Worktrees.CreateAsync(project);
         var ahead = await repository.Worktrees.CreateAsync(project);
         File.WriteAllText(Path.Combine(dirty.Root!, "draft.txt"), "not committed");
-        repository.Git("worktree", "lock", locked.Root!);
+        await repository.GitAsync("worktree", "lock", locked.Root!);
         Repository.Delete(stale.Root!);
         Repository.Delete(forgotten.Root!);
         File.WriteAllText(Path.Combine(ahead.Root!, "work.txt"), "work");
-        repository.GitIn(ahead.Root!, "add", "-A");
-        repository.GitIn(ahead.Root!, "commit", "-q", "-m", "work");
+        await repository.GitInAsync(ahead.Root!, "add", "-A");
+        await repository.GitInAsync(ahead.Root!, "commit", "-q", "-m", "work");
         var busy = new List<SessionWorkFolder> { new("session-1", Path.Combine(working.Root!, "src"), true) };
         var service = repository.Manager(() => [.. busy], static () => []);
         var asked = new[] { clean.Root!, dirty.Root!, working.Root!, locked.Root!, stale.Root!, repository.Root, repository.Home, Path.Combine(ahead.Root!, "src") };
@@ -1169,7 +1169,7 @@ public sealed class DesktopWorktreeTests
         Assert.IsTrue(Directory.Exists(locked.Root));
         // No branch goes unless it is asked for.
         Assert.IsTrue(removed.Results.All(static result => result.BranchDeleted is null && result.BranchKept is null));
-        StringAssert.Contains(repository.Git("branch", "--list", clean.Branch!), clean.Name!);
+        StringAssert.Contains(await repository.GitAsync("branch", "--list", clean.Branch!), clean.Name!);
         // Only the worktree that was asked is forgotten: the other one whose folder is gone is still listed.
         var left = (await service.InventoryAsync(new(Epoch, project.Id), default)).Worktrees;
         CollectionAssert.AreEquivalent(new[] { repository.Root, dirty.Root, working.Root, locked.Root, forgotten.Root, ahead.Root }, left.Select(static worktree => worktree.Path).ToArray());
@@ -1214,12 +1214,12 @@ public sealed class DesktopWorktreeTests
         Assert.IsTrue(discarded.Results.All(static result => result.Bytes > 0), "a removed worktree says its size");
         Assert.AreEqual(0L, kept.Results.Single().Bytes);
         Assert.IsFalse(Directory.Exists(dirty.Root) || Directory.Exists(ahead.Root));
-        Assert.AreEqual(string.Empty, repository.Git("branch", "--list", dirty.Branch!).Trim());
-        StringAssert.Contains(repository.Git("branch", "--list", ahead.Branch!), ahead.Name!);
+        Assert.AreEqual(string.Empty, (await repository.GitAsync("branch", "--list", dirty.Branch!)).Trim());
+        StringAssert.Contains(await repository.GitAsync("branch", "--list", ahead.Branch!), ahead.Name!);
 
         // The session finished and git let go: what stayed can go now, and the folder of the project is what is left.
         busy.Clear();
-        repository.Git("worktree", "unlock", locked.Root!);
+        await repository.GitAsync("worktree", "unlock", locked.Root!);
         var rest = await service.RemoveManyAsync(new(Epoch, project.Id, [working.Root!, locked.Root!, forgotten.Root!]), default);
         CollectionAssert.AreEqual(new[] { "ok", "ok", "ok" }, rest.Results.Select(static result => result.Status).ToArray());
         CollectionAssert.AreEqual(new[] { repository.Root }, (await service.InventoryAsync(new(Epoch, project.Id), default)).Worktrees.Select(static worktree => worktree.Path).ToArray());
@@ -1259,8 +1259,8 @@ public sealed class DesktopWorktreeTests
         CollectionAssert.AreEquivalent(new[] { repository.Root, refusedByGit.Root, stale.Root }, left.Select(static worktree => worktree.Path).ToArray());
         Assert.IsTrue(left.Single(worktree => worktree.Path == stale.Root).Missing);
         Assert.IsTrue(File.Exists(Path.Combine(refusedByGit.Root!, "readme.md")));
-        StringAssert.Contains(repository.Git("branch", "--list", refusedByGit.Branch!), refusedByGit.Name!);
-        StringAssert.Contains(repository.Git("branch", "--list", stale.Branch!), stale.Name!);
+        StringAssert.Contains(await repository.GitAsync("branch", "--list", refusedByGit.Branch!), refusedByGit.Name!);
+        StringAssert.Contains(await repository.GitAsync("branch", "--list", stale.Branch!), stale.Name!);
     }
 
     [TestMethod]
@@ -1287,7 +1287,7 @@ public sealed class DesktopWorktreeTests
     {
         using var repository = await Repository.CreateAsync();
         repository.Write("src/app/main.txt", "app");
-        repository.Commit("app");
+        await repository.CommitAsync("app");
         var whole = await repository.Projects.UpsertFromPathAsync(repository.Root);
         var below = await repository.Projects.UpsertFromPathAsync(Path.Combine(repository.Root, "src", "app"));
         var created = await repository.Worktrees.CreateAsync(whole);
@@ -1343,7 +1343,7 @@ public sealed class DesktopWorktreeTests
         using var repository = await Repository.CreateAsync();
         repository.Write("src/app/main.txt", "app");
         repository.Write("docs/readme.txt", "docs");
-        repository.Commit("files");
+        await repository.CommitAsync("files");
         var whole = await repository.Projects.UpsertFromPathAsync(repository.Root);
         var below = await repository.Projects.UpsertFromPathAsync(Path.Combine(repository.Root, "src", "app"));
         var created = await repository.Worktrees.CreateAsync(whole);
@@ -1393,7 +1393,7 @@ public sealed class DesktopWorktreeTests
 
         // A name that only starts with two dots is a name: it is opened like any other.
         repository.Write("src/app/..hidden.txt", "hidden");
-        repository.Commit("hidden");
+        await repository.CommitAsync("hidden");
         var second = await repository.Worktrees.CreateAsync(whole);
         Assert.AreEqual("ok", (await service.OpenEditorAsync(new(Epoch, below.Id, second.Root, "src/app/..hidden.txt"), default)).Status);
         Assert.AreEqual("..hidden.txt", opened.Single().Path);
@@ -1414,7 +1414,7 @@ public sealed class DesktopWorktreeTests
     {
         using var repository = await Repository.CreateAsync();
         repository.Write("src/app/main.txt", "app");
-        repository.Commit("files");
+        await repository.CommitAsync("files");
         var project = await repository.Projects.UpsertFromPathAsync(repository.Root);
         var created = await repository.Worktrees.CreateAsync(project);
         var program = Path.Combine(repository.Home, "editor.exe");
@@ -1490,7 +1490,7 @@ public sealed class DesktopWorktreeTests
     {
         using var repository = await Repository.CreateAsync();
         repository.Write("src/app/main.txt", "app");
-        repository.Commit("app");
+        await repository.CommitAsync("app");
         var project = await repository.Projects.UpsertFromPathAsync(Path.Combine(repository.Root, "src", "app"));
         var created = await repository.Worktrees.CreateAsync(project);
         File.WriteAllText(Path.Combine(created.Folder!, "draft.txt"), "only in the worktree");
@@ -1525,26 +1525,26 @@ public sealed class DesktopWorktreeTests
             Worktrees = new GitWorktreeService(Options, Config, RunAsync);
         }
 
-        public static Task<Repository> CreateAsync()
+        public static async Task<Repository> CreateAsync()
         {
             // The real path: git answers with it, and a temporary folder may be reached through a link.
             var home = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "CodeAlta-desktop-worktrees-" + Guid.NewGuid().ToString("N"))).FullName;
             if (Directory.ResolveLinkTarget(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar), returnFinalTarget: true) is { } target)
                 home = Path.Combine(target.FullName, Path.GetFileName(home));
             var repository = new Repository(home);
-            if (repository.RunAsync(repository.Root, ["--version"], TimeSpan.FromMinutes(2), CancellationToken.None).GetAwaiter().GetResult().ExitCode == GitRun.NotStarted)
+            if ((await repository.RunAsync(repository.Root, ["--version"], TimeSpan.FromMinutes(2), CancellationToken.None)).ExitCode == GitRun.NotStarted)
             {
                 repository.Dispose();
                 Assert.Inconclusive("git is not installed.");
             }
 
-            repository.Git("init", "-q", "-b", "main");
+            await repository.GitAsync("init", "-q", "-b", "main");
 
             foreach (var (name, value) in new[] { ("user.name", "Test"), ("user.email", "test@example.invalid"), ("core.autocrlf", "false"), ("commit.gpgsign", "false") })
-                repository.Git("config", name, value);
+                await repository.GitAsync("config", name, value);
             repository.Write("readme.md", "one");
-            repository.Commit("one");
-            return Task.FromResult(repository);
+            await repository.CommitAsync("one");
+            return repository;
         }
 
         public string Home { get; }
@@ -1580,23 +1580,23 @@ public sealed class DesktopWorktreeTests
             File.WriteAllText(path, content);
         }
 
-        public void Commit(string message)
+        public async Task CommitAsync(string message)
         {
-            Git("add", "-A");
-            Git("commit", "-q", "-m", message);
+            await GitAsync("add", "-A");
+            await GitAsync("commit", "-q", "-m", message);
         }
 
-        public string Git(params string[] arguments) => GitIn(Root, arguments);
+        public Task<string> GitAsync(params string[] arguments) => GitInAsync(Root, arguments);
 
         // The version of git, from `git version 2.39.0.windows.2`.
-        public Version GitVersion()
-            => System.Text.RegularExpressions.Regex.Match(Git("--version"), @"\d+\.\d+\.\d+") is { Success: true } match
+        public async Task<Version> GitVersionAsync()
+            => System.Text.RegularExpressions.Regex.Match(await GitAsync("--version"), @"\d+\.\d+\.\d+") is { Success: true } match
                 ? Version.Parse(match.Value)
                 : throw new InvalidOperationException("git gave no version.");
 
-        public string GitIn(string folder, params string[] arguments)
+        public async Task<string> GitInAsync(string folder, params string[] arguments)
         {
-            var run = RunAsync(folder, arguments, TimeSpan.FromMinutes(2), CancellationToken.None).GetAwaiter().GetResult();
+            var run = await RunAsync(folder, arguments, TimeSpan.FromMinutes(2), CancellationToken.None);
             Assert.AreEqual(0, run.ExitCode, $"git {string.Join(' ', arguments)}: {run.Error}");
             return run.Output;
         }

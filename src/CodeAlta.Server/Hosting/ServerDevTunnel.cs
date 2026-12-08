@@ -264,8 +264,7 @@ internal sealed class ServerDevTunnelCommands(string? executable = null) : IServ
     public async Task<DevTunnelCommandResult> RunAsync(IReadOnlyList<string> arguments, TimeSpan patience, Action<string>? output, bool capture, CancellationToken cancellationToken)
     {
         if (Executable is null) throw new InvalidOperationException("devtunnel is not installed for the service account.");
-        var start = new ProcessStartInfo(Executable);
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(Executable, arguments);
         var run = await ProcessRunner.RunAsync(start, patience, input: null, async (process, token) =>
         {
             var text = new StringBuilder();

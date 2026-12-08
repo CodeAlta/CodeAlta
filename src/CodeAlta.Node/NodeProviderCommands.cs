@@ -221,9 +221,7 @@ internal sealed class NodeProviderCommands(TextWriter output, TextWriter error, 
         if (await ClaudeSignInStepsAsync(provider.Key).ConfigureAwait(false) is { } ended) return ended;
         var (claude, definition) = ResolveClaude(provider.Key);
         await output.WriteLineAsync("Claude Code signs you in with Anthropic's own sign-in; CodeAlta does not see it.").ConfigureAwait(false);
-        var start = new System.Diagnostics.ProcessStartInfo(claude!) { UseShellExecute = false };
-        start.ArgumentList.Add("auth");
-        start.ArgumentList.Add("login");
+        var start = new System.Diagnostics.ProcessStartInfo(claude!, ["auth", "login"]);
         if (!string.IsNullOrWhiteSpace(definition?.ConfigDir))
         {
             var folder = definition.ConfigDir.Trim();
@@ -233,7 +231,9 @@ internal sealed class NodeProviderCommands(TextWriter output, TextWriter error, 
 
         using (var process = CodeAlta.Core.Processes.ChildProcess.Start(start, CodeAlta.Core.Processes.ChildProcessStreams.None))
         {
-            var code = await process.WaitForExitAsync(Stop).ConfigureAwait(false);
+            System.Diagnostics.ProcessExitStatus status = await process.Process.SafeHandle.WaitForExitOrKillOnCancellationAsync(Stop).ConfigureAwait(false);
+            Stop.ThrowIfCancellationRequested();
+            var code = status.ExitCode;
             if (code != 0)
             {
                 await error.WriteLineAsync($"altanode providers: the sign-in of Claude Code ended with the code {code}.").ConfigureAwait(false);

@@ -113,9 +113,8 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(startInfo);
         ArgumentException.ThrowIfNullOrWhiteSpace(startInfo.FileName);
-        var start = new ProcessStartInfo
+        var start = new ProcessStartInfo(startInfo.FileName, startInfo.Arguments)
         {
-            FileName = startInfo.FileName,
             CreateNoWindow = true,
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
@@ -123,11 +122,6 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(startInfo.WorkingDirectory))
         {
             start.WorkingDirectory = startInfo.WorkingDirectory;
-        }
-
-        foreach (var argument in startInfo.Arguments)
-        {
-            start.ArgumentList.Add(argument);
         }
 
         foreach (var (name, value) in startInfo.Environment)

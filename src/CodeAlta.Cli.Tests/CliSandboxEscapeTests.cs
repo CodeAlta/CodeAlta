@@ -263,9 +263,8 @@ public sealed class CliSandboxEscapeTests
 
     private static void Junction(string link, string target)
     {
-        using var process = Process.Start(new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link, target]) { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
-        process.WaitForExit();
-        Assert.AreEqual(0, process.ExitCode);
+        using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
+        Assert.AreEqual(0, Process.Run(new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link, target]) { StandardOutputHandle = nullHandle, CreateNoWindow = true, InheritedHandles = [] }).ExitCode);
     }
 
     private static bool TryLink(string link, string target)
@@ -310,8 +309,8 @@ public sealed class CliSandboxEscapeTests
     {
         try
         {
-            using var process = Process.GetProcessById(id);
-            return !process.HasExited;
+            if (!Process.TryGetProcessById(id, out Process? process)) return false;
+            using (process) return !process.HasExited;
         }
         catch (ArgumentException)
         {
