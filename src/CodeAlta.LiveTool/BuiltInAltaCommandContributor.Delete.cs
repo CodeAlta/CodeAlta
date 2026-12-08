@@ -8,14 +8,12 @@ using Command = XenoAtom.CommandLine.Command;
 
 namespace CodeAlta.LiveTool;
 
-// `alta session delete`: deletes sessions by id through the tree deletion of the window (ISessionDeletion). The user, from
-// no session, deletes at once, and so does the phone, which asked on its own screen. An agent deletes archived sessions
-// only, after the user agrees on a card of its session that no permission mode answers, and only what the card showed.
+// `alta session delete`: deletes sessions by id through the tree deletion of the window (ISessionDeletion). The user, at
+// the command line or in the window, deletes at once, and so does the phone, which asked on its own screen. An agent of a
+// session deletes archived sessions only, after the user agrees on a card of its session that no permission mode answers,
+// and only what the card showed. Any other caller has nobody to ask and deletes nothing.
 internal sealed partial class BuiltInAltaCommandContributor
 {
-    // The sessions the card names one by one; the others are counted.
-    internal const int MaximumDeletionCardRows = 20;
-
     // What the card shows of a title or a project name, at most.
     private const int MaximumDeletionCardText = 60;
 
@@ -37,8 +35,10 @@ internal sealed partial class BuiltInAltaCommandContributor
             "Delete sessions only when the user asks for it: it cannot be undone. To put sessions aside and keep their history, use `alta session archive`.",
             "The sessions and the sessions below them must be idle: no run, no queued prompt, no question or permission waiting, no background work.",
             "An agent deletes only archived sessions of its own space and the sessions it created, never the session it runs in.",
-            "One card lists them all; nothing is deleted until the user answers Delete there, and no permission mode answers it.",
+            "One card names them all, the sessions below included; nothing is deleted until the user answers Delete there, and no permission mode answers it.",
+            "A call whose sessions do not fit on one card is refused: name fewer sessions in each call.",
             "A session restored, or a session below added, since the card is not deleted.",
+            "A client of the MCP server, the script of an automation, a reminder or a plugin other than the phone deletes no session: there is nobody to ask.",
             "A session with children on another machine must be deleted from the desktop.",
             "Examples:",
             "  `alta session delete <session-id> --with-children --dry-run`",
@@ -54,8 +54,13 @@ internal sealed partial class BuiltInAltaCommandContributor
         foreach (var id in ids) context.ClaimSessionWork(id);
         if (!context.TryGetRequired<ISessionDeletion>(nameof(ISessionDeletion), out var deletion)) return AltaExitCodes.ServiceUnavailable;
         var mobile = IsMobileCaller(context);
-        // An agent asks the user on a card of its session; the phone asked on its own screen.
-        var agent = !mobile && context.Caller.SourceSessionId is not null;
+        // An agent of a session asks the user on a card of that session; the phone asked on its own screen; the user, at
+        // the command line or in the window, deletes at once. Another caller (a client of the MCP server, the script of an
+        // automation, a reminder, a plugin) has no card to ask on, and is not the user.
+        var agent = !mobile && IsAgentCaller(context) && context.Caller.SourceSessionId is { Length: > 0 };
+        if (!mobile && !agent && !IsUserCaller(context))
+            return PermissionDenied(context, "session.deleteNoUser",
+                "Only the user, or an agent of a session after the user agrees on its card, deletes sessions. Ask the user to delete them in the CodeAlta window.");
 
         // What would be deleted: each tree once, and a session below another one named is deleted with it.
         var trees = new List<SessionTreeForDeletion>();
@@ -115,9 +120,15 @@ internal sealed partial class BuiltInAltaCommandContributor
             ? (await bookmarkService.ListAsync(context.CancellationToken).ConfigureAwait(false)).GroupBy(static bookmark => bookmark.SessionId, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var rows = trees.Select(tree => new DeletionRow(tree, tree.ProjectId is { } projectId && projects.TryGetValue(projectId, out var project) ? project.DisplayName : null,
-            tree.Members.Sum(member => bookmarks.GetValueOrDefault(member.SessionId)))).ToArray();
+        var projectNames = projects.ToDictionary(static entry => entry.Key, static entry => entry.Value.DisplayName, StringComparer.Ordinal);
+        var rows = trees.Select(tree => new DeletionRow(tree,
+            tree.Members.ToDictionary(static member => member.SessionId, member => bookmarks.GetValueOrDefault(member.SessionId), StringComparer.OrdinalIgnoreCase))).ToArray();
         var count = trees.Sum(static tree => tree.Members.Count);
+        // The card names every session it deletes: a call that does not fit on one is refused, also on a dry run.
+        var detail = agent ? DeletionCardDetail(rows, projectNames) : null;
+        if (agent && detail is null)
+            return Unsupported(context, "session.deleteTooMany",
+                $"One card cannot name all {count} sessions of this call, the sessions below included: name fewer sessions in each call, or ask the user to delete them in the CodeAlta window.");
 
         if (dryRun)
         {
@@ -127,21 +138,21 @@ internal sealed partial class BuiltInAltaCommandContributor
                 version = 1,
                 correlationId = context.CorrelationId,
                 count,
-                sessions = rows.Select(static row => new
+                sessions = rows.Select(row => new
                 {
                     sessionId = row.Tree.SessionId,
                     title = row.Tree.Title,
                     projectId = row.Tree.ProjectId,
-                    project = row.Project,
+                    project = row.Tree.ProjectId is { } projectId ? projectNames.GetValueOrDefault(projectId) : null,
                     updatedAt = row.Tree.Members[0].UpdatedAt,
                     below = row.Tree.Descendants,
-                    bookmarks = row.Bookmarks,
+                    bookmarks = row.Bookmarks.Values.Sum(),
                 }).ToArray(),
             });
             return AltaExitCodes.Success;
         }
 
-        if (agent && await AskSessionDeletionAsync(context, count, DeletionCardDetail(rows)).ConfigureAwait(false) is { } refused) return refused;
+        if (agent && await AskSessionDeletionAsync(context, count, detail!).ConfigureAwait(false) is { } refused) return refused;
 
         var changed = false;
         foreach (var tree in trees)
@@ -149,7 +160,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             var refusal = AltaExitCodes.Success;
             string? callingMember = null;
             Func<SessionViewDescriptor, ValueTask<bool>>? authorize = null;
-            if (mobile || context.Caller.SourceSessionId is not null)
+            if (mobile || agent)
             {
                 authorize = async member =>
                 {
@@ -221,16 +232,19 @@ internal sealed partial class BuiltInAltaCommandContributor
         return AltaExitCodes.Success;
     }
 
-    // A tree of the card: the session, the name of its project (null for a chat or a project that is gone), and the
-    // bookmarks of its sessions.
-    internal sealed record DeletionRow(SessionTreeForDeletion Tree, string? Project, int Bookmarks);
+    // The caller that is the user: the command line, or the window, which asks the user on its own.
+    private static bool IsUserCaller(AltaCommandContext context)
+        => string.Equals(context.Caller.Kind, AltaCallerIdentity.Cli.Kind, StringComparison.OrdinalIgnoreCase)
+           || string.Equals(context.Caller.Kind, AltaCallerIdentity.Host.Kind, StringComparison.OrdinalIgnoreCase);
+
+    // A tree of the card: the session with the sessions below it, and the bookmarks of each of them.
+    internal sealed record DeletionRow(SessionTreeForDeletion Tree, IReadOnlyDictionary<string, int> Bookmarks);
 
     // The card of the session of the agent, which no permission mode answers: null when the user allowed it, else the exit code.
     private static async Task<int?> AskSessionDeletionAsync(AltaCommandContext context, int count, string detail)
     {
-        if (context.Caller.Kind != "agent" || context.Caller.SourceSessionId is not { Length: > 0 } sessionId
-            || context.Services.Get<SessionRuntimeService>() is not { } runtime)
-            return PermissionDenied(context, "session.deleteNoUser", "Only an agent of a session deletes sessions with this command, after the user agrees on its card. Delete them in the CodeAlta window.");
+        if (context.Caller.SourceSessionId is not { Length: > 0 } sessionId || context.Services.Get<SessionRuntimeService>() is not { } runtime)
+            return PermissionDenied(context, "session.deleteNoUser", "The card of this session cannot be shown: nothing was deleted. Ask the user to delete the sessions in the CodeAlta window.");
         var request = new AgentSessionDeletionPermissionRequest(new ModelProviderId("alta"), sessionId, DateTimeOffset.UtcNow, null, Guid.NewGuid().ToString("N"), count, detail);
         AgentPermissionDecision decision;
         using (context.PauseTimeLimit())
@@ -242,30 +256,32 @@ internal sealed partial class BuiltInAltaCommandContributor
             : PermissionDenied(context, "session.deleteDenied", decision.DescribeDenial() + " Nothing was deleted.");
     }
 
-    // What the card says of the sessions: one line per session named, with what the agent cannot choose (where it is,
-    // when it changed, what goes with it) and its title quoted, so that a title cannot pass for the rest of the card.
-    internal static string DeletionCardDetail(IReadOnlyList<DeletionRow> rows)
+    // What the card says of the sessions: one line per session it deletes, each session below under the one it is below,
+    // with what the agent cannot choose (its own project or chat, as a session below can be elsewhere than the one above
+    // it; when it changed; its bookmarks) and its title quoted, so that a title cannot pass for the rest of the card. Null
+    // when they do not all fit: the user agrees only to sessions the card names. A project gone from the list is "project".
+    internal static string? DeletionCardDetail(IReadOnlyList<DeletionRow> rows, IReadOnlyDictionary<string, string> projectNames)
     {
-        var lines = rows.Select(static row =>
+        var text = new StringBuilder();
+        foreach (var row in rows)
         {
-            var line = new StringBuilder(Quote(Shorten(row.Tree.Title)));
-            line.Append(" — ").Append(row.Tree.ProjectId is null ? "chat" : row.Project is { } project ? $"project {Quote(Shorten(project))}" : "project")
-                .Append(", updated ").Append(row.Tree.Members[0].UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            var below = row.Tree.Members.Count - 1;
-            if (below != 0) line.Append(", ").Append(below).Append(below == 1 ? " session below" : " sessions below");
-            if (row.Bookmarks != 0) line.Append(", ").Append(row.Bookmarks).Append(row.Bookmarks == 1 ? " bookmark" : " bookmarks");
-            return line.ToString();
-        }).ToList();
-
-        // A card shows what it holds in full: the rows that do not fit are counted, never cut.
-        var shown = Math.Min(lines.Count, MaximumDeletionCardRows);
-        while (true)
-        {
-            var more = lines.Count - shown;
-            var text = string.Join('\n', lines.Take(shown)) + (more == 0 ? string.Empty : $"\nand {more} more");
-            if (text.Length <= MaximumDeletionCardDetail || shown == 0) return text;
-            shown--;
+            var depths = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var member in row.Tree.Members)
+            {
+                var depth = member.ParentSessionId is { } parent && depths.TryGetValue(parent, out var above) ? above + 1 : 0;
+                depths[member.SessionId] = depth;
+                if (text.Length != 0) text.Append('\n');
+                if (depth != 0) text.Append(' ', 2 * depth).Append("↳ ");
+                text.Append(Quote(Shorten(member.Title))).Append(" — ")
+                    .Append(member.ProjectId is not { } projectId ? "chat" : projectNames.TryGetValue(projectId, out var project) ? $"project {Quote(Shorten(project))}" : "project")
+                    .Append(", updated ").Append(member.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                var marks = row.Bookmarks.GetValueOrDefault(member.SessionId);
+                if (marks != 0) text.Append(", ").Append(marks).Append(marks == 1 ? " bookmark" : " bookmarks");
+                if (text.Length > MaximumDeletionCardDetail) return null;
+            }
         }
+
+        return text.ToString();
 
         // Never half of a character: the review shows no text that holds one (SessionPermissionService.ValidOwnedText).
         static string Shorten(string text)

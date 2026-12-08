@@ -58,7 +58,9 @@ public sealed record SessionTreeForDeletion(string SessionId, string? ProjectId,
 /// <param name="Title">Its title, as the lists show it.</param>
 /// <param name="Archived">Whether it is archived.</param>
 /// <param name="UpdatedAt">When it was last changed.</param>
-public sealed record SessionTreeMember(string SessionId, string? ParentSessionId, string Title, bool Archived, DateTimeOffset UpdatedAt);
+/// <param name="ProjectId">Its project, which can differ from the one of the session above it; null for a chat, or for a
+/// session whose folder or provider cannot be read.</param>
+public sealed record SessionTreeMember(string SessionId, string? ParentSessionId, string Title, bool Archived, DateTimeOffset UpdatedAt, string? ProjectId);
 
 public sealed partial class OwnedSessionCommandService : ISessionDeletion
 {

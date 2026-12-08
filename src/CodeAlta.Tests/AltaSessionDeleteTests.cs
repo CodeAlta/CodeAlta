@@ -55,7 +55,10 @@ public sealed partial class AltaLiveToolTests
         Assert.AreEqual(AgentSessionDeletionPermissionRequest.SessionDeletionKind, card.Request.Kind);
         Assert.AreEqual(2, card.Request.SessionDeletion!.Count);
         StringAssert.StartsWith(card.Request.SessionDeletion.Detail, "\"Old \\\"work\\\"\" — chat, updated ", "the title is quoted, so that it cannot pass for the card");
-        StringAssert.Contains(card.Request.SessionDeletion.Detail, "1 session below");
+        var lines = card.Request.SessionDeletion.Detail.Split('\n');
+        Assert.HasCount(2, lines, "the card names the session below too");
+        StringAssert.StartsWith(lines[1], "  ↳ \"", "the session below, under its parent");
+        StringAssert.Contains(lines[1], " — chat, updated ", "with its own place");
         Assert.AreEqual(0, await fixture.Runtime.Permissions.GrantWaitingOwnedAsync(Id(caller), SessionPermissionPolicy.Approve), "no permission mode answers it");
         Assert.IsTrue(await fixture.Runtime.Permissions.ResolveOwnedCommandAsync(card.Handle, AgentPermissionDecisionKind.Deny, CancellationToken.None));
         var refused = await denied.ConfigureAwait(false);
@@ -221,28 +224,75 @@ public sealed partial class AltaLiveToolTests
     }
 
     [TestMethod]
-    public void SessionDeleteCard_NamesTwentySessions_AndCountsTheOthers()
+    public void SessionDeleteCard_NamesEverySession_EachBelowItsParent_OrNothingWhenTheyDoNotFit()
     {
         var updated = new DateTimeOffset(2026, 11, 10, 12, 0, 0, TimeSpan.Zero);
-        var rows = Enumerable.Range(0, 23).Select(index => new BuiltInAltaCommandContributor.DeletionRow(
-            new SessionTreeForDeletion($"s{index}", index % 2 == 0 ? "p" : null, "C:/work",
-                [new($"s{index}", null, $"Session {index}" + new string('x', index == 0 ? 100 : 0), true, updated)]),
-            index % 2 == 0 ? "Project" : null, index == 1 ? 2 : 0)).ToArray();
+        // A session below can be in another project, or in the chats, than the one above it.
+        var tree = new SessionTreeForDeletion("root", "p", "C:/work",
+        [
+            new("root", null, "Session 0" + new string('x', 100), true, updated, "p"),
+            new("child", "root", "Child", true, updated, "other"),
+            new("grandchild", "child", "Grandchild", true, updated, null),
+        ]);
+        var chat = new SessionTreeForDeletion("chat", null, "C:/work", [new("chat", null, "Chat", true, updated, null)]);
+        var none = new Dictionary<string, int>();
+        var projects = new Dictionary<string, string> { ["p"] = "Project", ["other"] = "Other" };
 
-        var lines = BuiltInAltaCommandContributor.DeletionCardDetail(rows).Split('\n');
+        var lines = BuiltInAltaCommandContributor.DeletionCardDetail(
+        [
+            new(tree, new Dictionary<string, int> { ["grandchild"] = 2 }),
+            new(chat, new Dictionary<string, int> { ["chat"] = 1 }),
+        ], projects)!.Split('\n');
 
-        Assert.HasCount(BuiltInAltaCommandContributor.MaximumDeletionCardRows + 1, lines);
-        Assert.AreEqual("and 3 more", lines[^1]);
+        Assert.HasCount(4, lines, "every session it deletes, the sessions below included");
         StringAssert.StartsWith(lines[0], "\"Session 0xxx");
         StringAssert.Contains(lines[0], "…\" — project \"Project\", updated 2026-11-1");
         Assert.IsLessThan(200, lines[0].Length, "a long title is shortened");
-        StringAssert.Contains(lines[1], "\"Session 1\" — chat, updated ");
-        StringAssert.EndsWith(lines[1], ", 2 bookmarks");
+        StringAssert.StartsWith(lines[1], "  ↳ \"Child\" — project \"Other\", updated 2026-11-1", "its own project, not the one above it");
+        StringAssert.StartsWith(lines[2], "    ↳ \"Grandchild\" — chat, updated ");
+        StringAssert.EndsWith(lines[2], ", 2 bookmarks", "the bookmarks of the session they are in");
+        StringAssert.StartsWith(lines[3], "\"Chat\" — chat, updated ");
+        StringAssert.EndsWith(lines[3], ", 1 bookmark");
+
+        // More sessions than a card holds: no card, rather than one that names some of them.
+        var many = Enumerable.Range(0, 80).Select(index => new BuiltInAltaCommandContributor.DeletionRow(
+            new SessionTreeForDeletion($"s{index}", null, "C:/work", [new($"s{index}", null, $"Session {index}" + new string('x', 60), true, updated, null)]), none)).ToArray();
+        Assert.IsNull(BuiltInAltaCommandContributor.DeletionCardDetail(many, projects));
 
         // A title is cut between two characters, never in the middle of one: the review refuses half a character.
         var emoji = new BuiltInAltaCommandContributor.DeletionRow(
-            new SessionTreeForDeletion("e", null, "C:/work", [new("e", null, new string('x', 58) + "😀 and more", true, updated)]), null, 0);
-        StringAssert.StartsWith(BuiltInAltaCommandContributor.DeletionCardDetail([emoji]), "\"" + new string('x', 58) + "…\" — chat");
+            new SessionTreeForDeletion("e", null, "C:/work", [new("e", null, new string('x', 58) + "😀 and more", true, updated, null)]), none);
+        StringAssert.StartsWith(BuiltInAltaCommandContributor.DeletionCardDetail([emoji], projects), "\"" + new string('x', 58) + "…\" — chat");
+    }
+
+    [TestMethod]
+    public async Task SessionDelete_ByACallerThatIsNotTheUser_NorAnAgentOfASession_DeletesNothing()
+    {
+        await using var fixture = await SpaceResourceFixture.CreateAsync(withOwner: true).ConfigureAwait(false);
+        var caller = await fixture.CreateAsync(AltaCallerIdentity.Cli, "--global", "--space", "personal").ConfigureAwait(false);
+        var target = await fixture.CreateAsync(Agent(caller), "--global").ConfigureAwait(false);
+
+        // Nobody to ask on a card, and not the user: a session, archived or not, stays.
+        foreach (var other in new AltaCallerIdentity[]
+        {
+            new() { Kind = "mcp" },
+            new() { Kind = "automation", ScriptRunId = "run" },
+            new() { Kind = "reminder", SourceSessionId = Id(caller) },
+            new() { Kind = "plugin", PluginRuntimeKey = "other", SourceSessionId = Id(caller) },
+            new() { Kind = "agent" },
+        })
+        {
+            var refused = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(target)], caller: other).ConfigureAwait(false);
+            Assert.AreEqual(AltaExitCodes.PolicyDenied, refused.ExitCode, other.Kind + ": " + refused.Stdout + refused.Stderr);
+            StringAssert.Contains(refused.Stdout + refused.Stderr, "session.deleteNoUser", other.Kind);
+        }
+
+        Assert.IsNotNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(target), CancellationToken.None).ConfigureAwait(false));
+
+        // The user, at the command line, deletes it at once.
+        var deleted = await fixture.Dispatcher.InvokeAsync(["session", "delete", Id(target)], caller: AltaCallerIdentity.Cli).ConfigureAwait(false);
+        Assert.AreEqual(AltaExitCodes.Success, deleted.ExitCode, deleted.Stdout + deleted.Stderr);
+        Assert.IsNull(await fixture.Runtime.ResolveOwnedSessionAsync(Id(target), CancellationToken.None).ConfigureAwait(false));
     }
 
     // One session at a time: the fixture lists no sessions, which --with-children reads.

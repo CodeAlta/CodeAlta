@@ -64,7 +64,7 @@ public sealed partial class SessionRuntimeService
                 var archived = metadata.ViewState is { } state
                     ? state.Archived
                     : (await _sessionViewCatalog.JournalStore.ReadLatestStateAsync(metadata.SessionId, metadata.CreatedAt, cancellationToken).ConfigureAwait(false))?.Archived == true;
-                return new(metadata.SessionId, parent, title, archived, metadata.UpdatedAt);
+                return new(metadata.SessionId, parent, title, archived, metadata.UpdatedAt, recovered?.ProjectRef);
             }
 
             var members = new List<SessionTreeMember> { await MemberAsync(root, null).ConfigureAwait(false) };
