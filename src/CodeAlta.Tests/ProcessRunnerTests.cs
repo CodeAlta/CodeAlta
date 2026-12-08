@@ -1,0 +1,142 @@
+using System.Diagnostics;
+using CodeAlta.Core.Processes;
+
+namespace CodeAlta.Tests;
+
+/// <summary>Real commands of the system shell (<c>cmd</c> on Windows, <c>sh</c> elsewhere) and <c>sort</c>, which both have.</summary>
+[TestClass]
+public sealed class ProcessRunnerTests
+{
+    // Longer than the buffer of a pipe: a command that writes it waits until it is read.
+    private const int Lines = 5000;
+    private const string Line = "0123456789012345678901234567890123456789012345678";
+
+    [TestMethod]
+    public async Task Run_ReturnsTheExitCodeAndTheTextOfBothOutputs()
+    {
+        var result = await ProcessRunner.RunAsync(Shell("echo written& echo failed 1>&2& exit /b 3", "echo written; echo failed 1>&2; exit 3"), TestTime.Seconds(30), default);
+
+        Assert.AreEqual(ProcessRunStatus.Exited, result.Status);
+        Assert.AreEqual(3, result.ExitCode);
+        Assert.IsFalse(result.Succeeded);
+        Assert.AreEqual("written", result.StandardOutput.Trim());
+        Assert.AreEqual("failed", result.StandardError.Trim());
+        Assert.IsNull(result.StartFailure);
+    }
+
+    [TestMethod]
+    public async Task Run_GivesACommandNothingToRead()
+    {
+        // `sort` reads its input to the end: with the input of this process it would wait for it.
+        var result = await ProcessRunner.RunAsync(new ProcessStartInfo("sort"), TestTime.Seconds(30), default);
+
+        Assert.IsTrue(result.Succeeded, result.StandardError);
+        Assert.AreEqual(string.Empty, result.StandardOutput);
+    }
+
+    [TestMethod]
+    public async Task Run_WritesTheInputAndClosesIt()
+    {
+        var result = await ProcessRunner.RunAsync(new ProcessStartInfo("sort"), TestTime.Seconds(30), "second\nfirst\n", default);
+
+        Assert.IsTrue(result.Succeeded, result.StandardError);
+        CollectionAssert.AreEqual(new[] { "first", "second" }, result.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    [TestMethod]
+    public async Task Run_ReadsBothOutputsTogether()
+    {
+        // The error output is filled first: read after the output, the command would wait forever on it.
+        var result = await ProcessRunner.RunAsync(
+            Shell($"(for /L %i in (1,1,{Lines}) do @echo {Line} 1>&2) & (for /L %i in (1,1,{Lines}) do @echo {Line})",
+                $"i=0; while [ $i -lt {Lines} ]; do echo {Line} 1>&2; i=$((i+1)); done; i=0; while [ $i -lt {Lines} ]; do echo {Line}; i=$((i+1)); done"),
+            TestTime.Seconds(60), default);
+
+        Assert.IsTrue(result.Succeeded);
+        Assert.AreEqual(Lines, result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.AreEqual(Lines, result.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+    }
+
+    [TestMethod]
+    public async Task Run_GivesWhatTheReaderMakesOfTheOutputs()
+    {
+        var result = await ProcessRunner.RunAsync(Shell("echo written", "echo written"), TestTime.Seconds(30), input: null,
+            static async (process, token) => (await process.ReadAllBytesAsync(token)).StandardOutput.Length, default);
+
+        Assert.IsTrue(result.Succeeded);
+        Assert.IsGreaterThanOrEqualTo("written".Length + 1, result.Output);
+    }
+
+    [TestMethod]
+    public async Task Run_SaysThatAProgramDidNotStart()
+    {
+        var result = await ProcessRunner.RunAsync(new ProcessStartInfo("codealta-no-such-program"), TestTime.Seconds(30), default);
+
+        Assert.AreEqual(ProcessRunStatus.NotStarted, result.Status);
+        Assert.AreEqual(-1, result.ExitCode);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(result.StartFailure));
+        Assert.AreEqual(string.Empty, result.StandardOutput);
+    }
+
+    [TestMethod]
+    public async Task Run_EndsACommandWhoseTimeRanOut_WithWhatItStarted_AndKeepsWhatItWrote()
+    {
+        // The program the shell starts holds the output of the shell: it is read to its end only once that program ended too.
+        var run = ProcessRunner.RunAsync(Shell("echo before& ping -n 600 127.0.0.1", "echo before; sleep 600"), TestTime.Seconds(2), default);
+
+        var result = await run.WithinAsync(TestTime.Seconds(30));
+
+        Assert.AreEqual(ProcessRunStatus.TimedOut, result.Status);
+        Assert.AreEqual(-1, result.ExitCode);
+        StringAssert.StartsWith(result.StandardOutput, "before");
+    }
+
+    [TestMethod]
+    public async Task Run_EndsACanceledCommandAndThrows()
+    {
+        using var cancel = new CancellationTokenSource();
+        // The reader is called once the command started: the cancellation finds it running.
+        var run = ProcessRunner.RunAsync(Shell("ping -n 600 127.0.0.1", "sleep 600"), Timeout.InfiniteTimeSpan, input: null, async (process, token) =>
+        {
+            cancel.Cancel();
+            return await process.ReadAllTextAsync(token);
+        }, cancel.Token);
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => run.WithinAsync(TestTime.Seconds(30)));
+    }
+
+    [TestMethod]
+    [DoNotParallelize] // It counts the handles of the process, which every test running meanwhile changes.
+    public async Task Run_LeavesNoHandleOpen()
+    {
+        // The status of each project runs git again and again for as long as the application runs: two pipes left
+        // open by each command were tens of thousands of handles in a day.
+        static Task<ProcessRunResult> Run() => ProcessRunner.RunAsync(Shell("echo written& echo failed 1>&2", "echo written; echo failed 1>&2"), TestTime.Seconds(30), default);
+        await Run(); // What the first run loads stays open.
+
+        const int runs = 40;
+        var before = OpenHandles();
+        for (var run = 0; run < runs; run++) Assert.IsTrue((await Run()).Succeeded);
+
+        // A pipe that was read asynchronously and that nothing closed is never released, a collection included, so one
+        // takes nothing away from a leak; the thread pool only moves the count by a few.
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        Assert.IsLessThan(runs / 2, OpenHandles() - before, $"Handles left open by {runs} commands.");
+    }
+
+    private static ProcessStartInfo Shell(string windows, string unix)
+    {
+        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh");
+        foreach (var argument in OperatingSystem.IsWindows() ? (ReadOnlySpan<string>)["/d", "/c", windows] : ["-c", unix]) start.ArgumentList.Add(argument);
+        return start;
+    }
+
+    // The handles (Windows) or file descriptors (elsewhere) this process holds.
+    private static int OpenHandles()
+    {
+        if (!OperatingSystem.IsWindows()) return Directory.GetFileSystemEntries(OperatingSystem.IsLinux() ? "/proc/self/fd" : "/dev/fd").Length;
+        using var process = Process.GetCurrentProcess();
+        return process.HandleCount;
+    }
+}

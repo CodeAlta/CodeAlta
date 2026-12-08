@@ -71,6 +71,96 @@ public sealed class ArchitectureGuardrailTests
         Assert.IsEmpty(offenders, "These files call a turn executor directly, outside the boundary of confidential sessions: " + string.Join(", ", offenders));
     }
 
+    // The files that still start a process by themselves. Each one moves to CodeAlta.Core/Processes (ProcessRunner for a
+    // command whose result is waited for) and leaves this list, which only shrinks: nothing is added to it.
+    private static readonly string[] ProcessStartsNotYetMoved =
+    [
+        "CodeAlta.Acp/AcpInstaller.cs",
+        "CodeAlta.Acp/AcpProcess.cs",
+        "CodeAlta.Agent.Claude/ClaudeCodeCliVersion.cs",
+        "CodeAlta.Agent.Claude/ClaudeCodeCloud.cs",
+        "CodeAlta.Agent.Claude/ClaudeCodeTransport.cs",
+        "CodeAlta.Agent.OpenAI/Codex/CodexAccountUsage.cs",
+        "CodeAlta.Agent/AntigravityAccountUsage.cs",
+        "CodeAlta.Agent/Runtime/Tools/AgentBuiltInToolFactory.cs",
+        "CodeAlta.Artifacts/ArtifactBrowserServer.cs",
+        "CodeAlta.Browser/Launch/BrowserProcess.cs",
+        "CodeAlta.Catalog/Bootstrap/GitService.cs",
+        "CodeAlta.Catalog/Secrets/MasterKeySecretProtector.cs",
+        "CodeAlta.Catalog/Worktrees/GitWorktreeService.cs",
+        "CodeAlta.CodexAppServer.Generator/CodexSchemaSource.cs",
+        "CodeAlta.CodexAppServer/CodexAppServerProcess.cs",
+        "CodeAlta.Core/Power/SleepAssertion.cs",
+        "CodeAlta.Credentials/VaultCommandRunner.cs",
+        "CodeAlta.Fleet.Update/Service/ServiceEnvironment.cs",
+        "CodeAlta.Fleet.Update/UpdateProcesses.cs",
+        "CodeAlta.ModelServers/Hardware/HardwareProbe.cs",
+        "CodeAlta.ModelServers/LlamaCpp/LlamaBuilds.cs",
+        "CodeAlta.ModelServers/Servers/ServerSupervisor.cs",
+        "CodeAlta.NativeEngines/WorkerProcess.cs",
+        "CodeAlta.Node/NodeProviderCommands.cs",
+        "CodeAlta.Node/NodeSignIns.Cli.cs",
+        "CodeAlta.Orchestration/Jobs/ShellCommandProcess.cs",
+        "CodeAlta.Orchestration/Runtime/AdaptiveTurnCoordinator.cs",
+        "CodeAlta.Orchestration/Runtime/AttachedDocumentConverter.cs",
+        "CodeAlta.Plugin.ArtifactDrives/ArtifactDrivesPlugin.cs",
+        "CodeAlta.Plugin.Browser/PortOwners.cs",
+        "CodeAlta.Plugin.Git/GitCommandLine.cs",
+        "CodeAlta.Plugin.Jira/JiraCli.cs",
+        "CodeAlta.Plugin.Mcp/McpOAuthOptions.cs",
+        "CodeAlta.Plugins/PluginBuildService.cs",
+        "CodeAlta.Plugins/PrivateNetworks/DevTunnelNetwork.cs",
+        "CodeAlta.Plugins/PrivateNetworks/PrivateNetworkCommandLine.cs",
+        "CodeAlta.Sandbox/Mxc/LinuxNetworkNamespaces.cs",
+        "CodeAlta.Sandbox/Worker/SandboxWorker.cs",
+        "CodeAlta.Server/Hosting/ServerDevTunnel.cs",
+        "CodeAlta.Tui/App/ProviderFrontendCoordinator.cs",
+        "CodeAlta.Tui/Plugins/Git/GitIssuePromptAttachment.cs",
+        "CodeAlta.Tui/Plugins/Mcp/McpServersDialog.cs",
+        "CodeAlta.Tui/Views/AboutDialog.cs",
+        "CodeAlta.Tui/Views/CodeAltaUpdateVisualFactory.cs",
+        "CodeAlta.Tui/Views/ModelProvidersDialog.cs",
+        "CodeAlta/Desktop/DesktopFileTrash.cs",
+        "CodeAlta/Desktop/DesktopLinkOpener.cs",
+        "CodeAlta/Desktop/DesktopLinks.cs",
+        "CodeAlta/Desktop/DesktopMacBundle.cs",
+        "CodeAlta/Desktop/DesktopStartupFailure.cs",
+        "CodeAlta/Desktop/DesktopTerminalStart.cs",
+        "CodeAlta/Desktop/DesktopUpdateInstaller.cs",
+        "CodeAlta/Desktop/ExternalEditors.cs",
+        "CodeAlta/Desktop/Fleet/MachineSetup/LocalServerSetup.cs",
+        "CodeAlta/Desktop/Fleet/MachineSetup/SshRunner.cs",
+        "CodeAlta/Desktop/Fleet/PersonName.cs",
+        "CodeAlta/Desktop/Rpc/AppUpdateRpc.cs",
+        "CodeAlta/Desktop/Rpc/ProjectGitRpc.cs",
+        "CodeAlta/Desktop/Rpc/ProviderLoginRpc.cs",
+        "CodeAlta/Desktop/Spaces/SpaceIdentityChecks.cs",
+    ];
+
+    [TestMethod]
+    public void Processes_AreStartedByTheSharedCodeAlone()
+    {
+        // A process started by hand leaves its outputs open: disposing it does not close an output its owner read, and
+        // .NET 11.0 never releases the pipe of an output read asynchronously. CodeAlta.Core/Processes closes them.
+        var sourceRoot = GetSourceRoot();
+        var start = new Regex(@"\bnew Process\b(?!StartInfo)|\bProcess\.Start\(|\bSafeProcessHandle\.Start\(|\bRedirectStandard(Output|Error|Input)\s*=", RegexOptions.CultureInvariant);
+        var starters = Directory.EnumerateFiles(sourceRoot, "*.cs", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(sourceRoot, path).Replace('\\', '/'))
+            .Where(static path => !path.Contains("/bin/", StringComparison.Ordinal) && !path.Contains("/obj/", StringComparison.Ordinal) && !path.Contains("/node_modules/", StringComparison.Ordinal))
+            .Where(static path => !path.Split('/')[0].EndsWith(".Tests", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Benchmarks/", StringComparison.Ordinal)
+                && !path.StartsWith("CodeAlta.Evals/", StringComparison.Ordinal) && !path.StartsWith("TestSupport/", StringComparison.Ordinal)
+                && !path.StartsWith("prototypes/", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Tests.", StringComparison.Ordinal))
+            // The scripts of a skill are programs of their own, which reference nothing of CodeAlta.
+            .Where(static path => !path.StartsWith("CodeAlta.Core/Processes/", StringComparison.Ordinal) && !path.StartsWith("CodeAlta.Catalog/BuiltinSkills/", StringComparison.Ordinal))
+            .Where(path => start.IsMatch(File.ReadAllText(Path.Combine(sourceRoot, path))))
+            .ToArray();
+
+        var added = starters.Except(ProcessStartsNotYetMoved, StringComparer.Ordinal).ToArray();
+        Assert.IsEmpty(added, "These files start a process by themselves; start it through CodeAlta.Core/Processes: " + string.Join(", ", added));
+        var moved = ProcessStartsNotYetMoved.Except(starters, StringComparer.Ordinal).ToArray();
+        Assert.IsEmpty(moved, "These files start no process by themselves any more; remove them from the list: " + string.Join(", ", moved));
+    }
+
     [TestMethod]
     public void CodeAltaSource_DoesNotUseStaticMutableData()
     {
