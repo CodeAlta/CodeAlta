@@ -62,10 +62,34 @@ public sealed class ProcessRunnerTests
     }
 
     [TestMethod]
-    public async Task Run_RejectsANegativeTimeout()
+    public async Task Run_RejectsANegativeOrOversizedTimeout()
     {
         await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(
             () => ProcessRunner.RunAsync(new ProcessStartInfo("sort"), TimeSpan.FromSeconds(-2), default));
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(
+            () => ProcessRunner.RunAsync(Shell("ping -n 600 127.0.0.1", "sleep 600"), TimeSpan.FromDays(60), default));
+    }
+
+    [TestMethod]
+    public async Task Run_StopsVerboseCommandWhenTheReaderFaults()
+    {
+        // A verbose child that would block on a full pipe if left running when the reader faults with no timeout.
+        var command = Shell(
+            $"for /L %i in (1,1,{Lines}) do @echo {Line}",
+            $"i=0; while [ $i -lt {Lines} ]; do echo {Line}; i=$((i+1)); done");
+
+        var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => ProcessRunner.RunAsync<string>(
+            command,
+            Timeout.InfiniteTimeSpan,
+            input: null,
+            read: async (process, token) =>
+            {
+                _ = await process.StandardOutput.ReadLineAsync(token);
+                throw new InvalidOperationException("reader failed");
+            },
+            default).WithinAsync(TestTime.Seconds(30)));
+
+        Assert.AreEqual("reader failed", error.Message);
     }
 
     [TestMethod]

@@ -32,7 +32,7 @@ public enum ChildProcessStreams
 /// The process inherits no handle of this one but its standard ones. Each of its streams is read or written by its
 /// owner, is nothing (an input that ends at once, an output that is dropped), or is the one of this process. Disposing
 /// it closes the streams its owner read or wrote, which disposing a <see cref="System.Diagnostics.Process"/> does not,
-/// and releases the process; it does not end it: <see cref="StopAsync"/> does.
+/// and releases the process; it does not end it: <see cref="StopAsync(TimeSpan, TimeSpan)"/> does.
 /// </remarks>
 public sealed class ChildProcess : IDisposable
 {
@@ -195,16 +195,34 @@ public sealed class ChildProcess : IDisposable
     /// <param name="grace">How long the process may take to end by itself.</param>
     /// <param name="patience">How long to wait for it to be gone once it was ended.</param>
     /// <returns>Whether the process ended; false when it is still there after <paramref name="patience"/>.</returns>
-    public async Task<bool> StopAsync(TimeSpan grace, TimeSpan patience)
-        => await EndsWithinAsync(grace).ConfigureAwait(false) || await KillAsync(patience).ConfigureAwait(false);
+    public Task<bool> StopAsync(TimeSpan grace, TimeSpan patience) => StopAsync(grace, patience, CancellationToken.None);
+
+    /// <summary>
+    /// Ends the process: waits for it to end by itself, then ends it with the processes it started and waits for it to
+    /// be gone. It is not disposed.
+    /// </summary>
+    /// <param name="grace">How long the process may take to end by itself.</param>
+    /// <param name="patience">How long to wait for it to be gone once it was ended.</param>
+    /// <param name="cancellationToken">Ends the wait, not the process.</param>
+    /// <returns>Whether the process ended; false when it is still there after <paramref name="patience"/>.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    public async Task<bool> StopAsync(TimeSpan grace, TimeSpan patience, CancellationToken cancellationToken)
+        => await EndsWithinAsync(grace, cancellationToken).ConfigureAwait(false) || await KillAsync(patience, cancellationToken).ConfigureAwait(false);
 
     /// <summary>Ends the process at once with the processes it started, and waits for it to be gone. It is not disposed.</summary>
     /// <param name="patience">How long to wait for it to be gone.</param>
     /// <returns>Whether the process ended; false when it is still there after <paramref name="patience"/>.</returns>
-    public Task<bool> KillAsync(TimeSpan patience)
+    public Task<bool> KillAsync(TimeSpan patience) => KillAsync(patience, CancellationToken.None);
+
+    /// <summary>Ends the process at once with the processes it started, and waits for it to be gone. It is not disposed.</summary>
+    /// <param name="patience">How long to wait for it to be gone.</param>
+    /// <param name="cancellationToken">Ends the wait, not the process.</param>
+    /// <returns>Whether the process ended; false when it is still there after <paramref name="patience"/>.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    public Task<bool> KillAsync(TimeSpan patience, CancellationToken cancellationToken)
     {
         Kill();
-        return EndsWithinAsync(patience);
+        return EndsWithinAsync(patience, cancellationToken);
     }
 
     /// <summary>Waits for the end of the process.</summary>
@@ -242,17 +260,19 @@ public sealed class ChildProcess : IDisposable
         }
     }
 
-    private async Task<bool> EndsWithinAsync(TimeSpan time)
+    private async Task<bool> EndsWithinAsync(TimeSpan time, CancellationToken cancellationToken)
     {
         if (HasExited) return true;
+        cancellationToken.ThrowIfCancellationRequested();
         if (time <= TimeSpan.Zero) return false;
         try
         {
-            using var limit = new CancellationTokenSource(time);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(time);
             await Process.SafeHandle.WaitForExitAsync(limit.Token).ConfigureAwait(false);
             return true;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return false;
         }

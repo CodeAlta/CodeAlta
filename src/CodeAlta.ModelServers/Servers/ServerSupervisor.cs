@@ -310,6 +310,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
             client = _client;
         }
 
+        var exited = true;
         if (process is not null)
         {
             // llama.cpp only handles Ctrl+C on Windows: unloading first lets the model processes end cleanly.
@@ -319,10 +320,10 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                     await client.UnloadAsync(RouterName(model.Model), cancellationToken).ConfigureAwait(false);
             }
 
-            await process.KillAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+            exited = await process.KillAsync(TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);
         }
 
-        DeleteRun();
+        if (exited) DeleteRun();
         lock (_gate)
         {
             _process?.Dispose();

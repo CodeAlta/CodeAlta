@@ -104,15 +104,37 @@ internal sealed partial class NodeSignIns
         {
             if (StartInfo(target.Check, target.Environment) is not { } start) return (FleetMachineSignInStates.Unknown, null);
             // A check that hangs is ended with what it started: a list read again does not leave one more behind.
-            var run = await ProcessRunner.RunAsync(start, CheckTimeout, cancellationToken).ConfigureAwait(false);
+            var run = await ProcessRunner.RunAsync(start, CheckTimeout, input: null, ReadCheckOutputAsync, cancellationToken).ConfigureAwait(false);
             if (run.Status != ProcessRunStatus.Exited) return (FleetMachineSignInStates.Unknown, null);
             if (run.ExitCode != 0) return (FleetMachineSignInStates.SignedOut, null);
-            var account = target.Key == GitHubKey && GitHubAccountPattern().Match(run.StandardOutput + run.StandardError) is { Success: true } match ? match.Groups["account"].Value : null;
+            var account = target.Key == GitHubKey && GitHubAccountPattern().Match(run.Output ?? string.Empty) is { Success: true } match ? match.Groups["account"].Value : null;
             return (FleetMachineSignInStates.SignedIn, account);
         }
         catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException or IOException or NotSupportedException)
         {
             return (FleetMachineSignInStates.Unknown, null);
+        }
+    }
+
+    // Drains both outputs concurrently while retaining at most MaxOutput characters combined.
+    private static async Task<string> ReadCheckOutputAsync(ChildProcess process, CancellationToken cancellationToken)
+    {
+        var text = new StringBuilder();
+        await Task.WhenAll(
+            ReadBoundedAsync(process.StandardOutput, text, cancellationToken),
+            ReadBoundedAsync(process.StandardError, text, cancellationToken)).ConfigureAwait(false);
+        lock (text) return text.ToString();
+    }
+
+    private static async Task ReadBoundedAsync(StreamReader reader, StringBuilder text, CancellationToken cancellationToken)
+    {
+        var buffer = new char[4096];
+        while (await reader.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) is var read and > 0)
+        {
+            lock (text)
+            {
+                if (text.Length < MaxOutput) text.Append(buffer, 0, Math.Min(read, MaxOutput - text.Length));
+            }
         }
     }
 

@@ -115,6 +115,21 @@ public sealed class ChildProcessTests
     }
 
     [TestMethod]
+    public async Task Stop_HonorsCallerCancellation()
+    {
+        using var staying = ChildProcess.Start(Shell("ping -n 600 127.0.0.1", "sleep 600"), ChildProcessStreams.None, ChildProcessStreams.All);
+        try
+        {
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+            await Assert.ThrowsAsync<OperationCanceledException>(() => staying.StopAsync(TestTime.Seconds(30), TestTime.Seconds(30), cancel.Token).WithinAsync(TestTime.Seconds(10)));
+        }
+        finally
+        {
+            Assert.IsTrue(await staying.KillAsync(TestTime.Seconds(30)));
+        }
+    }
+
+    [TestMethod]
     public void Attach_TakesAProcessThatAlreadyRuns()
     {
         using var process = ChildProcess.Attach(Process.GetCurrentProcess());

@@ -144,15 +144,15 @@ public static class ProcessRunner
     {
         ArgumentNullException.ThrowIfNull(startInfo);
         ArgumentNullException.ThrowIfNull(read);
-        if (timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan) throw new ArgumentOutOfRangeException(nameof(timeout));
         cancellationToken.ThrowIfCancellationRequested();
+        // Configure the timeout before launching so an invalid or oversized value never starts a process.
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (timeout != Timeout.InfiniteTimeSpan) stop.CancelAfter(timeout);
         if (Start(startInfo, writeInput is not null, out var failure) is not { } process) return new(ProcessRunStatus.NotStarted, -1, default, failure);
         // Disposing it closes the outputs that were read: .NET 11.0 never releases their pipes by itself, garbage
         // collection included (Process.RunAndCaptureTextAsync leaves them open too).
         using (process)
         {
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            if (timeout != Timeout.InfiniteTimeSpan) stop.CancelAfter(timeout);
             using var reading = new CancellationTokenSource();
             Task<T>? output = null;
             // Known to have ended: asking the process again costs a call to the system for each command.
@@ -164,8 +164,22 @@ public static class ProcessRunner
                 // an output it holds, ends only with it.
                 using var kill = stop.Token.UnsafeRegister(static state => ((ChildProcess)state!).Kill(), process);
                 output = read(process, reading.Token);
-                if (writeInput is not null) await WriteInputAsync(process, writeInput, stop.Token).ConfigureAwait(false);
-                var exitCode = await process.WaitForExitAsync(stop.Token).ConfigureAwait(false);
+                var work = writeInput is null
+                    ? process.WaitForExitAsync(stop.Token)
+                    : WriteAndWaitAsync(process, writeInput, stop.Token);
+                // Watch reader failure alongside the child: a reader that faults stops draining the pipes, which can
+                // otherwise block a verbose child forever when there is no timeout.
+                var first = await Task.WhenAny(work, output).ConfigureAwait(false);
+                if (first == output && !output.IsCompletedSuccessfully && !stop.IsCancellationRequested)
+                {
+                    process.Kill();
+                    readingEnded = true;
+                    try { await work.WaitAsync(OutputGrace).ConfigureAwait(false); }
+                    catch (Exception) { }
+                    await output.ConfigureAwait(false);
+                }
+
+                var exitCode = await work.ConfigureAwait(false);
                 ended = true;
                 var value = await output.WaitAsync(stop.Token).ConfigureAwait(false);
                 readingEnded = true;
@@ -176,7 +190,7 @@ public static class ProcessRunner
                 process.Kill();
                 // What a command wrote before its time ran out still says why; a canceled caller wants nothing of it.
                 readingEnded = true;
-                var written = await EndReadingAsync(output, reading, cancellationToken.IsCancellationRequested ? TimeSpan.Zero : OutputGrace).ConfigureAwait(false);
+                var written = await EndReadingAsync(process, output, reading, cancellationToken.IsCancellationRequested ? TimeSpan.Zero : OutputGrace).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 return new(ProcessRunStatus.TimedOut, -1, written, null);
             }
@@ -186,7 +200,7 @@ public static class ProcessRunner
                 if (output is not null && !readingEnded)
                 {
                     if (output.IsCompleted) _ = output.Exception;
-                    else await EndReadingAsync(output, reading, TimeSpan.Zero).ConfigureAwait(false);
+                    else await EndReadingAsync(process, output, reading, TimeSpan.Zero).ConfigureAwait(false);
                 }
             }
         }
@@ -211,7 +225,7 @@ public static class ProcessRunner
         }
     }
 
-    private static async Task WriteInputAsync(ChildProcess process, Func<StreamWriter, CancellationToken, Task> write, CancellationToken cancellationToken)
+    private static async Task<int> WriteAndWaitAsync(ChildProcess process, Func<StreamWriter, CancellationToken, Task> write, CancellationToken cancellationToken)
     {
         try
         {
@@ -225,10 +239,12 @@ public static class ProcessRunner
         {
             process.CloseInput();
         }
+
+        return await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     // What the reader gives within a while; then it is stopped, and what it gives or throws is dropped.
-    private static async Task<T?> EndReadingAsync<T>(Task<T> output, CancellationTokenSource reading, TimeSpan patience)
+    private static async Task<T?> EndReadingAsync<T>(ChildProcess process, Task<T> output, CancellationTokenSource reading, TimeSpan patience)
     {
         try
         {
@@ -246,9 +262,31 @@ public static class ProcessRunner
         {
             reading.Cancel();
             await output.WaitAsync(OutputGrace).ConfigureAwait(false);
+            return default;
+        }
+        catch (TimeoutException)
+        {
         }
         catch (Exception)
         {
+            return default;
+        }
+
+        // A reader that ignored cancellation may still be blocked on a pipe: closing the streams unblocks it before
+        // returning ownership to the caller.
+        process.Dispose();
+        try
+        {
+            await output.WaitAsync(OutputGrace).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
+
+        if (!output.IsCompleted)
+        {
+            _ = output.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
 
         return default;
