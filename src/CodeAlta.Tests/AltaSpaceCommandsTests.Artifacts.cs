@@ -52,7 +52,7 @@ public sealed partial class AltaSpaceCommandsTests
     private const string PageInput = """{ "format": "html", "content": "<!doctype html><title>Q4</title><h1>Q4</h1>" }""";
 
     [TestMethod]
-    public async Task Artifact_CommandsExistWhereTheServiceIs_AndASandboxGetsNone()
+    public async Task Artifact_CommandsExistWhereTheServiceIs_AndASandboxGetsOnlyTheOneThatShows()
     {
         using var fixture = await Fixture.CreateAsync(artifacts: true);
         var tools = (await fixture.RunAsync("tool", "list")).Stdout;
@@ -60,8 +60,9 @@ public sealed partial class AltaSpaceCommandsTests
         {
             Assert.IsTrue((await fixture.RunAsync(["artifact", .. leaf, "--help"])).IsHelp, string.Join(' ', leaf));
             StringAssert.Contains(tools, $"artifact {string.Join(' ', leaf)}");
-            // Outside the sandbox of a session, with the rights of the user: a sandboxed session runs none of them yet.
-            Assert.IsFalse(AltaSandboxGate.Allows($"alta artifact {string.Join(' ', leaf)}"), string.Join(' ', leaf));
+            // Outside the sandbox of a session, with the rights of the user: a sandboxed session runs none of them yet, but
+            // `open`, which keeps it to the folder it works in and to the preview of its session.
+            Assert.AreEqual(leaf is ["open"], AltaSandboxGate.Allows($"alta artifact {string.Join(' ', leaf)}"), string.Join(' ', leaf));
         }
 
         Assert.IsTrue(AltaCommandRegistryOptions.CliBuiltInRoots.Contains("artifact"));
@@ -620,6 +621,197 @@ public sealed partial class AltaSpaceCommandsTests
         using var headless = await Fixture.CreateAsync(artifacts: true, window: false);
         Assert.IsFalse((await headless.RunAsync("tool", "list")).Stdout.Contains("artifact open", StringComparison.Ordinal));
         Assert.IsTrue((await headless.RunAsync("tool", "list")).Stdout.Contains("artifact show", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task Artifact_AWebApp_IsShownFromTheServerOfAJobOfItsSession_AndFromNothingElse()
+    {
+        var token = TestContext.CancellationToken;
+        using var node = await Fixture.CreateAsync(artifacts: true, window: false, previews: true, jobs: true);
+        var contoso = await node.AddProjectAsync("contoso");
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+        var port = FreeLoopbackPort();
+        // The server of the session: a program its background job runs, which listens on the loopback.
+        var listen = OperatingSystem.IsWindows()
+            ? $"$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, {port}); $l.Start(); Start-Sleep -Seconds 300"
+            : $"python3 -c \"import socket, time; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', {port})); s.listen(5); time.sleep(300)\"";
+        var job = node.Jobs!.Start(new CodeAlta.Orchestration.Jobs.SessionJobRequest { SessionId = "session-1", Command = listen, Folder = contoso.ProjectPath }).Job!;
+        // Another program of this computer that listens: no job of the session started it.
+        using var other = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        other.Start();
+        var otherPort = ((System.Net.IPEndPoint)other.LocalEndpoint).Port;
+        try
+        {
+            var deadline = DateTime.UtcNow + TestTime.Seconds(30);
+            while ((await CodeAlta.Core.Processes.PortListeners.ListAsync(port, token)).Count == 0)
+            {
+                if (node.Jobs.Get(job.Id)?.State != CodeAlta.Orchestration.Jobs.SessionJobState.Running)
+                    Assert.Inconclusive("The listener of the test did not start here: " + node.Jobs.ReadOutput(job.Id)?.Text);
+                if (DateTime.UtcNow > deadline) Assert.Inconclusive("This computer does not tell who listens on a port (lsof or netstat).");
+                await Task.Delay(100, token);
+            }
+
+            var opened = node.Single(await node.OkAsync(["artifact", "open", $"http://localhost:{port}/admin?tab=2#top"], caller: session), "alta.artifact.opened");
+            var kept = node.Previews!.Of("session-1").Single();
+            Assert.AreEqual(("preview", kept.Id, job.Id, $"http://localhost:{port}/admin?tab=2"),
+                (opened.GetProperty("shownIn").GetString(), opened.GetProperty("preview").GetString(), opened.GetProperty("job").GetString(), opened.GetProperty("address").GetString()));
+            Assert.AreEqual(new CodeAlta.Artifacts.SessionWebApp("http", "localhost", port, "/admin?tab=2", job.Id), kept.WebApp);
+            Assert.AreEqual(($"localhost:{port}/admin?tab=2", "", false), (kept.Title, kept.Folder, kept.IsStillThere()));
+            // Shown again at another page, it is the same preview: a page opened elsewhere goes on.
+            var again = node.Single(await node.OkAsync(["artifact", "open", $"http://localhost:{port}/"], caller: session), "alta.artifact.opened");
+            Assert.AreEqual(kept.Id, again.GetProperty("preview").GetString());
+            Assert.AreEqual(($"localhost:{port}", "/"), (node.Previews.Of("session-1").Single().Title, node.Previews.Of("session-1").Single().WebApp!.Entry));
+
+            // What no job of the session serves is not shown: a program of the computer, the server of another session,
+            // a port nothing listens on.
+            foreach (var (address, caller) in new[]
+            {
+                ($"http://localhost:{otherPort}/", session),
+                ($"http://localhost:{port}/", new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = contoso.Id }),
+                ($"http://localhost:{FreeLoopbackPort()}/", session),
+            })
+            {
+                await node.FailsWithAsync(AltaExitCodes.NotFound, "preview.noJob", ["artifact", "open", address], caller: caller);
+            }
+
+            // Only the loopback of this computer, by an address without a user.
+            foreach (var address in new[] { "http://example.com/", "https://192.168.1.20:5173/", $"http://user:secret@localhost:{port}/" })
+                await node.FailsWithAsync(AltaExitCodes.Usage, "preview.notLoopback", ["artifact", "open", address], caller: session);
+            // A preview belongs to a session: a command no session calls shows no web app.
+            await node.FailsAsync(AltaExitCodes.ServiceUnavailable, "view.unavailable", "artifact", "open", $"http://localhost:{port}/");
+            Assert.AreEqual(1, node.Previews.Of("session-1").Count);
+
+            // A sandboxed session shows none, on any system.
+            using var sandboxed = await Fixture.CreateAsync(artifacts: true, window: false, previews: true, jobs: true, sandboxed: true);
+            var refused = await sandboxed.FailsWithAsync(AltaExitCodes.PolicyDenied, "sandbox.refused", ["artifact", "open", $"http://localhost:{port}/"], caller: session);
+            StringAssert.Contains(refused.GetProperty("message").GetString(), "without a sandbox");
+            await sandboxed.Jobs!.DisposeAsync();
+        }
+        finally
+        {
+            await node.Jobs.CancelAsync(job.Id, cancellationToken: CancellationToken.None);
+            await node.Jobs.DisposeAsync();
+        }
+    }
+
+    public TestContext TestContext { get; set; } = null!;
+
+    private static int FreeLoopbackPort()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    [TestMethod]
+    public async Task Artifact_WhatASessionShows_IsKeptAsItsPreview_ForWhoFollowsItFromAnotherComputer()
+    {
+        // A machine with neither a window nor a browser: the preview of the session is how the artifact is shown.
+        using var node = await Fixture.CreateAsync(artifacts: true, window: false, previews: true);
+        var contoso = await node.AddProjectAsync("contoso");
+        var folder = node.Single(await node.OkAsync(["artifact", "create", "report", "--type", "page", "--project", contoso.Slug, "--title", "Q4 report", "--stdin"], stdin: PageInput),
+            "alta.artifact.created").GetProperty("path").GetString()!;
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+
+        var opened = node.Single(await node.OkAsync(["artifact", "open", "report"], caller: session), "alta.artifact.opened");
+        var kept = node.Previews!.Of("session-1").Single();
+        Assert.AreEqual(("preview", kept.Id), (opened.GetProperty("shownIn").GetString(), opened.GetProperty("preview").GetString()));
+        Assert.AreEqual((Path.GetFullPath(folder), null, "Q4 report"), (kept.Folder, kept.Document, kept.Title));
+        // Shown again, it is the same preview: a page opened elsewhere goes on.
+        Assert.AreEqual(kept.Id, node.Single(await node.OkAsync(["artifact", "open", "report"], caller: session), "alta.artifact.opened").GetProperty("preview").GetString());
+
+        // A plain HTML file of a project is kept as the page it is.
+        var plain = Path.Combine(contoso.ProjectPath, "notes.html");
+        File.WriteAllText(plain, "<h1>Notes</h1>");
+        var file = node.Single(await node.OkAsync(["artifact", "open", plain], caller: session), "alta.artifact.opened");
+        Assert.AreEqual("preview", file.GetProperty("shownIn").GetString());
+        var page = node.Previews.Find(file.GetProperty("preview").GetString())!;
+        Assert.AreEqual((Path.GetFullPath(contoso.ProjectPath), "notes.html", "notes.html"), (page.Folder, page.Document, page.Title));
+        // It is called by its path in the project: two pages of the same name in different folders are told apart.
+        var nested = Path.Combine(Directory.CreateDirectory(Path.Combine(contoso.ProjectPath, "mockups", "home")).FullName, "index.html");
+        File.WriteAllText(nested, "<h1>Home</h1>");
+        var deeper = node.Single(await node.OkAsync(["artifact", "open", nested], caller: session), "alta.artifact.opened");
+        Assert.AreEqual("mockups/home/index.html", node.Previews.Find(deeper.GetProperty("preview").GetString())!.Title);
+
+        // A preview belongs to a session: a command no session calls shows nothing on such a machine.
+        await node.FailsAsync(AltaExitCodes.ServiceUnavailable, "view.unavailable", "artifact", "open", "report");
+        // A copy that came from outside the projects is not given to a browser of another computer either.
+        var outside = Path.Combine(node.Root, "downloads", "report");
+        Directory.CreateDirectory(outside);
+        foreach (var name in new[] { "artifact.json", "index.html" }) File.Copy(Path.Combine(folder, name), Path.Combine(outside, name));
+        var refused = await node.RunAsync(["artifact", "open", outside], caller: session);
+        Assert.AreEqual((AltaExitCodes.PolicyDenied, "artifact.fromOutside"), (refused.ExitCode, node.Single(refused, "alta.error").GetProperty("code").GetString()));
+        Assert.AreEqual(3, node.Previews.Of("session-1").Count);
+
+        // With a window, the artifact is shown in its tab, and kept as a preview too; a copy from outside is shown, not kept.
+        using var desktop = await Fixture.CreateAsync(artifacts: true, previews: true);
+        var fabrikam = await desktop.AddProjectAsync("fabrikam");
+        var made = desktop.Single(await desktop.OkAsync(["artifact", "create", "report", "--type", "page", "--project", fabrikam.Slug, "--stdin"], stdin: PageInput), "alta.artifact.created")
+            .GetProperty("path").GetString()!;
+        var agent = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = fabrikam.Id };
+        var shown = desktop.Single(await desktop.OkAsync(["artifact", "open", "report"], caller: agent), "alta.artifact.opened");
+        Assert.AreEqual(("window", desktop.Previews!.Of("session-2").Single().Id), (shown.GetProperty("shownIn").GetString(), shown.GetProperty("preview").GetString()));
+        var copy = Path.Combine(desktop.Root, "downloads", "report");
+        Directory.CreateDirectory(copy);
+        foreach (var name in new[] { "artifact.json", "index.html" }) File.Copy(Path.Combine(made, name), Path.Combine(copy, name));
+        var window = desktop.Single(await desktop.OkAsync(["artifact", "open", copy], caller: agent), "alta.artifact.opened");
+        Assert.IsFalse(window.TryGetProperty("preview", out _));
+        Assert.AreEqual(1, desktop.Previews.Of("session-2").Count);
+    }
+
+    [TestMethod]
+    public async Task Artifact_ASandboxedSession_ShowsWhatIsInItsOwnCheckout_AsAPreviewOnly()
+    {
+        // A desktop, with a window and a browser: a sandboxed session drives neither.
+        using var fixture = await Fixture.CreateAsync(artifacts: true, browser: true, previews: true, sandboxed: true);
+        await using var server = fixture.Browser!;
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var fabrikam = await fixture.AddProjectAsync("fabrikam");
+        var own = fixture.Single(await fixture.OkAsync(["artifact", "create", "report", "--type", "page", "--project", contoso.Slug, "--title", "Q4 report", "--stdin"], stdin: PageInput),
+            "alta.artifact.created").GetProperty("path").GetString()!;
+        var elsewhere = fixture.Single(await fixture.OkAsync(["artifact", "create", "plan", "--type", "page", "--project", fabrikam.Slug, "--stdin"], stdin: PageInput),
+            "alta.artifact.created").GetProperty("path").GetString()!;
+        var session = new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-1", SourceProjectId = contoso.Id };
+
+        foreach (var arguments in new[] { new[] { "artifact", "open", own }, ["artifact", "open", own, "--browser"] })
+        {
+            var opened = fixture.Single(await fixture.OkAsync(arguments, caller: session), "alta.artifact.opened");
+            Assert.AreEqual(("preview", fixture.Previews!.Of("session-1").Single().Id), (opened.GetProperty("shownIn").GetString(), opened.GetProperty("preview").GetString()));
+            Assert.IsFalse(opened.TryGetProperty("url", out _));
+        }
+
+        var plain = Path.Combine(Directory.CreateDirectory(Path.Combine(contoso.ProjectPath, "notes")).FullName, "notes.html");
+        File.WriteAllText(plain, "<h1>Notes</h1>");
+        Assert.AreEqual("preview", fixture.Single(await fixture.OkAsync(["artifact", "open", plain], caller: session), "alta.artifact.opened").GetProperty("shownIn").GetString());
+        Assert.AreEqual((0, 0, 2), (fixture.ArtifactView.Shown.Count, fixture.Launched.Count, fixture.Previews!.Of("session-1").Count));
+
+        // A preview serves the entry's whole folder. A denied child keeps a standalone page out of previews.
+        var restricted = Directory.CreateDirectory(Path.Combine(contoso.ProjectPath, "restricted")).FullName;
+        var restrictedPage = Path.Combine(restricted, "page.html");
+        File.WriteAllText(restrictedPage, "<h1>Restricted</h1>");
+        await fixture.FailsWithAsync(AltaExitCodes.NotFound, "artifact.notFound", ["artifact", "open", restrictedPage], caller: session);
+
+        // What is in another folder is to it what a reference that names nothing is: nothing says it is there, and nothing is kept.
+        var outside = Path.Combine(fabrikam.ProjectPath, "notes.html");
+        File.WriteAllText(outside, "<h1>Elsewhere</h1>");
+        foreach (var reference in new[] { elsewhere, outside, Path.Combine(fabrikam.ProjectPath, "none.html") })
+        {
+            var refused = await fixture.RunAsync(["artifact", "open", reference], session);
+            Assert.AreEqual((AltaExitCodes.NotFound, "artifact.notFound"), (refused.ExitCode, fixture.Single(refused, "alta.error").GetProperty("code").GetString()), reference);
+        }
+
+        Assert.AreEqual(2, fixture.Previews.Of("session-1").Count);
+        // The user, who is not sandboxed, is shown the same artifacts in the window.
+        Assert.AreEqual("window", fixture.Single(await fixture.OkAsync("artifact", "open", elsewhere), "alta.artifact.opened").GetProperty("shownIn").GetString());
+
+        // On a host that keeps no preview, a sandboxed session has nothing to show with.
+        using var windowOnly = await Fixture.CreateAsync(artifacts: true, sandboxed: true);
+        var project = await windowOnly.AddProjectAsync("contoso");
+        var made = windowOnly.Single(await windowOnly.OkAsync(["artifact", "create", "report", "--type", "page", "--project", project.Slug, "--stdin"], stdin: PageInput), "alta.artifact.created")
+            .GetProperty("path").GetString()!;
+        var denied = await windowOnly.RunAsync(["artifact", "open", made], new AltaCallerIdentity { Kind = "agent", SourceSessionId = "session-2", SourceProjectId = project.Id });
+        Assert.AreEqual((AltaExitCodes.PolicyDenied, "sandbox.refused"), (denied.ExitCode, windowOnly.Single(denied, "alta.error").GetProperty("code").GetString()));
+        Assert.AreEqual(0, windowOnly.ArtifactView.Shown.Count);
     }
 
     [TestMethod]

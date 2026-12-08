@@ -45,14 +45,19 @@ internal sealed partial class MachinesService
     /// <param name="fleet">The paired machines.</param>
     /// <param name="epoch">The host epoch requests must name.</param>
     /// <param name="projects">The projects of this computer, whose repositories suggest the same project on a machine.</param>
+    /// <param name="previewBrowser">What shows a preview of a session of a machine to a browser of this computer; null for none.</param>
+    /// <param name="webPreviews">What shows the web app of a session of a machine to a browser of this computer; null for none.</param>
     /// <returns>The service.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    internal static MachinesService Create(DesktopFleet fleet, string epoch, ProjectCatalog projects)
+    internal static MachinesService Create(DesktopFleet fleet, string epoch, ProjectCatalog projects, CodeAlta.Artifacts.ArtifactBrowserServer? previewBrowser = null,
+        CodeAlta.Artifacts.WebPreviewServer? webPreviews = null)
     {
         ArgumentNullException.ThrowIfNull(fleet);
         ArgumentNullException.ThrowIfNull(projects);
         return new MachinesService(fleet, epoch)
         {
+            PreviewBrowser = previewBrowser,
+            WebPreviews = webPreviews,
             LocalLocation = async (projectId, token) => await projects.GetByIdAsync(projectId, token).ConfigureAwait(false) is { Archived: false } project
                 && !string.IsNullOrWhiteSpace(project.ProjectPath)
                 ? await fleet.Locations.GetAsync(project.ProjectPath, token).ConfigureAwait(false)

@@ -152,6 +152,7 @@ The tools of CodeAlta itself run outside the container, so a sandboxed agent use
 
 - It reaches itself and the sessions it creates that run in its sandbox, never your other sessions nor another project. The sessions it creates are sandboxed as it is.
 - It uses notes, plans, tasks, reviews, reminders, background jobs and questions to you as usual.
+- It shows an artifact, or a plain HTML page, of the folder it works in with `alta artifact open`, as the preview of its session, if the whole folder is readable and contains no denied files. You [open it from another computer](../fleet/sessions.md#open-what-a-session-showed): no tab of the window opens and no browser starts. The other commands of artifacts are not for it, and it shows no [web app](../fleet/sessions.md#open-a-web-app-a-session-runs): a server of a sandbox is not reached the same way on every system.
 - It does not open terminals, drive the window, build plugins, run automations, add MCP servers, or change prompts, skills, spaces and projects.
 - It uses the plugin tools made for a sandbox, and the MCP servers of its profile.
 

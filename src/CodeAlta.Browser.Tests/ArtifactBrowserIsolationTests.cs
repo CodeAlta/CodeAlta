@@ -86,15 +86,18 @@ public sealed class ArtifactBrowserIsolationTests
         var folder = Artifact("report", foreign);
         await using var server = new ArtifactBrowserServer();
         var address = server.Show(folder);
+        // The same page as another machine gives it: this server takes its files only, and what the page reaches is the same.
+        var remote = server.Show((head, path, accept, viewPath, _) => Task.FromResult(ArtifactBrowserPages.FileOf(folder, null, null, viewPath, head, path, accept)),
+            ArtifactBrowserPages.Entry(folder, null)!);
         await using var session = Host.NewSession();
 
         // In the frame of the page of CodeAlta, as "Open in browser" shows it; and by its own address, without that page around it.
-        foreach (var url in new[] { address, new Uri(address, "page/index.html") })
+        foreach (var url in new[] { address, new Uri(address, "page/index.html"), remote, new Uri(remote, "page/index.html") })
         {
             var got = await ProbedAsync(session, url);
             // It is no part of what shows it, and keeps nothing: it has no origin.
             foreach (var kept in new[] { "storage", "session", "cookie", "database" }) Assert.AreEqual("refused: SecurityError", got[kept], $"{kept} at {url}");
-            if (url == address)
+            if (url == address || url == remote)
             {
                 Assert.AreEqual("refused: SecurityError", got["top"], "the page of CodeAlta around it");
                 Assert.AreEqual("refused: SecurityError", got["parent"]);

@@ -23,6 +23,10 @@ internal static class AltaSandboxGate
         "issue trackers", "issue list", "issue filters", "issue views", "issue show",
         "issues trackers", "issues list", "issues filters", "issues views", "issues show",
         "mcp activate", "mcp list", "mcp status", "mcp tool", "mcp skill",
+        // What it made in its own checkout, shown as the preview of the session only: no tab of the window, no browser, and
+        // nothing of another folder (the command keeps it to that). The other commands of artifacts copy from elsewhere,
+        // delete, or use the accounts of the user.
+        "artifact open",
         // The browser of a sandboxed session keeps to its sandbox: the isolated profile, the network of its profile through
         // a proxy, its folders.
         "browser list", "browser activate", "browser status", "browser close", "browser deactivate",

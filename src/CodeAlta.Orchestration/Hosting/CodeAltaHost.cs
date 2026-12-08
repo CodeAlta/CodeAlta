@@ -79,6 +79,9 @@ public sealed class CodeAltaHost : IAsyncDisposable
         ArtifactTrust = new ArtifactTrustStore(ArtifactTrustStore.PathOf(catalogOptions.GlobalRoot));
         ArtifactPlaces = new ArtifactPlaces(projectCatalog, catalogOptions);
         ArtifactBrowser = new ArtifactBrowserServer(ArtifactLibraries.ShippedFolder());
+        WebPreviews = new WebPreviewServer();
+        Previews = new SessionPreviews();
+        runtimeService.SessionDeleted += Previews.Forget;
         ArtifactFonts = new ArtifactFontService(ArtifactFontService.CacheRootOf(catalogOptions.GlobalRoot));
         ArtifactCode = new ArtifactPluginHost(pluginRuntime, catalogOptions.GlobalRoot);
         Artifacts = new ArtifactService(new ArtifactServiceOptions
@@ -485,6 +488,12 @@ public sealed class CodeAltaHost : IAsyncDisposable
 
     /// <summary>Gets what shows an artifact in a web browser of this computer; it listens from the first artifact it is asked to show.</summary>
     public ArtifactBrowserServer ArtifactBrowser { get; }
+
+    /// <summary>Gets what shows the web apps of the sessions of other machines to the browsers of this computer, each on a port of its own.</summary>
+    public WebPreviewServer WebPreviews { get; }
+
+    /// <summary>Gets what the sessions of this host showed, which a person on another computer opens there (<c>preview.*</c> of the node API).</summary>
+    public SessionPreviews Previews { get; }
 
     /// <summary>Gets the shared open-source font catalog, disk cache, and artifact font installer.</summary>
     public ArtifactFontService ArtifactFonts { get; }
@@ -1148,6 +1157,7 @@ public sealed class CodeAltaHost : IAsyncDisposable
         // The code of the artifacts, which was built with the plugin runtime, stops before the runtime does.
         await ArtifactCode.DisposeAsync().ConfigureAwait(false);
         await ArtifactBrowser.DisposeAsync().ConfigureAwait(false);
+        await WebPreviews.DisposeAsync().ConfigureAwait(false);
         ArtifactFonts.Dispose();
     }
 

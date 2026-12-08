@@ -410,6 +410,7 @@ public sealed partial class FleetNodeService : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _webClient?.Dispose();
         if (ReferenceEquals(_host.RuntimeService.RemoteParents, _agents)) _host.RuntimeService.RemoteParents = null;
         if (_queuedRunGate is not null && ReferenceEquals(_host.RuntimeService.QueuedRunGate, _queuedRunGate)) _host.RuntimeService.QueuedRunGate = null;
         if (_heldSessions is not null && ReferenceEquals(_host.HeldSends, _heldSessions)) _host.HeldSends = null;
@@ -509,6 +510,7 @@ public sealed partial class FleetNodeService : IAsyncDisposable
         On(caller, FleetNodeMethods.SessionsAsksAnswer, Access.Drive, FleetNodeJsonContext.Default.FleetAskAnswerParams,
             FleetNodeJsonContext.Default.FleetAnswerResult, AnswerAskAsync);
         RegisterReads(caller);
+        RegisterPreviews(caller);
         RegisterMoves(caller, Access.Move);
         On(caller, FleetNodeMethods.MovesStart, Access.Relocate, FleetNodeJsonContext.Default.FleetMoveStartParams,
             FleetNodeJsonContext.Default.FleetMoveResult, StartMoveAsync);
@@ -576,6 +578,7 @@ public sealed partial class FleetNodeService : IAsyncDisposable
         public static Access Drive => new(DevicePermissions.View | DevicePermissions.Drive, false, false);
         public static Access Start => new(DevicePermissions.View | DevicePermissions.Start, false, false);
         public static Access Move => new(DevicePermissions.Move, false, false);
+        public static Access Preview => new(DevicePermissions.View | DevicePermissions.Preview, false, false);
         public static Access Relocate => new(DevicePermissions.View | DevicePermissions.Drive | DevicePermissions.Move, false, false);
         public static Access Automations => new(DevicePermissions.View | DevicePermissions.Automate, false, false);
         public static Access Automate => new(DevicePermissions.View | DevicePermissions.Start | DevicePermissions.Automate, false, false);

@@ -2,10 +2,10 @@ import type { MachineAgentsView, MachineDeviceView, MachineManagement, MachinePr
 import type { MessageKey } from "../localization";
 
 /** A permission a device has on a machine, in the order the page shows them. */
-export type DevicePermission = "view" | "drive" | "start" | "move" | "automate" | "models" | "manage";
+export type DevicePermission = "view" | "drive" | "start" | "move" | "automate" | "models" | "preview" | "manage";
 
 /** The permissions, in their order. */
-export const devicePermissions: readonly DevicePermission[] = ["view", "drive", "start", "move", "automate", "models", "manage"];
+export const devicePermissions: readonly DevicePermission[] = ["view", "drive", "start", "move", "automate", "models", "preview", "manage"];
 
 /** The words of a permission: its short name, and what it lets a device do. */
 export function permissionLabel(permission: DevicePermission): { name: MessageKey; description: MessageKey } {
@@ -16,7 +16,21 @@ export function permissionLabel(permission: DevicePermission): { name: MessageKe
     case "move": return { name: "Move", description: "Move sessions there, and take them back." };
     case "automate": return { name: "Automate", description: "Run its automations there." };
     case "models": return { name: "Models", description: "Use its model servers in sessions." };
+    case "preview": return { name: "Preview", description: "Open what its sessions showed, in a browser of that computer." };
     case "manage": return { name: "Manage", description: "Change what each device may do, its projects, its secrets and its updates." };
+  }
+}
+
+/**
+ * Why a preview of a session of another machine did not open, as the menu of the session says it: the status the host
+ * answered, and what the machine said when it refused.
+ */
+export function previewProblem(status: string | null, message: string | null): { key: MessageKey; said: string | null } {
+  switch (status) {
+    case "no_preview": return { key: "This session showed nothing there yet. Ask it to show its artifact or its page (alta artifact open).", said: null };
+    case "not_allowed": return { key: "This computer may not open the previews of that machine. Its owner turns on Preview for this computer on the page of the machine.", said: null };
+    case "machine_offline": case "offline": case "connecting": return { key: "The machine is offline: its preview cannot be opened now.", said: null };
+    default: return { key: "The preview could not be opened.", said: message };
   }
 }
 

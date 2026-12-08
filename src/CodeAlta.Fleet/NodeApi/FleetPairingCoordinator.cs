@@ -8,8 +8,9 @@ namespace CodeAlta.Fleet.NodeApi;
 /// </summary>
 public sealed class FleetPairingCoordinator
 {
-    /// <summary>What a device paired by redeeming an offer may do: view, drive and start sessions; never move them here.</summary>
-    public const DevicePermissions DefaultPermissions = DevicePermissions.View | DevicePermissions.Drive | DevicePermissions.Start | DevicePermissions.Models;
+    /// <summary>What a device paired by redeeming an offer may do: view, drive and start sessions, use the model servers and open what the sessions showed; never move sessions here.</summary>
+    public const DevicePermissions DefaultPermissions = DevicePermissions.View | DevicePermissions.Drive | DevicePermissions.Start | DevicePermissions.Models
+        | DevicePermissions.Preview;
 
     private readonly Lock _gate = new();
     private readonly PairingOfferService _offers;

@@ -194,7 +194,7 @@ import { OverflowTip } from "./OverflowTip";
 import { RenamePopover } from "./RenamePopover";
 import { createProjectRename, projectNameVisible, projectRenameMessage, projectRenameSelectionCurrent, type ProjectNameTarget } from "./projectRename";
 import { sessionHierarchy } from "./sessionHierarchy";
-import type { SessionMenuEntry } from "./SessionTabMenu";
+import { SessionTabMenu, type SessionMenuEntry } from "./SessionTabMenu";
 import { plainTitle } from "./sessionTitle";
 import { KeyGesture } from "./KeyGesture";
 import { isSessionContextKey, keepPromptOnContextClick, isSessionRowKeyTarget, restoreSessionMenuFocus, sessionRowGesture, sessionRowShortcut, sessionActionAccess, sessionMoveAccess, type SessionAction, type SessionMenuTarget } from "./sessionRowActions";
@@ -372,6 +372,7 @@ import { RemoteSessionChoice, RunOnChip, useMachines, useRemoteChoices } from ".
 import { QueuedSessionNotice } from "./machines/QueuedSessionNotice";
 import { newSessionProblem, noRemoteSelection, offersProviderSetup, remoteSelection, remoteStartBlocker, remoteStartPrompt, remoteStartRequest, runOnMachine, runOnTargets, type RemoteSelection } from "./machines/runOn";
 import { useMoveToMachineDialog } from "./machines/MoveToMachineDialog";
+import { previewProblem } from "./machines/machineManagement";
 import { createSpacesHub, type SpacesRequestKind } from "./spaces/spacesHub";
 import { ElsewhereBadge } from "./sessionLeases/ElsewhereBadge";
 import { elsewhereFollowView, elsewhereKind, elsewhereLabel, openSessionIds, type ElsewhereKind } from "./sessionLeases/sessionLeases";
@@ -5235,7 +5236,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onBrowse={() => scopeSessionAction(scope, "browse")} browseKeys={commandKeys(commandDefinitions.find(command => command.id === "browseSessions")!)[0]}
       extended={extra > 0} tree={sessionTree} marks={session => sessionMarks(session, scope)} claudeCode={claudeCodeGroup}
       access={session => rowAccess(session, scope)} questions={sessionRowQuestions}
-      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session)]}
+      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
       openEntries={sessionEditorEntries} deleteAsks={confirms.sessionDelete}
       archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
       spaces={spacesState.available && spacesState.spaces.length > 1}
@@ -5555,6 +5556,36 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const sessionMachineEntries = (session: WorkspaceSession): SessionMenuEntry[] => owned && pairedMachines.length > 0 && !session.archived && !inCloud(session)
     && session.scopeKind === "project" && (!!session.machineId || !!session.projectId)
     ? [{ key: "move-machine", label: t("Move to machine…"), icon: "remote" as const, onSelect: () => machineMoveDialog.open(session) }] : [];
+  // What a session of another machine showed there (an artifact, a plain page of its project), in a browser of this
+  // computer: the machine answers the page over the channel the session is driven on.
+  const sessionPreviewEntries = (session: WorkspaceSession): SessionMenuEntry[] => owned && !!session.machineId && !session.archived && !inCloud(session)
+    ? [{ key: "open-preview", label: t("Open preview"), icon: "openExternal" as const, onSelect: () => void openMachinePreview(session) }] : [];
+  // Several previews are offered in a menu where the menu of the session was: one opens at once.
+  const [previewChoice, setPreviewChoice] = useState<Readonly<{ at: { x: number; y: number }; epoch: string; title: string; items: SessionMenuEntry[] }> | null>(null);
+  async function openMachinePreview(session: WorkspaceSession) {
+    const epoch = currentHostEpoch.current;
+    const machineId = session.machineId;
+    if (!epoch || !machineId) return;
+    // The menu this was chosen in is still on the page while its entry runs: it closes with the next render.
+    const menu = Array.from(document.querySelectorAll(".session-tab-popup")).at(-1)?.getBoundingClientRect();
+    const at = menu ? { x: menu.left, y: menu.top } : { x: window.innerWidth / 2 - 110, y: window.innerHeight / 3 };
+    const say = (status: string | null, message: string | null) => {
+      const problem = previewProblem(status, message);
+      showToast({ intent: "warning", icon: "warning-sign", timeout: 12_000, message: problem.said ?? translate(shownLocale.current, problem.key) });
+    };
+    const open = async (previewId: string) => {
+      const reply = await machinesApi.openPreview({ expectedEpoch: epoch, machineId, sessionId: session.id, previewId }).catch(() => null);
+      if (currentHostEpoch.current !== epoch) return;
+      if (reply?.status === "ok" && reply.url) openCloudLink(reply.url, session.id);
+      else say(reply?.status ?? null, reply?.message ?? null);
+    };
+    const shown = await machinesApi.previews({ expectedEpoch: epoch, machineId, sessionId: session.id, previewId: null }).catch(() => null);
+    if (currentHostEpoch.current !== epoch) return;
+    if (shown?.status !== "ok") { say(shown?.status ?? null, shown?.message ?? null); return; }
+    if (shown.previews.length === 0) { say("no_preview", null); return; }
+    if (shown.previews.length === 1) { await open(shown.previews[0].id); return; }
+    setPreviewChoice({ at, epoch, title: session.title, items: shown.previews.map(preview => ({ key: preview.id, label: preview.title, icon: "openExternal" as const, onSelect: () => void open(preview.id) })) });
+  }
   // The code editor on the folder a session works in, as the code editor of its prompt opens it: its worktree while the
   // folder is there, else the project. A session of a paired machine works in a folder of that machine.
   const sessionEditorEntries = (session: WorkspaceSession): SessionMenuEntry[] => {
@@ -7248,7 +7279,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onNewSession={scope => { showScopeDraft(scope, false, true); showArtifactOfProject(scope); }}
                 secondaryMarks={cardSecondaryMarks}
                 menuEntries={(session, project) => sessionCanvasEntries(session, project)}
-                actionEntries={(session, scope) => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session)]}
+                actionEntries={(session, scope) => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
                 openEntries={sessionEditorEntries}
                 deleteAsks={confirms.sessionDelete}
                 archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
@@ -7439,6 +7470,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   ...sessionLineageEntries(session),
                   ...sessionReviewEntries(session),
                   ...sessionMachineEntries(session),
+                  ...sessionPreviewEntries(session),
                   ...(sessionLabelsPopover ? [{ key: "labels", label: `${t("Labels")}…`, icon: "tag" as const, onSelect: () => setLabelingSession(session.id) }] : []),
                   ...(projectId === null ? [] : [{ key: "move", label: t("Move to project…"), icon: "folderInput" as const, disabled: !access.move, onSelect: () => runSessionMenuAction("move", session, menu) }]),
                   ...(spacesState.available && spacesState.spaces.length > 1
@@ -7952,6 +7984,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     {rowDrag.view && <div className="session-drag-ghost" role="presentation" data-over={rowDrag.view.over ? "true" : undefined}
       style={{ left: rowDrag.view.x + 14, top: rowDrag.view.y + 10 }}><AppIcon name="folderInput" size={13} /><span>{rowDrag.view.title}</span></div>}
     {machineMoveDialog.dialog}
+    {previewChoice && <SessionTabMenu restorePrompt anchor={document.body} at={previewChoice.at} container={document.body} items={previewChoice.items}
+      title={t("Previews of {title}", { title: previewChoice.title })} current={() => currentHostEpoch.current === previewChoice.epoch}
+      onClose={() => setPreviewChoice(value => value === previewChoice ? null : value)} />}
     {spaceMoveDialog.dialog}
     {childrenView && <SessionChildrenDialog key={childrenView.id} title={childrenView.title} deleting={childrenView.deleting}
       read={() => readSessionChildren(workspace.sessionChildren, status?.hostEpoch, childrenView.id)}
