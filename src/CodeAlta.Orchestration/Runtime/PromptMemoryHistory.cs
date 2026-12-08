@@ -118,8 +118,8 @@ public static partial class PromptMemoryHistory
     [GeneratedRegex(@"Memory mode: (?<mode>read_write|read_only|off)\b", RegexOptions.CultureInvariant)]
     private static partial Regex ModeText();
 
-    // One recalled memory: a line that starts with its id, its scope and its type (MemoryPromptHelper.BuildAutoRecallNote).
-    // A line of the body of a memory that only looks like a list item is not one.
-    [GeneratedRegex(@"^- `[^`\r\n]{1,200}` \((?:user|space|project)/(?:user|feedback|project|reference)\) — ", RegexOptions.CultureInvariant | RegexOptions.Multiline)]
+    // One recalled memory: a line that starts with its id (and optional legacy scope/type tag) followed by ` — `
+    // (MemoryPromptHelper.BuildAutoRecallNote). A line of the body of a memory that only looks like a list item is not one.
+    [GeneratedRegex(@"^- `[A-Za-z0-9_-]{1,80}`(?: \((?:user|space|project)/(?:user|feedback|project|reference)\))? — ", RegexOptions.CultureInvariant | RegexOptions.Multiline)]
     private static partial Regex RecalledItem();
 }

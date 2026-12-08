@@ -27,6 +27,12 @@ public sealed class PromptMemoryHistoryTests
         Assert.IsNotNull(note);
         Assert.AreEqual("read_only", note.Mode);
         Assert.AreEqual(2, note.Recalled);
+
+        // Legacy persisted recall notes carrying inline (scope/type) tags continue to be counted too.
+        var legacyInput = new AgentInput([new AgentInputItem.HostContext(PromptMemoryHistory.RecallKind,
+            "<codealta-context>Recalled relevant memories:\n- `legacy-1` (project/feedback) — Old note: Body\n</codealta-context>")]);
+        using var legacyDetails = JsonDocument.Parse(legacyInput.ToJson());
+        Assert.AreEqual(new PromptMemoryNote(null, 1), PromptMemoryHistory.ReadNote(legacyDetails.RootElement));
     }
 
     [TestMethod]
