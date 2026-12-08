@@ -77,24 +77,11 @@ public sealed class ArchitectureGuardrailTests
     [
         "CodeAlta.Acp/AcpProcess.cs",
         "CodeAlta.Agent.Claude/ClaudeCodeTransport.cs",
-        "CodeAlta.Agent.OpenAI/Codex/CodexAccountUsage.cs",
         "CodeAlta.Agent/Runtime/Tools/AgentBuiltInToolFactory.cs",
         "CodeAlta.Artifacts/ArtifactBrowserServer.cs",
-        "CodeAlta.Browser/Launch/BrowserProcess.cs",
         "CodeAlta.CodexAppServer/CodexAppServerProcess.cs",
-        "CodeAlta.Core/Power/SleepAssertion.cs",
-        "CodeAlta.Fleet.Update/UpdateProcesses.cs",
-        "CodeAlta.ModelServers/Servers/ServerSupervisor.cs",
-        "CodeAlta.NativeEngines/WorkerProcess.cs",
-        "CodeAlta.Node/NodeProviderCommands.cs",
-        "CodeAlta.Node/NodeSignIns.Cli.cs",
-        "CodeAlta.Orchestration/Jobs/ShellCommandProcess.cs",
         "CodeAlta.Plugin.ArtifactDrives/ArtifactDrivesPlugin.cs",
         "CodeAlta.Plugin.Mcp/McpOAuthOptions.cs",
-        "CodeAlta.Plugins/PluginBuildService.cs",
-        "CodeAlta.Plugins/PrivateNetworks/DevTunnelNetwork.cs",
-        "CodeAlta.Plugins/PrivateNetworks/PrivateNetworkCommandLine.cs",
-        "CodeAlta.Sandbox/Worker/SandboxWorker.cs",
         "CodeAlta.Tui/App/ProviderFrontendCoordinator.cs",
         "CodeAlta.Tui/Plugins/Git/GitIssuePromptAttachment.cs",
         "CodeAlta.Tui/Plugins/Mcp/McpServersDialog.cs",
@@ -108,7 +95,6 @@ public sealed class ArchitectureGuardrailTests
         "CodeAlta/Desktop/DesktopTerminalStart.cs",
         "CodeAlta/Desktop/DesktopUpdateInstaller.cs",
         "CodeAlta/Desktop/ExternalEditors.cs",
-        "CodeAlta/Desktop/Fleet/MachineSetup/SshRunner.cs",
         "CodeAlta/Desktop/Rpc/AppUpdateRpc.cs",
         "CodeAlta/Desktop/Rpc/ProviderLoginRpc.cs",
     ];
@@ -221,12 +207,13 @@ public sealed class ArchitectureGuardrailTests
     [TestMethod]
     public void SearchAndNativeEngines_KnowNeitherTheHostNorAWindow()
     {
-        // The index and its queries know the agent contracts and the catalog only; the native mechanics know nothing of CodeAlta.
+        // The index and its queries know the agent contracts and the catalog only; the native mechanics know the lowest
+        // layer only, which starts their worker processes.
         var sourceRoot = GetSourceRoot();
         static string[] References(string projectFile) => [.. System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(projectFile), "ProjectReference Include=\"[^\"]*[\\\\/]([^\\\\/\"]+)\\.csproj\"")
             .Select(static match => match.Groups[1].Value).Order(StringComparer.Ordinal)];
         CollectionAssert.AreEqual(new[] { "CodeAlta.Agent", "CodeAlta.Catalog" }, References(Path.Combine(sourceRoot, "CodeAlta.Search", "CodeAlta.Search.csproj")));
-        Assert.IsEmpty(References(Path.Combine(sourceRoot, "CodeAlta.NativeEngines", "CodeAlta.NativeEngines.csproj")));
+        CollectionAssert.AreEqual(new[] { "CodeAlta.Core" }, References(Path.Combine(sourceRoot, "CodeAlta.NativeEngines", "CodeAlta.NativeEngines.csproj")));
         // The sandbox knows the agent contracts and the worker frames: its settings come from the runtime, which
         // reads them in the catalog, so that a sandbox never depends on the files it keeps out of reach.
         CollectionAssert.AreEqual(new[] { "CodeAlta.Agent", "CodeAlta.NativeEngines" }, References(Path.Combine(sourceRoot, "CodeAlta.Sandbox", "CodeAlta.Sandbox.csproj")));

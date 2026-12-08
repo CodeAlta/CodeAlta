@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Sandbox.Worker;
 
@@ -227,15 +228,14 @@ public static class SandboxWorker
             try
             {
                 var startInfo = AgentBuiltInToolFactory.CreateShellStartInfo(message.Command ?? string.Empty, message.Folder ?? Environment.CurrentDirectory);
-                startInfo.RedirectStandardInput = true;
-                var process = Process.Start(startInfo) ?? throw new InvalidOperationException("The shell did not start.");
+                var process = ChildProcess.Start(startInfo, ChildProcessStreams.All);
                 managed = new ManagedProcess(process);
                 process.StandardInput.Close();
                 _processes[message.Id] = managed;
                 await _channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Started, Id = message.Id, ProcessId = process.Id }, CancellationToken.None).ConfigureAwait(false);
                 await Task.WhenAll(Pump(process.StandardOutput), Pump(process.StandardError)).ConfigureAwait(false);
-                await process.WaitForExitAsync().ConfigureAwait(false);
-                await _channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Exited, Id = message.Id, ExitCode = process.ExitCode }, CancellationToken.None).ConfigureAwait(false);
+                var exitCode = await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+                await _channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Exited, Id = message.Id, ExitCode = exitCode }, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
             {
@@ -262,7 +262,7 @@ public static class SandboxWorker
             }
         }
 
-        private sealed class ManagedProcess(Process process) : IDisposable
+        private sealed class ManagedProcess(ChildProcess process) : IDisposable
         {
             private readonly Lock _gate = new();
             private bool _disposed;
@@ -272,14 +272,7 @@ public static class SandboxWorker
                 lock (_gate)
                 {
                     if (_disposed) return;
-                    try
-                    {
-                        process.Kill(entireProcessTree: true);
-                    }
-                    catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
-                    {
-                        // Already gone, or a child in the process tree exited during termination.
-                    }
+                    process.Kill();
                 }
             }
 

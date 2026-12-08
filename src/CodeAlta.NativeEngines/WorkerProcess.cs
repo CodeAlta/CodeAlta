@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Reflection;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.NativeEngines;
 
@@ -20,17 +21,17 @@ public interface IWorkerProcess : IDisposable
 /// <summary>A worker process: this executable started again with the hidden option of the worker.</summary>
 public sealed class WorkerProcess : IWorkerProcess
 {
-    private readonly Process _process;
+    private readonly ChildProcess _process;
 
-    private WorkerProcess(Process process, Action<string>? errorLine)
+    private WorkerProcess(ChildProcess process, Action<string>? errorLine)
     {
         _process = process;
         // A native engine writes what it refuses on its error stream, which may be all it says before it ends.
-        process.ErrorDataReceived += (_, line) =>
+        process.Process.ErrorDataReceived += (_, line) =>
         {
             if (!string.IsNullOrWhiteSpace(line.Data)) errorLine?.Invoke(line.Data);
         };
-        process.BeginErrorReadLine();
+        process.Process.BeginErrorReadLine();
     }
 
     /// <inheritdoc />
@@ -66,8 +67,7 @@ public sealed class WorkerProcess : IWorkerProcess
         ArgumentException.ThrowIfNullOrEmpty(workingDirectory);
         var start = new ProcessStartInfo(executable)
         {
-            WorkingDirectory = workingDirectory, UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            WorkingDirectory = workingDirectory, CreateNoWindow = true,
         };
         // Started by the dotnet host, the application is the first argument of that host.
 #pragma warning disable IL3000 // Read only when the process runs under the dotnet host, which is never a single-file app.
@@ -75,7 +75,7 @@ public sealed class WorkerProcess : IWorkerProcess
             start.ArgumentList.Add(entry);
 #pragma warning restore IL3000
         start.ArgumentList.Add(option);
-        return new(Process.Start(start) ?? throw new InvalidOperationException("The worker did not start."), errorLine);
+        return new(ChildProcess.Start(start, ChildProcessStreams.All), errorLine);
     }
 
     /// <summary>Lowers the priority of the worker, for work in the background. Best effort.</summary>
@@ -83,7 +83,7 @@ public sealed class WorkerProcess : IWorkerProcess
     {
         try
         {
-            if (!_process.HasExited) _process.PriorityClass = ProcessPriorityClass.BelowNormal;
+            if (!_process.HasExited) _process.Process.PriorityClass = ProcessPriorityClass.BelowNormal;
         }
         catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException)
         {
@@ -91,16 +91,7 @@ public sealed class WorkerProcess : IWorkerProcess
     }
 
     /// <inheritdoc />
-    public void Kill()
-    {
-        try
-        {
-            if (!_process.HasExited) _process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException)
-        {
-        }
-    }
+    public void Kill() => _process.Kill();
 
     /// <inheritdoc />
     public void Dispose() => _process.Dispose();

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
+using CodeAlta.Core.Processes;
 
 using CodeAlta.Plugins.Abstractions;
 
@@ -322,8 +323,7 @@ internal sealed class DevTunnelCli : IDevTunnelCli
     {
         ArgumentNullException.ThrowIfNull(args);
         var path = Find() ?? throw new InvalidOperationException("devtunnel is not installed.");
-        var process = Process.Start(PrivateNetworkCommandLine.Info(path, args)) ?? throw new InvalidOperationException("devtunnel did not start.");
-        return new Hosted(process);
+        return new Hosted(ChildProcess.Start(PrivateNetworkCommandLine.Info(path, args), ChildProcessStreams.Output | ChildProcessStreams.Error));
     }
 
     // Looked for at each call: an install is seen without a restart. Beside the path, where winget, Homebrew and the install script put it.
@@ -340,13 +340,15 @@ internal sealed class DevTunnelCli : IDevTunnelCli
     // The process of devtunnel host: its lines, out and err, go to one channel; disposing it ends the process.
     private sealed class Hosted : IHostedCommand
     {
+        private readonly ChildProcess _child;
         private readonly Process _process;
         private readonly Channel<string> _lines = Channel.CreateUnbounded<string>();
         private int _open = 2;
 
-        internal Hosted(Process process)
+        internal Hosted(ChildProcess child)
         {
-            _process = process;
+            _child = child;
+            var process = _process = child.Process;
             process.OutputDataReceived += (_, line) => Write(line.Data);
             process.ErrorDataReceived += (_, line) => Write(line.Data);
             process.BeginOutputReadLine();
@@ -389,7 +391,7 @@ internal sealed class DevTunnelCli : IDevTunnelCli
                 // Already gone, or it does not end in time: it is left to the system.
             }
 
-            _process.Dispose();
+            _child.Dispose();
             _lines.Writer.TryComplete();
         }
     }

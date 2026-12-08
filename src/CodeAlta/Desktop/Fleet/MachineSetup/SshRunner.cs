@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Desktop.Fleet.MachineSetup;
 
@@ -222,9 +223,10 @@ internal sealed class OpenSshRunner : ISshRunner
         // -N: no command; the forward only. ExitOnForwardFailure: a port taken meanwhile ends ssh, and the wait below sees it.
         arguments.RemoveAt(arguments.Count - 1);
         arguments.InsertRange(0, ["-N", "-o", "ExitOnForwardFailure=yes", "-L", $"127.0.0.1:{localPort}:127.0.0.1:{remotePort}"]);
-        var start = new ProcessStartInfo(_ssh) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var start = new ProcessStartInfo(_ssh) { CreateNoWindow = true };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        var process = Process.Start(start) ?? throw new IOException("ssh did not start.");
+        var child = ChildProcess.Start(start, ChildProcessStreams.All);
+        var process = child.Process;
         ForwardStarted?.Invoke(process);
         process.BeginOutputReadLine();
         var error = new StringBuilder();
@@ -232,9 +234,8 @@ internal sealed class OpenSshRunner : ISshRunner
         process.BeginErrorReadLine();
         void Close()
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-            process.Dispose();
+            child.Kill();
+            child.Dispose();
         }
 
         // Whatever ends the wait but the forward (ssh exited, the deadline, a cancellation) ends ssh too: none is left running.
@@ -443,11 +444,21 @@ internal sealed class OpenSshRunner : ISshRunner
     {
         var start = new ProcessStartInfo(_ssh)
         {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+            CreateNoWindow = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var process = new Process { StartInfo = start };
+        ChildProcess child;
+        try
+        {
+            child = ChildProcess.Start(start, ChildProcessStreams.All);
+        }
+        catch (System.ComponentModel.Win32Exception exception)
+        {
+            return new SshResult(SshResult.ConnectionFailed, "", $"{_ssh} could not start: {exception.Message}");
+        }
+
+        using var owned = child;
+        var process = child.Process;
         var output = new StringBuilder();
         var error = new StringBuilder();
         process.OutputDataReceived += (_, line) =>
@@ -461,15 +472,6 @@ internal sealed class OpenSshRunner : ISshRunner
             if (line.Data is null) return;
             lock (error) error.Append(line.Data).Append('\n');
         };
-        try
-        {
-            process.Start();
-        }
-        catch (System.ComponentModel.Win32Exception exception)
-        {
-            return new SshResult(SshResult.ConnectionFailed, "", $"{_ssh} could not start: {exception.Message}");
-        }
-
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         try

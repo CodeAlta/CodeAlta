@@ -1,0 +1,137 @@
+using System.ComponentModel;
+using System.Diagnostics;
+
+namespace CodeAlta.Core.Processes;
+
+/// <summary>The standard streams of a <see cref="ChildProcess"/> that its owner reads or writes; the others are those of this process.</summary>
+[Flags]
+public enum ChildProcessStreams
+{
+    /// <summary>The process shares the input, the output and the error output of this one.</summary>
+    None = 0,
+
+    /// <summary>The owner writes the input of the process.</summary>
+    Input = 1,
+
+    /// <summary>The owner reads the output of the process.</summary>
+    Output = 2,
+
+    /// <summary>The owner reads the error output of the process.</summary>
+    Error = 4,
+
+    /// <summary>The owner writes the input and reads both outputs.</summary>
+    All = Input | Output | Error,
+}
+
+/// <summary>
+/// A process this one started and keeps for a while (an agent, a worker, a server): the one way such a process is
+/// started. A command whose result is waited for is run by <see cref="ProcessRunner"/> instead.
+/// </summary>
+/// <remarks>
+/// The process inherits no handle of this one but its standard ones. Disposing it closes the streams its owner read
+/// or wrote, which disposing a <see cref="System.Diagnostics.Process"/> does not, and releases the process; it does
+/// not end it.
+/// </remarks>
+public sealed class ChildProcess : IDisposable
+{
+    private readonly ChildProcessStreams _streams;
+    private int _disposed;
+
+    private ChildProcess(Process process, ChildProcessStreams streams)
+    {
+        Process = process;
+        _streams = streams;
+    }
+
+    /// <summary>Gets the process.</summary>
+    public Process Process { get; }
+
+    /// <summary>Gets the id of the process.</summary>
+    public int Id => Process.Id;
+
+    /// <summary>Gets the input of the process, when its owner writes it.</summary>
+    /// <exception cref="InvalidOperationException">The input is the one of this process.</exception>
+    public StreamWriter StandardInput => Process.StandardInput;
+
+    /// <summary>Gets the output of the process, when its owner reads it.</summary>
+    /// <exception cref="InvalidOperationException">The output is the one of this process, or its lines are raised as events.</exception>
+    public StreamReader StandardOutput => Process.StandardOutput;
+
+    /// <summary>Gets the error output of the process, when its owner reads it.</summary>
+    /// <exception cref="InvalidOperationException">The error output is the one of this process, or its lines are raised as events.</exception>
+    public StreamReader StandardError => Process.StandardError;
+
+    /// <summary>Gets whether the process ended; a process that cannot be asked any more has.</summary>
+    public bool HasExited
+    {
+        get
+        {
+            try
+            {
+                return Process.HasExited;
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+            {
+                return true;
+            }
+        }
+    }
+
+    /// <summary>Starts a process.</summary>
+    /// <param name="startInfo">
+    /// The program, its arguments, folder, environment, encodings and whether it gets a window. Set on it here: no
+    /// shell, the streams of <paramref name="streams"/> redirected and the others not, and no inherited handle unless
+    /// it lists some.
+    /// </param>
+    /// <param name="streams">The streams the owner reads or writes.</param>
+    /// <returns>The process, which its owner disposes.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> is null.</exception>
+    /// <exception cref="Win32Exception">The program is missing or cannot be run.</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program, or the process did not start.</exception>
+    public static ChildProcess Start(ProcessStartInfo startInfo, ChildProcessStreams streams)
+    {
+        ArgumentNullException.ThrowIfNull(startInfo);
+        startInfo.UseShellExecute = false;
+        startInfo.RedirectStandardInput = streams.HasFlag(ChildProcessStreams.Input);
+        startInfo.RedirectStandardOutput = streams.HasFlag(ChildProcessStreams.Output);
+        startInfo.RedirectStandardError = streams.HasFlag(ChildProcessStreams.Error);
+        startInfo.InheritedHandles ??= [];
+        var process = Process.Start(startInfo) ?? throw new InvalidOperationException($"{startInfo.FileName} did not start.");
+        return new ChildProcess(process, streams);
+    }
+
+    /// <summary>Waits for the end of the process.</summary>
+    /// <param name="cancellationToken">Ends the wait, not the process.</param>
+    /// <returns>The exit code of the process.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    public async Task<int> WaitForExitAsync(CancellationToken cancellationToken)
+        => (await Process.SafeHandle.WaitForExitAsync(cancellationToken).ConfigureAwait(false)).ExitCode;
+
+    /// <summary>Ends the process with the processes it started. One that ended is left alone.</summary>
+    public void Kill() => ProcessRunner.Kill(Process);
+
+    /// <summary>Closes the streams the owner read or wrote and releases the process, which is not ended.</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        // Disposing a process leaves open a stream its owner read, and .NET 11.0 never releases the pipe of an output
+        // read asynchronously, garbage collection included. An output whose lines are raised as events is closed by
+        // the process itself.
+        if (_streams.HasFlag(ChildProcessStreams.Input)) Close(static process => process.StandardInput, Process);
+        if (_streams.HasFlag(ChildProcessStreams.Output)) Close(static process => process.StandardOutput, Process);
+        if (_streams.HasFlag(ChildProcessStreams.Error)) Close(static process => process.StandardError, Process);
+        Process.Dispose();
+    }
+
+    private static void Close(Func<Process, IDisposable> stream, Process process)
+    {
+        try
+        {
+            stream(process).Dispose();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException)
+        {
+            // Its lines are raised as events, or what was left to write has nowhere to go: the process ended.
+        }
+    }
+}

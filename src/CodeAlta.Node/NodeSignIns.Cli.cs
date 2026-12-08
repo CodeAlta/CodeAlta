@@ -119,7 +119,7 @@ internal sealed partial class NodeSignIns
     // A tool: its login runs here, the page and the code it prints go to the desktop, and what the person pastes goes to its input. Never throws.
     private Task<FleetMachineSignInState> RunCli(Attempt attempt, FleetMachineSignInStartParams parameters) => Task.Run(async () =>
     {
-        Process? process = null;
+        ChildProcess? child = null;
         try
         {
             var target = (await CliTargetsAsync(attempt.Lifetime.Token).ConfigureAwait(false))
@@ -128,7 +128,10 @@ internal sealed partial class NodeSignIns
             if (target.Login is null) throw new NotSupportedException("Its login command is not one this machine runs from another computer: sign in on the machine.");
             if (parameters.Way is { } asked && asked is not (FleetMachineSignInWays.Device or FleetMachineSignInWays.Code))
                 throw new NotSupportedException($"{target.Title} signs in with a code, not a browser of another computer.");
-            process = (StartInfo(target.Login, target.Environment) is { } login ? Process.Start(login) : null) ?? throw new InvalidOperationException($"{target.Login[0]} could not start on this machine.");
+            child = StartInfo(target.Login, target.Environment) is { } login
+                ? ChildProcess.Start(login, ChildProcessStreams.All)
+                : throw new InvalidOperationException($"{target.Login[0]} could not start on this machine.");
+            var process = child.Process;
             var started = process;
             attempt.AcceptCode = code =>
             {
@@ -176,7 +179,7 @@ internal sealed partial class NodeSignIns
         }
         finally
         {
-            process?.Dispose();
+            child?.Dispose();
         }
     });
 
@@ -248,7 +251,7 @@ internal sealed partial class NodeSignIns
         var batch = OperatingSystem.IsWindows() && (executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
         var start = new ProcessStartInfo(batch ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : executable)
         {
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
+            CreateNoWindow = true,
         };
         if (batch)
         {

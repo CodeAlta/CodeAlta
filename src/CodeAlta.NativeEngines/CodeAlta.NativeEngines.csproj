@@ -8,4 +8,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="CodeAlta.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CodeAlta.Core/CodeAlta.Core.csproj" />
+  </ItemGroup>
 </Project>

@@ -44,10 +44,10 @@ internal static class PrivateNetworkCommandLine
         return new(run.ExitCode, run.StandardOutput + run.StandardError, run.Status == ProcessRunStatus.TimedOut);
     }
 
-    /// <summary>How a command starts: its output and its errors redirected, without a window.</summary>
+    /// <summary>How a command starts: without a window.</summary>
     internal static ProcessStartInfo Info(string path, IReadOnlyList<string> args)
     {
-        var info = new ProcessStartInfo(path) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        var info = new ProcessStartInfo(path) { CreateNoWindow = true };
         foreach (var arg in args) info.ArgumentList.Add(arg);
         return info;
     }

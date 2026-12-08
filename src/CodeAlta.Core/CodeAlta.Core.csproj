@@ -2,8 +2,8 @@
 
   <!-- The lowest layer: the safe operations on files that every project shares (a file replaced while others read it, a
        read that never takes a replacement for a missing file, the lock files of the processes of one profile, the lock of a
-       path within a process), and the pseudo-terminals (ConPTY, pty) that the terminals of the desktop and the sign-ins of a
-       node run programs in. It references nothing of CodeAlta, so that the self-update and the server use it as the
+       path within a process), the start of processes (a command run to its end, a process kept running), and the
+       pseudo-terminals (ConPTY, pty) that the terminals of the desktop and the sign-ins of a node run programs in. It references nothing of CodeAlta, so that the self-update and the server use it as the
        agent runtime does. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>

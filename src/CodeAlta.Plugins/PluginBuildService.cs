@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using CodeAlta.Core.Processes;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.Glob;
 
@@ -278,76 +279,37 @@ public sealed partial class PluginBuildService : IPluginBuildService
             package.EntryFilePath),
         };
 
-        var process = new Process
-        {
-            StartInfo = startInfo,
-            EnableRaisingEvents = true,
-        };
-        var outputBuilder = new StringBuilder();
-        var errorBuilder = new StringBuilder();
-        int? exitCode = null;
         var started = Stopwatch.GetTimestamp();
-        process.OutputDataReceived += (_, args) =>
-        {
-            if (args.Data is not null)
-            {
-                outputBuilder.AppendLine(args.Data);
-            }
-        };
-        process.ErrorDataReceived += (_, args) =>
-        {
-            if (args.Data is not null)
-            {
-                errorBuilder.AppendLine(args.Data);
-            }
-        };
-
-        try
-        {
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            exitCode = process.ExitCode;
-            runtimeDiagnostics.Add(new PluginRuntimeDiagnostic
-            {
-                Severity = exitCode == 0 ? PluginDiagnosticSeverity.Info : PluginDiagnosticSeverity.Error,
-                Source = PluginRuntimeDiagnosticSource.Build,
-                Message = exitCode == 0 ? "Plugin build finished."
-                    : FindFirstBuildError(outputBuilder.ToString()) is { } firstError ? $"Plugin build failed: {firstError}" : "Plugin build failed.",
-                PackageId = package.PackageId,
-                Path = package.EntryFilePath,
-            });
-        }
-        catch (OperationCanceledException)
-        {
-            TryKill(process);
-            throw;
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
+        var run = await ProcessRunner.RunAsync(startInfo, Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        if (run.Status == ProcessRunStatus.NotStarted)
         {
             runtimeDiagnostics.Add(PluginRuntimeDiagnostic.Error(
                 PluginRuntimeDiagnosticSource.Build,
-                $"Failed to start plugin build: {ex.Message}",
+                $"Failed to start plugin build: {run.StartFailure}",
                 package.PackageId,
-                package.EntryFilePath,
-                ex));
+                package.EntryFilePath));
             return new PluginBuildResult
             {
                 Package = package,
                 Succeeded = false,
                 RuntimeDiagnostics = runtimeDiagnostics,
-                StandardOutput = outputBuilder.ToString(),
-                StandardError = errorBuilder.ToString(),
+                StandardOutput = string.Empty,
+                StandardError = string.Empty,
             };
         }
-        finally
-        {
-            process.Dispose();
-        }
 
-        var standardOutput = outputBuilder.ToString();
-        var standardError = errorBuilder.ToString();
+        int? exitCode = run.ExitCode;
+        var standardOutput = run.StandardOutput;
+        var standardError = run.StandardError;
+        runtimeDiagnostics.Add(new PluginRuntimeDiagnostic
+        {
+            Severity = exitCode == 0 ? PluginDiagnosticSeverity.Info : PluginDiagnosticSeverity.Error,
+            Source = PluginRuntimeDiagnosticSource.Build,
+            Message = exitCode == 0 ? "Plugin build finished."
+                : FindFirstBuildError(standardOutput) is { } firstError ? $"Plugin build failed: {firstError}" : "Plugin build failed.",
+            PackageId = package.PackageId,
+            Path = package.EntryFilePath,
+        });
         diagnostics.AddRange(ParseDiagnostics(standardOutput, package.PackageDirectory));
         AddTargetPathMessages(targetOutputs, standardOutput, package.EntryFilePath);
         if (exitCode != 0 && LooksLikeFileBasedBuildIsUnsupported(standardOutput, standardError))
@@ -532,11 +494,6 @@ public sealed partial class PluginBuildService : IPluginBuildService
         {
             FileName = "dotnet",
             WorkingDirectory = package.PackageDirectory,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            // A host without a console (the desktop) must not get a console window for the build.
-            CreateNoWindow = true,
         };
         startInfo.ArgumentList.Add("build");
         startInfo.ArgumentList.Add(Path.GetRelativePath(package.PackageDirectory, package.EntryFilePath));
@@ -705,20 +662,6 @@ public sealed partial class PluginBuildService : IPluginBuildService
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return null;
-        }
-    }
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (InvalidOperationException)
-        {
         }
     }
 

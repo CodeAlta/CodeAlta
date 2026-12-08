@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Browser.Launch;
 
@@ -14,15 +15,17 @@ internal sealed class BrowserProcess : IAsyncDisposable
 {
     private const int KeptLines = 40;
 
+    private readonly ChildProcess _child;
     private readonly Process _process;
     private readonly Queue<string> _lines = new();
     private readonly Lock _gate = new();
     private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _disposed;
 
-    private BrowserProcess(Process process, string? temporaryProfile)
+    private BrowserProcess(ChildProcess child, string? temporaryProfile)
     {
-        _process = process;
+        _child = child;
+        _process = child.Process;
         TemporaryProfile = temporaryProfile;
     }
 
@@ -47,11 +50,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
     {
         var info = new ProcessStartInfo(program)
         {
-            UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = false,
             StandardErrorEncoding = Encoding.UTF8,
             StandardOutputEncoding = Encoding.UTF8,
         };
@@ -65,21 +64,23 @@ internal sealed class BrowserProcess : IAsyncDisposable
             }
         }
 
-        var process = new Process { StartInfo = info, EnableRaisingEvents = true };
-        var browser = new BrowserProcess(process, temporaryProfile);
-        process.OutputDataReceived += (_, line) => browser.Record(line.Data);
-        process.ErrorDataReceived += (_, line) => browser.Record(line.Data);
-        process.Exited += (_, _) => browser._exited.TrySetResult();
+        ChildProcess child;
         try
         {
-            if (!process.Start()) throw new BrowserLaunchException($"{program} did not start.");
+            child = ChildProcess.Start(info, ChildProcessStreams.Output | ChildProcessStreams.Error);
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            process.Dispose();
             throw new BrowserLaunchException($"{program} could not be started: {exception.Message}", exception);
         }
 
+        var browser = new BrowserProcess(child, temporaryProfile);
+        var process = child.Process;
+        process.OutputDataReceived += (_, line) => browser.Record(line.Data);
+        process.ErrorDataReceived += (_, line) => browser.Record(line.Data);
+        // Subscribed before the event is asked for: a browser that ended already is told too.
+        process.Exited += (_, _) => browser._exited.TrySetResult();
+        process.EnableRaisingEvents = true;
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         return browser;
@@ -154,7 +155,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
             // It exited meanwhile.
         }
 
-        _process.Dispose();
+        _child.Dispose();
     }
 
     /// <summary>Ends the browser at once, and deletes its temporary profile.</summary>
@@ -162,6 +163,6 @@ internal sealed class BrowserProcess : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await StopAsync(TimeSpan.Zero).ConfigureAwait(false);
-        _process.Dispose();
+        _child.Dispose();
     }
 }

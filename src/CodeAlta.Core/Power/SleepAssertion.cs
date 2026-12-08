@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Core.Power;
 
@@ -149,18 +150,20 @@ public static class SleepAssertion
         {
             var start = new ProcessStartInfo("systemd-inhibit")
             {
-                UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+                CreateNoWindow = true,
             };
             foreach (var argument in new[] { "--what=idle:sleep", "--who=CodeAlta", "--why=" + reason, "--mode=block", "cat" }) start.ArgumentList.Add(argument);
-            Process process;
+            ChildProcess child;
             try
             {
-                process = Process.Start(start) ?? throw new InvalidOperationException("systemd-inhibit did not start.");
+                child = ChildProcess.Start(start, ChildProcessStreams.All);
             }
             catch (System.ComponentModel.Win32Exception exception)
             {
                 throw new InvalidOperationException($"systemd-inhibit is unavailable ({exception.Message}).", exception);
             }
+
+            var process = child.Process;
 
             // Nothing is read from it, but its pipes must not fill up.
             process.OutputDataReceived += static (_, _) => { };
@@ -170,14 +173,14 @@ public static class SleepAssertion
             if (process.WaitForExit(200))
             {
                 var code = process.ExitCode;
-                process.Dispose();
+                child.Dispose();
                 throw new InvalidOperationException($"systemd-inhibit exited with code {code}.");
             }
 
-            return new Inhibitor(process);
+            return new Inhibitor(child);
         }
 
-        private sealed class Inhibitor(Process process) : IDisposable
+        private sealed class Inhibitor(ChildProcess process) : IDisposable
         {
             private int _released;
 
@@ -187,7 +190,7 @@ public static class SleepAssertion
                 try
                 {
                     process.StandardInput.Close(); // cat ends, and with it the inhibitor.
-                    if (!process.WaitForExit(2_000)) process.Kill(entireProcessTree: true);
+                    if (!process.Process.WaitForExit(2_000)) process.Kill();
                 }
                 catch (Exception exception) when (exception is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
                 {

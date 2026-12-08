@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeAlta.Core.IO;
+using CodeAlta.Core.Processes;
 using CodeAlta.ModelServers.LlamaCpp;
 
 namespace CodeAlta.ModelServers.Servers;
@@ -265,9 +266,10 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         Process process;
         try
         {
-            process = Process.Start(start) ?? throw new ModelHostException("cannot_start", "The server did not start.");
+            // Nothing of the server is read here, and it outlives this object: the process alone is kept.
+            process = ChildProcess.Start(start, ChildProcessStreams.None).Process;
         }
-        catch (System.ComponentModel.Win32Exception exception)
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             throw new ModelHostException("cannot_start", $"llama-server does not start: {exception.Message}");
         }

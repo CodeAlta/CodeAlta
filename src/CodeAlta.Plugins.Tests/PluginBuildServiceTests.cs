@@ -18,17 +18,6 @@ public sealed class PluginBuildServiceTests
             new PluginBuildService().BuildAsync(new PluginBuildRequest { Package = package }, cancellationTokenSource.Token).AsTask());
     }
 
-    [TestMethod]
-    public void BuildRunsWithoutAConsoleWindowOfItsOwn()
-    {
-        using var temp = new TestTempDirectory();
-        var startInfo = PluginBuildService.CreateFileBuildStartInfo(CreatePackage(temp.Path, "public sealed class Plugin { }"));
-
-        // The desktop has no console: a build that created one would put a console window over the application.
-        Assert.IsTrue(startInfo.CreateNoWindow);
-        Assert.IsFalse(startInfo.UseShellExecute);
-    }
-
     // CodeAlta started by dotnet test of .NET 11 gave the plugin build where SDK 11 is, while the global.json of the plugin
     // root names .NET 10: the build mixed both SDKs, and failed in the SDK resolver or never ended.
     [TestMethod]

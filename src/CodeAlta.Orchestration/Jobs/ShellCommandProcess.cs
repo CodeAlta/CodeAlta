@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime.Tools;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Orchestration.Jobs;
 
@@ -42,15 +43,17 @@ public sealed class ShellCommandProcess : IShellCommandProcess
     // How long the outputs are still read once the shell has exited: a process it left behind may hold them open.
     private static readonly TimeSpan OutputGrace = TimeSpan.FromSeconds(2);
 
+    private readonly ChildProcess _child;
     private readonly Process _process;
     // The processes of the command, also those whose parent exited: null where the system has no job objects.
     private readonly ShellProcessJob? _job;
     private readonly CancellationTokenSource _reading = new();
     private int _disposed;
 
-    private ShellCommandProcess(Process process, ShellProcessJob? job, Action<string> onOutput)
+    private ShellCommandProcess(ChildProcess child, ShellProcessJob? job, Action<string> onOutput)
     {
-        _process = process;
+        _child = child;
+        var process = _process = child.Process;
         _job = job;
         try { ProcessId = process.Id; }
         catch (InvalidOperationException) { ProcessId = null; }
@@ -91,27 +94,21 @@ public sealed class ShellCommandProcess : IShellCommandProcess
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         ArgumentNullException.ThrowIfNull(onOutput);
         var startInfo = AgentBuiltInToolFactory.CreateShellStartInfo(command, folder, environment);
-        // Nobody types in a command that runs by itself: one that reads its input gets the end of it at once.
-        startInfo.RedirectStandardInput = true;
-        var process = new Process { StartInfo = startInfo };
+        ChildProcess child;
         try
         {
-            if (!process.Start())
-            {
-                process.Dispose();
-                throw new InvalidOperationException("The shell did not start a process.");
-            }
+            child = ChildProcess.Start(startInfo, ChildProcessStreams.All);
         }
         catch (Exception exception) when (exception is Win32Exception or FileNotFoundException or DirectoryNotFoundException)
         {
-            process.Dispose();
             throw new InvalidOperationException($"The shell could not be started: {exception.Message}", exception);
         }
 
-        var job = ShellProcessJob.TryJoin(process);
-        try { process.StandardInput.Close(); }
+        var job = ShellProcessJob.TryJoin(child.Process);
+        // Nobody types in a command that runs by itself: one that reads its input gets the end of it at once.
+        try { child.StandardInput.Close(); }
         catch (Exception exception) when (exception is IOException or InvalidOperationException) { }
-        return new ShellCommandProcess(process, job, onOutput);
+        return new ShellCommandProcess(child, job, onOutput);
     }
 
     /// <inheritdoc />
@@ -128,7 +125,7 @@ public sealed class ShellCommandProcess : IShellCommandProcess
         EndTree();
         _reading.Cancel();
         _job?.Dispose();
-        _process.Dispose();
+        _child.Dispose();
         _reading.Dispose();
     }
 
