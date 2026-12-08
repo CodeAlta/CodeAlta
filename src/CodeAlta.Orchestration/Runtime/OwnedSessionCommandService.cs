@@ -1289,7 +1289,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             if (attached)
             {
                 // Do not wait cancellation callbacks before making the real abort route available.
-                operation.AbortInvocation.Launch(() => _runtime.AbortAsync(operation.SessionId, CancellationToken.None));
+                operation.AbortInvocation.Launch(() => _runtime.AbortIfAttachedAsync(operation.SessionId, CancellationToken.None));
                 if (await operation.AbortInvocation.Outcome.ConfigureAwait(false) is { } failure) ExceptionDispatchInfo.Throw(failure);
             }
         }

@@ -1603,6 +1603,29 @@ public sealed class OwnedSessionCommandServiceTests
     }, capacity: 1, holdPreparation: true);
 
     [TestMethod]
+    public Task Dispose_HasNothingToAbortForASendWhoseSessionWasDetached() => Fixture.RunAsync(async f =>
+    {
+        // The send is prepared, which attaches its session, and is held just before it reaches the runtime.
+        var starting = f.NewGate();
+        f.Host.Commands.SendStarting = (_, cancellation) =>
+        {
+            starting.TrySetResult();
+            return Task.Delay(Timeout.Infinite, cancellation);
+        };
+        var send = f.Send();
+        await f.ObserveReadiness(starting.Task, send, "send starting");
+        f.Provider.ReleaseAll();
+        Assert.IsTrue(await f.Observe(f.Host.RuntimeService.DetachRuntimeSessionAsync(f.SessionId)));
+        var aborts = f.Provider.Aborts;
+        // The control of the send finds its session detached, with no run left: the disposal does not fail on it.
+        await f.Observe(f.Host.Commands.DisposeAsync().AsTask());
+        Assert.AreEqual(OwnedSessionCommandOutcome.Cancelled, (await f.Observe(send.Completion)).Outcome);
+        Assert.AreEqual(aborts, f.Provider.Aborts);
+        // Anyone else who aborts the session is still told that it is not attached.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Host.RuntimeService.AbortAsync(f.SessionId).WithinAsync(TestDeadlines.Hang));
+    });
+
+    [TestMethod]
     public Task ProviderFault_IsObservedAndRetainedInReceipt() => Fixture.RunAsync(async f =>
     {
         f.Provider.FailSend = true;

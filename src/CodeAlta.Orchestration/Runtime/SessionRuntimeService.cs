@@ -4150,13 +4150,21 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <summary>
     /// Aborts active work in the session coordinator session.
     /// </summary>
-    public async Task AbortAsync(string sessionId, CancellationToken cancellationToken = default)
+    public Task AbortAsync(string sessionId, CancellationToken cancellationToken = default)
+        => AbortAsync(sessionId, ifAttached: false, cancellationToken);
+
+    // The abort of a send by the owner of its command. The send attached the session: one detached since ended its
+    // runs with its attachment, and has nothing left to abort.
+    internal Task AbortIfAttachedAsync(string sessionId, CancellationToken cancellationToken)
+        => AbortAsync(sessionId, ifAttached: true, cancellationToken);
+
+    private async Task AbortAsync(string sessionId, bool ifAttached, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         // An attachment that waits for the confirmation of a secret goes on at once without it, and its run is then aborted.
         StopSecretWaits(sessionId);
         Task admitted;
-        try { admitted = AdmitAsync(() => AbortOwnedBodyAsync(sessionId, cancellationToken), cancellationToken); }
+        try { admitted = AdmitAsync(() => AbortOwnedBodyAsync(sessionId, ifAttached, cancellationToken), cancellationToken); }
         // A runtime that closed has nothing left to abort: its disposal ends the work of its sessions. It can close
         // while an abort comes (a command owner that closes beside it), so the closure is read where the admission
         // refuses, not checked before it.
@@ -4176,7 +4184,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
     }
 
-    private async Task AbortOwnedBodyAsync(string sessionId, CancellationToken cancellationToken)
+    private async Task AbortOwnedBodyAsync(string sessionId, bool ifAttached, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         if (_disposed)
@@ -4195,7 +4203,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             result = await admission.RunAsync(() => actor.ExecuteReservedAsync(
                     async actorCancellationToken =>
                     {
-                        var entry = await GetEntryAsync(sessionId, actorCancellationToken).ConfigureAwait(false);
+                        RuntimeSessionEntry? entry;
+                        if (!ifAttached) entry = await GetEntryAsync(sessionId, actorCancellationToken).ConfigureAwait(false);
+                        else if (!_entries.TryGetValue(sessionId, out entry)) return;
                         handleUse = entry.Attachment.TryAcquireHandleUse();
                         // The runtime that closes retires its attachments and ends their runs: nothing is left to abort.
                         if (handleUse is null && _disposed) return;
