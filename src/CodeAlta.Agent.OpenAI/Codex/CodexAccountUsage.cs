@@ -242,7 +242,6 @@ public static class CodexAccountUsage
             CreateNoWindow = true,
             StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
             WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         };
         if (OperatingSystem.IsWindows() && Path.GetExtension(cli).ToLowerInvariant() is ".cmd" or ".bat")

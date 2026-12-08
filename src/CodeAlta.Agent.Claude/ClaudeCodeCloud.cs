@@ -216,7 +216,7 @@ internal static partial class ClaudeCodeCloud
         var startInfo = new ProcessStartInfo
         {
             FileName = launch.FileName,
-            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            StandardInputEncoding = input is null ? null : new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };

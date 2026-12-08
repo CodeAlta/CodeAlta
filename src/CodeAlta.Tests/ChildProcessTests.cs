@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
 using CodeAlta.Core.Processes;
 using static CodeAlta.Tests.ProcessTestSupport;
 
@@ -52,6 +53,36 @@ public sealed class ChildProcessTests
         Assert.IsFalse(start.RedirectStandardInput || start.RedirectStandardError);
         Assert.IsNull(start.StandardInputHandle, "The handle of the null device is closed once the process has it.");
         Assert.ThrowsExactly<ArgumentException>(() => ChildProcess.Start(new ProcessStartInfo("sort"), ChildProcessStreams.Input, ChildProcessStreams.Input));
+    }
+
+    [TestMethod]
+    public async Task Start_ClearsEncodingsOnStreamsThatAreNotRedirected()
+    {
+        var start = new ProcessStartInfo("sort")
+        {
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        using var process = ChildProcess.Start(start, ChildProcessStreams.Output, ChildProcessStreams.Input | ChildProcessStreams.Error);
+
+        Assert.IsNull(start.StandardInputEncoding);
+        Assert.IsNotNull(start.StandardOutputEncoding);
+        Assert.IsNull(start.StandardErrorEncoding);
+        Assert.AreEqual(string.Empty, await process.StandardOutput.ReadToEndAsync().WithinAsync(TestTime.Seconds(30)));
+        Assert.AreEqual(0, await process.WaitForExitAsync(default).WithinAsync(TestTime.Seconds(30)));
+    }
+
+    [TestMethod]
+    public async Task Dispose_IgnoresAnInputWhoseBaseStreamWasDisposedEarly()
+    {
+        var process = ChildProcess.Start(new ProcessStartInfo("sort"), ChildProcessStreams.All);
+        await process.StandardInput.WriteAsync("line\n");
+        process.StandardInput.BaseStream.Dispose();
+        Assert.AreEqual("line", (await process.StandardOutput.ReadToEndAsync().WithinAsync(TestTime.Seconds(30))).Trim());
+        Assert.AreEqual(0, await process.WaitForExitAsync(default).WithinAsync(TestTime.Seconds(30)));
+
+        process.Dispose();
     }
 
     [TestMethod]

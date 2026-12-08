@@ -157,6 +157,7 @@ public sealed class VaultCommandRunner
 
         // What was read is zeroed here whenever it is not handed to the caller.
         byte[] output = [], error = [];
+        var handed = false;
         try
         {
             var run = await ProcessRunner.RunAsync(start, options.Timeout, options.Input, async (process, token) =>
@@ -164,19 +165,32 @@ public sealed class VaultCommandRunner
                 var outputs = ReadBoundedAsync(process.StandardOutput.BaseStream, options.MaximumOutput, token);
                 var errors = ReadBoundedAsync(process.StandardError.BaseStream, 64 * 1024, token);
                 // Each is kept as soon as it is read, whatever stops the other.
-                try { output = await outputs.ConfigureAwait(false); }
-                finally { error = await errors.ConfigureAwait(false); }
+                try
+                {
+                    output = await outputs.ConfigureAwait(false);
+                }
+                finally
+                {
+                    try { error = await errors.ConfigureAwait(false); }
+                    catch when (outputs.IsFaulted || outputs.IsCanceled) { }
+                }
+
                 return true;
             }, cancellationToken).ConfigureAwait(false);
             if (run.Status == ProcessRunStatus.NotStarted) throw new Win32Exception(run.StartFailure);
-            if (run.Status == ProcessRunStatus.Exited) return new VaultCommandResult(run.ExitCode, output, Encoding.UTF8.GetString(error), TimedOut: false);
-            System.Security.Cryptography.CryptographicOperations.ZeroMemory(output);
+            if (run.Status == ProcessRunStatus.Exited)
+            {
+                var errorText = Encoding.UTF8.GetString(error);
+                handed = true;
+                return new VaultCommandResult(run.ExitCode, output, errorText, TimedOut: false);
+            }
+
             return new VaultCommandResult(-1, [], $"{Path.GetFileName(program)} did not answer within {options.Timeout.TotalSeconds:0} seconds.", TimedOut: true);
         }
-        catch (OperationCanceledException)
+        finally
         {
-            System.Security.Cryptography.CryptographicOperations.ZeroMemory(output);
-            throw;
+            if (!handed) System.Security.Cryptography.CryptographicOperations.ZeroMemory(output);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(error);
         }
     }
 

@@ -144,6 +144,7 @@ public static class ProcessRunner
     {
         ArgumentNullException.ThrowIfNull(startInfo);
         ArgumentNullException.ThrowIfNull(read);
+        if (timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan) throw new ArgumentOutOfRangeException(nameof(timeout));
         cancellationToken.ThrowIfCancellationRequested();
         if (Start(startInfo, writeInput is not null, out var failure) is not { } process) return new(ProcessRunStatus.NotStarted, -1, default, failure);
         // Disposing it closes the outputs that were read: .NET 11.0 never releases their pipes by itself, garbage
@@ -156,6 +157,7 @@ public static class ProcessRunner
             Task<T>? output = null;
             // Known to have ended: asking the process again costs a call to the system for each command.
             var ended = false;
+            var readingEnded = false;
             try
             {
                 // Whatever stops the command ends it at once: a write to an input it does not read, like the wait for
@@ -165,12 +167,15 @@ public static class ProcessRunner
                 if (writeInput is not null) await WriteInputAsync(process, writeInput, stop.Token).ConfigureAwait(false);
                 var exitCode = await process.WaitForExitAsync(stop.Token).ConfigureAwait(false);
                 ended = true;
-                return new(ProcessRunStatus.Exited, exitCode, await output.WaitAsync(stop.Token).ConfigureAwait(false), null);
+                var value = await output.WaitAsync(stop.Token).ConfigureAwait(false);
+                readingEnded = true;
+                return new(ProcessRunStatus.Exited, exitCode, value, null);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested && output is not null)
             {
                 process.Kill();
                 // What a command wrote before its time ran out still says why; a canceled caller wants nothing of it.
+                readingEnded = true;
                 var written = await EndReadingAsync(output, reading, cancellationToken.IsCancellationRequested ? TimeSpan.Zero : OutputGrace).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 return new(ProcessRunStatus.TimedOut, -1, written, null);
@@ -178,7 +183,11 @@ public static class ProcessRunner
             finally
             {
                 if (!ended) process.Kill();
-                if (output is { IsCompleted: false }) _ = EndReadingAsync(output, reading, TimeSpan.Zero);
+                if (output is not null && !readingEnded)
+                {
+                    if (output.IsCompleted) _ = output.Exception;
+                    else await EndReadingAsync(output, reading, TimeSpan.Zero).ConfigureAwait(false);
+                }
             }
         }
     }
@@ -238,7 +247,7 @@ public static class ProcessRunner
             reading.Cancel();
             await output.WaitAsync(OutputGrace).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException or TimeoutException)
+        catch (Exception)
         {
         }
 

@@ -364,24 +364,33 @@ public static class AntigravityAccountUsage
         {
             var written = process.StandardOutput.ReadToEndAsync(token);
             var errors = new System.Text.StringBuilder();
-            while (await process.StandardError.ReadLineAsync(token).ConfigureAwait(false) is { } line)
+            try
             {
-                if (errors.Length > 0)
+                while (await process.StandardError.ReadLineAsync(token).ConfigureAwait(false) is { } line)
                 {
-                    errors.Append('\n');
+                    if (errors.Length > 0)
+                    {
+                        errors.Append('\n');
+                    }
+
+                    errors.Append(line);
+                    if (LooksSignedOut(line))
+                    {
+                        // It waits for an answer nobody gives.
+                        promptedForSignIn = true;
+                        process.Kill();
+                        break;
+                    }
                 }
 
-                errors.Append(line);
-                if (LooksSignedOut(line))
-                {
-                    // It waits for an answer nobody gives.
-                    promptedForSignIn = true;
-                    process.Kill();
-                    break;
-                }
+                return (Output: await written.ConfigureAwait(false), Error: errors.ToString());
             }
-
-            return (Output: await written.ConfigureAwait(false), Error: errors.ToString());
+            catch
+            {
+                try { await written.ConfigureAwait(false); }
+                catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException) { }
+                throw;
+            }
         }, cancellationToken).ConfigureAwait(false);
         if (run.Status == ProcessRunStatus.NotStarted)
         {

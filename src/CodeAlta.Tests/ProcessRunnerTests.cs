@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using CodeAlta.Core.Processes;
 using static CodeAlta.Tests.ProcessTestSupport;
 
@@ -53,10 +54,47 @@ public sealed class ProcessRunnerTests
     public async Task Run_GivesACommandNothingToRead()
     {
         // `sort` reads its input to the end: with the input of this process it would wait for it.
-        var result = await ProcessRunner.RunAsync(new ProcessStartInfo("sort"), TestTime.Seconds(30), default);
+        var start = new ProcessStartInfo("sort") { StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false) };
+        var result = await ProcessRunner.RunAsync(start, TestTime.Seconds(30), default);
 
         Assert.IsTrue(result.Succeeded, result.StandardError);
         Assert.AreEqual(string.Empty, result.StandardOutput);
+    }
+
+    [TestMethod]
+    public async Task Run_RejectsANegativeTimeout()
+    {
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(
+            () => ProcessRunner.RunAsync(new ProcessStartInfo("sort"), TimeSpan.FromSeconds(-2), default));
+    }
+
+    [TestMethod]
+    public async Task Run_StopsAndWaitsForTheReaderWhenWritingInputThrows()
+    {
+        var readerCompleted = false;
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => ProcessRunner.RunAsync(
+            Shell("ping -n 600 127.0.0.1", "sleep 600"),
+            TestTime.Seconds(30),
+            writeInput: static (_, _) => Task.FromException(new InvalidOperationException("input failed")),
+            read: async (process, token) =>
+            {
+                try
+                {
+                    await process.Process.ReadAllTextAsync(token);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                finally
+                {
+                    readerCompleted = true;
+                }
+
+                return string.Empty;
+            },
+            default).WithinAsync(TestTime.Seconds(30)));
+
+        Assert.IsTrue(readerCompleted, "The reader must finish before the process and its streams are disposed.");
     }
 
     [TestMethod]

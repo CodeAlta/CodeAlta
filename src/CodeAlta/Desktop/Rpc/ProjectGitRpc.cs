@@ -599,19 +599,26 @@ internal sealed class ProjectGitService
         using var output = new MemoryStream();
         var buffer = new byte[16 * 1024];
         var truncated = false;
-        int read;
-        while ((read = await process.StandardOutput.BaseStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        try
         {
-            var room = maximumBytes - (int)output.Length;
-            output.Write(buffer, 0, Math.Min(read, room));
-            if (read <= room) continue;
-            // The rest is not needed: what was read is a list cut short, and git stops listing.
-            truncated = true;
-            process.Kill();
-            break;
+            int read;
+            while ((read = await process.StandardOutput.BaseStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                var room = maximumBytes - (int)output.Length;
+                output.Write(buffer, 0, Math.Min(read, room));
+                if (read <= room) continue;
+                // The rest is not needed: what was read is a list cut short, and git stops listing.
+                truncated = true;
+                process.Kill();
+                break;
+            }
+        }
+        finally
+        {
+            try { await errors.ConfigureAwait(false); }
+            catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException) { }
         }
 
-        await errors.ConfigureAwait(false);
         return new(output.ToArray(), truncated);
     }
 

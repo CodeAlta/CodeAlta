@@ -132,6 +132,10 @@ public sealed class ChildProcess : IDisposable
         startInfo.RedirectStandardInput = streams.HasFlag(ChildProcessStreams.Input);
         startInfo.RedirectStandardOutput = streams.HasFlag(ChildProcessStreams.Output);
         startInfo.RedirectStandardError = streams.HasFlag(ChildProcessStreams.Error);
+        // Process.Start refuses an encoding on a stream that is not redirected.
+        if (!startInfo.RedirectStandardInput) startInfo.StandardInputEncoding = null;
+        if (!startInfo.RedirectStandardOutput) startInfo.StandardOutputEncoding = null;
+        if (!startInfo.RedirectStandardError) startInfo.StandardErrorEncoding = null;
         // The shell starts a process its own way: the list of handles is for the ones this process starts itself.
         if (!startInfo.UseShellExecute) startInfo.InheritedHandles ??= Array.Empty<SafeHandle>();
         // One handle of the null device serves the three streams; the process gets its own copies.
@@ -278,7 +282,7 @@ public sealed class ChildProcess : IDisposable
         {
             stream(process).Dispose();
         }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException)
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or ObjectDisposedException)
         {
             // Its lines are raised as events, or what was left to write has nowhere to go: the process ended.
         }
