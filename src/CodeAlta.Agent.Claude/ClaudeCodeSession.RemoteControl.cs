@@ -18,6 +18,8 @@ internal sealed partial class ClaudeCodeSession
     private bool _remoteControlAvailable = true;
     private AgentRemoteControl _remoteControl = AgentRemoteControl.Off;
     private Action<AgentRemoteControl>? _onRemoteControl;
+    private AgentTurnRequest? _deferredRemoteControlRequest;
+    private int _deferredRemoteControlRunning;
 
     /// <summary>Gets the remote control of the session now.</summary>
     public AgentRemoteControl RemoteControl
@@ -69,11 +71,20 @@ internal sealed partial class ClaudeCodeSession
         ArgumentNullException.ThrowIfNull(request);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         ClaudeCodeConnection? connection;
+        var isTemporary = false;
         lock (_gate)
         {
             _remoteControlWanted = enabled;
             _remoteControlName = name ?? _remoteControlName;
             connection = _connection is { IsClosed: false } running ? running : null;
+            isTemporary = connection is not null && _launchIsTemporary;
+            // Always retain the regular launch key when Remote Control is enabled (even during a cold temporary skill
+            // launch before _connection is published) so restoration can reconnect Remote Control once the skill finishes.
+            if (enabled && !request.IsTemporaryModelOverride)
+            {
+                _restoreLaunchKey ??= CreateLaunchKey(request);
+                _restoreAppendSystemPrompt ??= CreateAppendSystemPrompt(request);
+            }
         }
 
         if (!enabled)
@@ -86,6 +97,7 @@ internal sealed partial class ClaudeCodeSession
             lock (_gate)
             {
                 _bridgeSessionId = null;
+                _deferredRemoteControlRequest = null;
             }
 
             ChangeRemoteControl(AgentRemoteControl.Off);
@@ -94,32 +106,47 @@ internal sealed partial class ClaudeCodeSession
             return RemoteControl;
         }
 
-        if (connection is not null)
+        // Never attach Remote Control directly to a temporary per-run override process (such as a skill's model):
+        // defer until the regular process is restored (when a turn holds the gate or background work is active) or
+        // switch to the regular launch key now.
+        if (connection is not null && !isTemporary)
         {
             return await ConnectRemoteControlAsync(connection, cancellationToken).ConfigureAwait(false);
         }
 
-        // No process runs. A turn that holds the gate starts one, and connects it: the wish is all it needs.
+        // No process runs (or only a temporary override process runs). A turn that holds the gate may be finishing or
+        // tearing down: schedule reconciliation once _turnGate is released so Remote Control connects on the regular
+        // model without requiring another user prompt.
         if (!await _turnGate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
         {
-            ChangeRemoteControl(new AgentRemoteControl(AgentRemoteControlStatus.Connecting));
+            var shouldSchedule = false;
+            lock (_gate)
+            {
+                if (_remoteControlWanted && !request.IsTemporaryModelOverride)
+                {
+                    _deferredRemoteControlRequest = request;
+                    shouldSchedule = true;
+                }
+            }
+
+            // Never overwrite a newer Off or already-completed Connected state.
+            MarkConnectingIfStillWanted();
+            if (shouldSchedule)
+            {
+                ScheduleDeferredRemoteControlConnect();
+            }
+
             return RemoteControl;
         }
 
         try
         {
-            CancelIdleTimer();
-            _providerId = request.ProviderId;
-            request = await ResolveConversationAsync(request, hasNewPrompt: false, cancellationToken).ConfigureAwait(false);
-            _ = BindConversation(request, hasNewPrompt: false);
-            ChangeRemoteControl(new AgentRemoteControl(AgentRemoteControlStatus.Connecting));
-            // The process that starts is connected as it starts (StartConnectionCoreAsync).
-            await EnsureConnectionAsync(request, cancellationToken).ConfigureAwait(false);
+            await EnsureRegularRemoteControlConnectedUnderGateAsync(request, cancellationToken).ConfigureAwait(false);
             return RemoteControl;
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException)
         {
-            ChangeRemoteControl(new AgentRemoteControl(AgentRemoteControlStatus.Failed, Error: ex.Message));
+            MarkFailedIfStillWanted(ex.Message);
             return RemoteControl;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -135,6 +162,150 @@ internal sealed partial class ClaudeCodeSession
         {
             ArmIdleTimer();
             _turnGate.Release();
+        }
+    }
+
+    // Marks Remote Control as Connecting only when it is still wanted and not already Connected, so a stale enable
+    // call can never overwrite a newer Off or completed Connected state.
+    private void MarkConnectingIfStillWanted()
+        => UpdateRemoteControl(current =>
+            _remoteControlWanted && current.Status != AgentRemoteControlStatus.Connected
+                ? new AgentRemoteControl(AgentRemoteControlStatus.Connecting)
+                : null);
+
+    // Marks Remote Control as Failed only when it is still wanted, so a stale enable failure can never overwrite Off.
+    private void MarkFailedIfStillWanted(string error)
+        => UpdateRemoteControl(_ =>
+            _remoteControlWanted
+                ? new AgentRemoteControl(AgentRemoteControlStatus.Failed, Error: error)
+                : null);
+
+    // Runs under _turnGate for both direct and deferred Remote Control enablement: re-reads intent and connection
+    // state under _gate, preserves Off or Connected, defers while a temporary process has active background work,
+    // and connects any regular process that still needs its bridge.
+    private async Task EnsureRegularRemoteControlConnectedUnderGateAsync(AgentTurnRequest request, CancellationToken cancellationToken)
+    {
+        bool wanted;
+        bool alreadyConnected;
+        lock (_gate)
+        {
+            wanted = _remoteControlWanted;
+            alreadyConnected = _connection is { IsClosed: false } && !_launchIsTemporary &&
+                               _remoteControl.Status == AgentRemoteControlStatus.Connected;
+        }
+
+        if (!wanted || alreadyConnected)
+        {
+            return;
+        }
+
+        if (_launchIsTemporary && HasActiveBackgroundWork)
+        {
+            MarkConnectingIfStillWanted();
+            ArmIdleTimer();
+            return;
+        }
+
+        CancelIdleTimer();
+        _providerId = request.ProviderId;
+        request = await ResolveConversationAsync(request, hasNewPrompt: false, cancellationToken).ConfigureAwait(false);
+        _ = BindConversation(request, hasNewPrompt: false);
+        MarkConnectingIfStillWanted();
+        // The process that starts is connected as it starts (StartConnectionCoreAsync).
+        await EnsureConnectionAsync(request, cancellationToken).ConfigureAwait(false);
+
+        // If EnsureConnectionAsync reused an already-matching regular process whose bridge is not yet connected,
+        // connect Remote Control on it now.
+        ClaudeCodeConnection? regularConnection = null;
+        lock (_gate)
+        {
+            if (_remoteControlWanted && _remoteControl.Status != AgentRemoteControlStatus.Connected &&
+                _connection is { IsClosed: false } active && !_launchIsTemporary)
+            {
+                regularConnection = active;
+            }
+        }
+
+        if (regularConnection is not null)
+        {
+            await ConnectRemoteControlAsync(regularConnection, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private void ScheduleDeferredRemoteControlConnect()
+    {
+        if (Interlocked.CompareExchange(ref _deferredRemoteControlRunning, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _ = ReconcileDeferredRemoteControlAsync();
+    }
+
+    private async Task ReconcileDeferredRemoteControlAsync()
+    {
+        try
+        {
+            while (Volatile.Read(ref _disposed) == 0)
+            {
+                await _turnGate.WaitAsync(_lifetime.Token).ConfigureAwait(false);
+                try
+                {
+                    AgentTurnRequest? deferred;
+                    bool wanted;
+                    lock (_gate)
+                    {
+                        wanted = _remoteControlWanted && _remoteControl.Status != AgentRemoteControlStatus.Failed;
+                        deferred = _deferredRemoteControlRequest;
+                        _deferredRemoteControlRequest = null;
+                    }
+
+                    if (!wanted || deferred is null)
+                    {
+                        return;
+                    }
+
+                    await EnsureRegularRemoteControlConnectedUnderGateAsync(deferred, _lifetime.Token).ConfigureAwait(false);
+                    ArmIdleTimer();
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException)
+                {
+                    MarkFailedIfStillWanted(ex.Message);
+                    return;
+                }
+                finally
+                {
+                    _turnGate.Release();
+                }
+
+                lock (_gate)
+                {
+                    if (_deferredRemoteControlRequest is null)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _deferredRemoteControlRunning, 0);
+            bool pending;
+            lock (_gate)
+            {
+                pending = Volatile.Read(ref _disposed) == 0 && _remoteControlWanted && _deferredRemoteControlRequest is not null;
+            }
+
+            if (pending)
+            {
+                ScheduleDeferredRemoteControlConnect();
+            }
         }
     }
 
@@ -179,8 +350,7 @@ internal sealed partial class ClaudeCodeSession
 
         if (!available)
         {
-            ChangeRemoteControl(new AgentRemoteControl(AgentRemoteControlStatus.Failed,
-                Error: "Claude Code says Remote Control is not available here. It needs a claude.ai login, not an API key."));
+            MarkFailedIfStillWanted("Claude Code says Remote Control is not available here. It needs a claude.ai login, not an API key.");
             return RemoteControl;
         }
 
@@ -243,12 +413,11 @@ internal sealed partial class ClaudeCodeSession
         catch (ClaudeCodeControlException ex)
         {
             // Claude Code refuses it with an API key, inside a remote session, or in the cloud.
-            ChangeRemoteControl(new AgentRemoteControl(AgentRemoteControlStatus.Failed,
-                Error: $"Claude Code could not start Remote Control: {ex.Message} It needs a claude.ai login, not an API key."));
+            MarkFailedIfStillWanted($"Claude Code could not start Remote Control: {ex.Message} It needs a claude.ai login, not an API key.");
         }
         catch (Exception ex) when (ex is TimeoutException or IOException)
         {
-            ChangeRemoteControl(new AgentRemoteControl(AgentRemoteControlStatus.Failed, Error: $"Claude Code did not start Remote Control: {ex.Message}"));
+            MarkFailedIfStillWanted($"Claude Code did not start Remote Control: {ex.Message}");
         }
 
         return RemoteControl;

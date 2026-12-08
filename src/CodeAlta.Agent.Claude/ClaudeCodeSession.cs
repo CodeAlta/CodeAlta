@@ -57,6 +57,9 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
     private ChannelWriter<TurnEvent>? _eventWriter;
     private ChannelReader<TurnEvent>? _eventReader;
     private ClaudeCodeLaunchKey? _launchKey;
+    private bool _launchIsTemporary;
+    private ClaudeCodeLaunchKey? _restoreLaunchKey;
+    private string? _restoreAppendSystemPrompt;
     // What the conversation of the CLI was told of the instructions of CodeAlta: the text when this process
     // gave it, and its hash, which the state of the session keeps.
     private string? _instructions;
@@ -274,7 +277,17 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             var response = await ReadSegmentAsync(request, onUpdate, onSessionUpdate, cancellationToken).ConfigureAwait(false);
             if (!response.RequiresProviderFollowUp && response.AssistantMessage.Parts.All(static part => part is not AgentMessagePart.ToolCall))
             {
-                ArmIdleTimer();
+                // A turn that ran with a temporary per-run override (such as a skill's model or effort) closes its
+                // process once idle work is done — or restores the regular Remote Control launch key — so no lingering
+                // process carries that override into a subsequent turn.
+                if (_launchIsTemporary || request.IsTemporaryModelOverride)
+                {
+                    await RestoreOrCloseTemporaryConnectionAsync(CreateAppendSystemPrompt(request), cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    ArmIdleTimer();
+                }
             }
 
             return response;
@@ -285,7 +298,14 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             // wrote for it is not read as the answer of a later turn, nor as a turn made outside CodeAlta.
             await InterruptAsync().ConfigureAwait(false);
             FollowOwnWrites(request.WorkingDirectory);
-            ArmIdleTimer();
+            if (_launchIsTemporary || request.IsTemporaryModelOverride)
+            {
+                await RestoreOrCloseTemporaryConnectionAsync(CreateAppendSystemPrompt(request), CancellationToken.None).ConfigureAwait(false);
+            }
+            else
+            {
+                ArmIdleTimer();
+            }
             throw;
         }
         finally
@@ -478,6 +498,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
                 if (bound)
                 {
                     _launchKey = null;
+            _launchIsTemporary = false;
                 }
             }
 
@@ -518,9 +539,8 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
     private Task EnsureConnectionAsync(AgentTurnRequest request, CancellationToken cancellationToken)
         => EnsureConnectionAsync(request, cancellationToken, mayRestartForMode: true, HeldConversationAsk.Nobody);
 
-    private async Task EnsureConnectionAsync(AgentTurnRequest request, CancellationToken cancellationToken, bool mayRestartForMode, HeldConversationAsk held)
-    {
-        var key = new ClaudeCodeLaunchKey(
+    private ClaudeCodeLaunchKey CreateLaunchKey(AgentTurnRequest request)
+        => new(
             string.IsNullOrWhiteSpace(request.WorkingDirectory) ? null : request.WorkingDirectory,
             ClaudeCodeLauncher.ToModelOption(request.ModelId),
             ClaudeCodeLauncher.ToEffort(request),
@@ -533,6 +553,10 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             request.ContextSize,
             _options.DisableClaudeMds,
             DisableAutoMemory: request.DisableNativeMemory);
+
+    private async Task EnsureConnectionAsync(AgentTurnRequest request, CancellationToken cancellationToken, bool mayRestartForMode, HeldConversationAsk held)
+    {
+        var key = CreateLaunchKey(request);
         var permissionMode = ClaudeCodeLauncher.PermissionMode(NormalizePermissionMode(request.PermissionMode) ?? NormalizePermissionMode(_options.PermissionMode), key.WithoutShell);
         lock (_gate)
         {
@@ -555,6 +579,17 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
 
         // Another process is started when what it starts with changed, or when the running one could not be
         // switched to the mode: one started in it resumes the conversation.
+        if (request.IsTemporaryModelOverride && _launchKey is { } previousKey && !_launchIsTemporary)
+        {
+            _restoreLaunchKey = previousKey;
+            _restoreAppendSystemPrompt = _instructions ?? CreateAppendSystemPrompt(request);
+        }
+        else if (!request.IsTemporaryModelOverride)
+        {
+            _restoreLaunchKey = null;
+            _restoreAppendSystemPrompt = null;
+        }
+
         await CloseConnectionAsync().ConfigureAwait(false);
 
         var resolution = _options.ResolveExecutable();
@@ -597,7 +632,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
                 {
                     try
                     {
-                        await StartConnectionAsync(resolution.Path, key, newSessionId: null, resumeSessionId, appendSystemPrompt, cancellationToken).ConfigureAwait(false);
+                        await StartConnectionAsync(resolution.Path, key, newSessionId: null, resumeSessionId, appendSystemPrompt, request.IsTemporaryModelOverride, cancellationToken).ConfigureAwait(false);
                         await ShowRefusalsEndedAsync(held, refusals, cancellationToken).ConfigureAwait(false);
                         return;
                     }
@@ -654,7 +689,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
         var newSessionId = Guid.NewGuid().ToString();
         try
         {
-            await StartConnectionAsync(resolution.Path, key, newSessionId, resumeSessionId: null, appendSystemPrompt, cancellationToken).ConfigureAwait(false);
+            await StartConnectionAsync(resolution.Path, key, newSessionId, resumeSessionId: null, appendSystemPrompt, request.IsTemporaryModelOverride, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or TimeoutException && !cancellationToken.IsCancellationRequested)
         {
@@ -884,6 +919,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
         string? newSessionId,
         string? resumeSessionId,
         string appendSystemPrompt,
+        bool isTemporaryOverride,
         CancellationToken cancellationToken)
     {
         // A CLI that predates an option refuses to start with it, and names the first one it does not know: the
@@ -892,7 +928,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
         {
             try
             {
-                await StartConnectionCoreAsync(executable, key, newSessionId, resumeSessionId, appendSystemPrompt, cancellationToken).ConfigureAwait(false);
+                await StartConnectionCoreAsync(executable, key, newSessionId, resumeSessionId, appendSystemPrompt, isTemporaryOverride, cancellationToken).ConfigureAwait(false);
                 return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -920,6 +956,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
         string? newSessionId,
         string? resumeSessionId,
         string appendSystemPrompt,
+        bool isTemporaryOverride,
         CancellationToken cancellationToken)
     {
         bool hasGateway;
@@ -950,6 +987,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             _eventWriter = channel.Writer;
             _eventReader = channel.Reader;
             _launchKey = key;
+            _launchIsTemporary = isTemporaryOverride;
             _mcpInitialized = false;
             _toolCalls.Clear();
             _toolCallOrder.Clear();
@@ -1056,8 +1094,13 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             // An older CLI does not answer this request: the window is learnt from the first result.
         }
 
-        // A process that starts while Remote Control is on is connected, with the link the session had.
-        await ResumeRemoteControlAsync(connection, cancellationToken).ConfigureAwait(false);
+        // A process that starts while Remote Control is on is connected, with the link the session had — except for a
+        // temporary per-run override (such as an activated skill), which never bridges Remote Control so no remote
+        // prompt can arrive on the temporary model. The regular launch key reconnects Remote Control once restored.
+        if (!isTemporaryOverride)
+        {
+            await ResumeRemoteControlAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task CloseConnectionAsync()
@@ -1073,6 +1116,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             _eventWriter = null;
             _eventReader = null;
             _launchKey = null;
+            _launchIsTemporary = false;
             _cliPermissionMode = null;
             _cliPermissionModeUnknown = false;
             _cliFastMode = null;
@@ -1092,6 +1136,50 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
 
         // Once the process exited: an entry it left behind is not taken for another holder meanwhile.
         ownProcess?.Dispose();
+    }
+
+    private async Task RestoreOrCloseTemporaryConnectionAsync(string? appendSystemPrompt, CancellationToken cancellationToken)
+    {
+        if (HasActiveBackgroundWork)
+        {
+            ArmIdleTimer();
+            return;
+        }
+
+        // Always close the temporary process first, then inspect Remote Control state under _gate so an enable request
+        // arriving during teardown is never missed by a pre-close snapshot.
+        await CloseConnectionAsync().ConfigureAwait(false);
+
+        var keepRemoteControl = false;
+        ClaudeCodeLaunchKey? restoreKey;
+        string? restorePrompt;
+        lock (_gate)
+        {
+            keepRemoteControl = _remoteControlWanted && _remoteControl.Status != AgentRemoteControlStatus.Failed;
+            restoreKey = _restoreLaunchKey;
+            restorePrompt = _restoreAppendSystemPrompt;
+        }
+
+        if (keepRemoteControl && restoreKey is not null && _claudeSessionId is { } resumeSessionId &&
+            _options.ResolveExecutable().Path is { } executable)
+        {
+            try
+            {
+                var prompt = appendSystemPrompt ?? restorePrompt ?? string.Empty;
+                await StartConnectionAsync(executable, restoreKey, newSessionId: null, resumeSessionId, prompt, isTemporaryOverride: false, cancellationToken).ConfigureAwait(false);
+                lock (_gate)
+                {
+                    _restoreLaunchKey = null;
+                    _restoreAppendSystemPrompt = null;
+                    _deferredRemoteControlRequest = null;
+                }
+                ArmIdleTimer();
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException)
+            {
+                await CloseConnectionAsync().ConfigureAwait(false);
+            }
+        }
     }
 
     private async Task SendUserMessagesAsync(IReadOnlyList<AgentConversationMessage> messages, CancellationToken cancellationToken)
@@ -1342,7 +1430,12 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
     {
         try
         {
-            await Task.Delay(_options.IdleTimeout, idle.Token).ConfigureAwait(false);
+            // When a temporary override process was kept alive only for background work, re-check promptly so
+            // Remote Control or the next native turn returns to the regular model as soon as background work ends.
+            var delay = _launchIsTemporary && _options.IdleTimeout > TimeSpan.FromSeconds(5)
+                ? TimeSpan.FromSeconds(5)
+                : _options.IdleTimeout;
+            await Task.Delay(delay, idle.Token).ConfigureAwait(false);
             if (!await _turnGate.WaitAsync(0).ConfigureAwait(false))
             {
                 return;
@@ -1353,10 +1446,25 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             {
                 if (!idle.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
                 {
-                    waitsAgain = WorksByItself;
-                    if (!waitsAgain)
+                    if (_launchIsTemporary)
                     {
-                        await CloseConnectionAsync().ConfigureAwait(false);
+                        if (HasActiveBackgroundWork)
+                        {
+                            waitsAgain = true;
+                        }
+                        else
+                        {
+                            await RestoreOrCloseTemporaryConnectionAsync(_restoreAppendSystemPrompt, idle.Token).ConfigureAwait(false);
+                            waitsAgain = WorksByItself;
+                        }
+                    }
+                    else
+                    {
+                        waitsAgain = WorksByItself;
+                        if (!waitsAgain)
+                        {
+                            await CloseConnectionAsync().ConfigureAwait(false);
+                        }
                     }
                 }
             }

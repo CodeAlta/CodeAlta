@@ -89,6 +89,31 @@ public sealed class AgentSendOptions
     public IReadOnlyList<AgentToolDefinition>? AdditionalTools { get; init; }
 
     /// <summary>
+    /// Gets an optional model identifier override applied only to the run started by this send.
+    /// The session's own persisted model is never changed.
+    /// </summary>
+    public string? ModelOverride { get; init; }
+
+    /// <summary>
+    /// Gets an optional reasoning effort override applied only to the run started by this send when
+    /// <see cref="HasReasoningEffortOverride"/> is <see langword="true"/> (or when non-null).
+    /// The session's own persisted reasoning effort is never changed.
+    /// </summary>
+    public AgentReasoningEffort? ReasoningEffortOverride { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether <see cref="ReasoningEffortOverride"/> explicitly replaces the session's
+    /// reasoning effort for this run, including clearing it to <see langword="null"/> for models without reasoning.
+    /// </summary>
+    public bool HasReasoningEffortOverride { get; init; }
+
+    /// <summary>
+    /// Gets an optional context window size override (in input tokens) applied only to the run started by this send
+    /// (for example when a skill requests a <c>[1m]</c> context model).
+    /// </summary>
+    public long? ContextSizeOverride { get; init; }
+
+    /// <summary>
     /// Gets a value indicating whether the run shows a turn the provider started by itself
     /// (<see cref="IAgentProviderInitiatedRuns"/>). The input is recorded as the message of the run and says what
     /// started the turn; the provider is not sent it.
@@ -115,6 +140,10 @@ public sealed class AgentSendOptions
             EnableUserInputTool = EnableUserInputTool,
             RunLifecycle = RunLifecycle,
             AdditionalTools = AdditionalTools,
+            ModelOverride = ModelOverride,
+            ReasoningEffortOverride = ReasoningEffortOverride,
+            HasReasoningEffortOverride = HasReasoningEffortOverride,
+            ContextSizeOverride = ContextSizeOverride,
             IsProviderInitiated = IsProviderInitiated,
             IsNonHumanCaller = IsNonHumanCaller,
         };

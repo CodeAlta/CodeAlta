@@ -159,6 +159,8 @@ public sealed class CodeAltaHost : IAsyncDisposable
             },
         };
         Commands.Fallback.ProviderStates = () => modelProviderInitializationService.CurrentStates;
+        runtimeService.ProviderModels = Commands.SelectionModels;
+        runtimeService.ProviderStates = () => modelProviderInitializationService.CurrentStates;
         // A run that failed because its provider no longer has the model: the models of that provider are read again, so that
         // the lists offer what it has now. At most once every ten seconds per provider, whatever the number of sessions that fail.
         runtimeService.ModelUnavailable = provider => _ = RevalidateQuietlyAsync(modelProviderInitializationService, provider);

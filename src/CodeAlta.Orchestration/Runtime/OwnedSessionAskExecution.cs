@@ -98,6 +98,10 @@ internal sealed class OwnedSessionAskExecution : AgentRunLifecycle
         OnInteractiveAsk = options.OnInteractiveAsk ?? (_owner.Enabled && !IsClosed ? AskInteractiveAsync : null),
         EnableUserInputTool = options.EnableUserInputTool,
         AdditionalTools = includeTool ? System.Array.AsReadOnly<AgentToolDefinition>([.. (options.AdditionalTools ?? []), Tool]) : options.AdditionalTools,
+        ModelOverride = options.ModelOverride,
+        ReasoningEffortOverride = options.ReasoningEffortOverride,
+        HasReasoningEffortOverride = options.HasReasoningEffortOverride,
+        ContextSizeOverride = options.ContextSizeOverride,
         RunLifecycle = new Lifecycle(this, options.RunLifecycle),
     };
 

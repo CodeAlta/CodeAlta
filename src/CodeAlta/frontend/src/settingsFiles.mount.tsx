@@ -196,7 +196,7 @@ const skillsApi = {
     const value = state.skills.find(skill => skill.id === request.id && skill.source === request.source);
     // The skill called by hand has the fields of a SKILL.md of Claude Code.
     const claude = value?.disableModelInvocation ? { whenToUse: "When the work is ready to commit.", paths: ["src/**/*.ts", "docs/**"], context: "fork", agent: "Explore", model: "sonnet", effort: "high" }
-      : { whenToUse: null, paths: [], context: null, agent: null, model: null, effort: null };
+      : { whenToUse: null, paths: [], context: null, agent: null, model: null, tier: null, effort: null };
     const result = !value ? { status: "not_found" } : { status: "ok", name: value.name, source: value.source, skillFilePath: `${value.path}\\SKILL.md`, skillRootPath: value.path,
       sourceId: "project", shadowedBy: null, modelVisible: value.valid && value.modelVisible, license: null, compatibility: null, allowedTools: null,
       content: `# ${value.title}\n\nInstructions for ${value.id} in ${request.expectedEpoch}/${request.projectId}.`, contentTruncated: false,

@@ -474,6 +474,12 @@ public sealed record AgentTurnRequest
     public bool? FastMode { get; init; }
 
     /// <summary>
+    /// Gets or initializes whether the model, effort, or context size on this request is a temporary per-run override
+    /// (for example from a skill activation) rather than the session's persisted selection.
+    /// </summary>
+    public bool IsTemporaryModelOverride { get; init; }
+
+    /// <summary>
     /// Gets or initializes whether nobody reads the summaries of the reasoning (a headless run): a provider that asks
     /// the model for them asks for none. The reasoning itself is unchanged.
     /// </summary>

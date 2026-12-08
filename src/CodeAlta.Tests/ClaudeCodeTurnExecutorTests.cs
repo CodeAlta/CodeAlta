@@ -855,6 +855,50 @@ public sealed class ClaudeCodeTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task RemoteControl_EnabledDuringTemporarySkillOverride_ConnectsOnRegularModelWithoutAnotherPrompt()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cli = new ClaudeCodeFakeCli
+        {
+            OnUserMessage = async (process, message) =>
+            {
+                started.TrySetResult();
+                await held.Task.ConfigureAwait(false);
+                process.EmitTextTurn("msg_1", "skill ok", message);
+            },
+        };
+        await using var executor = new ClaudeCodeTurnExecutor(cli.CreateOptions());
+        var conversation = new List<AgentConversationMessage> { User("run skill") };
+
+        // Start a temporary skill turn on haiku while no regular process exists yet.
+        var skillRequest = CreateRequest(conversation) with { ModelId = "haiku", IsTemporaryModelOverride = true };
+        var turn = ExecuteAsync(executor, skillRequest);
+        await started.Task.WithinAsync(Timeout);
+        var temporaryProcess = cli.Last;
+        CollectionAssert.IsSubsetOf(new[] { "--model", "haiku" }, temporaryProcess.Launch.Arguments.ToArray());
+
+        // Enable Remote Control with the session's regular model (opus) while the temporary skill turn holds the gate.
+        var regularRequest = CreateRequest(conversation) with { ModelId = "opus", IsTemporaryModelOverride = false };
+        var enableState = await executor.SetRemoteControlAsync(regularRequest, enabled: true, "Regular session", CancellationToken.None).WithinAsync(Timeout);
+        Assert.AreEqual(AgentRemoteControlStatus.Connecting, enableState.Status);
+        Assert.AreEqual(0, temporaryProcess.RemoteControlRequests.Count, "Remote Control must never connect to the temporary skill process.");
+
+        // Release the temporary skill turn; without sending another prompt, Remote Control must connect on the regular opus process.
+        held.SetResult();
+        await turn;
+
+        Assert.IsTrue(
+            await WaitUntilAsync(() => executor.GetRemoteControl("session-1").Status == AgentRemoteControlStatus.Connected),
+            "Deferred Remote Control enable must connect automatically once the temporary skill turn finishes.");
+        Assert.IsTrue(temporaryProcess.IsDisposed, "Temporary skill process must be disposed.");
+        Assert.AreEqual(0, temporaryProcess.RemoteControlRequests.Count);
+        Assert.AreEqual(2, cli.Processes.Count);
+        CollectionAssert.IsSubsetOf(new[] { "--model", "opus" }, cli.Last.Launch.Arguments.ToArray());
+        Assert.AreEqual(1, cli.Last.RemoteControlRequests.Count);
+    }
+
+    [TestMethod]
     public async Task RemoteControl_KeepsTheCliRunningUntilItIsTurnedOff()
     {
         var cli = new ClaudeCodeFakeCli();

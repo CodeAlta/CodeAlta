@@ -56,7 +56,10 @@ public sealed class SkillCatalog
         "agent",
         "background",
         "model",
+        "tier",
         "effort",
+        "reasoning-effort",
+        "reasoning_effort",
         "hooks",
         "paths",
         "shell",
@@ -658,6 +661,7 @@ public sealed class SkillCatalog
         ValidateDescription(description, diagnostics, skillFilePath);
         ValidateCompatibility(frontmatter.Compatibility, diagnostics, skillFilePath);
         ValidateUnknownFields(frontmatter.UnknownTopLevelFields, diagnostics, skillFilePath);
+        ValidateExecutionHints(frontmatter, diagnostics, skillFilePath);
         ValidateSkillSize(rawContent, diagnostics, skillFilePath);
 
         return CreateDescriptor(
@@ -847,6 +851,10 @@ public sealed class SkillCatalog
             }
         }
 
+        var models = ParseModelList(frontmatterMap, diagnostics, skillFilePath);
+        var modelSummary = models.Count == 0 ? null : string.Join(", ", models);
+        var effort = ParseEffort(frontmatterMap, diagnostics, skillFilePath);
+
         return new SkillFrontmatter
         {
             Name = GetString("name"),
@@ -864,10 +872,97 @@ public sealed class SkillCatalog
             Paths = GetStringList("paths", [',']),
             Context = GetOptionalText("context"),
             Agent = GetOptionalText("agent"),
-            Model = GetOptionalText("model"),
-            Effort = GetOptionalText("effort"),
+            Model = modelSummary,
+            Models = models,
+            Tier = GetOptionalText("tier"),
+            Effort = effort,
             Shell = GetOptionalText("shell"),
         };
+    }
+
+    private static IReadOnlyList<string> ParseModelList(
+        IReadOnlyDictionary<string, object?> frontmatterMap,
+        List<SkillValidationDiagnostic> diagnostics,
+        string skillFilePath)
+    {
+        if (!frontmatterMap.TryGetValue("model", out var value) || value is null)
+        {
+            return [];
+        }
+
+        if (value is string text)
+        {
+            return Normalize(text) is { } normalized ? [normalized] : [];
+        }
+
+        if (value is System.Collections.IEnumerable items and not System.Collections.IDictionary)
+        {
+            var results = new List<string>();
+            var invalidEntries = false;
+            foreach (var item in items)
+            {
+                if (item is string itemText && Normalize(itemText) is { } normalized)
+                {
+                    results.Add(normalized);
+                }
+                else
+                {
+                    invalidEntries = true;
+                }
+            }
+
+            if (invalidEntries)
+            {
+                diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Warning, "model-invalid", "model list entries that were empty or not text were ignored.", "model", skillFilePath));
+            }
+
+            return results;
+        }
+
+        diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Warning, "model-invalid", "model must be a string or list of model references.", "model", skillFilePath));
+        return [];
+    }
+
+    private static string? ParseEffort(
+        IReadOnlyDictionary<string, object?> frontmatterMap,
+        List<SkillValidationDiagnostic> diagnostics,
+        string skillFilePath)
+    {
+        string? Read(string key)
+        {
+            if (!frontmatterMap.TryGetValue(key, out var value) || value is null)
+            {
+                return null;
+            }
+
+            return value is string text ? Normalize(text) : Normalize(Convert.ToString(value, CultureInfo.InvariantCulture));
+        }
+
+        var canonical = Read("effort");
+        var hyphen = Read("reasoning-effort");
+        var snake = Read("reasoning_effort");
+        var chosen = canonical ?? hyphen ?? snake;
+        if (chosen is null)
+        {
+            return null;
+        }
+
+        var distinct = new[] { canonical, hyphen, snake }
+            .Where(static item => !string.IsNullOrWhiteSpace(item))
+            .Select(static item => item!.ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+        if (distinct > 1)
+        {
+            diagnostics.Add(CreateDiagnostic(
+                SkillValidationSeverity.Warning,
+                "effort-conflict",
+                $"Multiple effort fields were declared; using '{chosen}'.",
+                "effort",
+                skillFilePath));
+        }
+
+        return chosen;
     }
 
     private static bool TryParseFrontmatterBool(object? value, out bool parsed)
@@ -1399,6 +1494,47 @@ public sealed class SkillCatalog
         foreach (var unknownField in unknownFields)
         {
             diagnostics.Add(CreateDiagnostic(SkillValidationSeverity.Error, "unknown-frontmatter-field", $"Unknown top-level frontmatter field '{unknownField}'.", unknownField, skillFilePath));
+        }
+    }
+
+    private static void ValidateExecutionHints(
+        SkillFrontmatter frontmatter,
+        List<SkillValidationDiagnostic> diagnostics,
+        string skillFilePath)
+    {
+        if (!string.IsNullOrWhiteSpace(frontmatter.Effort) &&
+            !SkillExecutionHintSyntax.TryParseEffort(frontmatter.Effort, out _, out _))
+        {
+            diagnostics.Add(CreateDiagnostic(
+                SkillValidationSeverity.Warning,
+                "effort-invalid",
+                $"Effort '{frontmatter.Effort}' is not recognized. Use none, minimal, low, medium, high, xhigh, max, or inherit.",
+                "effort",
+                skillFilePath));
+        }
+
+        if (!string.IsNullOrWhiteSpace(frontmatter.Tier) &&
+            !SkillExecutionHintSyntax.TryParseTier(frontmatter.Tier, out _, out _))
+        {
+            diagnostics.Add(CreateDiagnostic(
+                SkillValidationSeverity.Warning,
+                "tier-invalid",
+                $"Tier '{frontmatter.Tier}' is not recognized. Use complex, standard, quick, or inherit.",
+                "tier",
+                skillFilePath));
+        }
+
+        foreach (var entry in frontmatter.Models)
+        {
+            if (!SkillExecutionHintSyntax.TryParseModelCandidate(entry, out _, out var error))
+            {
+                diagnostics.Add(CreateDiagnostic(
+                    SkillValidationSeverity.Warning,
+                    "model-invalid",
+                    error ?? $"Model entry '{entry}' is not valid.",
+                    "model",
+                    skillFilePath));
+            }
         }
     }
 

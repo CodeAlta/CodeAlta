@@ -9,19 +9,59 @@ namespace CodeAlta.Plugin.Acp;
 // configuration options.
 internal sealed partial class AcpAgentSession
 {
+    // Pre-override model and thought level captured only when a temporary per-run override (such as an activated
+    // skill) modifies the live connection, so the next ordinary turn restores the previous value without ever
+    // overwriting another model's own native default.
+    private Connection? _temporaryOverrideConnection;
+    private bool _hasTemporaryModelChange;
+    private string? _preTemporaryModelValue;
+    private bool _hasTemporaryThoughtChange;
+    private string? _preTemporaryThoughtModelValue;
+    private string? _preTemporaryThoughtValue;
+
     // Sets the model the turn asks for, then the values chosen in CodeAlta for its other options (its context, a fast
     // mode, a toggle of thinking), then its reasoning effort when the model offers it, last as an option may change the
     // efforts: the options of an agent change with its model, so they are read again after each change.
     private async Task ApplyModelAsync(AgentTurnRequest request, CancellationToken cancellationToken)
     {
         var connection = _connection!;
+        if (!ReferenceEquals(_temporaryOverrideConnection, connection))
+        {
+            _temporaryOverrideConnection = connection;
+            _hasTemporaryModelChange = false;
+            _preTemporaryModelValue = null;
+            _hasTemporaryThoughtChange = false;
+            _preTemporaryThoughtModelValue = null;
+            _preTemporaryThoughtValue = null;
+        }
+
         if (!string.IsNullOrWhiteSpace(request.ModelId) &&
             AcpConfigOptions.Find(connection.ConfigOptions, "model") is { } model &&
             _options.Quirks.ListedModelId(request.ModelId, [.. AcpConfigOptions.Values(model).Select(static value => value.Value)]) is { } listed)
         {
-            if (!string.Equals(AcpJson.GetString(model, "currentValue"), listed, StringComparison.Ordinal))
+            var currentModelValue = AcpJson.GetString(model, "currentValue");
+            if (!string.Equals(currentModelValue, listed, StringComparison.Ordinal))
             {
+                // Restore any pending temporary thought_level change before switching models so the previous skill's
+                // temporary effort does not bleed into the next model as its apparent native default.
+                await RestoreTemporaryThoughtIfPendingAsync(connection, cancellationToken).ConfigureAwait(false);
+                if (request.IsTemporaryModelOverride && !_hasTemporaryModelChange)
+                {
+                    _hasTemporaryModelChange = true;
+                    _preTemporaryModelValue = currentModelValue;
+                }
+                else if (!request.IsTemporaryModelOverride)
+                {
+                    _hasTemporaryModelChange = false;
+                    _preTemporaryModelValue = null;
+                }
+
                 await SetOptionAsync(connection, AcpJson.GetString(model, "id") ?? "model", listed, cancellationToken).ConfigureAwait(false);
+            }
+            else if (!request.IsTemporaryModelOverride)
+            {
+                _hasTemporaryModelChange = false;
+                _preTemporaryModelValue = null;
             }
 
             // Only once the session runs that model: a model the agent does not list leaves it on another one, whose
@@ -32,13 +72,83 @@ internal sealed partial class AcpAgentSession
                 await ApplyChoicesAsync(connection, listed, cancellationToken).ConfigureAwait(false);
             }
         }
+        else if (string.IsNullOrWhiteSpace(request.ModelId) &&
+                 _hasTemporaryModelChange)
+        {
+            var restoreModel = _preTemporaryModelValue;
+            _hasTemporaryModelChange = false;
+            _preTemporaryModelValue = null;
+            if (!string.IsNullOrWhiteSpace(restoreModel) &&
+                AcpConfigOptions.Find(connection.ConfigOptions, "model") is { } currentModel &&
+                !string.Equals(AcpJson.GetString(currentModel, "currentValue"), restoreModel, StringComparison.Ordinal))
+            {
+                await RestoreTemporaryThoughtIfPendingAsync(connection, cancellationToken).ConfigureAwait(false);
+                await SetOptionAsync(connection, AcpJson.GetString(currentModel, "id") ?? "model", restoreModel, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        var activeModelValue = AcpConfigOptions.Find(connection.ConfigOptions, "model") is { } activeModel
+            ? AcpJson.GetString(activeModel, "currentValue")
+            : null;
 
         if (request.ReasoningEffort is { } effort &&
             AcpConfigOptions.EffortOption(connection.ConfigOptions) is { } thought &&
-            AcpConfigOptions.EffortValue(connection.ConfigOptions, effort) is { } value &&
-            !string.Equals(AcpJson.GetString(thought, "currentValue"), value, StringComparison.Ordinal))
+            AcpConfigOptions.EffortValue(connection.ConfigOptions, effort) is { } value)
         {
-            await SetOptionAsync(connection, AcpJson.GetString(thought, "id") ?? "thought_level", value, cancellationToken).ConfigureAwait(false);
+            var currentThoughtValue = AcpJson.GetString(thought, "currentValue");
+            if (!string.Equals(currentThoughtValue, value, StringComparison.Ordinal))
+            {
+                if (request.IsTemporaryModelOverride &&
+                    (!_hasTemporaryThoughtChange || !string.Equals(_preTemporaryThoughtModelValue, activeModelValue, StringComparison.Ordinal)))
+                {
+                    _hasTemporaryThoughtChange = true;
+                    _preTemporaryThoughtModelValue = activeModelValue;
+                    _preTemporaryThoughtValue = currentThoughtValue;
+                }
+                else if (!request.IsTemporaryModelOverride)
+                {
+                    _hasTemporaryThoughtChange = false;
+                    _preTemporaryThoughtModelValue = null;
+                    _preTemporaryThoughtValue = null;
+                }
+
+                await SetOptionAsync(connection, AcpJson.GetString(thought, "id") ?? "thought_level", value, cancellationToken).ConfigureAwait(false);
+            }
+            else if (!request.IsTemporaryModelOverride)
+            {
+                _hasTemporaryThoughtChange = false;
+                _preTemporaryThoughtModelValue = null;
+                _preTemporaryThoughtValue = null;
+            }
+        }
+        else if (request.ReasoningEffort is null &&
+                 _hasTemporaryThoughtChange)
+        {
+            await RestoreTemporaryThoughtIfPendingAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RestoreTemporaryThoughtIfPendingAsync(Connection connection, CancellationToken cancellationToken)
+    {
+        if (!_hasTemporaryThoughtChange)
+        {
+            return;
+        }
+
+        var restoreThought = _preTemporaryThoughtValue;
+        var restoreForModel = _preTemporaryThoughtModelValue;
+        _hasTemporaryThoughtChange = false;
+        _preTemporaryThoughtModelValue = null;
+        _preTemporaryThoughtValue = null;
+        var currentModelValue = AcpConfigOptions.Find(connection.ConfigOptions, "model") is { } currentModel
+            ? AcpJson.GetString(currentModel, "currentValue")
+            : null;
+        if (!string.IsNullOrWhiteSpace(restoreThought) &&
+            string.Equals(currentModelValue, restoreForModel, StringComparison.Ordinal) &&
+            AcpConfigOptions.EffortOption(connection.ConfigOptions) is { } currentThought &&
+            !string.Equals(AcpJson.GetString(currentThought, "currentValue"), restoreThought, StringComparison.Ordinal))
+        {
+            await SetOptionAsync(connection, AcpJson.GetString(currentThought, "id") ?? "thought_level", restoreThought, cancellationToken).ConfigureAwait(false);
         }
     }
 

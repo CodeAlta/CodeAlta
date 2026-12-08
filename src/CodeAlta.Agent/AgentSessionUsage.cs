@@ -114,7 +114,20 @@ public sealed record AgentOperationUsageSnapshot(
     string? ReasoningEffort = null,
     string? Label = null,
     string? CostUnit = null,
-    bool? FastMode = null);
+    bool? FastMode = null)
+{
+    /// <summary>
+    /// Gets whether the operation ran under a temporary per-run model, effort, or context override (such as an
+    /// activated skill), persisted so reopened sessions do not reuse its input token count for base-model compaction budgeting.
+    /// </summary>
+    public bool? IsTemporaryOverride { get; init; }
+
+    /// <summary>
+    /// Gets the explicit context-window size (in tokens) requested for the operation when known, persisted so
+    /// compaction budgeting does not reuse token counts across different context-size selections.
+    /// </summary>
+    public long? ContextSize { get; init; }
+}
 
 /// <summary>
 /// The input tokens of one operation, split by what the provider bills apart: the parts add up to the total.

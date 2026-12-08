@@ -166,6 +166,7 @@ internal sealed class SessionHistoryCoordinator
         for (var index = history.Count - 1; index >= 0; index--)
         {
             if (history[index] is AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.ModelChanged } update &&
+                !IsTemporaryModelSelection(update) &&
                 TryReadModelSelection(update, out var modelId, out var reasoningEffort))
             {
                 return new ModelProviderPreference(
@@ -177,6 +178,11 @@ internal sealed class SessionHistoryCoordinator
 
         return null;
     }
+
+    private static bool IsTemporaryModelSelection(AgentSessionUpdateEvent update)
+        => update.Details is { ValueKind: JsonValueKind.Object } details &&
+           details.TryGetProperty("temporary", out var temporary) &&
+           temporary.ValueKind == JsonValueKind.True;
 
     public static string RecoverNotesMarkdownFromHistory(IReadOnlyList<AgentEvent> history)
     {

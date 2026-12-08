@@ -264,6 +264,8 @@ internal static class AgentUsageFactory
             ParentToolCallId = incoming.ParentToolCallId ?? current.ParentToolCallId,
             ReasoningEffort = incoming.ReasoningEffort ?? current.ReasoningEffort,
             Label = incoming.Label ?? current.Label,
+            IsTemporaryOverride = incoming.IsTemporaryOverride ?? current.IsTemporaryOverride,
+            ContextSize = incoming.ContextSize ?? current.ContextSize,
         };
     }
 

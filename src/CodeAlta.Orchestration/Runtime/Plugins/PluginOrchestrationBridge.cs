@@ -352,7 +352,7 @@ public sealed partial class PluginOrchestrationBridge
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>The options and input to run with, or the reason a plugin cancelled the run.</returns>
     /// <exception cref="ArgumentNullException">Thrown when the options, the input or the prompt parts are <see langword="null" />.</exception>
-    public async Task<PluginAugmentedRun> AugmentRunAsync(
+    public Task<PluginAugmentedRun> AugmentRunAsync(
         SessionExecutionOptions executionOptions,
         AgentInput input,
         string? projectId,
@@ -360,10 +360,36 @@ public sealed partial class PluginOrchestrationBridge
         string? spaceId,
         IReadOnlyList<PluginSystemPromptContribution> promptContributions,
         CancellationToken cancellationToken = default)
+        => AugmentRunAsync(executionOptions, input, projectId, sessionId, spaceId, promptContributions, effectiveModelOverride: null, cancellationToken);
+
+    /// <summary>
+    /// Builds the plugin augmentation of a session run in its space, with prompt parts given to this run only and an
+    /// optional per-run model override (for example from an activated skill) used when checking model capabilities
+    /// without altering the session's persisted execution options.
+    /// </summary>
+    /// <param name="executionOptions">The execution options of the run, before plugins.</param>
+    /// <param name="input">The input of the run.</param>
+    /// <param name="projectId">The project of the session, or <see langword="null"/> for a global session.</param>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="spaceId">The space of the session; <see langword="null"/> applies no space.</param>
+    /// <param name="promptContributions">Prompt parts for this run only, added before those of the before-run hooks.</param>
+    /// <param name="effectiveModelOverride">Optional per-run model override inspected by plugins and deferred-tool checks.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The options and input to run with, or the reason a plugin cancelled the run.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when the options, the input or the prompt parts are <see langword="null" />.</exception>
+    public async Task<PluginAugmentedRun> AugmentRunAsync(
+        SessionExecutionOptions executionOptions,
+        AgentInput input,
+        string? projectId,
+        string? sessionId,
+        string? spaceId,
+        IReadOnlyList<PluginSystemPromptContribution> promptContributions,
+        string? effectiveModelOverride,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(executionOptions);
         ArgumentNullException.ThrowIfNull(promptContributions);
-        var augmentation = await BuildAugmentationAsync(executionOptions, input, ScopeOf(executionOptions, projectId, sessionId, spaceId), isRun: true, promptContributions, cancellationToken).ConfigureAwait(false);
+        var augmentation = await BuildAugmentationAsync(executionOptions, input, ScopeOf(executionOptions, projectId, sessionId, spaceId, effectiveModelOverride), isRun: true, promptContributions, cancellationToken).ConfigureAwait(false);
         return string.IsNullOrWhiteSpace(augmentation.CancelReason)
             ? new PluginAugmentedRun(augmentation.ApplyTo(executionOptions), augmentation.Input ?? input)
             : new PluginAugmentedRun(executionOptions, input, augmentation.CancelReason);
@@ -449,7 +475,12 @@ public sealed partial class PluginOrchestrationBridge
         return augmentation.ApplyTo(executionOptions);
     }
 
-    private static PluginAdapterOperationOptions ScopeOf(SessionExecutionOptions executionOptions, string? projectId, string? sessionId, string? spaceId)
+    private static PluginAdapterOperationOptions ScopeOf(
+        SessionExecutionOptions executionOptions,
+        string? projectId,
+        string? sessionId,
+        string? spaceId,
+        string? effectiveModelOverride = null)
         => new()
         {
             ProjectId = projectId,
@@ -457,7 +488,7 @@ public sealed partial class PluginOrchestrationBridge
             SessionId = sessionId,
             SpaceId = spaceId,
             ProviderId = executionOptions.ProviderId.Value,
-            Model = executionOptions.Model,
+            Model = string.IsNullOrWhiteSpace(effectiveModelOverride) ? executionOptions.Model : effectiveModelOverride,
             IsCodeAltaManagedProvider = IsCodeAltaManagedProvider(executionOptions.ProviderId),
         };
 

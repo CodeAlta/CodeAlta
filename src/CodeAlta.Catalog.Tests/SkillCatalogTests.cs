@@ -706,6 +706,103 @@ public sealed class SkillCatalogTests
         Assert.IsNull(activation);
     }
 
+    [TestMethod]
+    public async Task ListAsync_ParsesAndValidatesModelTierAndEffortHintsInAllRoots()
+    {
+        using var temp = TempDirectory.Create();
+        var projectRoot = Path.Combine(temp.Path, "project");
+        var altaSkills = Path.Combine(projectRoot, ".alta", "skills");
+
+        // Multi-provider fallback list + tier + effort in a CodeAlta skill folder.
+        Directory.CreateDirectory(Path.Combine(altaSkills, "deep-review"));
+        await File.WriteAllTextAsync(Path.Combine(altaSkills, "deep-review", "SKILL.md"), """
+            ---
+            name: deep-review
+            description: Thorough review with multi-provider fallback list.
+            model:
+              - claude-code:opus@high
+              - copilot:claude-opus-4.6@high
+              - codex:gpt-5.5@xhigh
+            tier: complex
+            effort: high
+            ---
+            # Deep Review
+            Review carefully.
+            """);
+
+        // Copilot-style reasoning-effort alias.
+        Directory.CreateDirectory(Path.Combine(altaSkills, "copilot-style"));
+        await File.WriteAllTextAsync(Path.Combine(altaSkills, "copilot-style", "SKILL.md"), """
+            ---
+            name: copilot-style
+            description: Uses Copilot reasoning-effort alias.
+            model: claude-sonnet-4.6
+            reasoning-effort: medium
+            ---
+            # Copilot Style
+            """);
+
+        // Codex-style reasoning_effort alias.
+        Directory.CreateDirectory(Path.Combine(altaSkills, "codex-style"));
+        await File.WriteAllTextAsync(Path.Combine(altaSkills, "codex-style", "SKILL.md"), """
+            ---
+            name: codex-style
+            description: Uses Codex reasoning_effort alias.
+            model: codex:gpt-5.4-mini@low
+            reasoning_effort: low
+            ---
+            # Codex Style
+            """);
+
+        // Invalid effort, tier, and model entries produce Warning diagnostics and do not invalidate the skill.
+        Directory.CreateDirectory(Path.Combine(altaSkills, "invalid-hints"));
+        await File.WriteAllTextAsync(Path.Combine(altaSkills, "invalid-hints", "SKILL.md"), """
+            ---
+            name: invalid-hints
+            description: Declares unrecognized execution hints.
+            model:
+              - tier:turbo
+              - ":missing-provider"
+            tier: ultra
+            effort: extreme
+            ---
+            # Invalid Hints
+            """);
+
+        var catalog = new SkillCatalog();
+        var query = new SkillCatalogQuery
+        {
+            Discovery = new SkillDiscoveryContext { ProjectRoots = [projectRoot], UserCodeAltaRoot = Path.Combine(temp.Path, "global") },
+        };
+        var descriptors = await catalog.ListAsync(query);
+
+        var deepReview = descriptors.Single(static s => s.Name == "deep-review");
+        Assert.IsTrue(deepReview.IsValid, string.Join("; ", deepReview.Diagnostics.Select(static d => d.Message)));
+        Assert.AreEqual(0, deepReview.Diagnostics.Count);
+        CollectionAssert.AreEqual(
+            new[] { "claude-code:opus@high", "copilot:claude-opus-4.6@high", "codex:gpt-5.5@xhigh" },
+            deepReview.Frontmatter.Models.ToArray());
+        Assert.AreEqual("claude-code:opus@high, copilot:claude-opus-4.6@high, codex:gpt-5.5@xhigh", deepReview.Frontmatter.Model);
+        Assert.AreEqual("complex", deepReview.Frontmatter.Tier);
+        Assert.AreEqual("high", deepReview.Frontmatter.Effort);
+
+        var copilotStyle = descriptors.Single(static s => s.Name == "copilot-style");
+        Assert.IsTrue(copilotStyle.IsValid);
+        Assert.AreEqual("medium", copilotStyle.Frontmatter.Effort);
+        CollectionAssert.AreEqual(new[] { "claude-sonnet-4.6" }, copilotStyle.Frontmatter.Models.ToArray());
+
+        var codexStyle = descriptors.Single(static s => s.Name == "codex-style");
+        Assert.IsTrue(codexStyle.IsValid);
+        Assert.AreEqual("low", codexStyle.Frontmatter.Effort);
+
+        var invalidHints = descriptors.Single(static s => s.Name == "invalid-hints");
+        Assert.IsTrue(invalidHints.IsValid, "Invalid model/tier/effort hints must be warnings, never errors.");
+        Assert.IsTrue(invalidHints.Diagnostics.All(static d => d.Severity == SkillValidationSeverity.Warning));
+        Assert.IsTrue(invalidHints.Diagnostics.Any(static d => d.Code == "effort-invalid"));
+        Assert.IsTrue(invalidHints.Diagnostics.Any(static d => d.Code == "tier-invalid"));
+        Assert.AreEqual(2, invalidHints.Diagnostics.Count(static d => d.Code == "model-invalid"));
+    }
+
     private static async Task WriteSkillAsync(string skillRoot, string name, string description)
     {
         Directory.CreateDirectory(skillRoot);

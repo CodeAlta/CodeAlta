@@ -19,7 +19,7 @@ const detail = (skill: SkillsEntry, change: Partial<SkillsDetailResponse> = {}):
   // The instructions are Markdown, which only a browser renders: the text of the file is left out.
   compatibility: null, allowedTools: null, content: null, contentTruncated: false, relatedFiles: [{ category: "scripts", path: "scripts/run.ps1" }],
   diagnostics: [], relatedFilesOmitted: 0, folder: `skill:global:${skill.source}:${skill.name}`, linked: false,
-  disableModelInvocation: false, userInvocable: true, argumentHint: null, whenToUse: null, paths: [], context: null, agent: null, model: null, effort: null, ...change });
+  disableModelInvocation: false, userInvocable: true, argumentHint: null, whenToUse: null, paths: [], context: null, agent: null, model: null, tier: null, effort: null, ...change });
 function render(skill: SkillsEntry, value: SkillsDetailResponse | undefined, change: { locale?: typeof locales[number]; edit?: boolean } = {}) {
   const locale = change.locale ?? "en";
   return renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale, choice: locale, setLanguage: never } },
@@ -395,7 +395,7 @@ test("the facts of a skill are its folder, its file and the fields of its SKILL.
   const facts = (html: string) => [...html.matchAll(/<div(?: data-skill-fact="([^"]*)")?><dt>([^<]*)<\/dt><dd>(.*?)<\/dd><\/div>/g)].map(match => ({ fact: match[1] ?? null, label: match[2], value: match[3] }));
   for (const locale of locales) {
     const html = render(skill, detail(skill, { argumentHint: "[message] [--amend]", whenToUse: "When the work is ready to commit.", paths: ["src/**/*.ts", "docs/**"],
-      context: "fork", agent: "Explore", model: "sonnet", effort: "high", shadowedBy: "/other/commit/SKILL.md", license: "MIT", compatibility: "git", allowedTools: "Bash(git:*)" }), { locale });
+      context: "fork", agent: "Explore", model: "sonnet", tier: "complex", effort: "high", shadowedBy: "/other/commit/SKILL.md", license: "MIT", compatibility: "git", allowedTools: "Bash(git:*)" }), { locale });
     const rows = facts(html);
     assert.deepEqual(rows.map(row => row.label), ["Folder", "Skill file", "Argument hint", "When to use", "Applies to", "Execution", "Overridden by", "License", "Compatibility", "Allowed tools", "Related files"]
       .map(key => text(locale, key as Parameters<typeof translate>[1])), "in this order");
@@ -406,7 +406,7 @@ test("the facts of a skill are its folder, its file and the fields of its SKILL.
     assert.equal(rows[3].value, "When the work is ready to commit.", "a sentence is not code");
     assert.equal(rows[4].value, "<code>src/**/*.ts</code><code>docs/**</code>");
     assert.deepEqual([...rows[5].value.matchAll(/<span class="skill-detail-pair"><span class="bp6-text-muted">([^<]*)<\/span> <code>([^<]*)<\/code><\/span>/g)].map(match => [match[1], match[2]]),
-      [["context", "fork"], ["agent", "Explore"], ["model", "sonnet"], ["effort", "high"]], "the fields of the frontmatter, by their names");
+      [["context", "fork"], ["agent", "Explore"], ["model", "sonnet"], ["tier", "complex"], ["effort", "high"]], "the fields of the frontmatter, by their names");
     assert.deepEqual(rows.slice(6, 10).map(row => row.value), ["<code>/other/commit/SKILL.md</code>", "<code>MIT</code>", "<code>git</code>", "<code>Bash(git:*)</code>"]);
   }
   // A field that is not set has no row; one field of the execution is enough for its row.

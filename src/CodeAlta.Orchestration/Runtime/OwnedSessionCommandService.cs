@@ -1024,6 +1024,10 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                             Input = prepared.Input,
                             AskId = operation.AskSubmission?.AskId,
                             Provenance = operation.Request.Provenance,
+                            ModelOverride = prepared.SkillOverride?.ModelId,
+                            ReasoningEffortOverride = prepared.SkillOverride?.ReasoningEffort,
+                            HasReasoningEffortOverride = prepared.SkillOverride?.HasReasoningEffortOverride == true,
+                            ContextSizeOverride = prepared.SkillOverride?.ContextSize,
                             // Without an owned execution, the session's default decision, which follows its mode.
                             OnPermissionRequest = operation.PermissionExecution is null ? _runtime.Permissions.CreateSendDefaultPermissionHandler(policy) : null,
                         };
@@ -1186,8 +1190,30 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             // original receipt/work and never resolve mutable filesystem metadata again.
             if (operation.Request.References is not null)
                 input = _references.Resolve(prompt.Text, WorkFolder(session, project!), operation.Execution.Token);
-            if (operation.Request.Skills && await _runtime.ResolvePromptSkillsAsync(session, prompt.Text, operation.Execution.Token).ConfigureAwait(false) is { Count: > 0 } skills)
-                input = new AgentInput([.. skills, .. input.Items]);
+            SkillModelOverrideResult? skillOverride = null;
+            if (operation.Request.Skills)
+            {
+                var (skillNotes, activatedSkills) = await _runtime.ResolvePromptSkillActivationsAsync(session, prompt.Text, operation.Execution.Token).ConfigureAwait(false);
+                if (skillNotes.Count > 0)
+                {
+                    input = new AgentInput([.. skillNotes, .. input.Items]);
+                }
+
+                if (activatedSkills.Count > 0)
+                {
+                    skillOverride = await _runtime.ResolveSkillOverridesAsync(
+                        session,
+                        activatedSkills,
+                        modelId,
+                        effort,
+                        requiresImageInput: hasImages,
+                        operation.Execution.Token).ConfigureAwait(false);
+                    if (skillOverride.Warnings.Count > 0)
+                    {
+                        await _runtime.AppendSkillOverrideWarningsAsync(session, skillOverride.Warnings, operation.Execution.Token).ConfigureAwait(false);
+                    }
+                }
+            }
             // Preserve exact empty request identity without inventing a textual provider prompt.
             if (prompt.Text.Length == 0) input = new AgentInput([]);
             if (prompt.Attachments is { Count: > 0 } attached) input = new AgentInput([.. input.Items, .. attached]);
@@ -1196,15 +1222,18 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                 var items = new List<AgentInputItem>(input.Items);
                 // The PDFs of a confidential session go as their text, which is pseudonymized: they are converted whatever the model reads.
                 var confidential = await _runtime.IsConfidentialAsync(session, operation.Execution.Token).ConfigureAwait(false);
+                var attachmentModel = string.IsNullOrWhiteSpace(skillOverride?.ModelId)
+                    ? imageModel
+                    : skillOverride.ResolvedModelInfo;
                 items.AddRange(await PromptAttachmentInput.SaveAsync(session, _catalog, images, operation.Receipt.OperationId.ToString("N"),
-                    imageModel, Documents, confidential, operation.Execution.Token).ConfigureAwait(false));
+                    attachmentModel, Documents, confidential, operation.Execution.Token).ConfigureAwait(false));
                 input = new AgentInput(items);
             }
             if (Plugins is not null)
             {
                 // Contacts the MCP servers the session activated, so it follows the send's cancellation.
                 var augmented = await Plugins.AugmentRunAsync(options, input, session.ProjectRef, session.SessionId, spaceId, prompt.Contributions,
-                    operation.Execution.Token).ConfigureAwait(false);
+                    skillOverride?.ModelId, operation.Execution.Token).ConfigureAwait(false);
                 if (augmented.CancelReason is not null) throw new InvalidOperationException("A plugin cancelled the run: " + augmented.CancelReason);
                 (options, input) = (augmented.ExecutionOptions, augmented.Input);
             }
@@ -1222,7 +1251,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
                 await _runtime.EnsureOwnedCoordinatorSessionAsync(session, options).ConfigureAwait(false);
             else
                 await _runtime.EnsureOwnedCoordinatorSessionAsync(session, options, useExplicitPrompt: true).ConfigureAwait(false);
-            return new Prepared(session, options, input);
+            return new Prepared(session, options, input, SkillOverride: skillOverride);
         }
         catch (OperationCanceledException) when ((operation.Request.References is not null || operation.Request.Skills || operation.Request.Images is { Count: > 0 } || Plugins is not null)
             && operation.Execution.IsCancellationRequested) { throw; }
@@ -1536,7 +1565,8 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         OwnedAskSubmission? Ask = null,
         DependencyReleaseDecision? Release = null);
     // Settled is the result of a send a plugin answered itself (PluginHandledCode, PluginCancelledCode): nothing is sent.
-    private sealed record Prepared(SessionViewDescriptor Session, SessionExecutionOptions Options, AgentInput Input, OwnedSessionCommandResult? Settled = null);
+    private sealed record Prepared(SessionViewDescriptor Session, SessionExecutionOptions Options, AgentInput Input, OwnedSessionCommandResult? Settled = null,
+        SkillModelOverrideResult? SkillOverride = null);
 
     private sealed class AbortRunOperation(OwnedAbortRunRequest request, OwnedSessionCommandReceipt receipt)
     {

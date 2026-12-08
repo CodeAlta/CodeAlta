@@ -278,6 +278,7 @@ internal sealed partial class SkillsService
                 Context = Optional(skill.Frontmatter.Context),
                 Agent = Optional(skill.Frontmatter.Agent),
                 Model = Optional(skill.Frontmatter.Model),
+                Tier = Optional(skill.Frontmatter.Tier),
                 Effort = Optional(skill.Frontmatter.Effort),
             };
         }
@@ -915,6 +916,9 @@ internal sealed record SkillsDetailResponse(string Status, string? Name, string?
 
     /// <summary>Gets the optional <c>model</c> hint from frontmatter.</summary>
     public string? Model { get; init; }
+
+    /// <summary>Gets the optional CodeAlta <c>tier</c> hint from frontmatter.</summary>
+    public string? Tier { get; init; }
 
     /// <summary>Gets the optional <c>effort</c> hint from frontmatter.</summary>
     public string? Effort { get; init; }

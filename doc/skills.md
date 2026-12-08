@@ -57,10 +57,12 @@ that never shadows these (see [MCP](mcp.md)).
 - `description` is required (falls back to the first non-empty body line in Claude Code folders).
 - Frontmatter fields are checked against the allowed set. The fields other skill tools add (`argument-hint`,
   `arguments`, `when_to_use`, `user-invocable`, `disable-model-invocation`, `disallowed-tools`, `context`, `agent`,
-  `background`, `model`, `effort`, `hooks`, `paths`, `shell`, `triggers`, `version`) are accepted in every folder:
+  `background`, `model`, `tier`, `effort`, `reasoning-effort`, `reasoning_effort`, `hooks`, `paths`, `shell`,
+  `triggers`, `version`) are accepted in every folder:
   `disable-model-invocation: true` hides the skill from the model while the user can still activate it with `/name`,
   `user-invocable: false` hides it from `/` while keeping it offered to the model, and `when_to_use` / `paths` are
-  surfaced in the `<available_skills>` prompt entry.
+  surfaced in the `<available_skills>` prompt entry. Unrecognized `model`, `tier`, or `effort` values emit warning
+  diagnostics without invalidating the skill.
 - At activation, `${CLAUDE_SKILL_DIR}` and `${CLAUDE_PROJECT_DIR}` are substituted with the skill folder and project root.
 - Resource paths are relative and stay inside the skill folder; walking respects `.gitignore` and skips VCS, `.trash/`,
   and `.staging/` folders.
@@ -95,9 +97,16 @@ prompt cache is lost. So:
 
 ## Activation
 
-`alta skill activate <name>` (or the window, or a plugin) resolves the winning enabled skill for the session's
-project and space, builds the payload (the `SKILL.md` body and a bounded list of its files), journals the activation,
-and injects it into the session with a visible activity. A resumed session replays its activations from the journal.
+`alta skill activate <name>` (or `/name` in the prompt, the window, or a plugin) resolves the winning enabled skill for
+the session's project and space, builds the payload (the `SKILL.md` body and a bounded list of its files), journals
+the activation, and injects it into the session with a visible activity. When starting a run, `model` (a single value
+or an ordered fallback list of `provider:model[@effort]`, `tier:<name>`, bare model ids, Claude aliases `opus`/
+`sonnet`/`haiku`, or `inherit`), `tier` (`complex`, `standard`, `quick`, `inherit`), and `effort` (`none`, `minimal`,
+`low`, `medium`, `high`, `xhigh`, `max`, `inherit`; also read from `reasoning-effort` or `reasoning_effort`) are
+resolved against the session's provider and space tiers via `SkillModelOverrideResolver` and applied to that run only
+through `AgentSendOptions` without mutating the session's persisted model or effort. An unsupported effort is clamped
+to the closest effort the resolved model supports; an unresolvable hint never blocks activation and emits a session
+warning (and a warning diagnostic in `alta skill show`). A resumed session replays its activations from the journal.
 After a compaction, active skills are restated in the composed instructions instead of their payloads being carried as
 history; a skill whose folder is gone keeps its history and is reported missing.
 

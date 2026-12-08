@@ -75,4 +75,62 @@ public static class AgentModelDefaults
 
         return model?.DefaultReasoningEffort;
     }
+
+    /// <summary>
+    /// Resolves the closest reasoning effort supported by <paramref name="model"/> to <paramref name="requestedEffort"/>
+    /// along the monotonic effort scale (<c>none &lt; minimal &lt; low &lt; medium &lt; high &lt; xhigh &lt; max</c>).
+    /// </summary>
+    /// <param name="model">The selected model, or <see langword="null"/> when it is not known.</param>
+    /// <param name="requestedEffort">The requested reasoning effort.</param>
+    /// <returns>
+    /// The closest supported reasoning effort, <see langword="null"/> when the model declares a complete empty effort
+    /// list (no reasoning effort supported), or <paramref name="requestedEffort"/> when the model does not report its
+    /// supported efforts.
+    /// </returns>
+    public static AgentReasoningEffort? ResolveClosestReasoningEffort(AgentModelInfo? model, AgentReasoningEffort requestedEffort)
+    {
+        var supported = model?.SupportedReasoningEfforts;
+        if (supported is null || supported.Count == 0)
+        {
+            return AgentReasoningEffortCapability.IsListComplete(model) ? null : requestedEffort;
+        }
+
+        if (supported.Contains(requestedEffort))
+        {
+            return requestedEffort;
+        }
+
+        var requestedRank = EffortRank(requestedEffort);
+        var best = supported[0];
+        var bestDistance = Math.Abs(EffortRank(best) - requestedRank);
+        var bestRank = EffortRank(best);
+        for (var index = 1; index < supported.Count; index++)
+        {
+            var candidate = supported[index];
+            var candidateRank = EffortRank(candidate);
+            var distance = Math.Abs(candidateRank - requestedRank);
+            if (distance < bestDistance ||
+                (distance == bestDistance && (requestedEffort == AgentReasoningEffort.None ? candidateRank < bestRank : candidateRank > bestRank)))
+            {
+                best = candidate;
+                bestDistance = distance;
+                bestRank = candidateRank;
+            }
+        }
+
+        return best;
+    }
+
+    private static int EffortRank(AgentReasoningEffort effort)
+        => effort switch
+        {
+            AgentReasoningEffort.None => 0,
+            AgentReasoningEffort.Minimal => 1,
+            AgentReasoningEffort.Low => 2,
+            AgentReasoningEffort.Medium => 3,
+            AgentReasoningEffort.High => 4,
+            AgentReasoningEffort.XHigh => 5,
+            AgentReasoningEffort.Max => 6,
+            _ => 3,
+        };
 }

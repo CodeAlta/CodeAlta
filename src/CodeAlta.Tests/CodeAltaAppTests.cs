@@ -909,6 +909,46 @@ public sealed class CodeAltaAppTests
     }
 
     [TestMethod]
+    public void RecoverModelProviderPreferenceFromHistory_IgnoresTemporarySkillOverrides()
+    {
+        var timestamp = DateTimeOffset.UtcNow;
+        AgentEvent[] history =
+        [
+            new AgentSessionUpdateEvent(
+                ModelProviderIds.OpenAIResponses,
+                "session-1",
+                timestamp,
+                null,
+                AgentSessionUpdateKind.ModelChanged,
+                "Model selected: `gpt-5`.",
+                JsonSerializer.SerializeToElement(new { modelId = "gpt-5", reasoningEffort = "Medium" })),
+            new AgentSessionUpdateEvent(
+                ModelProviderIds.OpenAIResponses,
+                "session-1",
+                timestamp.AddSeconds(1),
+                null,
+                AgentSessionUpdateKind.ModelChanged,
+                "Model selected: `gpt-5.5` (skill override).",
+                JsonSerializer.SerializeToElement(new { modelId = "gpt-5.5", reasoningEffort = "High", temporary = true })),
+            new AgentSessionUpdateEvent(
+                ModelProviderIds.OpenAIResponses,
+                "session-1",
+                timestamp.AddSeconds(2),
+                null,
+                AgentSessionUpdateKind.ModelChanged,
+                "Effort selected: `Low` (skill override).",
+                JsonSerializer.SerializeToElement(new { modelId = "gpt-5", reasoningEffort = "Low", temporary = true })),
+        ];
+
+        var preference = SessionHistoryCoordinator.RecoverModelProviderPreferenceFromHistory(history);
+
+        Assert.IsNotNull(preference);
+        Assert.AreEqual(ModelProviderIds.OpenAIResponses.Value, preference.ModelProviderId.Value);
+        Assert.AreEqual("gpt-5", preference.ModelId);
+        Assert.AreEqual(AgentReasoningEffort.Medium, preference.ReasoningEffort);
+    }
+
+    [TestMethod]
     public void RecoverNotesMarkdownFromHistory_UsesLatestSetOrClearEvent()
     {
         var timestamp = DateTimeOffset.UtcNow;

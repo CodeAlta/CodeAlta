@@ -5204,7 +5204,17 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             return NotFound(context, "skill.notFound", $"Skill '{skillName}' was not found.");
         }
 
-        WriteSkill(context, "alta.skill.detail", document.Descriptor, includeDiagnostics: true, document);
+        IReadOnlyList<SkillValidationDiagnostic>? runtimeDiagnostics = null;
+        if (context.Services.Get<SessionRuntimeService>() is { } runtime)
+        {
+            runtimeDiagnostics = await runtime.DiagnoseSkillExecutionHintsAsync(
+                document.Descriptor,
+                context.Caller.SourceSessionId,
+                context.Caller.SourceProjectId,
+                context.CancellationToken).ConfigureAwait(false);
+        }
+
+        WriteSkill(context, "alta.skill.detail", document.Descriptor, includeDiagnostics: true, document, runtimeDiagnostics);
         return AltaExitCodes.Success;
     }
 
@@ -5244,7 +5254,14 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
                 if (IsSameAgentSourceSession(context, sessionInfo.Session.SessionId))
                 {
                     var activation = await runtime.CreateSkillActivationAsync(sessionInfo.Session, executionOptions, skillName, modelVisibleOnly, context.CancellationToken).ConfigureAwait(false);
-                    WriteSkillActivated(context, activation, sessionInfo.Session.SessionId, runId: null, includePayload: true);
+                    var hasExecutionHints = activation.Descriptor.Frontmatter.Models.Count > 0 ||
+                                            !string.IsNullOrWhiteSpace(activation.Descriptor.Frontmatter.Tier) ||
+                                            !string.IsNullOrWhiteSpace(activation.Descriptor.Frontmatter.Effort);
+                    var note = hasExecutionHints
+                        ? "Skill model, tier, or effort overrides only apply when starting a run and were not applied to this already-running turn."
+                        : null;
+                    WriteSkillActivated(context, activation, sessionInfo.Session.SessionId, runId: null, includePayload: true,
+                        modelOverrideApplied: hasExecutionHints ? false : null, modelOverrideNote: note);
                     return AltaExitCodes.Success;
                 }
 
@@ -5282,7 +5299,9 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
         string sessionId,
         string? runId,
         bool includePayload,
-        string? skillName = null)
+        string? skillName = null,
+        bool? modelOverrideApplied = null,
+        string? modelOverrideNote = null)
     {
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
@@ -5293,6 +5312,8 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             sessionId,
             runId,
             activatedBy = CreateProvenance(context),
+            modelOverrideApplied,
+            modelOverrideNote,
             payload = includePayload ? activation?.Payload : null,
         });
     }
@@ -8044,8 +8065,21 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             }
             : null;
 
-    private static void WriteSkill(AltaCommandContext context, string type, SkillDescriptor skill, bool includeDiagnostics, SkillDocument? document = null)
+    private static void WriteSkill(
+        AltaCommandContext context,
+        string type,
+        SkillDescriptor skill,
+        bool includeDiagnostics,
+        SkillDocument? document = null,
+        IReadOnlyList<SkillValidationDiagnostic>? extraDiagnostics = null)
     {
+        var diagnostics = includeDiagnostics
+            ? (extraDiagnostics is { Count: > 0 }
+                ? skill.Diagnostics.Concat(extraDiagnostics)
+                : skill.Diagnostics)
+                .Select(static diagnostic => new { severity = diagnostic.Severity.ToString().ToLowerInvariant(), diagnostic.Code, diagnostic.Message, diagnostic.FieldName, diagnostic.Path })
+                .ToArray()
+            : null;
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {
             type,
@@ -8064,7 +8098,11 @@ internal sealed partial class BuiltInAltaCommandContributor : IAltaCommandContri
             skill.IsModelVisible,
             skill.IsShadowed,
             skill.ShadowedBySkillFilePath,
-            diagnostics = includeDiagnostics ? skill.Diagnostics.Select(static diagnostic => new { severity = diagnostic.Severity.ToString().ToLowerInvariant(), diagnostic.Code, diagnostic.Message, diagnostic.FieldName, diagnostic.Path }).ToArray() : null,
+            model = skill.Frontmatter.Model,
+            models = skill.Frontmatter.Models.Count > 0 ? skill.Frontmatter.Models : null,
+            tier = skill.Frontmatter.Tier,
+            effort = skill.Frontmatter.Effort,
+            diagnostics,
             body = document?.Body,
         });
     }

@@ -287,6 +287,19 @@ internal sealed partial class ClaudeCodeSession
         waiting?.TrySetResult();
     }
 
+    // Whether the process still has background tasks or unread turns of its own.
+    private bool HasActiveBackgroundWork
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _connection is { IsClosed: false } &&
+                       ((_stateEventsSeen ? _cliRunning : _turnActive) || _taskSet.Count > 0 || _ownTurnsRead < _ownTurnsStarted);
+            }
+        }
+    }
+
     // Whether the process still has something to do without a run: a turn of its own that goes on or that no run
     // read yet, a background command whose end starts one, or Remote Control, whose bridge ends with the process.
     // Remote Control that failed has no bridge to keep.

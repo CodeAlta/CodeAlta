@@ -84,12 +84,23 @@ public sealed record SkillFrontmatter
     public string? Agent { get; init; }
 
     /// <summary>
-    /// Gets the optional model hint (<c>model</c>).
+    /// Gets the optional model hint (<c>model</c>). When a list of fallback models is declared, contains the comma-separated summary;
+    /// see <see cref="Models"/> for the ordered list of entries.
     /// </summary>
     public string? Model { get; init; }
 
     /// <summary>
-    /// Gets the optional reasoning effort hint (<c>effort</c>).
+    /// Gets the ordered model preference entries declared in <c>model</c> (a single string or YAML list of fallbacks).
+    /// </summary>
+    public IReadOnlyList<string> Models { get; init; } = [];
+
+    /// <summary>
+    /// Gets the optional CodeAlta model tier hint (<c>tier</c>: <c>complex</c>, <c>standard</c>, <c>quick</c>, or <c>inherit</c>).
+    /// </summary>
+    public string? Tier { get; init; }
+
+    /// <summary>
+    /// Gets the optional reasoning effort hint (<c>effort</c>, <c>reasoning-effort</c>, or <c>reasoning_effort</c>).
     /// </summary>
     public string? Effort { get; init; }
 

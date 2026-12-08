@@ -33,6 +33,38 @@ public sealed partial class AgentHub : IAsyncDisposable
 
     internal IReadOnlyList<ModelProviderDescriptor> SelectionProviders => _modelProviderRegistry.ListProviders();
 
+    internal async Task<IReadOnlyList<AgentModelInfo>> ListProviderModelsAsync(ModelProviderId providerId, CancellationToken cancellationToken)
+    {
+        if (!_modelProviderRegistry.TryGetProvider(providerId, out _))
+        {
+            return [];
+        }
+
+        try
+        {
+            var runtime = await _modelProviderRegistry.GetOrCreateRuntimeAsync(providerId, cancellationToken).ConfigureAwait(false);
+            if (runtime is IAgentModelProviderRuntime agent)
+            {
+                if (agent.ModelCatalog is { } catalog)
+                {
+                    return await catalog.ListModelsAsync(agent.RuntimeDescriptor, cancellationToken).ConfigureAwait(false);
+                }
+
+                var registration = agent.CreateProviderRegistration();
+                if ((registration.ModelCatalog ?? registration.TurnExecutor as IModelProviderModelCatalog) is { } turnCatalog)
+                {
+                    return await turnCatalog.ListModelsAsync(registration.Provider, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException && !OwnedProviderEventForwarding.HasRetention(exception))
+        {
+            // Model catalog probing is best-effort for skill override resolution, while retention failures propagate.
+        }
+
+        return [];
+    }
+
     // The locks of the journals, shared with the other writers of the process (the list of sessions appends state records
     // to the same journals). FileShare keeps two writers apart on Windows only: on Linux and macOS, two writers with
     // locks of their own append at the same offset, and the second record overwrites the first.

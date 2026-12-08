@@ -91,7 +91,7 @@ export function SkillDetail({ skill, detail, failed, onEdit, onDelete, disabled,
   // The folder of the skill and its SKILL.md: both open the code editor on that folder.
   const places: [MessageKey, string | null | undefined, string][] = !detail ? [] : [["Folder", detail.skillRootPath, ""], ["Skill file", detail.skillFilePath, "SKILL.md"]];
   // How the skill runs, in the words of its frontmatter.
-  const execution = !detail ? [] : ([["context", detail.context], ["agent", detail.agent], ["model", detail.model], ["effort", detail.effort]] as const).filter(([, value]) => !!value);
+  const execution = !detail ? [] : ([["context", detail.context], ["agent", detail.agent], ["model", detail.model], ["tier", detail.tier], ["effort", detail.effort]] as const).filter(([, value]) => !!value);
   const paths = detail?.paths ?? [];
   const instructions = detail?.content ? skillInstructions(detail.content) : "";
   const sourceTitle = skillSourceTitle(t, skill);

@@ -2865,6 +2865,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                         SourceSessionId = sendOptions.SourceSessionId,
                         Provenance = sendOptions.Provenance,
                         AdditionalTools = sendOptions.AdditionalTools,
+                        ModelOverride = sendOptions.ModelOverride,
+                        ReasoningEffortOverride = sendOptions.ReasoningEffortOverride,
+                        HasReasoningEffortOverride = sendOptions.HasReasoningEffortOverride,
+                        ContextSizeOverride = sendOptions.ContextSizeOverride,
                         OnPermissionRequest = Permissions.CreateOwnedCommandHandler(permissionExecution),
                         OnUserInputRequest = Permissions.CreateOwnedUserInputHandler(permissionExecution),
                         OnConversationHeld = sendOptions.OnConversationHeld,
@@ -3352,6 +3356,20 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             var activation = await AwaitRetentionAwareAsync(
                 CreateSkillActivationOwnedBodyAsync(session, options, skillName, modelVisibleOnly, cancellationToken)).ConfigureAwait(false);
 
+            var skillOverride = await AwaitRetentionAwareAsync(
+                ResolveSkillOverridesAsync(
+                    session,
+                    [activation.Descriptor],
+                    options.Model ?? session.ModelId,
+                    options.ReasoningEffort ?? session.ReasoningEffort,
+                    requiresImageInput: false,
+                    cancellationToken)).ConfigureAwait(false);
+
+            if (skillOverride.Warnings.Count > 0)
+            {
+                await AppendSkillOverrideWarningsAsync(session, skillOverride.Warnings, cancellationToken).ConfigureAwait(false);
+            }
+
             var input = new AgentInput(
             [
                 new AgentInputItem.Skill(activation.Descriptor.Name, activation.Descriptor.SkillFilePath),
@@ -3363,7 +3381,14 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             return await AwaitRetentionAwareAsync(SendOwnedBodyAsync(
                     session,
                     options,
-                    new AgentSendOptions { Input = input },
+                    new AgentSendOptions
+                    {
+                        Input = input,
+                        ModelOverride = skillOverride.ModelId,
+                        ReasoningEffortOverride = skillOverride.ReasoningEffort,
+                        HasReasoningEffortOverride = skillOverride.HasReasoningEffortOverride,
+                        ContextSizeOverride = skillOverride.ContextSize,
+                    },
                     admittedAbortSequence,
                     cancellationToken,
                     CancellationToken.None))
@@ -3461,12 +3486,18 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="session"/> or <paramref name="text"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">The target or its lineage is being retired or has been retired.</exception>
     internal async Task<IReadOnlyList<AgentInputItem>> ResolvePromptSkillsAsync(SessionViewDescriptor session, string text, CancellationToken cancellationToken)
+        => (await ResolvePromptSkillActivationsAsync(session, text, cancellationToken).ConfigureAwait(false)).Notes;
+
+    internal async Task<(IReadOnlyList<AgentInputItem> Notes, IReadOnlyList<SkillDescriptor> Skills)> ResolvePromptSkillActivationsAsync(
+        SessionViewDescriptor session,
+        string text,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(text);
         var names = SkillPromptMentions.Find(text);
-        if (names.Count == 0) return [];
-        return await AdmitAsync(() => WithRetentionWorkAsync<IReadOnlyList<AgentInputItem>>(async () =>
+        if (names.Count == 0) return ([], []);
+        return await AdmitAsync(() => WithRetentionWorkAsync<(IReadOnlyList<AgentInputItem> Notes, IReadOnlyList<SkillDescriptor> Skills)>(async () =>
         {
             var project = await AwaitRetentionAwareAsync(ResolveProjectAsync(session, cancellationToken)).ConfigureAwait(false);
             var space = await AwaitRetentionAwareAsync(GetSpaceFilterAsync(session.SpaceId, project, cancellationToken)).ConfigureAwait(false);
@@ -3477,6 +3508,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             // The other names of skills (the command of a type of artifact), read once as the skills are.
             var aliases = AliasesOf(project, offered, space.SpaceId);
             var notes = new List<AgentInputItem>();
+            var activatedSkills = new List<SkillDescriptor>();
             var given = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var name in names)
             {
@@ -3506,10 +3538,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 {
                     var calledAs = string.Equals(name, descriptor.Name, StringComparison.OrdinalIgnoreCase) || string.Equals(name, descriptor.NormalizedName, StringComparison.OrdinalIgnoreCase) ? null : name;
                     notes.Add(new AgentInputItem.HostContext(AgentInputItem.HostContext.SkillKind, SkillActivationText(activation, calledAs)));
+                    activatedSkills.Add(activation.Descriptor);
                 }
             }
 
-            return notes;
+            return (notes, activatedSkills);
         }, session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId), cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -7135,6 +7168,15 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         /// <summary>Whether the last run of this attachment ended with an error, until another run starts.</summary>
         public bool LastRunFailed { get; private set; }
 
+        private string? _temporaryOverrideRunId;
+
+        /// <summary>
+        /// Returns <see langword="true"/> when <paramref name="runId"/> ran under a temporary per-run model or
+        /// reasoning override (such as an activated skill), so session-level automatic fallback ignores its failures.
+        /// </summary>
+        public bool IsTemporaryRun(AgentRunId? runId)
+            => runId is { } id && string.Equals(Volatile.Read(ref _temporaryOverrideRunId), id.Value, StringComparison.Ordinal);
+
         public SessionViewDescriptor ToDescriptor()
             => new()
             {
@@ -7207,6 +7249,18 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 AdaptiveNoted = null;
                 MemoryModeNoted = null;
                 MemorySnapshotInvalidated = true;
+            }
+
+            if (@event is AgentSessionUpdateEvent
+                {
+                    Kind: AgentSessionUpdateKind.ModelChanged,
+                    RunId: { } modelRunId,
+                    Details: { ValueKind: System.Text.Json.JsonValueKind.Object } details,
+                } &&
+                details.TryGetProperty("temporary", out var temporary) &&
+                temporary.ValueKind == System.Text.Json.JsonValueKind.True)
+            {
+                Volatile.Write(ref _temporaryOverrideRunId, modelRunId.Value);
             }
 
             if (@event.RunId is { } runId && ShouldTrackRunId(@event))

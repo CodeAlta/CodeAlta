@@ -105,6 +105,10 @@ public sealed partial class SessionRuntimeService
     {
         if (error.Failure is { Kind: CodeAlta.Agent.AgentFailureKind.ModelUnavailable } && !string.IsNullOrWhiteSpace(entry.ProviderKey))
             ModelUnavailable?.Invoke(entry.ProviderKey);
+        // A run executing with a temporary per-run override (such as a skill's model or effort) must never trigger
+        // permanent session fallback or attribute the failure to the session's healthy base model.
+        if (entry.IsTemporaryRun(error.RunId))
+            return null;
         if (RunFailureFallback is not { } fallback || entry.IsTerminated || error.RunId is null
             || error.Failure is not { Kind: CodeAlta.Agent.AgentFailureKind.QuotaExhausted or CodeAlta.Agent.AgentFailureKind.RateLimited or CodeAlta.Agent.AgentFailureKind.Unavailable or CodeAlta.Agent.AgentFailureKind.ModelUnavailable })
             return null;

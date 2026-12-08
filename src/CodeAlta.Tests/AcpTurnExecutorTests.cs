@@ -579,6 +579,104 @@ public sealed class AcpTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task TemporaryEffortOverride_RestoresDefaultThoughtLevel_WhenNextTurnLeavesEffortUnset()
+    {
+        var agent = new AcpFakeAgent();
+        await using var fixture = new Fixture(agent) { ModelId = "smart", Effort = AgentReasoningEffort.Low, IsTemporaryModelOverride = true };
+
+        var conversation = await fixture.RunAsync([User("skill turn")]);
+        var firstSets = agent.RequestsOf("session/set_config_option").ToArray();
+        Assert.IsTrue(firstSets.Any(static s => s?["configId"]?.GetValue<string>() == "reasoning" && s?["value"]?.GetValue<string>() == "low"));
+
+        // Subsequent normal turn leaves Effort null (session uses native default, which AcpFakeAgent initializes to "high").
+        fixture.IsTemporaryModelOverride = false;
+        fixture.Effort = null;
+        await fixture.RunAsync([.. conversation, User("normal turn")]);
+
+        var allSets = agent.RequestsOf("session/set_config_option").ToArray();
+        var lastReasoning = allSets.LastOrDefault(static s => s?["configId"]?.GetValue<string>() == "reasoning");
+        Assert.IsNotNull(lastReasoning, "ACP session must restore native default thought_level when effort becomes null after a temporary override.");
+        Assert.AreEqual("high", lastReasoning["value"]!.GetValue<string>());
+    }
+
+    [TestMethod]
+    public async Task OrdinaryModelSwitch_WithNullEffort_DoesNotOverwriteNewModelDefaultEffort()
+    {
+        var agent = new AcpFakeAgent { Models = ["alpha", "beta"] };
+        agent.EffortsByModel["alpha"] = ["low", "high"]; // default is efforts[^1] == "high"
+        agent.EffortsByModel["beta"] = ["high", "low"];  // default is efforts[^1] == "low"
+        await using var fixture = new Fixture(agent) { ModelId = "beta", Effort = null };
+
+        await fixture.RunAsync([User("hello on beta")]);
+
+        var reasoningSets = agent.RequestsOf("session/set_config_option")
+            .Where(static s => s?["configId"]?.GetValue<string>() == "reasoning")
+            .ToArray();
+        Assert.AreEqual(0, reasoningSets.Length, "Switching to another model with null effort must keep that model's own native default effort.");
+    }
+
+    [TestMethod]
+    public async Task ConsecutiveTemporaryOverrides_RestorePreSkillEffort_WhenSecondSkillOmitsEffort()
+    {
+        var agent = new AcpFakeAgent { Models = ["alpha", "beta"] };
+        agent.EffortsByModel["alpha"] = ["low", "high"];
+        agent.EffortsByModel["beta"] = ["low", "medium", "high"]; // default is efforts[^1] == "high"
+        await using var fixture = new Fixture(agent) { ModelId = "beta", Effort = AgentReasoningEffort.Low, IsTemporaryModelOverride = true };
+
+        // Skill 1: temporary override to beta@low.
+        var conversation = await fixture.RunAsync([User("skill one")]);
+        var afterFirst = agent.RequestsOf("session/set_config_option")
+            .LastOrDefault(static s => s?["configId"]?.GetValue<string>() == "reasoning");
+        Assert.IsNotNull(afterFirst);
+        Assert.AreEqual("low", afterFirst["value"]!.GetValue<string>());
+
+        // Skill 2: consecutive temporary override to beta with unset effort -> must restore beta's pre-skill default ("high").
+        fixture.Effort = null;
+        fixture.IsTemporaryModelOverride = true;
+        await fixture.RunAsync([.. conversation, User("skill two")]);
+
+        var afterSecond = agent.RequestsOf("session/set_config_option")
+            .LastOrDefault(static s => s?["configId"]?.GetValue<string>() == "reasoning");
+        Assert.IsNotNull(afterSecond);
+        Assert.AreEqual("high", afterSecond["value"]!.GetValue<string>(),
+            "A consecutive temporary override without an effort hint must restore the model's pre-skill effort.");
+    }
+
+    [TestMethod]
+    public async Task ConsecutiveTemporaryOverridesAcrossModels_RestoreCurrentModelPreSkillEffort()
+    {
+        var agent = new AcpFakeAgent { Models = ["alpha", "beta", "gamma"] };
+        agent.EffortsByModel["alpha"] = ["low", "high"];
+        agent.EffortsByModel["beta"] = ["low", "high"];  // default is "high"
+        agent.EffortsByModel["gamma"] = ["low", "high"]; // default is "high"
+        await using var fixture = new Fixture(agent) { ModelId = "beta", Effort = AgentReasoningEffort.Low, IsTemporaryModelOverride = true };
+
+        // Run 1: temporary B@low
+        var conversation = await fixture.RunAsync([User("skill one on beta")]);
+
+        // Run 2: temporary C@low (switches model from beta to gamma; must capture gamma's pre-skill default "high")
+        fixture.ModelId = "gamma";
+        fixture.Effort = AgentReasoningEffort.Low;
+        fixture.IsTemporaryModelOverride = true;
+        conversation = await fixture.RunAsync([.. conversation, User("skill two on gamma")]);
+        var afterSecond = agent.RequestsOf("session/set_config_option")
+            .LastOrDefault(static s => s?["configId"]?.GetValue<string>() == "reasoning");
+        Assert.IsNotNull(afterSecond);
+        Assert.AreEqual("low", afterSecond["value"]!.GetValue<string>());
+
+        // Run 3: temporary C with null effort -> must restore gamma's pre-skill default ("high"), not leave it on "low".
+        fixture.Effort = null;
+        fixture.IsTemporaryModelOverride = true;
+        await fixture.RunAsync([.. conversation, User("skill three on gamma")]);
+
+        var afterThird = agent.RequestsOf("session/set_config_option")
+            .LastOrDefault(static s => s?["configId"]?.GetValue<string>() == "reasoning");
+        Assert.IsNotNull(afterThird);
+        Assert.AreEqual("high", afterThird["value"]!.GetValue<string>(),
+            "Switching models across consecutive temporary overrides must capture and restore the new model's pre-skill effort.");
+    }
+
+    [TestMethod]
     public async Task UserMessageDuringATurn_IsTheNextPromptOfTheSameRun()
     {
         var agent = new AcpFakeAgent
@@ -2355,9 +2453,11 @@ public sealed class AcpTurnExecutorTests
 
         public IReadOnlyList<AgentToolDefinition> Tools { get; init; } = [];
 
-        public string? ModelId { get; init; }
+        public string? ModelId { get; set; }
 
-        public AgentReasoningEffort? Effort { get; init; }
+        public AgentReasoningEffort? Effort { get; set; }
+
+        public bool IsTemporaryModelOverride { get; set; }
 
         public string? PermissionMode { get; init; }
 
@@ -2472,6 +2572,7 @@ public sealed class AcpTurnExecutorTests
                 DeveloperInstructions = "Be brief.",
                 ModelId = ModelId,
                 ReasoningEffort = Effort,
+                IsTemporaryModelOverride = IsTemporaryModelOverride,
                 PermissionMode = PermissionMode,
                 Conversation = [.. conversation],
                 EarlierConversation = Earlier,

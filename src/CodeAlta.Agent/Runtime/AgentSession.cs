@@ -739,7 +739,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 admitted = true;
             }
             finally { _stateGate.Release(); }
-            trace = StartRunTrace(run.Id);
+            trace = StartRunTrace(run.Id, options);
             // The forwarding callback only signals the one retained worker. It never synchronously
             // traverses provider callbacks, and its own disposal is joined before source release.
             callerRegistration = cancellationToken.UnsafeRegister(static state => ((ActiveRun)state!).SignalCancellation(), run);
@@ -761,20 +761,36 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
     }
 
+    private (string? ModelId, AgentReasoningEffort? ReasoningEffort, bool IsModelOverridden, bool IsTemporaryOverride) ResolveRunModelAndEffort(AgentSendOptions options)
+    {
+        var baseModelId = NormalizeOptionalText(_options.Model) ?? NormalizeOptionalText(_summary.ModelId);
+        var overrideModelId = NormalizeOptionalText(options.ModelOverride);
+        var effectiveModelId = overrideModelId ?? baseModelId;
+        var isModelOverridden = overrideModelId is not null && !string.Equals(overrideModelId, baseModelId, StringComparison.OrdinalIgnoreCase);
+        var hasEffortOverride = options.HasReasoningEffortOverride || options.ReasoningEffortOverride is not null;
+        var effectiveEffort = hasEffortOverride
+            ? options.ReasoningEffortOverride
+            : _options.ReasoningEffort;
+        var isEffortOverridden = hasEffortOverride && effectiveEffort != _options.ReasoningEffort;
+        var isTemporaryOverride = isModelOverridden || isEffortOverridden || options.ContextSizeOverride is not null;
+        return (effectiveModelId, effectiveEffort, isModelOverridden, isTemporaryOverride);
+    }
+
     // Starts the spans of a run when something records them (an OpenTelemetry exporter the user asked for).
-    private AgentRunTrace? StartRunTrace(AgentRunId runId)
+    private AgentRunTrace? StartRunTrace(AgentRunId runId, AgentSendOptions options)
     {
         if (!AgentTelemetry.Source.HasListeners())
         {
             return null;
         }
 
+        var (effectiveModelId, effectiveEffort, _, _) = ResolveRunModelAndEffort(options);
         var trace = AgentRunTrace.Start(new AgentRunTraceInfo(
             SessionId,
             _telemetryProviderName,
             _providerKey,
-            NormalizeOptionalText(_options.Model) ?? NormalizeOptionalText(_summary.ModelId),
-            _options.ReasoningEffort?.ToString().ToLowerInvariant(),
+            effectiveModelId,
+            effectiveEffort?.ToString().ToLowerInvariant(),
             NormalizeOptionalText(_options.AgentPromptId),
             OpenTelemetryEnvironment.CapturesMessageContent(TelemetryVariable)), runId);
         _runTrace = trace;
@@ -810,12 +826,16 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             // Read once: the run is asked for a suggestion, and tells it, or neither.
             var suggestsNextPrompt = SuggestsNextPrompt();
             string? nextPrompt = null;
+            var (runModelId, runEffort, isModelOverridden, isTemporaryOverride) = ResolveRunModelAndEffort(options);
+            _activeRunModelId = runModelId;
+            _activeRunContextSize = options.ContextSizeOverride ?? _contextSize;
+            _activeRunIsTemporaryOverride = isTemporaryOverride;
             var instructionBundle = AgentInstructionComposer.Compose(_options, GetPromptIntegratedLoadedSkills(), SessionInstructions(suggestsNextPrompt));
             await AppendInstructionWarningsAsync(instructionBundle, runId, linkedCts.Token).ConfigureAwait(false);
             var requestDeveloperInstructions = CombineDeveloperInstructions(
                 instructionBundle.DeveloperInstructions,
                 instructionBundle.RuntimeContext);
-            await AppendModelSelectionEventAsync(runId, linkedCts.Token).ConfigureAwait(false);
+            await AppendModelSelectionEventAsync(runId, runModelId, runEffort, isModelOverridden, isTemporaryOverride, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
             // The journal records the whole prompt: the instructions of the session too, which the provider is sent last.
             await AppendSystemPromptEventIfChangedAsync(
                     runId,
@@ -850,7 +870,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             {
                 OnInteractiveAsk = options.OnInteractiveAsk ?? _options.OnInteractiveAsk,
             });
-            var modelInfo = await ResolveModelInfoAsync(linkedCts.Token).ConfigureAwait(false);
+            var modelInfo = await ResolveModelInfoAsync(isModelOverridden ? runModelId : null, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
             var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
             var runTools = new AgentRunTools(toolMap.Keys, allTools.Where(static tool => tool.Spec.Deferred).Select(static tool => tool.Spec));
             var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools) { Tools = toolMap, Intercept = InterceptedTool };
@@ -884,7 +904,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                         instructionBundle.DeveloperInstructions,
                         modelInfo,
                         AgentCompactionTrigger.Threshold,
-                        linkedCts.Token)
+                        linkedCts.Token,
+                        modelIdOverride: isModelOverridden ? runModelId : null)
                     .ConfigureAwait(false);
 
                 var turnRequest = CreateTurnRequest(
@@ -893,14 +914,20 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     requestDeveloperInstructions,
                     instructionBundle.SessionInstructions,
                     modelInfo,
-                    allTools);
+                    allTools,
+                    modelIdOverride: isModelOverridden ? runModelId : null,
+                    reasoningEffortOverride: runEffort,
+                    hasReasoningEffortOverride: true,
+                    contextSizeOverride: options.ContextSizeOverride,
+                    isTemporaryModelOverride: isTemporaryOverride);
                 var response = await ExecuteTurnWithOverflowRecoveryAsync(
                         turnRequest,
                         runId,
                         instructionBundle.SystemMessage,
                         instructionBundle.DeveloperInstructions,
                         modelInfo,
-                        linkedCts.Token)
+                        linkedCts.Token,
+                        modelIdOverride: isModelOverridden ? runModelId : null)
                     .ConfigureAwait(false);
 
                 // The suggestion is the one of the last answer: an answer without one suggests nothing.
@@ -948,7 +975,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                             instructionBundle.DeveloperInstructions,
                             modelInfo,
                             AgentCompactionTrigger.Threshold,
-                            linkedCts.Token)
+                            linkedCts.Token,
+                            modelIdOverride: isModelOverridden ? runModelId : null)
                         .ConfigureAwait(false);
 
                     var idleEvent = new AgentSessionUpdateEvent(
@@ -2437,9 +2465,22 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         string? sessionInstructions,
         AgentModelInfo? modelInfo,
         IReadOnlyList<AgentToolDefinition> tools,
-        IReadOnlyList<AgentConversationMessage>? conversation = null)
+        IReadOnlyList<AgentConversationMessage>? conversation = null,
+        string? modelIdOverride = null,
+        AgentReasoningEffort? reasoningEffortOverride = null,
+        bool hasReasoningEffortOverride = false,
+        long? contextSizeOverride = null,
+        bool isTemporaryModelOverride = false)
     {
         ArgumentNullException.ThrowIfNull(tools);
+
+        var isModelOverridden = !string.IsNullOrWhiteSpace(modelIdOverride);
+        var effectiveModelId = isModelOverridden ? modelIdOverride : (_summary.ModelId ?? _options.Model);
+        var effectiveEffort = hasReasoningEffortOverride ? reasoningEffortOverride : _options.ReasoningEffort;
+        var effectiveContextSize = contextSizeOverride is { } requestedContext
+            ? modelInfo?.ChooseContextSize(requestedContext, _options.DefaultContextSize) ?? requestedContext
+            : isModelOverridden ? modelInfo?.ChooseContextSize(_options.ContextSize, _options.DefaultContextSize) : _contextSize;
+        var effectiveFastMode = isModelOverridden ? (modelInfo?.FastMode is not null ? _options.FastMode : null) : _fastMode;
 
         var request = new AgentTurnRequest
         {
@@ -2448,16 +2489,17 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             SessionId = SessionId,
             RunId = runId,
             PromptCacheKey = _summary.ForkedFrom?.RootSessionId,
-            ModelId = _summary.ModelId ?? _options.Model,
+            ModelId = effectiveModelId,
             ModelInfo = modelInfo,
             WorkingDirectory = _summary.ExecutionDirectory,
             Environment = _options.Environment,
             SystemMessage = systemMessage,
             DeveloperInstructions = developerInstructions,
             SessionInstructions = sessionInstructions,
-            ReasoningEffort = _options.ReasoningEffort,
-            ContextSize = _contextSize,
-            FastMode = _fastMode,
+            ReasoningEffort = effectiveEffort,
+            ContextSize = effectiveContextSize,
+            FastMode = effectiveFastMode,
+            IsTemporaryModelOverride = isTemporaryModelOverride,
             OmitReasoningSummaries = _options.OmitReasoningSummaries,
             DisableNativeMemory = _options.DisableNativeMemory,
             // A run has the mode it started with, or the one it was given since (ApplyPermissionModeNowAsync); what
@@ -2846,6 +2888,24 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             providerKeepsContext: _turnExecutor is IAgentProviderCompaction,
             usageIsIncremental: response.UsageIsIncremental);
 
+        if (effectiveUsage?.LastOperation is { } recordedOperation)
+        {
+            var effectiveModelForUsage = !string.IsNullOrWhiteSpace(recordedOperation.Model)
+                ? recordedOperation.Model
+                : _activeRunModelId ?? (_summary.ModelId ?? _options.Model);
+            var effectiveContextForUsage = _activeRunContextSize ?? _contextSize ?? recordedOperation.ContextSize;
+            var stampedOperation = recordedOperation with
+            {
+                Model = effectiveModelForUsage,
+                IsTemporaryOverride = _activeRunIsTemporaryOverride ? true : recordedOperation.IsTemporaryOverride,
+                ContextSize = effectiveContextForUsage,
+            };
+            effectiveUsage = effectiveUsage with { LastOperation = stampedOperation };
+            _lastUsageModelId = effectiveModelForUsage;
+            _lastUsageContextSize = effectiveContextForUsage;
+            _lastUsageWasTemporaryOverride = _activeRunIsTemporaryOverride;
+        }
+
         _state = _state with
         {
             ProviderSessionId = response.ProviderSessionId ?? _state.ProviderSessionId,
@@ -3221,13 +3281,18 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         return false;
     }
 
-    private async Task AppendModelSelectionEventAsync(AgentRunId runId, CancellationToken cancellationToken)
+    private async Task AppendModelSelectionEventAsync(
+        AgentRunId runId,
+        string? modelId,
+        AgentReasoningEffort? effort,
+        bool isModelOverridden,
+        bool isTemporaryOverride,
+        long? contextSizeOverride,
+        CancellationToken cancellationToken)
     {
-        var modelId = NormalizeOptionalText(_options.Model) ?? NormalizeOptionalText(_summary.ModelId);
         // A provider whose list of efforts is complete sends no effort it does not list: the event says what the turn
         // runs with, not what the session asked for (Haiku of Claude Code has no reasoning effort).
-        var effort = _options.ReasoningEffort;
-        if (effort is { } asked && await ResolveModelInfoAsync(cancellationToken).ConfigureAwait(false) is { } model
+        if (effort is { } asked && await ResolveModelInfoAsync(isModelOverridden ? modelId : null, contextSizeOverride, cancellationToken).ConfigureAwait(false) is { } model
             && AgentReasoningEffortCapability.IsListComplete(model) && model.SupportedReasoningEfforts?.Contains(asked) != true)
         {
             effort = null;
@@ -3240,11 +3305,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             runId,
             AgentSessionUpdateKind.ModelChanged,
             null,
-            CreateModelSelectionDetails(modelId, effort, NormalizeOptionalText(_options.AgentPromptId)));
+            CreateModelSelectionDetails(modelId, effort, NormalizeOptionalText(_options.AgentPromptId), isTemporaryOverride));
         await AppendEventsAsync([update], cancellationToken).ConfigureAwait(false);
     }
 
-    private JsonElement CreateModelSelectionDetails(string? modelId, AgentReasoningEffort? reasoningEffort, string? agentPromptId)
+    private JsonElement CreateModelSelectionDetails(string? modelId, AgentReasoningEffort? reasoningEffort, string? agentPromptId, bool isTemporary = false)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -3265,6 +3330,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             if (reasoningEffort is { } effort)
             {
                 writer.WriteString("reasoningEffort", effort.ToString());
+            }
+
+            if (isTemporary)
+            {
+                writer.WriteBoolean("temporary", true);
             }
 
             writer.WriteEndObject();
@@ -3669,7 +3739,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         string? systemMessage,
         string? developerInstructions,
         AgentModelInfo? modelInfo,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null)
     {
         try
         {
@@ -3743,7 +3814,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                         developerInstructions,
                         modelInfo,
                         instructions: null,
-                        cancellationToken)
+                        cancellationToken,
+                        modelIdOverride: request.IsTemporaryModelOverride ? request.ModelId : null)
                     .ConfigureAwait(false);
             }
             catch (Exception compactionEx) when (compactionEx is not OperationCanceledException)
@@ -3780,7 +3852,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         string? developerInstructions,
         AgentModelInfo? modelInfo,
         AgentCompactionTrigger trigger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null)
     {
         var settings = Provider.Compaction ?? AgentCompactionSettings.Default;
         if (!settings.Enabled)
@@ -3788,7 +3861,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             return;
         }
 
-        var budget = AgentTokenBudgetResolver.ResolveForCompaction(modelInfo, settings, trigger, GetLastReportedInputTokens());
+        var lastInputTokens = string.IsNullOrWhiteSpace(modelIdOverride)
+            ? GetLastReportedInputTokens((_summary.ModelId ?? _options.Model), _activeRunContextSize ?? _contextSize)
+            : null;
+        var budget = AgentTokenBudgetResolver.ResolveForCompaction(modelInfo, settings, trigger, lastInputTokens);
         if (budget.InputContextLimit is not > 0)
         {
             throw new InvalidOperationException("The resolved input-context limit is not usable.");
@@ -3812,7 +3888,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 developerInstructions,
                 modelInfo,
                 instructions: null,
-                cancellationToken)
+                cancellationToken,
+                modelIdOverride: modelIdOverride)
             .ConfigureAwait(false);
     }
 
@@ -3823,7 +3900,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         string? developerInstructions,
         AgentModelInfo? modelInfo,
         string? instructions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? modelIdOverride = null)
     {
         var settings = Provider.Compaction ?? AgentCompactionSettings.Default;
         if (trigger is not AgentCompactionTrigger.Manual && !settings.Enabled)
@@ -3838,7 +3916,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             return null;
         }
 
-        var budget = AgentTokenBudgetResolver.ResolveForCompaction(modelInfo, settings, trigger, GetLastReportedInputTokens());
+        var lastInputTokens = string.IsNullOrWhiteSpace(modelIdOverride)
+            ? GetLastReportedInputTokens((_summary.ModelId ?? _options.Model), _activeRunContextSize ?? _contextSize)
+            : null;
+        var budget = AgentTokenBudgetResolver.ResolveForCompaction(modelInfo, settings, trigger, lastInputTokens);
         if (budget.InputContextLimit is not > 0)
         {
             throw new InvalidOperationException("The resolved input-context limit is not usable.");
@@ -3951,7 +4032,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     ProviderId,
                     Provider,
                     SessionId,
-                    _summary.ModelId ?? _options.Model,
+                    NormalizeOptionalText(modelIdOverride) ?? modelInfo?.Id ?? _summary.ModelId ?? _options.Model,
                     modelInfo,
                     budget,
                     _summary.ExecutionDirectory,
@@ -4057,7 +4138,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                         ProviderId,
                         Provider,
                         SessionId,
-                        _summary.ModelId ?? _options.Model,
+                        NormalizeOptionalText(modelIdOverride) ?? modelInfo?.Id ?? _summary.ModelId ?? _options.Model,
                         modelInfo,
                         _summary.ExecutionDirectory,
                         _state,
@@ -4315,12 +4396,43 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         return (int)Math.Clamp(desired, 1L, int.MaxValue);
     }
 
+    // Tracks which model/context size produced the last reported usage so overflow/threshold budgeting never reuses
+    // token counts across a temporary skill override (in either direction) or a model/context switch.
+    private string? _activeRunModelId;
+    private long? _activeRunContextSize;
+    private bool _activeRunIsTemporaryOverride;
+    private string? _lastUsageModelId;
+    private long? _lastUsageContextSize;
+    private bool _lastUsageWasTemporaryOverride;
+
     // The input of the last request of the conversation the provider reported. The request that overflowed reported
     // nothing, so it is the size of one the model accepted; a summary request says nothing of that.
-    private long? GetLastReportedInputTokens()
+    private long? GetLastReportedInputTokens(string? currentModelId, long? currentContextSize)
     {
+        if (_lastUsageWasTemporaryOverride)
+        {
+            return null;
+        }
+
         var operation = _state.Usage?.LastOperation;
-        if (operation is null || string.Equals(operation.Initiator, AgentCompactionSummarizer.UsageInitiator, StringComparison.Ordinal))
+        if (operation is null ||
+            operation.IsTemporaryOverride == true ||
+            string.Equals(operation.Initiator, AgentCompactionSummarizer.UsageInitiator, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var effectiveModelId = string.IsNullOrWhiteSpace(currentModelId) ? (_summary.ModelId ?? _options.Model) : currentModelId;
+        var recordedModelId = !string.IsNullOrWhiteSpace(operation.Model) ? operation.Model : _lastUsageModelId;
+        if (!string.IsNullOrWhiteSpace(recordedModelId) &&
+            !string.IsNullOrWhiteSpace(effectiveModelId) &&
+            !string.Equals(recordedModelId, effectiveModelId, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var recordedContextSize = operation.ContextSize ?? _lastUsageContextSize;
+        if (recordedContextSize is not null && currentContextSize != recordedContextSize)
         {
             return null;
         }
@@ -5899,8 +6011,52 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
     }
 
-    private async Task<AgentModelInfo?> ResolveModelInfoAsync(CancellationToken cancellationToken)
+    private Task<AgentModelInfo?> ResolveModelInfoAsync(CancellationToken cancellationToken)
+        => ResolveModelInfoAsync(modelIdOverride: null, contextSizeOverride: null, cancellationToken);
+
+    private async Task<AgentModelInfo?> ResolveModelInfoAsync(string? modelIdOverride, long? contextSizeOverride, CancellationToken cancellationToken)
     {
+        if (!string.IsNullOrWhiteSpace(modelIdOverride) || contextSizeOverride is not null)
+        {
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var targetModelId = NormalizeOptionalText(modelIdOverride) ?? _summary.ModelId ?? _options.Model;
+                if (string.IsNullOrWhiteSpace(targetModelId))
+                {
+                    return null;
+                }
+
+                var modelCatalog = ModelCatalog ?? _turnExecutor as IModelProviderModelCatalog;
+                var overrideModel = AgentModelIdentity.FindBestMatch(_cachedModels, targetModelId);
+                var overrideProvisional = overrideModel is not null &&
+                    overrideModel.Capabilities?.TryGetValue(AgentModelInfo.ContextProvisionalKey, out var provisionalFlag) == true &&
+                    provisionalFlag is true;
+                if (modelCatalog is not null && (_cachedModels.Count == 0 || overrideModel is null || overrideProvisional))
+                {
+                    var listed = await modelCatalog.ListModelsAsync(Provider, cancellationToken).ConfigureAwait(false);
+                    if (listed.Count > 0)
+                    {
+                        _cachedModels = listed;
+                        overrideModel = AgentModelIdentity.FindBestMatch(_cachedModels, targetModelId);
+                    }
+                }
+
+                var effectiveContext = contextSizeOverride is { } requestedContext
+                    ? overrideModel?.ChooseContextSize(requestedContext, _options.DefaultContextSize) ?? requestedContext
+                    : overrideModel?.ChooseContextSize(_options.ContextSize, _options.DefaultContextSize);
+                return overrideModel?.WithContextSize(effectiveContext);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         // A model resolved while it was not loaded yet reports no context of its own; the catalog marks it so, and the
         // session re-reads it until the model loads and reports the context it runs with, then latches it.
         var provisional = _resolvedModelInfoLoaded && _modelInfoProvisional;
