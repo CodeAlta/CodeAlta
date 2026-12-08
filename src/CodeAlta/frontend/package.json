@@ -29,7 +29,7 @@
     "@dagrejs/dagre": "3.1.4",
     "@neoastra/client": "file:../obj/neoastra/client",
     "@observablehq/plot": "0.6.19",
-    "@radix-ui/react-dialog": "1.3.2",
+    "@radix-ui/react-dialog": "1.3.4",
     "@xterm/addon-clipboard": "0.3.0-beta.338",
     "@xterm/addon-fit": "0.12.0-beta.336",
     "@xterm/addon-image": "0.10.0-beta.335",
@@ -71,6 +71,6 @@
     "tsx": "4.23.15",
     "type-fest": "6.0.3",
     "typescript": "6.0.3",
-    "vite": "8.4.1"
+    "vite": "8.4.2"
   }
 }
