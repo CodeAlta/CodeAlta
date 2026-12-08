@@ -27,7 +27,7 @@ export type SideQuestionView = Readonly<{ threads: readonly SideQuestionThread[]
 export const sideQuestionLimit = 50;
 /** How many questions a thread holds, as many as the host takes. */
 export const sideQuestionTurnLimit = 20;
-/** How much of an earlier answer goes with a follow-up, as much as the host takes: a longer answer is cut there. */
+/** How much of an earlier answer goes with a follow-up, as much as the host takes: of a longer answer, its end goes. */
 export const sideQuestionAnswerLimit = 131_072;
 const empty: SideQuestionView = Object.freeze({ threads: Object.freeze([]), shown: null, listing: false, composing: false });
 
@@ -127,13 +127,15 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
     isFull(sessionId: string, threadId: number): boolean { return isFull(sessionId, threadId); },
     /**
      * Asks a follow-up in a thread, with its earlier answered questions in view (those stopped or failed are left out),
-     * and shows its answer as it comes. Null when the thread takes none.
+     * and shows its answer as it comes; the question of another thread shown is stopped if it runs. Null when the thread takes none.
      */
     followUp(sessionId: string, threadId: number, question: string): number | null {
       const text = question.trim();
       if (!text || !canFollowUp(sessionId, threadId)) return null;
+      // One question runs at a time in a panel: the one of another thread shown is stopped, as when a thread is shown.
+      if (current(sessionId).shown !== threadId) stop(sessionId, current(sessionId).shown);
       const thread = current(sessionId).threads.find(item => item.id === threadId)!;
-      const prior = thread.turns.filter(item => item.state === "done").map(item => ({ question: item.question, answer: item.answer.slice(0, sideQuestionAnswerLimit) }));
+      const prior = thread.turns.filter(item => item.state === "done").map(item => ({ question: item.question, answer: priorAnswer(item.answer) }));
       const added = turn(text);
       start(sessionId, { ...thread, turns: [...thread.turns, added] }, prior);
       return added.id;
@@ -173,6 +175,15 @@ export function createSideQuestions(ask: SideQuestionAsk, limit = sideQuestionLi
 }
 
 export type SideQuestions = ReturnType<typeof createSideQuestions>;
+
+/** An earlier answer as a follow-up sends it: the end of one longer than the host takes, as the host keeps the end of what exceeds its prompt, and never half of a character. */
+function priorAnswer(answer: string): string {
+  if (answer.length <= sideQuestionAnswerLimit) return answer;
+  let start = answer.length - (sideQuestionAnswerLimit - 1);
+  const code = answer.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start++;
+  return "…" + answer.slice(start);
+}
 
 /** The first words of an answer, as one line of plain text, for the list of the threads: no code block, no mark of Markdown. */
 export function answerPreview(answer: string): string {

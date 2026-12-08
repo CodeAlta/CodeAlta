@@ -38,7 +38,7 @@ In CodeAlta Desktop, a side question asks the model of the session about it whil
 - Drag the top edge of the panel to change its height; double-click it to fit the answer again. `Esc` closes it, and stops an answer still coming.
 - The number on the speech bubbles counts the threads of the session: click them, or send `/ask` alone, for the list of recent threads, with the first question of each, how many questions it holds, when it was last asked and the start of its latest answer. Click one to go on with it.
 
-These threads stay in the window until it closes. Every provider answers them, those that run their own agent included (Claude Code, Codex CLI, ACP agents): the question goes to the model of the session without tools, and the provider keeps no trace of it.
+These threads stay in the window until it closes. Every provider answers them, those that run their own agent included (Claude Code, Codex CLI, ACP agents): the question goes to the model of the session without tools, in a request that the provider does not keep. Only an ACP agent that cannot delete a session keeps it in its own history.
 
 ### Shell commands
 
