@@ -306,6 +306,13 @@ export const memoryMessages = {
 
   // The form of a memory.
   "Edit memory": ["Editar recuerdo", "Modifier le souvenir", "Erinnerung bearbeiten", "メモリを編集", "编辑记忆"],
+  "Markdown": ["Markdown", "Markdown", "Markdown", "Markdown", "Markdown"],
+  "Write the memory in Markdown…": [
+    "Escribe el recuerdo en Markdown…",
+    "Rédigez le souvenir en Markdown…",
+    "Schreiben Sie die Erinnerung in Markdown…",
+    "メモリを Markdown で記入…",
+    "使用 Markdown 编写记忆…"],
   "Who you are and how you like to work, in every project.": ["Quién eres y cómo te gusta trabajar, en todos los proyectos.", "Qui vous êtes et comment vous aimez travailler, dans tous les projets.",
     "Wer Sie sind und wie Sie gern arbeiten, in jedem Projekt.", "あなたが誰で、どのように作業したいか。すべてのプロジェクトで使われます。", "你是谁、喜欢怎样工作，适用于所有项目。"],
   "A correction you made or an approach you confirmed, with its reason.": ["Una corrección que hiciste o un enfoque que confirmaste, con su motivo.", "Une correction que vous avez faite ou une approche que vous avez confirmée, avec sa raison.",

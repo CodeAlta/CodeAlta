@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Button, Callout, HTMLSelect, Tag } from "@blueprintjs/core";
 import { memory, type MemoryBatchActionResponse, type MemoryBatchItemsRequest, type MemoryRecordDto, type MemorySettingsDto } from "#neoastra";
 import { AppIcon } from "../AppIcon";
@@ -9,7 +9,6 @@ import { SettingsPage, SettingsUnavailable, useSettingsEditor, type SettingsProj
 import type { SettingsNotice } from "../settingsEditing";
 import { useShellLanguage } from "../shellLanguage";
 import { MemoryControls } from "./MemoryControls";
-import { MemoryEditorModal } from "./MemoryEditorModal";
 import { MemoryExplorer } from "./MemoryExplorer";
 import { MemoryHygienePanel } from "./MemoryHygienePanel";
 import { MemoryImportPanel } from "./MemoryImportPanel";
@@ -17,6 +16,8 @@ import { batchFailureDetail, batchItems, memoryDisabledReasons, type MemoryApi, 
 import { MemoryPendingBanner } from "./MemoryPendingBanner";
 import { MemoryPromoteModal } from "./MemoryPromoteModal";
 import { memoryPageTabs, memoryPageTabTitles, memoryReviewCount, memoryTabStatus, type MemoryPageTab, type MemoryTabFocus } from "./memoryTabs";
+
+const MemoryEditorModal = lazy(() => import("./MemoryEditorModal").then(module => ({ default: module.MemoryEditorModal })));
 
 type Reply = Readonly<{ status: string; errorMessage?: string | null }>;
 // What the page asks of a memory: its form, or its promotion to the instructions of a project.
@@ -254,8 +255,8 @@ export function MemorySettings({ epoch, spaceId, spaceName = null, project, proj
         </div>
       </div>}
     </>}
-    {form?.kind === "edit" && <MemoryEditorModal api={api} target={form.target} item={form.item} scope={form.scope} hasProject={form.hasProject}
-      onClose={() => setOpened(null)} onSaved={() => { setOpened(null); setNotice({ key: "Saved.", intent: "success" }); reload(); }} />}
+    {form?.kind === "edit" && <Suspense fallback={null}><MemoryEditorModal api={api} target={form.target} item={form.item} scope={form.scope} hasProject={form.hasProject}
+      onClose={() => setOpened(null)} onSaved={() => { setOpened(null); setNotice({ key: "Saved.", intent: "success" }); reload(); }} /></Suspense>}
     {form?.kind === "promote" && <MemoryPromoteModal api={api} target={form.target} item={form.item} projectName={form.project.name}
       onClose={() => setOpened(null)} onApplied={(path, moved) => {
         setOpened(null);
