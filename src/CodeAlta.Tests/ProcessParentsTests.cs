@@ -43,10 +43,11 @@ public sealed class ProcessParentsTests
 
         CollectionAssert.AreEqual(new[] { 50, 40 }, ProcessParents.Ancestors(60, 32, ParentOf, StartOf).ToArray());
         CollectionAssert.AreEqual(new[] { 50 }, ProcessParents.Ancestors(60, 1, ParentOf, StartOf).ToArray(), "no more than asked");
-        // A start the system does not tell stops nothing: the parent is taken.
+        // An unknown start cannot establish that the parent ID still identifies the original process.
         starts.Remove(30);
-        CollectionAssert.AreEqual(new[] { 50, 40, 30, 1 }, ProcessParents.Ancestors(60, 32, ParentOf, StartOf).ToArray());
+        CollectionAssert.AreEqual(new[] { 50, 40 }, ProcessParents.Ancestors(60, 32, ParentOf, StartOf).ToArray());
         // Parents that lead back to a process end there.
+        starts[30] = day;
         parents[1] = 50;
         CollectionAssert.AreEqual(new[] { 50, 40, 30, 1 }, ProcessParents.Ancestors(60, 32, ParentOf, StartOf).ToArray());
     }

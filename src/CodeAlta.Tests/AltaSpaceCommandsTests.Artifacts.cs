@@ -780,10 +780,16 @@ public sealed partial class AltaSpaceCommandsTests
             Assert.IsFalse(opened.TryGetProperty("url", out _));
         }
 
-        var plain = Path.Combine(contoso.ProjectPath, "notes.html");
+        var plain = Path.Combine(Directory.CreateDirectory(Path.Combine(contoso.ProjectPath, "notes")).FullName, "notes.html");
         File.WriteAllText(plain, "<h1>Notes</h1>");
         Assert.AreEqual("preview", fixture.Single(await fixture.OkAsync(["artifact", "open", plain], caller: session), "alta.artifact.opened").GetProperty("shownIn").GetString());
         Assert.AreEqual((0, 0, 2), (fixture.ArtifactView.Shown.Count, fixture.Launched.Count, fixture.Previews!.Of("session-1").Count));
+
+        // A preview serves the entry's whole folder. A denied child keeps a standalone page out of previews.
+        var restricted = Directory.CreateDirectory(Path.Combine(contoso.ProjectPath, "restricted")).FullName;
+        var restrictedPage = Path.Combine(restricted, "page.html");
+        File.WriteAllText(restrictedPage, "<h1>Restricted</h1>");
+        await fixture.FailsWithAsync(AltaExitCodes.NotFound, "artifact.notFound", ["artifact", "open", restrictedPage], caller: session);
 
         // What is in another folder is to it what a reference that names nothing is: nothing says it is there, and nothing is kept.
         var outside = Path.Combine(fabrikam.ProjectPath, "notes.html");

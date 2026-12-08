@@ -1,4 +1,7 @@
 using System.Net;
+using System.Text.Json;
+using CodeAlta.Artifacts;
+using CodeAlta.Fleet.Channels;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.NodeApi;
@@ -16,6 +19,67 @@ public sealed class FleetNodePreviewsTests
     private const string View = "/a/0123456789abcdef0123456789abcdef/";
 
     public TestContext TestContext { get; set; } = null!;
+
+    [TestMethod]
+    public async Task EarlyPartsMustAgreeWithTheHeaderAndEnd_AndFailedFilesReleaseTheirPlace()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await NodeFixture.StartAsync(token);
+        fixture.Fleet.Service.TrustedDevices.Add("viewer", fixture.ViewerIdentity.Fingerprint, DevicePermissions.View | DevicePermissions.Preview);
+        var (serverStream, clientStream) = FleetStreams.CreatePair();
+        using var certificate = fixture.NodeIdentity.CreateTlsCertificate();
+        var accepting = FleetChannelStack.AcceptAsync(serverStream, new FleetChannelServerOptions
+        {
+            Certificate = certificate, TrustPolicy = fixture.Fleet.Service.TrustedDevices,
+        }, token);
+        await using var client = await FleetNodeClient.ConnectAsync(clientStream, fixture.NodeIdentity.Fingerprint, fixture.ViewerIdentity, token);
+        await using var server = await accepting;
+        server.Connection.RegisterRequestHandler(FleetPreviewMethods.Http, async (call, stop) =>
+        {
+            var request = call.Params!.Value.Deserialize(FleetPreviewJsonContext.Default.FleetPreviewHttpRequest)!;
+            var id = request.RequestId;
+            if (request.Path == "pending")
+                return JsonSerializer.SerializeToElement(new FleetPreviewHttpResponse(200, null, ArtifactContent.MaximumServedBytes), FleetPreviewJsonContext.Default.FleetPreviewHttpResponse);
+            // Make the normal race deterministic: the part and its end are queued before the header.
+            await call.Connection.SendEventAsync(new(FleetPreviewMethods.HttpChunkEvent, JsonSerializer.SerializeToElement(
+                new FleetPreviewHttpChunk(id, request.Path == "out-of-order" ? 1 : 0, "YQ=="), FleetPreviewJsonContext.Default.FleetPreviewHttpChunk)), stop);
+            await call.Connection.SendEventAsync(new(FleetPreviewMethods.HttpEndEvent, JsonSerializer.SerializeToElement(
+                new FleetPreviewHttpEnd(id, request.Path == "missing-part" ? 2 : 1, request.Path == "cancelled" ? "cancelled" : null),
+                FleetPreviewJsonContext.Default.FleetPreviewHttpEnd)), stop);
+            return JsonSerializer.SerializeToElement(new FleetPreviewHttpResponse(200, "text/plain", request.Path == "truncated" ? 2 : 1),
+                FleetPreviewJsonContext.Default.FleetPreviewHttpResponse);
+        });
+        server.Connection.Start();
+
+        foreach (var path in new[] { "truncated", "missing-part", "out-of-order", "cancelled" })
+            await Assert.ThrowsExactlyAsync<IOException>(() => client.SendPreviewRequestAsync("page", false, path, View, null, token));
+        await Assert.ThrowsExactlyAsync<IOException>(() => client.SendPreviewRequestAsync("page", true, "head-with-body", View, null, token));
+
+        // Merely declaring a length reserves it, before any body is allocated or received.
+        using (var pending = await client.SendPreviewRequestAsync("page", false, "pending", View, null, token))
+        {
+            await Assert.ThrowsExactlyAsync<IOException>(() => client.SendPreviewRequestAsync("page", false, "pending", View, null, token));
+        }
+
+        // Unread responses share a bounded number of places; disposing or cancelling one returns its place immediately.
+        var open = new List<HttpResponseMessage>();
+        using var cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
+        try
+        {
+            for (var index = 0; index < FleetNodeService.MaxPreviewRequestsPerChannel; index++)
+                open.Add(await client.SendPreviewRequestAsync("page", false, "ok", View, null, index == 0 ? cancelled.Token : token));
+            var busy = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync("page", false, "ok", View, null, token));
+            Assert.AreEqual(FleetErrorCodes.ServerBusy, busy.Error.Code);
+            cancelled.Cancel();
+            open[1].Dispose();
+            for (var index = 0; index < 2; index++) open.Add(await client.SendPreviewRequestAsync("page", false, "ok", View, null, token));
+            Assert.AreEqual("a", await open[^1].Content.ReadAsStringAsync(token));
+        }
+        finally
+        {
+            foreach (var response in open) response.Dispose();
+        }
+    }
 
     [TestMethod]
     public async Task ADeviceWithPreview_OpensWhatASessionShowed_AndNothingElseOfTheMachine()

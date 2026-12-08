@@ -187,7 +187,8 @@ every file itself, as for an artifact of its own, and asks the machine for the f
 preview, `GET` or `HEAD`, the path of the file below the page, and the path of its view (`/a/<token>/`, nothing else is
 accepted, since a Markdown file shown as a page loads the libraries of the host below it). The machine reads the file from the
 folder the session showed, as it does for a browser of its own (the files a page may load), and gives nothing once that folder
-leads elsewhere; the body comes back in parts of 256 KiB, base64. No port of the machine is opened and the caller never names
+leads elsewhere. The machine reads one file body per channel at a time. The receiver checks the sequence of its 256 KiB parts,
+its byte length and its final part count, with a shared byte budget for unread responses. No port of the machine is opened and the caller never names
 a path of the machine: this is HTTP for what a session showed, not a tunnel. Of the machine, the computer takes a status, a
 type and at most the bytes of the largest file a page is served: no header, and no page of its own. The libraries of the
 host (what shows a Markdown file, the charts) are those of the computer that shows the page, since a node ships none; a
@@ -197,14 +198,14 @@ library the artifact carries comes from the machine.
 machine, which the session showed with `alta artifact open http://localhost:<port>/` (`preview.list` names it with the kind
 `web`, its origin and the path it starts at). This is a port forwarded, for that server alone. `preview.web.request` carries
 a method (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`), the path and the query, and the headers of the browser
-without those of its connection; it is answered at once, and the answer of the app follows as events: `preview.web.head`
+without connection headers, cookies or HTTP credentials; it is answered at once, and the answer of the app follows as events: `preview.web.head`
 (status and headers), `preview.web.chunk` (parts of at most 64 KiB, base64) and `preview.web.end`, with an error and no head
 when the app did not answer. A request body follows the request as `preview.web.body` calls, each answered when the app took
 it. The machine sends at most 16 parts beyond those the caller said it read (`preview.web.ack`), so that an answer is sent no
 faster than it is read; `preview.http.cancel` stops a request, and so do the end of its channel and the caller losing sight
 of the session (looked at every two seconds while a request runs). The machine asks the address the session showed and
 nothing else: the caller names a preview and a path. It follows no redirect and keeps no cookie. It connects to the loopback
-itself and keeps a connection only when, once it is made, a running job of the session serves that address: the listening
+itself and keeps a connection only when, once it is made, the original running job of the session serves that address: the listening
 process descends from the shell of the job, and the system counts no socket there it names no process for. A connection
 serves one preview. A long body, or one of a length that is not told, is sent once the server said it takes it
 (`Expect: 100-continue`). A sandboxed session shows no web app. The computer that asked listens on a port of its own

@@ -37,7 +37,7 @@ public sealed class WebPreviewServerTests
             return new WebPreviewAnswer(request.Method == "PUT" ? 201 : 200,
             [
                 new("Content-Type", "text/html; charset=utf-8"), new("X-App", "yes"), new("Set-Cookie", "a=1; Path=/"),
-                new("Set-Cookie", "b=2; Expires=Wed, 09 Jun 2027 10:18:14 GMT; Path=/"), new("Connection", "close"), new("Transfer-Encoding", "chunked"),
+                new("Set-Cookie", "b=2; Max-Age=3600; Path=/"), new("Connection", "close"), new("Transfer-Encoding", "chunked"),
             ], new MemoryStream(Encoding.UTF8.GetBytes("<h1>App</h1>")));
         });
         // The port of the app is free here: the address is the one the app has where it runs.
@@ -48,19 +48,19 @@ public sealed class WebPreviewServerTests
         {
             request.Headers.TryAddWithoutValidation("X-Test", "hello");
             request.Headers.TryAddWithoutValidation("Cookie", "k=v");
+            request.Headers.TryAddWithoutValidation("Authorization", "Bearer local");
             request.Headers.TryAddWithoutValidation("Origin", $"http://localhost:{port}");
             using var answer = await browser.SendAsync(request, token);
             Assert.AreEqual((HttpStatusCode.OK, "<h1>App</h1>", "text/html; charset=utf-8"),
                 (answer.StatusCode, await answer.Content.ReadAsStringAsync(token), answer.Content.Headers.ContentType?.ToString()));
             CollectionAssert.AreEqual(new[] { "yes" }, answer.Headers.GetValues("X-App").ToArray());
-            // Each cookie by itself, the comma of a date kept.
-            CollectionAssert.AreEqual(new[] { "a=1; Path=/", "b=2; Expires=Wed, 09 Jun 2027 10:18:14 GMT; Path=/" }, answer.Headers.GetValues("Set-Cookie").ToArray());
+            Assert.IsFalse(answer.Headers.Contains("Set-Cookie"));
         }
 
         Assert.IsTrue(seen.TryDequeue(out var first));
-        Assert.AreEqual(("GET", "/start?tab=1", "hello", "k=v", $"http://localhost:{port}"), (first.Method, first.Target, first.Headers["X-Test"], first.Headers["Cookie"], first.Headers["Origin"]));
+        Assert.AreEqual(("GET", "/start?tab=1", "hello", $"http://localhost:{port}"), (first.Method, first.Target, first.Headers["X-Test"], first.Headers["Origin"]));
         // The headers of the connection of the browser are not the app's to know; the one who asks the app names its host.
-        foreach (var name in new[] { "Host", "Connection", "Transfer-Encoding", "Content-Length" }) Assert.IsFalse(first.Headers.ContainsKey(name), name);
+        foreach (var name in new[] { "Host", "Connection", "Transfer-Encoding", "Content-Length", "Cookie", "Authorization" }) Assert.IsFalse(first.Headers.ContainsKey(name), name);
 
         using (var put = await browser.PutAsync(new Uri(address, "/api/items/7?x=%20y"), new StringContent("{\"name\":\"seven\"}", Encoding.UTF8, "application/json"), token))
         {
@@ -68,6 +68,7 @@ public sealed class WebPreviewServerTests
         }
 
         Assert.IsTrue(seen.TryDequeue(out var second));
+        Assert.IsFalse(second.Headers.ContainsKey("Cookie"));
         Assert.AreEqual(("PUT", "/api/items/7?x=%20y", "{\"name\":\"seven\"}", "application/json; charset=utf-8"), (second.Method, second.Target, second.Body, second.Headers["Content-Type"]));
 
         // Shown again, it is at the same address; by its other name of the loopback it is the same app.
@@ -85,7 +86,7 @@ public sealed class WebPreviewServerTests
         var remote = ((IPEndPoint)taken.LocalEndpoint).Port;
         Dictionary<string, string>? asked = null;
         await using var server = new WebPreviewServer();
-        var address = server.Show("machine/preview", new Uri($"https://localhost:{remote}"), "/", (request, _) =>
+        var address = server.Show("machine/preview", new Uri($"https://[::1]:{remote}"), "/", (request, _) =>
         {
             asked = request.Headers.ToDictionary(static header => header.Key, static header => header.Value, StringComparer.OrdinalIgnoreCase);
             return Task.FromResult(new WebPreviewAnswer(302,
@@ -104,7 +105,7 @@ public sealed class WebPreviewServerTests
         using var answer = await browser.SendAsync(request, token);
         Assert.AreEqual((HttpStatusCode.Redirect, here + "/next?x=1", here), (answer.StatusCode, answer.Headers.GetValues("Location").Single(), answer.Headers.GetValues("Access-Control-Allow-Origin").Single()));
         Assert.AreEqual("https://example.com/", answer.Headers.GetValues("X-Elsewhere").Single());
-        Assert.AreEqual(($"https://localhost:{remote}", $"https://localhost:{remote}/page?y=2"), (asked!["Origin"], asked["Referer"]));
+        Assert.AreEqual(($"https://[::1]:{remote}", $"https://[::1]:{remote}/page?y=2"), (asked!["Origin"], asked["Referer"]));
 
         // The origin of the app by any name of the loopback, also where an address begins at its host: an address that keeps the
         // port of the app would reach whatever has that port on this computer.
@@ -162,8 +163,8 @@ public sealed class WebPreviewServerTests
 
         Assert.AreEqual(0, calls);
 
-        // This computer asks: a page of the loopback (the app itself, or another one beside it), a page without an origin, a program.
-        foreach (var (name, value) in new[] { ("Origin", address.GetLeftPart(UriPartial.Authority)), ("Origin", "http://localhost:3000"), ("Origin", "null"), ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "none") })
+        // This computer asks: a page of the loopback (the app itself, or another one beside it), or a program with no Origin header.
+        foreach (var (name, value) in new[] { ("Origin", address.GetLeftPart(UriPartial.Authority)), ("Origin", "http://localhost:3000"), ("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "none") })
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, address);
             request.Headers.TryAddWithoutValidation(name, value);
@@ -171,8 +172,9 @@ public sealed class WebPreviewServerTests
             Assert.AreEqual(HttpStatusCode.OK, allowed.StatusCode, $"{name}: {value}");
         }
 
-        Assert.AreEqual(5, calls);
+        Assert.AreEqual(4, calls);
         Assert.IsFalse(WebPreviewServer.IsFromASite(null));
+        Assert.IsTrue(WebPreviewServer.IsFromASite("null"), "An opaque origin is not a trusted loopback origin.");
         Assert.IsTrue(WebPreviewServer.IsFromASite("not an origin"));
     }
 
@@ -183,7 +185,9 @@ public sealed class WebPreviewServerTests
         var pipe = new Pipe();
         await using var server = new WebPreviewServer();
         var address = server.Show("machine/stream", new Uri($"http://localhost:{FreePort()}"), "/events",
-            (_, _) => Task.FromResult(new WebPreviewAnswer(200, [new("Content-Type", "text/event-stream")], pipe.Reader.AsStream())));
+            (request, _) => Task.FromResult(request.Target == "/events"
+                ? new WebPreviewAnswer(200, [new("Content-Type", "text/event-stream")], pipe.Reader.AsStream())
+                : WebPreviewAnswer.Of(200, "ok")));
         using var browser = Browser();
         // The headers of an answer reach the browser with the first part of its body.
         var asked = browser.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, token);

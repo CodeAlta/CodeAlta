@@ -31,6 +31,18 @@ public sealed class SessionPreviewsTests
     }
 
     [TestMethod]
+    public void AReplacementJobAtTheSameAddressGetsANewPreview()
+    {
+        var previews = new SessionPreviews();
+        var app = new SessionWebApp("http", "localhost", 5173, "/", "job-1");
+        var first = previews.ShowWebApp("s1", app, "Page");
+        var replacement = previews.ShowWebApp("s1", app with { JobId = "job-2" }, "Another page");
+        Assert.AreNotEqual(first.Id, replacement.Id);
+        Assert.IsNull(previews.Find(first.Id));
+        Assert.AreEqual(replacement, previews.Of("s1").Single());
+    }
+
+    [TestMethod]
     public void ASessionKeepsItsLastPreviewsOnly_AndNoneOnceItIsDeleted()
     {
         var previews = new SessionPreviews();

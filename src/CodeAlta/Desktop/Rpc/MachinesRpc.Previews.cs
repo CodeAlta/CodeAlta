@@ -62,10 +62,9 @@ internal sealed partial class MachinesService
             if (preview.Kind == WebKind)
             {
                 // A web app has a port of this computer of its own: its address, its origin and its links are those of the app.
-                // The port is the one of the server on its machine, whichever preview shows it: shown again after the machine
-                // restarted, or by another session, the app is at the address a browser already has.
+                // Only reopening this preview reuses its local address.
                 if (WebPreviews is not { } web) return new("unavailable", null, null, null);
-                return new("ok", web.Show($"{id}/{preview.Origin}", new Uri(preview.Origin!), preview.Entry!, WebSource(host, preview.Id)).AbsoluteUri, preview.Title, null);
+                return new("ok", web.Show($"{id}/{preview.Id}", new Uri(preview.Origin!), preview.Entry!, WebSource(host, preview.Id)).AbsoluteUri, preview.Title, null);
             }
 
             return new("ok", browser.Show(PreviewSource(host, preview.Id), new(preview.Entry!, preview.Title)).AbsoluteUri, preview.Title, null);
@@ -82,7 +81,7 @@ internal sealed partial class MachinesService
     {
         var shown = await host.ManageAsync((client, token) => client.ListPreviewsAsync(sessionId, token), changes: false, cancellationToken).ConfigureAwait(false);
         return [.. (shown.Previews ?? []).Where(static preview => preview is { Id: { Length: > 0 and <= 64 }, Entry: { Length: > 0 and <= MaximumLinkLength },
-            Title: { Length: > 0 and <= SessionPreviews.MaximumTitleLength }, Kind: "artifact" or "document" or WebKind } && (preview.Kind != WebKind || IsWebApp(preview)))];
+            Title: { Length: > 0 and <= SessionPreviews.MaximumTitleLength }, Kind: "artifact" or "document" or WebKind } && (preview.Kind == WebKind ? IsWebApp(preview) : ArtifactPath.IsSafe(preview.Entry)))];
     }
 
     private const string WebKind = "web";
@@ -90,7 +89,7 @@ internal sealed partial class MachinesService
     // A web app a machine names: an origin of its loopback and a path, and nothing else an address could hold.
     private static bool IsWebApp(FleetPreviewInfo preview)
         => preview.Origin is { Length: > 0 and <= 64 } origin && Uri.TryCreate(origin, UriKind.Absolute, out var address) && address.Scheme is "http" or "https" && address.IsLoopback
-           && address.UserInfo.Length == 0 && address.PathAndQuery == "/" && address.Fragment.Length == 0
+           && address.Port > 0 && address.UserInfo.Length == 0 && address.PathAndQuery == "/" && address.Fragment.Length == 0
            && preview.Entry is { Length: <= SessionWebApp.MaximumEntryLength } entry && entry[0] == '/' && !entry.AsSpan().ContainsAnyInRange('\0', ' ');
 
     // What asks the web app of a preview for a browser of this computer. What goes wrong is an answer that says so.

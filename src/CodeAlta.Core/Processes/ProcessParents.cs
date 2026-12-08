@@ -59,7 +59,7 @@ public static partial class ProcessParents
         while (parents.Count < maximum && parentOf(child) is { } parent && !parents.Contains(parent) && parent != processId)
         {
             var parentStart = startOf(parent);
-            if (parentStart is { } started && childStart is { } born && started > born) break;
+            if (parentStart is null || childStart is null || parentStart > childStart) break;
             parents.Add(parent);
             (child, childStart) = (parent, parentStart);
         }
@@ -73,7 +73,7 @@ public static partial class ProcessParents
         try
         {
             using var process = System.Diagnostics.Process.GetProcessById(processId);
-            return process.StartTime;
+            return process.StartTime.ToUniversalTime();
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
         {

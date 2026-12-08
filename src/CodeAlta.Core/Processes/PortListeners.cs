@@ -60,6 +60,11 @@ public static class PortListeners
         return owner;
     }
 
+    /// <summary>Whether the system counts a reachable socket for which the process listing has no matching entry.</summary>
+    public static bool HasUnidentifiedListener(IReadOnlyList<PortListener> listeners, IEnumerable<IPEndPoint> endpoints, string host, int port)
+        => endpoints.Where(endpoint => endpoint.Port == port && Reaches(endpoint.Address.ToString(), host)).GroupBy(static endpoint => endpoint.Address)
+            .Any(group => group.Count() > listeners.Count(listener => listener.Port == port && IsAt(listener.Address, group.Key)));
+
     /// <summary>
     /// Whether a page at a host connects to a socket bound to an address: a socket of all the addresses, of either
     /// family since a socket of IPv6 can take the connections of IPv4, or of the very address of the page, where

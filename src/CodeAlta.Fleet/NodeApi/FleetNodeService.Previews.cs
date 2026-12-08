@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -108,13 +109,16 @@ public sealed partial class FleetPreviewJsonContext : JsonSerializerContext;
 // machine. The body streams back as events, in parts that fit a frame.
 public sealed partial class FleetNodeService
 {
-    private const int PreviewChunkBytes = 256 * 1024;
+    internal const int PreviewChunkBytes = 256 * 1024;
     private const int MaxPreviewPathLength = 4096;
 
     // The most requests of one channel under way at once, the reading of their files included: beyond this, the caller retries
     // later. The files of pages and the requests to web apps are counted apart: a page that waits on an app holds no file back.
     internal const int MaxPreviewRequestsPerChannel = 16;
 
+    // FileOf materializes a whole file. Only one such body per channel may be read or pumped at a time;
+    // the other admitted requests wait without allocating their bodies.
+    private readonly ConditionalWeakTable<FleetConnection, SemaphoreSlim> _previewFileSlots = new();
     private readonly Lock _previewGate = new();
     private readonly ConcurrentDictionary<(FleetConnection, string), CancellationTokenSource> _previewRequests = new();
     // Which of them are requests to web apps, and the channels whose end stops their requests.
@@ -154,33 +158,37 @@ public sealed partial class FleetNodeService
         // The request holds its place from here on, the reading of its file included, and a stop that comes meanwhile finds it.
         var connection = call.Caller.Connection;
         var stop = ReservePreviewRequest(connection, requestId, web: false);
-        ArtifactPageFile file;
+        var slot = _previewFileSlots.GetValue(connection, static _ => new SemaphoreSlim(1, 1));
+        var ownsSlot = false;
         try
         {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, cancellationToken);
+            await slot.WaitAsync(linked.Token).ConfigureAwait(false);
+            ownsSlot = true;
+
             // A preview of a session the caller does not see is not shown to exist; one whose folder leads elsewhere since
             // the session showed it is not what was shown.
             if (_host.Previews.Find(parameters.PreviewId) is not { } preview
-                || (call.Device is { OwnSessionsOnly: true } member && !Principals.Owns(preview.SessionId, member.PersonId, member.OrganizationId))
-                || !await MaySeeAsync(call, preview.SessionId, cancellationToken).ConfigureAwait(false)
+                || !await MayStillPreviewAsync(call, preview.SessionId, linked.Token).ConfigureAwait(false)
                 || !preview.IsStillThere())
             {
                 throw new FleetException(FleetPreviewMethods.NotFound, null, "No session of this machine shows this preview any more: ask its session to show it again.");
             }
 
             // The file is read off the handler of the channel, which serves the other calls meanwhile.
-            file = await Task.Run(() => ArtifactBrowserPages.FileOf(preview.Folder, preview.Document, _previewLibraries, viewPath, parameters.Method == "HEAD", path, parameters.Accept),
-                cancellationToken).ConfigureAwait(false);
+            var file = await Task.Run(() => ArtifactBrowserPages.FileOf(preview.Folder, preview.Document, _previewLibraries, viewPath, parameters.Method == "HEAD", path,
+                parameters.Accept, preview.PhysicalFolder), linked.Token).ConfigureAwait(false);
+            // The pump owns the slot and the request until the end event is queued.
+            _ = Task.Run(() => PumpPreviewAnswerAsync(connection, requestId, file.Body ?? [], stop, slot), CancellationToken.None);
+            return new(file.Status, file.ContentType, file.Length);
         }
         catch
         {
+            if (ownsSlot) slot.Release();
             ReleasePreviewRequest(connection, requestId);
             stop.Dispose();
             throw;
         }
-
-        // A channel that closes, or a stop that came while the file was read, ends the answer at its first part.
-        _ = Task.Run(() => PumpPreviewAnswerAsync(connection, requestId, file.Body ?? [], stop), CancellationToken.None);
-        return new(file.Status, file.ContentType, file.Length);
     }
 
     // Gives a request its place among those of its channel and of its kind (a file of a page, or a request to a web app),
@@ -221,45 +229,50 @@ public sealed partial class FleetNodeService
 
     private void ReleasePreviewRequest(FleetConnection connection, string requestId)
     {
-        _previewRequests.TryRemove((connection, requestId), out _);
-        _webRequests.TryRemove((connection, requestId), out _);
+        lock (_previewGate)
+        {
+            _previewRequests.TryRemove((connection, requestId), out _);
+            _webRequests.TryRemove((connection, requestId), out _);
+        }
     }
 
-    private async Task PumpPreviewAnswerAsync(FleetConnection connection, string requestId, byte[] body, CancellationTokenSource stop)
+    private async Task PumpPreviewAnswerAsync(FleetConnection connection, string requestId, byte[] body, CancellationTokenSource stop, SemaphoreSlim slot)
     {
-        long sequence = 0;
-        string? error = null;
         try
         {
-            stop.Token.ThrowIfCancellationRequested();
-            for (var offset = 0; offset < body.Length; offset += PreviewChunkBytes)
+            long sequence = 0;
+            string? error = null;
+            try
             {
-                var chunk = new FleetPreviewHttpChunk(requestId, sequence++, Convert.ToBase64String(body, offset, Math.Min(PreviewChunkBytes, body.Length - offset)));
-                await connection.SendEventAsync(new FleetEvent(FleetPreviewMethods.HttpChunkEvent,
-                    JsonSerializer.SerializeToElement(chunk, FleetPreviewJsonContext.Default.FleetPreviewHttpChunk)), stop.Token).ConfigureAwait(false);
+                stop.Token.ThrowIfCancellationRequested();
+                for (var offset = 0; offset < body.Length; offset += PreviewChunkBytes)
+                {
+                    var chunk = new FleetPreviewHttpChunk(requestId, sequence, Convert.ToBase64String(body, offset, Math.Min(PreviewChunkBytes, body.Length - offset)));
+                    await connection.SendEventAsync(new FleetEvent(FleetPreviewMethods.HttpChunkEvent,
+                        JsonSerializer.SerializeToElement(chunk, FleetPreviewJsonContext.Default.FleetPreviewHttpChunk)), stop.Token).ConfigureAwait(false);
+                    sequence++;
+                }
             }
-        }
-        catch (OperationCanceledException)
-        {
-            error = "cancelled";
-        }
-        catch (Exception exception) when (exception is IOException or FleetConnectionClosedException or ObjectDisposedException)
-        {
-            error = exception.Message;
-        }
-        finally
-        {
-            ReleasePreviewRequest(connection, requestId);
-            stop.Dispose();
-        }
+            catch (OperationCanceledException)
+            {
+                error = "cancelled";
+            }
+            catch (Exception exception) when (exception is IOException or FleetException or ObjectDisposedException)
+            {
+                error = "Could not send the preview file.";
+            }
 
-        try
-        {
             await connection.SendEventAsync(new FleetEvent(FleetPreviewMethods.HttpEndEvent,
                 JsonSerializer.SerializeToElement(new FleetPreviewHttpEnd(requestId, sequence, error), FleetPreviewJsonContext.Default.FleetPreviewHttpEnd))).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is FleetConnectionClosedException or ObjectDisposedException or IOException or OperationCanceledException)
+        catch (Exception exception) when (exception is FleetException or ObjectDisposedException or IOException or OperationCanceledException)
         {
+        }
+        finally
+        {
+            slot.Release();
+            ReleasePreviewRequest(connection, requestId);
+            stop.Dispose();
         }
     }
 

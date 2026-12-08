@@ -35,6 +35,7 @@ public sealed class SessionJobPortsTests
         // A program of no job of the session: another one of the computer, or one that listens there beside the server.
         Assert.IsNull(await FindAsync(jobs, "localhost", 5432, Listening(new PortListener(900, "127.0.0.1", 5432)), Ancestors, token));
         Assert.IsNull(await FindAsync(jobs, "localhost", 5173, Listening(new PortListener(530, "127.0.0.1", 5173), new PortListener(900, "[::1]", 5173)), Ancestors, token));
+        Assert.IsNull(await FindAsync(jobs, "localhost", 5173, Listening(new PortListener(530, "127.0.0.1", 5173), new PortListener(700, "[::1]", 5173)), Ancestors, token), "two different jobs");
         // Nothing listens there, or only on an address a page of the loopback does not reach, or on another port.
         Assert.IsNull(await FindAsync(jobs, "localhost", 5173, Listening(), Ancestors, token));
         Assert.IsNull(await FindAsync(jobs, "localhost", 5173, Listening(new PortListener(530, "192.168.1.20", 5173)), Ancestors, token));

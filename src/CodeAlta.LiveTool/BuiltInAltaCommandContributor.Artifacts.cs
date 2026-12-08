@@ -232,10 +232,23 @@ internal sealed partial class BuiltInAltaCommandContributor
         // of the session: a tab of the window and a browser are driven outside its sandbox. What is elsewhere is to it
         // what a reference that names nothing is: this command does not say what is there.
         var sandbox = await AltaSandboxGate.OfCallerAsync(context).ConfigureAwait(false);
+        Func<string, bool>? canShow = null;
+        Func<string, bool>? canPublish = null;
         if (sandbox is not null)
         {
-            if (context.Services.Get<SessionPreviews>() is null)
+            var reach = sandbox.Reach ?? (context.Services.Get<SessionRuntimeService>() is { } runtime
+                ? await runtime.GetSandboxReachAsync(context.Caller.SourceSessionId!, context.CancellationToken).ConfigureAwait(false) : null);
+            if (context.Services.Get<SessionPreviews>() is null || reach is null)
                 return PermissionDenied(context, "sandbox.refused", AltaSandboxGate.Refusal(sandbox, "show an artifact in the window or in a browser of this computer"));
+            // A preview serves a folder, not just its entry. Never publish a tree containing a denied file.
+            var readable = reach.Read.Where(Path.IsPathFullyQualified).Select(PhysicalPath.Canonical).ToArray();
+            var denied = reach.Denied.Select(PhysicalPath.Canonical).ToArray();
+            var owner = await ArtifactCallerAsync(context).ConfigureAwait(false);
+            var ownRoots = new[] { owner.CheckoutRoot, owner.ScratchRoot }.OfType<string>().Select(PhysicalPath.Canonical).ToArray();
+            canPublish = physical => ownRoots.Any(root => ArtifactPlaces.IsInside(physical, root))
+                && readable.Any(root => ArtifactPlaces.IsInside(physical, root))
+                && !denied.Any(path => ArtifactPlaces.IsInside(physical, path) || ArtifactPlaces.IsInside(path, physical));
+            canShow = folder => IsOwnFolder(owner, folder) && canPublish(PhysicalPath.Canonical(folder));
             (view, server, browser) = (null, null, false);
         }
 
@@ -243,7 +256,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         // a host without a window keeps it as a preview of the session. One that is not is what any reference that names
         // nothing is: this command does not say what files exist elsewhere.
         if ((view is not null || server is null) && !browser && PlainDocumentOf(context, reference) is { } document
-            && (sandbox is null || IsOwnFolder(await ArtifactCallerAsync(context).ConfigureAwait(false), Path.GetDirectoryName(document)!))
+            && (canShow is null || canShow(Path.GetDirectoryName(document)!))
             && await ProjectOfDocumentAsync(context, document).ConfigureAwait(false) is { } holder)
         {
             if (view is not null)
@@ -262,7 +275,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             }
 
             var kept = KeepPreview(context, Path.GetDirectoryName(document)!, Path.GetFileName(document),
-                PlainPreviewTitle(await ArtifactCallerAsync(context).ConfigureAwait(false), document));
+                PlainPreviewTitle(await ArtifactCallerAsync(context).ConfigureAwait(false), document), canPublish);
             if (view is null && kept is null) return NoPreview(context, CommandPath);
             var opened = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -277,9 +290,8 @@ internal sealed partial class BuiltInAltaCommandContributor
             return AltaExitCodes.Success;
         }
 
-        var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath, canShow).ConfigureAwait(false);
         if (target is null) return exitCode;
-        if (sandbox is not null && !IsOwnFolder(caller, target.Folder)) return ArtifactNotFound(context, reference!.Trim());
         var read = ManifestOf(target.Folder);
         var record = ArtifactRecord(context, "alta.artifact.opened", target, read);
         if (view is not null && !(browser && server is not null))
@@ -358,7 +370,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         // A browser of another computer is given what a browser of this one is: an artifact whose manifest reads, and no
         // copy that came from outside the projects.
         var preview = read.Manifest is not null && read.State != ArtifactManifestState.Invalid && ArtifactBrowserServer.Shows(IsOfProject(target), target.Scratch)
-            ? KeepPreview(context, target.Folder, null, read.Manifest.Card?.Title is { Length: > 0 } title ? title : Path.GetFileName(target.Folder))
+            ? KeepPreview(context, target.Folder, null, read.Manifest.Card?.Title is { Length: > 0 } title ? title : Path.GetFileName(target.Folder), canPublish)
             : null;
         if (preview is not null) record["preview"] = preview.Id;
         else if (view is null && server is null) return NoPreview(context, CommandPath);
@@ -369,20 +381,21 @@ internal sealed partial class BuiltInAltaCommandContributor
     // Whether a folder is in the checkout the caller works in, or among what its session keeps apart: what a sandboxed
     // session reaches. Where the caller works comes from the host, never from the command (ArtifactCallerAsync).
     private static bool IsOwnFolder(ArtifactCaller caller, string folder)
-        => (caller.CheckoutRoot is { } checkout && IsInsideFolder(folder, checkout)) || (caller.ScratchRoot is { } scratch && IsInsideFolder(folder, scratch));
+        => (caller.CheckoutRoot is { } checkout && ArtifactPlaces.IsInside(folder, checkout) && ArtifactPlaces.LinkedFolderBelow(checkout, folder) is null)
+            || (caller.ScratchRoot is { } scratch && ArtifactPlaces.IsInside(folder, scratch) && ArtifactPlaces.LinkedFolderBelow(scratch, folder) is null);
 
     private static int ArtifactNotFound(AltaCommandContext context, string reference)
         => NotFound(context, "artifact.notFound", $"No artifact has the id, the key or the folder '{reference}'. List them with `alta artifact list --all`.");
 
     // What a session showed is kept as its preview, for the people who follow it from another computer: a plain document
     // when it is one a page may load. Nothing is kept on a host that keeps none, nor for a command no session calls.
-    private static SessionPreview? KeepPreview(AltaCommandContext context, string folder, string? document, string title)
+    private static SessionPreview? KeepPreview(AltaCommandContext context, string folder, string? document, string title, Func<string, bool>? canPublish)
     {
         if (context.Services.Get<SessionPreviews>() is not { } previews || context.Caller.SourceSessionId is not { Length: > 0 } session) return null;
         if (document is not null && ArtifactContent.Resolve(folder, document, plain: true) is not { IsDocument: true }) return null;
         try
         {
-            return previews.Show(session, folder, document, title);
+            return previews.Show(session, folder, document, title, canPublish);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -467,11 +480,16 @@ internal sealed partial class BuiltInAltaCommandContributor
     private static async Task<ProjectDescriptor?> ProjectOfDocumentAsync(AltaCommandContext context, string document)
     {
         if (context.Services.Get<ProjectCatalog>() is not { } catalog || Path.GetDirectoryName(document) is not { Length: > 0 } folder) return null;
-        var inMain = (await ArtifactCallerAsync(context).ConfigureAwait(false)).InMain(folder);
+        var caller = await ArtifactCallerAsync(context).ConfigureAwait(false);
+        var inMain = caller.InMain(folder);
         var holder = (await catalog.LoadAsync(context.CancellationToken).ConfigureAwait(false))
             .Where(project => project.Kind == ProjectKind.Project && IsInsideFolder(inMain, project.ProjectPath))
             .MaxBy(static project => project.ProjectPath.Length);
-        return holder is not null && ArtifactPlaces.IsProjectFolder(holder.ProjectPath, inMain) ? holder : null;
+        if (holder is null) return null;
+        var root = caller.InWorktree && IsInsideFolder(folder, caller.CheckoutRoot!) ? caller.InCheckout(holder.ProjectPath) : holder.ProjectPath;
+        if (!ArtifactPlaces.IsProjectFolder(root, folder) || (caller.InWorktree && IsInsideFolder(folder, caller.CheckoutRoot!)
+            && ArtifactPlaces.LinkedFolderBelow(caller.CheckoutRoot!, folder) is not null)) return null;
+        return ArtifactContent.Resolve(folder, Path.GetFileName(document), plain: true) is { IsDocument: true } ? holder : null;
     }
 
     // The protected path of an installed artifact that a path is, or is in (ProjectResourceRoots.ProtectedIn); null when it is none.
@@ -1031,7 +1049,8 @@ internal sealed partial class BuiltInAltaCommandContributor
     }
 
     // An artifact by the path of its folder, then by its project id, its slug or its key, then by the id of its manifest.
-    private static async Task<(ArtifactTarget? Target, ArtifactCaller Caller, int ExitCode)> ResolveArtifactAsync(AltaCommandContext context, string? reference, string commandPath)
+    private static async Task<(ArtifactTarget? Target, ArtifactCaller Caller, int ExitCode)> ResolveArtifactAsync(AltaCommandContext context, string? reference, string commandPath,
+        Func<string, bool>? canShow = null)
     {
         var caller = await ArtifactCallerAsync(context).ConfigureAwait(false);
         if (NormalizeOptionalText(reference) is not { } text)
@@ -1040,6 +1059,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         var targets = await ListArtifactTargetsAsync(context, caller).ConfigureAwait(false);
+        if (canShow is not null) targets.RemoveAll(target => !canShow(target.Folder));
         string? path = null;
         try
         {
@@ -1050,7 +1070,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             // Not a path: a name.
         }
 
-        if (path is not null && File.Exists(Path.Combine(path, ArtifactManifest.FileName)))
+        if (path is not null && (canShow is null || canShow(path)) && File.Exists(Path.Combine(path, ArtifactManifest.FileName)))
         {
             if (targets.FirstOrDefault(target => SameArtifactFolder(target.Folder, path)) is { } declared) return (declared, caller, AltaExitCodes.Success);
             // What another session keeps apart is that session's: a session neither reads it nor copies it.

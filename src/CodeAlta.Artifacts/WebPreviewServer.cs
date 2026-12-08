@@ -68,10 +68,11 @@ public sealed class WebPreviewServer : IAsyncDisposable
     /// <summary>The most web apps shown at once.</summary>
     public const int Maximum = 8;
 
-    // The headers of one connection, which each side writes itself.
+    // Connection headers, and credentials that must never cross between a localhost browser profile and a remote app.
     private static readonly FrozenSet<string> NotForwarded = new[]
     {
         "Connection", "Keep-Alive", "Proxy-Connection", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Host", "Expect",
+        "Cookie", "Cookie2", "Set-Cookie", "Set-Cookie2", "Authorization", "WWW-Authenticate", "Clear-Site-Data",
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private readonly Lock _gate = new();
@@ -83,7 +84,7 @@ public sealed class WebPreviewServer : IAsyncDisposable
     public TimeSpan QuietTime { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>Shows a web app, or the one already shown under the same key again.</summary>
-    /// <param name="key">What tells the app from the others: its machine and its origin there.</param>
+    /// <param name="key">What tells the app from the others: its machine and the preview it showed.</param>
     /// <param name="origin">The origin of the app where it runs, such as <c>http://localhost:5173</c>.</param>
     /// <param name="entry">The path and the query the app starts at, from <c>/</c>.</param>
     /// <param name="source">What asks the app.</param>
@@ -96,7 +97,8 @@ public sealed class WebPreviewServer : IAsyncDisposable
         ArgumentException.ThrowIfNullOrEmpty(key);
         ArgumentNullException.ThrowIfNull(origin);
         ArgumentNullException.ThrowIfNull(source);
-        if (!origin.IsAbsoluteUri || origin.Scheme is not ("http" or "https") || !origin.IsLoopback || origin.Port is <= 0 or > 65535)
+        if (!origin.IsAbsoluteUri || origin.Scheme is not ("http" or "https") || !origin.IsLoopback || origin.Port is <= 0 or > 65535
+            || origin.UserInfo.Length != 0 || origin.PathAndQuery != "/" || origin.Fragment.Length != 0)
             throw new ArgumentException("The origin of a web app is an address of the loopback.", nameof(origin));
         if (entry is not { Length: > 0 } || entry[0] != '/' || entry.AsSpan().ContainsAnyInRange('\0', ' ')) throw new ArgumentException("The entry of a web app is a path.", nameof(entry));
         Shown? stopped = null;
@@ -113,7 +115,7 @@ public sealed class WebPreviewServer : IAsyncDisposable
             else
             {
                 // The new one listens before the oldest stops: one that cannot start takes the place of none.
-                shown = Listen(key, origin.Scheme, origin.Host is "127.0.0.1" ? "127.0.0.1" : "localhost", origin.Port, source);
+                shown = Listen(key, origin, source);
                 if (_shown.Count >= Maximum)
                 {
                     stopped = _shown[0];
@@ -145,11 +147,11 @@ public sealed class WebPreviewServer : IAsyncDisposable
     }
 
     // Listens for one app: on its own port when it is free here, else on a free one.
-    private Shown Listen(string key, string remoteScheme, string host, int remotePort, WebPreviewSource source)
+    private Shown Listen(string key, Uri remote, WebPreviewSource source)
     {
         for (var attempt = 0; ; attempt++)
         {
-            var port = attempt == 0 ? remotePort : FreePort();
+            var port = attempt == 0 ? remote.Port : FreePort();
             var listener = new HttpListener();
             // Both names of the loopback, so that the address a browser has is the one it asks at.
             listener.Prefixes.Add($"http://localhost:{port.ToString(CultureInfo.InvariantCulture)}/");
@@ -165,7 +167,7 @@ public sealed class WebPreviewServer : IAsyncDisposable
                 throw;
             }
 
-            var shown = new Shown(key, remoteScheme, remotePort, host, port, listener, source, this);
+            var shown = new Shown(key, remote, port, listener, source, this);
             shown.Loop = Task.Run(() => ServeAsync(shown));
             return shown;
         }
@@ -300,9 +302,10 @@ public sealed class WebPreviewServer : IAsyncDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
-    // Whether an Origin header names a site: anything but an origin of the loopback, or none (`null`, a file or a frame without one).
+    // An absent header is usual for a navigation; an opaque Origin ("null") does not identify a loopback page.
     internal static bool IsFromASite(string? origin)
-        => origin is { Length: > 0 } asking && asking != "null" && !(Uri.TryCreate(asking, UriKind.Absolute, out var from) && from.IsLoopback);
+        => origin is not null && !(Uri.TryCreate(origin, UriKind.Absolute, out var from) && from.Scheme is "http" or "https" && from.IsLoopback
+            && from.UserInfo.Length == 0 && from.PathAndQuery == "/" && from.Fragment.Length == 0);
 
     /// <summary>
     /// Gives an address its origin at another place: when the address is absolute (or begins at its host, <c>//host/path</c>),
@@ -358,14 +361,14 @@ public sealed class WebPreviewServer : IAsyncDisposable
     }
 
     // A web app shown: where it runs, where it is shown here, and what asks it.
-    private sealed class Shown(string key, string remoteScheme, int remotePort, string host, int port, HttpListener listener, WebPreviewSource source, WebPreviewServer server)
+    private sealed class Shown(string key, Uri remote, int port, HttpListener listener, WebPreviewSource source, WebPreviewServer server)
     {
         private readonly CancellationTokenSource _stop = new();
-        private readonly string _remote = $"{remoteScheme}://{host}:{remotePort.ToString(CultureInfo.InvariantCulture)}";
+        private readonly string _remote = remote.GetLeftPart(UriPartial.Authority);
 
         public string Key { get; } = key;
 
-        public string Origin { get; } = $"http://{host}:{port.ToString(CultureInfo.InvariantCulture)}";
+        public string Origin { get; } = new UriBuilder("http", remote.Host == "127.0.0.1" ? "127.0.0.1" : "localhost", port).Uri.GetLeftPart(UriPartial.Authority);
 
         public HttpListener Listener { get; } = listener;
 
@@ -380,10 +383,11 @@ public sealed class WebPreviewServer : IAsyncDisposable
         // Whether a Host header names this server: a name of the loopback and its port.
         public bool IsHost(string? named)
             => named is not null && (named.Equals($"localhost:{port.ToString(CultureInfo.InvariantCulture)}", StringComparison.OrdinalIgnoreCase)
-                                     || named == $"127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}");
+                                     || named == $"127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}"
+                                     || (port == 80 && (named.Equals("localhost", StringComparison.OrdinalIgnoreCase) || named == "127.0.0.1")));
 
         // An address of the app where it runs, as it is here; and one of here, as the app knows it.
-        public string ToHere(string value) => Move(value, remoteScheme, remotePort, Origin);
+        public string ToHere(string value) => Move(value, remote.Scheme, remote.Port, Origin);
 
         public string ToThere(string value) => Move(value, "http", port, _remote);
 

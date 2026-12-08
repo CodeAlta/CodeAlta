@@ -167,10 +167,11 @@ public static class ArtifactBrowserPages
     /// <param name="head">Whether the browser asks about the file without reading it.</param>
     /// <param name="path">The path of the file below <see cref="PagePrefix"/>, still encoded.</param>
     /// <param name="accept">The <c>Accept</c> header of the request, or null.</param>
+    /// <param name="physicalFolder">The physical folder pinned by a remote preview; null for a local view.</param>
     /// <returns>The file, or why there is none.</returns>
     /// <exception cref="ArgumentException"><paramref name="folder"/> or <paramref name="viewPath"/> is empty.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>
-    public static ArtifactPageFile FileOf(string folder, string? document, string? hostLibraries, string viewPath, bool head, string path, string? accept)
+    public static ArtifactPageFile FileOf(string folder, string? document, string? hostLibraries, string viewPath, bool head, string path, string? accept, string? physicalFolder = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentException.ThrowIfNullOrEmpty(viewPath);
@@ -206,7 +207,7 @@ public static class ArtifactBrowserPages
             byte[]? bytes = null;
             if (!head)
             {
-                bytes = ArtifactContent.Read(folder, file);
+                bytes = ArtifactContent.Read(folder, file, physicalFolder);
                 if (bytes is null || (shown && bytes.Length > ArtifactMarkdownPage.MaximumBytes)) return ArtifactPageFile.Of(404);
                 if (shown) bytes = ArtifactMarkdownPage.Build(bytes, Path.GetFileName(file.Path), $"{viewPath}{PagePrefix}{ArtifactContent.HostLibraryPrefix}");
             }

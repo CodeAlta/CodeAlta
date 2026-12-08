@@ -121,7 +121,7 @@ public sealed partial class FleetNodeService
 
     // What says whether a running job of a session serves a port (the session, the address of the loopback, the port), for
     // tests whose server is of no job; null for what the system tells.
-    internal Func<string, string, int, CancellationToken, Task<bool>>? WebAppServedBy { get; set; }
+    internal Func<string, string, int, CancellationToken, Task<string?>>? WebAppServedBy { get; set; }
 
     // The server is on the loopback of this computer: no proxy is between, and the certificate a development server
     // gives itself is the one of this computer.
@@ -228,10 +228,10 @@ public sealed partial class FleetNodeService
                 try
                 {
                     var at = ((IPEndPoint)socket.RemoteEndPoint!).Address.ToString();
-                    var served = WebAppServedBy is { } servedBy
+                    var jobId = WebAppServedBy is { } servedBy
                         ? await servedBy(preview.SessionId, at, app.Port, cancellationToken).ConfigureAwait(false)
-                        : await SessionJobPorts.FindAsync(_host.RuntimeService.Jobs, preview.SessionId, at, app.Port, cancellationToken).ConfigureAwait(false) is not null;
-                    if (served) return new NetworkStream(socket, ownsSocket: true);
+                        : (await SessionJobPorts.FindAsync(_host.RuntimeService.Jobs, preview.SessionId, at, app.Port, cancellationToken).ConfigureAwait(false))?.Id;
+                    if (jobId == app.JobId) return new NetworkStream(socket, ownsSocket: true);
                     failure = new IOException("No background job of its session serves the port of this web app any more: its server ended, or another program took its port.");
                     socket.Dispose();
                 }

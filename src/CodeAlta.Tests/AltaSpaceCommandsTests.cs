@@ -667,7 +667,13 @@ public sealed partial class AltaSpaceCommandsTests
                 // The background jobs of the sessions, whose servers a session shows as web apps.
                 if (jobs) services.Add(fixture.Jobs = new CodeAlta.Orchestration.Jobs.SessionJobService());
                 // Every session that calls is sandboxed, as a host tells it.
-                if (sandboxed) services.Add(new AltaSandboxedSessions((_, _) => Task.FromResult<AltaSessionSandbox?>(new AltaSessionSandbox("workspace", []))));
+                if (sandboxed) services.Add(new AltaSandboxedSessions((_, _) => Task.FromResult<AltaSessionSandbox?>(new AltaSessionSandbox("workspace", [])
+                {
+                    Reach = new("workspace", [Path.Combine(fixture.Root, "code")], [], CodeAlta.Sandbox.SandboxNetwork.Off, [], [], new HashSet<int>())
+                    {
+                        Denied = [Path.Combine(fixture.Root, "code", "contoso", "restricted", "private.txt")],
+                    },
+                })));
                 // The sessions as a host tells them, with the worktree each works in: what says where a session writes.
                 if (sessions) services.Add<IAltaSessionQueryService>(new KnownSessionQuery(fixture.KnownSessions));
                 // And the index a search of the artifacts reads, in the application database of the instance.

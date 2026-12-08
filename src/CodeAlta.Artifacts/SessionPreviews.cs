@@ -88,12 +88,18 @@ public sealed class SessionPreviews
     /// <exception cref="ArgumentException">A value is empty.</exception>
     /// <exception cref="IOException">The folder cannot be reached.</exception>
     public SessionPreview Show(string sessionId, string folder, string? document, string title)
+        => Show(sessionId, folder, document, title, null);
+
+    /// <summary>Records a file preview only if the caller may publish the physical folder that will be served.</summary>
+    /// <exception cref="UnauthorizedAccessException">The caller may not publish the resolved folder.</exception>
+    public SessionPreview Show(string sessionId, string folder, string? document, string title, Func<string, bool>? canPublish)
     {
         ArgumentException.ThrowIfNullOrEmpty(sessionId);
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentException.ThrowIfNullOrEmpty(title);
         var full = Path.GetFullPath(folder);
         var physical = CodeAlta.Core.IO.PhysicalPath.Resolve(full);
+        if (canPublish is not null && !canPublish(physical)) throw new UnauthorizedAccessException("The session may not publish this folder.");
         lock (_gate)
         {
             var known = _previews.FindIndex(preview => preview.SessionId == sessionId && preview.WebApp is null && preview.Folder == full && preview.Document == document);
@@ -116,7 +122,8 @@ public sealed class SessionPreviews
         lock (_gate)
         {
             var known = _previews.FindIndex(preview => preview.SessionId == sessionId && preview.WebApp?.Origin == app.Origin);
-            return Keep(known, new SessionPreview(known >= 0 ? _previews[known].Id : NewId(), sessionId, "", null, title, _time.GetUtcNow(), "") { WebApp = app });
+            var id = known >= 0 && _previews[known].WebApp?.JobId == app.JobId ? _previews[known].Id : NewId();
+            return Keep(known, new SessionPreview(id, sessionId, "", null, title, _time.GetUtcNow(), "") { WebApp = app });
         }
     }
 

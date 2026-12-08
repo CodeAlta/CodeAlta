@@ -37,6 +37,7 @@ public sealed class ArtifactContentTests
         Assert.AreEqual(("text/css; charset=utf-8", false), (ArtifactContent.Resolve(_folder, "assets/style.css")!.ContentType, ArtifactContent.Resolve(_folder, "assets/style.css")!.IsDocument));
         Assert.AreEqual("image/svg+xml", ArtifactContent.Resolve(_folder, "assets/chart.svg")!.ContentType);
         Assert.AreEqual("application/octet-stream", ArtifactContent.Resolve(_folder, "data/values.bin")!.ContentType);
+        Assert.IsNull(ArtifactContent.Resolve(Path.Combine(_folder, "pages"), "index.html", plain: true), "A nested artifact page is not a standalone document.");
         // The manifest is a file of the artifact a page may read: its card says nothing a page does not show.
         Assert.AreEqual("application/json; charset=utf-8", ArtifactContent.Resolve(_folder, "artifact.json")!.ContentType);
         // Materialized pinned inputs under inputs/ are served to the page (while plugin/, review/, .source.json remain blocked).
@@ -147,6 +148,8 @@ public sealed class ArtifactContentTests
     {
         var style = ArtifactContent.Resolve(_folder, "assets/style.css")!;
         Assert.AreEqual("h1 { color: red }", System.Text.Encoding.UTF8.GetString(ArtifactContent.Read(_folder, style)!));
+
+        Assert.IsNull(ArtifactContent.Read(_folder, style, Path.Combine(_root, "another-folder")), "A remote preview is pinned to the folder that was published.");
 
         // Between the moment a file is found and the moment it is read, its folder becomes a link to another place.
         var outside = Directory.CreateDirectory(Path.Combine(_root, "outside")).FullName;

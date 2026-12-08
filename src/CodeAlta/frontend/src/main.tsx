@@ -5555,15 +5555,16 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       showToast({ intent: "warning", icon: "warning-sign", timeout: 12_000, message: problem.said ?? translate(shownLocale.current, problem.key) });
     };
     const open = async (previewId: string) => {
-      const reply = await machinesApi.openPreview({ expectedEpoch: epoch, machineId, sessionId: session.id, previewId }, { timeoutMilliseconds: 30_000 }).catch(() => null);
-      if (reply?.status === "ok" && reply.url) openCloudLink(reply.url, null);
+      const reply = await machinesApi.openPreview({ expectedEpoch: epoch, machineId, sessionId: session.id, previewId }).catch(() => null);
+      if (currentHostEpoch.current !== epoch) return;
+      if (reply?.status === "ok" && reply.url) openCloudLink(reply.url, session.id);
       else say(reply?.status ?? null, reply?.message ?? null);
     };
-    const shown = await machinesApi.previews({ expectedEpoch: epoch, machineId, sessionId: session.id, previewId: null },{ timeoutMilliseconds: 30_000 }).catch(() => null);
+    const shown = await machinesApi.previews({ expectedEpoch: epoch, machineId, sessionId: session.id, previewId: null }).catch(() => null);
+    if (currentHostEpoch.current !== epoch) return;
     if (shown?.status !== "ok") { say(shown?.status ?? null, shown?.message ?? null); return; }
     if (shown.previews.length === 0) { say("no_preview", null); return; }
     if (shown.previews.length === 1) { await open(shown.previews[0].id); return; }
-    if (currentHostEpoch.current !== epoch) return;
     setPreviewChoice({ at, epoch, title: session.title, items: shown.previews.map(preview => ({ key: preview.id, label: preview.title, icon: "openExternal" as const, onSelect: () => void open(preview.id) })) });
   }
   // The code editor on the folder a session works in, as the code editor of its prompt opens it: its worktree while the

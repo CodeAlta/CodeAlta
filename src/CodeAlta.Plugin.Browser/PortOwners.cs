@@ -86,7 +86,8 @@ internal sealed class SystemPortOwners : IPortOwners
         ArgumentNullException.ThrowIfNull(host);
         if (port is <= 0 or > 65535) return null;
         var listeners = await PortListeners.ListAsync(port, cancellationToken).ConfigureAwait(false);
-        if (PortListeners.OwnerOf(listeners, host, port, Environment.ProcessId) is not { } pid) return null;
+        if (PortListeners.OwnerOf(listeners, host, port, Environment.ProcessId) is not { } pid
+            || PortListeners.HasUnidentifiedListener(listeners, System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners(), host, port)) return null;
         return (await DescribeAsync([pid], cancellationToken).ConfigureAwait(false))[0];
     }
 
@@ -95,7 +96,9 @@ internal sealed class SystemPortOwners : IPortOwners
     {
         var listeners = await PortListeners.ListAsync(null, cancellationToken).ConfigureAwait(false);
         // The start page links each server as http://localhost:port/.
+        var endpoints = System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
         var ports = listeners.Select(static item => item.Port).Distinct().Order()
+            .Where(port => !PortListeners.HasUnidentifiedListener(listeners, endpoints, "localhost", port))
             .Select(port => (Port: port, Pid: PortListeners.OwnerOf(listeners, "localhost", port, Environment.ProcessId))).Where(static item => item.Pid is not null).ToList();
         if (ports.Count == 0) return [];
         var owners = (await DescribeAsync([.. ports.Select(static item => item.Pid!.Value).Distinct()], cancellationToken).ConfigureAwait(false)).ToDictionary(static owner => owner.ProcessId);

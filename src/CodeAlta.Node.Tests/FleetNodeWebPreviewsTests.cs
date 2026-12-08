@@ -32,7 +32,7 @@ public sealed class FleetNodeWebPreviewsTests
         fixture.Fleet.Service.WebVisibilityInterval = TimeSpan.FromMilliseconds(100); // not a limit
         var (refusingPort, refusing) = RefusingServer(token);
         fixture.Fleet.Service.WebAppServedBy = (session, host, port, _)
-            => Task.FromResult(served && session == created.SessionId && host == "127.0.0.1" && (port == app.Port || port == refusingPort));
+            => Task.FromResult(served && session == created.SessionId && host == "127.0.0.1" ? (port == app.Port ? "job-1" : port == refusingPort ? "job-2" : null) : null);
         var preview = fixture.Node.Host.Previews.ShowWebApp(created.SessionId, new SessionWebApp("http", "127.0.0.1", app.Port, "/start?tab=1", "job-1"), $"127.0.0.1:{app.Port}/start?tab=1");
 
         var listed = (await client.ListPreviewsAsync(created.SessionId, token)).Previews.Single();
