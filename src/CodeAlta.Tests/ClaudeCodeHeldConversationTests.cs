@@ -513,6 +513,56 @@ public sealed class ClaudeCodeHeldConversationTests
     }
 
     [TestMethod]
+    public async Task StaleIdleAfterNextSend_DoesNotPreventInterruptOfTheNewTurn()
+    {
+        using var directory = TestTempDirectory.Create();
+        var secondPromptArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var turn = 0;
+        var cli = new ClaudeCodeFakeCli
+        {
+            ConfigRoot = Path.Combine(directory.Path, "claude"),
+            SuppressAutomaticRunning = true,
+            OnUserMessage = (process, user) =>
+            {
+                if (Interlocked.Increment(ref turn) == 1)
+                {
+                    process.Emit(new JsonObject { ["type"] = "system", ["subtype"] = "session_state_changed", ["state"] = "running", ["session_id"] = process.SessionId });
+                    process.EmitInit();
+                    process.EmitAssistant("msg_1", new JsonArray(ClaudeCodeFakeProcess.TextBlock("done")));
+                    // Withhold the trailing session_state_changed("idle") until after the next send starts!
+                    process.EmitResult("done", user, idle: false);
+                    return Task.CompletedTask;
+                }
+
+                // Second turn started (without emitting turn 2's "running" yet): emit the STALE idle from turn 1.
+                process.Emit(new JsonObject { ["type"] = "system", ["subtype"] = "session_state_changed", ["state"] = "idle", ["session_id"] = process.SessionId });
+                secondPromptArrived.TrySetResult();
+                return Task.CompletedTask;
+            },
+        };
+        await using var runtime = new ClaudeCodeModelProviderRuntime(cli.CreateOptions());
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = runtime.Descriptor.ProviderId.Value,
+            WorkingDirectory = directory.Path,
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("first") }).WithinAsync(Timeout);
+        var process = SessionProcess(cli);
+
+        using var cancel = new CancellationTokenSource();
+        var secondSend = session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("second") }, cancel.Token);
+        await secondPromptArrived.Task.WithinAsync(Timeout);
+        // Allow the reader loop to consume turn 1's stale idle before cancelling turn 2.
+        await Task.Delay(50);
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => secondSend.WithinAsync(Timeout));
+        await process.Interrupted.WithinAsync(Timeout);
+    }
+
+    [TestMethod]
     public async Task HeldByABackgroundSessionInTheRegistry_OffersOnlyWaitAndCopy()
     {
         using var directory = TestTempDirectory.Create();

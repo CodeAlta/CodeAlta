@@ -958,6 +958,7 @@ internal sealed partial class ClaudeCodeSession : IAsyncDisposable
             _stateEventsSeen = false;
             _cliRunning = false;
             _turnActive = false;
+            _pendingResultIdles = 0;
             _cliPermissionMode = permissionMode;
             _cliPermissionModeUnknown = false;
             _cliFastMode = null;

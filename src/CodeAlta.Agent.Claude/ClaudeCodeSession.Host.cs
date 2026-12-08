@@ -110,6 +110,7 @@ internal sealed partial class ClaudeCodeSession
     private bool _stateEventsSeen;
     private bool _cliRunning;
     private bool _turnActive;
+    private int _pendingResultIdles;
 
     // What the reader of the connection knows of the turns of the CLI. A turn answers the user messages its
     // result names. A turn in which the model writes while no user message waits for its answer is one the CLI
@@ -202,6 +203,7 @@ internal sealed partial class ClaudeCodeSession
 
             _ownTurnOpen = true;
             _turnActive = true;
+            _cliRunning = true;
             _ownTurnsStarted++;
             // A prompt sent from claude.ai is the prompt of its turn; any other turn is told by what started it.
             _ownTurnNotice = _remotePrompt ?? ClaudeCodePrompts.CreateOwnTurnNotice(_taskSummary);
@@ -243,6 +245,20 @@ internal sealed partial class ClaudeCodeSession
             {
                 // A CLI that does not name the messages of a turn runs them in one turn.
                 _unansweredUserMessages.Clear();
+            }
+
+            // A result with no remaining unanswered user messages ends the turn immediately, before
+            // the trailing session_state_changed("idle") line is read asynchronously on the reader loop.
+            // Track the expected trailing idle so that if a new turn starts before it arrives, the stale
+            // idle does not clear _cliRunning for the new turn.
+            if (_unansweredUserMessages.Count == 0)
+            {
+                if (_stateEventsSeen && _cliRunning)
+                {
+                    _pendingResultIdles++;
+                }
+
+                _cliRunning = false;
             }
 
             return ownTurn;
@@ -466,7 +482,31 @@ internal sealed partial class ClaudeCodeSession
                         lock (_gate)
                         {
                             _stateEventsSeen = true;
-                            _cliRunning = !string.Equals(ClaudeCodeJson.GetString(message, "state"), "idle", StringComparison.Ordinal);
+                            var isIdle = string.Equals(ClaudeCodeJson.GetString(message, "state"), "idle", StringComparison.Ordinal);
+                            if (isIdle)
+                            {
+                                if (_pendingResultIdles > 0)
+                                {
+                                    _pendingResultIdles--;
+                                    if (_turnActive)
+                                    {
+                                        // Trailing idle from the previous turn's result arrived after a new turn started:
+                                        // keep _cliRunning true for the active turn and do not mark it unanswered.
+                                        return new MessageEvent(type, message) { Unanswered = false };
+                                    }
+                                }
+
+                                _cliRunning = false;
+                            }
+                            else
+                            {
+                                _cliRunning = true;
+                                if (_turnActive)
+                                {
+                                    _pendingResultIdles = 0;
+                                }
+                            }
+
                             return new MessageEvent(type, message) { Unanswered = _unansweredUserMessages.Count > 0 };
                         }
                     case "background_tasks_changed":

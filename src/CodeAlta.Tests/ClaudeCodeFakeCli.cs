@@ -25,6 +25,9 @@ internal sealed class ClaudeCodeFakeCli : IClaudeCodeTransportFactory
         return Task.CompletedTask;
     };
 
+    /// <summary>Gets or sets a value indicating whether receiving a user message suppresses the automatic <c>running</c> state event so tests can control state-event ordering.</summary>
+    public bool SuppressAutomaticRunning { get; set; }
+
     /// <summary>Gets or sets a value indicating whether the CLI has a way to authenticate.</summary>
     public bool SignedIn { get; set; } = true;
 
@@ -374,7 +377,10 @@ internal sealed class ClaudeCodeFakeProcess : IClaudeCodeTransport
                 break;
             case "user":
                 _cli.WriteTranscript(SessionId);
-                Emit(new JsonObject { ["type"] = "system", ["subtype"] = "session_state_changed", ["state"] = "running", ["session_id"] = SessionId });
+                if (!_cli.SuppressAutomaticRunning)
+                {
+                    Emit(new JsonObject { ["type"] = "system", ["subtype"] = "session_state_changed", ["state"] = "running", ["session_id"] = SessionId });
+                }
                 Emit(Clone(message, replay =>
                 {
                     replay["isReplay"] = true;
