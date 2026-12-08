@@ -1,7 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
 
 namespace CodeAlta.Core.Processes;
 
@@ -79,7 +77,7 @@ public static class ProcessRunner
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled; the command was ended.</exception>
     public static async Task<ProcessRunResult> RunAsync(ProcessStartInfo startInfo, TimeSpan timeout, string? input, CancellationToken cancellationToken)
     {
-        var result = await RunAsync(startInfo, timeout, input, static (process, token) => process.ReadAllTextAsync(token), cancellationToken).ConfigureAwait(false);
+        var result = await RunAsync(startInfo, timeout, input, static (process, token) => process.Process.ReadAllTextAsync(token), cancellationToken).ConfigureAwait(false);
         return new(result.Status, result.ExitCode, result.Output.StandardOutput ?? string.Empty, result.Output.StandardError ?? string.Empty, result.StartFailure);
     }
 
@@ -113,14 +111,14 @@ public static class ProcessRunner
     /// <param name="input">What the command reads on its input, which is closed after it; null for nothing.</param>
     /// <param name="read">
     /// Reads both outputs of the started process to their end, together, and stops when its token is canceled. It may
-    /// end the process to read no further. The outputs are closed after it.
+    /// end the process (<see cref="ChildProcess.Kill"/>) to read no further. The outputs are closed after it.
     /// </param>
     /// <param name="cancellationToken">Ends the command and the processes it started.</param>
     /// <returns>How the command ended and what was read.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> or <paramref name="read"/> is null.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled; the command was ended.</exception>
-    public static Task<ProcessRunResult<T>> RunAsync<T>(ProcessStartInfo startInfo, TimeSpan timeout, string? input, Func<Process, CancellationToken, Task<T>> read,
+    public static Task<ProcessRunResult<T>> RunAsync<T>(ProcessStartInfo startInfo, TimeSpan timeout, string? input, Func<ChildProcess, CancellationToken, Task<T>> read,
         CancellationToken cancellationToken)
         => RunAsync(startInfo, timeout, input is null ? null : (standardInput, token) => standardInput.WriteAsync(input.AsMemory(), token), read, cancellationToken);
 
@@ -142,12 +140,14 @@ public static class ProcessRunner
     /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled; the command was ended.</exception>
     public static async Task<ProcessRunResult<T>> RunAsync<T>(ProcessStartInfo startInfo, TimeSpan timeout, Func<StreamWriter, CancellationToken, Task>? writeInput,
-        Func<Process, CancellationToken, Task<T>> read, CancellationToken cancellationToken)
+        Func<ChildProcess, CancellationToken, Task<T>> read, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
         ArgumentNullException.ThrowIfNull(read);
         cancellationToken.ThrowIfCancellationRequested();
         if (Start(startInfo, writeInput is not null, out var failure) is not { } process) return new(ProcessRunStatus.NotStarted, -1, default, failure);
+        // Disposing it closes the outputs that were read: .NET 11.0 never releases their pipes by itself, garbage
+        // collection included (Process.RunAndCaptureTextAsync leaves them open too).
         using (process)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -160,16 +160,16 @@ public static class ProcessRunner
             {
                 // Whatever stops the command ends it at once: a write to an input it does not read, like the wait for
                 // an output it holds, ends only with it.
-                using var kill = stop.Token.UnsafeRegister(static state => Kill((Process)state!), process);
+                using var kill = stop.Token.UnsafeRegister(static state => ((ChildProcess)state!).Kill(), process);
                 output = read(process, reading.Token);
                 if (writeInput is not null) await WriteInputAsync(process, writeInput, stop.Token).ConfigureAwait(false);
-                var exit = await process.SafeHandle.WaitForExitAsync(stop.Token).ConfigureAwait(false);
+                var exitCode = await process.WaitForExitAsync(stop.Token).ConfigureAwait(false);
                 ended = true;
-                return new(ProcessRunStatus.Exited, exit.ExitCode, await output.WaitAsync(stop.Token).ConfigureAwait(false), null);
+                return new(ProcessRunStatus.Exited, exitCode, await output.WaitAsync(stop.Token).ConfigureAwait(false), null);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested && output is not null)
             {
-                Kill(process);
+                process.Kill();
                 // What a command wrote before its time ran out still says why; a canceled caller wants nothing of it.
                 var written = await EndReadingAsync(output, reading, cancellationToken.IsCancellationRequested ? TimeSpan.Zero : OutputGrace).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -177,61 +177,44 @@ public static class ProcessRunner
             }
             finally
             {
-                if (!ended) Kill(process);
+                if (!ended) process.Kill();
                 if (output is { IsCompleted: false }) _ = EndReadingAsync(output, reading, TimeSpan.Zero);
-                CloseOutputs(process);
             }
         }
     }
 
-    private static Process? Start(ProcessStartInfo startInfo, bool hasInput, out string? failure)
+    private static ChildProcess? Start(ProcessStartInfo startInfo, bool hasInput, out string? failure)
     {
-        startInfo.UseShellExecute = false;
         startInfo.CreateNoWindow = true;
-        startInfo.RedirectStandardOutput = true;
-        startInfo.RedirectStandardError = true;
-        startInfo.RedirectStandardInput = hasInput;
-        startInfo.InheritedHandles ??= Array.Empty<SafeHandle>();
         if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) startInfo.KillOnParentExit = true;
-        // Without an input of its own a command would read the one of this process: the keys of a terminal.
-        SafeFileHandle? nothing = hasInput ? null : File.OpenNullHandle();
-        startInfo.StandardInputHandle = nothing;
         try
         {
             failure = null;
-            if (Process.Start(startInfo) is { } process) return process;
-            failure = $"{startInfo.FileName} did not start.";
-            return null;
+            // Without an input of its own a command would read the one of this process: the keys of a terminal.
+            return hasInput
+                ? ChildProcess.Start(startInfo, ChildProcessStreams.All)
+                : ChildProcess.Start(startInfo, ChildProcessStreams.Output | ChildProcessStreams.Error, ChildProcessStreams.Input);
         }
         catch (Exception exception) when (exception is Win32Exception or FileNotFoundException or DirectoryNotFoundException)
         {
             failure = exception.Message;
             return null;
         }
-        finally
-        {
-            // The command has its own copy.
-            startInfo.StandardInputHandle = null;
-            nothing?.Dispose();
-        }
     }
 
-    private static async Task WriteInputAsync(Process process, Func<StreamWriter, CancellationToken, Task> write, CancellationToken cancellationToken)
+    private static async Task WriteInputAsync(ChildProcess process, Func<StreamWriter, CancellationToken, Task> write, CancellationToken cancellationToken)
     {
         try
         {
-            try
-            {
-                await write(process.StandardInput, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                process.StandardInput.Close();
-            }
+            await write(process.StandardInput, cancellationToken).ConfigureAwait(false);
         }
         catch (IOException)
         {
             // The command closed its input before everything was written: its exit code and what it wrote say why.
+        }
+        finally
+        {
+            process.CloseInput();
         }
     }
 
@@ -260,33 +243,5 @@ public static class ProcessRunner
         }
 
         return default;
-    }
-
-    /// <summary>Ends a process with the processes it started. One that ended is left alone.</summary>
-    /// <param name="process">The process.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="process"/> is null.</exception>
-    public static void Kill(Process process)
-    {
-        ArgumentNullException.ThrowIfNull(process);
-        try
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
-        {
-            // It ended in between, or a part of what it started could not be ended.
-        }
-    }
-
-    // Disposing a process leaves open an output its owner read, and .NET 11.0 never releases the pipe of an output read
-    // asynchronously, garbage collection included (Process.RunAndCaptureTextAsync leaves it open too): one handle for
-    // each output of each command, for as long as this process runs. Closed here until the runtime does.
-    private static void CloseOutputs(Process process)
-    {
-        try { process.StandardOutput.Dispose(); }
-        catch (InvalidOperationException) { }
-
-        try { process.StandardError.Dispose(); }
-        catch (InvalidOperationException) { }
     }
 }

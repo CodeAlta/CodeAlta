@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -373,7 +372,7 @@ internal sealed class DevTunnelCli : IDevTunnelCli
         public async ValueTask DisposeAsync()
         {
             // One that does not end in time is left to the system.
-            await _child.StopAsync(TimeSpan.Zero, TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            await _child.KillAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
 
             _child.Dispose();
             _lines.Writer.TryComplete();

@@ -26,17 +26,17 @@ public sealed class WorkerProcess : IWorkerProcess
     private WorkerProcess(ChildProcess process, Action<string>? errorLine)
     {
         _process = process;
-        _ = ReadErrorsAsync(process.StandardError, errorLine);
+        if (errorLine is not null) _ = ReadErrorsAsync(process.StandardError, errorLine);
     }
 
     // A native engine writes what it refuses on its error stream, which may be all it says before it ends.
-    private static async Task ReadErrorsAsync(StreamReader errors, Action<string>? errorLine)
+    private static async Task ReadErrorsAsync(StreamReader errors, Action<string> errorLine)
     {
         try
         {
             while (await errors.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
-                if (!string.IsNullOrWhiteSpace(line)) errorLine?.Invoke(line);
+                if (!string.IsNullOrWhiteSpace(line)) errorLine(line);
             }
         }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
@@ -86,7 +86,11 @@ public sealed class WorkerProcess : IWorkerProcess
             start.ArgumentList.Add(entry);
 #pragma warning restore IL3000
         start.ArgumentList.Add(option);
-        return new(ChildProcess.Start(start, ChildProcessStreams.All), errorLine);
+        // Errors nobody reads go nowhere.
+        var process = errorLine is null
+            ? ChildProcess.Start(start, ChildProcessStreams.Input | ChildProcessStreams.Output, ChildProcessStreams.Error)
+            : ChildProcess.Start(start, ChildProcessStreams.All);
+        return new(process, errorLine);
     }
 
     /// <summary>Lowers the priority of the worker, for work in the background. Best effort.</summary>

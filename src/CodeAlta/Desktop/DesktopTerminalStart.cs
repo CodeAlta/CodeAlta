@@ -92,12 +92,8 @@ internal static class DesktopTerminalStart
         var token = Guid.NewGuid().ToString("N");
         using var application = StartApplication(executable!, options, token);
         if (application is null) return null; // What cannot be handed over runs here.
-        int code;
-        try { code = Await(token, wait => application.WaitForExit(wait) ? application.ExitCode : null, Patience); }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
-        {
-            return 0; // It was started, and can no longer be watched.
-        }
+        // An application that was started and can no longer be watched counts as shown.
+        var code = Await(token, wait => application.WaitForExit(wait) ? application.ExitCode ?? 0 : null, Patience);
         // What the application wrote of its failure is read in any case, so that no file is left behind.
         var report = DesktopStartupFailure.Collect(token);
         if (code != 0)
@@ -110,7 +106,7 @@ internal static class DesktopTerminalStart
     }
 
     // The same executable, options, working directory and environment, with the token of this start.
-    private static Process? StartApplication(string executable, DesktopLaunchOptions options, string token)
+    private static ChildProcess? StartApplication(string executable, DesktopLaunchOptions options, string token)
     {
         try
         {
@@ -126,7 +122,7 @@ internal static class DesktopTerminalStart
             Environment.SetEnvironmentVariable(Variable, token);
             try
             {
-                return ChildProcess.Start(start, ChildProcessStreams.None).Process;
+                return ChildProcess.Start(start, ChildProcessStreams.None);
             }
             finally { Environment.SetEnvironmentVariable(Variable, null); }
         }

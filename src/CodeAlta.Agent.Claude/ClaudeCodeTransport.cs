@@ -121,19 +121,17 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
     private readonly Task _standardErrorPump;
     private int _disposed;
 
-    // The outputs of the CLI are read asynchronously: a read that waits holds no thread, however long the CLI is idle.
-    public ClaudeCodeProcessTransport(ChildProcess process)
-        : this(process, dedicatedReaderThreads: false)
-    {
-    }
-
-    internal ClaudeCodeProcessTransport(ChildProcess child, bool dedicatedReaderThreads)
+    public ClaudeCodeProcessTransport(ChildProcess child)
     {
         _child = child;
-        ProcessId = TryGetId(child.Process);
+        // The executable is the CLI itself (a shim that would start it as a child is refused when it is located): the
+        // identifier of the process started is the one the CLI registers.
+        try { ProcessId = child.Id; }
+        catch (InvalidOperationException) { ProcessId = null; }
         _input = child.StandardInput.BaseStream;
-        _output = dedicatedReaderThreads ? ProcessOutputLineReader.StartOnThread(child.StandardOutput, "Claude Code output") : ProcessOutputLineReader.Start(child.StandardOutput);
-        _error = dedicatedReaderThreads ? ProcessOutputLineReader.StartOnThread(child.StandardError, "Claude Code error output") : ProcessOutputLineReader.Start(child.StandardError);
+        // The outputs of the CLI are read asynchronously: a read that waits holds no thread, however long the CLI is idle.
+        _output = ProcessOutputLineReader.Start(child.StandardOutput);
+        _error = ProcessOutputLineReader.Start(child.StandardError);
         _standardErrorPump = PumpStandardErrorAsync();
     }
 
@@ -209,20 +207,6 @@ internal sealed class ClaudeCodeProcessTransport : IClaudeCodeTransport
         _error.Dispose();
         _child.Dispose();
         _writeGate.Dispose();
-    }
-
-    // The executable is the CLI itself (a shim that would start it as a child is refused when it is located): the
-    // identifier of the process started is the one the CLI registers.
-    private static int? TryGetId(Process process)
-    {
-        try
-        {
-            return process.Id;
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
     }
 
     private async Task PumpStandardErrorAsync()

@@ -133,7 +133,7 @@ internal sealed class AcpProcess : IAsyncDisposable
         }
 
         _output.Dispose();
-        if (!await _child.StopAsync(TimeSpan.Zero, TimeSpan.FromSeconds(10)).ConfigureAwait(false))
+        if (!await _child.KillAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false))
         {
             _logger?.Warn($"The ACP agent process did not exit in time after it was killed.");
         }

@@ -39,6 +39,8 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
     private readonly Lock _errorTailLock = new();
     private readonly TaskCompletionSource _errorsEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Func<CancellationToken, ValueTask<string?>> _readLine;
+    // The lines read ahead of the transport, for a child of this process.
+    private readonly ProcessOutputLineReader? _output;
     private readonly Func<ValueTask> _end;
     private readonly Logger? _logger;
     private int _disposed;
@@ -72,9 +74,10 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
         _logger = logger;
         StandardInput = process.StandardInput.BaseStream;
         // Read ahead of the transport: its wait for a line can be cancelled without losing one.
-        _readLine = ProcessOutputLineReader.Start(new StreamReader(process.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false), ReadAheadLines).ReadLineAsync;
+        _output = ProcessOutputLineReader.Start(new StreamReader(process.StandardOutput.BaseStream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false), ReadAheadLines);
+        _readLine = _output.ReadLineAsync;
         _ = Task.Run(() => ReadErrorsAsync(process.StandardError));
-        Exited = WaitForExitAsync(process.Process);
+        Exited = WaitForExitAsync(process);
         _end = () => new ValueTask(EndChildAsync(process));
     }
 
@@ -183,6 +186,7 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
         {
         }
 
+        _output?.Dispose();
         await _end().ConfigureAwait(false);
     }
 
@@ -192,7 +196,7 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
 
         try
         {
-            // The task of the exit reads its code from the process: it ends before the process is disposed.
+            // The task of the exit waits on the process: it ends before the process is disposed.
             await Exited.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
         }
         catch (TimeoutException)
@@ -205,14 +209,13 @@ public sealed class CodexAppServerProcess : IAsyncDisposable
 
     // The exit code of the process; -1 when it was disposed before its code could be read (it did not exit in time
     // after it was killed): nothing waits on this task to see it fail.
-    private static async Task<int> WaitForExitAsync(Process process)
+    private static async Task<int> WaitForExitAsync(ChildProcess process)
     {
         try
         {
-            await process.WaitForExitAsync().ConfigureAwait(false);
-            return process.ExitCode;
+            return await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
         {
             return -1;
         }

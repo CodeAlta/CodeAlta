@@ -234,7 +234,14 @@ internal sealed class OpenSshRunner : ISshRunner
         {
             try
             {
-                while (await child.StandardError.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line) lock (error) error.Append(line).Append('\n');
+                // Only the first of what it says is kept: it explains a forward that did not open.
+                while (await child.StandardError.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line)
+                {
+                    lock (error)
+                    {
+                        if (error.Length < 4096) error.Append(line).Append('\n');
+                    }
+                }
             }
             catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
             {

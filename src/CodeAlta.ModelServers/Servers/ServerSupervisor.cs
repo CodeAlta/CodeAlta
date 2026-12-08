@@ -319,7 +319,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
                     await client.UnloadAsync(RouterName(model.Model), cancellationToken).ConfigureAwait(false);
             }
 
-            await process.StopAsync(TimeSpan.Zero, TimeSpan.FromSeconds(15)).ConfigureAwait(false);
+            await process.KillAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
         }
 
         DeleteRun();

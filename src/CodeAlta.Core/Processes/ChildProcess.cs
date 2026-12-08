@@ -4,23 +4,23 @@ using System.Runtime.InteropServices;
 
 namespace CodeAlta.Core.Processes;
 
-/// <summary>The standard streams of a <see cref="ChildProcess"/> that its owner reads or writes; the others are those of this process.</summary>
+/// <summary>A set of the standard streams of a <see cref="ChildProcess"/>: those its owner reads or writes, or those that are nothing.</summary>
 [Flags]
 public enum ChildProcessStreams
 {
-    /// <summary>The process shares the input, the output and the error output of this one.</summary>
+    /// <summary>No stream.</summary>
     None = 0,
 
-    /// <summary>The owner writes the input of the process.</summary>
+    /// <summary>The input of the process.</summary>
     Input = 1,
 
-    /// <summary>The owner reads the output of the process.</summary>
+    /// <summary>The output of the process.</summary>
     Output = 2,
 
-    /// <summary>The owner reads the error output of the process.</summary>
+    /// <summary>The error output of the process.</summary>
     Error = 4,
 
-    /// <summary>The owner writes the input and reads both outputs.</summary>
+    /// <summary>The input and both outputs.</summary>
     All = Input | Output | Error,
 }
 
@@ -52,15 +52,15 @@ public sealed class ChildProcess : IDisposable
     public int Id => Process.Id;
 
     /// <summary>Gets the input of the process, when its owner writes it.</summary>
-    /// <exception cref="InvalidOperationException">The input is the one of this process.</exception>
+    /// <exception cref="InvalidOperationException">The owner does not write the input.</exception>
     public StreamWriter StandardInput => Process.StandardInput;
 
     /// <summary>Gets the output of the process, when its owner reads it.</summary>
-    /// <exception cref="InvalidOperationException">The output is the one of this process, or its lines are raised as events.</exception>
+    /// <exception cref="InvalidOperationException">The owner does not read the output, or its lines are raised as events.</exception>
     public StreamReader StandardOutput => Process.StandardOutput;
 
     /// <summary>Gets the error output of the process, when its owner reads it.</summary>
-    /// <exception cref="InvalidOperationException">The error output is the one of this process, or its lines are raised as events.</exception>
+    /// <exception cref="InvalidOperationException">The owner does not read the error output, or its lines are raised as events.</exception>
     public StreamReader StandardError => Process.StandardError;
 
     /// <summary>Gets whether the process ended; a process that cannot be asked any more has.</summary>
@@ -188,14 +188,19 @@ public sealed class ChildProcess : IDisposable
     /// Ends the process: waits for it to end by itself, then ends it with the processes it started and waits for it to
     /// be gone. It is not disposed.
     /// </summary>
-    /// <param name="grace">How long the process may take to end by itself; <see cref="TimeSpan.Zero"/> to end it at once.</param>
+    /// <param name="grace">How long the process may take to end by itself.</param>
     /// <param name="patience">How long to wait for it to be gone once it was ended.</param>
     /// <returns>Whether the process ended; false when it is still there after <paramref name="patience"/>.</returns>
     public async Task<bool> StopAsync(TimeSpan grace, TimeSpan patience)
+        => await EndsWithinAsync(grace).ConfigureAwait(false) || await KillAsync(patience).ConfigureAwait(false);
+
+    /// <summary>Ends the process at once with the processes it started, and waits for it to be gone. It is not disposed.</summary>
+    /// <param name="patience">How long to wait for it to be gone.</param>
+    /// <returns>Whether the process ended; false when it is still there after <paramref name="patience"/>.</returns>
+    public Task<bool> KillAsync(TimeSpan patience)
     {
-        if (HasExited || (grace > TimeSpan.Zero && await EndsWithinAsync(grace).ConfigureAwait(false))) return true;
         Kill();
-        return await EndsWithinAsync(patience).ConfigureAwait(false);
+        return EndsWithinAsync(patience);
     }
 
     /// <summary>Waits for the end of the process.</summary>
@@ -221,10 +226,22 @@ public sealed class ChildProcess : IDisposable
     }
 
     /// <summary>Ends the process with the processes it started. One that ended is left alone.</summary>
-    public void Kill() => ProcessRunner.Kill(Process);
+    public void Kill()
+    {
+        try
+        {
+            if (!Process.HasExited) Process.Kill(entireProcessTree: true);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
+        {
+            // It ended in between, or a part of what it started could not be ended.
+        }
+    }
 
     private async Task<bool> EndsWithinAsync(TimeSpan time)
     {
+        if (HasExited) return true;
+        if (time <= TimeSpan.Zero) return false;
         try
         {
             using var limit = new CancellationTokenSource(time);

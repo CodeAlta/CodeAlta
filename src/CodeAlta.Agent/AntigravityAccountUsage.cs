@@ -376,7 +376,7 @@ public static class AntigravityAccountUsage
                 {
                     // It waits for an answer nobody gives.
                     promptedForSignIn = true;
-                    ProcessRunner.Kill(process);
+                    process.Kill();
                     break;
                 }
             }

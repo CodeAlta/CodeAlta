@@ -77,10 +77,10 @@ public sealed class ChildProcessTests
 
         using var staying = ChildProcess.Start(Shell("ping -n 600 127.0.0.1", "sleep 600"), ChildProcessStreams.None, ChildProcessStreams.All);
         Assert.IsNull(staying.ExitCode);
-        Assert.IsTrue(await staying.StopAsync(TimeSpan.Zero, TestTime.Seconds(30)));
+        Assert.IsTrue(await staying.KillAsync(TestTime.Seconds(30)));
         Assert.IsTrue(staying.HasExited);
         Assert.AreNotEqual(0, staying.ExitCode);
-        Assert.IsTrue(await staying.StopAsync(TimeSpan.Zero, TimeSpan.Zero), "One that ended is left alone.");
+        Assert.IsTrue(await staying.KillAsync(TimeSpan.Zero), "One that ended is left alone.");
     }
 
     [TestMethod]

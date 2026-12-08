@@ -1255,7 +1255,7 @@ public sealed class GitWorktreeService
         };
     }
 
-    private static async Task<(string Output, string Error)> ReadAsync(Process process, Action<string>? progress, CancellationToken cancellationToken)
+    private static async Task<(string Output, string Error)> ReadAsync(ChildProcess process, Action<string>? progress, CancellationToken cancellationToken)
     {
         var output = ReadAsync(process.StandardOutput, null, cancellationToken);
         var error = ReadAsync(process.StandardError, progress, cancellationToken);

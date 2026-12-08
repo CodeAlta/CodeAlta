@@ -905,9 +905,7 @@ public static partial class AgentBuiltInToolFactory
         }
 
         using var owned = child;
-        var process = child.Process;
-
-        using var job = ShellProcessJob.TryJoin(process);
+        using var job = ShellProcessJob.TryJoin(child.Process);
 
         // A child may retain the redirected pipes after the shell exits. Keep the same
         // deadline alive until both streams finish, not merely until WaitForExitAsync.
@@ -920,22 +918,23 @@ public static partial class AgentBuiltInToolFactory
         var stdoutBuilder = new StringBuilder();
         var stderrBuilder = new StringBuilder();
         var stdoutTask = PumpProcessStreamAsync(
-            process.StandardOutput,
+            child.StandardOutput,
             "stdout",
             stdoutBuilder,
             invocation.Progress,
             executionCts.Token);
         var stderrTask = PumpProcessStreamAsync(
-            process.StandardError,
+            child.StandardError,
             "stderr",
             stderrBuilder,
             invocation.Progress,
             executionCts.Token);
         var outputTask = Task.WhenAll(stdoutTask, stderrTask);
 
+        int exitCode;
         try
         {
-            await process.WaitForExitAsync(executionCts.Token).ConfigureAwait(false);
+            exitCode = await child.WaitForExitAsync(executionCts.Token).ConfigureAwait(false);
             await outputTask.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (executionCts.IsCancellationRequested)
@@ -950,7 +949,7 @@ public static partial class AgentBuiltInToolFactory
             // Killing only asks the system to end the shell: wait a bounded time for it to be gone, so the tool does not report
             // the end of a command whose shell still runs in its folder (and holds it as its working directory). The shell's
             // own exit, not the end of its output: a child that outlives it may still hold the pipes.
-            await child.StopAsync(TimeSpan.Zero, KilledProcessExitTimeout).ConfigureAwait(false);
+            await child.KillAsync(KilledProcessExitTimeout).ConfigureAwait(false);
             // Join both canceled readers before disposing their process/stream owners.
             // Do not try to rediscover orphaned children by PID after the shell has exited.
             try
@@ -975,24 +974,24 @@ public static partial class AgentBuiltInToolFactory
             stderr = masker.MaskText(stderr);
         }
 
-        var output = FormatShellCommandOutput(process.ExitCode, stdout, stderr, workdir);
-        var structured = CreateShellCommandValue(process.ExitCode, stdout, stderr, workdir);
+        var output = FormatShellCommandOutput(exitCode, stdout, stderr, workdir);
+        var structured = CreateShellCommandValue(exitCode, stdout, stderr, workdir);
         // A long output keeps its head and tail for the model; the user and a script have the whole of it.
         string? display = null;
         var limit = ShellCommandOutputLimit(options, GetOptionalInt(invocation.Arguments, ShellMaxOutputTokensArgument));
         if (limit > 0 && output.Length > limit)
         {
             display = output;
-            output = await CutShellCommandOutputAsync(options, limit, invocation.ToolCallId, process.ExitCode, stdout, stderr, workdir, output, cancellationToken)
+            output = await CutShellCommandOutputAsync(options, limit, invocation.ToolCallId, exitCode, stdout, stderr, workdir, output, cancellationToken)
                 .ConfigureAwait(false);
         }
 
-        if (process.ExitCode != 0)
+        if (exitCode != 0)
         {
             return new AgentToolResult(
                 false,
                 [new AgentToolResultItem.Text(output)],
-                $"shell_command exited with code {process.ExitCode}.")
+                $"shell_command exited with code {exitCode}.")
             { Structured = structured, Display = display };
         }
 

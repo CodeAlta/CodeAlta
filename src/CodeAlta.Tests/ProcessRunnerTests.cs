@@ -86,7 +86,7 @@ public sealed class ProcessRunnerTests
     public async Task Run_GivesWhatTheReaderMakesOfTheOutputs()
     {
         var result = await ProcessRunner.RunAsync(Shell("echo written", "echo written"), TestTime.Seconds(30), input: null,
-            static async (process, token) => (await process.ReadAllBytesAsync(token)).StandardOutput.Length, default);
+            static async (process, token) => (await process.Process.ReadAllBytesAsync(token)).StandardOutput.Length, default);
 
         Assert.IsTrue(result.Succeeded);
         Assert.IsGreaterThanOrEqualTo("written".Length + 1, result.Output);
@@ -124,7 +124,7 @@ public sealed class ProcessRunnerTests
         var run = ProcessRunner.RunAsync(Shell("ping -n 600 127.0.0.1", "sleep 600"), Timeout.InfiniteTimeSpan, input: null, async (process, token) =>
         {
             cancel.Cancel();
-            return await process.ReadAllTextAsync(token);
+            return await process.Process.ReadAllTextAsync(token);
         }, cancel.Token);
 
         await Assert.ThrowsAsync<OperationCanceledException>(() => run.WithinAsync(TestTime.Seconds(30)));

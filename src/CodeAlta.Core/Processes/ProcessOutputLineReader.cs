@@ -20,14 +20,7 @@ public sealed class ProcessOutputLineReader : IDisposable
 
     private readonly Channel<string> _lines;
 
-    private ProcessOutputLineReader(Channel<string> lines, bool usesDedicatedThread)
-    {
-        _lines = lines;
-        UsesDedicatedThread = usesDedicatedThread;
-    }
-
-    /// <summary>Gets whether a thread of its own reads the lines.</summary>
-    public bool UsesDedicatedThread { get; }
+    private ProcessOutputLineReader(Channel<string> lines) => _lines = lines;
 
     /// <summary>Starts reading the lines of an output asynchronously.</summary>
     /// <param name="reader">The output.</param>
@@ -47,7 +40,7 @@ public sealed class ProcessOutputLineReader : IDisposable
         var lines = Lines(readAheadLines);
         // On a task of its own: a read that completes at once would otherwise fill the read-ahead before this returns.
         _ = Task.Run(() => PumpAsync(reader, lines.Writer));
-        return new ProcessOutputLineReader(lines, false);
+        return new ProcessOutputLineReader(lines);
     }
 
     /// <summary>Starts reading the lines of an output whose reads block, on a thread of its own.</summary>
@@ -71,26 +64,21 @@ public sealed class ProcessOutputLineReader : IDisposable
             Name = threadName,
         };
         thread.Start((reader, lines.Writer));
-        return new ProcessOutputLineReader(lines, true);
+        return new ProcessOutputLineReader(lines);
     }
-
-    /// <summary>
-    /// Starts reading the lines of an output that is not one of a process .NET started: on Windows its reads block, so a
-    /// thread of its own reads it there; elsewhere it is read asynchronously.
-    /// </summary>
-    /// <param name="reader">The output.</param>
-    /// <param name="threadName">The name of the thread, where there is one.</param>
-    /// <returns>The reader of its lines.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="reader"/> is null.</exception>
-    /// <exception cref="ArgumentException"><paramref name="threadName"/> is null or blank.</exception>
-    public static ProcessOutputLineReader StartForBlockingStream(StreamReader reader, string threadName)
-        => OperatingSystem.IsWindows() ? StartOnThread(reader, threadName) : Start(reader);
 
     /// <summary>Reads the next line, or <see langword="null" /> at the end of the output.</summary>
     /// <param name="cancellationToken">Ends the wait; no line is lost.</param>
     /// <returns>The line, or null at the end.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
-    public async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+    public ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<string?>(cancellationToken);
+        // A line read ahead is handed over without a wait.
+        return _lines.Reader.TryRead(out var line) ? ValueTask.FromResult<string?>(line) : WaitForLineAsync(cancellationToken);
+    }
+
+    private async ValueTask<string?> WaitForLineAsync(CancellationToken cancellationToken)
     {
         // Once the lines read before it are taken, the wait throws what the read of the output threw.
         while (await _lines.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))

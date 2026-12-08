@@ -96,11 +96,15 @@ internal sealed class BrowserProcess : IAsyncDisposable
     {
         try
         {
-            await _child.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            await _child.WaitForExitAsync(_reading.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // It was let go, and runs on.
         }
         catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
         {
-            // It can no longer be asked: it is gone, or it was let go.
+            // It can no longer be asked: it is gone.
         }
 
         _exited.TrySetResult();
@@ -153,6 +157,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _reading.Cancel();
+        _reading.Dispose();
         _child.Dispose();
     }
 
@@ -161,6 +166,9 @@ internal sealed class BrowserProcess : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await StopAsync(TimeSpan.Zero).ConfigureAwait(false);
+        if (_child.HasExited) _exited.TrySetResult();
+        _reading.Cancel();
+        _reading.Dispose();
         _child.Dispose();
     }
 }

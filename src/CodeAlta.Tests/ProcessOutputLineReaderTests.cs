@@ -45,14 +45,12 @@ public sealed class ProcessOutputLineReaderTests
         stream.Push("line\n");
         stream.End();
 
-        Assert.IsTrue(reader.UsesDedicatedThread);
         Assert.AreEqual("line", await reader.ReadLineAsync(CancellationToken.None).AsTask().WithinAsync(Hang));
         Assert.IsNull(await reader.ReadLineAsync(CancellationToken.None).AsTask().WithinAsync(Hang));
         var (isBackground, isThreadPoolThread, name) = stream.ReadingThread!.Value;
         Assert.IsTrue(isBackground);
         Assert.IsFalse(isThreadPoolThread);
         Assert.AreEqual("test output", name);
-        Assert.IsFalse(ProcessOutputLineReader.Start(new StreamReader(new MemoryStream())).UsesDedicatedThread);
     }
 
     [TestMethod]
@@ -131,9 +129,7 @@ public sealed class ProcessOutputLineReaderTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task ClaudeCodeProcessTransport_ReadsTheOutputsOfTheProcess(bool dedicatedReaderThreads)
+    public async Task ClaudeCodeProcessTransport_ReadsTheOutputsOfTheProcess()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -144,7 +140,7 @@ public sealed class ProcessOutputLineReaderTests
         var startInfo = new ProcessStartInfo("/bin/sh");
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add("echo started >&2; while read line; do echo \"got $line\"; done; echo ended >&2");
-        var transport = new ClaudeCodeProcessTransport(ChildProcess.Start(startInfo, ChildProcessStreams.All), dedicatedReaderThreads);
+        var transport = new ClaudeCodeProcessTransport(ChildProcess.Start(startInfo, ChildProcessStreams.All));
         try
         {
             await transport.WriteLineAsync(Encoding.UTF8.GetBytes("{\"a\":1}"), CancellationToken.None).AsTask().WithinAsync(Hang);

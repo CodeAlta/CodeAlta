@@ -592,7 +592,7 @@ internal sealed class ProjectGitService
     }
 
     // At most maximumBytes of what git prints; what it says of its errors is read and dropped.
-    private static async Task<GitOutput> ReadAsync(Process process, int maximumBytes, CancellationToken cancellationToken)
+    private static async Task<GitOutput> ReadAsync(ChildProcess process, int maximumBytes, CancellationToken cancellationToken)
     {
         // A small buffer: git says little of its errors, and the default one is rented from the large objects twice a second.
         var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, 4096, cancellationToken);
@@ -607,7 +607,7 @@ internal sealed class ProjectGitService
             if (read <= room) continue;
             // The rest is not needed: what was read is a list cut short, and git stops listing.
             truncated = true;
-            ProcessRunner.Kill(process);
+            process.Kill();
             break;
         }
 
