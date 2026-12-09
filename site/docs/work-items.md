@@ -131,7 +131,7 @@ plans_folder = "design/plans"
 
 A project's `.alta/config.toml` takes precedence over the global `config.toml`, which falls back to `.alta/plans`. Sub-projects inherit their repository's setting unless they set their own, and git worktrees use the same relative folder inside each worktree. The path must be relative to the project root (no absolute paths, `..` segments, symbolic links, or protected `.alta` folders such as `plugins`, `skills`, `prompts`, `local`, or `tasks`). Changing the plans folder does not move existing plan files: plans left in the old folder are no longer listed until you move them. The tasks folder (`.alta/tasks`) is unchanged.
 
-A closed task can also be kept for a while: choose **Keep the file, then delete it**, and set **Days before deleting a closed task** (14 by default). The file then says when the task was closed (`closed: 2026-12-01`), and CodeAlta deletes it once those days are over. Its short id then stops being a chip in conversations. A project holds at most 300 task files, kept closed tasks included.
+A closed task can also be kept for a while: choose **Keep the file, then delete it**, and set **Days before deleting a closed task** (14 by default). The file then says when the task was closed (`closed: 2026-12-01`), and CodeAlta deletes it once those days are over. Its short id then stops being a chip in conversations. A closed task whose file does not say, such as one kept before you chose this, is given the day you chose it. A project holds at most 300 task files, kept closed tasks included.
 
 ## From an agent
 

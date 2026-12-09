@@ -771,8 +771,8 @@ public sealed partial class WorkItemService
 
     /// <summary>
     /// Deletes the closed tasks of a project whose time is up: those whose closing keeps them for a number of days
-    /// (<see cref="WorkItemClosing.KeepForDays"/>), closed that many days ago or more. A task that does not say when
-    /// it was closed counts from the day its file was last written.
+    /// (<see cref="WorkItemClosing.KeepForDays"/>), closed that many days ago or more. A task whose file does not say
+    /// when it was closed (closed before it did, or written by hand) is given today: its days start now.
     /// </summary>
     /// <param name="project">The project.</param>
     /// <param name="tasks">Its tasks, as <see cref="ListTasks"/> gave them.</param>
@@ -788,55 +788,49 @@ public sealed partial class WorkItemService
             return tasks;
         }
 
-        var last = Today().AddDays(-settings.ClosedTaskDays);
-        List<WorkTask>? left = null;
-        for (var index = 0; index < tasks.Count; index++)
+        var today = Today();
+        var stamp = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var last = today.AddDays(-settings.ClosedTaskDays);
+        var left = new List<WorkTask>(tasks.Count);
+        var deleted = false;
+        foreach (var task in tasks)
         {
-            var task = tasks[index];
             var closing = task.Status switch
             {
                 WorkTaskStatus.Done => settings.CompletedTasks,
                 WorkTaskStatus.Dismissed => settings.DismissedTasks,
                 _ => WorkItemClosing.Keep,
             };
-            if (closing == WorkItemClosing.KeepForDays && ClosedOn(task) is { } closed && closed <= last && Delete(task.Path))
+            if (closing != WorkItemClosing.KeepForDays)
             {
-                left ??= [.. tasks.Take(index)];
-                _links.Remove(project.Id, WorkItemKinds.Task, task.Id);
-                continue;
+                left.Add(task);
             }
-
-            left?.Add(task);
+            else if (!DateOnly.TryParseExact(task.Closed, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var closed))
+            {
+                // The days count only from a date this service wrote: never from the time of the file, which a copy
+                // or a restore can carry from long ago.
+                left.Add(Rewrite(task.Path, text => WorkItemFiles.WithClosed(text, stamp)) ? task with { Closed = stamp } : task);
+            }
+            else if (closed <= last && Delete(task.Path))
+            {
+                _links.Remove(project.Id, WorkItemKinds.Task, task.Id);
+                deleted = true;
+            }
+            else
+            {
+                left.Add(task);
+            }
         }
 
-        if (left is null)
+        if (deleted)
         {
-            return tasks;
+            Changed?.Invoke();
         }
 
-        Changed?.Invoke();
         return left;
     }
 
     private DateOnly Today() => DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
-
-    // The day a task was closed: its file says it, or else the day the file was last written, as closing it rewrote it.
-    private static DateOnly? ClosedOn(WorkTask task)
-    {
-        if (task.Closed is { } day && DateOnly.TryParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
-        {
-            return parsed;
-        }
-
-        try
-        {
-            return File.Exists(task.Path) ? DateOnly.FromDateTime(File.GetLastWriteTime(task.Path)) : null;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
 
     // The file of a task, as its folder names it when it is there.
     private static string? TaskPath(ProjectDescriptor project, string id)
