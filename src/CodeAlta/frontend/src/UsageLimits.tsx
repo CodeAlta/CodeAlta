@@ -67,7 +67,8 @@ export function useProviderUsage(epoch: string | null, providerKey: string | nul
     const refresh = refreshing.current;
     refreshing.current = false;
     setLoading(true);
-    void api.read({ expectedEpoch: epoch, key: providerKey, refresh }, { signal: abort.signal, timeoutMilliseconds: 60000 })
+    // First-time direct Codex usage reads may download the pinned Codex app-server (~160 MB).
+    void api.read({ expectedEpoch: epoch, key: providerKey, refresh }, { signal: abort.signal, timeoutMilliseconds: 600_000 })
       .then(value => { if (!abort.signal.aborted) setResponse(value.key === providerKey || value.key === providerKey.toLowerCase() ? value : { ...value, status: "failed" }); },
         () => { if (!abort.signal.aborted) setResponse({ status: "failed", key: providerKey, supported: knownToHaveOne, plan: null, limits: [], observedAt: null, tool: null }); })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });

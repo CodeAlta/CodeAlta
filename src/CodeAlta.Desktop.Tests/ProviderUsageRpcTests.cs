@@ -159,6 +159,30 @@ public sealed class ProviderUsageRpcTests
         Assert.AreEqual("ok", (await service.ReadAsync(new(Epoch, "codex", false), default)).Status);
     }
 
+    [TestMethod]
+    public async Task AReadThatInstallsATool_CachesFromCompletionTime()
+    {
+        var fake = new Fake
+        {
+            MayInstallTool = static definition => definition.ProviderType == "codex",
+        };
+        fake.Read = (definition, token) =>
+        {
+            // Simulate a 70-second first-time download of the pinned Codex CLI.
+            fake.Now = fake.Now.AddSeconds(70);
+            return Fake.Answer(definition, token);
+        };
+        using var service = fake.Service();
+
+        var first = await service.ReadAsync(new(Epoch, "codex", false), default);
+        fake.Now = fake.Now.AddSeconds(30);
+        var second = await service.ReadAsync(new(Epoch, "codex", false), default);
+
+        Assert.AreEqual("ok", first.Status);
+        Assert.AreSame(first, second, "Freshness is measured from when the read completed, not before a slow download started.");
+        Assert.AreEqual(1, fake.Reads);
+    }
+
     private sealed class Fake
     {
         public static readonly Func<CodeAltaProviderDocument, CancellationToken, Task<AgentSubscriptionUsageReading>> Answer = static (_, _) =>
@@ -174,11 +198,12 @@ public sealed class ProviderUsageRpcTests
         ];
 
         public Func<CodeAltaProviderDocument, CancellationToken, Task<AgentSubscriptionUsageReading>> Read { get; set; } = Answer;
+        public Func<CodeAltaProviderDocument, bool>? MayInstallTool { get; set; }
         public DateTimeOffset Now { get; set; } = Start;
         public int Reads { get; private set; }
 
         public ProviderUsageService Service() => new(new ProviderUsageOperations(
             () => Load(),
-            (definition, token) => { Reads++; return Read(definition, token); }) { Now = () => Now }, Epoch);
+            (definition, token) => { Reads++; return Read(definition, token); }) { Now = () => Now, MayInstallTool = MayInstallTool }, Epoch);
     }
 }

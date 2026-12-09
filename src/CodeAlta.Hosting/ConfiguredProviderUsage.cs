@@ -74,6 +74,10 @@ public static class ConfiguredProviderUsage
         };
     }
 
+    /// <summary>Gets the cache folder shared by the pinned Codex app-server.</summary>
+    internal static string GetCodexCliCacheRoot(string stateRootPath)
+        => Path.Combine(stateRootPath, "cache", "codex-cli");
+
     /// <summary>Asks the provider of a definition for the usage of its subscription.</summary>
     /// <param name="definition">The type-completed provider definition.</param>
     /// <param name="stateRootPath">The global state root that holds provider credentials.</param>
@@ -81,50 +85,82 @@ public static class ConfiguredProviderUsage
     /// <param name="cancellationToken">Stops the reading.</param>
     /// <returns>
     /// The usage, or why there is none: no account signed in, or an account that gives no usage. Codex, Claude Code
-    /// and Antigravity are read by asking their own CLI, when the machine has it; for Codex it must be signed in with
-    /// the same account as CodeAlta, whose own sign-in is not given the usage of the plan.
+    /// and Antigravity are read by asking their own CLI; when <c>codex</c> is not on the machine, Codex downloads
+    /// the pinned <c>codex-app-server</c> into the cache automatically. For Codex it must be signed in with the same
+    /// account as CodeAlta, whose own sign-in is not given the usage of the plan.
     /// </returns>
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
     /// <exception cref="ArgumentException">The root is blank, or the provider type is not one whose usage can be read.</exception>
     /// <exception cref="IOException">Provider state cannot be read.</exception>
     /// <exception cref="HttpRequestException">A provider could not be reached or answered with an error.</exception>
     /// <exception cref="System.Text.Json.JsonException">A provider answered with something else than its usage.</exception>
-    /// <exception cref="InvalidOperationException">The CLI of Codex, of Claude Code or of Antigravity did not answer.</exception>
+    /// <exception cref="InvalidOperationException">The CLI of Codex, of Claude Code or of Antigravity did not answer, or the pinned Codex app-server could not be installed.</exception>
     /// <exception cref="OperationCanceledException">The reading was canceled.</exception>
     public static Task<AgentSubscriptionUsageReading> ReadAsync(
         CodeAltaProviderDocument definition, string stateRootPath, HttpClient httpClient, CancellationToken cancellationToken)
         => ReadAsync(definition, stateRootPath, httpClient, secretIssued: null, boundSecrets: null, cancellationToken);
 
     /// <summary>Asks the provider of a definition for the usage of its subscription, resolving vault secrets when provided.</summary>
-    public static async Task<AgentSubscriptionUsageReading> ReadAsync(
+    public static Task<AgentSubscriptionUsageReading> ReadAsync(
         CodeAltaProviderDocument definition,
         string stateRootPath,
         HttpClient httpClient,
         Action<string>? secretIssued,
         CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets,
         CancellationToken cancellationToken)
+        => ReadAsync(
+            definition,
+            stateRootPath,
+            httpClient,
+            secretIssued,
+            boundSecrets,
+            codexInstaller: null,
+            resolveCodexCliOnPath: null,
+            readCodexUsage: null,
+            cancellationToken);
+
+    internal static async Task<AgentSubscriptionUsageReading> ReadAsync(
+        CodeAltaProviderDocument definition,
+        string stateRootPath,
+        HttpClient httpClient,
+        Action<string>? secretIssued,
+        CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets,
+        CodexAppServerInstaller? codexInstaller,
+        Func<string?>? resolveCodexCliOnPath,
+        Func<string?, string?, CancellationToken, string?, Task<AgentSubscriptionUsageReading>>? readCodexUsage,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentException.ThrowIfNullOrWhiteSpace(stateRootPath);
         ArgumentNullException.ThrowIfNull(httpClient);
         var secrets = secretIssued is null && boundSecrets is null ? null : new ProviderSecretAccess(secretIssued, boundSecrets);
+        var readCodex = readCodexUsage ?? CodexAccountUsage.ReadAsync;
         switch (definition.ProviderType)
         {
             case "codex":
                 var credential = await new FileOpenAICodexSubscriptionCredentialStore(stateRootPath)
                     .LoadAsync(definition.ProviderKey, cancellationToken).ConfigureAwait(false);
-                return OpenAICodexSubscriptionLoginManager.IsRegistration(credential) && !string.IsNullOrWhiteSpace(credential.AccessToken)
-                    ? await CodexAccountUsage.ReadAsync(credential.Email ?? credential.AccountLabel, Text(definition.CodexHome), cancellationToken).ConfigureAwait(false)
-                    : AgentSubscriptionUsageReading.NotSignedIn;
+                if (!OpenAICodexSubscriptionLoginManager.IsRegistration(credential) || string.IsNullOrWhiteSpace(credential.AccessToken))
+                {
+                    return AgentSubscriptionUsageReading.NotSignedIn;
+                }
+
+                var codexCommand = await ResolveDirectCodexCommandAsync(
+                    stateRootPath,
+                    codexInstaller,
+                    resolveCodexCliOnPath ?? ResolveCodexCliOnPath,
+                    cancellationToken).ConfigureAwait(false);
+                return codexCommand is null
+                    ? AgentSubscriptionUsageReading.NoTool
+                    : await readCodex(credential.Email ?? credential.AccountLabel, Text(definition.CodexHome), cancellationToken, codexCommand)
+                        .ConfigureAwait(false);
             case "codex-cli":
                 // The app-server of the provider, in its own CODEX_HOME: the pinned one CodeAlta downloaded, else the
                 // command its settings name. Its sign-in is the one of that home, so any account of it is shown.
-                var command = Text(definition.Command) is { } named
-                    ? CodexAppServerCommand.FromUserCommand(named)?.FileName
-                    : new CodexAppServerInstaller(Path.Combine(stateRootPath, "cache", "codex-cli")).Installed?.Executable;
+                var command = ResolveCodexCliCommand(definition, stateRootPath, codexInstaller);
                 return command is null
                     ? AgentSubscriptionUsageReading.NoTool
-                    : await CodexAccountUsage.ReadAsync(expectedAccount: null, CodexAppServerHome.Resolve(Text(definition.CodexHome), stateRootPath, definition.ProviderKey), cancellationToken, command)
+                    : await readCodex(null, CodexAppServerHome.Resolve(Text(definition.CodexHome), stateRootPath, definition.ProviderKey), cancellationToken, command)
                         .ConfigureAwait(false);
             case "copilot":
             case "copilot-sdk":
@@ -219,5 +255,138 @@ public static class ConfiguredProviderUsage
         return resolved ?? environment;
     }
 
+    internal static async Task<string?> ResolveDirectCodexCommandAsync(
+        string stateRootPath,
+        CodexAppServerInstaller? codexInstaller,
+        Func<string?> resolveCliOnPath,
+        CancellationToken cancellationToken)
+    {
+        if (resolveCliOnPath() is { } onPath)
+        {
+            return onPath;
+        }
+
+        CodexAppServerInstaller? owned = null;
+        try
+        {
+            var installer = codexInstaller ?? (owned = new CodexAppServerInstaller(GetCodexCliCacheRoot(stateRootPath)));
+            if (installer.Installed is { } installed)
+            {
+                return installed.Executable;
+            }
+
+            return (await installer.EnsureInstalledAsync(progress: null, cancellationToken).ConfigureAwait(false)).Executable;
+        }
+        catch (CodexInstallException exception) when (exception.Code == "unsupported_platform")
+        {
+            return null;
+        }
+        catch (CodexInstallException exception)
+        {
+            throw new InvalidOperationException(exception.Message, exception);
+        }
+        finally
+        {
+            owned?.Dispose();
+        }
+    }
+
+    private static string? ResolveCodexCliCommand(CodeAltaProviderDocument definition, string stateRootPath, CodexAppServerInstaller? codexInstaller)
+    {
+        if (Text(definition.Command) is { } named)
+        {
+            return CodexAppServerCommand.FromUserCommand(named)?.FileName;
+        }
+
+        if (codexInstaller is not null)
+        {
+            return codexInstaller.Installed?.Executable;
+        }
+
+        using var owned = new CodexAppServerInstaller(GetCodexCliCacheRoot(stateRootPath));
+        return owned.Installed?.Executable;
+    }
+
+    internal static string? ResolveCodexCliOnPath() => CodexAccountUsage.ResolveCli(command: null);
+
     private static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+}
+
+/// <summary>
+/// Long-lived reader for <see cref="ConfiguredProviderUsage"/> that reuses one <see cref="CodexAppServerInstaller"/>
+/// so concurrent reads share the in-process download gate and never leak installer resources.
+/// </summary>
+public sealed class ConfiguredProviderUsageReader : IDisposable
+{
+    private readonly string _stateRootPath;
+    private readonly CodexAppServerInstaller _codexInstaller;
+    private readonly Func<string?> _resolveCodexCliOnPath;
+
+    /// <summary>Creates a reader rooted at the global state folder of CodeAlta.</summary>
+    /// <param name="stateRootPath">The global state root that holds provider credentials and caches.</param>
+    /// <exception cref="ArgumentException"><paramref name="stateRootPath"/> is null or blank.</exception>
+    public ConfiguredProviderUsageReader(string stateRootPath)
+        : this(
+            stateRootPath,
+            new CodexAppServerInstaller(ConfiguredProviderUsage.GetCodexCliCacheRoot(ValidateStateRoot(stateRootPath))),
+            ConfiguredProviderUsage.ResolveCodexCliOnPath)
+    {
+    }
+
+    internal ConfiguredProviderUsageReader(string stateRootPath, CodexAppServerInstaller codexInstaller, Func<string?> resolveCodexCliOnPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stateRootPath);
+        ArgumentNullException.ThrowIfNull(codexInstaller);
+        ArgumentNullException.ThrowIfNull(resolveCodexCliOnPath);
+        _stateRootPath = stateRootPath;
+        _codexInstaller = codexInstaller;
+        _resolveCodexCliOnPath = resolveCodexCliOnPath;
+    }
+
+    /// <summary>
+    /// Returns whether reading the usage of <paramref name="definition"/> may need to download the pinned Codex app-server first.
+    /// </summary>
+    /// <param name="definition">The type-completed provider definition.</param>
+    /// <returns><see langword="true"/> when <paramref name="definition"/> is a direct Codex provider and neither <c>codex</c> on <c>PATH</c> nor the pinned cache is present.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="definition"/> is null.</exception>
+    public bool MayInstallTool(CodeAltaProviderDocument definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return string.Equals(definition.ProviderType, "codex", StringComparison.Ordinal)
+               && _codexInstaller.Installed is null
+               && _resolveCodexCliOnPath() is null;
+    }
+
+    /// <summary>Asks the provider of a definition for the usage of its subscription, resolving vault secrets when provided.</summary>
+    /// <param name="definition">The type-completed provider definition.</param>
+    /// <param name="httpClient">The client that sends the requests of the providers that are asked over HTTP.</param>
+    /// <param name="secretIssued">Callback invoked when a secret is resolved, or <see langword="null"/>.</param>
+    /// <param name="boundSecrets">Session-bound secret source, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <returns>The usage reading.</returns>
+    public Task<AgentSubscriptionUsageReading> ReadAsync(
+        CodeAltaProviderDocument definition,
+        HttpClient httpClient,
+        Action<string>? secretIssued,
+        CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets,
+        CancellationToken cancellationToken)
+        => ConfiguredProviderUsage.ReadAsync(
+            definition,
+            _stateRootPath,
+            httpClient,
+            secretIssued,
+            boundSecrets,
+            _codexInstaller,
+            _resolveCodexCliOnPath,
+            readCodexUsage: null,
+            cancellationToken);
+
+    /// <inheritdoc />
+    public void Dispose() => _codexInstaller.Dispose();
+
+    private static string ValidateStateRoot(string stateRootPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(stateRootPath);
+        return stateRootPath;
+    }
 }

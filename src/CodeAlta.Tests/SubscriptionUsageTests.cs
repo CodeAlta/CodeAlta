@@ -1,10 +1,16 @@
+using System.Formats.Tar;
+using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Claude;
 using CodeAlta.Agent.Copilot;
 using CodeAlta.Agent.OpenAI.Codex;
+using CodeAlta.Catalog;
+using CodeAlta.CodexAppServer;
+using CodeAlta.Hosting;
 
 namespace CodeAlta.Tests;
 
@@ -459,6 +465,197 @@ public sealed class SubscriptionUsageTests
         Assert.IsFalse(AntigravityCli.IsAcpServer("agy", ["--print", "hello"]));
         Assert.IsFalse(AntigravityCli.IsAcpServer("C:\\agents\\agy_acp_server.exe", []));
         Assert.IsFalse(AntigravityCli.IsAcpServer("npx", ["--yes", "@github/copilot", "--acp"]));
+    }
+
+    [TestMethod]
+    public async Task DirectCodexUsage_InstallsPinnedCodexAppServerAutomatically_WhenCodexIsNotOnPath()
+    {
+        using var temp = new TempDirectory();
+        await SaveDirectCodexCredentialAsync(temp.Path, "codex", "someone@example.test");
+        var archive = CreatePinnedCodexArchive(CodexPinnedRelease.Version, "test-target");
+        var package = new CodexAppServerPackage("test-target", archive.Length, Convert.ToHexStringLower(SHA256.HashData(archive)));
+        var handler = new FakePackageHandler(archive);
+        using var installer = new CodexAppServerInstaller(ConfiguredProviderUsage.GetCodexCliCacheRoot(temp.Path), handler, package);
+        using var reader = new ConfiguredProviderUsageReader(temp.Path, installer, static () => null);
+        using var http = new HttpClient(new FakePackageHandler([]));
+
+        var definition = new CodeAltaProviderDocument { ProviderKey = "codex", ProviderType = "codex", CodexHome = "~/codex-work" };
+        Assert.IsTrue(reader.MayInstallTool(definition), "Before installation, direct Codex without PATH CLI needs a download.");
+
+        var calls = new List<(string? Account, string? Home, string? Command)>();
+        var expectedUsage = new AgentSubscriptionUsageReading(
+            AgentSubscriptionUsageReading.Ok,
+            new AgentSubscriptionUsage("pro", [new AgentSubscriptionLimit("codex:primary", UsedPercent: 12, WindowMinutes: 300)], Now));
+
+        var first = await ConfiguredProviderUsage.ReadAsync(
+            definition,
+            temp.Path,
+            http,
+            secretIssued: null,
+            boundSecrets: null,
+            installer,
+            resolveCodexCliOnPath: static () => null,
+            readCodexUsage: (account, home, _, command) =>
+            {
+                calls.Add((account, home, command));
+                return Task.FromResult(expectedUsage);
+            },
+            CancellationToken.None);
+
+        Assert.AreEqual(AgentSubscriptionUsageReading.Ok, first.Status);
+        Assert.AreEqual(1, handler.Requests, "The pinned Codex app-server is downloaded automatically on first use.");
+        Assert.IsNotNull(installer.Installed);
+        Assert.IsFalse(reader.MayInstallTool(definition), "Once installed in the shared cache, no further download is needed.");
+        Assert.HasCount(1, calls);
+        Assert.AreEqual(("someone@example.test", "~/codex-work", installer.Installed!.Executable), calls[0]);
+
+        // A second read reuses the cached pinned installation without downloading again.
+        var second = await ConfiguredProviderUsage.ReadAsync(
+            definition,
+            temp.Path,
+            http,
+            secretIssued: null,
+            boundSecrets: null,
+            installer,
+            resolveCodexCliOnPath: static () => null,
+            readCodexUsage: (account, home, _, command) =>
+            {
+                calls.Add((account, home, command));
+                return Task.FromResult(expectedUsage);
+            },
+            CancellationToken.None);
+
+        Assert.AreEqual(AgentSubscriptionUsageReading.Ok, second.Status);
+        Assert.AreEqual(1, handler.Requests);
+        Assert.HasCount(2, calls);
+        Assert.AreEqual(installer.Installed.Executable, calls[1].Command);
+    }
+
+    [TestMethod]
+    public async Task DirectCodexUsage_UsesCodexOnPath_WithoutDownloadingPinnedPackage()
+    {
+        using var temp = new TempDirectory();
+        await SaveDirectCodexCredentialAsync(temp.Path, "codex", "someone@example.test");
+        var archive = CreatePinnedCodexArchive(CodexPinnedRelease.Version, "test-target");
+        var package = new CodexAppServerPackage("test-target", archive.Length, Convert.ToHexStringLower(SHA256.HashData(archive)));
+        var handler = new FakePackageHandler(archive);
+        using var installer = new CodexAppServerInstaller(ConfiguredProviderUsage.GetCodexCliCacheRoot(temp.Path), handler, package);
+        var pathCli = Path.Combine(temp.Path, OperatingSystem.IsWindows() ? "codex.exe" : "codex");
+        using var reader = new ConfiguredProviderUsageReader(temp.Path, installer, () => pathCli);
+        using var http = new HttpClient(new FakePackageHandler([]));
+
+        var definition = new CodeAltaProviderDocument { ProviderKey = "codex", ProviderType = "codex" };
+        Assert.IsFalse(reader.MayInstallTool(definition), "When codex is on PATH, no pinned download is needed.");
+
+        string? invokedCommand = null;
+        var reading = await ConfiguredProviderUsage.ReadAsync(
+            definition,
+            temp.Path,
+            http,
+            secretIssued: null,
+            boundSecrets: null,
+            installer,
+            resolveCodexCliOnPath: () => pathCli,
+            readCodexUsage: (_, _, _, command) =>
+            {
+                invokedCommand = command;
+                return Task.FromResult(AgentSubscriptionUsageReading.ToolNotSignedIn);
+            },
+            CancellationToken.None);
+
+        Assert.AreEqual(AgentSubscriptionUsageReading.ToolSignedOut, reading.Status);
+        Assert.AreEqual(pathCli, invokedCommand);
+        Assert.AreEqual(0, handler.Requests, "A user-installed codex on PATH avoids downloading the pinned package.");
+    }
+
+    [TestMethod]
+    public async Task DirectCodexUsage_HandlesUnsupportedPlatformOfflineAndSignedOutWithoutSpuriousDownloads()
+    {
+        using var temp = new TempDirectory();
+        var archive = CreatePinnedCodexArchive(CodexPinnedRelease.Version, "test-target");
+        var package = new CodexAppServerPackage("test-target", archive.Length, Convert.ToHexStringLower(SHA256.HashData(archive)));
+        var offlineHandler = new FakePackageHandler(archive) { Offline = true };
+        using var offlineInstaller = new CodexAppServerInstaller(ConfiguredProviderUsage.GetCodexCliCacheRoot(temp.Path), offlineHandler, package);
+        using var unsupportedInstaller = new CodexAppServerInstaller(ConfiguredProviderUsage.GetCodexCliCacheRoot(temp.Path), offlineHandler, package: null);
+        using var http = new HttpClient(new FakePackageHandler([]));
+        var definition = new CodeAltaProviderDocument { ProviderKey = "codex", ProviderType = "codex" };
+
+        // Signed out: never downloads.
+        var signedOut = await ConfiguredProviderUsage.ReadAsync(
+            definition, temp.Path, http, null, null, offlineInstaller, static () => null, null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.SignedOut, signedOut.Status);
+        Assert.AreEqual(0, offlineHandler.Requests);
+
+        await SaveDirectCodexCredentialAsync(temp.Path, "codex", "someone@example.test");
+
+        // Unsupported platform without PATH CLI reports ToolMissing.
+        var unsupported = await ConfiguredProviderUsage.ReadAsync(
+            definition, temp.Path, http, null, null, unsupportedInstaller, static () => null, null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.ToolMissing, unsupported.Status);
+
+        // Network failure during automatic install surfaces as InvalidOperationException rather than ToolMissing.
+        var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            ConfiguredProviderUsage.ReadAsync(
+                definition, temp.Path, http, null, null, offlineInstaller, static () => null, null, CancellationToken.None));
+        Assert.IsInstanceOfType<CodexInstallException>(error.InnerException);
+    }
+
+    private static ValueTask SaveDirectCodexCredentialAsync(string stateRoot, string providerKey, string email)
+        => new FileOpenAICodexSubscriptionCredentialStore(stateRoot).SaveAsync(
+            providerKey,
+            new OpenAICodexSubscriptionCredential
+            {
+                ClientId = "app_test_client",
+                Subject = "user-1",
+                Email = email,
+                AccessToken = "access-token",
+            },
+            CancellationToken.None);
+
+    private static byte[] CreatePinnedCodexArchive(string version, string target)
+    {
+        using var stream = new MemoryStream();
+        using (var gzip = new GZipStream(stream, CompressionLevel.Fastest, leaveOpen: true))
+        using (var tar = new TarWriter(gzip))
+        {
+            void Add(string name, string content, UnixFileMode mode)
+            {
+                var entry = new PaxTarEntry(TarEntryType.RegularFile, name)
+                {
+                    DataStream = new MemoryStream(Encoding.UTF8.GetBytes(content)),
+                    Mode = mode,
+                };
+                tar.WriteEntry(entry);
+            }
+
+            const UnixFileMode executable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+            Add("bin/codex-app-server", "#!/bin/sh\necho codex\n", executable);
+            Add("codex-path/rg", "#!/bin/sh\n", executable);
+            Add("codex-package.json", $$"""{"layoutVersion":1,"version":"{{version}}","target":"{{target}}","variant":"codex-app-server","entrypoint":"bin/codex-app-server","resourcesDir":"codex-resources","pathDir":"codex-path"}""",
+                UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        return stream.ToArray();
+    }
+
+    private sealed class FakePackageHandler(byte[] archive) : HttpMessageHandler
+    {
+        private int _requests;
+
+        public bool Offline { get; init; }
+
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            if (Offline)
+            {
+                throw new HttpRequestException("No route to host.");
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(archive) });
+        }
     }
 
     private sealed class TempDirectory : IDisposable

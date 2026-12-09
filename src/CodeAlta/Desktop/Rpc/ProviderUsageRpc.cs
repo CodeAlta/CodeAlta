@@ -30,9 +30,11 @@ internal sealed class ProviderUsageService : IDisposable
 
     private const int MaximumTextLength = 64;
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan InstallReadTimeout = TimeSpan.FromMinutes(10);
     private readonly ProviderUsageOperations? _operations;
     private readonly string? _epoch;
     private readonly HttpClient? _http;
+    private readonly ConfiguredProviderUsageReader? _reader;
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
 
     /// <summary>Creates an unavailable service for launches without an owned host.</summary>
@@ -70,11 +72,15 @@ internal sealed class ProviderUsageService : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(stateRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(epoch);
         var http = _http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        var reader = _reader = new ConfiguredProviderUsageReader(stateRoot);
         _operations = new(
             // The providers of a built-in plugin whose usage is read too (Codex CLI, the Antigravity CLI) are sections of their own type.
             () => [.. store.LoadGlobalProviderDefinitions(includeDisabled: true),
                 .. store.LoadGlobalExternalProviders().Select(ConfiguredProviderUsage.DescribePluginProvider).OfType<CodeAltaProviderDocument>()],
-            (definition, cancellationToken) => ConfiguredProviderUsage.ReadAsync(definition, stateRoot, http, secretIssued, boundSecrets, cancellationToken));
+            (definition, cancellationToken) => reader.ReadAsync(definition, http, secretIssued, boundSecrets, cancellationToken))
+        {
+            MayInstallTool = reader.MayInstallTool,
+        };
         _epoch = epoch;
     }
 
@@ -100,7 +106,7 @@ internal sealed class ProviderUsageService : IDisposable
 
             ProviderUsageResponse response;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(ReadTimeout);
+            timeout.CancelAfter(_operations.MayInstallTool?.Invoke(definition) == true ? InstallReadTimeout : ReadTimeout);
             try
             {
                 response = Project(key!, await _operations.Read(definition, timeout.Token).ConfigureAwait(false), ToolOf(definition.ProviderType));
@@ -115,7 +121,7 @@ internal sealed class ProviderUsageService : IDisposable
                 response = Empty("failed", key, supported: true);
             }
 
-            (entry.Response, entry.At) = (response, now);
+            (entry.Response, entry.At) = (response, _operations.Now());
             return response;
         }
         finally
@@ -125,7 +131,11 @@ internal sealed class ProviderUsageService : IDisposable
     }
 
     /// <inheritdoc />
-    public void Dispose() => _http?.Dispose();
+    public void Dispose()
+    {
+        _reader?.Dispose();
+        _http?.Dispose();
+    }
 
     internal static ProviderUsageResponse Project(string key, AgentSubscriptionUsageReading reading, string? tool = null)
     {
@@ -234,6 +244,9 @@ internal sealed record ProviderUsageOperations(
 {
     /// <summary>Gets the clock that ages the answers that are kept.</summary>
     public Func<DateTimeOffset> Now { get; init; } = static () => DateTimeOffset.UtcNow;
+
+    /// <summary>Gets whether reading a provider's usage may need to download its pinned CLI first.</summary>
+    public Func<CodeAltaProviderDocument, bool>? MayInstallTool { get; init; }
 }
 
 /// <summary>Asks for the usage of one provider. <c>Refresh</c> asks the provider again instead of giving the answer of the last minute.</summary>
