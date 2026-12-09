@@ -30,7 +30,7 @@ public sealed class RealProfileHistoryHarness
         var catalog = new FileSystemSessionJournalCatalog(layout);
         await using var harness = await StoreHarness.CreateAsync(TimeZoneInfo.Local);
         var engine = new StatisticsEngine(harness.Store, catalog, new StatisticsEngineOptions { StartDelay = TimeSpan.Zero });
-        var process = Process.GetCurrentProcess();
+        using var process = Process.GetCurrentProcess();
         var before = GC.GetTotalAllocatedBytes();
         var timer = Stopwatch.StartNew();
         var status = new List<StatisticsStatus>();

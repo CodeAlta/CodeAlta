@@ -47,7 +47,7 @@ public sealed partial class McpRuntimeServiceTests
         }
 
         // The servers of the sessions end with the plugin: none is left running.
-        AssertExited(StartedProcesses(starts));
+        await AssertExitedAsync(StartedProcesses(starts));
     }
 
     [TestMethod]
@@ -79,7 +79,7 @@ public sealed partial class McpRuntimeServiceTests
             Assert.IsEmpty(disabled.AdditionalTools);
             var diagnostics = await disabled.TemporaryPromptContributions.Single().Content(CreatePromptContext(project.Path, "session"), CancellationToken.None);
             StringAssert.Contains(diagnostics, "MCP server 'tiny' is disabled by policy.");
-            AssertExited([session]);
+            await AssertExitedAsync([session]);
 
             // Turned on again, the next run starts it again, and its calls use it.
             WriteProjectPolicy(project.Path, "[plugins.mcp]\nenabled = true\n");
@@ -110,7 +110,7 @@ public sealed partial class McpRuntimeServiceTests
             using (var process = Process.GetProcessById(session))
             {
                 process.Kill(entireProcessTree: true);
-                Assert.IsTrue(process.WaitForExit(TestTime.Seconds(30)));
+                await process.WaitForExitAsync().WithinAsync(TestTime.Seconds(30));
             }
 
             // The connection sees its process end; until it does, a run is offered the tools it listed, and starts nothing.
@@ -202,7 +202,7 @@ public sealed partial class McpRuntimeServiceTests
             // Nothing keeps it: the listing's server ended with the listing, as the activation's did.
             var processes = StartedProcesses(starts);
             Assert.HasCount(2, processes);
-            AssertExited(processes);
+            await AssertExitedAsync(processes);
         }
         finally
         {
@@ -259,7 +259,7 @@ public sealed partial class McpRuntimeServiceTests
             await plugin.DisposeAsync();
         }
 
-        AssertExited(StartedProcesses(starts));
+        await AssertExitedAsync(StartedProcesses(starts));
     }
 
     private static async Task ActivateTinyAsync(McpPlugin plugin, string projectPath, string? sessionId)
@@ -324,16 +324,14 @@ public sealed partial class McpRuntimeServiceTests
         public ValueTask<PluginIdentity> GetProjectIdentityAsync(string projectPath, CancellationToken cancellationToken) => ValueTask.FromResult(identity);
     }
 
-    private static void AssertExited(IEnumerable<int> processes)
+    private static async Task AssertExitedAsync(IEnumerable<int> processes)
     {
         foreach (var id in processes)
         {
-            Process process;
-            try { process = Process.GetProcessById(id); }
-            catch (ArgumentException) { continue; }
+            if (!Process.TryGetProcessById(id, out Process? process)) continue;
             using (process)
             {
-                Assert.IsTrue(process.WaitForExit(TestTime.Seconds(30)), $"The MCP server process {id} is still running.");
+                await process.WaitForExitAsync().WithinAsync(TestTime.Seconds(30));
             }
         }
     }

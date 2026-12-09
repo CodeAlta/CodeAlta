@@ -96,15 +96,11 @@ public sealed class ReviewBeforeCommitRuntimeTests
     {
         try
         {
-            var start = new ProcessStartInfo("git") { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
+            var start = new ProcessStartInfo("git", arguments) { WorkingDirectory = folder, StandardInputHandle = nullHandle, StandardOutputHandle = nullHandle, StandardErrorHandle = nullHandle, InheritedHandles = [] };
             start.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
             start.Environment["GIT_CONFIG_GLOBAL"] = Path.Combine(folder, "..", "no-global-config");
-            using var process = Process.Start(start)!;
-            process.StandardOutput.ReadToEnd();
-            process.StandardError.ReadToEnd();
-            process.WaitForExit();
-            return process.ExitCode == 0;
+            return Process.Run(start).ExitCode == 0;
         }
         catch (System.ComponentModel.Win32Exception)
         {

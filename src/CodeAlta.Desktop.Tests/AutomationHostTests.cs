@@ -222,8 +222,30 @@ public sealed class AutomationHostTests
         await using var fixture = await Fixture.CreateAsync();
         var input = Input("Track an issue") with { Triggers = [new("issue", 0, 1, [], [], null, "updated", "trusted", null, null)] };
 
-        Assert.AreEqual(("refused", "An issue trigger starts when an issue is opened."), Outcome(await fixture.Rpc.SaveAsync(new(Epoch, input, null), default)));
+        Assert.AreEqual(("refused", "An issue trigger starts when an issue is opened or labeled."), Outcome(await fixture.Rpc.SaveAsync(new(Epoch, input, null), default)));
         Assert.AreEqual(0, fixture.Service.Snapshot.Entries.Count);
+    }
+
+    [TestMethod]
+    public async Task Rpc_SavesAndReadsBackLabeledTriggers_AndRefusesBlankLabel()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var missing = Input("Missing label") with { Triggers = [new("issue", 0, 1, [], [], null, "labeled", "trusted", null, null)] };
+        Assert.AreEqual(("refused", "A labeled trigger names the label to watch."), Outcome(await fixture.Rpc.SaveAsync(new(Epoch, missing, null), default)));
+
+        var input = Input("Watch labels") with
+        {
+            Triggers =
+            [
+                new("issue", 0, 1, [], [], null, "labeled", "trusted", null, null) { Label = " create-plan " },
+                new("pull_request", 0, 1, [], [], null, "labeled", "anyone", null, null) { Label = "review" },
+            ],
+        };
+        var saved = await fixture.Rpc.SaveAsync(new(Epoch, input, null), default);
+        Assert.AreEqual("ok", saved.Status, saved.Message);
+        var item = (await fixture.Rpc.RefreshAsync(new(Epoch), default)).Items.Single();
+        Assert.AreEqual(("issue", "labeled", "create-plan", "trusted"), (item.Triggers[0].Type, item.Triggers[0].Event, item.Triggers[0].Label, item.Triggers[0].Authors));
+        Assert.AreEqual(("pull_request", "labeled", "review", "anyone"), (item.Triggers[1].Type, item.Triggers[1].Event, item.Triggers[1].Label, item.Triggers[1].Authors));
     }
 
     [TestMethod]
@@ -378,6 +400,26 @@ public sealed class AutomationHostTests
         }
 
         Assert.AreEqual(1, fixture.Service.Snapshot.Entries.Count, "A refused command writes nothing.");
+
+        // A script declaring `event` as a required object is accepted at creation time with a labeled trigger.
+        var scriptDir = Directory.CreateDirectory(Path.Combine(fixture.Project.ProjectPath, ".alta", "scripts")).FullName;
+        File.WriteAllText(Path.Combine(scriptDir, "dispatch-workflow.js"), """
+            export const meta = {
+              name: "dispatch-workflow",
+              params: { workflow: { type: "string" }, event: { type: "object" } },
+            };
+            return { workflow: args.workflow, number: args.event.number };
+            """);
+        var labeled = await fixture.One("alta.automation.created", "automation", "create", "--name", "Plan on label", "--trigger", "issue@labeled:create-plan",
+            "--script", "dispatch-workflow", "--script-args", """{"workflow":"feature-plan"}""", "--script-mode", "direct");
+        var labeledDef = fixture.Service.Snapshot.Find(Text(labeled, "id")!)!.Definition;
+        Assert.AreEqual(("dispatch-workflow", "direct", "labeled", "create-plan"),
+            (labeledDef.Script, labeledDef.ScriptMode, labeledDef.Triggers.Single().Event, labeledDef.Triggers.Single().Label));
+
+        var textOnly = await fixture.Run(["automation", "create", "--name", "Scheduled dispatch", "--trigger", "daily@09:00",
+            "--script", "dispatch-workflow", "--script-args", """{"workflow":"feature-plan"}""", "--script-mode", "direct"]);
+        Assert.AreEqual(AltaExitCodes.Usage, textOnly.Code, textOnly.Text);
+        StringAssert.Contains(textOnly.Text, "automation.scriptRefused");
     }
 
     [TestMethod]
@@ -888,7 +930,8 @@ public sealed class AutomationHostTests
         foreach (var text in new[]
                  {
                      "daily@09:00", "daily@09:00,17:30", "hourly@15", "hourly@0/6", "weekly@mon,thu@08:30", "weekly@sun@00:00,12:00", "cron@0 9 * * 1-5",
-                     "issue@opened", "issue@opened+anyone", "pull_request@opened", "pull_request@updated", "pull_request@updated+anyone",
+                     "issue@opened", "issue@opened+anyone", "issue@labeled:create-plan", "issue@labeled:create Plan", "issue@labeled:type:bug+anyone",
+                     "pull_request@opened", "pull_request@updated", "pull_request@updated+anyone", "pull_request@labeled:review", "pull_request@labeled:review+anyone",
                  })
         {
             Assert.IsTrue(AutomationTriggerText.TryParse(text, out var trigger, out var problem), text + ": " + problem);
@@ -900,16 +943,24 @@ public sealed class AutomationHostTests
                  {
                      (" Daily@17:30, 9:00 ", "daily@09:00,17:30"), ("hourly@5/1", "hourly@5"), ("weekly@Thu,mon,thu@8:30", "weekly@mon,thu@08:30"),
                      ("cron@ 0   9 * * 1-5 ", "cron@0 9 * * 1-5"), ("issue", "issue@opened"), ("pr@updated", "pull_request@updated"), ("PR@opened+ANYONE", "pull_request@opened+anyone"),
+                     ("pr@labeled:review", "pull_request@labeled:review"),
+                     ("""{ type = "issue", event = "labeled", label = "create-plan" }""", "issue@labeled:create-plan"),
                  })
         {
             Assert.IsTrue(AutomationTriggerText.TryParse(loose, out var trigger, out var problem), loose + ": " + problem);
             Assert.AreEqual(strict, AutomationTriggerText.Format(trigger!));
         }
 
+        // A label ending in +anyone round-trips losslessly as an inline table.
+        var tricky = """{ type = "issue", event = "labeled", label = "foo+anyone" }""";
+        Assert.IsTrue(AutomationTriggerText.TryParse(tricky, out var trickyTrigger, out var trickyProblem), trickyProblem);
+        Assert.AreEqual(tricky, AutomationTriggerText.Format(trickyTrigger!));
+
         foreach (var wrong in new[]
                  {
                      "", "sometimes", "daily", "daily@25:00", "daily@noon", "hourly@60", "hourly@x", "hourly@1/2/3", "hourly@0/13", "weekly@mon", "weekly@funday@09:00",
-                     "weekly@mon@", "cron@* * *", "cron@61 * * * *", "issue@closed", "issue@updated", "pull_request@merged",
+                     "weekly@mon@", "cron@* * *", "cron@61 * * * *", "issue@closed", "issue@updated", "issue@labeled", "issue@labeled:", "issue@opened:bug",
+                     "pull_request@merged", "pull_request@labeled", "pull_request@updated:review",
                  })
         {
             Assert.IsFalse(AutomationTriggerText.TryParse(wrong, out var trigger, out var problem), wrong);

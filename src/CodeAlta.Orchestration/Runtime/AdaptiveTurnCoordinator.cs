@@ -840,10 +840,7 @@ internal sealed partial class AdaptiveTurnCoordinator
     // The output of a git command, or null when it failed, took too long or git is not there.
     private static async Task<string?> GitAsync(string folder, IReadOnlyDictionary<string, string>? environment, CancellationToken cancellationToken, params string[] arguments)
     {
-        var start = new ProcessStartInfo("git") { WorkingDirectory = folder };
-        start.ArgumentList.Add("-c");
-        start.ArgumentList.Add("core.quotepath=false");
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo("git", ["-c", "core.quotepath=false", .. arguments]) { WorkingDirectory = folder };
         foreach (var (name, value) in environment ?? new Dictionary<string, string>()) start.Environment[name] = value;
         ProcessRunResult run;
         try

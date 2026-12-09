@@ -839,11 +839,18 @@ internal sealed partial class AutomationService : IAsyncDisposable
     /// with <c>waits</c> does; for a pooled automation (<see cref="IAutomationClaims.IsPooled"/>) the event is claimed at the
     /// server first, so that one another machine took is seen without running, and one that could not be claimed now waits.
     /// </summary>
-    internal async Task<EventStart> TriggerEventAsync(AutomationEntry entry, string trigger, string? detail, string prompt, string eventKey, AutomationTrigger source,
+    internal Task<EventStart> TriggerEventAsync(AutomationEntry entry, string trigger, string? detail, string prompt, string eventKey, AutomationTrigger source,
         AutomationReplyTarget? reply, CancellationToken cancellationToken)
+        => TriggerEventAsync(entry, trigger, detail, prompt, eventKey, source, reply, null, cancellationToken);
+
+    /// <summary>
+    /// Starts the run of an event that can wait, with the structured event JSON for scripts declaring an <c>event</c> parameter.
+    /// </summary>
+    internal async Task<EventStart> TriggerEventAsync(AutomationEntry entry, string trigger, string? detail, string prompt, string eventKey, AutomationTrigger source,
+        AutomationReplyTarget? reply, string? eventJson, CancellationToken cancellationToken)
     {
         if (_claims is not { } claims || !claims.IsPooled(entry.Id))
-            return Trigger(entry, trigger, detail, prompt, waits: true, reply: reply) ? EventStart.Started : EventStart.Held;
+            return Trigger(entry, trigger, detail, prompt, waits: true, reply: reply, eventJson: eventJson) ? EventStart.Started : EventStart.Held;
         lock (_gate)
         {
             if (_closed || IsBusy(entry)) return EventStart.Held;
@@ -857,7 +864,7 @@ internal sealed partial class AutomationService : IAsyncDisposable
         try { claimed = await claims.ClaimEventAsync(entry.Id, occurrence, NewRunId(), _time.GetUtcNow(), cancellationToken).ConfigureAwait(false); }
         catch (Exception exception) when (exception is not OutOfMemoryException && exception is not OperationCanceledException) { return EventStart.Held; }
         if (claimed.Outcome != AutomationPoolClaim.Granted) return claimed.Outcome == AutomationPoolClaim.Taken ? EventStart.Taken : EventStart.Held;
-        if (Trigger(entry, trigger, detail, prompt, waits: true, occurrence, reply, null, null, claimedRunId: claimed.RunId)) return EventStart.Started;
+        if (Trigger(entry, trigger, detail, prompt, waits: true, occurrence, reply, eventJson, null, claimedRunId: claimed.RunId)) return EventStart.Started;
         // Busy or paused meanwhile: the claim is kept for this run, which claims the event again at the next look.
         claims.Hold(claimed.RunId);
         return EventStart.Held;
@@ -921,7 +928,8 @@ internal sealed partial class AutomationService : IAsyncDisposable
         try
         {
             // A try is a dry run: the tools its autonomy allows are fakes.
-            start = await _runner.StartAsync(entry, run.Id, prompt, detail, trigger == TryTrigger, eventJson, cancellationToken).ConfigureAwait(false);
+            start = await _runner.StartAsync(entry, run.Id, prompt, detail, trigger == TryTrigger, eventJson, cancellationToken,
+                preferTextForUntypedEvent: trigger is "issue" or "pull_request" or "jira").ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {

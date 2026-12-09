@@ -24,6 +24,10 @@ internal sealed class DesktopAltaAutomations(AutomationService automations, Proj
     private const string CommandDenied = "This host has the user review the commands of its sessions: a session cannot create or enable an automation that runs a command. The user creates it in the Automations tab.";
 
     /// <inheritdoc />
+    public bool CanSupplyScriptEventObject(string trigger)
+        => AutomationTriggerText.TryParse(trigger, out var parsed, out _) && parsed is { IsEvent: true } or { IsSource: true };
+
+    /// <inheritdoc />
     public IReadOnlyList<AltaAutomation> List() => [.. automations.Snapshot.Entries.Select(Automation)];
 
     /// <inheritdoc />
@@ -169,7 +173,8 @@ internal sealed class DesktopAltaAutomations(AutomationService automations, Proj
 /// <summary>
 /// A trigger on one line, as the <c>alta automation</c> commands show and take it: <c>daily@09:00,17:30</c>,
 /// <c>hourly@15</c>, <c>hourly@15/2</c>, <c>weekly@mon,thu@08:30</c>, <c>cron@0 9 * * 1-5</c>, <c>issue@opened</c>,
-/// <c>pull_request@updated</c>, the last two with <c>+anyone</c> for items of any author, <c>jira@created</c>, <c>jira@updated</c>,
+/// <c>issue@labeled:bug</c>, <c>pull_request@updated</c>, <c>pull_request@labeled:review</c>, the repository ones with
+/// <c>+anyone</c> for items of any author, <c>jira@created</c>, <c>jira@updated</c>,
 /// <c>command@gh run watch 123 --exit-status</c>. What follows <c>command@</c> is the command, whatever it holds;
 /// the folder a command trigger names is not part of this form.
 /// </summary>
@@ -190,7 +195,10 @@ internal static class AutomationTriggerText
             _ when trigger is { IsSource: true, Settings.Count: 0 } => trigger.Source + (trigger.On.Count > 0 ? "@" + string.Join(',', trigger.On) : string.Empty),
             // A trigger of another tool or of a source has settings of its own: the inline table of a configuration file.
             _ when trigger.IsIntegration || trigger.IsSource => AutomationConfig.Format(trigger),
-            _ => trigger.KindName + "@" + trigger.Event + (trigger.Authors == AutomationAuthors.Anyone ? "+anyone" : string.Empty),
+            // A label ending in +anyone would collide with the author suffix: keep it lossless as a table.
+            _ when trigger.Label is { } special && special.EndsWith("+anyone", StringComparison.OrdinalIgnoreCase) => AutomationConfig.Format(trigger),
+            _ => trigger.KindName + "@" + trigger.Event + (trigger.Label is { } label ? ":" + label : string.Empty)
+                + (trigger.Authors == AutomationAuthors.Anyone ? "+anyone" : string.Empty),
         };
     }
 
@@ -281,9 +289,17 @@ internal static class AutomationTriggerText
                 break;
             default:
                 var anyone = rest.EndsWith("+anyone", StringComparison.OrdinalIgnoreCase);
-                var @event = (anyone ? rest[..^"+anyone".Length] : rest).Trim().ToLowerInvariant();
+                var raw = (anyone ? rest[..^"+anyone".Length] : rest).Trim();
+                var colon = kind is AutomationTriggerKind.Issue or AutomationTriggerKind.PullRequest ? raw.IndexOf(':') : -1;
+                var @event = (colon < 0 ? raw : raw[..colon]).Trim().ToLowerInvariant();
+                var label = colon < 0 ? null : raw[(colon + 1)..].Trim() is { Length: > 0 } named ? named : null;
                 if (kind == AutomationTriggerKind.Jira) @event = @event is "" or "opened" ? "created" : @event;
-                trigger = new(kind) { Event = @event.Length == 0 ? "opened" : @event, Authors = anyone ? AutomationAuthors.Anyone : AutomationAuthors.Trusted };
+                trigger = new(kind)
+                {
+                    Event = @event.Length == 0 ? "opened" : @event,
+                    Label = label,
+                    Authors = anyone ? AutomationAuthors.Anyone : AutomationAuthors.Trusted,
+                };
                 break;
         }
 

@@ -330,7 +330,7 @@ public static class AntigravityAccountUsage
         }
 
         var workingDirectory = usageHome ?? (string.IsNullOrWhiteSpace(home) ? Environment.CurrentDirectory : home);
-        var start = new ProcessStartInfo(executable)
+        var start = new ProcessStartInfo(executable, ["--print", "/usage", "--output-format", "json"])
         {
             WorkingDirectory = workingDirectory,
         };
@@ -352,11 +352,6 @@ public static class AntigravityAccountUsage
         {
             start.Environment["HOME"] = usageHome;
             start.Environment["USERPROFILE"] = usageHome;
-        }
-
-        foreach (var argument in (string[])["--print", "/usage", "--output-format", "json"])
-        {
-            start.ArgumentList.Add(argument);
         }
 
         var promptedForSignIn = false;

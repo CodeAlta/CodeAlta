@@ -290,9 +290,8 @@ public sealed class ScratchpadStartupCleanupTests
         File.SetLastWriteTimeUtc(source, old);
         Directory.CreateDirectory(fixture.Scratchpad);
         var copy = Path.Combine(fixture.Scratchpad, "copied.md");
-        using var process = Process.Start(new ProcessStartInfo("cp", ["-p", source, copy]) { UseShellExecute = false })!;
-        await process.WaitForExitAsync().WithinAsync(TestTime.Seconds(10));
-        Assert.AreEqual(0, process.ExitCode);
+        ProcessExitStatus copied = await Process.RunAsync(new ProcessStartInfo("cp", ["-p", source, copy]) { InheritedHandles = [] }).WithinAsync(TestTime.Seconds(10));
+        Assert.AreEqual(0, copied.ExitCode);
         Assert.IsTrue(File.GetLastWriteTimeUtc(copy) < DateTime.UtcNow - StorageSettings.ScratchpadMaxAge);
 
         var cleanup = new ScratchpadStartupCleanup(fixture.Profile, fixture.Guard);
@@ -308,9 +307,9 @@ public sealed class ScratchpadStartupCleanupTests
         RequireUnix();
         using var fixture = new Fixture(false);
         fixture.Write("scratchpad/note.md", "remove");
-        using var process = Process.Start(new ProcessStartInfo("true") { UseShellExecute = false })!;
-        var processId = process.Id;
-        await process.WaitForExitAsync().WithinAsync(TestTime.Seconds(10));
+        using Process process = Process.Start(new ProcessStartInfo("true") { InheritedHandles = [] })!;
+        int processId = process.Id;
+        _ = await process.WaitForExitStatusAsync().WithinAsync(TestTime.Seconds(10));
         fixture.Write("dev/alta.lock", processId.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
         var cleanup = fixture.Cleanup();
@@ -1167,15 +1166,30 @@ public sealed class ScratchpadStartupCleanupTests
     // Runs a tool to its end; returns null when it succeeded, else what it wrote on its error output.
     private static string? RunTool(string tool, params string[] arguments)
     {
-        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(tool, arguments) { RedirectStandardError = true })!;
-        var error = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(TestTime.Seconds(10)))
+        var timeout = TestTime.Seconds(10);
+        var clock = Stopwatch.StartNew();
+        using Process process = Process.Start(new ProcessStartInfo(tool, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [] })!;
+        string error;
+        try
+        {
+            error = process.ReadAllText(timeout).StandardError;
+        }
+        catch (TimeoutException)
         {
             process.Kill(entireProcessTree: true);
-            process.WaitForExit();
-            Assert.Fail($"{tool} did not end.");
+            _ = process.WaitForExitStatus();
+            throw new AssertFailedException($"{tool} did not end.");
         }
-        return process.ExitCode == 0 ? null : $"{tool} exited with {process.ExitCode}: {error.GetAwaiter().GetResult().Trim()}";
+
+        var remaining = timeout - clock.Elapsed;
+        if (!process.TryWaitForExitStatus(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, out ProcessExitStatus? status))
+        {
+            process.Kill(entireProcessTree: true);
+            _ = process.WaitForExitStatus();
+            throw new AssertFailedException($"{tool} did not end.");
+        }
+
+        return status.ExitCode == 0 ? null : $"{tool} exited with {status.ExitCode}: {error.Trim()}";
     }
 
     [TestMethod]

@@ -576,10 +576,8 @@ internal sealed class ProjectGitService
     /// <exception cref="OperationCanceledException">Canceled; the process and its children were stopped.</exception>
     internal static async Task<GitOutput?> RunGitAsync(string workTree, IReadOnlyList<string> arguments, int maximumBytes, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo("git") { WorkingDirectory = workTree };
         // Paths are printed as they are, and a file name never starts a pager or an editor.
-        foreach (var argument in (ReadOnlySpan<string>)["-C", workTree, "-c", "core.quotepath=off", "--no-pager"]) start.ArgumentList.Add(argument);
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo("git", ["-C", workTree, "-c", "core.quotepath=off", "--no-pager", .. arguments]) { WorkingDirectory = workTree };
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
         start.Environment["GIT_OPTIONAL_LOCKS"] = "0"; // Never take the index lock for a display.
         start.Environment["LC_ALL"] = "C";

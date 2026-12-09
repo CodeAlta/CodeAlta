@@ -97,15 +97,10 @@ public sealed class AttachedDocumentConverter
     /// <summary>The command that converts <paramref name="source"/> to the Markdown file <paramref name="destination"/>.</summary>
     internal static ProcessStartInfo CreateStartInfo(string dotnet, string source, string destination)
     {
-        var start = new ProcessStartInfo
+        var start = new ProcessStartInfo(dotnet, ["dnx", $"{PackageId}@{PackageVersion}", "--yes", "--", source, "--quiet", "--output", destination])
         {
-            FileName = dotnet,
             WorkingDirectory = Path.GetDirectoryName(source) ?? Environment.CurrentDirectory,
         };
-        foreach (var argument in new[] { "dnx", $"{PackageId}@{PackageVersion}", "--yes", "--", source, "--quiet", "--output", destination })
-        {
-            start.ArgumentList.Add(argument);
-        }
 
         start.Environment["DOTNET_NOLOGO"] = "1";
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";

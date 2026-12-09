@@ -225,6 +225,9 @@ internal sealed record AutomationScriptRun(string RunId, string Script)
     /// <summary>Gets what started the run, as a JSON object; null for none.</summary>
     public string? EventJson { get; init; }
 
+    /// <summary>Whether untyped event parameters keep receiving text.</summary>
+    public bool PreferTextForUntypedEvent { get; init; }
+
     /// <summary>Gets the project it runs in; null for a chat.</summary>
     public string? ProjectId { get; init; }
 
@@ -282,8 +285,10 @@ internal interface IAutomationRunner
     /// <param name="dryRun">Whether the run is a try.</param>
     /// <param name="eventJson">The event as a JSON object, the <c>event</c> argument of a script that declares one; null for the text of the prompt.</param>
     /// <param name="cancellationToken">Cancels the preparation of the run.</param>
+    /// <param name="preferTextForUntypedEvent">Whether scripts with untyped event parameters keep receiving text.</param>
     /// <returns>The session and its completion, or why the run did not start.</returns>
-    Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken)
+    Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
+        bool preferTextForUntypedEvent = false)
         => StartAsync(entry, runId, prompt, detail, dryRun, cancellationToken);
 }
 
@@ -440,7 +445,8 @@ internal sealed class AutomationRunner : IAutomationRunner
         => StartAsync(entry, runId, prompt, detail, dryRun, null, cancellationToken);
 
     /// <inheritdoc />
-    public async Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken)
+    public async Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
+        bool preferTextForUntypedEvent = false)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
@@ -476,7 +482,7 @@ internal sealed class AutomationRunner : IAutomationRunner
                 var run = new AutomationScriptRun(runId, definition.Script!)
                 {
                     ArgumentsJson = definition.ScriptArguments, EventText = prompt, EventJson = eventJson, ProjectId = project?.Id, ProjectPath = project?.ProjectPath,
-                    Spaces = inSpace, Sandbox = definition.Sandbox, Write = definition.ScriptAccess == AutomationDefinition.WriteAccess, Environment = identity.Environment,
+                    PreferTextForUntypedEvent = preferTextForUntypedEvent, Spaces = inSpace, Sandbox = definition.Sandbox, Write = definition.ScriptAccess == AutomationDefinition.WriteAccess, Environment = identity.Environment,
                 };
                 return new AutomationStart(null, null, RunScriptAsync(unattended, run));
             }
@@ -485,7 +491,7 @@ internal sealed class AutomationRunner : IAutomationRunner
             {
                 // What started the automation (an issue, the output of a command) is the `event` argument of a script that
                 // declares it. A script of yours or a sample runs only in a space that has it.
-                if (CodeModeScriptRunPrompt.Build(_host.CodeModeScripts, scriptName, definition.ScriptArguments, prompt, eventJson, project?.ProjectPath, inSpace, out var problem) is not { } scriptPrompt)
+                if (CodeModeScriptRunPrompt.Build(_host.CodeModeScripts, scriptName, definition.ScriptArguments, prompt, eventJson, project?.ProjectPath, inSpace, preferTextForUntypedEvent, out var problem) is not { } scriptPrompt)
                     return Refuse(problem!);
                 prompt = scriptPrompt;
             }

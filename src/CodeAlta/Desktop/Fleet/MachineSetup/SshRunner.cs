@@ -223,8 +223,7 @@ internal sealed class OpenSshRunner : ISshRunner
         // -N: no command; the forward only. ExitOnForwardFailure: a port taken meanwhile ends ssh, and the wait below sees it.
         arguments.RemoveAt(arguments.Count - 1);
         arguments.InsertRange(0, ["-N", "-o", "ExitOnForwardFailure=yes", "-L", $"127.0.0.1:{localPort}:127.0.0.1:{remotePort}"]);
-        var start = new ProcessStartInfo(_ssh) { CreateNoWindow = true };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(_ssh, arguments) { CreateNoWindow = true };
         // What ssh prints goes nowhere, and its input stays open: its errors alone say why a forward did not open.
         var child = ChildProcess.Start(start, ChildProcessStreams.Input | ChildProcessStreams.Error, ChildProcessStreams.Output);
         ForwardStarted?.Invoke(child.Process);
@@ -249,9 +248,12 @@ internal sealed class OpenSshRunner : ISshRunner
             }
         }
 
+        var closed = 0;
         void Close()
         {
+            if (Interlocked.Exchange(ref closed, 1) != 0) return;
             child.Kill();
+            child.Process.WaitForExitStatus();
             child.Dispose();
         }
 
@@ -461,8 +463,7 @@ internal sealed class OpenSshRunner : ISshRunner
 
     private async Task<SshResult> RunProcessAsync(IReadOnlyList<string> arguments, Stream input, Action<string>? onOutput, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(_ssh) { StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(_ssh, arguments) { StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         // An ssh that ends before it read everything (it could not connect) says why with its exit code and its error.
         var run = await ProcessRunner.RunAsync(start, Timeout.InfiniteTimeSpan,
             async (standardInput, token) =>

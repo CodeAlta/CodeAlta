@@ -470,32 +470,39 @@ public sealed class GitPluginTests
             {
                 using var process = new Process
                 {
-                    StartInfo = new ProcessStartInfo
+                    StartInfo = new ProcessStartInfo("git", arguments)
                     {
-                        FileName = "git",
                         WorkingDirectory = workingDirectory,
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
-                        UseShellExecute = false,
+                        InheritedHandles = [],
                     },
                 };
-                foreach (var argument in arguments)
-                {
-                    process.StartInfo.ArgumentList.Add(argument);
-                }
-
+                var timeout = TestTime.Seconds(10);
+                var clock = Stopwatch.StartNew();
                 process.Start();
-                if (!process.WaitForExit(TestTime.MillisecondsInt(10_000)))
+                string stdout, stderr;
+                try
+                {
+                    (stdout, stderr) = process.ReadAllText(timeout);
+                }
+                catch (TimeoutException)
                 {
                     TryKill(process);
                     error = "git timed out.";
                     return false;
                 }
 
-                var stdout = process.StandardOutput.ReadToEnd();
-                var stderr = process.StandardError.ReadToEnd();
+                var remaining = timeout - clock.Elapsed;
+                if (!process.TryWaitForExitStatus(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, out var status))
+                {
+                    TryKill(process);
+                    error = "git timed out.";
+                    return false;
+                }
+
                 error = string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim();
-                return process.ExitCode == 0;
+                return status.ExitCode == 0;
             }
             catch (Exception ex)
             {
@@ -508,10 +515,8 @@ public sealed class GitPluginTests
         {
             try
             {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
+                process.Kill(entireProcessTree: true);
+                process.WaitForExitStatus();
             }
             catch
             {

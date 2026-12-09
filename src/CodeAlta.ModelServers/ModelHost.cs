@@ -771,8 +771,8 @@ public sealed partial class ModelHost : IAsyncDisposable
 
             if (OperatingSystem.IsWindows())
             {
-                using var process = Process.GetProcessById(processId);
-                return process.MainModule?.FileName;
+                if (!Process.TryGetProcessById(processId, out Process? process)) return null;
+                using (process) return process.MainModule?.FileName;
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.ComponentModel.Win32Exception)

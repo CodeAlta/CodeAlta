@@ -1129,12 +1129,9 @@ public sealed class BuildOutputCleanerTests
 
         private static bool Run(string file, params string[] arguments)
         {
-            var start = new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
-            using var process = System.Diagnostics.Process.Start(start)!;
-            process.StandardOutput.ReadToEnd();
-            process.StandardError.ReadToEnd();
-            return process.WaitForExit(TestTime.MillisecondsInt(120_000)) && process.ExitCode == 0;
+            // Only the exit code matters: the outputs go nowhere, and no unread pipe can block the tool.
+            System.Diagnostics.ProcessExitStatus status = System.Diagnostics.Process.Run(file, arguments, silent: true, timeout: TestTime.Seconds(120));
+            return !status.Canceled && status.ExitCode == 0;
         }
     }
 

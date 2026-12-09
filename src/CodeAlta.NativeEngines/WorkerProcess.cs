@@ -106,7 +106,11 @@ public sealed class WorkerProcess : IWorkerProcess
     }
 
     /// <inheritdoc />
-    public void Kill() => _process.Kill();
+    public void Kill()
+    {
+        _process.Kill();
+        _process.Process.WaitForExitStatus();
+    }
 
     /// <inheritdoc />
     public void Dispose() => _process.Dispose();

@@ -858,12 +858,13 @@ public sealed class MobileSessionsTests
         var directory = Path.Combine(Path.GetTempPath(), "alta-mobile-stale-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         System.Diagnostics.Process? other = null;
+        using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
         try
         {
             // A command of every system that waits about 30 seconds: Windows has no `sleep` without Git's usr/bin on its PATH.
             other = System.Diagnostics.Process.Start(OperatingSystem.IsWindows()
-                ? new System.Diagnostics.ProcessStartInfo("ping", "-n 31 127.0.0.1") { UseShellExecute = false, RedirectStandardOutput = true }
-                : new System.Diagnostics.ProcessStartInfo("sleep", "30") { UseShellExecute = false })!;
+                ? new System.Diagnostics.ProcessStartInfo("ping", ["-n", "31", "127.0.0.1"]) { StandardOutputHandle = nullHandle, InheritedHandles = [] }
+                : new System.Diagnostics.ProcessStartInfo("sleep", ["30"]) { InheritedHandles = [] })!;
             string Write(string name)
             {
                 var path = Path.Combine(directory, name);
@@ -892,7 +893,8 @@ public sealed class MobileSessionsTests
         {
             if (other is not null)
             {
-                if (!other.HasExited) other.Kill();
+                other.Kill();
+                other.WaitForExitStatus();
                 other.Dispose();
             }
 
@@ -902,9 +904,9 @@ public sealed class MobileSessionsTests
         static int ExitedProcessId()
         {
             using var ended = System.Diagnostics.Process.Start(OperatingSystem.IsWindows()
-                ? new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c exit 0") { UseShellExecute = false }
-                : new System.Diagnostics.ProcessStartInfo("true") { UseShellExecute = false })!;
-            ended.WaitForExit();
+                ? new System.Diagnostics.ProcessStartInfo("cmd.exe", ["/c", "exit", "0"]) { InheritedHandles = [] }
+                : new System.Diagnostics.ProcessStartInfo("true") { InheritedHandles = [] })!;
+            ended.WaitForExitStatus();
             return ended.Id;
         }
     }

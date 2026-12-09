@@ -7,6 +7,9 @@ namespace CodeAlta.LiveTool;
 /// </summary>
 public interface IAltaAutomations
 {
+    /// <summary>Whether the trigger can give a script a structured event.</summary>
+    bool CanSupplyScriptEventObject(string trigger) => false;
+
     /// <summary>Lists the automations, by name.</summary>
     /// <returns>The automations as their configuration files define them now.</returns>
     IReadOnlyList<AltaAutomation> List();
@@ -111,8 +114,9 @@ public sealed record AltaWaitingRun(string RunId, string AutomationId, string? N
 /// <param name="Agent">The agent prompt it asks for; null for the default one.</param>
 /// <param name="Triggers">
 /// Its triggers, such as <c>daily@09:00</c>, <c>hourly@15</c>, <c>weekly@mon,thu@08:30</c>, <c>cron@0 9 * * 1-5</c>,
-/// <c>issue@opened</c> or <c>pull_request@updated</c>, the last two with <c>+anyone</c> when they run for every
-/// author, or <c>command@&lt;command line&gt;</c> for a command it keeps running. None: it is run by hand.
+/// <c>issue@opened</c>, <c>issue@labeled:bug</c>, <c>pull_request@updated</c> or <c>pull_request@labeled:review</c>,
+/// the repository ones with <c>+anyone</c> when they run for every author, or <c>command@&lt;command line&gt;</c> for a
+/// command it keeps running. None: it is run by hand.
 /// </param>
 /// <param name="Problem">Why it cannot run as defined; null when it can.</param>
 /// <param name="NextRunAt">When a schedule of it is next due; null without one, when disabled or while the automations are paused.</param>

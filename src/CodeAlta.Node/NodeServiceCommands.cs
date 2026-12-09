@@ -162,10 +162,16 @@ internal sealed class NodeServiceCommands(TextWriter output, TextWriter error, F
             await output.WriteLineAsync($"Stopping the node of this profile (PID {processId}) at once: it does not listen, so it cannot be asked.").ConfigureAwait(false);
             try
             {
-                using var process = System.Diagnostics.Process.GetProcessById(processId);
-                process.Kill();
+                if (System.Diagnostics.Process.TryGetProcessById(processId, out System.Diagnostics.Process? process))
+                {
+                    using (process)
+                    {
+                        process.Kill();
+                        await process.WaitForExitAsync(Stop).ConfigureAwait(false);
+                    }
+                }
             }
-            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
             }
         }

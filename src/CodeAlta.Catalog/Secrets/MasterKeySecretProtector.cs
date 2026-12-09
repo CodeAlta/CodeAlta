@@ -278,8 +278,7 @@ public sealed class CommandSecretKeyStore : ISecretKeyStore
 
     private static (int Exit, string Output, string Error) Run(string command, IReadOnlyList<string> arguments, string? input)
     {
-        var start = new ProcessStartInfo(command);
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(command, arguments);
         var run = ProcessRunner.Run(start, Timeout, input);
         return run.Status switch
         {

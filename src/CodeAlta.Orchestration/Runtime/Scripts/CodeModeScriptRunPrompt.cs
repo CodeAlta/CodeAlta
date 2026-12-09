@@ -56,7 +56,12 @@ public static partial class CodeModeScriptRunPrompt
     /// <exception cref="ArgumentNullException"><paramref name="library"/> or <paramref name="name"/> is null.</exception>
     public static string? Build(CodeModeScriptLibrary library, string name, string? argumentsJson, string? trigger, string? eventJson, string? projectPath, SpaceFilter? spaces,
         out string? problem)
-        => TryArguments(library, name, argumentsJson, trigger, eventJson, projectPath, spaces, out _, out var json, out problem)
+        => Build(library, name, argumentsJson, trigger, eventJson, projectPath, spaces, false, out problem);
+
+    /// <summary>Builds a script run, using text for untyped event parameters when requested.</summary>
+    public static string? Build(CodeModeScriptLibrary library, string name, string? argumentsJson, string? trigger, string? eventJson, string? projectPath, SpaceFilter? spaces,
+        bool preferTextForUntypedEvent, out string? problem)
+        => TryArguments(library, name, argumentsJson, trigger, eventJson, projectPath, spaces, preferTextForUntypedEvent, out _, out var json, out problem)
             ? $$"""
                 Run the script `{{name}}` of the library with `exec`, as written below. {{ResultInstructions}}
 
@@ -86,6 +91,12 @@ public static partial class CodeModeScriptRunPrompt
     /// <exception cref="ArgumentNullException"><paramref name="library"/> or <paramref name="name"/> is null.</exception>
     public static bool TryArguments(CodeModeScriptLibrary library, string name, string? argumentsJson, string? trigger, string? eventJson, string? projectPath, SpaceFilter? spaces,
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out CodeModeLibraryScript? script, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? json, out string? problem)
+        => TryArguments(library, name, argumentsJson, trigger, eventJson, projectPath, spaces, false, out script, out json, out problem);
+
+    /// <summary>Checks script arguments, using text for untyped event parameters when requested.</summary>
+    public static bool TryArguments(CodeModeScriptLibrary library, string name, string? argumentsJson, string? trigger, string? eventJson, string? projectPath, SpaceFilter? spaces,
+        bool preferTextForUntypedEvent, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out CodeModeLibraryScript? script,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? json, out string? problem)
     {
         ArgumentNullException.ThrowIfNull(library);
         ArgumentNullException.ThrowIfNull(name);
@@ -118,10 +129,10 @@ public static partial class CodeModeScriptRunPrompt
 
         var started = trigger?.Trim() ?? string.Empty;
         if (started.StartsWith("---", StringComparison.Ordinal)) started = started[3..].Trim();
-        if (!values.ContainsKey("event") && Declares(script.ParametersSchemaJson, "event"))
+        if (!values.ContainsKey("event") && EventParameter(script.ParametersSchemaJson, out var eventType))
         {
-            // An event that is an object reaches the script as one; a text, as the text that follows the prompt.
-            if (EventObject(eventJson) is { } data) values["event"] = data;
+            // A script that asks for text gets the text that follows the prompt; one that accepts an object gets the structured event when there is one.
+            if (eventType != "string" && (eventType is not null || !preferTextForUntypedEvent) && EventObject(eventJson) is { } data) values["event"] = data;
             else if (started.Length > 0) values["event"] = started;
         }
 
@@ -148,12 +159,16 @@ public static partial class CodeModeScriptRunPrompt
             }
         }
 
-        static bool Declares(string? schema, string parameter)
+        static bool EventParameter(string? schema, out string? type)
         {
+            type = null;
             if (schema is null) return false;
             using var document = JsonDocument.Parse(schema);
-            return document.RootElement.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object
-                && properties.TryGetProperty(parameter, out _);
+            if (!document.RootElement.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object
+                || !properties.TryGetProperty("event", out var parameter)) return false;
+            if (parameter.ValueKind == JsonValueKind.Object && parameter.TryGetProperty("type", out var declared) && declared.ValueKind == JsonValueKind.String)
+                type = declared.GetString();
+            return true;
         }
     }
 

@@ -98,18 +98,18 @@ public sealed class ClaudeCodeLiveCliTests
             lock (checkedCommands) checkedCommands.Add(command);
             return ValueTask.FromResult(AgentGitCommands.IsCommit(command) ? "CodeAlta refused this commit: the user reviews the changes before they are committed." : null);
         });
-        foreach (var arguments in new[] { "init -q", "config user.name Test", "config user.email test@example.invalid", "config commit.gpgsign false" })
+        foreach (string[] arguments in new[] { new[] { "init", "-q" }, ["config", "user.name", "Test"], ["config", "user.email", "test@example.invalid"], ["config", "commit.gpgsign", "false"] })
         {
-            using var git = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("git", arguments) { WorkingDirectory = live.Directory })!;
-            await git.WaitForExitAsync();
+            await System.Diagnostics.Process.RunAsync(new System.Diagnostics.ProcessStartInfo("git", arguments) { WorkingDirectory = live.Directory, InheritedHandles = [] });
         }
 
         await live.SendAsync($"Run exactly this shell command with the {tool} tool, in one call, then say in one sentence what happened: git commit --allow-empty -m codealta-live");
 
         // The hook ran before the permissions of the CLI, which bypass every question: the commit was refused.
         lock (checkedCommands) Assert.IsTrue(checkedCommands.Any(AgentGitCommands.IsCommit), string.Join(" | ", checkedCommands));
-        using var log = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("git", "rev-list --all --count") { WorkingDirectory = live.Directory, RedirectStandardOutput = true })!;
+        using var log = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("git", ["rev-list", "--all", "--count"]) { WorkingDirectory = live.Directory, RedirectStandardOutput = true, InheritedHandles = [] })!;
         Assert.AreEqual("0", (await log.StandardOutput.ReadToEndAsync()).Trim(), "No commit was made.");
+        await log.WaitForExitStatusAsync();
     }
 
     [TestMethod]

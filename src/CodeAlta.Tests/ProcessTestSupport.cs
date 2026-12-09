@@ -11,9 +11,9 @@ internal static class ProcessTestSupport
     /// <returns>How the shell starts, without a window.</returns>
     public static ProcessStartInfo Shell(string windows, string unix)
     {
-        var start = new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh") { CreateNoWindow = true };
-        foreach (var argument in OperatingSystem.IsWindows() ? (ReadOnlySpan<string>)["/d", "/c", windows] : ["-c", unix]) start.ArgumentList.Add(argument);
-        return start;
+        return OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("cmd.exe", ["/d", "/c", windows]) { CreateNoWindow = true }
+            : new ProcessStartInfo("/bin/sh", ["-c", unix]) { CreateNoWindow = true };
     }
 
     /// <summary>Counts the handles (Windows) or the file descriptors (elsewhere) this process holds.</summary>

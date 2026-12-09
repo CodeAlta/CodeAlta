@@ -1435,11 +1435,12 @@ public sealed class BrowserPlugin : PluginBase
             IReadOnlyList<string> arguments = choice.Browser.Engine == BrowserEngine.Firefox
                 ? ["-profile", folder, "-no-remote"]
                 : [$"--user-data-dir={folder}", "--no-first-run", "--no-default-browser-check"];
-            CodeAlta.Browser.Launch.BrowserProcess.Start(choice.Browser.ExecutablePath, arguments, temporaryProfile: null).Release();
+            // The browser is the user's from here: nothing of it is read, and it holds no handle of the host.
+            CodeAlta.Core.Processes.ProcessLauncher.Start(new System.Diagnostics.ProcessStartInfo(choice.Browser.ExecutablePath, arguments) { CreateNoWindow = true });
         }
-        catch (CodeAlta.Browser.Launch.BrowserLaunchException exception)
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return Task.FromResult(View(error: exception.Message));
+            return Task.FromResult(View(error: $"{choice.Browser.ExecutablePath} could not be started: {exception.Message}"));
         }
 
         return Task.FromResult(View(notice: $"{choice.Browser.Name} opened the profile {name}: sign in there, then close it. Sessions that browse in persistent:{name} keep those sign-ins."));

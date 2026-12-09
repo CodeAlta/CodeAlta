@@ -342,7 +342,7 @@ public sealed class CodeAltaSingleInstanceGuardProcessTests
         private readonly string _nonce = Guid.NewGuid().ToString("N");
         private readonly Stopwatch _startup = new();
         private readonly string _root;
-        private Task? _exit;
+        private Task<ProcessExitStatus>? _exit;
         private Task<string>? _stdout;
         private Task<string>? _stderr;
         private Task? _inputOperation;
@@ -357,20 +357,6 @@ public sealed class CodeAltaSingleInstanceGuardProcessTests
         {
             _root = root;
             _scenarioToken = scenarioToken;
-            var start = new ProcessStartInfo(apphost)
-            {
-                WorkingDirectory = root,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            // Child-only environment edits; no HOME replacement or global mutation. Avoid ordinary
-            // managed startup-hook/profiler injection; this is not a sandbox for an unaudited executable.
-            foreach (var key in new[] { "DOTNET_STARTUP_HOOKS", "DOTNET_ADDITIONAL_DEPS", "DOTNET_SHARED_STORE", "CORECLR_ENABLE_PROFILING", "COR_ENABLE_PROFILING" })
-                start.Environment.Remove(key);
-            start.Environment["DOTNET_EnableDiagnostics"] = "0";
             var arguments = new List<string>
             {
                 "--task-root", root, "--lock-path", Path.Combine(root, "alta.lock"),
@@ -392,7 +378,20 @@ public sealed class CodeAltaSingleInstanceGuardProcessTests
                 case "missing-root": arguments[1] = Path.Combine(root, "missing"); arguments[3] = Path.Combine(arguments[1], "alta.lock"); break;
                 default: throw new AssertFailedException("Unknown invalid-argument row.");
             }
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
+            var start = new ProcessStartInfo(apphost, arguments)
+            {
+                WorkingDirectory = root,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                InheritedHandles = [],
+            };
+            // Child-only environment edits; no HOME replacement or global mutation. Avoid ordinary
+            // managed startup-hook/profiler injection; this is not a sandbox for an unaudited executable.
+            foreach (var key in new[] { "DOTNET_STARTUP_HOOKS", "DOTNET_ADDITIONAL_DEPS", "DOTNET_SHARED_STORE", "CORECLR_ENABLE_PROFILING", "COR_ENABLE_PROFILING" })
+                start.Environment.Remove(key);
+            start.Environment["DOTNET_EnableDiagnostics"] = "0";
             _process = new Process { StartInfo = start };
         }
 
@@ -401,11 +400,11 @@ public sealed class CodeAltaSingleInstanceGuardProcessTests
             _scenarioToken.ThrowIfCancellationRequested();
             _startAttempted = true;
             _startup.Start();
-            _started = _process.Start();
-            if (!_started) throw new InvalidOperationException("Helper did not start.");
+            _process.Start();
+            _started = true;
             _stdout = Track(ReadOutputAsync(_process.StandardOutput, protocol: true));
             _stderr = Track(ReadOutputAsync(_process.StandardError, protocol: false));
-            _exit = Track(_process.WaitForExitAsync());
+            _exit = Track(_process.WaitForExitStatusAsync());
             _ownedPid = _process.Id; // Never obtain termination identity from a lock file or wire PID.
             // A synchronous OS launch cannot be preempted. Fail on a slow return rather than hide
             // an outstanding native launch behind a detached Task.Run continuation.
@@ -457,9 +456,9 @@ public sealed class CodeAltaSingleInstanceGuardProcessTests
 
         public async Task ExpectExitAsync(int code)
         {
-            await ObserveAsync(_exit!);
+            ProcessExitStatus status = await ObserveAsync(_exit!);
             await ObserveAsync(Task.WhenAll(_stdout!, _stderr!));
-            Assert.AreEqual(code, _process.ExitCode, await ErrorAsync());
+            Assert.AreEqual(code, status.ExitCode, await ErrorAsync());
             if (code is 0 or 10)
             {
                 Assert.AreEqual("", await ErrorAsync(), "Successful protocol must not conceal helper errors.");
@@ -568,7 +567,7 @@ public sealed class CodeAltaSingleInstanceGuardProcessTests
             Attempt(() => _ownedPid ??= _process.Id);
             Attempt(() => _stdout ??= Track(ReadOutputAsync(_process.StandardOutput, protocol: true)));
             Attempt(() => _stderr ??= Track(ReadOutputAsync(_process.StandardError, protocol: false)));
-            Attempt(() => _exit ??= Track(_process.WaitForExitAsync()));
+            Attempt(() => _exit ??= Track(_process.WaitForExitStatusAsync()));
             try
             {
                 // Never race a second StreamWriter operation with an outstanding original write.
@@ -588,7 +587,7 @@ public sealed class CodeAltaSingleInstanceGuardProcessTests
 
             // Each obligation is independent: a broken stdin/reader must not prevent the owned kill/join.
             Attempt(CloseInput);
-            Attempt(() => { if (!_process.HasExited) _process.Kill(); });
+            Attempt(_process.Kill);
             var joinedOperations = Task.WhenAll(_operations.ToArray());
             try { await joinedOperations.WithinAsync(TestTime.Seconds(2), deadline.Token); }
             catch (Exception error)

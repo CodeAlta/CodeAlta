@@ -21,10 +21,10 @@ internal enum AutomationTriggerKind
     /// <summary>When a five-field cron expression matches the local time.</summary>
     Cron,
 
-    /// <summary>When an issue of the project's repository is opened.</summary>
+    /// <summary>When an issue of the project's repository is opened or labeled.</summary>
     Issue,
 
-    /// <summary>When a pull request of the project's repository is opened or receives commits.</summary>
+    /// <summary>When a pull request of the project's repository is opened, receives commits or is labeled.</summary>
     PullRequest,
 
     /// <summary>When an issue of the project's Jira is created or updated.</summary>
@@ -156,6 +156,9 @@ internal sealed record AutomationTrigger(AutomationTriggerKind Kind)
     /// <summary>The longest folder of a command kept.</summary>
     internal const int MaximumFolderLength = 1024;
 
+    /// <summary>The longest label watched by a labeled trigger.</summary>
+    internal const int MaximumLabelLength = 128;
+
     /// <summary>The name of <see cref="AutomationTriggerKind.Command"/> in a configuration file, and of the runs it starts.</summary>
     internal const string CommandKindName = "command";
 
@@ -178,10 +181,16 @@ internal sealed record AutomationTrigger(AutomationTriggerKind Kind)
     public string? Expression { get; init; }
 
     /// <summary>
-    /// An event trigger: <c>opened</c>, or <c>updated</c> for a pull request that receives commits; <c>created</c> or
-    /// <c>updated</c> for an issue of Jira.
+    /// An event trigger: <c>opened</c> or <c>labeled</c>, or <c>updated</c> for a pull request that receives commits;
+    /// <c>created</c> or <c>updated</c> for an issue of Jira.
     /// </summary>
     public string Event { get; init; } = "opened";
+
+    /// <summary>
+    /// An issue or pull request trigger with <see cref="Event"/> set to <c>labeled</c>: the label whose addition starts
+    /// the automation, matched ignoring case; null for other events.
+    /// </summary>
+    public string? Label { get; init; }
 
     /// <summary>An event trigger: whose items start the automation.</summary>
     public AutomationAuthors Authors { get; init; }
@@ -281,7 +290,7 @@ internal sealed record AutomationTrigger(AutomationTriggerKind Kind)
     /// <summary>Whether the trigger can write the answer of a run back to its source.</summary>
     public bool CanReply => Kind is AutomationTriggerKind.JiraQuery or AutomationTriggerKind.Slack or AutomationTriggerKind.IncidentIo;
 
-    /// <summary>The events each integration trigger starts on, the default first.</summary>
+    /// <summary>The events each trigger starts on, the default first.</summary>
     internal static IReadOnlyList<string> Events(AutomationTriggerKind kind) => kind switch
     {
         AutomationTriggerKind.JiraVersion => ["released"],
@@ -290,7 +299,8 @@ internal sealed record AutomationTrigger(AutomationTriggerKind Kind)
         AutomationTriggerKind.IncidentIo => ["declared", "updated"],
         AutomationTriggerKind.Webhook => ["received"],
         AutomationTriggerKind.Jira => ["created", "updated"],
-        _ => ["opened", "updated"],
+        AutomationTriggerKind.Issue => ["opened", "labeled"],
+        _ => ["opened", "updated", "labeled"],
     };
 
     /// <summary>The secret references the trigger uses: its credentials.</summary>
@@ -341,7 +351,8 @@ internal sealed record AutomationTrigger(AutomationTriggerKind Kind)
         // What it watches, not how it signs in: a setting that names a secret is left out, as the token of Jira is.
         AutomationTriggerKind.Source => $"source:{Source}:{string.Join(',', On)}\t" + string.Join('\t', Settings.Values
             .Where(static pair => !IsSecretReference(pair.Value)).Select(static pair => pair.Key + "=" + pair.Value)),
-        _ => $"{KindName}:{Event}:{(Authors == AutomationAuthors.Anyone ? "anyone" : "trusted")}",
+        _ => $"{KindName}:{Event}:{(Authors == AutomationAuthors.Anyone ? "anyone" : "trusted")}"
+            + (Label is { } label ? ":" + Uri.EscapeDataString(label.ToLowerInvariant()) : string.Empty),
     };
 
     private static bool IsSecretReference(CodeAlta.Plugins.Abstractions.PluginTriggerValue value)

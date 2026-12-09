@@ -1202,23 +1202,13 @@ public sealed class GitWorktreeService
     private static async Task<GitRun> RunGitOnceAsync(string folder, IReadOnlyList<string> arguments, TimeSpan timeout, Action<string>? progress,
         IReadOnlyDictionary<string, string>? environment, string? input, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo("git")
+        var start = new ProcessStartInfo("git", ["-C", folder, "-c", "core.quotepath=off", "--no-pager", .. arguments])
         {
             WorkingDirectory = folder,
             StandardInputEncoding = input is null ? null : new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var argument in (ReadOnlySpan<string>)["-C", folder, "-c", "core.quotepath=off", "--no-pager"])
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
         start.Environment["LC_ALL"] = "C";
         // The folder decides the repository, not variables inherited from the process that started the host; nor do they

@@ -167,10 +167,10 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         Process? process = null;
         try
         {
-            process = Process.GetProcessById(run.ProcessId);
-            if (Math.Abs(process.StartTime.ToUniversalTime().Ticks - run.StartedTicks) > TimeSpan.FromSeconds(2).Ticks) { process.Dispose(); process = null; }
+            if (run.ProcessId > 0 && Process.TryGetProcessById(run.ProcessId, out process)
+                && Math.Abs(process.StartTime.ToUniversalTime().Ticks - run.StartedTicks) > TimeSpan.FromSeconds(2).Ticks) { process.Dispose(); process = null; }
         }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             process?.Dispose();
             process = null;
@@ -249,8 +249,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         var arguments = ServerArguments.CommandLine(definition, build.Build, Path.Combine(_folder, "keys"), presetPath, LogPath, _paths);
         _ = Key; // made before the server reads it
         var program = LlamaBuilds.ServerProgram(build);
-        var start = new ProcessStartInfo(program) { CreateNoWindow = true, WorkingDirectory = build.Folder };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(program, arguments) { CreateNoWindow = true, WorkingDirectory = build.Folder };
         // Only the server's own settings: no stray key, cache, token or options of the person's shell.
         foreach (var name in start.Environment.Keys.Where(static name => name.StartsWith("LLAMA_", StringComparison.OrdinalIgnoreCase)
                      || name.StartsWith("HF_", StringComparison.OrdinalIgnoreCase) || name is "HUGGINGFACE_HUB_CACHE" or "MODEL_ENDPOINT").ToList())

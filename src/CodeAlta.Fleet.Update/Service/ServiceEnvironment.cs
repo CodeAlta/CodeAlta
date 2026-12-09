@@ -143,8 +143,7 @@ public sealed class ServiceEnvironment
     /// <returns>How it ended.</returns>
     public static ServiceCommandResult RunProcess(string fileName, IReadOnlyList<string> arguments)
     {
-        var start = new ProcessStartInfo(fileName);
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(fileName, arguments);
         var run = ProcessRunner.Run(start, CommandTimeout);
         return run.Status switch
         {

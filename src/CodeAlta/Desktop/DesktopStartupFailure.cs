@@ -227,8 +227,8 @@ internal static class DesktopStartupFailure
         var first = text.ReplaceLineEndings("\n").Split('\n', 2)[0].Trim();
         var body = $"{first} The log is in {logs}.";
         var start = OperatingSystem.IsMacOS()
-            ? new ProcessStartInfo("osascript") { ArgumentList = { "-e", "on run argv", "-e", "display alert (item 1 of argv) message (item 2 of argv) as critical", "-e", "end run", "CodeAlta could not start", body } }
-            : new ProcessStartInfo("notify-send") { ArgumentList = { "--app-name=CodeAlta", "--urgency=critical", "CodeAlta could not start", body } };
+            ? new ProcessStartInfo("osascript", ["-e", "on run argv", "-e", "display alert (item 1 of argv) message (item 2 of argv) as critical", "-e", "end run", "CodeAlta could not start", body])
+            : new ProcessStartInfo("notify-send", ["--app-name=CodeAlta", "--urgency=critical", "CodeAlta could not start", body]);
         // Not installed, or the alert stays open too long: the log has it.
         ProcessRunner.Run(start, TimeSpan.FromSeconds(OperatingSystem.IsMacOS() ? 600 : 5));
     }

@@ -429,8 +429,7 @@ public sealed partial class HardwareProbe
     /// <returns>Its output, or null when it is missing, fails or does not answer in time.</returns>
     public static async Task<string?> RunProgramAsync(string fileName, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(fileName);
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(fileName, arguments);
         try
         {
             var run = await ProcessRunner.RunAsync(start, ToolTimeout, cancellationToken).ConfigureAwait(false);

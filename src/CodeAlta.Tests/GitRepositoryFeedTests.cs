@@ -217,6 +217,76 @@ public sealed class GitRepositoryFeedTests
     }
 
     [TestMethod]
+    public async Task Labels_AreParsedAcrossProviders_AndUpdatedSortOrdersIssuesByChange()
+    {
+        // GitHub issues & PRs: objects with "name", and sort=updated uses per_page=100.
+        var ghHandler = new StubHandler(path => path.Contains("/issues?", StringComparison.Ordinal)
+            ? Ok("""
+                [
+                  { "number": 10, "title": "Older labeled", "html_url": "https://github.com/org/repo/issues/10", "created_at": "2026-01-01T00:00:00Z", "user": { "login": "octo" },
+                    "author_association": "OWNER", "labels": [ { "name": "create-plan" }, { "name": "Create-Plan" }, { "name": "bug" } ] }
+                ]
+                """)
+            : Ok("""
+                [
+                  { "number": 12, "title": "Labeled PR", "html_url": "https://github.com/org/repo/pull/12", "created_at": "2026-02-01T00:00:00Z", "user": { "login": "octo" },
+                    "author_association": "MEMBER", "head": { "sha": "abc123" }, "labels": [ { "name": "review" } ] }
+                ]
+                """));
+        using (var feed = Feed(ghHandler, GitHub, null))
+        {
+            var issues = await feed.ReadAsync("C:/repo", GitFeedKind.Issues, GitFeedSort.Updated);
+            var pulls = await feed.ReadAsync("C:/repo", GitFeedKind.PullRequests, GitFeedSort.Updated);
+            CollectionAssert.AreEqual(new[] { "create-plan", "bug" }, issues.Items.Single().Labels.ToArray());
+            CollectionAssert.AreEqual(new[] { "review" }, pulls.Items.Single().Labels.ToArray());
+            Assert.AreEqual("/repos/org/repo/issues?state=open&sort=updated&direction=desc&per_page=100", ghHandler.Requests[0]);
+            Assert.AreEqual("/repos/org/repo/pulls?state=open&sort=updated&direction=desc&per_page=100", ghHandler.Requests[1]);
+        }
+
+        // GitLab issues & MRs: array of label strings, order_by=updated_at&per_page=100.
+        var glHandler = new StubHandler(path => path.Contains("/issues?", StringComparison.Ordinal)
+            ? Ok("""[ { "iid": 4, "title": "Crash", "web_url": "https://gitlab.com/group/sub/project/-/issues/4", "created_at": "2026-05-25T10:00:00Z", "author": { "id": 77, "username": "dev" }, "labels": ["create-plan", "priority"] } ]""")
+            : Ok("""[ { "iid": 5, "title": "Fix", "web_url": "https://gitlab.com/group/sub/project/-/merge_requests/5", "created_at": "2026-05-25T11:00:00Z", "sha": "def456", "author": { "id": 77, "username": "dev" }, "labels": ["review"] } ]"""));
+        using (var feed = Feed(glHandler, GitLab, null))
+        {
+            var issues = await feed.ReadAsync("C:/repo", GitFeedKind.Issues, GitFeedSort.Updated);
+            var mrs = await feed.ReadAsync("C:/repo", GitFeedKind.PullRequests, GitFeedSort.Updated);
+            CollectionAssert.AreEqual(new[] { "create-plan", "priority" }, issues.Items.Single().Labels.ToArray());
+            CollectionAssert.AreEqual(new[] { "review" }, mrs.Items.Single().Labels.ToArray());
+            Assert.AreEqual("/api/v4/projects/group/sub/project/issues?state=opened&order_by=updated_at&sort=desc&per_page=100", glHandler.Requests[0]);
+            Assert.AreEqual("/api/v4/projects/group/sub/project/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=100", glHandler.Requests[1]);
+        }
+
+        // Azure DevOps work items (System.Tags, ORDER BY System.ChangedDate DESC, WIQL order preserved) and PRs (active labels only).
+        var azHandler = new StubHandler(path => path switch
+        {
+            _ when path.Contains("/_apis/wit/wiql", StringComparison.Ordinal) => Ok("""{ "workItems": [ { "id": 40 }, { "id": 41 } ] }"""),
+            _ when path.Contains("/_apis/wit/workitems?ids=40,41", StringComparison.Ordinal) => Ok("""
+                { "value": [
+                  { "id": 41, "fields": { "System.Title": "Newer created", "System.CreatedDate": "2026-05-25T10:00:00Z", "System.Tags": "" } },
+                  { "id": 40, "fields": { "System.Title": "Older but recently tagged", "System.CreatedDate": "2026-05-20T10:00:00Z", "System.Tags": "create-plan; urgent; Create-Plan" } } ] }
+                """),
+            _ when path.Contains("/pullrequests?", StringComparison.Ordinal) => Ok("""
+                { "value": [ { "pullRequestId": 6, "title": "Change", "creationDate": "2026-05-25T12:00:00Z", "lastMergeSourceCommit": { "commitId": "0a1b" },
+                  "labels": [ { "name": "review", "active": true }, { "name": "removed", "active": false }, { "name": "docs" } ] } ] }
+                """),
+            _ => new HttpResponseMessage(HttpStatusCode.InternalServerError),
+        });
+        using (var feed = Feed(azHandler, Azure, null))
+        {
+            var items = await feed.ReadAsync("C:/repo", GitFeedKind.Issues, GitFeedSort.Updated);
+            var pulls = await feed.ReadAsync("C:/repo", GitFeedKind.PullRequests, GitFeedSort.Updated);
+            CollectionAssert.AreEqual(new[] { 40, 41 }, items.Items.Select(static item => item.Number).ToArray(), "Updated order follows WIQL ChangedDate DESC.");
+            CollectionAssert.AreEqual(new[] { "create-plan", "urgent" }, items.Items[0].Labels.ToArray());
+            CollectionAssert.AreEqual(Array.Empty<string>(), items.Items[1].Labels.ToArray());
+            StringAssert.Contains(azHandler.Bodies[0], "ORDER BY [System.ChangedDate] DESC");
+            Assert.AreEqual("/org/My Project/_apis/wit/wiql?$top=100&api-version=7.1", azHandler.Requests[0]);
+            StringAssert.Contains(azHandler.Requests[1], "System.Tags");
+            CollectionAssert.AreEqual(new[] { "review", "docs" }, pulls.Items.Single().Labels.ToArray(), "Inactive Azure PR labels are excluded.");
+        }
+    }
+
+    [TestMethod]
     public async Task Read_RejectsABlankFolder_AndStopsWhenCanceled()
     {
         using var feed = Feed(new StubHandler(_ => Ok("[]")), GitHub, null);

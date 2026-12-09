@@ -28,6 +28,7 @@ export const maximumNameLength = 120;
 export const maximumPromptLength = 32768;
 export const maximumCommandLength = 2048;
 export const maximumFolderLength = 1024;
+export const maximumLabelLength = 128;
 
 const typeLabels: Readonly<Record<TriggerType, MessageKey>> = {
   hourly: "Hourly", daily: "Daily", weekly: "Weekly", cron: "Cron", issue: "Issue", pull_request: "Pull request", jira: "Jira issue", command: "Command",
@@ -182,8 +183,18 @@ export function describeTrigger(trigger: AutomationTriggerItem, t: Translate, lo
       return t("{days} at {times}", { days: days.map(day => dayName(day, locale)).join(", "), times });
     }
     case "cron": return t("Cron {expression}", { expression: trigger.expression ?? "" });
-    case "issue": return t("When an issue is opened");
-    case "pull_request": return t(trigger.event === "updated" ? "When a pull request is updated" : "When a pull request is opened");
+    case "issue": {
+      const label = (trigger.label ?? "").trim();
+      return trigger.event === "labeled"
+        ? label ? t("When an issue is labeled “{label}”", { label }) : t("When an issue is labeled")
+        : t("When an issue is opened");
+    }
+    case "pull_request": {
+      const label = (trigger.label ?? "").trim();
+      return trigger.event === "labeled"
+        ? label ? t("When a pull request is labeled “{label}”", { label }) : t("When a pull request is labeled")
+        : t(trigger.event === "updated" ? "When a pull request is updated" : "When a pull request is opened");
+    }
     case "jira": return t(trigger.event === "updated" ? "When a Jira issue is updated" : "When a Jira issue is created");
     case "jira_version": return t("When a version of {project} is released", { project: trigger.integration?.jiraProject ?? "Jira" });
     case "jira_query": return t(trigger.event === "updated" ? "When an issue changes while it matches a Jira query" : "When an issue matches a Jira query");
@@ -373,6 +384,7 @@ export function formProblem(form: AutomationForm): MessageKey | null {
   }
   for (const trigger of form.triggers) {
     if (needsProject(trigger) && !form.projectId) return "A trigger on issues or pull requests needs a project.";
+    if ((trigger.type === "issue" || trigger.type === "pull_request") && trigger.event === "labeled" && !(trigger.label ?? "").trim()) return "Write the label to watch.";
     if ((trigger.type === "daily" || trigger.type === "weekly") && trigger.at.length === 0) return "Add a time to the trigger.";
     if (trigger.type === "weekly" && trigger.days.length === 0) return "Choose a day for the weekly trigger.";
     if (trigger.type === "cron" && !(trigger.expression ?? "").trim()) return "Write the cron expression.";
@@ -381,6 +393,7 @@ export function formProblem(form: AutomationForm): MessageKey | null {
   }
   if (form.runsOnTags && !form.storeInProject) {
     if (form.runsOnTags.length === 0) return "Choose the tags of the machines it runs on.";
+    if (form.triggers.some(trigger => trigger.event === "labeled")) return "Label triggers run on one machine. Choose a machine to run this automation.";
     if (form.triggers.some(trigger => !poolTakes(trigger.type))) return "Machines with tags take schedules, cron, issues, pull requests and Jira: remove the other triggers, or run it on one machine.";
   }
   // Kept with a project, a script that writes without a model names its sandbox: only your own configuration runs one without.
@@ -435,8 +448,13 @@ export function inputOf(form: AutomationForm): AutomationInput {
     autonomy: form.autonomy ? autonomyInput(form.autonomy) : null,
     // An automation that is run by hand misses nothing.
     catchUp: form.catchUp && form.triggers.length > 0,
-    triggers: form.triggers.map(trigger => ({ ...trigger, at: [...trigger.at].sort(), expression: trigger.type === "cron" ? (trigger.expression ?? "").trim() : null,
-      command: trigger.type === "command" ? (trigger.command ?? "").trim() : null, folder: trigger.type === "command" ? (trigger.folder ?? "").trim() || null : null })) };
+    triggers: form.triggers.map(trigger => {
+      const { label: rawLabel, ...rest } = trigger;
+      const label = (trigger.type === "issue" || trigger.type === "pull_request") && trigger.event === "labeled" ? (rawLabel ?? "").trim() : "";
+      return { ...rest, at: [...trigger.at].sort(), expression: trigger.type === "cron" ? (trigger.expression ?? "").trim() : null,
+        command: trigger.type === "command" ? (trigger.command ?? "").trim() : null, folder: trigger.type === "command" ? (trigger.folder ?? "").trim() || null : null,
+        ...(label ? { label } : {}) };
+    }) };
 }
 
 export type AutomationScope = "all" | "chats" | "projects";
@@ -458,9 +476,9 @@ export function isScriptArguments(text: string): boolean {
   }
 }
 
-/** The arguments a script is shown with in a form: the JSON of an object with its required parameters, empty ones. */
+/** The arguments a script is shown with in a form: the JSON of an object with its required parameters, empty ones, omitting the trigger-supplied `event`. */
 export function scriptArgumentsTemplate(parameters: readonly Readonly<{ name: string; type: string | null; required: boolean }>[]): string {
-  const required = parameters.filter(parameter => parameter.required);
+  const required = parameters.filter(parameter => parameter.required && parameter.name !== "event");
   if (required.length === 0) return "";
   const empty = (type: string | null): unknown => type === "string" ? "" : type === "number" || type === "integer" ? 0 : type === "boolean" ? false
     : type === "array" ? [] : type === "object" ? {} : null;

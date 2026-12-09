@@ -24,6 +24,9 @@ public sealed record UnattendedScriptRequest(string RunId, string Script)
     /// <summary>Gets what started the run as a JSON object, its <c>event</c> argument when it declares one.</summary>
     public string? EventJson { get; init; }
 
+    /// <summary>Gets whether a script with an untyped event parameter receives text.</summary>
+    public bool PreferTextForUntypedEvent { get; init; }
+
     /// <summary>Gets the project it runs in; null for none, in the home folder of the user.</summary>
     public string? ProjectId { get; init; }
 
@@ -135,7 +138,7 @@ public sealed class UnattendedScriptRunner
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!CodeModeScriptRunPrompt.TryArguments(_library, request.Script, request.ArgumentsJson, request.EventText, request.EventJson, request.ProjectPath, request.Spaces,
-                out _, out var json, out var problem))
+                request.PreferTextForUntypedEvent, out _, out var json, out var problem))
             return new(false, null, problem);
 
         var cwd = request.ProjectPath ?? System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);

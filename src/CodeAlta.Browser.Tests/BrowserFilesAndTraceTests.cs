@@ -144,8 +144,7 @@ public sealed class BrowserFilesAndTraceTests
             Directory.Delete(sub, recursive: true);
             if (OperatingSystem.IsWindows())
             {
-                using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{sub}\" \"{outside}\"") { CreateNoWindow = true, UseShellExecute = false })!;
-                await mklink.WaitForExitAsync();
+                await System.Diagnostics.Process.RunAsync(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{sub}\" \"{outside}\"") { CreateNoWindow = true, InheritedHandles = [] });
             }
             else
             {
@@ -179,8 +178,7 @@ public sealed class BrowserFilesAndTraceTests
             var link = Path.Combine(folder, "link");
             if (OperatingSystem.IsWindows())
             {
-                using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"") { CreateNoWindow = true, UseShellExecute = false })!;
-                await mklink.WaitForExitAsync();
+                await System.Diagnostics.Process.RunAsync(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"") { CreateNoWindow = true, InheritedHandles = [] });
             }
             else
             {
@@ -256,8 +254,7 @@ public sealed class BrowserFilesAndTraceTests
             var link = Path.Combine(work, "link");
             if (OperatingSystem.IsWindows())
             {
-                using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{outside}\"") { CreateNoWindow = true, UseShellExecute = false })!;
-                mklink.WaitForExit();
+                System.Diagnostics.Process.Run(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{outside}\"") { CreateNoWindow = true, InheritedHandles = [] });
             }
             else
             {

@@ -273,10 +273,7 @@ public sealed class NestedProjectMapTests
             {
                 if (OperatingSystem.IsWindows())
                 {
-                    using var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
-                        { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!;
-                    mklink.StandardOutput.ReadToEnd();
-                    mklink.WaitForExit();
+                    Process.Run("cmd.exe", ["/c", "mklink", "/J", link, target], silent: true);
                 }
                 else
                 {

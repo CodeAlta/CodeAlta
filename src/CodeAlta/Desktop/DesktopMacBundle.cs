@@ -189,8 +189,7 @@ internal static class DesktopMacBundle
     // Signs the bundle for this computer: the system then knows the process as the bundle, CodeAlta.
     private static bool Sign(string bundle)
     {
-        var start = new ProcessStartInfo("/usr/bin/codesign");
-        foreach (var argument in new[] { "--force", "--sign", "-", bundle }) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo("/usr/bin/codesign", ["--force", "--sign", "-", bundle]);
         var run = ProcessRunner.Run(start, TimeSpan.FromSeconds(60));
         if (run.Succeeded) return true;
         if (run.Status != ProcessRunStatus.TimedOut)

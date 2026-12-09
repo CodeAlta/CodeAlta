@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using CodeAlta.Agent;
+using Microsoft.Win32.SafeHandles;
 
 namespace CodeAlta.Cli.Tests;
 
@@ -223,29 +224,27 @@ public sealed class CliHostCommandsTests
 
     private static async Task<CliRun> RunProcessAsync(string executable, params string[] args)
     {
-        var start = new ProcessStartInfo(executable)
+        using SafeFileHandle input = File.OpenNullHandle();
+        ProcessStartInfo start = new(executable, args)
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            RedirectStandardInput = true,
-            UseShellExecute = false,
+            StandardInputHandle = input,
+            InheritedHandles = [],
         };
-        foreach (var arg in args) start.ArgumentList.Add(arg);
-        using var process = Process.Start(start)!;
-        process.StandardInput.Close();
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TestTime.Seconds(60));
+        using Process process = Process.Start(start)!;
+        using CancellationTokenSource timeout = new(TestTime.Seconds(60));
         try
         {
-            await process.WaitForExitAsync(timeout.Token);
+            (string stdout, string stderr) = await process.ReadAllTextAsync(timeout.Token);
+            ProcessExitStatus status = await process.WaitForExitStatusAsync(timeout.Token);
+            return new CliRun(status.ExitCode, stdout, stderr);
         }
         catch (OperationCanceledException)
         {
             process.Kill(entireProcessTree: true);
+            await process.WaitForExitStatusAsync();
             throw;
         }
-
-        return new CliRun(process.ExitCode, await stdout, await stderr);
     }
 }

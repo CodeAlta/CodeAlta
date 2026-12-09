@@ -364,14 +364,10 @@ public sealed class SessionMoveTests
 
         public string GitIn(string folder, params string[] arguments)
         {
-            var start = new ProcessStartInfo("git") { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-            foreach (var argument in arguments) start.ArgumentList.Add(argument);
-            using var process = Process.Start(start)!;
-            var error = process.StandardError.ReadToEndAsync();
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit();
-            Assert.AreEqual(0, process.ExitCode, $"git {string.Join(' ', arguments)}: {error.Result}");
-            return output;
+            ProcessStartInfo start = new("git", arguments) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [] };
+            ProcessTextOutput result = Process.RunAndCaptureText(start);
+            Assert.AreEqual(0, result.ExitStatus.ExitCode, $"git {string.Join(' ', arguments)}: {result.StandardError}");
+            return result.StandardOutput;
         }
 
         private void Configure(string root)

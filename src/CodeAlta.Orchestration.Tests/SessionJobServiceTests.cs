@@ -420,7 +420,8 @@ public sealed class SessionJobServiceTests
                 {
                     try
                     {
-                        if (!grandchild.HasExited) grandchild.Kill(entireProcessTree: true);
+                        grandchild.Kill(entireProcessTree: true);
+                        await grandchild.WaitForExitAsync();
                     }
                     catch (InvalidOperationException)
                     {

@@ -154,7 +154,7 @@ public sealed class PseudoTerminalTests
     }
 
     [TestMethod]
-    public void AProgramThatDoesNotExist_IsReported()
+    public async Task AProgramThatDoesNotExist_IsReported()
     {
         var missing = Command("unused") with { FileName = Path.Combine(Path.GetTempPath(), "codealta-no-such-program-" + Guid.NewGuid().ToString("N")) };
         if (OperatingSystem.IsWindows())
@@ -165,7 +165,7 @@ public sealed class PseudoTerminalTests
         }
         // Elsewhere the program is looked for by the process that becomes it: it ends with the code of a shell that found nothing.
         using var terminal = PseudoTerminal.Start(missing);
-        Assert.AreEqual(127, terminal.Exited.WithinAsync(Patience).GetAwaiter().GetResult());
+        Assert.AreEqual(127, await terminal.Exited.WithinAsync(Patience));
     }
 
     [TestMethod]

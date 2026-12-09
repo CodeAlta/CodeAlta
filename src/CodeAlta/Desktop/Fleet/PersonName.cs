@@ -67,8 +67,7 @@ internal static class PersonName
 
     private static string? Run(string program, params string[] arguments)
     {
-        var start = new ProcessStartInfo(program) { StandardOutputEncoding = Encoding.UTF8 };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(program, arguments) { StandardOutputEncoding = Encoding.UTF8 };
         var run = ProcessRunner.Run(start, TimeSpan.FromSeconds(5));
         return run.Succeeded ? run.StandardOutput.Trim() : null;
     }

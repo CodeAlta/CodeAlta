@@ -81,9 +81,8 @@ internal sealed class AcpProcess : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentException.ThrowIfNullOrWhiteSpace(options.FileName);
 
-        var startInfo = new ProcessStartInfo
+        var startInfo = new ProcessStartInfo(options.FileName, options.Arguments ?? [])
         {
-            FileName = options.FileName,
             CreateNoWindow = true,
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
@@ -92,14 +91,6 @@ internal sealed class AcpProcess : IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(options.WorkingDirectory))
         {
             startInfo.WorkingDirectory = options.WorkingDirectory;
-        }
-
-        if (options.Arguments is { Count: > 0 })
-        {
-            foreach (var argument in options.Arguments)
-            {
-                startInfo.ArgumentList.Add(argument);
-            }
         }
 
         if (options.RemovedEnvironmentVariables is { Count: > 0 })

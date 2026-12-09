@@ -27,7 +27,7 @@ internal static class DesktopUnattendedScripts
             var result = await runner.RunAsync(new UnattendedScriptRequest(run.RunId, run.Script)
             {
                 ArgumentsJson = run.ArgumentsJson, EventText = run.EventText, EventJson = run.EventJson, ProjectId = run.ProjectId, ProjectPath = run.ProjectPath,
-                Spaces = run.Spaces, Sandbox = run.Sandbox, Write = run.Write, Environment = run.Environment,
+                PreferTextForUntypedEvent = run.PreferTextForUntypedEvent, Spaces = run.Spaces, Sandbox = run.Sandbox, Write = run.Write, Environment = run.Environment,
             }, cancellationToken).ConfigureAwait(false);
             return new AutomationScriptOutcome(result.Succeeded, result.Value, result.Error, result.Presented);
         };

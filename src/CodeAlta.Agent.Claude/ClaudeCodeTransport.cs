@@ -62,9 +62,8 @@ internal sealed class ClaudeCodeProcessTransportFactory : IClaudeCodeTransportFa
     {
         ArgumentNullException.ThrowIfNull(launch);
 
-        var startInfo = new ProcessStartInfo
+        var startInfo = new ProcessStartInfo(launch.FileName, launch.Arguments)
         {
-            FileName = launch.FileName,
             CreateNoWindow = true,
             StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
@@ -73,11 +72,6 @@ internal sealed class ClaudeCodeProcessTransportFactory : IClaudeCodeTransportFa
         if (!string.IsNullOrWhiteSpace(launch.WorkingDirectory))
         {
             startInfo.WorkingDirectory = launch.WorkingDirectory;
-        }
-
-        foreach (var argument in launch.Arguments)
-        {
-            startInfo.ArgumentList.Add(argument);
         }
 
         foreach (var (name, value) in launch.Environment)

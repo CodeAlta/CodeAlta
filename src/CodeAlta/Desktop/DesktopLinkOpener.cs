@@ -86,8 +86,7 @@ internal sealed class DesktopLinkOpener
     internal static bool Start(LinkLaunch launch)
     {
         ArgumentNullException.ThrowIfNull(launch);
-        var start = new ProcessStartInfo(launch.FileName);
-        foreach (var argument in launch.Arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(launch.FileName, launch.Arguments);
         return ProcessLauncher.TryStart(start);
     }
 

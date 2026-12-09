@@ -26,8 +26,16 @@ test("a trigger reads as a sentence, and several as one line", () => {
   assert.equal(read(trigger("weekly", { days: ["thu", "mon"], at: ["08:30"] })), "Mon, Thu at 08:30");
   assert.equal(read(trigger("cron", { expression: "0 9 * * 1-5" })), "Cron 0 9 * * 1-5");
   assert.equal(read(trigger("issue")), "When an issue is opened");
+  assert.equal(read(trigger("issue", { event: "labeled" })), "When an issue is labeled");
+  assert.equal(read(trigger("issue", { event: "labeled", label: "create-plan" })), "When an issue is labeled “create-plan”");
   assert.equal(read(trigger("pull_request")), "When a pull request is opened");
   assert.equal(read(trigger("pull_request", { event: "updated" })), "When a pull request is updated");
+  assert.equal(read(trigger("pull_request", { event: "labeled" })), "When a pull request is labeled");
+  assert.equal(read(trigger("pull_request", { event: "labeled", label: "review" })), "When a pull request is labeled “review”");
+  for (const locale of locales) {
+    assert.ok(read(trigger("issue", { event: "labeled", label: "create-plan" }), locale).includes("create-plan"), locale);
+    assert.ok(read(trigger("pull_request", { event: "labeled", label: "review" }), locale).includes("review"), locale);
+  }
   assert.equal(read(trigger("command", { command: " gh run watch 123 --exit-status ", folder: "tools" })), "When gh run watch 123 --exit-status succeeds");
   // A long command is named by its start; where an automation is read before it is allowed, it is whole, with its folder.
   assert.equal(read(trigger("command", { command: "x".repeat(200) })), `When ${"x".repeat(59)}… succeeds`);
@@ -108,6 +116,9 @@ test("a form says what it misses before it is sent", () => {
   assert.equal(formProblem({ ...form, triggers: [trigger("cron", { expression: "  " })] }), "Write the cron expression.");
   // An event is one of the repository of a project.
   assert.equal(formProblem({ ...form, projectId: null, triggers: [trigger("issue")] }), "A trigger on issues or pull requests needs a project.");
+  assert.equal(formProblem({ ...form, triggers: [trigger("issue", { event: "labeled" })] }), "Write the label to watch.");
+  assert.equal(formProblem({ ...form, triggers: [trigger("pull_request", { event: "labeled", label: "  " })] }), "Write the label to watch.");
+  assert.equal(formProblem({ ...form, triggers: [trigger("issue", { event: "labeled", label: "create-plan" })] }), null);
   assert.equal(formProblem({ ...form, projectId: null, triggers: [trigger("daily", { at: ["09:00"] })] }), null);
   // A command is written, and runs in a chat as well as in a project.
   assert.equal(formProblem({ ...form, triggers: [trigger("command", { command: "  " })] }), "Write the command of the trigger.");
@@ -131,6 +142,12 @@ test("what is sent for a form is trimmed, and names a model only with its provid
   assert.deepEqual(inputOf({ ...form, triggers: [trigger("command", { command: " wait-for-it --once ", folder: " tools " }), trigger("command", { command: "other", folder: "  " }),
     trigger("daily", { at: ["09:00"], command: "left over", folder: "left over" })] }).triggers.map(value => [value.command, value.folder]),
     [["wait-for-it --once", "tools"], ["other", null], [null, null]]);
+  // A labeled trigger sends its label trimmed; other events omit it.
+  assert.deepEqual(inputOf({ ...form, triggers: [
+    trigger("issue", { event: "labeled", label: " create-plan " }),
+    trigger("issue", { event: "opened", label: "left over" }),
+    trigger("pull_request", { event: "labeled", label: " review " }),
+  ] }).triggers.map(value => value.label), ["create-plan", undefined, "review"]);
 });
 
 test("an automation of yours can run on a paired machine; one of a project, and a command trigger, stay here", () => {
@@ -176,6 +193,8 @@ test("an automation that runs a script sends its script and arguments, and no pr
   assert.deepEqual(formOf(item("a", { script: "triage", scriptArguments: '{"days":1}', prompt: "" })).script, "triage");
   assert.equal(filterAutomations([item("a", { script: "triage", prompt: "" })], "triage", "all").length, 1, "A search finds the script.");
   assert.equal(scriptArgumentsTemplate([{ name: "pr", type: "integer", required: true }, { name: "depth", type: "string", required: false }]), '{\n  "pr": 0\n}');
+  assert.equal(scriptArgumentsTemplate([{ name: "workflow", type: "string", required: true }, { name: "event", type: "object", required: true }]), '{\n  "workflow": ""\n}');
+  assert.equal(scriptArgumentsTemplate([{ name: "event", type: "object", required: true }]), "");
   assert.equal(scriptArgumentsTemplate([{ name: "depth", type: "string", required: false }]), "");
 });
 

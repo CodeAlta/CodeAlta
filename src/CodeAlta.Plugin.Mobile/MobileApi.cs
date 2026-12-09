@@ -622,13 +622,14 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
 
     private static bool IsRunning(int processId)
     {
+        if (processId <= 0) return false;
         if (processId == Environment.ProcessId) return true;
+        if (!Process.TryGetProcessById(processId, out Process? process)) return false;
         try
         {
-            using var process = Process.GetProcessById(processId);
-            return !process.HasExited;
+            using (process) return !process.HasExited;
         }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
         {
             return false;
         }

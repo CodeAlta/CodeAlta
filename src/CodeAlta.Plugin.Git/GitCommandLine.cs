@@ -11,11 +11,7 @@ internal static class GitCommandLine
     public static async Task<GitCommandLineResult> RunAsync(string fileName, IReadOnlyList<string> arguments, string workingDirectory, TimeSpan timeout, CancellationToken cancellationToken,
         AgentProcessEnvironment? environment = null)
     {
-        var start = new ProcessStartInfo(fileName) { WorkingDirectory = workingDirectory };
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
+        var start = new ProcessStartInfo(fileName, arguments) { WorkingDirectory = workingDirectory };
 
         // The identity of the session the command is run for, such as the GitHub profile of its space.
         environment?.ApplyTo(start.Environment);

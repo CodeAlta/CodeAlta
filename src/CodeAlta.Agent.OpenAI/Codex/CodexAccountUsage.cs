@@ -93,8 +93,12 @@ public static class CodexAccountUsage
         }
         finally
         {
-            child?.Kill();
-            child?.Dispose();
+            if (child is not null)
+            {
+                child.Kill();
+                await child.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+                child.Dispose();
+            }
         }
     }
 

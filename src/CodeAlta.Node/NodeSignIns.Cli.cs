@@ -162,7 +162,8 @@ internal sealed partial class NodeSignIns
             using var kill = attempt.Lifetime.Token.Register(started.Kill);
             var output = new StringBuilder();
             var reading = Task.WhenAll(ReadAsync(started.StandardOutput), ReadAsync(started.StandardError));
-            var exitCode = await started.WaitForExitAsync(attempt.Lifetime.Token).ConfigureAwait(false);
+            var exitCode = await started.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            attempt.Lifetime.Token.ThrowIfCancellationRequested();
             await reading.ConfigureAwait(false);
             if (exitCode != 0)
             {
@@ -253,13 +254,15 @@ internal sealed partial class NodeSignIns
 
     // How a tool of the allowlist starts, with the variables of the space and without a browser of its own on this machine; null for a tool that is not there.
     private static ProcessStartInfo? StartInfo(IReadOnlyList<string> words, IReadOnlyList<KeyValuePair<string, string>> environment)
+        => words.Count == 0 || !AllowedTools.Contains(words[0]) || FindExecutable(words[0]) is not { } executable ? null : StartInfo(executable, words, environment);
+
+    // How the tool at that path starts with the words that follow its name.
+    internal static ProcessStartInfo StartInfo(string executable, IReadOnlyList<string> words, IReadOnlyList<KeyValuePair<string, string>> environment)
     {
-        if (words.Count == 0 || !AllowedTools.Contains(words[0]) || FindExecutable(words[0]) is not { } executable) return null;
         var batch = OperatingSystem.IsWindows() && (executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
-        var start = new ProcessStartInfo(batch ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : executable)
-        {
-            CreateNoWindow = true,
-        };
+        var start = batch
+            ? new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe")) { CreateNoWindow = true }
+            : new ProcessStartInfo(executable, words.Skip(1)) { CreateNoWindow = true };
         if (batch)
         {
             // cmd.exe reads its command line, and quoting does not stop it: a word it would read as more than a word is refused, the
@@ -268,10 +271,11 @@ internal sealed partial class NodeSignIns
                 throw new NotSupportedException($"The folder of {words[0]} holds a character cmd.exe reads: this machine does not run its login from another computer.");
             if (words.Skip(1).Select(static (word, index) => (word, index)).FirstOrDefault(static pair => !IsPlainForCmd(pair.word)) is { word: not null } refused)
                 throw new NotSupportedException($"Word {refused.index + 1} of the login of {words[0]} holds a character cmd.exe reads, which a command of a CLI profile does not pass on Windows.");
-            foreach (var word in new[] { "/d", "/s", "/c", executable }) start.ArgumentList.Add(word);
+            // With /s, cmd.exe drops the first and the last quote of what follows /c: the line is quoted once more, so that the
+            // quotes of a folder with a space (Program Files) stay around it. No word holds a quote: IsPlainForCmd refuses it.
+            start.Arguments = $"/d /s /c \"{string.Join(' ', words.Skip(1).Prepend(executable).Select(static word => word.Length == 0 || word.Any(char.IsWhiteSpace) ? $"\"{word}\"" : word))}\"";
         }
 
-        foreach (var word in words.Skip(1)) start.ArgumentList.Add(word);
         foreach (var (name, value) in environment) start.Environment[name] = value;
         // A tool that wants to open a browser opens none here: the page goes to the desktop.
         if (!OperatingSystem.IsWindows())

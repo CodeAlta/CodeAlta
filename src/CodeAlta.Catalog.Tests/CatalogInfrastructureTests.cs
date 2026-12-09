@@ -1127,7 +1127,7 @@ public sealed class CatalogInfrastructureTests
         var remote = Path.Combine(root.Path, "remote.git");
         var checkout = Path.Combine(root.Path, "checkouts", "Repo.Main");
 
-        RunGit(root.Path, $"init --bare \"{remote}\"");
+        RunGit(root.Path, "init", "--bare", remote);
 
         var resolution = new ProjectScopeResolution
         {
@@ -1220,51 +1220,30 @@ public sealed class CatalogInfrastructureTests
     {
         try
         {
-            var startInfo = new ProcessStartInfo("git", "--version")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            using var process = Process.Start(startInfo);
-            if (process is null)
-            {
-                return false;
-            }
-
-            process.WaitForExit(milliseconds: 2000);
-            return process.ExitCode == 0;
+            ProcessExitStatus status = Process.Run("git", ["--version"], silent: true, timeout: TimeSpan.FromMilliseconds(2000));
+            return !status.Canceled && status.ExitCode == 0;
         }
-        catch
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             return false;
         }
     }
 
-    private static void RunGit(string workingDirectory, string arguments)
+    private static void RunGit(string workingDirectory, params string[] arguments)
     {
-        var startInfo = new ProcessStartInfo("git", arguments)
+        ProcessStartInfo startInfo = new("git", arguments)
         {
             WorkingDirectory = workingDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            UseShellExecute = false,
             CreateNoWindow = true,
+            InheritedHandles = [],
         };
 
-        using var process = Process.Start(startInfo);
-        if (process is null)
+        ProcessTextOutput result = Process.RunAndCaptureText(startInfo, TimeSpan.FromMilliseconds(10_000));
+        if (result.ExitStatus.Canceled || result.ExitStatus.ExitCode != 0)
         {
-            Assert.Inconclusive("Failed to start git process.");
-        }
-
-        process.WaitForExit(milliseconds: 10_000);
-        if (process.ExitCode != 0)
-        {
-            var output = process.StandardOutput.ReadToEnd();
-            var error = process.StandardError.ReadToEnd();
-            Assert.Fail($"git {arguments} failed: {string.Join("\n", new[] { output, error }.Where(x => !string.IsNullOrWhiteSpace(x)))}");
+            Assert.Fail($"git {string.Join(' ', arguments)} failed: {string.Join("\n", new[] { result.StandardOutput, result.StandardError }.Where(x => !string.IsNullOrWhiteSpace(x)))}");
         }
     }
 

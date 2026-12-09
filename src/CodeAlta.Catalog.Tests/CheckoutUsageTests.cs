@@ -44,9 +44,7 @@ public sealed class CheckoutUsageTests
             if (OperatingSystem.IsWindows())
             {
                 // A junction, as a package manager makes one, to a folder the removal does not delete.
-                using var link = Process.Start(new ProcessStartInfo("cmd.exe", ["/d", "/c", "mklink", "/J", Path.Combine(tree.FullName, "node_modules"), elsewhere.FullName])
-                    { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
-                link.WaitForExit();
+                ProcessExitStatus link = Process.Run("cmd.exe", ["/d", "/c", "mklink", "/J", Path.Combine(tree.FullName, "node_modules"), elsewhere.FullName], silent: true);
                 Assert.AreEqual(0, link.ExitCode, "the junction is made");
             }
             else
