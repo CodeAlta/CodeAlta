@@ -577,6 +577,32 @@ public sealed class WorkItemHostTests
     }
 
     [TestMethod]
+    public async Task ThePage_WaitsAfterASettingsChange_BeforeExpiringClosedTasks()
+    {
+        var time = new ManualTime(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+        await using var fixture = await Fixture.CreateAsync(time: time);
+        var tasksDir = Directory.CreateDirectory(WorkItemFiles.TasksDirectory(fixture.Project.ProjectPath)).FullName;
+        var path = Path.Combine(tasksDir, "2026-11-20-kept-task-aaaa.md");
+        File.WriteAllText(path, "---\ntitle: Kept task\nkind: gap\nstatus: done\nclosed: 2026-11-20\ncreated: 2026-11-20\n---\n\nBody.\n");
+
+        // Switching to keep_for_days triggers a refresh immediately with the default 14 days: the 20-day-old task stays
+        // while the user edits the days, instead of vanishing before the number field can be changed.
+        Assert.AreEqual("ok", (await fixture.Rpc.SaveSettingsAsync(new(Epoch, new WorkItemsSettings(true, true, "keep_for_days", "delete", "keep", "worktree", 14)), default)).Status);
+        var immediate = await fixture.Rpc.ListAsync(new(Epoch, [fixture.Project.Id]), default);
+        Assert.AreEqual("2026-11-20-kept-task-aaaa", immediate.Projects.Single().Tasks.Single().Id);
+        Assert.IsTrue(File.Exists(path));
+
+        // Raising the days to 30 keeps the 20-day-old task once the grace window ends; 11 days later it expires.
+        Assert.AreEqual("ok", (await fixture.Rpc.SaveSettingsAsync(new(Epoch, new WorkItemsSettings(true, true, "keep_for_days", "delete", "keep", "worktree", 30)), default)).Status);
+        time.Now += WorkItemsService.ExpireGraceAfterSettingsChange + TimeSpan.FromSeconds(1);
+        Assert.HasCount(1, (await fixture.Rpc.ListAsync(new(Epoch, [fixture.Project.Id]), default)).Projects.Single().Tasks);
+
+        time.Now = time.Now.AddDays(11);
+        Assert.IsEmpty((await fixture.Rpc.ListAsync(new(Epoch, [fixture.Project.Id]), default)).Projects);
+        Assert.IsFalse(File.Exists(path));
+    }
+
+    [TestMethod]
     public async Task GivingATaskOrAPlan_SendsTheSessionThePromptOfAStart_NamesIt_AndRecordsWhoCarriesItOut()
     {
         var root = Directory.CreateTempSubdirectory("codealta-work-item-give-").FullName;
@@ -803,15 +829,24 @@ public sealed class WorkItemHostTests
         }
     }
 
+    private sealed class ManualTime(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+
+        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+    }
+
     // The work items of an application over a real project catalog: the page's service and the alta commands on the same files.
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly string _root;
 
-        private Fixture(string root, CatalogOptions options, ProjectCatalog projects, ProjectDescriptor project, ProjectDescriptor other, bool sandboxed)
+        private Fixture(string root, CatalogOptions options, ProjectCatalog projects, ProjectDescriptor project, ProjectDescriptor other, bool sandboxed, TimeProvider? time)
         {
             (_root, Options, Projects, Project, Other) = (root, options, projects, project, other);
-            Items = new WorkItemService(new CodeAltaConfigStore(options), Path.Combine(root, "state"));
+            Items = new WorkItemService(new CodeAltaConfigStore(options), Path.Combine(root, "state"), time);
             Rpc = new WorkItemsService(Items, projects, Runner, Epoch);
             var services = new AltaServiceCollection().Add(options).Add(projects).Add(Items);
             if (sandboxed) services.Add(new AltaSandboxedSessions((id, _) => Task.FromResult(id == "session-of-the-user" ? new AltaSessionSandbox("strict", []) : null)));
@@ -831,14 +866,14 @@ public sealed class WorkItemHostTests
         public AltaCommandDispatcher Alta { get; }
         public AltaCallerIdentity Session { get; }
 
-        public static async Task<Fixture> CreateAsync(bool sandboxed = false)
+        public static async Task<Fixture> CreateAsync(bool sandboxed = false, TimeProvider? time = null)
         {
             var root = Directory.CreateTempSubdirectory("codealta-work-item-host-").FullName;
             var options = new CatalogOptions { GlobalRoot = Directory.CreateDirectory(Path.Combine(root, "global")).FullName };
             var projects = new ProjectCatalog(options);
             var project = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(root, "app")).FullName);
             var other = await projects.UpsertFromPathAsync(Directory.CreateDirectory(Path.Combine(root, "other")).FullName);
-            return new Fixture(root, options, projects, project, other, sandboxed);
+            return new Fixture(root, options, projects, project, other, sandboxed, time);
         }
 
         public async Task<(int Code, List<JsonElement> Records, string Text)> Run(string[] arguments, string? stdin = null, AltaCallerIdentity? caller = null)

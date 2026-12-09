@@ -42,6 +42,7 @@ public sealed partial class WorkItemService
     private readonly WorkItemLinkStore _links;
     private readonly WorkTagProposalStore _tagProposals;
     private readonly TimeProvider _time;
+    private long _settingsSavedAt;
 
     /// <summary>Creates the service.</summary>
     /// <param name="config">The configuration, where the user's choices for tasks are.</param>
@@ -90,7 +91,23 @@ public sealed partial class WorkItemService
     public void SaveSettings(WorkItemSettings settings)
     {
         _config.SaveGlobalWorkItemSettings(settings);
+        Volatile.Write(ref _settingsSavedAt, _time.GetUtcNow().Ticks);
         Changed?.Invoke();
+    }
+
+    /// <summary>Gets whether <see cref="SaveSettings"/> wrote the user's choices within <paramref name="window"/>.</summary>
+    /// <param name="window">The duration to check.</param>
+    /// <returns>True when the settings were saved less than <paramref name="window"/> ago.</returns>
+    public bool SettingsSavedWithin(TimeSpan window)
+    {
+        var saved = Volatile.Read(ref _settingsSavedAt);
+        if (saved == 0 || window <= TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        var elapsed = _time.GetUtcNow().Ticks - saved;
+        return elapsed >= 0 && elapsed < window.Ticks;
     }
 
     /// <summary>Lists the tasks of a project, the newest first.</summary>
@@ -720,9 +737,9 @@ public sealed partial class WorkItemService
     // The day a task was closed: its file says it, or else the day the file was last written, as closing it rewrote it.
     private static DateOnly? ClosedOn(WorkTask task)
     {
-        if (task.Closed is { } day)
+        if (task.Closed is { } day && DateOnly.TryParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
         {
-            return DateOnly.ParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            return parsed;
         }
 
         try

@@ -32,6 +32,12 @@ internal sealed class WorkItemsService
     /// <summary>The most projects one request names.</summary>
     internal const int MaximumProjects = 32;
 
+    /// <summary>
+    /// How long <see cref="ListAsync"/> waits after a settings change before expiring closed tasks, so switching to
+    /// <c>keep_for_days</c> does not delete older tasks before the user can adjust the days.
+    /// </summary>
+    internal static readonly TimeSpan ExpireGraceAfterSettingsChange = TimeSpan.FromMinutes(2);
+
     private readonly WorkItemService? _items;
     private readonly ProjectCatalog? _projects;
     private readonly IWorkItemRunner? _runner;
@@ -83,8 +89,13 @@ internal sealed class WorkItemsService
         {
             if (project.Archived) continue;
             cancellationToken.ThrowIfCancellationRequested();
-            // The page lists every half minute: a closed task whose days are over goes then.
-            var tasks = _items.ExpireClosedTasks(project, _items.ListTasks(project));
+            // The page lists every half minute: a closed task whose days are over goes then. Pause briefly after a
+            // settings change so choosing "Keep the file, then delete it" does not delete tasks before the days are set.
+            var tasks = _items.ListTasks(project);
+            if (!_items.SettingsSavedWithin(ExpireGraceAfterSettingsChange))
+            {
+                tasks = _items.ExpireClosedTasks(project, tasks);
+            }
             var plans = _items.ListPlans(project);
             if (tasks.Count == 0 && plans.Count == 0) continue;
             var tags = _items.ListTags(project, tasks);
