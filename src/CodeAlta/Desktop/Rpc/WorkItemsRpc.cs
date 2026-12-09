@@ -83,7 +83,8 @@ internal sealed class WorkItemsService
         {
             if (project.Archived) continue;
             cancellationToken.ThrowIfCancellationRequested();
-            var tasks = _items.ListTasks(project);
+            // The page lists every half minute: a closed task whose days are over goes then.
+            var tasks = _items.ExpireClosedTasks(project, _items.ListTasks(project));
             var plans = _items.ListPlans(project);
             if (tasks.Count == 0 && plans.Count == 0) continue;
             var tags = _items.ListTags(project, tasks);
@@ -251,12 +252,13 @@ internal sealed class WorkItemsService
         ArgumentNullException.ThrowIfNull(request);
         if (Refuse(request.ExpectedEpoch) is { } refused) return Task.FromResult(new WorkItemsSettingsResponse(refused, null));
         if (request.Settings is not { } wanted || WorkItemSettings.ParseClosing(wanted.CompletedTasks) is not { } completed
-            || WorkItemSettings.ParseClosing(wanted.DismissedTasks) is not { } dismissed || WorkItemSettings.ParseClosing(wanted.CompletedPlans) is not { } plans
-            || WorkItemSettings.ParseStart(wanted.Start) is not { } start)
+            || WorkItemSettings.ParseClosing(wanted.DismissedTasks) is not { } dismissed || WorkItemSettings.ParsePlanClosing(wanted.CompletedPlans) is not { } plans
+            || WorkItemSettings.ParseStart(wanted.Start) is not { } start
+            || wanted.ClosedTaskDays is < WorkItemSettings.MinimumClosedTaskDays or > WorkItemSettings.MaximumClosedTaskDays)
             return Task.FromResult(new WorkItemsSettingsResponse("invalid_request", null));
         try
         {
-            _items!.SaveSettings(new WorkItemSettings(wanted.Propose, wanted.Notify, completed, dismissed, plans, start));
+            _items!.SaveSettings(new WorkItemSettings(wanted.Propose, wanted.Notify, completed, dismissed, plans, start) { ClosedTaskDays = wanted.ClosedTaskDays });
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -350,7 +352,7 @@ internal sealed class WorkItemsService
 
     private static WorkItemsSettings Settings(WorkItemSettings settings)
         => new(settings.Propose, settings.Notify, WorkItemSettings.NameOf(settings.CompletedTasks), WorkItemSettings.NameOf(settings.DismissedTasks),
-            WorkItemSettings.NameOf(settings.CompletedPlans), WorkItemSettings.NameOf(settings.Start));
+            WorkItemSettings.NameOf(settings.CompletedPlans), WorkItemSettings.NameOf(settings.Start), settings.ClosedTaskDays);
 }
 
 /// <param name="ProjectIds">The projects to list, in the order of the answer; every project when null.</param>
@@ -415,11 +417,12 @@ internal sealed record WorkItemRow(string Id, string Kind, string Title, string?
 /// <param name="ReasoningEffort">The name of the reasoning effort, in lower case; null leaves it to the model.</param>
 internal sealed record WorkItemRunsWith(string ProviderId, string? ModelId, string? ReasoningEffort);
 
-/// <param name="CompletedTasks"><c>delete</c> or <c>keep</c>.</param>
-/// <param name="DismissedTasks"><c>delete</c> or <c>keep</c>.</param>
+/// <param name="CompletedTasks"><c>delete</c>, <c>keep</c> or <c>keep_for_days</c>.</param>
+/// <param name="DismissedTasks"><c>delete</c>, <c>keep</c> or <c>keep_for_days</c>.</param>
 /// <param name="CompletedPlans"><c>delete</c> or <c>keep</c>.</param>
 /// <param name="Start"><c>worktree</c>, <c>session</c> or <c>here</c>.</param>
-internal sealed record WorkItemsSettings(bool Propose, bool Notify, string CompletedTasks, string DismissedTasks, string CompletedPlans, string Start);
+/// <param name="ClosedTaskDays">The days a task closed with <c>keep_for_days</c> is kept.</param>
+internal sealed record WorkItemsSettings(bool Propose, bool Notify, string CompletedTasks, string DismissedTasks, string CompletedPlans, string Start, int ClosedTaskDays);
 
 internal sealed record WorkItemRequest(string? ExpectedEpoch, string ProjectId, string Kind, string Id);
 

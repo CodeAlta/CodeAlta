@@ -218,7 +218,7 @@ public sealed partial class WorkItemService
             return new(null, WorkTaskRefusal.Disabled);
         }
 
-        var existing = ListTasks(project);
+        var existing = ExpireClosedTasks(project, ListTasks(project));
         if (existing.Count >= MaximumItems)
         {
             return new(null, WorkTaskRefusal.TooManyTasks);
@@ -235,7 +235,7 @@ public sealed partial class WorkItemService
             }
         }
 
-        var today = DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
+        var today = Today();
         var directory = WorkItemFiles.TasksDirectory(project.ProjectPath);
         if (WorkItemFiles.IsLinked(project.ProjectPath, directory))
         {
@@ -275,7 +275,7 @@ public sealed partial class WorkItemService
         }
     }
 
-    /// <summary>Changes the status of a task in its file.</summary>
+    /// <summary>Changes the status of a task in its file, with the day it was closed when the status closes it.</summary>
     /// <param name="project">The project.</param>
     /// <param name="id">The id of the task.</param>
     /// <param name="status">The new status.</param>
@@ -283,7 +283,9 @@ public sealed partial class WorkItemService
     public bool SetTaskStatus(ProjectDescriptor project, string id, WorkTaskStatus status)
     {
         ArgumentNullException.ThrowIfNull(project);
-        if (TaskPath(project, id) is not { } path || !Rewrite(path, text => WorkItemFiles.WithStatus(text, WorkItemFiles.NameOf(status))))
+        var closed = status is WorkTaskStatus.Done or WorkTaskStatus.Dismissed ? Today().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
+        if (TaskPath(project, id) is not { } path
+            || !Rewrite(path, text => WorkItemFiles.WithClosed(WorkItemFiles.WithStatus(text, WorkItemFiles.NameOf(status)), closed)))
         {
             return false;
         }
@@ -300,7 +302,7 @@ public sealed partial class WorkItemService
 
     /// <summary>
     /// Completes a task: its file is deleted, or kept with the status <c>done</c> when the user chose to keep
-    /// completed tasks.
+    /// completed tasks, always or for a number of days.
     /// </summary>
     /// <param name="project">The project.</param>
     /// <param name="id">The id of the task.</param>
@@ -309,7 +311,7 @@ public sealed partial class WorkItemService
 
     /// <summary>
     /// Dismisses a task: its file is deleted, or kept with the status <c>dismissed</c> when the user chose to
-    /// keep dismissed tasks.
+    /// keep dismissed tasks, always or for a number of days.
     /// </summary>
     /// <param name="project">The project.</param>
     /// <param name="id">The id of the task.</param>
@@ -642,19 +644,95 @@ public sealed partial class WorkItemService
             return false;
         }
 
-        if (closing == WorkItemClosing.Keep)
+        if (closing != WorkItemClosing.Delete)
         {
-            return SetTaskStatus(project, id, kept);
+            if (!SetTaskStatus(project, id, kept))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            if (!Delete(path))
+            {
+                return false;
+            }
+
+            _links.Remove(project.Id, WorkItemKinds.Task, id);
+            Changed?.Invoke();
         }
 
-        if (!Delete(path))
-        {
-            return false;
-        }
-
-        _links.Remove(project.Id, WorkItemKinds.Task, id);
-        Changed?.Invoke();
+        ExpireClosedTasks(project, ListTasks(project));
         return true;
+    }
+
+    /// <summary>
+    /// Deletes the closed tasks of a project whose time is up: those whose closing keeps them for a number of days
+    /// (<see cref="WorkItemClosing.KeepForDays"/>), closed that many days ago or more. A task that does not say when
+    /// it was closed counts from the day its file was last written.
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <param name="tasks">Its tasks, as <see cref="ListTasks"/> gave them.</param>
+    /// <returns>The tasks that are left, in the same order.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public IReadOnlyList<WorkTask> ExpireClosedTasks(ProjectDescriptor project, IReadOnlyList<WorkTask> tasks)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(tasks);
+        var settings = Settings;
+        if (!settings.ClosedTasksExpire)
+        {
+            return tasks;
+        }
+
+        var last = Today().AddDays(-settings.ClosedTaskDays);
+        List<WorkTask>? left = null;
+        for (var index = 0; index < tasks.Count; index++)
+        {
+            var task = tasks[index];
+            var closing = task.Status switch
+            {
+                WorkTaskStatus.Done => settings.CompletedTasks,
+                WorkTaskStatus.Dismissed => settings.DismissedTasks,
+                _ => WorkItemClosing.Keep,
+            };
+            if (closing == WorkItemClosing.KeepForDays && ClosedOn(task) is { } closed && closed <= last && Delete(task.Path))
+            {
+                left ??= [.. tasks.Take(index)];
+                _links.Remove(project.Id, WorkItemKinds.Task, task.Id);
+                continue;
+            }
+
+            left?.Add(task);
+        }
+
+        if (left is null)
+        {
+            return tasks;
+        }
+
+        Changed?.Invoke();
+        return left;
+    }
+
+    private DateOnly Today() => DateOnly.FromDateTime(_time.GetLocalNow().DateTime);
+
+    // The day a task was closed: its file says it, or else the day the file was last written, as closing it rewrote it.
+    private static DateOnly? ClosedOn(WorkTask task)
+    {
+        if (task.Closed is { } day)
+        {
+            return DateOnly.ParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+
+        try
+        {
+            return File.Exists(task.Path) ? DateOnly.FromDateTime(File.GetLastWriteTime(task.Path)) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     // The file of a task, as its folder names it when it is there.

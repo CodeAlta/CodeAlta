@@ -163,7 +163,7 @@ test("an item that can be started says what its session runs with, and which pro
 });
 
 test("the settings show the choices of the user, in every language", () => {
-  const settings: WorkItemsSettings = { propose: false, notify: true, completedTasks: "keep", dismissedTasks: "delete", completedPlans: "delete", start: "session" };
+  const settings: WorkItemsSettings = { propose: false, notify: true, completedTasks: "keep", dismissedTasks: "delete", completedPlans: "delete", start: "session", closedTaskDays: 14 };
   const html = render(createElement(WorkItemSettings, { hub: hub(state({ settings })) }));
   assert.match(html, /aria-label="Let agents propose follow-up tasks"/);
   assert.equal(/<input[^>]*aria-label="Let agents propose follow-up tasks"[^>]*checked/.test(html), false);
@@ -171,6 +171,14 @@ test("the settings show the choices of the user, in every language", () => {
   assert.match(html, /<option value="session" selected="">Start in a new session<\/option>/);
   assert.match(html, /aria-label="When a task is completed"[^>]*>.*?<option value="keep" selected="">Keep the file<\/option>/s);
   assert.match(html, /aria-label="When a plan is completed"[^>]*><option value="delete" selected="">Delete the file<\/option>/);
+  // Only a task is kept for some days, and the days wait for a choice that uses them.
+  const plan = html.slice(html.indexOf('aria-label="When a plan is completed"'));
+  assert.ok(!plan.slice(0, plan.indexOf("</select>")).includes("keep_for_days"));
+  assert.match(html, /<input[^>]*disabled=""[^>]*aria-label="Days before deleting a closed task"|<input[^>]*aria-label="Days before deleting a closed task"[^>]*disabled=""/);
+  const expiring = render(createElement(WorkItemSettings, { hub: hub(state({ settings: { ...settings, dismissedTasks: "keep_for_days", closedTaskDays: 10 } })) }));
+  assert.match(expiring, /aria-label="When a task is dismissed"[^>]*>.*?<option value="keep_for_days" selected="">Keep the file, then delete it<\/option>/s);
+  assert.match(expiring, /<input[^>]*aria-label="Days before deleting a closed task"[^>]*value="10"|<input[^>]*value="10"[^>]*aria-label="Days before deleting a closed task"/);
+  assert.ok(!/<input[^>]*disabled=""[^>]*aria-label="Days before deleting a closed task"|<input[^>]*aria-label="Days before deleting a closed task"[^>]*disabled=""/.test(expiring));
   for (const locale of locales) {
     const localized = render(createElement(WorkItemSettings, { hub: hub(state({ settings })) }), locale);
     assert.ok(localized.includes(translate(locale, "Work items")) && localized.includes(translate(locale, "Closed tasks")) && localized.includes(translate(locale, "Completed plans")), locale);

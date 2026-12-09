@@ -8,6 +8,12 @@ public enum WorkItemClosing
 
     /// <summary>The file is kept, with the status it ended with.</summary>
     Keep,
+
+    /// <summary>
+    /// The file is kept, with the status it ended with, then deleted once the task has been closed for
+    /// <see cref="WorkItemSettings.ClosedTaskDays"/> days. For tasks only: a plan reads it as <see cref="Keep"/>.
+    /// </summary>
+    KeepForDays,
 }
 
 /// <summary>Where the work of a task or a plan is started.</summary>
@@ -40,6 +46,18 @@ public sealed record WorkItemSettings(bool Propose, bool Notify, WorkItemClosing
     /// <summary>The name of <see cref="WorkItemClosing.Keep"/> in the configuration file.</summary>
     public const string KeepName = "keep";
 
+    /// <summary>The name of <see cref="WorkItemClosing.KeepForDays"/> in the configuration file.</summary>
+    public const string KeepForDaysName = "keep_for_days";
+
+    /// <summary>The days a closed task is kept when its closing is <see cref="WorkItemClosing.KeepForDays"/>, unless the user chose others.</summary>
+    public const int DefaultClosedTaskDays = 14;
+
+    /// <summary>The fewest days a closed task can be kept for.</summary>
+    public const int MinimumClosedTaskDays = 1;
+
+    /// <summary>The most days a closed task can be kept for.</summary>
+    public const int MaximumClosedTaskDays = 365;
+
     /// <summary>The name of <see cref="WorkItemStart.Worktree"/> in the configuration file.</summary>
     public const string WorktreeName = "worktree";
 
@@ -55,6 +73,15 @@ public sealed record WorkItemSettings(bool Propose, bool Notify, WorkItemClosing
     /// </summary>
     public static WorkItemSettings Default { get; } = new(true, true, WorkItemClosing.Delete, WorkItemClosing.Delete, WorkItemClosing.Keep, WorkItemStart.Worktree);
 
+    /// <summary>
+    /// Gets the days a task closed with <see cref="WorkItemClosing.KeepForDays"/> is kept, between
+    /// <see cref="MinimumClosedTaskDays"/> and <see cref="MaximumClosedTaskDays"/>.
+    /// </summary>
+    public int ClosedTaskDays { get; init; } = DefaultClosedTaskDays;
+
+    /// <summary>Gets whether a closed task can expire: its completion or its dismissal keeps it for a number of days.</summary>
+    public bool ClosedTasksExpire => CompletedTasks == WorkItemClosing.KeepForDays || DismissedTasks == WorkItemClosing.KeepForDays;
+
     /// <summary>Reads the choices from a configuration document; what is absent or not known reads as the default.</summary>
     /// <param name="document">The <c>[work_items]</c> table, or null when the file has none.</param>
     /// <returns>The choices.</returns>
@@ -64,13 +91,22 @@ public sealed record WorkItemSettings(bool Propose, bool Notify, WorkItemClosing
             document.Notify ?? Default.Notify,
             ParseClosing(document.CompletedTasks) ?? Default.CompletedTasks,
             ParseClosing(document.DismissedTasks) ?? Default.DismissedTasks,
-            ParseClosing(document.CompletedPlans) ?? Default.CompletedPlans,
-            ParseStart(document.Start) ?? Default.Start);
+            ParsePlanClosing(document.CompletedPlans) ?? Default.CompletedPlans,
+            ParseStart(document.Start) ?? Default.Start)
+        {
+            ClosedTaskDays = document.ClosedTaskDays is >= MinimumClosedTaskDays and <= MaximumClosedTaskDays and var days ? days : DefaultClosedTaskDays,
+        };
 
     /// <summary>Gets the name of a closing in the configuration file.</summary>
     /// <param name="closing">The closing.</param>
-    /// <returns><c>delete</c> or <c>keep</c>.</returns>
-    public static string NameOf(WorkItemClosing closing) => closing == WorkItemClosing.Keep ? KeepName : DeleteName;
+    /// <returns><c>delete</c>, <c>keep</c> or <c>keep_for_days</c>.</returns>
+    public static string NameOf(WorkItemClosing closing)
+        => closing switch
+        {
+            WorkItemClosing.Keep => KeepName,
+            WorkItemClosing.KeepForDays => KeepForDaysName,
+            _ => DeleteName,
+        };
 
     /// <summary>Gets the name of a way of starting in the configuration file.</summary>
     /// <param name="start">The way of starting.</param>
@@ -91,8 +127,15 @@ public sealed record WorkItemSettings(bool Propose, bool Notify, WorkItemClosing
         {
             DeleteName => WorkItemClosing.Delete,
             KeepName => WorkItemClosing.Keep,
+            KeepForDaysName => WorkItemClosing.KeepForDays,
             _ => null,
         };
+
+    /// <summary>Reads the closing of a plan by its name: a plan is deleted or kept, never kept for a number of days.</summary>
+    /// <param name="name">The name as written.</param>
+    /// <returns>The closing, or null when the name is not one a plan has.</returns>
+    public static WorkItemClosing? ParsePlanClosing(string? name)
+        => ParseClosing(name) is { } closing and not WorkItemClosing.KeepForDays ? closing : null;
 
     /// <summary>Reads a way of starting by its name.</summary>
     /// <param name="name">The name as written.</param>

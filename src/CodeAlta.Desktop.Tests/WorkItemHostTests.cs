@@ -561,13 +561,15 @@ public sealed class WorkItemHostTests
         Assert.IsTrue(await events.MoveNextAsync().AsTask().WithinAsync(Patience));
         Assert.AreEqual(0, events.Current.Revision);
 
-        var saved = await fixture.Rpc.SaveSettingsAsync(new(Epoch, new WorkItemsSettings(false, false, "keep", "delete", "delete", "here")), default);
+        var saved = await fixture.Rpc.SaveSettingsAsync(new(Epoch, new WorkItemsSettings(false, false, "keep", "keep_for_days", "delete", "here", 7)), default);
 
-        Assert.AreEqual(("ok", new WorkItemsSettings(false, false, "keep", "delete", "delete", "here")), (saved.Status, saved.Settings));
-        Assert.AreEqual(new WorkItemSettings(false, false, WorkItemClosing.Keep, WorkItemClosing.Delete, WorkItemClosing.Delete, WorkItemStart.Here), fixture.Items.Settings);
+        Assert.AreEqual(("ok", new WorkItemsSettings(false, false, "keep", "keep_for_days", "delete", "here", 7)), (saved.Status, saved.Settings));
+        Assert.AreEqual(new WorkItemSettings(false, false, WorkItemClosing.Keep, WorkItemClosing.KeepForDays, WorkItemClosing.Delete, WorkItemStart.Here) { ClosedTaskDays = 7 }, fixture.Items.Settings);
         Assert.IsTrue(await events.MoveNextAsync().AsTask().WithinAsync(Patience));
         Assert.AreEqual(1, events.Current.Revision);
-        Assert.AreEqual("invalid_request", (await fixture.Rpc.SaveSettingsAsync(new(Epoch, new WorkItemsSettings(true, true, "archive", "delete", "keep", "here")), default)).Status);
+        Assert.AreEqual("invalid_request", (await fixture.Rpc.SaveSettingsAsync(new(Epoch, new WorkItemsSettings(true, true, "archive", "delete", "keep", "here", 14)), default)).Status);
+        Assert.AreEqual("invalid_request", (await fixture.Rpc.SaveSettingsAsync(new(Epoch, new WorkItemsSettings(true, true, "keep", "delete", "keep_for_days", "here", 14)), default)).Status, "A plan is not kept for some days.");
+        Assert.AreEqual("invalid_request", (await fixture.Rpc.SaveSettingsAsync(new(Epoch, new WorkItemsSettings(true, true, "keep_for_days", "delete", "keep", "here", 0)), default)).Status);
 
         stop.Cancel();
         await Assert.ThrowsAsync<OperationCanceledException>(async () => await events.MoveNextAsync());

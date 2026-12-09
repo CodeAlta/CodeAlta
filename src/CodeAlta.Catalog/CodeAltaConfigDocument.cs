@@ -461,16 +461,22 @@ public sealed class CodeAltaWorkItemSettingsDocument
     public bool? Notify { get; set; }
 
     /// <summary>
-    /// Gets or sets what becomes of a completed task: <c>delete</c> (the default) or <c>keep</c>.
+    /// Gets or sets what becomes of a completed task: <c>delete</c> (the default), <c>keep</c> or <c>keep_for_days</c>.
     /// </summary>
     [JsonPropertyName("completed_tasks")]
     public string? CompletedTasks { get; set; }
 
     /// <summary>
-    /// Gets or sets what becomes of a dismissed task: <c>delete</c> (the default) or <c>keep</c>.
+    /// Gets or sets what becomes of a dismissed task: <c>delete</c> (the default), <c>keep</c> or <c>keep_for_days</c>.
     /// </summary>
     [JsonPropertyName("dismissed_tasks")]
     public string? DismissedTasks { get; set; }
+
+    /// <summary>
+    /// Gets or sets the days a task closed with <c>keep_for_days</c> is kept before its file is deleted; 14 when absent.
+    /// </summary>
+    [JsonPropertyName("closed_task_days")]
+    public int? ClosedTaskDays { get; set; }
 
     /// <summary>
     /// Gets or sets what becomes of a plan once it is done: <c>keep</c> (the default) or <c>delete</c>.
