@@ -7,13 +7,12 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
+/// Authentication status capabilities supported by the Agent.
 /// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
+/// Supplying `{}` means the Agent supports the `auth/status` method and can send
+/// `auth/status_update` notifications.
 /// 
-/// Auth status capabilities supported by the agent.
-/// 
-/// Supplying `{}` means the agent supports the `auth/status` method.
+/// See protocol docs: [Authentication status](https://agentclientprotocol.com/protocol/v1/draft/authentication#authentication-status)
 /// </summary>
 public sealed partial record AuthStatusCapabilities
 {

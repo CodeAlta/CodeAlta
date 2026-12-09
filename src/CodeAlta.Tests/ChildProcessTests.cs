@@ -120,7 +120,7 @@ public sealed class ChildProcessTests
         using var staying = ChildProcess.Start(Shell("ping -n 600 127.0.0.1", "sleep 600"), ChildProcessStreams.None, ChildProcessStreams.All);
         try
         {
-            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+            using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(50)); // not a limit: the moment the caller stops
             await Assert.ThrowsAsync<OperationCanceledException>(() => staying.StopAsync(TestTime.Seconds(30), TestTime.Seconds(30), cancel.Token).WithinAsync(TestTime.Seconds(10)));
         }
         finally

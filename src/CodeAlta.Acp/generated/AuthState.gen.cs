@@ -7,11 +7,11 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
+/// The Agent's authentication state.
 /// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
+/// It says whether the user needs to sign in before the Agent can start a session.
 /// 
-/// The agent's overall authentication state.
+/// See protocol docs: [States](https://agentclientprotocol.com/protocol/v1/draft/authentication#states)
 /// </summary>
 public partial struct AuthState
 {

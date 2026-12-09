@@ -54,7 +54,7 @@
         "LICENSE": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
         "github-dark.min.css": "9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019",
         "github.min.css": "3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066",
-        "highlight.min.js": "5200dfa98288743a706527ee96e52feb369597bb6a3a9999a660fada350b8fb2"
+        "highlight.min.js": "ed7a9252604b31834f9da4f46e05ec1e33dfa2644b0d9c82c26493293a75e383"
       }
     },
     "echarts@6": {

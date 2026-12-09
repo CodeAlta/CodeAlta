@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { MachineDeviceView, MachineProviderStatusView } from "#neoastra";
-import { agentSandboxChoices, agentsAllowed, confirmsBypass, confirmsLoss, devicePermissions, hasPermission, managementProblem, managesMachine, newProviderKey, orderedDevices, permissionLabel,
+import { agentSandboxChoices, agentsAllowed, confirmsBypass, confirmsLoss, devicePermissions, hasPermission, managementProblem, managesMachine, newProviderKey, orderedDevices, permissionLabel, previewProblem,
   permissionsEditable, projectSource, providerFix, providerProblem, providerState, providerStateLabel, serverLinkIntent, serverLinkLabel, updateSummary } from "./machineManagement";
 
 const provider = (change: Partial<MachineProviderStatusView> = {}): MachineProviderStatusView => ({ key: "openai", name: "OpenAI", type: "openai-responses", enabled: true,
@@ -37,11 +37,21 @@ const device = (change: Partial<MachineDeviceView> = {}): MachineDeviceView => (
   pairedAt: "2026-11-01T00:00:00Z", revokedAt: null, channels: 0, isThisComputer: false, ...change });
 
 test("The permissions have their order, a name and what they let a device do", () => {
-  assert.deepEqual([...devicePermissions], ["view", "drive", "start", "move", "automate", "models", "manage"]);
+  assert.deepEqual([...devicePermissions], ["view", "drive", "start", "move", "automate", "models", "preview", "manage"]);
+  assert.equal(permissionLabel("preview").name, "Preview");
   assert.equal(permissionLabel("manage").name, "Manage");
   assert.equal(permissionLabel("automate").description, "Run its automations there.");
   assert.ok(hasPermission(device(), "drive"));
   assert.ok(!hasPermission(device(), "move"));
+});
+
+test("A preview that does not open says why, in words of the page or of the machine", () => {
+  assert.match(previewProblem("no_preview", null).key, /showed nothing there yet/);
+  assert.match(previewProblem("not_allowed", "forbidden").key, /turns on Preview/);
+  assert.equal(previewProblem("not_allowed", "forbidden").said, null);
+  assert.match(previewProblem("machine_offline", null).key, /offline/);
+  assert.deepEqual(previewProblem("session.not_found", "The node has no session 's1'."), { key: "The preview could not be opened.", said: "The node has no session 's1'." });
+  assert.deepEqual(previewProblem(null, null), { key: "The preview could not be opened.", said: null });
 });
 
 test("This computer manages a machine when the machine says so", () => {

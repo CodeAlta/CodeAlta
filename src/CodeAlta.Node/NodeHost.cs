@@ -314,6 +314,7 @@ public sealed class NodeHost : IAsyncDisposable
             KeepsScriptValues = true,
             ReadsSessionSpaces = true,
             OwnsReminders = true,
+            KeepsPreviews = true,
         };
     }
 

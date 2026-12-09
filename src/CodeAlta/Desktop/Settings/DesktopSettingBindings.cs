@@ -278,8 +278,10 @@ internal static class DesktopSettingBindings
                 value => WorkItemSettings.ParseClosing(value.GetString()) is { } closing ? Do(() => items!.SaveSettings(items!.Settings with { CompletedTasks = closing })) : "Unknown choice.", HasItems);
             Add("work_items.dismissed_tasks", () => SettingValues.Of(WorkItemSettings.NameOf(items!.Settings.DismissedTasks)),
                 value => WorkItemSettings.ParseClosing(value.GetString()) is { } closing ? Do(() => items!.SaveSettings(items!.Settings with { DismissedTasks = closing })) : "Unknown choice.", HasItems);
+            Add("work_items.closed_task_days", () => SettingValues.Of(items!.Settings.ClosedTaskDays),
+                value => Do(() => items!.SaveSettings(items!.Settings with { ClosedTaskDays = value.GetInt32() })), HasItems);
             Add("work_items.completed_plans", () => SettingValues.Of(WorkItemSettings.NameOf(items!.Settings.CompletedPlans)),
-                value => WorkItemSettings.ParseClosing(value.GetString()) is { } closing ? Do(() => items!.SaveSettings(items!.Settings with { CompletedPlans = closing })) : "Unknown choice.", HasItems);
+                value => WorkItemSettings.ParsePlanClosing(value.GetString()) is { } closing ? Do(() => items!.SaveSettings(items!.Settings with { CompletedPlans = closing })) : "Unknown choice.", HasItems);
         }
 
         var credentials = sources.Credentials;

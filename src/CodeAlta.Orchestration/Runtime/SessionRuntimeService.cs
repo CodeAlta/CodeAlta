@@ -1775,6 +1775,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             PermissionMode = NormalizeOptionalText(options.PermissionMode),
             Sandbox = await CreatedSandboxAsync(options.Sandbox, createdBy, options.ProviderKey ?? options.ProviderId.Value, options.Model, null, spaceId,
                 cancellationToken).ConfigureAwait(false),
+            MemoryMode = NormalizeCreatedMemoryMode(options.MemoryMode),
             SessionKind = NormalizeOptionalText(options.SessionKind)?.ToLowerInvariant(),
             AgentPromptId = creationPrompt,
         };
@@ -1989,6 +1990,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             PermissionMode = NormalizeOptionalText(options.PermissionMode),
             Sandbox = await CreatedSandboxAsync(options.Sandbox, createdBy, options.ProviderKey ?? options.ProviderId.Value, options.Model, project.Id, spaceId,
                 cancellationToken).ConfigureAwait(false),
+            MemoryMode = NormalizeCreatedMemoryMode(options.MemoryMode),
             SessionKind = NormalizeOptionalText(options.SessionKind)?.ToLowerInvariant(),
             AgentPromptId = creationPrompt,
             // A child reviews before commit when its parent does: its changes reach the user through it.
@@ -2566,7 +2568,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             // The modes a session is created with are saved with it: the next attachment reads them from there.
             await UpdateSessionLocalStateAsync(session, actorCancellationToken, startNewSession ? permissionMode : null,
                 startNewSession ? session.TitleMode : null, createdReviewBeforeCommit: startNewSession ? session.ReviewBeforeCommit : null,
-                createdSandbox: startNewSession ? ownSandbox : keptSandbox, createdOptions: startNewSession ? session.Options : null).ConfigureAwait(false);
+                createdSandbox: startNewSession ? ownSandbox : keptSandbox, createdOptions: startNewSession ? session.Options : null,
+                createdMemoryMode: startNewSession ? session.MemoryMode : null).ConfigureAwait(false);
             return true;
         }, CancellationToken.None).ConfigureAwait(false);
         if (startNewSession)
@@ -4150,13 +4153,21 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     /// <summary>
     /// Aborts active work in the session coordinator session.
     /// </summary>
-    public async Task AbortAsync(string sessionId, CancellationToken cancellationToken = default)
+    public Task AbortAsync(string sessionId, CancellationToken cancellationToken = default)
+        => AbortAsync(sessionId, ifAttached: false, cancellationToken);
+
+    // The abort of a send by the owner of its command. The send attached the session: one that is being detached, or
+    // was detached since, has its runs ended by the retirement of its attachment, and has nothing left to abort.
+    internal Task AbortIfAttachedAsync(string sessionId, CancellationToken cancellationToken)
+        => AbortAsync(sessionId, ifAttached: true, cancellationToken);
+
+    private async Task AbortAsync(string sessionId, bool ifAttached, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         // An attachment that waits for the confirmation of a secret goes on at once without it, and its run is then aborted.
         StopSecretWaits(sessionId);
         Task admitted;
-        try { admitted = AdmitAsync(() => AbortOwnedBodyAsync(sessionId, cancellationToken), cancellationToken); }
+        try { admitted = AdmitAsync(() => AbortOwnedBodyAsync(sessionId, ifAttached, cancellationToken), cancellationToken); }
         // A runtime that closed has nothing left to abort: its disposal ends the work of its sessions. It can close
         // while an abort comes (a command owner that closes beside it), so the closure is read where the admission
         // refuses, not checked before it.
@@ -4176,7 +4187,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
     }
 
-    private async Task AbortOwnedBodyAsync(string sessionId, CancellationToken cancellationToken)
+    private async Task AbortOwnedBodyAsync(string sessionId, bool ifAttached, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         if (_disposed)
@@ -4195,10 +4206,14 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             result = await admission.RunAsync(() => actor.ExecuteReservedAsync(
                     async actorCancellationToken =>
                     {
-                        var entry = await GetEntryAsync(sessionId, actorCancellationToken).ConfigureAwait(false);
+                        RuntimeSessionEntry? entry;
+                        if (!ifAttached) entry = await GetEntryAsync(sessionId, actorCancellationToken).ConfigureAwait(false);
+                        else if (!_entries.TryGetValue(sessionId, out entry)) return;
                         handleUse = entry.Attachment.TryAcquireHandleUse();
                         // The runtime that closes retires its attachments and ends their runs: nothing is left to abort.
                         if (handleUse is null && _disposed) return;
+                        // So does the retirement of an attachment: the owner of a send has nothing to add to it.
+                        if (handleUse is null && ifAttached && entry.Attachment.HasRetirement) return;
                         if (handleUse is null) throw new InvalidOperationException("The coordinator attachment is retiring.");
                         capturedEntry = entry;
                     },
@@ -6816,7 +6831,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     // update leaves the saved modes as they are: only the owner of the session changes them.
     private async Task UpdateSessionLocalStateAsync(SessionViewDescriptor session, CancellationToken cancellationToken, string? createdPermissionMode,
         string? createdTitleMode = null, bool archive = false, bool? createdReviewBeforeCommit = null, string? createdSandbox = null,
-        AgentSessionOptions? createdOptions = null)
+        AgentSessionOptions? createdOptions = null, string? createdMemoryMode = null)
     {
         using var retentionWork = ClaimRetentionWork(session.SessionId, session.ParentSessionId, session.CreatedBy?.SourceSessionId);
         var localState = await ReadLatestLocalStateAsync(session.SessionId, session.CreatedAt, cancellationToken).ConfigureAwait(false) ?? new SessionViewLocalState();
@@ -6825,6 +6840,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         if (AgentSessionOptions.Stored(createdOptions) is { } options) localState.Options = options;
         if (createdTitleMode is not null) localState.TitleMode = createdTitleMode;
         if (createdReviewBeforeCommit is not null) localState.ReviewBeforeCommit = createdReviewBeforeCommit;
+        if (createdMemoryMode is not null) localState.MemoryMode = createdMemoryMode;
         localState.ProviderKey = session.ResolvedProviderKey;
         localState.ModelId = session.ModelId;
         localState.ReasoningEffort = session.ReasoningEffort;

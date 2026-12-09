@@ -26,6 +26,32 @@ What works on the files of a project (the code editor, Changes, terminals, workt
 
 While a machine is offline, its sessions stay listed with what was last known of them, and CodeAlta connects again by itself.
 
+### Open what a session showed
+
+A session of another machine cannot show you a page in a tab: its files are on that machine. What it shows with `alta artifact open`, an [artifact](../artifacts/readme.md) or a plain `.html` file of its project, is kept as the preview of the session, and you open it here:
+
+1. Ask the session to show what it made, for example "show me the mockups".
+2. In the menu of the session, click **Open preview**. What the session showed opens in your browser; when it showed several things, choose one in the list, the last one first. An artifact is listed by its title, a plain page by its path in the project.
+
+The page is read from the machine over the connection the session is driven on, direct or through your server. No port of the machine is opened, and nothing but what a session showed can be asked for. It looks as an artifact opened in a browser does: in a frame of its own, with its styles, scripts and pictures, and it reaches no network. An artifact is reviewed, commented and exported on the machine that has it.
+
+A preview lasts while the machine runs CodeAlta: after a restart, ask the session to show the page again. **Preview** is on for a computer once it is paired; the owner of the machine turns it off on the page of the machine (see [Manage a machine from CodeAlta Desktop](machines.md#manage-a-machine-from-codealta-desktop)).
+
+### Open a web app a session runs
+
+A session of another machine also shows you a web app it runs there, such as the dev server of a frontend or an API with its pages:
+
+1. Ask the session to start the app and show it, for example "start the dev server and show me the app". It starts the server as a background job and shows its address on that machine, such as `http://localhost:5173/`.
+2. In the menu of the session, click **Open preview** and choose the app, listed by its address. It opens in your browser at the same address, `http://localhost:5173/`, when that port is free on your computer, else on another port.
+
+CodeAlta sends requests over the Fleet connection to that job only. Browser cookies and HTTP authorization headers are not forwarded, so apps that require them cannot sign in through the preview. The app’s scripts still run on your computer’s `localhost`, not in a sandbox: open only apps you trust. Use a separate browser profile to keep scripts away from your other local apps’ browser storage and script-readable cookies.
+
+- **Only a server the session started as a background job** is shown, while that job runs: not another program of the machine, a server started by hand, or a port a container publishes.
+- **Only from a session without a sandbox.** A [sandboxed](../sessions/sandbox.md) session shows no web app, on any system. A node runs its sessions in a sandbox unless its owner turned it off.
+- **No WebSocket yet**: a page loads and works, but what needs one does not (the live reload of a dev server, a hub of SignalR).
+- **A request the app leaves without an answer for two minutes is ended**, and so is an answer that stays quiet that long: a stream of events starts again by itself.
+- **Up to 8 web apps** are open at once on your computer; the one opened longest ago stops for a new one.
+
 ## Start a session on it
 
 1. Open a new session in a project, or in **Chats**.

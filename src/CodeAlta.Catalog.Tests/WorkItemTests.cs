@@ -276,6 +276,53 @@ public sealed class WorkItemTests
     }
 
     [TestMethod]
+    public async Task ClosedTasks_KeptForDays_AreDeletedOnceTheirDaysAreOver()
+    {
+        using var root = new TempRoot();
+        var time = new ManualTime(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
+        var (items, project) = await root.CreateAsync(time);
+        items.SaveSettings(WorkItemSettings.Default with { CompletedTasks = WorkItemClosing.KeepForDays, DismissedTasks = WorkItemClosing.Keep, ClosedTaskDays = 3 });
+        var draft = new WorkTaskDraft("A task", null, null, "Body.");
+        var done = items.CreateTask(project, draft, "session-1").Task!;
+        var dismissed = items.CreateTask(project, draft, "session-1").Task!;
+        var open = items.CreateTask(project, draft, "session-1").Task!;
+        Assert.IsTrue(items.CompleteTask(project, done.Id));
+        Assert.IsTrue(items.DismissTask(project, dismissed.Id));
+        Assert.AreEqual("2026-12-01", items.GetTask(project, done.Id)!.Closed, "The file says when the task was closed.");
+
+        time.Now = time.Now.AddDays(2);
+        Assert.HasCount(3, items.ExpireClosedTasks(project, items.ListTasks(project)));
+
+        time.Now = time.Now.AddDays(1);
+        var left = items.ExpireClosedTasks(project, items.ListTasks(project));
+        CollectionAssert.AreEquivalent(new[] { dismissed.Id, open.Id }, left.Select(static task => task.Id).ToArray(), "A dismissed task is kept for good here.");
+        Assert.IsNull(items.GetTask(project, done.Id));
+        Assert.IsNull(items.GetLink(project.Id, WorkItemKinds.Task, done.Id));
+
+        // Reopened, a task no longer says when it was closed.
+        Assert.IsTrue(items.SetTaskStatus(project, dismissed.Id, WorkTaskStatus.Pending));
+        Assert.IsNull(items.GetTask(project, dismissed.Id)!.Closed);
+
+        // A file that does not say counts from its last write, and creating a task makes room first.
+        var old = Path.Combine(WorkItemFiles.TasksDirectory(project.ProjectPath), "2026-11-01-old-done-bbbb.md");
+        File.WriteAllText(old, WorkItemFiles.SerializeTask("Old", "gap", WorkTaskStatus.Done, "2026-11-01", null, "Body."));
+        File.SetLastWriteTime(old, new DateTime(2026, 11, 20));
+        Assert.IsNotNull(items.CreateTask(project, draft, null).Task);
+        Assert.IsFalse(File.Exists(old));
+    }
+
+    [TestMethod]
+    public void ClosedDay_IsWrittenAfterTheStatus_AndRemoved()
+    {
+        const string Text = "---\r\ntitle: A task\r\nstatus: done\r\ntags: [ci]\r\n---\r\n\r\nBody.\r\n";
+        var closed = WorkItemFiles.WithClosed(Text, "2026-12-01");
+        Assert.AreEqual("---\r\ntitle: A task\r\nstatus: done\r\nclosed: 2026-12-01\r\ntags: [ci]\r\n---\r\n\r\nBody.\r\n", closed);
+        Assert.AreEqual(closed.Replace("12-01", "12-05", StringComparison.Ordinal), WorkItemFiles.WithClosed(closed, "2026-12-05"), "A day replaces the one written.");
+        Assert.AreEqual(Text, WorkItemFiles.WithClosed(closed, null));
+        Assert.AreEqual("# Title\n", WorkItemFiles.WithClosed("# Title\n", "2026-12-01"), "A file without a front matter stays as it is.");
+    }
+
+    [TestMethod]
     public async Task Tasks_AreRefused_WhenProposalsAreOffOrASessionHasTooMany()
     {
         using var root = new TempRoot();
@@ -668,6 +715,12 @@ public sealed class WorkItemTests
             WorkItemSettings.Read(new CodeAltaWorkItemSettingsDocument { Propose = false, CompletedTasks = "KEEP", DismissedTasks = "archive", CompletedPlans = "delete", Start = " here " }));
         Assert.AreEqual(WorkItemClosing.Keep, WorkItemSettings.Default.CompletedPlans, "A plan that is done is kept unless the user says otherwise.");
         Assert.AreEqual(("keep", "session"), (WorkItemSettings.NameOf(WorkItemClosing.Keep), WorkItemSettings.NameOf(WorkItemStart.Session)));
+
+        // A task can be kept for some days, a plan cannot; days out of bounds read as the default.
+        var expiring = WorkItemSettings.Read(new CodeAltaWorkItemSettingsDocument { CompletedTasks = "keep_for_days", CompletedPlans = "keep_for_days", ClosedTaskDays = 7 });
+        Assert.AreEqual((WorkItemClosing.KeepForDays, WorkItemClosing.Keep, 7, true), (expiring.CompletedTasks, expiring.CompletedPlans, expiring.ClosedTaskDays, expiring.ClosedTasksExpire));
+        Assert.AreEqual(WorkItemSettings.DefaultClosedTaskDays, WorkItemSettings.Read(new CodeAltaWorkItemSettingsDocument { ClosedTaskDays = 0 }).ClosedTaskDays);
+        Assert.IsFalse(WorkItemSettings.Default.ClosedTasksExpire);
     }
 
     [TestMethod]
@@ -690,6 +743,11 @@ public sealed class WorkItemTests
         StringAssert.Contains(text, "completed_tasks = \"keep\"");
         StringAssert.Contains(text, "completed_plans = \"delete\"");
         Assert.IsFalse(text.Contains("notify", StringComparison.Ordinal));
+        items.SaveSettings(WorkItemSettings.Default with { DismissedTasks = WorkItemClosing.KeepForDays, ClosedTaskDays = 30 });
+        text = File.ReadAllText(root.Options.ConfigPath);
+        StringAssert.Contains(text, "dismissed_tasks = \"keep_for_days\"");
+        StringAssert.Contains(text, "closed_task_days = 30");
+        Assert.AreEqual(WorkItemSettings.Default with { DismissedTasks = WorkItemClosing.KeepForDays, ClosedTaskDays = 30 }, root.Service().Settings);
         items.SaveSettings(WorkItemSettings.Default with { Notify = false, Start = WorkItemStart.Session });
         Assert.AreEqual(WorkItemSettings.Default with { Notify = false, Start = WorkItemStart.Session }, root.Service().Settings);
 
@@ -720,19 +778,28 @@ public sealed class WorkItemTests
         Assert.AreEqual(WorkItemPrompts.MaximumSessionTitle, WorkItemPrompts.SessionTitle(new string('t', 400)).Length);
     }
 
+    private sealed class ManualTime(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+
+        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+    }
+
     private sealed class TempRoot : IDisposable
     {
         public string Path { get; } = Directory.CreateTempSubdirectory("codealta-work-items-").FullName;
 
         public CatalogOptions Options => new() { GlobalRoot = System.IO.Path.Combine(Path, "global") };
 
-        public WorkItemService Service() => new(new CodeAltaConfigStore(Options), System.IO.Path.Combine(Path, "state"));
+        public WorkItemService Service(TimeProvider? time = null) => new(new CodeAltaConfigStore(Options), System.IO.Path.Combine(Path, "state"), time);
 
-        public async Task<(WorkItemService Items, ProjectDescriptor Project)> CreateAsync()
+        public async Task<(WorkItemService Items, ProjectDescriptor Project)> CreateAsync(TimeProvider? time = null)
         {
             Directory.CreateDirectory(Options.GlobalRoot);
             var project = await new ProjectCatalog(Options).UpsertFromPathAsync(Directory.CreateDirectory(System.IO.Path.Combine(Path, "app")).FullName);
-            return (Service(), project);
+            return (Service(time), project);
         }
 
         public void Dispose()

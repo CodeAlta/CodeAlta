@@ -203,14 +203,28 @@
 .memory-import-rejected li { display: flex; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
 .memory-import-rejected svg { flex: none; align-self: center; color: var(--yellow); }
 
-/* The forms: a memory, and its promotion. */
-.memory-editor.bp6-dialog, .memory-promote.bp6-dialog { width: min(680px, calc(100vw - 40px)); }
+/* The forms: a memory (movable/resizable AppWindow), and its promotion. */
 .memory-promote.bp6-dialog { width: min(860px, calc(100vw - 40px)); }
-.memory-editor .bp6-dialog-header > svg, .memory-promote .bp6-dialog-header > svg { flex: none; margin-right: 8px; color: var(--muted); }
-.memory-editor .bp6-form-group, .memory-promote .bp6-form-group { margin: 0 0 12px; }
+.memory-promote .bp6-dialog-header > svg { flex: none; margin-right: 8px; color: var(--muted); }
+.memory-editor .app-window-titlebar h2 { display: inline-flex; align-items: center; gap: 8px; }
+.memory-editor-title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.memory-editor-title > svg { flex: none; color: var(--muted); }
+.memory-editor .app-window-body { padding: 14px 18px 14px; gap: 10px; }
+.memory-editor-meta { flex: 0 0 auto; }
+.memory-editor .bp6-form-group, .memory-promote .bp6-form-group { margin: 0 0 10px; }
+.memory-editor-meta > .bp6-form-group:last-child { margin-bottom: 0; }
 .memory-editor-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
-.memory-editor-type-help { margin: -6px 0 12px; color: var(--muted); font-size: 12px; }
-.memory-editor-body.bp6-input { min-height: 160px; font-size: 12.5px; line-height: 1.5; resize: vertical; }
+.memory-editor-type-help { margin: -4px 0 10px; color: var(--muted); font-size: 12px; }
+.memory-editor-body-field { flex: 1 1 0; min-height: 180px; display: flex; flex-direction: column; gap: 6px; }
+.memory-editor-body-header { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.memory-editor-body-label { font-size: 13px; font-weight: 500; color: var(--text); }
+.memory-editor-surface { flex: 1 1 0; min-height: 140px; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.memory-editor-surface .ca-md-editor { flex: 1 1 0; min-height: 0; }
+.memory-editor-surface .ca-md-surface .cm-scroller { padding: 12px 16px 24px; }
+.memory-editor-surface .ca-md-surface .cm-content { max-width: none; margin-inline: 0; }
+.memory-editor-surface .code-editor { flex: 1 1 0; min-height: 0; }
+.memory-editor-body-help { flex: 0 0 auto; margin: 0; color: var(--muted); font-size: 12px; }
+.memory-editor-footer { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
 .memory-editor-failure.bp6-callout, .memory-promote-failure.bp6-callout { margin-bottom: 12px; }
 .memory-promote-lead { margin: 0 0 12px; color: var(--muted); line-height: 1.5; }
 .memory-promote-preview { min-height: 120px; margin-bottom: 12px; }
@@ -224,7 +238,6 @@
 .composer-memory { display: grid; gap: 4px; }
 .composer-memory-note { display: flex; align-items: baseline; gap: 5px; margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.4; }
 .composer-memory-note > svg { flex: none; align-self: center; }
-.composer-memory-note[data-warning] { color: var(--yellow); }
 .composer-memory-actions { display: flex; flex-wrap: wrap; gap: 2px 6px; margin: 0 -6px; }
 .composer-memory-actions .bp6-button { font-size: 12px; }
 /* On the chip: a mark only when the session does not learn, as the struck sub-sessions mark. */

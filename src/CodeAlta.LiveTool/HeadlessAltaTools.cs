@@ -48,6 +48,12 @@ public sealed record HeadlessAltaToolsOptions
     /// </summary>
     public bool ShowsArtifacts { get; init; }
 
+    /// <summary>
+    /// Gets whether <c>alta artifact open</c> keeps what a session showed as a preview of the session, which a person who follows
+    /// it from another computer opens there (<see cref="CodeAltaHost.Previews"/>). False, the default: a host no other computer reaches.
+    /// </summary>
+    public bool KeepsPreviews { get; init; }
+
     /// <summary>Gets the model servers the <c>alta llama</c> commands manage; null, the default, for none (the commands do not exist).</summary>
     public IAltaModelServers? ModelServers { get; init; }
 
@@ -111,6 +117,7 @@ public sealed class HeadlessAltaTools : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         var services = CreateServices(host);
         if (options.ShowsArtifacts) services.Add(host.ArtifactBrowser);
+        if (options.KeepsPreviews) services.Add(host.Previews);
         if (options.ModelServers is not null) services.Add(options.ModelServers);
         if (options.ProviderConfiguration is not null) services.Add(options.ProviderConfiguration);
         var registry = new AltaCommandRegistry(options.Registry);

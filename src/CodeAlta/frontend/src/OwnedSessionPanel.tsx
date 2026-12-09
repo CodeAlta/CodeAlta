@@ -1455,11 +1455,6 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
 
     setReview({ key: reviewKey, own: result.own ?? null, effective: result.effective, setting: result.setting });
   }
-  // The memory mode of the session: read with the session, again after each turn (the turn may have read text from
-  // outside, which holds what it saves), and changed at once from the form of the Agent chip.
-  const sessionMemory = useSessionMemoryMode({ epoch, sessionId, enabled: !headless && !invalidEpoch, refresh: composerBusy });
-  const openMemorySettings = useContext(OpenMemorySettingsContext);
-  const memorySpace = useContext(MemorySpaceContext);
   // The options of the session (sub-sessions): read with the session, and changed from the form of the Agent chip. Its
   // tools and its instructions follow them from its next prompt.
   const [sessionOptions, setSessionOptions] = useState<Readonly<{ key: string; options: SessionOptionsChoice }> | null>(null);
@@ -1497,6 +1492,12 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
     return () => controller.abort();
   }, [epoch, sessionId, reviewKey, invalidEpoch, composerBusy]);
   const shownSandbox = sandbox?.key === reviewKey ? sandbox : null;
+  // The memory mode of the session: read with the session, again after each turn or when sandbox changes,
+  // and changed at once from the form of the Agent chip.
+  const sessionMemory = useSessionMemoryMode({ epoch, sessionId, enabled: !headless && !invalidEpoch,
+    refresh: `${composerBusy}:${shownSandbox?.reply.profile ?? ""}` });
+  const openMemorySettings = useContext(OpenMemorySettingsContext);
+  const memorySpace = useContext(MemorySpaceContext);
   async function applySandbox(value: string | null) {
     const reply = await sandboxSessions.setSession({ expectedEpoch: epoch, sessionId, value: value ?? followScopes }, { timeoutMilliseconds: 30_000 }).catch(() => null);
     if (reply?.status !== "ok") {

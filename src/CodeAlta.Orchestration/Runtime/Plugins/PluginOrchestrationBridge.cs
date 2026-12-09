@@ -894,6 +894,8 @@ public sealed record PluginAgentRunAugmentation
             Model = source.Model,
             ReasoningEffort = source.ReasoningEffort,
             PermissionMode = source.PermissionMode,
+            Sandbox = source.Sandbox,
+            MemoryMode = source.MemoryMode,
             SessionOptions = source.SessionOptions,
             AgentPromptId = source.AgentPromptId,
             SessionKind = source.SessionKind,

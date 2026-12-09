@@ -159,6 +159,7 @@ follows carries the state.
 | `moves` | `offer`, `accept`, `transfer`, `commit`, `abort` |
 | `automations` | `put` (an automation as one table of `config.toml`, with the repository key of its project), `remove`, `list`, `run` (with `dryRun` for a try), `runs`: the automations a paired device assigns to the node (**Runs on**), with the `automate` permission |
 | `terminal` | `open` (a setup terminal, owner only, audited), `input`, `resize`, `close` |
+| `preview` | `list(session)`, `http` (a file of the page of what a session showed; the body follows as `http.chunk` then `http.end` events), `http.cancel`; `web.request` (a request to the web app a session showed; the answer follows as `web.head`, `web.chunk` then `web.end` events), `web.body`, `web.ack`; with the `preview` permission |
 
 **`sessions.read` and `sessions.act`** (feature `sessions.read`, announced in `node.info`). A device reads a session the
 way its person reads it on the machine, in the sequence numbers of `alta session events`, `tail`, `status`, `tool`,
@@ -178,6 +179,38 @@ refuses the call; a client never falls back to running it as the person.
 - What `view` gains over `sessions.history`: the prompts that wait in a queue, the images a session keeps, and job output
   ([security](security-and-privacy.md)). A machine without the feature is listed with "update CodeAlta on this machine";
   nothing is mapped onto history for it.
+
+**`preview.*`** lets a person who follows a session from another computer open what it showed with `alta artifact open` (an
+artifact, a plain document of its project) in the browser of that computer. `preview.list` names what a session showed, with
+the document each page starts at. The computer listens on its loopback, makes the page around the preview and the headers of
+every file itself, as for an artifact of its own, and asks the machine for the files only, as `preview.http`: the id of the
+preview, `GET` or `HEAD`, the path of the file below the page, and the path of its view (`/a/<token>/`, nothing else is
+accepted, since a Markdown file shown as a page loads the libraries of the host below it). The machine reads the file from the
+folder the session showed, as it does for a browser of its own (the files a page may load), and gives nothing once that folder
+leads elsewhere. The machine reads one file body per channel at a time. The receiver checks the sequence of its 256 KiB parts,
+its byte length and its final part count, with a shared byte budget for unread responses. No port of the machine is opened and the caller never names
+a path of the machine: this is HTTP for what a session showed, not a tunnel. Of the machine, the computer takes a status, a
+type and at most the bytes of the largest file a page is served: no header, and no page of its own. The libraries of the
+host (what shows a Markdown file, the charts) are those of the computer that shows the page, since a node ships none; a
+library the artifact carries comes from the machine.
+
+**`preview.web.*`** does the same for a web app: the server a background job of a session runs on the loopback of the
+machine, which the session showed with `alta artifact open http://localhost:<port>/` (`preview.list` names it with the kind
+`web`, its origin and the path it starts at). This is a port forwarded, for that server alone. `preview.web.request` carries
+a method (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`), the path and the query, and the headers of the browser
+without connection headers, cookies or HTTP credentials; it is answered at once, and the answer of the app follows as events: `preview.web.head`
+(status and headers), `preview.web.chunk` (parts of at most 64 KiB, base64) and `preview.web.end`, with an error and no head
+when the app did not answer. A request body follows the request as `preview.web.body` calls, each answered when the app took
+it. The machine sends at most 16 parts beyond those the caller said it read (`preview.web.ack`), so that an answer is sent no
+faster than it is read; `preview.http.cancel` stops a request, and so do the end of its channel and the caller losing sight
+of the session (looked at every two seconds while a request runs). The machine asks the address the session showed and
+nothing else: the caller names a preview and a path. It follows no redirect and keeps no cookie. It connects to the loopback
+itself and keeps a connection only when, once it is made, the original running job of the session serves that address: the listening
+process descends from the shell of the job, and the system counts no socket there it names no process for. A connection
+serves one preview. A long body, or one of a length that is not told, is sent once the server said it takes it
+(`Expect: 100-continue`). A sandboxed session shows no web app. The computer that asked listens on a port of its own
+loopback per app, the port of the app when it is free; it answers a request of the loopback that names it as its host,
+refuses a page of a site and a WebSocket, and ends a request whose server stays quiet for two minutes.
 
 They map onto what the desktop's RPC services already call (owned commands, the display projection, history
 windows, asks, permissions, jobs); the node API is that surface, made remote, plus moves and readiness.

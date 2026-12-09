@@ -7,18 +7,18 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
-/// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
-/// 
 /// Response to the `auth/status` method.
+/// 
+/// Reports whether the user needs to sign in and which accounts the Agent uses.
+/// 
+/// See protocol docs: [Querying the status](https://agentclientprotocol.com/protocol/v1/draft/authentication#querying-the-status)
 /// </summary>
 public sealed partial record AuthStatusResponse
 {
-    /// <summary>Whether the agent can start sessions without the user signing in first.  Clients use this field to decide whether sign-in is needed. Clients MUST treat values they do not recognize as `unknown`.</summary>
+    /// <summary>Whether the Agent can start a session without the user signing in first.  Clients use this field to decide whether to offer sign-in. Clients MUST treat a value they do not recognize as `unknown`.</summary>
     [JsonPropertyName("state")]
     public AuthState State { get; set; } = default!;
-    /// <summary>The accounts the agent has configured, for display.  Optional. Omitted and empty are equivalent and mean no accounts are reported. Agents that hold credentials for several providers or accounts SHOULD list each of them and mark the ones in effect with `active`.</summary>
+    /// <summary>The accounts and credentials the Agent has configured, for display only.  Optional. Omitted and empty are equivalent and mean no accounts are reported. Agents that hold several accounts or credentials SHOULD list each of them and mark the ones in use with `active`.</summary>
     [JsonPropertyName("accounts")]
     public List<AuthAccount>? Accounts { get; set; }
     /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>

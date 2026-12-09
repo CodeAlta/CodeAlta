@@ -94,6 +94,17 @@ public sealed partial class AcpClient
     }
 
     /// <summary>
+    /// Sends the ACP `quota/status` call.
+    /// </summary>
+    public Task<QuotaStatusResponse> QuotaStatusAsync(
+        QuotaStatusRequest parameters,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        return _transport.SendRequestAsync<QuotaStatusRequest, QuotaStatusResponse>("quota/status", parameters, cancellationToken);
+    }
+
+    /// <summary>
     /// Sends the ACP `session/archive` call.
     /// </summary>
     public Task<ArchiveSessionResponse> SessionArchiveAsync(

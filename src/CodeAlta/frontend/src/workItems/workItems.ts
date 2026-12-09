@@ -13,7 +13,10 @@ export type WorkItem = WorkItemRow & Readonly<{ projectId: string; stage: WorkSt
 export type WorkStart = "worktree" | "session" | "here";
 
 export const workStarts: readonly WorkStart[] = ["worktree", "session", "here"];
-export const defaultWorkSettings: WorkItemsSettings = { propose: true, notify: true, completedTasks: "delete", dismissedTasks: "delete", completedPlans: "keep", start: "worktree" };
+export const defaultWorkSettings: WorkItemsSettings = { propose: true, notify: true, completedTasks: "delete", dismissedTasks: "delete", completedPlans: "keep", start: "worktree", closedTaskDays: 14 };
+/** The bounds of the days a closed task is kept for, as the host checks them. */
+export const minimumClosedTaskDays = 1;
+export const maximumClosedTaskDays = 365;
 
 /** The key of an item among all the items of the window. */
 export const workItemKey = (item: Readonly<{ projectId: string; kind: string; id: string }>) => `${item.projectId}\n${item.kind}\n${item.id}`;

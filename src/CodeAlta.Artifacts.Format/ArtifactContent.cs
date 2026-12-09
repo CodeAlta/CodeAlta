@@ -112,7 +112,7 @@ public static partial class ArtifactContent
                 full = ArtifactPath.Combine(root, relative);
             }
 
-            if (!File.Exists(full) || IsThroughLink(root, relative) || (plain && IsOfAnArtifact(root, relative))) return null;
+            if (!File.Exists(full) || IsThroughLink(root, relative) || (plain && IsOfAnArtifact(full))) return null;
             // A short name Windows gives a file (`SOURCE~1.JSO` for `.source.json`) is that file: what a page may
             // load is decided on the name the file has.
             if (OperatingSystem.IsWindows() && relative.Contains('~'))
@@ -140,7 +140,11 @@ public static partial class ArtifactContent
     /// <returns>Its bytes; <see langword="null"/> when it is no longer a file a page may load, or cannot be read.</returns>
     /// <exception cref="ArgumentException"><paramref name="folder"/> is empty.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="file"/> is null.</exception>
-    public static byte[]? Read(string folder, ArtifactServedFile file)
+    public static byte[]? Read(string folder, ArtifactServedFile file) => Read(folder, file, physicalFolder: null);
+
+    // A Fleet preview pins its folder at publication. Verify the handle before reading any bytes,
+    // even if the directory entry changed between resolving the path and opening the file.
+    internal static byte[]? Read(string folder, ArtifactServedFile file, string? physicalFolder)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
         ArgumentNullException.ThrowIfNull(file);
@@ -150,10 +154,17 @@ public static partial class ArtifactContent
             if (stream.Length > MaximumServedBytes) return null;
             var root = System.IO.Path.GetFullPath(folder);
             // A file of the artifact is under its folder and through no link; one of the set of the host is a file of the application.
-            if (file.FullPath.StartsWith(System.IO.Path.TrimEndingDirectorySeparator(root) + System.IO.Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                && IsThroughLink(root, System.IO.Path.GetRelativePath(root, file.FullPath).Replace(System.IO.Path.DirectorySeparatorChar, '/')))
+            if (file.FullPath.StartsWith(System.IO.Path.TrimEndingDirectorySeparator(root) + System.IO.Path.DirectorySeparatorChar, StringComparison.Ordinal))
             {
-                return null;
+                var relative = System.IO.Path.GetRelativePath(root, file.FullPath);
+                if (IsThroughLink(root, relative.Replace(System.IO.Path.DirectorySeparatorChar, '/'))) return null;
+                if (physicalFolder is not null)
+                {
+                    var expected = System.IO.Path.Combine(physicalFolder, relative);
+                    var opened = PhysicalPath.PathOf(stream.SafeFileHandle);
+                    if (opened is null || (!string.Equals(opened, expected, StringComparison.Ordinal)
+                        && !string.Equals(PhysicalPath.AsStored(opened), PhysicalPath.AsStored(expected), StringComparison.Ordinal))) return null;
+                }
             }
 
             var bytes = new byte[stream.Length];
@@ -180,14 +191,11 @@ public static partial class ArtifactContent
 
     // Whether a file under the folder of a plain document is in the folder of an artifact, that folder included: an
     // artifact says what a page may load of it, and only its own view serves it.
-    private static bool IsOfAnArtifact(string root, string relative)
+    private static bool IsOfAnArtifact(string file)
     {
-        var current = root;
-        var names = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        for (var index = 0; index < names.Length; index++)
+        for (var folder = System.IO.Path.GetDirectoryName(file); folder is not null; folder = System.IO.Path.GetDirectoryName(folder))
         {
-            if (File.Exists(System.IO.Path.Combine(current, ArtifactManifest.FileName))) return true;
-            current = System.IO.Path.Combine(current, names[index]);
+            if (File.Exists(System.IO.Path.Combine(folder, ArtifactManifest.FileName))) return true;
         }
 
         return false;

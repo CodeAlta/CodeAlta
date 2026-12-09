@@ -17,6 +17,8 @@ public sealed partial class SessionRuntimeService
         "webget",
         "web_fetch",
         "fetch_url",
+        // ACP maps external fetch tool calls (`kind: "fetch"`) to the generic name `fetch`.
+        "fetch",
         "navigate_page",
         "take_snapshot",
         "take_screenshot",
@@ -146,6 +148,68 @@ public sealed partial class SessionRuntimeService
             IsNonHumanTurn = activeNonHumanTurn,
             IsReadOnlyHost = ReadOnlyGlobalState,
             SessionId = NormalizeOptionalText(session.SessionId),
+            ProjectKey = projectKey,
+            SpaceId = space.Id,
+            MemoryEnabled = memoryEnabled,
+            IgnoreExternalContext = settings.IgnoreExternalContext,
+        };
+    }
+
+    /// <summary>Validates and formats an optional memory mode supplied on session creation.</summary>
+    private static string? NormalizeCreatedMemoryMode(string? memoryMode)
+    {
+        if (string.IsNullOrWhiteSpace(memoryMode)) return null;
+        if (MemoryModes.Parse(memoryMode) is not { } parsed)
+            throw new ArgumentException($"The memory mode '{memoryMode}' is not valid.", nameof(memoryMode));
+        return MemoryModes.Format(parsed);
+    }
+
+    /// <summary>Resolves the effective <see cref="MemoryPrincipal"/> for a new draft session before it is created, applying global/space/project settings, sandbox, and project pseudonymization confidentiality.</summary>
+    public async Task<MemoryPrincipal> ResolveDraftMemoryPrincipalAsync(
+        string? spaceId,
+        ProjectDescriptor? project,
+        string? providerKey,
+        string? modelId,
+        string? ownSandbox,
+        MemoryMode? requestedMode,
+        CancellationToken cancellationToken = default)
+    {
+        var settings = _configStore.LoadGlobalMemorySettings();
+        var space = await ResolveSpaceAsync(spaceId, project, cancellationToken).ConfigureAwait(false);
+        var projectPath = project?.ProjectPath;
+        var spaceEnabled = space.Settings.Memory?.Enabled != false;
+        var projectDisabled = _configStore.IsProjectMemoryDisabled(projectPath);
+        var hostMemoryEnabled = !_instructionTemplateProvider.DisabledPromptFeatures.Contains(PromptFeatures.Memory);
+        var memoryEnabled = hostMemoryEnabled && settings.Enabled && spaceEnabled && !projectDisabled;
+
+        var confidential = !string.IsNullOrWhiteSpace(projectPath)
+            && new ConfidentialLineage(Recorded: false, [projectPath]).IsConfidential(_configStore) != false;
+
+        string? projectKey = null;
+        if (!string.IsNullOrWhiteSpace(projectPath))
+        {
+            projectKey = await MemoryStore.ProjectKeys.ResolveAsync(projectPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        var resolvedSandbox = await ResolveSandboxAsync(
+            NormalizeOptionalText(ownSandbox),
+            NormalizeOptionalText(providerKey),
+            NormalizeOptionalText(modelId),
+            project?.Id,
+            space.Id,
+            cancellationToken).ConfigureAwait(false);
+
+        return new MemoryPrincipal
+        {
+            IsPerson = false,
+            Mode = requestedMode ?? settings.DefaultSessionMode,
+            IsConfidential = confidential,
+            IsSandboxed = resolvedSandbox.IsSandboxed,
+            IsTainted = false,
+            IsChildSession = false,
+            IsNonHumanTurn = false,
+            IsReadOnlyHost = ReadOnlyGlobalState,
+            SessionId = null,
             ProjectKey = projectKey,
             SpaceId = space.Id,
             MemoryEnabled = memoryEnabled,

@@ -7,16 +7,17 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
-/// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
-/// 
 /// Request parameters for the `auth/status` method.
 /// 
-/// Queries the agent's current authentication state without changing it.
+/// Asks the Agent for its current authentication status. The request has no
+/// parameters of its own.
 /// 
-/// Agents MUST NOT reject it with `auth_required` (`-32000`), since Clients call it to learn
-/// whether authentication is required.
+/// Clients MUST NOT call this method unless the Agent advertises the `auth.status`
+/// capability. Agents MUST NOT change any state when they handle it, and MUST NOT
+/// reject it with `-32000` (Authentication required), because Clients call it to
+/// learn whether authentication is required.
+/// 
+/// See protocol docs: [Querying the status](https://agentclientprotocol.com/protocol/v1/draft/authentication#querying-the-status)
 /// </summary>
 public sealed partial record AuthStatusRequest
 {

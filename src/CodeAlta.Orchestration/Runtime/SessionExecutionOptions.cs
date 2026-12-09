@@ -51,6 +51,12 @@ public sealed class SessionExecutionOptions
     public string? Sandbox { get; init; }
 
     /// <summary>
+    /// Gets or initializes the memory mode a session is created with (<c>read_write</c>, <c>read_only</c>, or <c>off</c>).
+    /// Null, the default, follows the global default memory mode. Applied before initial instructions are composed.
+    /// </summary>
+    public string? MemoryMode { get; init; }
+
+    /// <summary>
     /// Gets or initializes the options a session is created with (<see cref="AgentSessionOptions"/>). Null, the default,
     /// gives it the defaults, every option on. A session created by another session never has an option its creator
     /// does not have. A session that exists keeps the options saved with it.

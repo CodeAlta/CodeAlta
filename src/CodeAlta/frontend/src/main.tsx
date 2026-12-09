@@ -126,6 +126,7 @@ import { CodeModeSettings } from "./CodeModeSettings";
 import { MemorySettings } from "./memory/MemorySettings";
 import { memoryPageLink, readMemoryPageLink, type MemoryTabFocus } from "./memory/memoryTabs";
 import { MemorySpaceContext, OpenMemorySettingsContext } from "./memory/memoryTimeline";
+import { SessionMemoryModeSelect, sessionMemoryStateOf, type SessionMemoryState } from "./memory/SessionMemoryModeSelect";
 import { verifiedReminderCountTarget } from "./reminderListObservation";
 import { applyCatalogNextSend, createNextSendSelectionStore } from "./nextSendSelection";
 import { createMutationCapability, createOwnedSubmissions, noOutgoing } from "./sessionOperations";
@@ -193,7 +194,7 @@ import { OverflowTip } from "./OverflowTip";
 import { RenamePopover } from "./RenamePopover";
 import { createProjectRename, projectNameVisible, projectRenameMessage, projectRenameSelectionCurrent, type ProjectNameTarget } from "./projectRename";
 import { sessionHierarchy } from "./sessionHierarchy";
-import type { SessionMenuEntry } from "./SessionTabMenu";
+import { SessionTabMenu, type SessionMenuEntry } from "./SessionTabMenu";
 import { plainTitle } from "./sessionTitle";
 import { KeyGesture } from "./KeyGesture";
 import { isSessionContextKey, keepPromptOnContextClick, isSessionRowKeyTarget, restoreSessionMenuFocus, sessionRowGesture, sessionRowShortcut, sessionActionAccess, sessionMoveAccess, type SessionAction, type SessionMenuTarget } from "./sessionRowActions";
@@ -371,6 +372,7 @@ import { RemoteSessionChoice, RunOnChip, useMachines, useRemoteChoices } from ".
 import { QueuedSessionNotice } from "./machines/QueuedSessionNotice";
 import { newSessionProblem, noRemoteSelection, offersProviderSetup, remoteSelection, remoteStartBlocker, remoteStartPrompt, remoteStartRequest, runOnMachine, runOnTargets, type RemoteSelection } from "./machines/runOn";
 import { useMoveToMachineDialog } from "./machines/MoveToMachineDialog";
+import { previewProblem } from "./machines/machineManagement";
 import { createSpacesHub, type SpacesRequestKind } from "./spaces/spacesHub";
 import { ElsewhereBadge } from "./sessionLeases/ElsewhereBadge";
 import { elsewhereFollowView, elsewhereKind, elsewhereLabel, openSessionIds, type ElsewhereKind } from "./sessionLeases/sessionLeases";
@@ -530,7 +532,7 @@ import { contentTarget } from "./search/contentResults";
 import { worktrees as worktreesApi } from "#neoastra";
 import { settings as settingsRpc, type SettingsEvent } from "#neoastra";
 import { externalEditors as externalEditorsApi } from "#neoastra";
-import { sandboxSettings, type SandboxScopeItem, type SandboxSessionResponse } from "#neoastra";
+import { memory as memoryApi, sandboxSettings, type SandboxScopeItem, type SandboxSessionResponse } from "#neoastra";
 import { notSandboxed, sessionSandboxSummary } from "./sandbox/sandboxChoices";
 import { SessionOptionsFields } from "./sessionSettings/SessionOptionsFields";
 import { changedSessionOptions, sessionContextSize, sessionFastMode, sessionOptionsOf } from "./sessionSettings/sessionOptions";
@@ -3919,12 +3921,19 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // session), unless the draft composer gives it a choice of its own, applied once it is created, before its first prompt.
   const [draftSandbox, setDraftSandbox] = useState<string | null>(null);
   const [draftSandboxScopes, setDraftSandboxScopes] = useState<SandboxSessionResponse | null>(null);
+  // The memory mode of the new session: the default from settings, unless the draft composer gives it a choice of its
+  // own (scoped to the current space/project draft and sent with session creation before initial instructions compose).
+  const [draftMemory, setDraftMemory] = useState<Readonly<{ target: string; mode: string }> | null>(null);
+  const [draftMemoryState, setDraftMemoryState] = useState<SessionMemoryState | null>(null);
   // The options of the new session (sub-sessions), sent with its creation; null for the defaults.
   const [draftOptions, setDraftOptions] = useState<SessionOptionsChoice | null>(null);
   // The model of the draft; what its meter measures: the size of context chosen under More options, else its window.
   const draftContextModel = draftChoices.models.find(model => model.id === draftChoices.value.modelId);
   const draftContextTokens = sessionContextSize(draftContextModel, draftOptions) ?? draftContextModel?.contextTokens ?? null;
   const draftSandboxProvider = draftChoices.value.providerKey || null, draftSandboxModel = draftChoices.value.modelId || null;
+  const draftMemoryTarget = `${spacesState.available ? spaceId ?? "" : ""}:${projectId ?? ""}`;
+  const activeDraftMemory = draftMemory?.target === draftMemoryTarget ? draftMemory.mode : null;
+  const draftMemoryKey = `${status?.hostEpoch ?? ""}:${draftMemoryTarget}:${draftSandboxProvider ?? ""}:${draftSandboxModel ?? ""}:${draftSandbox ?? ""}:${activeDraftMemory ?? ""}`;
   useEffect(() => {
     if (!status?.hostEpoch || !owned) { setDraftSandboxScopes(null); return; }
     const controller = new AbortController();
@@ -3933,6 +3942,17 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       .then(reply => { if (!controller.signal.aborted) setDraftSandboxScopes(scopes => keepIfSame(scopes, reply.status === "ok" ? reply : null)); }).catch(() => { /* No row then. */ });
     return () => controller.abort();
   }, [status?.hostEpoch, owned, draftSandboxProvider, draftSandboxModel, projectId, spacesState.available, spaceId, creatingVisible, settingsSection, settingsOpen]);
+  useEffect(() => {
+    if (!status?.hostEpoch || !owned) { setDraftMemoryState(null); return; }
+    const controller = new AbortController();
+    void memoryApi.getDraftMode({ expectedEpoch: status.hostEpoch, spaceId: spacesState.available ? spaceId : null, projectId,
+      providerKey: draftSandboxProvider, modelId: draftSandboxModel, sandbox: draftSandbox, mode: activeDraftMemory },
+      { signal: controller.signal, timeoutMilliseconds: 8000 })
+      .then(reply => { if (!controller.signal.aborted) setDraftMemoryState(current => keepIfSame(current, reply.status === "ok" ? sessionMemoryStateOf(draftMemoryKey, reply) : null)); })
+      .catch(() => { if (!controller.signal.aborted) setDraftMemoryState(null); });
+    return () => controller.abort();
+  }, [status?.hostEpoch, owned, draftMemoryKey, draftSandboxProvider, draftSandboxModel, draftSandbox, activeDraftMemory, projectId, spacesState.available, spaceId, creatingVisible, settingsSection, settingsOpen]);
+  const shownDraftMemory = draftMemoryState?.key === draftMemoryKey ? draftMemoryState : null;
   const currentHostEpoch = useRef(status?.hostEpoch);
   currentHostEpoch.current = status?.hostEpoch;
   // Answers are held only by this window, not by the session, its journal, or a project.
@@ -5216,7 +5236,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       onBrowse={() => scopeSessionAction(scope, "browse")} browseKeys={commandKeys(commandDefinitions.find(command => command.id === "browseSessions")!)[0]}
       extended={extra > 0} tree={sessionTree} marks={session => sessionMarks(session, scope)} claudeCode={claudeCodeGroup}
       access={session => rowAccess(session, scope)} questions={sessionRowQuestions}
-      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session)]}
+      onAction={(session, action, focusPrompt) => openScopeSession(scope, session, action, focusPrompt)} onKeep={session => keepSession(scope, session)} menuEntries={session => sessionCanvasEntries(session, project)} actionEntries={session => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
       openEntries={sessionEditorEntries} deleteAsks={confirms.sessionDelete}
       archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
       spaces={spacesState.available && spacesState.spaces.length > 1}
@@ -5536,6 +5556,36 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const sessionMachineEntries = (session: WorkspaceSession): SessionMenuEntry[] => owned && pairedMachines.length > 0 && !session.archived && !inCloud(session)
     && session.scopeKind === "project" && (!!session.machineId || !!session.projectId)
     ? [{ key: "move-machine", label: t("Move to machine…"), icon: "remote" as const, onSelect: () => machineMoveDialog.open(session) }] : [];
+  // What a session of another machine showed there (an artifact, a plain page of its project), in a browser of this
+  // computer: the machine answers the page over the channel the session is driven on.
+  const sessionPreviewEntries = (session: WorkspaceSession): SessionMenuEntry[] => owned && !!session.machineId && !session.archived && !inCloud(session)
+    ? [{ key: "open-preview", label: t("Open preview"), icon: "openExternal" as const, onSelect: () => void openMachinePreview(session) }] : [];
+  // Several previews are offered in a menu where the menu of the session was: one opens at once.
+  const [previewChoice, setPreviewChoice] = useState<Readonly<{ at: { x: number; y: number }; epoch: string; title: string; items: SessionMenuEntry[] }> | null>(null);
+  async function openMachinePreview(session: WorkspaceSession) {
+    const epoch = currentHostEpoch.current;
+    const machineId = session.machineId;
+    if (!epoch || !machineId) return;
+    // The menu this was chosen in is still on the page while its entry runs: it closes with the next render.
+    const menu = Array.from(document.querySelectorAll(".session-tab-popup")).at(-1)?.getBoundingClientRect();
+    const at = menu ? { x: menu.left, y: menu.top } : { x: window.innerWidth / 2 - 110, y: window.innerHeight / 3 };
+    const say = (status: string | null, message: string | null) => {
+      const problem = previewProblem(status, message);
+      showToast({ intent: "warning", icon: "warning-sign", timeout: 12_000, message: problem.said ?? translate(shownLocale.current, problem.key) });
+    };
+    const open = async (previewId: string) => {
+      const reply = await machinesApi.openPreview({ expectedEpoch: epoch, machineId, sessionId: session.id, previewId }).catch(() => null);
+      if (currentHostEpoch.current !== epoch) return;
+      if (reply?.status === "ok" && reply.url) openCloudLink(reply.url, session.id);
+      else say(reply?.status ?? null, reply?.message ?? null);
+    };
+    const shown = await machinesApi.previews({ expectedEpoch: epoch, machineId, sessionId: session.id, previewId: null }).catch(() => null);
+    if (currentHostEpoch.current !== epoch) return;
+    if (shown?.status !== "ok") { say(shown?.status ?? null, shown?.message ?? null); return; }
+    if (shown.previews.length === 0) { say("no_preview", null); return; }
+    if (shown.previews.length === 1) { await open(shown.previews[0].id); return; }
+    setPreviewChoice({ at, epoch, title: session.title, items: shown.previews.map(preview => ({ key: preview.id, label: preview.title, icon: "openExternal" as const, onSelect: () => void open(preview.id) })) });
+  }
   // The code editor on the folder a session works in, as the code editor of its prompt opens it: its worktree while the
   // folder is there, else the project. A session of a paired machine works in a folder of that machine.
   const sessionEditorEntries = (session: WorkspaceSession): SessionMenuEntry[] => {
@@ -6067,11 +6117,14 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         review: reviewSetting === null ? null : draftReview ?? reviewSetting,
         sandbox: !draftSandboxScopes ? null : draftSandbox === null ? sessionSandboxSummary(draftSandboxScopes)
           : { profile: draftSandbox.toLowerCase() === notSandboxed ? null : draftSandbox, source: "session", problem: null },
+        memory: shownDraftMemory?.effective ?? null,
         subSessions: sessionOptionsOf(draftOptions).subSessions, fastMode: sessionFastMode(draftModel, draftOptions) }}
       review={reviewSetting !== null && <ReviewBeforeCommitSelect id={`composer-review-${choiceId}`} own={draftReview} setting={reviewSetting} disabled={locked}
         onChange={next => setDraftReview(next)} />}
       sandbox={draftSandboxScopes && <SessionSandboxSelect id={`composer-sandbox-${choiceId}`} own={draftSandbox} inherited={draftSandboxScopes.profile}
         choices={draftSandboxScopes.choices} disabled={locked} onChange={next => setDraftSandbox(next)} />}
+      memory={shownDraftMemory && <SessionMemoryModeSelect id={`composer-memory-${choiceId}`} state={shownDraftMemory} draft disabled={locked}
+        onChange={next => setDraftMemory({ target: draftMemoryTarget, mode: next })} onOpenSettings={() => { if (inPopover) setCreatingVisible(false); openMemorySettings(); }} />}
       options={{ changed: changedSessionOptions(draftOptions, draftModel),
         content: <SessionOptionsFields id={choiceId} value={draftOptions} disabled={locked} onChange={next => setDraftOptions(next)}
           context={draftModel} /> }}
@@ -6350,9 +6403,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     })();
     try {
       const result = await createSession(epoch, target, title, capability, providerId, place, spacesState.available ? spaceId : null, requestId,
-        creationPermissionMode, preparedWorktreeId, draftOptions, creationSelection.agentPromptId, draftSessionKind).finally(() => { creating = false; });
-      // The options were for this session: the next one starts with the defaults.
-      if (result.kind === "created") setDraftOptions(null);
+        creationPermissionMode, preparedWorktreeId, draftOptions, creationSelection.agentPromptId, draftSessionKind, activeDraftMemory).finally(() => { creating = false; });
+      // The options and memory mode were for this session: the next one starts with the defaults.
+      if (result.kind === "created") { setDraftOptions(null); setDraftMemory(null); }
       // The session took the worktree, or it is still free for the next one.
       if (worktreeProject !== null && preparedWorktreeId !== null) void preparedWorktrees.settle(worktreeProject, preparedWorktreeId);
       // A session that made its own worktree after a failure: the failure no longer stands under the next prompt.
@@ -7226,7 +7279,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                 onNewSession={scope => { showScopeDraft(scope, false, true); showArtifactOfProject(scope); }}
                 secondaryMarks={cardSecondaryMarks}
                 menuEntries={(session, project) => sessionCanvasEntries(session, project)}
-                actionEntries={(session, scope) => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session)]}
+                actionEntries={(session, scope) => [...sessionCloudEntries(session, scope), ...sessionBookmarkEntries(session), ...sessionLineageEntries(session), ...sessionReviewEntries(session), ...sessionMachineEntries(session), ...sessionPreviewEntries(session)]}
                 openEntries={sessionEditorEntries}
                 deleteAsks={confirms.sessionDelete}
                 archiveAsks={session => archivableDescendants(catalog.current?.sessions ?? [], session.id).length > 0}
@@ -7417,6 +7470,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   ...sessionLineageEntries(session),
                   ...sessionReviewEntries(session),
                   ...sessionMachineEntries(session),
+                  ...sessionPreviewEntries(session),
                   ...(sessionLabelsPopover ? [{ key: "labels", label: `${t("Labels")}…`, icon: "tag" as const, onSelect: () => setLabelingSession(session.id) }] : []),
                   ...(projectId === null ? [] : [{ key: "move", label: t("Move to project…"), icon: "folderInput" as const, disabled: !access.move, onSelect: () => runSessionMenuAction("move", session, menu) }]),
                   ...(spacesState.available && spacesState.spaces.length > 1
@@ -7930,6 +7984,9 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     {rowDrag.view && <div className="session-drag-ghost" role="presentation" data-over={rowDrag.view.over ? "true" : undefined}
       style={{ left: rowDrag.view.x + 14, top: rowDrag.view.y + 10 }}><AppIcon name="folderInput" size={13} /><span>{rowDrag.view.title}</span></div>}
     {machineMoveDialog.dialog}
+    {previewChoice && <SessionTabMenu restorePrompt anchor={document.body} at={previewChoice.at} container={document.body} items={previewChoice.items}
+      title={t("Previews of {title}", { title: previewChoice.title })} current={() => currentHostEpoch.current === previewChoice.epoch}
+      onClose={() => setPreviewChoice(value => value === previewChoice ? null : value)} />}
     {spaceMoveDialog.dialog}
     {childrenView && <SessionChildrenDialog key={childrenView.id} title={childrenView.title} deleting={childrenView.deleting}
       read={() => readSessionChildren(workspace.sessionChildren, status?.hostEpoch, childrenView.id)}

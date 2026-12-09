@@ -92,6 +92,14 @@
   min-width: 0;
 }
 
+.stage-rail-page-row {
+  min-height: 30px;
+}
+
+.stage-rail-board-row {
+  min-height: 26px;
+}
+
 .stage-rail-row-actions {
   display: none;
   align-items: center;
@@ -102,6 +110,7 @@
 .stage-rail-row-actions .bp6-button.bp6-small {
   min-width: 20px;
   min-height: 20px;
+  height: 20px;
   padding: 2px;
 }
 
@@ -161,6 +170,8 @@
   gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 30px;
+  box-sizing: border-box;
   padding: 5px 8px;
   border: 0;
   border-radius: 6px;
@@ -170,6 +181,13 @@
   font-weight: 600;
   text-align: left;
   cursor: pointer;
+}
+
+.stage-rail-page-row .stage-rail-page-count.bp6-tag {
+  flex: 0 0 auto;
+  min-height: 18px;
+  padding: 0 6px;
+  line-height: 18px;
 }
 
 .stage-rail-page-btn:hover {
@@ -202,6 +220,8 @@
   gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 26px;
+  box-sizing: border-box;
   padding: 4px 6px;
   border: 0;
   border-radius: 5px;

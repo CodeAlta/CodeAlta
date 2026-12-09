@@ -480,6 +480,14 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
     public Task<SessionViewDescriptor> CreateDraftSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title,
         AltaActorProvenance? createdBy, string? worktreeDirectory, string? spaceId, string? permissionMode, string? sessionId, string? parentSessionId,
         AgentSessionOptions? sessionOptions, string? agentPromptId, string? sessionKind = null)
+        => CreateDraftSessionAsync(project, provider, title, createdBy, worktreeDirectory, spaceId, permissionMode, sessionId, parentSessionId, sessionOptions, agentPromptId, sessionKind, memoryMode: null);
+
+    /// <summary>
+    /// Creates a draft session with an optional dedicated agent prompt, session kind, and initial memory mode.
+    /// </summary>
+    public Task<SessionViewDescriptor> CreateDraftSessionAsync(ProjectDescriptor? project, ModelProviderDescriptor provider, string? title,
+        AltaActorProvenance? createdBy, string? worktreeDirectory, string? spaceId, string? permissionMode, string? sessionId, string? parentSessionId,
+        AgentSessionOptions? sessionOptions, string? agentPromptId, string? sessionKind, string? memoryMode)
     {
         ArgumentNullException.ThrowIfNull(provider);
         if (!provider.IsEnabled) throw new ArgumentException("An enabled provider is required.", nameof(provider));
@@ -489,13 +497,20 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             throw new ArgumentException(refusal, nameof(permissionMode));
         if (permissionMode is not null && !OffersNewSessionPermissionMode(provider.ProviderId.Value, permissionMode))
             throw new ArgumentException($"The provider '{provider.ProviderId.Value}' does not offer the permission mode '{permissionMode}'.", nameof(permissionMode));
+        string? normalizedMemoryMode = null;
+        if (!string.IsNullOrWhiteSpace(memoryMode))
+        {
+            if (CodeAlta.Catalog.Memory.MemoryModes.Parse(memoryMode) is not { } parsedMemoryMode)
+                throw new ArgumentException($"The memory mode '{memoryMode}' is not valid.", nameof(memoryMode));
+            normalizedMemoryMode = CodeAlta.Catalog.Memory.MemoryModes.Format(parsedMemoryMode);
+        }
         lock (_gate) { if (_closed || _retained) throw new ObjectDisposedException(nameof(OwnedSessionCommandService)); }
         var directory = project?.ProjectPath ?? _catalog.GlobalRoot;
         var resolvedPrompt = !string.IsNullOrWhiteSpace(agentPromptId) ? agentPromptId.Trim() : null;
         var policy = SessionExecutionPolicy.CapturePreferred(provider.ProviderId, directory,
             project is null ? [] : [directory], project, provider.DefaultModelId, provider.DefaultReasoningEffort, resolvedPrompt, sessionKind);
         var options = SessionExecutionPolicy.BuildOptions(policy, ToolsFor(null, project, worktreeDirectory ?? directory, provider.ProviderId.Value, provider.DefaultModelId, sessionOptions),
-            _runtime.Permissions.OwnedDefaultPermissionHandler, _runtime.Permissions.OwnedDefaultUserInputHandler, permissionMode, AgentSessionOptions.Stored(sessionOptions));
+            _runtime.Permissions.OwnedDefaultPermissionHandler, _runtime.Permissions.OwnedDefaultUserInputHandler, permissionMode, AgentSessionOptions.Stored(sessionOptions), normalizedMemoryMode);
         return Plugins is null ? Create(options) : CreateWithPluginsAsync(Plugins, options);
 
         Task<SessionViewDescriptor> Create(SessionExecutionOptions options)
@@ -1289,7 +1304,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             if (attached)
             {
                 // Do not wait cancellation callbacks before making the real abort route available.
-                operation.AbortInvocation.Launch(() => _runtime.AbortAsync(operation.SessionId, CancellationToken.None));
+                operation.AbortInvocation.Launch(() => _runtime.AbortIfAttachedAsync(operation.SessionId, CancellationToken.None));
                 if (await operation.AbortInvocation.Outcome.ConfigureAwait(false) is { } failure) ExceptionDispatchInfo.Throw(failure);
             }
         }

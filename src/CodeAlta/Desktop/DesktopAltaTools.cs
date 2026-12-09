@@ -114,6 +114,7 @@ internal static class DesktopAltaTools
             .Add(host.Artifacts)
             .Add(host.ArtifactCatalog)
             .Add(host.ArtifactBrowser)
+            .Add(host.Previews)
             .Add(host.ArtifactFonts)
             .Add(host.SpaceCatalog)
             .Add(host.SessionViewCatalog)

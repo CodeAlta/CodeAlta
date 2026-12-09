@@ -10,4 +10,8 @@ public sealed record AltaSandboxedSessions(Func<string, CancellationToken, Task<
 /// <summary>The sandbox of a session, as the commands of <c>alta</c> see it.</summary>
 /// <param name="Profile">The name of its profile, or of the profile that could not be used.</param>
 /// <param name="McpServers">The MCP servers it may use.</param>
-public sealed record AltaSessionSandbox(string Profile, IReadOnlyList<string> McpServers);
+public sealed record AltaSessionSandbox(string Profile, IReadOnlyList<string> McpServers)
+{
+    /// <summary>The effective filesystem reach for a host without a session runtime. Without one it cannot show files outside the container.</summary>
+    public CodeAlta.Orchestration.Runtime.SessionSandboxReach? Reach { get; init; }
+}

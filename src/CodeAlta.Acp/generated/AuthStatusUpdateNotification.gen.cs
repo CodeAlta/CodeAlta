@@ -7,22 +7,24 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
+/// Notification the Agent sends when its authentication status changes.
 /// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
+/// Carries the same fields as the `auth/status` response. Each notification is a
+/// complete snapshot that replaces the status the Client holds. It applies to the
+/// whole connection, not to one session.
 /// 
-/// Notification sent by the agent when its authentication status changes.
+/// Agents that advertise the `auth.status` capability MAY send it at any time after
+/// `initialize`, and SHOULD only send it when the reported status differs from the
+/// last one sent on the connection.
 /// 
-/// Carries the same fields as the `auth/status` response. Agents that advertise the
-/// `auth.status` capability MAY send it at any time after `initialize`, and SHOULD only
-/// send it when the reported status differs from the last one sent on the connection.
+/// See protocol docs: [Status updates](https://agentclientprotocol.com/protocol/v1/draft/authentication#status-updates)
 /// </summary>
 public sealed partial record AuthStatusUpdateNotification
 {
-    /// <summary>Whether the agent can start sessions without the user signing in first.  Clients use this field to decide whether sign-in is needed. Clients MUST treat values they do not recognize as `unknown`.</summary>
+    /// <summary>Whether the Agent can start a session without the user signing in first.  Clients use this field to decide whether to offer sign-in. Clients MUST treat a value they do not recognize as `unknown`.</summary>
     [JsonPropertyName("state")]
     public AuthState State { get; set; } = default!;
-    /// <summary>The accounts the agent has configured, for display.  Optional. Omitted and empty are equivalent and mean no accounts are reported. Agents that hold credentials for several providers or accounts SHOULD list each of them and mark the ones in effect with `active`.</summary>
+    /// <summary>The accounts and credentials the Agent has configured, for display only.  Optional. Omitted and empty are equivalent and mean no accounts are reported. Agents that hold several accounts or credentials SHOULD list each of them and mark the ones in use with `active`.</summary>
     [JsonPropertyName("accounts")]
     public List<AuthAccount>? Accounts { get; set; }
     /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>

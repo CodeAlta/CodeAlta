@@ -219,6 +219,7 @@ public static partial class WorkItemFiles
             body)
         {
             Tags = ParseTags(values.GetValueOrDefault("tags")),
+            Closed = ParseDay(values.GetValueOrDefault("closed")),
         };
     }
 
@@ -343,6 +344,34 @@ public static partial class WorkItemFiles
         }
 
         return "---" + newline + "status: " + status + newline + "---" + newline + newline + string.Join(newline, lines);
+    }
+
+    /// <summary>
+    /// Gives the front matter of a task the day it was closed, after its status, or removes that day. A file without a
+    /// front matter is returned as it is.
+    /// </summary>
+    /// <param name="text">The text of the file.</param>
+    /// <param name="day">The day, as <c>yyyy-MM-dd</c>; null removes it.</param>
+    /// <returns>The new text.</returns>
+    public static string WithClosed(string text, string? day)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var lines = text.ReplaceLineEndings("\n").Split('\n').ToList();
+        if (lines.Count == 0 || lines[0] != "---" || lines.IndexOf("---", 1) is not (var end and > 0))
+        {
+            return text;
+        }
+
+        var front = lines.GetRange(1, end - 1);
+        front.RemoveAll(static line => line.TrimStart().StartsWith("closed:", StringComparison.OrdinalIgnoreCase));
+        if (day is not null)
+        {
+            var status = front.FindIndex(static line => line.TrimStart().StartsWith("status:", StringComparison.OrdinalIgnoreCase));
+            front.Insert(status < 0 ? front.Count : status + 1, "closed: " + day);
+        }
+
+        return string.Join(newline, lines.Take(1).Concat(front).Concat(lines.Skip(end)));
     }
 
     /// <summary>Gets the name of the status of a task in its file.</summary>

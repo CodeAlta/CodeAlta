@@ -39,6 +39,7 @@ internal static class CodeAltaConfigDocumentCopy
                     Notify = workItems.Notify,
                     CompletedTasks = workItems.CompletedTasks,
                     DismissedTasks = workItems.DismissedTasks,
+                    ClosedTaskDays = workItems.ClosedTaskDays,
                     CompletedPlans = workItems.CompletedPlans,
                     Start = workItems.Start,
                 }
