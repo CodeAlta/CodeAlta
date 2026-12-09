@@ -10,9 +10,10 @@ The index is on by default and light: a few megabytes, built in the background a
 
 ## Find a conversation
 
-Press `Ctrl+P` and type a few words. Besides sessions, projects, files, commands and settings, the search window has three groups from the index:
+Press `Ctrl+P` and type a few words. Besides sessions, projects, files, commands and settings, the search window has four groups from the index:
 
-- **Conversations**: prompts and final answers, session notes, and project plans and tasks. A hit shows the session, **Prompt** or **Answer**, the date and the words found.
+- **Conversations**: prompts and final answers, and session notes. A hit shows the session, **Prompt** or **Answer**, the date and the words found.
+- **Work items**: project plans and tasks, with the day they were created.
 - **Docs**: the sections of this guide, plugin pages included.
 - **Tools**: agent tools, `alta` commands, MCP servers and plugins.
 
@@ -20,6 +21,8 @@ Press `Ctrl+P` and type a few words. Besides sessions, projects, files, commands
   <img src="{{site.basepath}}/img/alta-desktop-search-window.webp" alt="The search window with a question about the scroll position: the Conversations group finds the prompt and the answers of a session, a plan and the sections of the guide, and the Docs and Tools groups follow" loading="lazy">
   <figcaption class="small text-secondary mt-2">The search window finds the prompts and answers of your sessions, your plans, the guide and the tools. <strong>≈</strong> marks a hit found by its meaning only.</figcaption>
 </figure>
+
+A dropdown on the **Conversations** and **Work items** groups orders what they find: **Best match**, **Favor recent** (the start: a newer conversation comes a little before an older one that matches as well, and a much better match still comes first) or **Newest first**. The window keeps your choice.
 
 `Tab` moves between groups, and `Enter` opens the selection:
 

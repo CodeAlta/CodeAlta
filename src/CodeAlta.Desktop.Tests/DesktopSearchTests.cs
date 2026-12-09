@@ -71,11 +71,15 @@ public sealed class DesktopSearchTests
         // The window asks the same index, in the space it shows, and is led to the message in its journal.
         var rpc = new LocalSearchService(search, async (space, token) => await host.RuntimeService.GetSpaceFilterAsync(space, null, token),
             (_, _) => Task.FromResult<IReadOnlySet<string>?>(null), new SessionJournalBookmarks(host.SessionViewCatalog.JournalStore.CreateSessionStore()), "epoch");
-        Assert.AreEqual("stale_epoch", (await rpc.QueryAsync(new("other", "retry", null, null, null, 10, false, null), default)).Status);
-        var found = await rpc.QueryAsync(new("epoch", "retry port", ["message"], null, null, 10, false, null), default);
+        Assert.AreEqual("stale_epoch", (await rpc.QueryAsync(new("other", "retry", null, null, null, 10, false, null, null), default)).Status);
+        var found = await rpc.QueryAsync(new("epoch", "retry port", ["message"], null, null, 10, false, null, null), default);
         Assert.AreEqual("ok", found.Status);
         var answer = found.Hits.First(static hit => hit.Role == "assistant");
         Assert.AreEqual("retry", answer.Snippet.Substring(answer.Marks[0].Start, answer.Marks[0].Length));
+        // Newest first orders the messages by date; any other word, or none, is by relevance.
+        var newest = await rpc.QueryAsync(new("epoch", "retry port", ["message"], null, null, 10, false, null, "newest"), default);
+        Assert.AreEqual(found.Hits.Count, newest.Hits.Count);
+        Assert.IsTrue(newest.Hits.Zip(newest.Hits.Skip(1), static (first, second) => first.At >= second.At).All(static ordered => ordered));
         var located = await rpc.LocateAsync(new("epoch", answer.Ref), default);
         Assert.AreEqual(("ok", session.SessionId), (located.Status, located.SessionId));
         Assert.IsNotNull(located.Offset);
@@ -93,23 +97,24 @@ public sealed class DesktopSearchTests
         var listed = await rpc.BrowseAsync(new("epoch", "plan", null, null, 10), default);
         Assert.AreEqual(("ok", "Pelican migration"), (listed.Status, listed.Hits.Single().Title));
         StringAssert.Contains(listed.Hits[0].Snippet, "pelican service");
+        Assert.AreEqual(new DateTimeOffset(2026, 10, 17, 0, 0, 0, TimeSpan.Zero), listed.Hits[0].At, "a plan is dated by the day in its name, not by the write time of its file");
         Assert.AreEqual("invalid_request", (await rpc.BrowseAsync(new("epoch", "nothing", null, null, 10), default)).Status);
         StringAssert.Contains(DesktopSearchPlugin.Describe(relay.Search), "alta search status");
         Assert.AreSame(search, relay.Search);
 
         // The commands of the window are found once the page gave them.
         Assert.AreEqual("ok", rpc.RegisterCommands(new("epoch", [new("palette", "Search everything", "Navigation", "Opens the search window.", "find", "Ctrl+P")])).Status);
-        await UntilAsync(async () => (await rpc.QueryAsync(new("epoch", "search everything", ["command"], null, null, 5, false, null), default)).Hits.Any(static hit => hit.Ref == "command:palette"));
+        await UntilAsync(async () => (await rpc.QueryAsync(new("epoch", "search everything", ["command"], null, null, 5, false, null, null), default)).Hits.Any(static hit => hit.Ref == "command:palette"));
         // The word being typed matches the start of a word.
-        await UntilAsync(async () => (await rpc.QueryAsync(new("epoch", "every", ["command"], null, null, 5, true, null), default)).Hits.Count == 1);
+        await UntilAsync(async () => (await rpc.QueryAsync(new("epoch", "every", ["command"], null, null, 5, true, null, null), default)).Hits.Count == 1);
 
         // A project kept out of search loses its messages and its plans, and gets them back when it is let in again.
         Assert.AreEqual("ok", rpc.SetExcluded(new("epoch", "project", host.CurrentProject.Id, true)).Status);
-        await UntilAsync(async () => (await rpc.QueryAsync(new("epoch", "retry", null, null, null, 10, false, null), default)).Hits.All(static hit => hit.Kind is not ("message" or "plan")));
+        await UntilAsync(async () => (await rpc.QueryAsync(new("epoch", "retry", null, null, null, 10, false, null, null), default)).Hits.All(static hit => hit.Kind is not ("message" or "plan")));
         // Results leave out an excluded project at once; the pass that follows removes its items from the index.
         await UntilAsync(async () => (await search.Store.CountAsync()).Items.GetValueOrDefault(SearchKind.Plan) == 0);
         Assert.AreEqual("ok", rpc.SetExcluded(new("epoch", "project", host.CurrentProject.Id, false)).Status);
-        await UntilAsync(async () => (await rpc.QueryAsync(new("epoch", "retry port", ["message"], null, null, 10, false, null), default)).Hits.Count > 0);
+        await UntilAsync(async () => (await rpc.QueryAsync(new("epoch", "retry port", ["message"], null, null, 10, false, null, null), default)).Hits.Count > 0);
 
         // A deleted session takes its messages with it.
         Assert.AreEqual("ok", await host.Commands.DeleteCatalogSessionAsync(session.SessionId, host.CurrentProject.Id, project, session.Title));

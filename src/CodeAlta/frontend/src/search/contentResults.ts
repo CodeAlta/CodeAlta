@@ -3,15 +3,18 @@ import type { IconName } from "../AppIcon";
 
 /**
  * What the search window finds in the index of the host, besides what the page ranks itself: the conversations (the
- * prompts and final answers of turns, the notes of sessions, the plans and tasks of projects), the sections of the
- * user guide, and the tools (agent tools, MCP servers, plugins).
+ * prompts and final answers of turns, the notes of sessions), the work items (the plans and tasks of projects), the
+ * sections of the user guide, and the tools (agent tools, MCP servers, plugins).
  */
-export type ContentGroup = "conversations" | "docs" | "tools";
-export const contentGroups: readonly ContentGroup[] = ["conversations", "docs", "tools"];
+export type ContentGroup = "conversations" | "work" | "docs" | "tools";
+export const contentGroups: readonly ContentGroup[] = ["conversations", "work", "docs", "tools"];
+/** The groups whose hits have a date that says when they were said or created: their order can be chosen. */
+export const datedGroups: readonly ContentGroup[] = ["conversations", "work"];
 
 /** The kinds of the index each group asks for. */
 export const contentKinds: Readonly<Record<ContentGroup, readonly string[]>> = {
-  conversations: ["message", "note", "plan", "task"],
+  conversations: ["message", "note"],
+  work: ["plan", "task"],
   docs: ["doc"],
   tools: ["tool", "mcp", "plugin"],
 };
@@ -35,7 +38,7 @@ export function contentKindsFor(category: string): readonly string[] {
  * puts a group after the sessions and projects whose name starts with the words, as a match inside a text is.
  */
 export function contentResults(hits: readonly LocalSearchHit[], words: readonly string[] = []): Readonly<Record<ContentGroup, readonly ContentResult[]>> {
-  const found: Record<ContentGroup, ContentResult[]> = { conversations: [], docs: [], tools: [] };
+  const found: Record<ContentGroup, ContentResult[]> = { conversations: [], work: [], docs: [], tools: [] };
   const named = titleWords(words);
   hits.forEach((hit, index) => {
     const group = contentGroupOf(hit.kind);

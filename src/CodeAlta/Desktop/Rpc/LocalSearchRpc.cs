@@ -77,6 +77,7 @@ internal sealed class LocalSearchService
                 Limit = Math.Clamp(request.Limit ?? 20, 1, MaximumHits),
                 PrefixLastTerm = request.Typing,
                 Mode = request.Mode switch { "words" => SearchMode.Keyword, "meaning" => SearchMode.Meaning, _ => SearchMode.Auto },
+                Order = request.Order switch { "recent" => SearchOrder.Recent, "newest" => SearchOrder.Newest, _ => SearchOrder.Relevance },
             }, cancellationToken).ConfigureAwait(false);
             var hits = response.Hits.Select(static (hit, index) => Hit(hit, index)).ToList();
             return new("ok", hits, response.Truncated, Meaning(response.Meaning), (int)Math.Ceiling(response.WordsMilliseconds + response.MeaningMilliseconds));
@@ -519,8 +520,9 @@ internal sealed record LocalSearchRequest(string? ExpectedEpoch);
 
 /// <param name="Typing">Whether the last word is being typed: it then matches the start of words.</param>
 /// <param name="Mode"><c>auto</c>, <c>words</c> or <c>meaning</c>.</param>
+/// <param name="Order">How the conversations found are ordered: <c>relevance</c> (also when null), <c>recent</c> or <c>newest</c>.</param>
 internal sealed record LocalSearchQueryRequest(string? ExpectedEpoch, string? Query, IReadOnlyList<string>? Kinds, string? SpaceId, string? ProjectId,
-    int? Limit, bool Typing, string? Mode);
+    int? Limit, bool Typing, string? Mode, string? Order);
 
 internal sealed record LocalSearchMark(int Start, int Length);
 

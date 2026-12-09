@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using CodeAlta.Agent;
@@ -210,17 +211,31 @@ internal sealed class DesktopSearchSources
                 var id = Path.GetFileNameWithoutExtension(path);
                 var (title, body) = SplitMarkdown(text);
                 var prefix = kind == SearchKind.Plan ? "plan" : "task";
+                // The day in its name, which is its own: the write time of a file is the day of a checkout, a copy or a change of status.
                 DateTimeOffset at;
-                try { at = File.GetLastWriteTimeUtc(path); }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { at = DateTimeOffset.UtcNow; }
+                if (CreatedOn(id) is { } created) at = created;
+                else
+                {
+                    try { at = File.GetLastWriteTimeUtc(path); }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { at = DateTimeOffset.UtcNow; }
+                }
+
                 return new SearchDocument($"{prefix}:{project.ProjectId}/{id}", kind, title ?? id, body, at)
                 {
                     ProjectId = project.ProjectId,
                     Extra = Extra(("id", id), ("project", project.Name)),
                     EmbeddingTitle = (title ?? id) + " · " + project.Name,
                 };
-            });
+            })
+        {
+            Revision = "created-on",
+        };
     }
+
+    // The day a plan or a task was created: the start of its name, as in `2026-10-17-pelican`; null when it has none.
+    internal static DateTimeOffset? CreatedOn(string id)
+        => id.Length >= 10 && DateOnly.TryParseExact(id.AsSpan(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+            ? new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero) : null;
 
     // The title of a Markdown file (its front matter, or its first heading) and its text without the front matter.
     internal static (string? Title, string Body) SplitMarkdown(string text)

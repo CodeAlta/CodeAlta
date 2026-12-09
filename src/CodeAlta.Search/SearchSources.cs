@@ -140,11 +140,17 @@ public sealed class FolderSearchSource : ISearchSource
     /// <inheritdoc />
     public IReadOnlyList<SearchKind> Kinds { get; }
 
+    /// <summary>
+    /// Gets how the documents are made from the files. It is part of the stamp: a change of what the documents hold that no file
+    /// change shows (such as the date taken from the name of a file) is a new revision, which reads every file again.
+    /// </summary>
+    public string Revision { get; init; } = string.Empty;
+
     /// <inheritdoc />
     public async ValueTask<SearchSourceRead?> ReadAsync(string? previousStamp, CancellationToken cancellationToken)
     {
         var files = new List<(string Path, SearchKind Kind)>();
-        var stamp = new System.Text.StringBuilder();
+        var stamp = new System.Text.StringBuilder(Revision.Length == 0 ? string.Empty : Revision + ";");
         foreach (var (folder, kind, _) in _folders)
         {
             if (!Directory.Exists(folder)) continue;

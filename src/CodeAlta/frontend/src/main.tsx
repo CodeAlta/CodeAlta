@@ -3463,8 +3463,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   const localSearchState = useSyncExternalStore(localSearchHub.subscribe, localSearchHub.getSnapshot);
   const searchOn = searchEnabled(localSearchState);
   const contentSearch = useMemo<ContentSearch | null>(() => !terminalEpoch || !searchOn ? null : {
-    search: (query, kinds, project, signal) => localSearchApi.query({ expectedEpoch: terminalEpoch, query, kinds, spaceId: shownSpace.current, projectId: project,
-      limit: 30, typing: true, mode: null }, { signal, timeoutMilliseconds: 15_000 }),
+    search: (query, kinds, project, order, signal) => localSearchApi.query({ expectedEpoch: terminalEpoch, query, kinds, spaceId: shownSpace.current, projectId: project,
+      limit: 30, typing: true, mode: null, order }, { signal, timeoutMilliseconds: 15_000 }),
   }, [terminalEpoch, searchOn]);
   useEffect(() => {
     if (!terminalEpoch) return;

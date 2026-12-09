@@ -1986,6 +1986,12 @@ dialog.global-search > .app-window > .app-window-body > .global-search-results {
 .global-search-group button { display: inline-flex; align-items: center; gap: 2px; padding: 0 2px; border: 0; color: var(--accent); background: transparent; font: inherit; font-weight: 500; letter-spacing: 0;
   text-transform: none; cursor: pointer; }
 .global-search-group button:hover { text-decoration: underline; }
+.global-search-group-tools { display: inline-flex; align-items: center; gap: 10px; }
+.global-search-order { flex: none; margin: -3px 0; letter-spacing: 0; text-transform: none; }
+.global-search-order select { height: 20px; color: var(--muted); font-size: 11.5px; font-weight: 400; }
+.global-search-order select:hover { color: var(--text); }
+/* The caret of Blueprint is placed for a select of 30px: centered on this one. */
+.global-search-order .bp6-icon { top: 2px; }
 .global-search-row { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 4px 10px; border-radius: 6px; cursor: default; font-size: 13px; }
 .global-search-row[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 .global-search-row[aria-disabled="true"] { opacity: .45; }
