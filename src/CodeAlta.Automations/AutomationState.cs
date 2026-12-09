@@ -118,8 +118,8 @@ internal sealed record AutomationWatermark
     public DateTimeOffset Since { get; init; }
 
     /// <summary>
-    /// Items numbered up to this one do not start the automation either: they were handled, and
-    /// <see cref="Seen"/> no longer lists them. A provider numbers its items in the order they are opened.
+    /// Bounds forgotten item numbers. An item at or below this floor cannot start a run solely by
+    /// appearing, but an observed label change can still start one.
     /// </summary>
     public long Floor { get; init; }
 
@@ -132,7 +132,7 @@ internal sealed record AutomationWatermark
     /// </summary>
     public long Newest { get; init; }
 
-    /// <summary>The last commit seen of each open pull request, by its number.</summary>
+    /// <summary>The last commit or whether the watched label was present, by item number.</summary>
     public Dictionary<string, string> Heads { get; init; } = [];
 
     /// <summary>For the trigger of a polled source, where its next reading starts, as the source wrote it; null before its first.</summary>
@@ -374,10 +374,12 @@ internal sealed class AutomationStateStore
     /// Records what an event trigger has seen. Only the latest items are kept by their number: the older ones
     /// are remembered as everything up to the highest of them.
     /// </summary>
-    internal void SetWatermark(string automationId, string triggerKey, AutomationWatermark watermark) => SetWatermark(automationId, triggerKey, watermark, MaximumSeen, MaximumHeads);
+    internal void SetWatermark(string automationId, string triggerKey, AutomationWatermark watermark, bool rememberDroppedHeads = false, IReadOnlySet<string>? keepHeads = null)
+        => SetWatermark(automationId, triggerKey, watermark, MaximumSeen, MaximumHeads, rememberDroppedHeads, keepHeads);
 
     /// <summary>Records what a trigger has seen, keeping at most so many items and heads: a trigger of another tool keeps more.</summary>
-    internal void SetWatermark(string automationId, string triggerKey, AutomationWatermark watermark, int maximumSeen, int maximumHeads)
+    internal void SetWatermark(string automationId, string triggerKey, AutomationWatermark watermark, int maximumSeen, int maximumHeads, bool rememberDroppedHeads = false,
+        IReadOnlySet<string>? keepHeads = null)
     {
         ArgumentNullException.ThrowIfNull(watermark);
         lock (_gate)
@@ -394,9 +396,28 @@ internal sealed class AutomationStateStore
                 watermark = watermark with { Floor = floor, Seen = watermark.Seen.GetRange(dropped, maximumSeen) };
             }
 
-            // The pull requests with the lowest numbers are the oldest ones.
-            foreach (var old in watermark.Heads.Keys.OrderByDescending(static key => key.Length).ThenByDescending(static key => key, StringComparer.Ordinal).Skip(maximumHeads).ToArray())
-                watermark.Heads.Remove(old);
+            if (watermark.Heads.Count > maximumHeads)
+            {
+                var old = watermark.Heads.Keys
+                    .OrderByDescending(key => keepHeads?.Contains(key) == true ? 1 : 0)
+                    .ThenByDescending(static key => key.Length)
+                    .ThenByDescending(static key => key, StringComparer.Ordinal)
+                    .Skip(maximumHeads).ToArray();
+                // Remember that an item whose label state expired may already have fired.
+                if (rememberDroppedHeads)
+                {
+                    var highest = watermark.Floor;
+                    foreach (var number in old)
+                    {
+                        if (long.TryParse(number, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value) && value > highest)
+                            highest = value;
+                    }
+
+                    watermark = watermark with { Floor = highest };
+                }
+
+                foreach (var number in old) watermark.Heads.Remove(number);
+            }
             _state.Watermarks[automationId + "|" + triggerKey] = watermark;
             Save();
         }

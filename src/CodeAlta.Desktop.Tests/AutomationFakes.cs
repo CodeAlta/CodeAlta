@@ -24,12 +24,18 @@ internal sealed class FakeAutomationFeed : IAutomationFeed
 
     internal List<(string Directory, GitFeedKind Kind, string? Tag)> Reads { get; } = [];
 
+    internal List<(string Directory, GitFeedKind Kind, GitFeedSort Sort, string? Tag)> SortReads { get; } = [];
+
     /// <summary>What happens while a list is being read, such as the user pausing the automations.</summary>
     internal Action? OnRead { get; set; }
 
     public ValueTask<GitFeedPage> ReadAsync(string directory, GitFeedKind kind, string? entityTag, CancellationToken cancellationToken)
+        => ReadAsync(directory, kind, GitFeedSort.Default, entityTag, cancellationToken);
+
+    public ValueTask<GitFeedPage> ReadAsync(string directory, GitFeedKind kind, GitFeedSort sort, string? entityTag, CancellationToken cancellationToken)
     {
         Reads.Add((directory, kind, entityTag));
+        SortReads.Add((directory, kind, sort, entityTag));
         OnRead?.Invoke();
         if (Answer is { } answer) return new(answer);
         if (EntityTag is not null && entityTag == EntityTag) return new(new GitFeedPage(GitFeedStatus.NotModified, Repository, [], entityTag));
@@ -71,7 +77,8 @@ internal sealed class FakeAutomationRunner : IAutomationRunner
     public Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, CancellationToken cancellationToken)
         => StartAsync(entry, runId, prompt, detail, false, null, cancellationToken);
 
-    public Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken)
+    public Task<AutomationStart> StartAsync(AutomationEntry entry, string runId, string prompt, string? detail, bool dryRun, string? eventJson, CancellationToken cancellationToken,
+        bool preferTextForUntypedEvent = false)
     {
         var start = new FakeAutomationStart(entry, runId, prompt) { Detail = detail, EventJson = eventJson };
         Starts.Add(start);

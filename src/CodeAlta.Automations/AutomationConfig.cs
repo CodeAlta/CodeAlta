@@ -171,9 +171,19 @@ internal static class AutomationConfig
             {
                 if (trigger.Event is not ("created" or "updated")) return "A Jira trigger starts when an issue is created or updated.";
             }
-            else if (trigger.Event is not ("opened" or "updated") || trigger is { Kind: AutomationTriggerKind.Issue, Event: "updated" })
+            else if (trigger.Kind == AutomationTriggerKind.Issue ? trigger.Event is not ("opened" or "labeled") : trigger.Event is not ("opened" or "updated" or "labeled"))
             {
-                return trigger.Kind == AutomationTriggerKind.Issue ? "An issue trigger starts when an issue is opened." : "A pull request trigger starts when one is opened or updated.";
+                return trigger.Kind == AutomationTriggerKind.Issue ? "An issue trigger starts when an issue is opened or labeled." : "A pull request trigger starts when one is opened, updated or labeled.";
+            }
+            else if (trigger.Event == "labeled")
+            {
+                if (string.IsNullOrWhiteSpace(trigger.Label)) return "A labeled trigger names the label to watch.";
+                if (trigger.Label.Length > AutomationTrigger.MaximumLabelLength || trigger.Label.Any(char.IsControl) || !IsWellFormed(trigger.Label) || trigger.Label.Trim() != trigger.Label)
+                    return $"The label of a trigger is one line of at most {AutomationTrigger.MaximumLabelLength} characters.";
+            }
+            else if (trigger.Label is not null)
+            {
+                return "label is for a labeled trigger.";
             }
         }
 
@@ -501,8 +511,8 @@ internal static class AutomationConfig
         if (!TryNumber(table, "minute", 0, out var minute, out problem) || !TryNumber(table, "every", 1, out var every, out problem)
             || !TryTexts(table, "at", out var at, out problem) || !TryTexts(table, "days", out var days, out problem)
             || !TryText(table, "expression", out var expression, out problem) || !TryText(table, "event", out var @event, out problem)
-            || !TryText(table, "authors", out var authors, out problem) || !TryText(table, "command", out var command, out problem)
-            || !TryText(table, "cwd", out var folder, out problem)) return false;
+            || !TryText(table, "label", out var label, out problem) || !TryText(table, "authors", out var authors, out problem)
+            || !TryText(table, "command", out var command, out problem) || !TryText(table, "cwd", out var folder, out problem)) return false;
         var times = new List<AutomationTime>();
         foreach (var text in at)
         {
@@ -546,6 +556,7 @@ internal static class AutomationConfig
             Expression = kind == AutomationTriggerKind.Cron ? string.Join(' ', (expression ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) : null,
             // An issue of Jira is created where one of a repository is opened: both words are read for it.
             Event = (@event ?? (kind == AutomationTriggerKind.Jira ? "created" : "opened")).Trim().ToLowerInvariant() is var read && kind == AutomationTriggerKind.Jira && read == "opened" ? "created" : read,
+            Label = kind is AutomationTriggerKind.Issue or AutomationTriggerKind.PullRequest ? Blank(label) : null,
             Authors = authors?.Trim().ToLowerInvariant() == "anyone" ? AutomationAuthors.Anyone : AutomationAuthors.Trusted,
             Command = kind == AutomationTriggerKind.Command ? (command ?? string.Empty).Trim() : null,
             Folder = kind == AutomationTriggerKind.Command ? Blank(folder) : null,
@@ -707,6 +718,7 @@ internal static class AutomationConfig
                 break;
             default:
                 builder.Append(", event = ").Append(Quote(trigger.Event));
+                if (trigger.Label is { } label) builder.Append(", label = ").Append(Quote(label));
                 if (trigger.Authors == AutomationAuthors.Anyone) builder.Append(", authors = \"anyone\"");
                 break;
         }
