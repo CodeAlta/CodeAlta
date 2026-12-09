@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { HTMLSelect } from "@blueprintjs/core";
 import type { WorkspaceWantedSearch, CanvasItem, LocalSearchHit, LocalSearchQueryResponse, SessionReferenceSearchResponse, WorkspaceProject, WorkspaceSession, WorkspaceSnapshot, WorkspaceClaudeCodeConversation } from "#neoastra";
 import type { ClaudeCodeConversations } from "../claudeCodeImport/claudeCodeSessions";
 import { canvasCommands, matchesCanvasCommand } from "../canvases/canvasPages";
@@ -269,10 +270,10 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
     setOrder(value); setActive(0); input.current?.focus();
     persistConversationOrder(stored => localStorage.setItem(conversationOrderKey, stored), value);
   };
-  const orderSelect = <select className="global-search-order" value={order} tabIndex={-1} aria-label={t("Order of the conversations")} title={t("Order of the conversations")}
+  const orderSelect = <HTMLSelect minimal className="global-search-order" value={order} tabIndex={-1} aria-label={t("Order of the conversations")} title={t("Order of the conversations")}
     onChange={event => chooseOrder(event.target.value as ConversationOrder)}>
     {conversationOrders.map(value => <option key={value} value={value}>{t(orderLabels[value])}</option>)}
-  </select>;
+  </HTMLSelect>;
   const counts: Readonly<Record<SearchGroup, number>> = { sessions: found.sessions.length, projects: found.projects.length, files: found.files.length,
     commands: found.commands.length, settings: found.settings.length, skills: found.skills.length, archived: found.archived.length, conversations: found.conversations.length,
     docs: found.docs.length, tools: found.tools.length };
@@ -339,12 +340,11 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
             {t(categoryLabels[value])}{count !== undefined && <span className="global-search-count" title={count === null ? t("Not searched yet: choose this category to search it.") : undefined}>{count ?? "?"}</span>}</button>;
         })}
       </div>}
-      {!!content && shownCategory === "conversations" && <div className="global-search-order-row">{orderSelect}</div>}
       <div ref={list} id="search-results" className="global-search-results" role="listbox" aria-label={t("Results")}>
         {groups.map(group => <div key={group.group} role="group" aria-label={groupLabel(group.group)}>
           <div className="global-search-group" role="presentation"><span>{groupLabel(group.group)}</span>
             <span className="global-search-group-tools">
-              {shownCategory === "all" && group.group === "conversations" && orderSelect}
+              {group.group === "conversations" && orderSelect}
               {shownCategory === "all" && group.total > group.results.length && <button type="button" tabIndex={-1} onClick={() => choose(group.group)}>
                 {t("Show all {count}", { count: group.total })}<AppIcon name="chevronRight" size={12} /></button>}</span></div>
           {group.results.map(result => { option++; const at = option;

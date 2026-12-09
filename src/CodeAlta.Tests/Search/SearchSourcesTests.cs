@@ -37,6 +37,23 @@ public sealed class SearchSourcesTests
     }
 
     [TestMethod]
+    public async Task ANewRevisionOfAFolder_ReadsItsFilesAgain_WhateverTheirStamp()
+    {
+        await using var fixture = new SearchFixture();
+        var folder = Directory.CreateDirectory(Path.Combine(fixture.Root, "plans")).FullName;
+        File.WriteAllText(Path.Combine(folder, "a.md"), "# Alpha\n\nThe pelican plan.");
+        SearchDocument? Make(string path, SearchKind kind, string text) => new("plan:p1/a", kind, "Alpha", text, DateTimeOffset.UtcNow) { ProjectId = "p1" };
+        var first = new FolderSearchSource("plans:p1", [(folder, SearchKind.Plan, "plan")], Make);
+        Assert.AreEqual(1, await ApplyAsync(fixture.Store, first));
+        var stamp = (await fixture.Store.GetSourceAsync("plans:p1"))!.Stamp;
+
+        // The same files and the same revision: nothing to read. Another revision: read again, as the documents are made another way.
+        Assert.IsNull(await first.ReadAsync(stamp, default));
+        var second = new FolderSearchSource("plans:p1", [(folder, SearchKind.Plan, "plan")], Make) { Revision = "created-on" };
+        Assert.IsNotNull(await second.ReadAsync(stamp, default));
+    }
+
+    [TestMethod]
     public async Task TheGuideOfANewVersion_WritesItsNewAndChangedPagesOnly()
     {
         await using var fixture = new SearchFixture();

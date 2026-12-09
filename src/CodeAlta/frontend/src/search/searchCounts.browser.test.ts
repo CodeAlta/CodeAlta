@@ -46,7 +46,7 @@ test("a category not searched yet says ? until it is chosen, and keeps its numbe
   }, options);
 });
 
-const orderSelect = "document.querySelector('.global-search-order')";
+const orderSelect = "document.querySelector('.global-search-group .global-search-order select')";
 const orderKey = "codealta.desktop.search.conversationOrder.v1";
 
 test("the order of the conversations is chosen in the window, asked of the host, and kept", { skip: !edge, timeout: testLimit(120_000) }, async () => {
@@ -66,7 +66,7 @@ test("the order of the conversations is chosen in the window, asked of the host,
     await page.until("searchCountsFixture.state.orders.at(-1) === 'newest'", "the host asked in the new order");
     assert.equal(await page.evaluate(`localStorage.getItem('${orderKey}')`), "newest");
 
-    // Every category shows the same order, on the group of the conversations.
+    // The same order shows on the group of the conversations in every category.
     await page.evaluate(`${tab("All")}.click()`);
     await page.until(`document.querySelectorAll('.global-search-group .global-search-order').length === 1 && ${orderSelect}.value === 'newest'`, "the order on the group");
     await page.evaluate(`localStorage.removeItem('${orderKey}')`);

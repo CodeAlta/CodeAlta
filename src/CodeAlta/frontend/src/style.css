@@ -1987,10 +1987,9 @@ dialog.global-search > .app-window > .app-window-body > .global-search-results {
   text-transform: none; cursor: pointer; }
 .global-search-group button:hover { text-decoration: underline; }
 .global-search-group-tools { display: inline-flex; align-items: center; gap: 10px; }
-.global-search-order-row { display: flex; flex: none; justify-content: flex-end; padding: 5px 12px 0; }
-.global-search-order { margin: 0; padding: 1px 4px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); background: transparent; font: inherit; font-size: 11.5px;
-  font-weight: 500; letter-spacing: 0; text-transform: none; cursor: pointer; }
-.global-search-order:hover { color: var(--text); }
+.global-search-order { flex: none; margin: -3px 0; letter-spacing: 0; text-transform: none; }
+.global-search-order select { height: 20px; color: var(--muted); font-size: 11.5px; font-weight: 400; }
+.global-search-order select:hover { color: var(--text); }
 .global-search-row { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 4px 10px; border-radius: 6px; cursor: default; font-size: 13px; }
 .global-search-row[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 .global-search-row[aria-disabled="true"] { opacity: .45; }

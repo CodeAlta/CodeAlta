@@ -97,6 +97,7 @@ public sealed class DesktopSearchTests
         var listed = await rpc.BrowseAsync(new("epoch", "plan", null, null, 10), default);
         Assert.AreEqual(("ok", "Pelican migration"), (listed.Status, listed.Hits.Single().Title));
         StringAssert.Contains(listed.Hits[0].Snippet, "pelican service");
+        Assert.AreEqual(new DateTimeOffset(2026, 10, 17, 0, 0, 0, TimeSpan.Zero), listed.Hits[0].At, "a plan is dated by the day in its name, not by the write time of its file");
         Assert.AreEqual("invalid_request", (await rpc.BrowseAsync(new("epoch", "nothing", null, null, 10), default)).Status);
         StringAssert.Contains(DesktopSearchPlugin.Describe(relay.Search), "alta search status");
         Assert.AreSame(search, relay.Search);
