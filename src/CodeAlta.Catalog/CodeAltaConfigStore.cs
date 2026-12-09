@@ -1542,10 +1542,11 @@ public sealed partial class CodeAltaConfigStore
             Notify = settings.Notify == defaults.Notify ? null : settings.Notify,
             CompletedTasks = settings.CompletedTasks == defaults.CompletedTasks ? null : WorkItems.WorkItemSettings.NameOf(settings.CompletedTasks),
             DismissedTasks = settings.DismissedTasks == defaults.DismissedTasks ? null : WorkItems.WorkItemSettings.NameOf(settings.DismissedTasks),
+            ClosedTaskDays = settings.ClosedTaskDays == defaults.ClosedTaskDays ? null : settings.ClosedTaskDays,
             CompletedPlans = settings.CompletedPlans == defaults.CompletedPlans ? null : WorkItems.WorkItemSettings.NameOf(settings.CompletedPlans),
             Start = settings.Start == defaults.Start ? null : WorkItems.WorkItemSettings.NameOf(settings.Start),
         };
-        document.WorkItems = tasks is { Propose: null, Notify: null, CompletedTasks: null, DismissedTasks: null, CompletedPlans: null, Start: null } ? null : tasks;
+        document.WorkItems = tasks is { Propose: null, Notify: null, CompletedTasks: null, DismissedTasks: null, ClosedTaskDays: null, CompletedPlans: null, Start: null } ? null : tasks;
         Save(_options.ConfigPath, document);
     }
 

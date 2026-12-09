@@ -1,6 +1,6 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ProviderIcon } from "../ProviderIcon";
-import { Button, HTMLSelect, Switch } from "@blueprintjs/core";
+import { Button, HTMLSelect, InputGroup, Switch } from "@blueprintjs/core";
 import type { WorkItemsSettings } from "#neoastra";
 import type { MessageKey } from "../localization";
 import { SettingsFileLocations } from "../SettingsFileLocation";
@@ -9,10 +9,26 @@ import { SettingsPage, SettingsUnavailable } from "../SettingsPage";
 import type { SettingsNotice } from "../settingsEditing";
 import { useShellLanguage } from "../shellLanguage";
 import { defaultRunProvider, runModel, useRunModels, type RunModelsLoader, type RunProvider } from "./runsWith";
-import { startLabel, workStarts } from "./workItems";
+import { maximumClosedTaskDays, minimumClosedTaskDays, startLabel, workStarts } from "./workItems";
 import type { WorkItemsHub } from "./workItemsHub";
 
 const noProviders: readonly RunProvider[] = [];
+
+/**
+ * The days a closed task is kept: saved when the field is left or Enter is pressed, once it is a whole number within
+ * its bounds; anything else goes back to the saved value.
+ */
+function DaysField({ value, disabled, label, onSave }: { value: number; disabled: boolean; label: string; onSave: (value: number) => void }) {
+  const [typed, setTyped] = useState(String(value));
+  useEffect(() => { setTyped(String(value)); }, [value]);
+  const parsed = /^\d+$/.test(typed.trim()) ? Number(typed.trim()) : null;
+  const valid = parsed !== null && parsed >= minimumClosedTaskDays && parsed <= maximumClosedTaskDays ? parsed : null;
+  const commit = () => { if (valid === null) setTyped(String(value)); else if (valid !== value) onSave(valid); };
+  return <InputGroup className="work-settings-days" type="number" inputMode="numeric" min={minimumClosedTaskDays} max={maximumClosedTaskDays} step={1}
+    value={typed} disabled={disabled} aria-label={label} intent={valid === null ? "danger" : "none"} title={`${minimumClosedTaskDays}–${maximumClosedTaskDays}`}
+    onChange={event => setTyped(event.target.value)} onBlur={commit}
+    onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); commit(); } }} />;
+}
 
 /**
  * Settings page for work items: whether agents may propose follow-up tasks and whether a session shows them,
@@ -52,11 +68,14 @@ export function WorkItemSettings({ hub, providers = noProviders, loadModels = nu
   }
   const row = (title: MessageKey, detail: MessageKey, control: React.ReactNode, setting: string) =>
     <label className="work-settings-row" data-setting={setting}><span><strong>{t(title)}</strong><small>{t(detail)}</small></span>{control}</label>;
-  const closing = (value: string, onChange: (next: string) => void, label: MessageKey) =>
+  // A closed task can also be kept for some days; a plan is kept or deleted.
+  const closing = (value: string, onChange: (next: string) => void, label: MessageKey, task = true) =>
     <HTMLSelect aria-label={t(label)} value={value} disabled={busy} onChange={event => onChange(event.target.value)}>
       <option value="delete">{t("Delete the file")}</option>
       <option value="keep">{t("Keep the file")}</option>
+      {task && <option value="keep_for_days">{t("Keep the file, then delete it")}</option>}
     </HTMLSelect>;
+  const expiring = settings.completedTasks === "keep_for_days" || settings.dismissedTasks === "keep_for_days";
 
   return <SettingsPage className="work-settings" label={t("Work items")} group="Agent & models" title="Work items"
     description="The follow-up tasks agents propose, and plans." notice={notice} loading={!state.loaded} busy={busy} onReload={() => void hub.refresh()}>
@@ -86,11 +105,14 @@ export function WorkItemSettings({ hub, providers = noProviders, loadModels = nu
           closing(settings.completedTasks, completedTasks => void save({ completedTasks }), "When a task is completed"), "work_items.completed_tasks")}
         {row("When a task is dismissed", "A kept task stays in its folder with the status dismissed, and shows under Closed.",
           closing(settings.dismissedTasks, dismissedTasks => void save({ dismissedTasks }), "When a task is dismissed"), "work_items.dismissed_tasks")}
+        {row("Days before deleting a closed task", "A task kept with “Keep the file, then delete it” is deleted this many days after it was closed. Its short id is then no longer a chip in conversations.",
+          <DaysField value={settings.closedTaskDays} disabled={busy || !expiring} label={t("Days before deleting a closed task")} onSave={closedTaskDays => void save({ closedTaskDays })} />,
+          "work_items.closed_task_days")}
       </section>
       <section className="work-settings-group">
         <h2>{t("Completed plans")}</h2>
         {row("When a plan is completed", "A kept plan stays in its folder with the status done, and shows under Closed.",
-          closing(settings.completedPlans, completedPlans => void save({ completedPlans }), "When a plan is completed"), "work_items.completed_plans")}
+          closing(settings.completedPlans, completedPlans => void save({ completedPlans }), "When a plan is completed", false), "work_items.completed_plans")}
       </section>
     </>}
   </SettingsPage>;

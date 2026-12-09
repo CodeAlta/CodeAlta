@@ -53,6 +53,9 @@ public sealed record WorkTask(string Id, string Title, string? Summary, string K
 
     /// <summary>Gets the tags of the task, as its file names them (<see cref="WorkItemFiles.IsTagName"/>), each once.</summary>
     public IReadOnlyList<string> Tags { get; init; } = [];
+
+    /// <summary>Gets the day the task was closed, as <c>yyyy-MM-dd</c>; null when the file does not say.</summary>
+    public string? Closed { get; init; }
 }
 
 /// <summary>What a new task is made of.</summary>
