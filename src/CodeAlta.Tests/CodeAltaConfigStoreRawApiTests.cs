@@ -1388,6 +1388,61 @@ public sealed class CodeAltaConfigStoreRawApiTests
         Assert.ThrowsExactly<InvalidDataException>(() => store.LoadGlobalProviderDefinitions(includeDisabled: true));
     }
 
+    [TestMethod]
+    public void SaveGlobalProviderDefinitions_DoesNotEmitEmptyIntermediateSuperTables()
+    {
+        using var temp = TempDirectory.Create();
+        var configPath = Path.Combine(temp.Path, "config.toml");
+        File.WriteAllText(
+            configPath,
+            """
+            [providers.neuralwatt]
+            display_name = "Neuralwatt"
+            type = "openai-chat"
+            api_key_env = "NEURALWATT_API_KEY"
+            api_url = "https://api.neuralwatt.example/v1"
+
+            [providers.neuralwatt.model_request."kimi-k3.1-pro".extra_body]
+            thinking = true
+            """);
+
+        var store = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.Path });
+        var loaded = store.LoadGlobalProviderDefinitions(includeDisabled: true);
+        var updated = loaded
+            .Select(provider => string.Equals(provider.ProviderKey, "neuralwatt", StringComparison.OrdinalIgnoreCase)
+                ? new CodeAltaProviderDocument
+                {
+                    ProviderKey = provider.ProviderKey,
+                    Enabled = provider.Enabled,
+                    DisplayName = "Neuralwatt Updated",
+                    ProviderType = provider.ProviderType,
+                    ApiKeyEnv = provider.ApiKeyEnv,
+                    ApiUrl = provider.ApiUrl,
+                    ModelRequest = provider.ModelRequest,
+                }
+                : provider)
+            .ToArray();
+
+        store.SaveGlobalProviderDefinitions(updated);
+
+        var saved = File.ReadAllText(configPath);
+        StringAssert.Contains(saved, "[providers.neuralwatt]", saved);
+        StringAssert.Contains(saved, "[providers.neuralwatt.model_request.\"kimi-k3.1-pro\".extra_body]", saved);
+        StringAssert.Contains(saved, "thinking = true", saved);
+        Assert.DoesNotContain("[providers]\r", saved, saved);
+        Assert.DoesNotContain("[providers]\n", saved, saved);
+        Assert.DoesNotContain("[providers.neuralwatt.model_request]\r", saved, saved);
+        Assert.DoesNotContain("[providers.neuralwatt.model_request]\n", saved, saved);
+        Assert.DoesNotContain("[providers.neuralwatt.model_request.\"kimi-k3.1-pro\"]\r", saved, saved);
+        Assert.DoesNotContain("[providers.neuralwatt.model_request.\"kimi-k3.1-pro\"]\n", saved, saved);
+
+        var reloaded = store.LoadGlobalProviderDefinitions(includeDisabled: true)
+            .Single(static provider => string.Equals(provider.ProviderKey, "neuralwatt", StringComparison.OrdinalIgnoreCase));
+        Assert.AreEqual("Neuralwatt Updated", reloaded.DisplayName);
+        Assert.IsNotNull(reloaded.ModelRequest);
+        Assert.IsTrue((bool)reloaded.ModelRequest!["kimi-k3.1-pro"].ExtraBody!["thinking"]!);
+    }
+
     private sealed class TempDirectory(string path) : IDisposable
     {
         public string Path { get; } = path;

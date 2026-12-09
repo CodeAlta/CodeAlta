@@ -50,7 +50,7 @@
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux" Version="4.159.0" />
     <PackageVersion Include="SkiaSharp.NativeAssets.macOS" Version="4.159.0" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Win32" Version="4.159.0" />
-    <PackageVersion Include="Tomlyn" Version="2.11.1" />
+    <PackageVersion Include="Tomlyn" Version="2.11.2" />
     <!-- WebDriver BiDi for Firefox in CodeAlta.Browser: 0.x with one main author, so pinned and wrapped behind IBrowserDriver. -->
     <PackageVersion Include="WebDriverBiDi" Version="0.0.64" />
     <PackageVersion Include="XenoAtom.CommandLine.Terminal" Version="2.1.0" />
