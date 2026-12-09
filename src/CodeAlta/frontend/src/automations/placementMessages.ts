@@ -69,6 +69,13 @@ export const automationPlacementMessages = {
   "Runs on now: {machines}": ["Se ejecuta ahora en: {machines}", "S’exécute maintenant sur : {machines}", "Läuft jetzt auf: {machines}", "現在の実行先: {machines}", "当前运行于：{machines}"],
   "No machine of yours has these tags.": ["Ninguna de tus máquinas tiene estas etiquetas.", "Aucune de vos machines n’a ces étiquettes.", "Keine deiner Maschinen hat diese Tags.",
     "これらのタグを持つマシンはありません。", "你的机器都没有这些标签。"],
+  "Label triggers run on one machine. Choose a machine to run this automation.": [
+    "Los disparadores por etiqueta se ejecutan en una sola máquina. Elige la máquina para esta automatización.",
+    "Les déclencheurs par étiquette s’exécutent sur une seule machine. Choisissez une machine pour cette automatisation.",
+    "Label-Trigger laufen auf einer einzelnen Maschine. Wähle eine Maschine für diese Automation.",
+    "ラベルトリガーは1台のマシンで実行されます。このオートメーションを実行するマシンを選んでください。",
+    "标签触发器在单台机器上运行。请选择运行此自动化的机器。",
+  ],
   "Machines with tags do not take these triggers: {triggers}.": [
     "Las máquinas con etiquetas no aceptan estos disparadores: {triggers}.",
     "Les machines avec des étiquettes ne prennent pas ces déclencheurs : {triggers}.",

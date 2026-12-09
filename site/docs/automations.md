@@ -97,8 +97,8 @@ tier = "quick"
 | Daily | Every day, at one or more times. |
 | Weekly | On the days and at the times you choose. |
 | Cron | When a cron expression matches, for example `0 9 * * 1-5`. |
-| Issue | When an issue is opened in the repository of the project. |
-| Pull request | When a pull request is opened, or when it receives commits. |
+| Issue | When an issue is opened or labeled in the repository of the project. |
+| Pull request | When a pull request is opened, receives commits or is labeled. |
 | Jira issue | When an issue of the Jira project is created, or when it is updated. A project with [several Jira projects](plugins/jira.md#several-jira-projects) watches all of them. |
 | Command | When a command that CodeAlta keeps running ends with success. |
 | Jira version | When a version of a Jira project is released. |
@@ -116,7 +116,10 @@ An automation can have several triggers. Times are read on the clock of your com
 
 - They work with GitHub, GitLab and Azure DevOps, with the [sign-in of the issue picker](plugins/git.md#sign-in-for-issue-lookup).
 - CodeAlta looks at the repository every five minutes. The automation shows the repository it watches.
-- An automation runs for the issues and pull requests of the members of the repository. Choose **by anyone** to run for every author.
+- The author filter checks who opened the issue or pull request. Choose **by anyone** to run for every author.
+- Choose **is labeled** and name a label. For example, use `{ type = "issue", event = "labeled", label = "create-plan" }` in TOML or `--trigger issue@labeled:create-plan` with `alta automation create`. Matching ignores case.
+- For an existing item, CodeAlta starts a run when it sees the label present after seeing it absent. The first page of results sets the baseline, and an older item that first appears with the label becomes part of that baseline. To trigger another run, leave the label off until a poll observes the removal, then apply it again. Choose one machine for label triggers.
+- A script declaring an `event` parameter as an object receives structured JSON. Repository events include `kind`, `event`, `repository`, `number`, `title`, `author`, `url` and `labels`, plus `label` for labeled triggers and `head` for pull requests. Jira events include `kind`, `event`, `location`, `id`, `title`, `type`, `status`, `author`, `url` and `labels`. These triggers pass text to string and untyped event parameters.
 - The **Jira issue** trigger needs the [Jira plugin](plugins/jira.md) turned on for the project.
 
 ### Commands

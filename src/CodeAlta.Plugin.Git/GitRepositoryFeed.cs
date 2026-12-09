@@ -17,6 +17,16 @@ public enum GitFeedKind
     PullRequests,
 }
 
+/// <summary>How the items of a <see cref="GitRepositoryFeed"/> are ordered.</summary>
+public enum GitFeedSort
+{
+    /// <summary>The default order of the kind: newest opened for issues, most recently updated for pull requests.</summary>
+    Default,
+
+    /// <summary>Most recently updated first, so older open items that receive a label or change appear on the first page.</summary>
+    Updated,
+}
+
 /// <summary>How a reading of a <see cref="GitRepositoryFeed"/> ended.</summary>
 public enum GitFeedStatus
 {
@@ -55,6 +65,9 @@ public sealed record GitFeedItem(int Number, string Title, string Url, string? A
 
     /// <summary>Gets the identifier the provider uses for the author, for <see cref="GitRepositoryFeed.IsTrustedAsync"/>.</summary>
     public string? AuthorId { get; init; }
+
+    /// <summary>Gets the labels (tags on Azure DevOps) on the item; empty when there are none.</summary>
+    public IReadOnlyList<string> Labels { get; init; } = [];
 }
 
 /// <summary>One reading of a <see cref="GitRepositoryFeed"/>.</summary>
@@ -115,7 +128,19 @@ public sealed class GitRepositoryFeed : IDisposable
     /// <returns>The items, or why there are none. Failures of the provider and of the network are results, not exceptions.</returns>
     /// <exception cref="ArgumentException"><paramref name="directory"/> is blank.</exception>
     /// <exception cref="OperationCanceledException">The reading was canceled.</exception>
-    public async ValueTask<GitFeedPage> ReadAsync(string directory, GitFeedKind kind, string? entityTag = null, CancellationToken cancellationToken = default)
+    public ValueTask<GitFeedPage> ReadAsync(string directory, GitFeedKind kind, string? entityTag = null, CancellationToken cancellationToken = default)
+        => ReadAsync(directory, kind, GitFeedSort.Default, entityTag, cancellationToken);
+
+    /// <summary>Reads the open issues or pull requests of the repository of a folder in a chosen order.</summary>
+    /// <param name="directory">A folder of the repository.</param>
+    /// <param name="kind">What to list.</param>
+    /// <param name="sort">How the items are ordered.</param>
+    /// <param name="entityTag">The entity tag of the previous reading of the same list, or null.</param>
+    /// <param name="cancellationToken">Cancels the reading.</param>
+    /// <returns>The items, or why there are none. Failures of the provider and of the network are results, not exceptions.</returns>
+    /// <exception cref="ArgumentException"><paramref name="directory"/> is blank.</exception>
+    /// <exception cref="OperationCanceledException">The reading was canceled.</exception>
+    public async ValueTask<GitFeedPage> ReadAsync(string directory, GitFeedKind kind, GitFeedSort sort, string? entityTag = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         GitRepositoryReference? repository = null;
@@ -128,9 +153,9 @@ public sealed class GitRepositoryFeed : IDisposable
             var authorization = (await _credential(repository, cancellationToken).ConfigureAwait(false))?.ToHeader();
             return repository.Provider switch
             {
-                GitRemoteProvider.GitLab => await ReadGitLabAsync(repository, kind, authorization, cancellationToken).ConfigureAwait(false),
-                GitRemoteProvider.AzureDevOps => await ReadAzureAsync(repository, kind, authorization, cancellationToken).ConfigureAwait(false),
-                _ => await ReadGitHubAsync(repository, kind, entityTag, authorization, cancellationToken).ConfigureAwait(false),
+                GitRemoteProvider.GitLab => await ReadGitLabAsync(repository, kind, sort, authorization, cancellationToken).ConfigureAwait(false),
+                GitRemoteProvider.AzureDevOps => await ReadAzureAsync(repository, kind, sort, authorization, cancellationToken).ConfigureAwait(false),
+                _ => await ReadGitHubAsync(repository, kind, sort, entityTag, authorization, cancellationToken).ConfigureAwait(false),
             };
         }
         catch (Exception exception) when (exception is HttpRequestException or JsonException or IOException
@@ -193,10 +218,12 @@ public sealed class GitRepositoryFeed : IDisposable
     /// <inheritdoc />
     public void Dispose() => _client.Dispose();
 
-    private async Task<GitFeedPage> ReadGitHubAsync(GitRepositoryReference repository, GitFeedKind kind, string? entityTag, AuthenticationHeaderValue? authorization, CancellationToken cancellationToken)
+    private async Task<GitFeedPage> ReadGitHubAsync(GitRepositoryReference repository, GitFeedKind kind, GitFeedSort sort, string? entityTag, AuthenticationHeaderValue? authorization, CancellationToken cancellationToken)
     {
-        var path = kind == GitFeedKind.Issues ? "issues?state=open&sort=created&direction=desc" : "pulls?state=open&sort=updated&direction=desc";
-        var url = FormattableString.Invariant($"https://api.github.com/repos/{Uri.EscapeDataString(repository.Owner)}/{Uri.EscapeDataString(repository.Name)}/{path}&per_page={Size(kind)}");
+        var path = kind == GitFeedKind.Issues
+            ? sort == GitFeedSort.Updated ? "issues?state=open&sort=updated&direction=desc" : "issues?state=open&sort=created&direction=desc"
+            : "pulls?state=open&sort=updated&direction=desc";
+        var url = FormattableString.Invariant($"https://api.github.com/repos/{Uri.EscapeDataString(repository.Owner)}/{Uri.EscapeDataString(repository.Name)}/{path}&per_page={Size(kind, sort)}");
         using var response = await SendAsync(HttpMethod.Get, url, GitHubAccept, authorization, entityTag, null, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotModified) return new(GitFeedStatus.NotModified, repository, [], entityTag);
         if (!response.IsSuccessStatusCode) return Refused(repository, response.StatusCode);
@@ -212,16 +239,19 @@ public sealed class GitRepositoryFeed : IDisposable
             {
                 Head = kind == GitFeedKind.PullRequests && item.TryGetProperty("head", out var head) ? Text(head, "sha") : null,
                 Trusted = association is "OWNER" or "MEMBER" or "COLLABORATOR",
+                Labels = NamedLabels(item, skipInactive: false),
             });
         }
 
         return new(GitFeedStatus.Ok, repository, items, response.Headers.ETag?.ToString());
     }
 
-    private async Task<GitFeedPage> ReadGitLabAsync(GitRepositoryReference repository, GitFeedKind kind, AuthenticationHeaderValue? authorization, CancellationToken cancellationToken)
+    private async Task<GitFeedPage> ReadGitLabAsync(GitRepositoryReference repository, GitFeedKind kind, GitFeedSort sort, AuthenticationHeaderValue? authorization, CancellationToken cancellationToken)
     {
-        var path = kind == GitFeedKind.Issues ? "issues?state=opened&order_by=created_at&sort=desc" : "merge_requests?state=opened&order_by=updated_at&sort=desc";
-        var url = FormattableString.Invariant($"{GitLabProjectUrl(repository)}/{path}&per_page={Size(kind)}");
+        var path = kind == GitFeedKind.Issues
+            ? sort == GitFeedSort.Updated ? "issues?state=opened&order_by=updated_at&sort=desc" : "issues?state=opened&order_by=created_at&sort=desc"
+            : "merge_requests?state=opened&order_by=updated_at&sort=desc";
+        var url = FormattableString.Invariant($"{GitLabProjectUrl(repository)}/{path}&per_page={Size(kind, sort)}");
         using var response = await SendAsync(HttpMethod.Get, url, "application/json", authorization, null, null, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) return Refused(repository, response.StatusCode);
         using var document = await ReadJsonAsync(response, cancellationToken).ConfigureAwait(false);
@@ -234,13 +264,14 @@ public sealed class GitRepositoryFeed : IDisposable
             {
                 Head = kind == GitFeedKind.PullRequests ? Text(item, "sha") : null,
                 AuthorId = author.ValueKind == JsonValueKind.Object && author.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number ? id.GetRawText() : null,
+                Labels = TextLabels(item),
             });
         }
 
         return new(GitFeedStatus.Ok, repository, items);
     }
 
-    private async Task<GitFeedPage> ReadAzureAsync(GitRepositoryReference repository, GitFeedKind kind, AuthenticationHeaderValue? authorization, CancellationToken cancellationToken)
+    private async Task<GitFeedPage> ReadAzureAsync(GitRepositoryReference repository, GitFeedKind kind, GitFeedSort sort, AuthenticationHeaderValue? authorization, CancellationToken cancellationToken)
     {
         var project = $"https://{repository.Host}/{Uri.EscapeDataString(repository.Owner)}/{Uri.EscapeDataString(repository.Project ?? repository.Name)}";
         var items = new List<GitFeedItem>();
@@ -258,6 +289,7 @@ public sealed class GitRepositoryFeed : IDisposable
                 {
                     Head = item.TryGetProperty("lastMergeSourceCommit", out var commit) ? Text(commit, "commitId") : null,
                     Trusted = true,
+                    Labels = NamedLabels(item, skipInactive: true),
                 });
             }
 
@@ -266,8 +298,9 @@ public sealed class GitRepositoryFeed : IDisposable
 
         // Work items are found in two steps: a query returns their numbers, then one request reads their fields.
         var numbers = new List<int>();
-        var query = "{\"query\":\"" + JsonEncodedText.Encode("SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project ORDER BY [System.CreatedDate] DESC") + "\"}";
-        using (var response = await SendAsync(HttpMethod.Post, FormattableString.Invariant($"{project}/_apis/wit/wiql?$top={IssuePageSize}&api-version={AzureApiVersion}"), "application/json",
+        var orderBy = sort == GitFeedSort.Updated ? "[System.ChangedDate] DESC" : "[System.CreatedDate] DESC";
+        var query = "{\"query\":\"" + JsonEncodedText.Encode($"SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project ORDER BY {orderBy}") + "\"}";
+        using (var response = await SendAsync(HttpMethod.Post, FormattableString.Invariant($"{project}/_apis/wit/wiql?$top={Size(kind, sort)}&api-version={AzureApiVersion}"), "application/json",
             authorization, null, query, cancellationToken).ConfigureAwait(false))
         {
             if (!IsAzureAnswer(response)) return Refused(repository, response.IsSuccessStatusCode ? HttpStatusCode.Unauthorized : response.StatusCode);
@@ -279,7 +312,7 @@ public sealed class GitRepositoryFeed : IDisposable
         }
 
         if (numbers.Count == 0) return new(GitFeedStatus.Ok, repository, items);
-        var read = FormattableString.Invariant($"{project}/_apis/wit/workitems?ids={string.Join(',', numbers.Select(static number => number.ToString(CultureInfo.InvariantCulture)))}&fields=System.Id,System.Title,System.CreatedDate,System.CreatedBy&api-version={AzureApiVersion}");
+        var read = FormattableString.Invariant($"{project}/_apis/wit/workitems?ids={string.Join(',', numbers.Select(static number => number.ToString(CultureInfo.InvariantCulture)))}&fields=System.Id,System.Title,System.CreatedDate,System.CreatedBy,System.Tags&api-version={AzureApiVersion}");
         using (var response = await SendAsync(HttpMethod.Get, read, "application/json", authorization, null, null, cancellationToken).ConfigureAwait(false))
         {
             if (!IsAzureAnswer(response)) return Refused(repository, response.IsSuccessStatusCode ? HttpStatusCode.Unauthorized : response.StatusCode);
@@ -289,11 +322,25 @@ public sealed class GitRepositoryFeed : IDisposable
                 if (!TryNumber(item, "id", out var number) || !item.TryGetProperty("fields", out var fields) || Text(fields, "System.Title") is not { } title
                     || !TryDate(fields, "System.CreatedDate", out var created)) continue;
                 var author = fields.TryGetProperty("System.CreatedBy", out var by) ? by.ValueKind == JsonValueKind.Object ? Text(by, "uniqueName") ?? Text(by, "displayName") : Text(fields, "System.CreatedBy") : null;
-                items.Add(new GitFeedItem(number, title, FormattableString.Invariant($"{project}/_workitems/edit/{number}"), author, created) { Trusted = true });
+                items.Add(new GitFeedItem(number, title, FormattableString.Invariant($"{project}/_workitems/edit/{number}"), author, created)
+                {
+                    Trusted = true,
+                    Labels = AzureTags(fields),
+                });
             }
         }
 
-        items.Sort(static (left, right) => right.CreatedAt.CompareTo(left.CreatedAt));
+        if (sort == GitFeedSort.Updated)
+        {
+            var rank = new Dictionary<int, int>(numbers.Count);
+            for (var index = 0; index < numbers.Count; index++) rank.TryAdd(numbers[index], index);
+            items.Sort((left, right) => rank.GetValueOrDefault(left.Number, int.MaxValue).CompareTo(rank.GetValueOrDefault(right.Number, int.MaxValue)));
+        }
+        else
+        {
+            items.Sort(static (left, right) => right.CreatedAt.CompareTo(left.CreatedAt));
+        }
+
         return new(GitFeedStatus.Ok, repository, items);
     }
 
@@ -330,7 +377,45 @@ public sealed class GitRepositoryFeed : IDisposable
         return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
-    private static int Size(GitFeedKind kind) => kind == GitFeedKind.Issues ? IssuePageSize : PullRequestPageSize;
+    private static int Size(GitFeedKind kind, GitFeedSort sort)
+        => kind == GitFeedKind.Issues && sort != GitFeedSort.Updated ? IssuePageSize : PullRequestPageSize;
+
+    private static IReadOnlyList<string> NamedLabels(JsonElement item, bool skipInactive)
+    {
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("labels", out var array) || array.ValueKind != JsonValueKind.Array) return [];
+        var labels = new List<string>();
+        foreach (var entry in array.EnumerateArray().Take(100))
+        {
+            if (skipInactive && entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("active", out var active) && active.ValueKind == JsonValueKind.False) continue;
+            if (Text(entry, "name") is { } name && !labels.Contains(name, StringComparer.OrdinalIgnoreCase)) labels.Add(name);
+        }
+
+        return labels;
+    }
+
+    private static IReadOnlyList<string> TextLabels(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("labels", out var array) || array.ValueKind != JsonValueKind.Array) return [];
+        var labels = new List<string>();
+        foreach (var entry in array.EnumerateArray().Take(100))
+        {
+            if (entry.ValueKind == JsonValueKind.String && entry.GetString() is { Length: > 0 } name && !labels.Contains(name, StringComparer.OrdinalIgnoreCase)) labels.Add(name);
+        }
+
+        return labels;
+    }
+
+    private static IReadOnlyList<string> AzureTags(JsonElement fields)
+    {
+        if (Text(fields, "System.Tags") is not { } raw) return [];
+        var labels = new List<string>();
+        foreach (var tag in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(100))
+        {
+            if (!labels.Contains(tag, StringComparer.OrdinalIgnoreCase)) labels.Add(tag);
+        }
+
+        return labels;
+    }
 
     private static IEnumerable<JsonElement> Array(JsonElement element)
         => element.ValueKind == JsonValueKind.Array ? element.EnumerateArray().Take(PullRequestPageSize * 2) : [];

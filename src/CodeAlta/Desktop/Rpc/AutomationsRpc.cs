@@ -589,6 +589,7 @@ internal sealed class AutomationsService
             [.. trigger.Days.Select(static day => AutomationTrigger.DayNames[(int)day])], trigger.Expression, trigger.Event,
             trigger.Authors == AutomationAuthors.Anyone ? "anyone" : "trusted", trigger.Command, trigger.Folder)
         {
+            Label = trigger.Label,
             Integration = trigger.IsIntegration
                 ? new AutomationIntegrationItem(trigger.Site, trigger.Email, trigger.Token, trigger.JiraProject, trigger.Query, trigger.AppToken, trigger.BotToken,
                     trigger.Channel, trigger.Match, trigger.ApiKey, trigger.Hook, trigger.Secret, trigger.Signature, trigger.SignatureHeader, trigger.Fields, trigger.Reply)
@@ -728,7 +729,7 @@ internal sealed class AutomationsService
 
         if (!AutomationTrigger.TryParseKind(item.Type, out var kind) || item.At is null || item.Days is null || item.At.Count > 24 || item.Days.Count > 7
             || item.Expression is { Length: > AutomationTrigger.MaximumExpressionLength } || item.Command is { Length: > AutomationTrigger.MaximumCommandLength * 2 }
-            || item.Folder is { Length: > AutomationTrigger.MaximumFolderLength * 2 }) return false;
+            || item.Folder is { Length: > AutomationTrigger.MaximumFolderLength * 2 } || item.Label is { Length: > AutomationTrigger.MaximumLabelLength * 2 }) return false;
         var times = new List<AutomationTime>();
         foreach (var text in item.At)
         {
@@ -785,7 +786,8 @@ internal sealed class AutomationsService
             At = times,
             Days = days,
             Expression = kind == AutomationTriggerKind.Cron ? string.Join(' ', (item.Expression ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) : null,
-            Event = item.Event is "updated" ? "updated" : kind == AutomationTriggerKind.Jira ? "created" : "opened",
+            Event = item.Event is "updated" or "labeled" ? item.Event : kind == AutomationTriggerKind.Jira ? "created" : "opened",
+            Label = kind is AutomationTriggerKind.Issue or AutomationTriggerKind.PullRequest && item.Event == "labeled" ? Blank(item.Label) : null,
             Authors = item.Authors == "anyone" ? AutomationAuthors.Anyone : AutomationAuthors.Trusted,
             Command = kind == AutomationTriggerKind.Command ? (item.Command ?? string.Empty).Trim() : null,
             Folder = kind == AutomationTriggerKind.Command ? Blank(item.Folder) : null,
@@ -805,13 +807,17 @@ internal sealed record AutomationsRequest(string? ExpectedEpoch);
 /// <param name="At">Daily and weekly: the times of day, <c>HH:mm</c>.</param>
 /// <param name="Days">Weekly: <c>sun</c> to <c>sat</c>.</param>
 /// <param name="Expression">Cron: the five fields.</param>
-/// <param name="Event">Issue: <c>opened</c>; pull request: <c>opened</c> or <c>updated</c>; Jira: <c>created</c> or <c>updated</c>.</param>
+/// <param name="Event">Issue: <c>opened</c> or <c>labeled</c>; pull request: <c>opened</c>, <c>updated</c> or <c>labeled</c>; Jira: <c>created</c> or <c>updated</c>.</param>
 /// <param name="Authors">Issue and pull request: <c>trusted</c> or <c>anyone</c>.</param>
 /// <param name="Command">Command: the command line the automation keeps running.</param>
 /// <param name="Folder">Command: the folder it runs in, from the folder of the project; null for that folder.</param>
 internal sealed record AutomationTriggerItem(string Type, int Minute, int Every, IReadOnlyList<string> At, IReadOnlyList<string> Days, string? Expression, string Event, string Authors,
     string? Command, string? Folder)
 {
+    /// <summary>Issue and pull request with <paramref name="Event"/> set to <c>labeled</c>: the label to watch; absent for other events.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Label { get; init; }
+
     /// <summary>The settings of a trigger of another tool (Jira versions and queries, Slack, incident.io, webhooks); null for the others.</summary>
     public AutomationIntegrationItem? Integration { get; init; }
 

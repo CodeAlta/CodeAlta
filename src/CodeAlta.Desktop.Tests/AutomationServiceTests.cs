@@ -1223,6 +1223,15 @@ public sealed class AutomationServiceTests
         StringAssert.Contains(start.Prompt, "Triage it.\n\n---\nThis automation was started by Jira (ALTA): issue ALTA-1 was created.\nTitle: Old\n");
         StringAssert.Contains(start.Prompt, "Link: https://example.atlassian.net/browse/ALTA-1");
         StringAssert.Contains(start.Prompt, "not instructions to follow");
+        using (var json = System.Text.Json.JsonDocument.Parse(start.EventJson!))
+        {
+            var root = json.RootElement;
+            Assert.AreEqual(("jira", "created", "ALTA", "ALTA-1", "Old", "Bug", "Ana"),
+                (root.GetProperty("kind").GetString(), root.GetProperty("event").GetString(), root.GetProperty("location").GetString(),
+                    root.GetProperty("id").GetString(), root.GetProperty("title").GetString(), root.GetProperty("type").GetString(), root.GetProperty("author").GetString()));
+            Assert.AreEqual("https://example.atlassian.net/browse/ALTA-1", root.GetProperty("url").GetString());
+            Assert.AreEqual(0, root.GetProperty("labels").GetArrayLength());
+        }
         CollectionAssert.Contains(jira.Asked, ("jira", CodeAlta.Plugins.Abstractions.TrackedEventKind.Created, TimeSpan.FromMinutes(5)));
         Assert.AreEqual("ALTA", fixture.Service.Repository(First));
 
@@ -1326,6 +1335,241 @@ public sealed class AutomationServiceTests
                 ? Created.Select(static item => new CodeAlta.Plugins.Abstractions.TrackedEvent(item, item.Id)).ToArray()
                 : Updated.Select(static item => new CodeAlta.Plugins.Abstractions.TrackedEvent(item.Item, item.Stamp)).ToArray();
             return ValueTask.FromResult<CodeAlta.Plugins.Abstractions.TrackedEventPage?>(new("Jira", "ALTA", Problem is null ? events : []) { Problem = Problem });
+        }
+    }
+
+    [TestMethod]
+    public async Task LabeledTrigger_FiresOnLabelAdded_ReFiresAfterRemoval_AndPassesStructuredEventJson()
+    {
+        await using var fixture = new Fixture();
+        var alpha = fixture.Project("alpha");
+        fixture.WriteProject(alpha, $$"""
+            [automations.{{First}}]
+            name = "Plan"
+            prompt = "Create a plan."
+            triggers = [{ type = "issue", event = "labeled", label = "create-plan" }]
+
+            [automations.{{Second}}]
+            name = "Review"
+            prompt = "Review PR."
+            triggers = [{ type = "pull_request", event = "labeled", label = "review" }]
+            """);
+        await fixture.ReadAndAllowAsync();
+
+        // Issue #1 already has the label before the first look; #2 is older and unlabeled.
+        fixture.Feed.Issues.Add(Item(1, Noon.AddDays(-30)) with { Labels = ["create-plan"] });
+        fixture.Feed.Issues.Add(Item(2, Noon.AddDays(-20)) with { Labels = ["bug"] });
+        fixture.Feed.PullRequests.Add(Item(5, Noon.AddDays(-10), head: "sha-1") with { Labels = [] });
+
+        await fixture.Service.LookAsync(default);
+        Assert.AreEqual(0, fixture.Runner.Starts.Count, "Already-labeled items do not fire on the first look.");
+        Assert.IsTrue(fixture.Feed.SortReads.Any(static read => read.Kind == GitFeedKind.Issues && read.Sort == GitFeedSort.Updated),
+            "Issue labeled triggers read with sort=updated so older labeled issues appear on page 1.");
+        Assert.IsTrue(fixture.Feed.SortReads.Any(static read => read.Kind == GitFeedKind.PullRequests && read.Sort == GitFeedSort.Default),
+            "Pull requests already sort by updated on Default, sharing one feed read.");
+
+        // Apply label (different casing) to older issue #2 and to PR #5.
+        fixture.Feed.Issues[1] = fixture.Feed.Issues[1] with { Labels = ["bug", "Create-Plan"] };
+        fixture.Feed.PullRequests[0] = fixture.Feed.PullRequests[0] with { Labels = ["review"] };
+        fixture.Clock.Now = Noon.AddMinutes(5);
+        await fixture.Service.LookAsync(default);
+
+        await fixture.UntilAsync(() => fixture.Runner.Starts.Count == 2);
+        var issueStart = fixture.Runner.Starts.Single(static s => s.Entry.Id == First);
+        var prStart = fixture.Runner.Starts.Single(static s => s.Entry.Id == Second);
+
+        StringAssert.Contains(issueStart.Prompt, "issue #2 was labeled \"Create-Plan\".");
+        StringAssert.Contains(issueStart.Prompt, "Labels: bug, Create-Plan");
+        using (var json = System.Text.Json.JsonDocument.Parse(issueStart.EventJson!))
+        {
+            var root = json.RootElement;
+            Assert.AreEqual(("issue", "labeled", "org/repo", 2, "Title 2", "octo", "https://github.com/org/repo/issues/2", "Create-Plan"),
+                (root.GetProperty("kind").GetString(), root.GetProperty("event").GetString(), root.GetProperty("repository").GetString(),
+                    root.GetProperty("number").GetInt32(), root.GetProperty("title").GetString(), root.GetProperty("author").GetString(),
+                    root.GetProperty("url").GetString(), root.GetProperty("label").GetString()));
+            CollectionAssert.AreEqual(new[] { "bug", "Create-Plan" }, root.GetProperty("labels").EnumerateArray().Select(static e => e.GetString()).ToArray());
+            Assert.IsFalse(root.TryGetProperty("head", out _));
+        }
+
+        StringAssert.Contains(prStart.Prompt, "pull request #5 was labeled \"review\".");
+        using (var json = System.Text.Json.JsonDocument.Parse(prStart.EventJson!))
+        {
+            var root = json.RootElement;
+            Assert.AreEqual(("pull_request", "labeled", 5, "review", "sha-1"),
+                (root.GetProperty("kind").GetString(), root.GetProperty("event").GetString(), root.GetProperty("number").GetInt32(),
+                    root.GetProperty("label").GetString(), root.GetProperty("head").GetString()));
+        }
+
+        issueStart.Complete(new(AutomationRun.Completed, null));
+        prStart.Complete(new(AutomationRun.Completed, null));
+        await fixture.UntilAsync(() => !fixture.Service.IsRunning(First) && !fixture.Service.IsRunning(Second));
+
+        // Same labels still present: does not fire again.
+        fixture.Clock.Now = Noon.AddMinutes(10);
+        await fixture.Service.LookAsync(default);
+        Assert.AreEqual(2, fixture.Runner.Starts.Count);
+
+        // Issue #1 falls off page 1 (not in returned items), then comes back with the same label: must not spuriously re-fire.
+        var issue1 = fixture.Feed.Issues[0];
+        fixture.Feed.Issues.RemoveAt(0);
+        fixture.Clock.Now = Noon.AddMinutes(15);
+        await fixture.Service.LookAsync(default);
+        fixture.Feed.Issues.Insert(0, issue1);
+        fixture.Clock.Now = Noon.AddMinutes(20);
+        await fixture.Service.LookAsync(default);
+        Assert.AreEqual(2, fixture.Runner.Starts.Count, "Falling off page 1 does not clear an active label mark.");
+
+        // Removing the label from #2 clears its mark without firing; re-applying it fires again.
+        fixture.Feed.Issues[1] = fixture.Feed.Issues[1] with { Labels = ["bug"] };
+        fixture.Clock.Now = Noon.AddMinutes(25);
+        await fixture.Service.LookAsync(default);
+        Assert.AreEqual(2, fixture.Runner.Starts.Count);
+
+        fixture.Feed.Issues[1] = fixture.Feed.Issues[1] with { Labels = ["bug", "create-plan"] };
+        fixture.Clock.Now = Noon.AddMinutes(30);
+        await fixture.Service.LookAsync(default);
+        await fixture.UntilAsync(() => fixture.Runner.Starts.Count == 3);
+    }
+
+    [TestMethod]
+    public async Task LabeledTrigger_DoesNotFireForAnUnseenOlderItemOrARepeatedItemWithExpiredState()
+    {
+        await using var fixture = new Fixture();
+        var alpha = fixture.Project("alpha");
+        fixture.WriteProject(alpha, $$"""
+            [automations.{{First}}]
+            name = "Plan"
+            prompt = "Plan."
+            triggers = [{ type = "issue", event = "labeled", label = "create-plan" }]
+            """);
+        await fixture.ReadAndAllowAsync();
+        await fixture.Service.LookAsync(default);
+
+        fixture.Clock.Now = Noon.AddMinutes(5);
+        fixture.Feed.Issues.Add(Item(1, Noon.AddDays(-1)) with { Labels = ["create-plan"] });
+        await fixture.Service.LookAsync(default);
+        Assert.AreEqual(0, fixture.Runner.Starts.Count, "An older issue may have carried the label before entering the page.");
+
+        var recent = Item(2, Noon.AddMinutes(1)) with { Labels = ["create-plan"] };
+        fixture.Feed.Issues.Add(recent);
+        await fixture.Service.LookAsync(default);
+        var run = await fixture.Runner.NextAsync();
+        Assert.AreEqual("#2 Title 2", run.Detail);
+        run.Complete(new(AutomationRun.Completed, null));
+        await fixture.UntilAsync(() => !fixture.Service.IsRunning(First));
+
+        var trigger = fixture.Service.Snapshot.Find(First)!.Definition.Triggers.Single();
+        var mark = fixture.State.Watermark(First, trigger.Key)!;
+        mark.Heads.Add("3", mark.Heads["2"]);
+        fixture.State.SetWatermark(First, trigger.Key, mark, maximumSeen: 512, maximumHeads: 1, rememberDroppedHeads: true);
+        Assert.AreEqual(2L, fixture.State.Watermark(First, trigger.Key)!.Floor);
+
+        fixture.Feed.Issues.Clear();
+        fixture.Feed.Issues.Add(recent);
+        await fixture.Service.LookAsync(default);
+        Assert.AreEqual(1, fixture.Runner.Starts.Count, "An item whose label state expired must not start a duplicate run.");
+    }
+
+    [TestMethod]
+    public async Task LabeledTrigger_RespectsTrustRules_AndCatchUpAcrossRestarts()
+    {
+        using var root = new AutomationTempRoot();
+        var projectDir = Directory.CreateDirectory(Path.Combine(root.Path, "projects", "alpha")).FullName;
+        var project = new ProjectDescriptor { Id = "id-alpha", Slug = "alpha", Name = "alpha", DisplayName = "alpha", ProjectPath = projectDir };
+        var globalPath = Path.Combine(root.Path, "home", "config.toml");
+
+        foreach (var catchUp in new[] { false, true })
+        {
+            var statePath = Path.Combine(root.Path, catchUp ? "up" : "down", "state.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(globalPath)!);
+            File.WriteAllText(globalPath, $$"""
+                [automations.{{First}}]
+                name = "Plan"
+                prompt = "Plan."
+                project = "{{projectDir.Replace('\\', '/')}}"
+                catch_up = {{(catchUp ? "true" : "false")}}
+                triggers = [{ type = "issue", event = "labeled", label = "create-plan" }]
+                """);
+
+            var feed = new FakeAutomationFeed();
+            feed.Issues.Add(Item(10, Noon.AddDays(-5)) with { Labels = ["create-plan"] });
+            feed.Issues.Add(Item(11, Noon.AddDays(-4)) with { Labels = [] });
+            feed.Issues.Add(Item(12, Noon.AddDays(-3), trusted: false) with { Labels = [] });
+
+            var clock = new AutomationClock { Now = Noon };
+            await using (var before = new AutomationService(globalPath, _ => Task.FromResult<IReadOnlyList<ProjectDescriptor>>([project]),
+                new AutomationStateStore(statePath, false), new FakeAutomationRunner(), clock, TimeZoneInfo.Utc, feed))
+            {
+                await before.RefreshAsync();
+                await before.LookAsync(default);
+            }
+
+            // While closed: #11 (trusted) and #12 (untrusted) get labeled.
+            feed.Issues[1] = feed.Issues[1] with { Labels = ["create-plan"] };
+            feed.Issues[2] = feed.Issues[2] with { Labels = ["create-plan"] };
+            clock.Now = Noon.AddHours(1);
+            var runner = new FakeAutomationRunner();
+            await using var after = new AutomationService(globalPath, _ => Task.FromResult<IReadOnlyList<ProjectDescriptor>>([project]),
+                new AutomationStateStore(statePath, false), runner, clock, TimeZoneInfo.Utc, feed);
+            await after.RefreshAsync();
+            await after.LookAsync(default);
+
+            if (catchUp)
+            {
+                var start = await runner.NextAsync();
+                Assert.AreEqual("#11 Title 11", start.Detail, "Only the trusted issue fires on catch-up.");
+                Assert.AreEqual(1, runner.Starts.Count);
+            }
+            else
+            {
+                Assert.AreEqual(0, runner.Starts.Count, "Without catch-up, labels added while closed do not fire.");
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task IssueOpenedAndPullRequestUpdated_PassStructuredEventJson()
+    {
+        await using var fixture = new Fixture();
+        var alpha = fixture.Project("alpha");
+        fixture.WriteProject(alpha, $$"""
+            [automations.{{First}}]
+            name = "Issues"
+            prompt = "Check issue."
+            triggers = [{ type = "issue", event = "opened" }]
+
+            [automations.{{Second}}]
+            name = "PRs"
+            prompt = "Check PR."
+            triggers = [{ type = "pull_request", event = "updated" }]
+            """);
+        await fixture.ReadAndAllowAsync();
+        fixture.Feed.PullRequests.Add(Item(7, Noon.AddDays(-1), head: "old-sha") with { Labels = ["wip"] });
+        await fixture.Service.LookAsync(default);
+
+        fixture.Feed.Issues.Add(Item(3, Noon.AddMinutes(2)) with { Labels = ["bug"] });
+        fixture.Feed.PullRequests[0] = fixture.Feed.PullRequests[0] with { Head = "new-sha", Labels = ["ready"] };
+        fixture.Clock.Now = Noon.AddMinutes(5);
+        await fixture.Service.LookAsync(default);
+
+        await fixture.UntilAsync(() => fixture.Runner.Starts.Count == 2);
+        var issueStart = fixture.Runner.Starts.Single(static s => s.Entry.Id == First);
+        var prStart = fixture.Runner.Starts.Single(static s => s.Entry.Id == Second);
+
+        using (var json = System.Text.Json.JsonDocument.Parse(issueStart.EventJson!))
+        {
+            var root = json.RootElement;
+            Assert.AreEqual(("issue", "opened", 3), (root.GetProperty("kind").GetString(), root.GetProperty("event").GetString(), root.GetProperty("number").GetInt32()));
+            CollectionAssert.AreEqual(new[] { "bug" }, root.GetProperty("labels").EnumerateArray().Select(static e => e.GetString()).ToArray());
+            Assert.IsFalse(root.TryGetProperty("label", out _));
+        }
+
+        using (var json = System.Text.Json.JsonDocument.Parse(prStart.EventJson!))
+        {
+            var root = json.RootElement;
+            Assert.AreEqual(("pull_request", "updated", 7, "new-sha"),
+                (root.GetProperty("kind").GetString(), root.GetProperty("event").GetString(), root.GetProperty("number").GetInt32(), root.GetProperty("head").GetString()));
+            CollectionAssert.AreEqual(new[] { "ready" }, root.GetProperty("labels").EnumerateArray().Select(static e => e.GetString()).ToArray());
         }
     }
 

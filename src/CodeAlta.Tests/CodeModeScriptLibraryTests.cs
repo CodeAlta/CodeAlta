@@ -239,6 +239,10 @@ public sealed class CodeModeScriptLibraryTests
             export const meta = { name: "triage", params: { event: { type: "string" } } };
             return args.event;
             """, project, null);
+        library.Save("untyped", CodeModeScriptScope.Project, """
+            export const meta = { name: "untyped", params: { event: { description: "What started the run" } } };
+            return args.event;
+            """, project, null);
 
         var started = "\n\n---\nThis automation was started by the Project trigger (project): Added.";
         var asObject = CodeModeScriptRunPrompt.Build(library, "onboard", null, started, """{"on":"added","slug":"alpha"}""", project, null, out var problem);
@@ -249,6 +253,15 @@ public sealed class CodeModeScriptLibraryTests
         var asText = CodeModeScriptRunPrompt.Build(library, "triage", null, started, "[1]", project, null, out problem);
         Assert.IsNotNull(asText, problem);
         StringAssert.Contains(asText, "\"event\":\"This automation was started by the Project trigger (project): Added.\"");
+        // A script that explicitly declares event as a string keeps getting text even when structured eventJson is available.
+        var stringWithObject = CodeModeScriptRunPrompt.Build(library, "triage", null, started, """{"kind":"pull_request","number":42}""", project, null, out problem);
+        Assert.IsNotNull(stringWithObject, problem);
+        StringAssert.Contains(stringWithObject, "\"event\":\"This automation was started by the Project trigger (project): Added.\"");
+        const string repositoryEvent = """{"kind":"issue","number":42}""";
+        StringAssert.Contains(CodeModeScriptRunPrompt.Build(library, "untyped", null, "---\nIssue #42", repositoryEvent, project, null, true, out _),
+            """{"event":"Issue #42"}""");
+        StringAssert.Contains(CodeModeScriptRunPrompt.Build(library, "untyped", null, "---\nIssue #42", repositoryEvent, project, null, out _),
+            """{"event":{"kind":"issue","number":42}}""");
         // Arguments that give the event themselves keep it.
         StringAssert.Contains(CodeModeScriptRunPrompt.Build(library, "onboard", """{"event":{"slug":"fixed"}}""", started, """{"slug":"alpha"}""", project, null, out _),
             "\"slug\":\"fixed\"");

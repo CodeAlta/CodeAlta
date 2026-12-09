@@ -483,8 +483,47 @@ public sealed class AutomationConfigTests
         Assert.IsNotNull(AutomationConfig.Validate(valid with { Prompt = "half \ud83d" }));
         Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [new(AutomationTriggerKind.Cron) { Expression = "nope" }] }));
         Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "updated" }] }));
+        Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "labeled" }] }));
+        Assert.IsFalse(AutomationPools.Takes(new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "bug" }));
+        Assert.IsTrue(AutomationPools.Takes(new(AutomationTriggerKind.Issue) { Event = "opened" }));
+        Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "labeled", Label = " " }] }));
+        Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "a\nb" }] }));
+        Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "labeled", Label = new string('x', AutomationTrigger.MaximumLabelLength + 1) }] }));
+        Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "opened", Label = "bug" }] }));
+        Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [new(AutomationTriggerKind.PullRequest) { Event = "updated", Label = "review" }] }));
+        Assert.IsNotNull(AutomationConfig.Validate(valid with
+        {
+            Triggers = [new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "Review" }, new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "review" }],
+        }), "Same label differing only in case is the same trigger.");
+        Assert.IsNull(AutomationConfig.Validate(valid with
+        {
+            Triggers =
+            [
+                new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "create-plan" },
+                new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "implement" },
+                new(AutomationTriggerKind.PullRequest) { Event = "labeled", Label = "review", Authors = AutomationAuthors.Anyone },
+            ],
+        }));
         Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [new(AutomationTriggerKind.Daily) { At = [new(9, 0)] }, new(AutomationTriggerKind.Daily) { At = [new(9, 0)] }] }));
         Assert.IsNotNull(AutomationConfig.Validate(valid with { Triggers = [.. Enumerable.Range(0, AutomationDefinition.MaximumTriggers + 1).Select(static minute => new AutomationTrigger(AutomationTriggerKind.Hourly) { Minute = minute })] }));
+
+        // Labeled triggers round-trip through TOML and change the fingerprint when the label changes.
+        var labeled = valid with
+        {
+            Triggers =
+            [
+                new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "create-plan" },
+                new(AutomationTriggerKind.PullRequest) { Event = "labeled", Label = "review", Authors = AutomationAuthors.Anyone },
+            ],
+        };
+        var toml = AutomationConfig.Write(string.Empty, labeled);
+        StringAssert.Contains(toml, """{ type = "issue", event = "labeled", label = "create-plan" }""");
+        StringAssert.Contains(toml, """{ type = "pull_request", event = "labeled", label = "review", authors = "anyone" }""");
+        var back = AutomationConfig.Read(toml, Global).Definitions.Single();
+        Assert.AreEqual(labeled.Fingerprint(), back.Fingerprint());
+        Assert.AreEqual(("labeled", "create-plan"), (back.Triggers[0].Event, back.Triggers[0].Label));
+        Assert.AreEqual(("labeled", "review", AutomationAuthors.Anyone), (back.Triggers[1].Event, back.Triggers[1].Label, back.Triggers[1].Authors));
+        Assert.AreNotEqual(labeled.Fingerprint(), (labeled with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "other" }, labeled.Triggers[1]] }).Fingerprint());
     }
 
     [TestMethod]

@@ -80,8 +80,11 @@ test("a trigger of another tool shows its settings, its secrets by name, and how
 });
 
 test("the other triggers keep their own fields", () => {
-  assert.match(row(newTrigger("issue")), /aria-label="Authors"/);
+  assert.match(row(newTrigger("issue")), /aria-label="Event"[\s\S]*aria-label="Authors"/);
+  assert.doesNotMatch(row(newTrigger("issue")), /aria-label="Label"/);
+  assert.match(row({ ...newTrigger("issue"), event: "labeled", label: "create-plan" }), /value="labeled" selected=""[\s\S]*aria-label="Label"[\s\S]*value="create-plan"/);
   assert.match(row(newTrigger("pull_request")), /aria-label="Event"[\s\S]*aria-label="Authors"/);
+  assert.match(row({ ...newTrigger("pull_request"), event: "labeled", label: "review" }), /value="labeled" selected=""[\s\S]*aria-label="Label"[\s\S]*value="review"/);
   assert.doesNotMatch(row(newTrigger("jira")), /aria-label="Authors"|automation-command/);
   assert.doesNotMatch(row(newTrigger("daily")), /aria-label="Authors"|automation-command/);
 });
