@@ -419,8 +419,8 @@ public sealed class SearchService
                 score *= 1 + ranking.UsageBoost * Math.Min(1, Math.Log2(1 + uses) / Math.Log2(1 + ranking.UsageSaturation));
             }
 
-            // A conversation keeps a share of its score however old it is, and gains the rest the newer it is.
-            if (request.Order == SearchOrder.Recent && IsConversation(item.Kind))
+            // A dated item keeps a share of its score however old it is, and gains the rest the newer it is.
+            if (request.Order == SearchOrder.Recent && IsDated(item.Kind))
             {
                 score *= ranking.RecencyFloor + (1 - ranking.RecencyFloor) * Math.Pow(0.5, Math.Max(0, (now - item.At).TotalDays) / ranking.RecencyHalfLifeDays);
             }
@@ -442,6 +442,7 @@ public sealed class SearchService
         }
 
         ranked.Sort(static (left, right) => right.Score.CompareTo(left.Score));
+        if (request.Order == SearchOrder.Newest) ranked = NewestFirst(ranked);
         // At most a few hits of one session, unless the query is about that session.
         var perSession = new Dictionary<string, int>(StringComparer.Ordinal);
         var kept = new List<SearchHit>(ranked.Count);
@@ -483,14 +484,13 @@ public sealed class SearchService
             }
 
             chosen.Sort(static (left, right) => right.Score.CompareTo(left.Score));
-            result = chosen;
+            result = request.Order == SearchOrder.Newest ? NewestFirst(chosen) : chosen;
         }
         else
         {
             result = kept.Take(limit).ToList();
         }
 
-        if (request.Order == SearchOrder.Newest) result = NewestFirst(result);
         return (result, kept.Count > result.Count);
 
         Fused Get(long chunkId)
@@ -499,14 +499,15 @@ public sealed class SearchService
             return fused;
         }
 
-        static bool IsConversation(SearchKind kind) => kind is SearchKind.Message or SearchKind.Note or SearchKind.Plan or SearchKind.Task;
+        static bool IsDated(SearchKind kind)
+            => kind is SearchKind.Message or SearchKind.Session or SearchKind.Note or SearchKind.Plan or SearchKind.Task or SearchKind.Memory;
 
-        // The conversations among the hits chosen, by date, in the places that conversations had: the other hits keep theirs.
+        // The dated items among the hits chosen, by date, in the places that dated items had: the other hits keep theirs.
         static List<SearchHit> NewestFirst(IReadOnlyList<SearchHit> hits)
         {
-            var newest = hits.Where(static hit => IsConversation(hit.Kind)).OrderByDescending(static hit => hit.At).ToList();
+            var newest = hits.Where(static hit => IsDated(hit.Kind)).OrderByDescending(static hit => hit.At).ToList();
             var next = 0;
-            return [.. hits.Select(hit => IsConversation(hit.Kind) ? newest[next++] : hit)];
+            return [.. hits.Select(hit => IsDated(hit.Kind) ? newest[next++] : hit)];
         }
 
         static int? Min(int? left, int? right) => left is null ? right : right is null ? left : Math.Min(left.Value, right.Value);

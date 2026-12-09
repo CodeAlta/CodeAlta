@@ -47,4 +47,44 @@ public sealed class SearchOrderTests
         // (the plan of 300 days is not newer enough to pass the better match of 400 days).
         CollectionAssert.AreEqual(new[] { "doc:scroll.md", "plan:p/c", "plan:p/a", "plan:p/b" }, await RefsAsync(fixture, SearchOrder.Recent));
     }
+
+    [TestMethod]
+    public async Task Newest_AppliesBeforePerSessionAndLimitCutoffs()
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var fixture = new SearchFixture();
+        await fixture.Store.ApplyAsync(new SearchSourceUpdate(new SearchSourceState("journal:s1", "1", null, null, 0, null, now),
+        [
+            new SearchDocument("msg:s1/1", SearchKind.Message, "Session", "scroll scroll scroll scroll jump", now.AddDays(-40)) { SessionId = "s1", Role = SearchRole.User },
+            new SearchDocument("msg:s1/2", SearchKind.Message, "Session", "scroll scroll scroll jump jump", now.AddDays(-30)) { SessionId = "s1", Role = SearchRole.User },
+            new SearchDocument("msg:s1/3", SearchKind.Message, "Session", "scroll scroll jump jump jump", now.AddDays(-20)) { SessionId = "s1", Role = SearchRole.User },
+            new SearchDocument("msg:s1/4", SearchKind.Message, "Session", "scroll jump jump jump jump", now.AddDays(-1)) { SessionId = "s1", Role = SearchRole.User },
+        ]) { Complete = true });
+
+        // Four messages in one session: HitsPerSession is 3, and msg:s1/4 matches worst by words but is newest.
+        var bySessionCap = await fixture.Service.SearchAsync(new SearchRequest("scroll", new SearchScope()) { Mode = SearchMode.Keyword, Limit = 10, Order = SearchOrder.Newest });
+        CollectionAssert.AreEqual(new[] { "msg:s1/4", "msg:s1/3", "msg:s1/2" }, bySessionCap.Hits.Select(static hit => hit.Ref).ToArray());
+
+        // With Limit = 1, the newest match still wins over older higher-scoring matches.
+        var byLimit = await fixture.Service.SearchAsync(new SearchRequest("scroll", new SearchScope()) { Mode = SearchMode.Keyword, Limit = 1, Order = SearchOrder.Newest });
+        CollectionAssert.AreEqual(new[] { "msg:s1/4" }, byLimit.Hits.Select(static hit => hit.Ref).ToArray());
+    }
+
+    [TestMethod]
+    public async Task Recent_AppliesToSessionHits()
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var fixture = new SearchFixture();
+        await fixture.Store.ApplyAsync(new SearchSourceUpdate(new SearchSourceState("sessions", "1", null, null, 0, null, now),
+        [
+            new SearchDocument("session:old", SearchKind.Session, "Old", "scroll scroll scroll jump", now.AddDays(-400)) { SessionId = "old" },
+            new SearchDocument("session:new", SearchKind.Session, "New", "scroll jump jump jump", now.AddDays(-1)) { SessionId = "new" },
+        ]) { Complete = true });
+
+        var scope = new SearchScope { Kinds = new HashSet<SearchKind> { SearchKind.Session } };
+        var byRelevance = await fixture.Service.SearchAsync(new SearchRequest("scroll", scope) { Mode = SearchMode.Keyword, Limit = 10, Order = SearchOrder.Relevance });
+        var byRecent = await fixture.Service.SearchAsync(new SearchRequest("scroll", scope) { Mode = SearchMode.Keyword, Limit = 10, Order = SearchOrder.Recent });
+        CollectionAssert.AreEqual(new[] { "session:old", "session:new" }, byRelevance.Hits.Select(static hit => hit.Ref).ToArray());
+        CollectionAssert.AreEqual(new[] { "session:new", "session:old" }, byRecent.Hits.Select(static hit => hit.Ref).ToArray());
+    }
 }

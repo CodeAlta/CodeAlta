@@ -307,6 +307,7 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
     onKeyDown={event => {
       event.stopPropagation();
       if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (event.target instanceof HTMLSelectElement && event.key !== "Escape") return;
       const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
       const handled = event.key === "Escape" ? (onClose(), true)
         : event.key === "ArrowDown" ? (move(1), true) : event.key === "ArrowUp" ? (move(-1), true)
