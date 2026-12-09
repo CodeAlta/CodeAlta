@@ -120,6 +120,25 @@ public sealed class HarnessTests
     }
 
     [TestMethod]
+    public async Task ToolCallBridge_RunsAMatchedCallWithTheArgumentsOfTheMcpCall()
+    {
+        // Junie tells its call of a tool of CodeAlta without its input: the session has {} for it, and the alta tool
+        // failed with "Tool argument 'args' must be a non-empty string array".
+        var tool = CreateTool("alta", static (invocation, _) =>
+            Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text(invocation.Arguments.GetRawText())])));
+        var bridge = new HarnessToolCallBridge();
+        var told = Parse("{}");
+        bridge.Register("call-1", "alta", told, isCodeAltaTool: true);
+        var definition = bridge.Resolve(new AgentMessagePart.ToolCall("call-1", "alta", told), tool, "x", static () => Task.CompletedTask)!;
+        var sessionRun = definition.Handler(new AgentToolInvocation(Provider, "s1", "call-1", "alta", told), CancellationToken.None);
+
+        var harnessCall = await bridge.CallFromMcpAsync(new HarnessMcpToolCall("alta", Parse("""{"args":["session","list"]}"""), null), _ => tool, Provider, "s1", CancellationToken.None);
+
+        Assert.AreEqual("""{"args":["session","list"]}""", ((AgentToolResultItem.Text)harnessCall.Items[0]).Value);
+        Assert.AreSame(harnessCall, await sessionRun);
+    }
+
+    [TestMethod]
     public async Task ToolCallBridge_AnMcpCallThatComesBeforeItsCall_WaitsForIt_AndRunsAsThatCall()
     {
         // The harness tells its call and makes its MCP call by two channels: under load the MCP call came first and ran by
