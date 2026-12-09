@@ -18,7 +18,7 @@ test("a category not searched yet says ? until it is chosen, and keeps its numbe
     await page.type("review");
     await page.until(`${count("Sessions")} === '1'`, "the sessions found");
     assert.equal(await page.evaluate(count("Projects")), "0", "A category searched that found nothing says 0.");
-    for (const name of ["Conversations", "Files", "Docs", "Tools"]) {
+    for (const name of ["Conversations", "Work items", "Files", "Docs", "Tools"]) {
       assert.equal(await page.evaluate(count(name)), "?", name);
       assert.equal(await page.evaluate(`${tab(name)}.dataset.empty`), undefined, `${name} is not shown as empty.`);
     }
@@ -35,7 +35,7 @@ test("a category not searched yet says ? until it is chosen, and keeps its numbe
 
     // All searches everything.
     await page.evaluate(`${tab("All")}.click()`);
-    await page.until(`${count("Docs")} === '1' && ${count("Files")} === '1' && ${count("Tools")} === '0'`, "every category answered");
+    await page.until(`${count("Docs")} === '1' && ${count("Work items")} === '1' && ${count("Files")} === '1' && ${count("Tools")} === '0'`, "every category answered");
 
     // Another text is not known yet, while the host works too.
     await page.evaluate("searchCountsFixture.hold()");
@@ -66,9 +66,9 @@ test("the order of the conversations is chosen in the window, asked of the host,
     await page.until("searchCountsFixture.state.orders.at(-1) === 'newest'", "the host asked in the new order");
     assert.equal(await page.evaluate(`localStorage.getItem('${orderKey}')`), "newest");
 
-    // The same order shows on the group of the conversations in every category.
+    // The same order shows on the group of the conversations and on that of the work items, in every category.
     await page.evaluate(`${tab("All")}.click()`);
-    await page.until(`document.querySelectorAll('.global-search-group .global-search-order').length === 1 && ${orderSelect}.value === 'newest'`, "the order on the group");
+    await page.until(`document.querySelectorAll('.global-search-group .global-search-order').length === 2 && ${orderSelect}.value === 'newest'`, "the order on the groups of the conversations and the work items");
     await page.evaluate(`localStorage.removeItem('${orderKey}')`);
   }, options);
 });

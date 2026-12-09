@@ -17,7 +17,7 @@ const content = {
     state.orders.push(order);
     // A read the test holds shows the category as it is while the host works.
     await state.held?.wait;
-    return { status: "ok", hits: [hit("m1", "message"), hit("m2", "message"), hit("d1", "doc")].filter(value => kinds.includes(value.kind)) } as never;
+    return { status: "ok", hits: [hit("m1", "message"), hit("m2", "message"), hit("t1", "task"), hit("d1", "doc")].filter(value => kinds.includes(value.kind)) } as never;
   },
 };
 const files = {

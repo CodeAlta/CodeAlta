@@ -15,7 +15,7 @@ import { ProviderIcon } from "../ProviderIcon";
 import { sessionTime } from "../sessionTime";
 import { plainTitle } from "../sessionTitle";
 import { useShellLanguage } from "../shellLanguage";
-import { contentGroups, contentIcon, contentKinds, contentKindsFor, contentResults, markedParts, titleWords, type ContentGroup, type ContentResult } from "./contentResults";
+import { contentGroupOf, contentGroups, contentIcon, datedGroups, contentKinds, contentKindsFor, contentResults, markedParts, titleWords, type ContentGroup, type ContentResult } from "./contentResults";
 import { conversationOrderKey, conversationOrders, persistConversationOrder, restoreConversationOrder, type ConversationOrder } from "./conversationOrder";
 import { categoryCounts, categoryLimit, flatResults, matchRanges, nextCategory, readQuery, searchArchivedSessions, searchCategories, searchProjects, searchSessions, shownGroups, suggestedCommands, searchClaudeCodeConversations,
   type CommandResult, type FileResult, type SearchCategory, type SearchedCounts, type SearchGroup, type SearchResult } from "./searchResults";
@@ -25,14 +25,14 @@ import { settingResults, type SearchablePluginPage } from "../settings/settingsS
 import { skillSourceLabels } from "../skillSources";
 
 const pageStep = 8;
-const categoryLabels: Readonly<Record<SearchCategory, MessageKey>> = { all: "All", sessions: "Sessions", conversations: "Conversations", projects: "Projects", files: "Files",
+const categoryLabels: Readonly<Record<SearchCategory, MessageKey>> = { all: "All", sessions: "Sessions", conversations: "Conversations", work: "Work items", projects: "Projects", files: "Files",
   commands: "Commands", settings: "Settings", skills: "Skills", docs: "Docs", tools: "Tools", archived: "Archived" };
-const contentCategories: readonly SearchCategory[] = ["conversations", "docs", "tools"];
+const contentCategories: readonly SearchCategory[] = ["conversations", "work", "docs", "tools"];
 type FileProject = Pick<WorkspaceProject, "id" | "name" | "path">;
 type FoundFiles = Readonly<{ query: string; project: string; items: readonly FileResult[]; state: "idle" | "loading" | "indexing" | "ready" | "failed" }>;
 const noFiles: FoundFiles = { query: "", project: "", items: [], state: "idle" };
 type FoundContent = Readonly<{ key: string; items: Readonly<Record<ContentGroup, readonly ContentResult[]>>; state: "idle" | "loading" | "ready" | "failed" }>;
-const noContent: FoundContent = { key: "", items: { conversations: [], docs: [], tools: [] }, state: "idle" };
+const noContent: FoundContent = { key: "", items: { conversations: [], work: [], docs: [], tools: [] }, state: "idle" };
 /** The index of the host, as the search window asks it. */
 export type ContentSearch = Readonly<{ search: (query: string, kinds: readonly string[], projectId: string | null, order: ConversationOrder, signal: AbortSignal) => Promise<LocalSearchQueryResponse> }>;
 const orderLabels: Readonly<Record<ConversationOrder, MessageKey>> = { relevance: "Best match", recent: "Favor recent", newest: "Newest first" };
@@ -186,7 +186,7 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
   const [foundContent, setFoundContent] = useState<FoundContent>(noContent);
   const searched = useRef<SearchedCounts>({ query: "", counts: new Map() });
   const contentQuery = query.commands ? "" : text.trim();
-  const askedKinds = scoped ? scope === null ? [] : contentKinds.conversations : contentKindsFor(category);
+  const askedKinds = scoped ? scope === null ? [] : [...contentKinds.conversations, ...contentKinds.work] : contentKindsFor(category);
   const contentKey = `${contentQuery}\u0000${askedKinds.join(",")}\u0000${scoped ? scope ?? "" : ""}\u0000${order}`;
   const wantContent = !!content && contentQuery !== "" && askedKinds.length > 0;
   useEffect(() => {
@@ -233,6 +233,7 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
       archived: query.commands || !snapshot || !onRestore ? none
         : searchArchivedSessions(archivedProjects ? { ...snapshot, projects: [...archivedProjects] } : snapshot, archived, words, scope),
       conversations: wantContent ? foundContent.items.conversations : none,
+      work: wantContent ? foundContent.items.work : none,
       docs: wantContent && !scoped ? foundContent.items.docs : none,
       tools: wantContent && !scoped ? foundContent.items.tools : none,
     };
@@ -242,8 +243,8 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
     && (!contentCategories.includes(value) || !!content));
 
   const groups = useMemo(() => scoped
-    // A search kept to a project shows its sessions whole, then the conversations the index found in it.
-    ? (["sessions", "conversations"] as const).filter(group => found[group].length > 0)
+    // A search kept to a project shows its sessions whole, then the conversations and the work items the index found in it.
+    ? (["sessions", "conversations", "work"] as const).filter(group => found[group].length > 0)
       .map(group => ({ group, results: found[group].slice(0, categoryLimit), total: found[group].length }))
     : shownGroups(shownCategory, found, query.commands, !words.length), [scoped, shownCategory, found, query.commands, words.length]);
   const rows = useMemo(() => flatResults(groups), [groups]);
@@ -270,12 +271,12 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
     setOrder(value); setActive(0); input.current?.focus();
     persistConversationOrder(stored => localStorage.setItem(conversationOrderKey, stored), value);
   };
-  const orderSelect = <HTMLSelect minimal className="global-search-order" value={order} tabIndex={-1} aria-label={t("Order of the conversations")} title={t("Order of the conversations")}
+  const orderSelect = <HTMLSelect minimal className="global-search-order" value={order} tabIndex={-1} aria-label={t("Order of the results")} title={t("Order of the results")}
     onChange={event => chooseOrder(event.target.value as ConversationOrder)}>
     {conversationOrders.map(value => <option key={value} value={value}>{t(orderLabels[value])}</option>)}
   </HTMLSelect>;
   const counts: Readonly<Record<SearchGroup, number>> = { sessions: found.sessions.length, projects: found.projects.length, files: found.files.length,
-    commands: found.commands.length, settings: found.settings.length, skills: found.skills.length, archived: found.archived.length, conversations: found.conversations.length,
+    commands: found.commands.length, settings: found.settings.length, skills: found.skills.length, archived: found.archived.length, conversations: found.conversations.length, work: found.work.length,
     docs: found.docs.length, tools: found.tools.length };
   // The page ranks most groups at once. The files and what the index finds are asked of the host for the shown
   // category only: until they answer for this text, the category does not know what it holds.
@@ -344,7 +345,7 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
         {groups.map(group => <div key={group.group} role="group" aria-label={groupLabel(group.group)}>
           <div className="global-search-group" role="presentation"><span>{groupLabel(group.group)}</span>
             <span className="global-search-group-tools">
-              {group.group === "conversations" && orderSelect}
+              {(datedGroups as readonly SearchGroup[]).includes(group.group) && orderSelect}
               {shownCategory === "all" && group.total > group.results.length && <button type="button" tabIndex={-1} onClick={() => choose(group.group)}>
                 {t("Show all {count}", { count: group.total })}<AppIcon name="chevronRight" size={12} /></button>}</span></div>
           {group.results.map(result => { option++; const at = option;
@@ -426,7 +427,8 @@ function SearchRow({ result, words, id, selected, enabled, reason = null, locale
     title = <Marked text={hit.title} words={titleWords(words)} />;
     // The words the host found, as it marked them in the snippet.
     detail = <span className="global-search-snippet">{markedParts(hit.snippet, hit.marks).map((part, at) => part.marked ? <mark key={at}>{part.text}</mark> : part.text)}</span>;
-    const time = hit.kind === "message" || hit.kind === "note" ? sessionTime(hit.at, locale, Math.max(now, Date.parse(hit.at) || 0)) : null;
+    // A conversation, a plan and a task have a date; a page of the guide or a tool has not.
+    const time = contentGroupOf(hit.kind) === "conversations" || contentGroupOf(hit.kind) === "work" ? sessionTime(hit.at, locale, Math.max(now, Date.parse(hit.at) || 0)) : null;
     meta = <>{hit.match === "meaning" && <span className="global-search-tag" title={t("Related by meaning")}>≈</span>}
       {hit.kind === "message" && hit.role && <span className="global-search-tag">{t(hit.role === "assistant" ? "Answer" : hit.role === "agent" ? "Agent" : "Prompt")}</span>}
       {hit.kind !== "message" && <span className="global-search-tag">{t(contentKindLabels[hit.kind] ?? "Tool")}</span>}

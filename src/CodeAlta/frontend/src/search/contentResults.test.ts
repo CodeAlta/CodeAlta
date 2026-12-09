@@ -10,7 +10,8 @@ const hit = (kind: string, ref: string, extra: Record<string, string> | null = n
 
 test("the hits of the host go to their group, in the order the host ranked them", () => {
   const found = contentResults([hit("doc", "doc:a.md"), hit("message", "msg:s/1"), hit("tool", "tool:builtin/read_file"), hit("plan", "plan:p/x"), hit("skill", "skill:user/x"), hit("mcp", "mcp:slack")]);
-  assert.deepEqual(found.conversations.map(result => result.hit.ref), ["msg:s/1", "plan:p/x"]);
+  assert.deepEqual(found.conversations.map(result => result.hit.ref), ["msg:s/1"]);
+  assert.deepEqual(found.work.map(result => result.hit.ref), ["plan:p/x"]);
   assert.deepEqual(found.docs.map(result => result.hit.ref), ["doc:a.md"]);
   assert.deepEqual(found.tools.map(result => result.hit.ref), ["tool:builtin/read_file", "mcp:slack"]);
   // The skills are the page's own group: the index does not add them twice.
@@ -21,7 +22,8 @@ test("the hits of the host go to their group, in the order the host ranked them"
 
 test("a category asks for its own kinds, every category for all of them", () => {
   assert.deepEqual(contentKindsFor("docs"), ["doc"]);
-  assert.deepEqual(contentKindsFor("conversations"), ["message", "note", "plan", "task"]);
+  assert.deepEqual(contentKindsFor("conversations"), ["message", "note"]);
+  assert.deepEqual(contentKindsFor("work"), ["plan", "task"]);
   assert.equal(contentKindsFor("all").length, 8);
   assert.deepEqual(contentKindsFor("files"), []);
 });

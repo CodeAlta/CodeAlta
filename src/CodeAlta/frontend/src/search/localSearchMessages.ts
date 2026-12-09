@@ -5,8 +5,8 @@ export const localSearchMessages = {
     "Noch nicht durchsucht: Wähle diese Kategorie, um sie zu durchsuchen.", "未検索: このカテゴリを選択すると検索します。", "尚未搜索：选择此类别即可搜索。"],
   // The groups of the search window that the index of the host fills.
   "Conversations": ["Conversaciones", "Conversations", "Unterhaltungen", "会話", "对话"],
-  // How the conversations are ordered: the dropdown of the search window ("Best match" and "Newest first" are translated elsewhere).
-  "Order of the conversations": ["Orden de las conversaciones", "Ordre des conversations", "Reihenfolge der Unterhaltungen", "会話の並び順", "对话排序"],
+  // How the conversations and the work items are ordered: the dropdown of the search window ("Best match" and "Newest first" are translated elsewhere).
+  "Order of the results": ["Orden de los resultados", "Ordre des résultats", "Reihenfolge der Ergebnisse", "結果の並び順", "结果排序"],
   "Favor recent": ["Favorecer recientes", "Favoriser les récents", "Neuere bevorzugen", "新しいものを優先", "优先较新"],
   "Docs": ["Documentación", "Documentation", "Dokumentation", "ドキュメント", "文档"],
   "Guide": ["Guía", "Guide", "Handbuch", "ガイド", "指南"],
