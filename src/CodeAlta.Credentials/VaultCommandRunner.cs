@@ -141,13 +141,12 @@ public sealed class VaultCommandRunner
             && arguments.Any(static argument => argument.Any(static ch => !(char.IsAsciiLetterOrDigit(ch) || "-_./:=@,+ ".Contains(ch)))))
             throw new ArgumentException($"{Path.GetFileName(program)} is a batch file, and an argument holds a character cmd.exe would read: use the program itself.", nameof(arguments));
 
-        var start = new ProcessStartInfo(program)
+        var start = new ProcessStartInfo(program, arguments)
         {
             WorkingDirectory = _workingDirectory,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
         foreach (var variable in SessionVariables) start.Environment.Remove(variable);
         foreach (var key in start.Environment.Keys.Where(static key => key.StartsWith("OP_SESSION_", StringComparison.OrdinalIgnoreCase)).ToArray()) start.Environment.Remove(key);
         if (options.Environment is { } environment)

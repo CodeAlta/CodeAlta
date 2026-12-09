@@ -443,11 +443,12 @@ public sealed class DesignSystemTests
         var dsFolder = Path.Combine(_root, "my-design-system1");
         await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "my-design-system1" }, CancellationToken.None);
 
+        using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
         var startInfo = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo("cmd.exe", "/D /Q /C \"echo READY & set /p _= & type generated\\tokens.css\"") { WorkingDirectory = dsFolder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true }
-            : new ProcessStartInfo("/bin/sh", "-c \"echo READY; read _; cat generated/tokens.css\"") { WorkingDirectory = dsFolder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+            ? new ProcessStartInfo("cmd.exe", "/D /Q /C \"echo READY & set /p _= & type generated\\tokens.css\"") { WorkingDirectory = dsFolder, RedirectStandardInput = true, RedirectStandardOutput = true, StandardErrorHandle = nullHandle, CreateNoWindow = true, InheritedHandles = [] }
+            : new ProcessStartInfo("/bin/sh", ["-c", "echo READY; read _; cat generated/tokens.css"]) { WorkingDirectory = dsFolder, RedirectStandardInput = true, RedirectStandardOutput = true, StandardErrorHandle = nullHandle, CreateNoWindow = true, InheritedHandles = [] };
 
-        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start child process.");
+        using var process = Process.Start(startInfo)!;
         try
         {
             var readyLine = await process.StandardOutput.ReadLineAsync().WithinAsync(TestTime.Seconds(10));
@@ -465,15 +466,13 @@ public sealed class DesignSystemTests
             await process.StandardInput.FlushAsync();
             process.StandardInput.Close();
             var cssFromChild = await process.StandardOutput.ReadToEndAsync().WithinAsync(TestTime.Seconds(10));
-            await process.WaitForExitAsync().WithinAsync(TestTime.Seconds(10));
+            await process.WaitForExitStatusAsync().WithinAsync(TestTime.Seconds(10));
             StringAssert.Contains(cssFromChild, "--ds-color-accent: #1E40AF;");
         }
         finally
         {
-            if (!process.HasExited)
-            {
-                try { process.Kill(entireProcessTree: true); } catch { }
-            }
+            try { process.Kill(entireProcessTree: true); } catch { }
+            await process.WaitForExitStatusAsync();
         }
     }
 

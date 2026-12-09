@@ -187,7 +187,8 @@ public static class ProcessRunner
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested && output is not null)
             {
-                process.Kill();
+                await process.KillAsync(OutputGrace).ConfigureAwait(false);
+                ended = true;
                 // What a command wrote before its time ran out still says why; a canceled caller wants nothing of it.
                 readingEnded = true;
                 var written = await EndReadingAsync(process, output, reading, cancellationToken.IsCancellationRequested ? TimeSpan.Zero : OutputGrace).ConfigureAwait(false);
@@ -196,7 +197,11 @@ public static class ProcessRunner
             }
             finally
             {
-                if (!ended) process.Kill();
+                if (!ended)
+                {
+                    await process.KillAsync(OutputGrace).ConfigureAwait(false);
+                }
+
                 if (output is not null && !readingEnded)
                 {
                     if (output.IsCompleted) _ = output.Exception;

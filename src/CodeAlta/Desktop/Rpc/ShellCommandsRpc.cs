@@ -108,6 +108,7 @@ internal sealed class ShellCommandsService
         {
             // The page closed the stream (Stop) or the window went away: the command ends with what it started.
             process.Kill();
+            await process.Completion.ConfigureAwait(false);
             process.Dispose();
         }
     }

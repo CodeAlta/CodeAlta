@@ -44,10 +44,24 @@ public sealed class ProcessRunnerTests
     [TestMethod]
     public void Run_BlocksUntilTheCommandEnded()
     {
-        var result = ProcessRunner.Run(new ProcessStartInfo("sort"), TestTime.Seconds(30), "second\nfirst\n");
+        var start = new ProcessStartInfo("sort");
+        var result = ProcessRunner.Run(start, TestTime.Seconds(30), "second\nfirst\n");
 
         Assert.IsTrue(result.Succeeded, result.StandardError);
+        Assert.IsNull(start.StandardInputHandle, "No disposed input handle is left on the start info.");
         CollectionAssert.AreEqual(new[] { "first", "second" }, result.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    [TestMethod]
+    public void RunSync_EndsACommandWhoseTimeRanOut_WithWhatItStarted_AndKeepsWhatItWrote()
+    {
+        var start = Shell("echo before& ping -n 600 127.0.0.1", "echo before; sleep 600");
+        var result = ProcessRunner.Run(start, TestTime.Seconds(2));
+
+        Assert.AreEqual(ProcessRunStatus.TimedOut, result.Status);
+        Assert.AreEqual(-1, result.ExitCode);
+        Assert.IsNull(start.StandardInputHandle, "No disposed input handle is left on the start info.");
+        StringAssert.StartsWith(result.StandardOutput, "before");
     }
 
     [TestMethod]

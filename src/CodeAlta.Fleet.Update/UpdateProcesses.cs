@@ -47,9 +47,7 @@ public sealed class UpdateProcessRunner : IUpdateProcessRunner
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(environment);
-        var info = new ProcessStartInfo(command.FileName) { UseShellExecute = false };
-        foreach (var argument in command.PrefixArguments) info.ArgumentList.Add(argument);
-        foreach (var argument in arguments) info.ArgumentList.Add(argument);
+        var info = new ProcessStartInfo(command.FileName, [.. command.PrefixArguments, .. arguments]);
         foreach (var (name, value) in environment)
         {
             if (value is null) info.Environment.Remove(name);
@@ -70,8 +68,7 @@ public sealed class UpdateProcessRunner : IUpdateProcessRunner
             if (OperatingSystem.IsWindows()) return false;
             try
             {
-                var kill = new ProcessStartInfo("kill") { ArgumentList = { "-TERM", process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) } };
-                return ProcessRunner.Run(kill, TimeSpan.FromSeconds(5)).Status != ProcessRunStatus.NotStarted;
+                return process.Process.Signal(System.Runtime.InteropServices.PosixSignal.SIGTERM);
             }
             catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
             {

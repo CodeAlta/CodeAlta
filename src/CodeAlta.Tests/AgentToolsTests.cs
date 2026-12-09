@@ -924,15 +924,8 @@ public sealed class AgentToolsTests
             child = Process.GetProcessById(ids[1]);
             // Retain the handle before waiting; never look the PID up again during cleanup.
             _ = child.SafeHandle;
-            Process? shell;
-            try
-            {
-                shell = Process.GetProcessById(ids[0]);
-            }
-            catch (ArgumentException)
-            {
-                shell = null; // The shell already exited, but its child still holds the pipes.
-            }
+            // When it is not found, the shell already exited, but its child still holds the pipes.
+            Process.TryGetProcessById(ids[0], out Process? shell);
 
             if (shell is not null)
             {
@@ -1028,11 +1021,13 @@ public sealed class AgentToolsTests
                 {
                     try
                     {
-                        if (!grandchild.HasExited) grandchild.Kill(entireProcessTree: true);
+                        grandchild.Kill(entireProcessTree: true);
                     }
                     catch (InvalidOperationException)
                     {
                     }
+
+                    await grandchild.WaitForExitAsync();
                 }
             }
         }

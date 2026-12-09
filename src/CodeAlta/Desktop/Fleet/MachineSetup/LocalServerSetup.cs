@@ -55,11 +55,10 @@ internal sealed class SystemProcesses : ILocalProcesses
     /// <inheritdoc />
     public async Task<SshResult> RunAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(executable)
+        var start = new ProcessStartInfo(executable, arguments)
         {
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         start.Environment["DOTNET_NOLOGO"] = "1";
         var run = await ProcessRunner.RunAsync(start, Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);

@@ -144,12 +144,16 @@ public sealed class PrivateApplicationDatabase : IAsyncDisposable
     // Whether the process that created a folder still holds it: its process runs, and its owner file cannot be opened.
     private static bool IsHeld(string directory, int processId)
     {
+        if (processId <= 0) return false;
         try
         {
-            using var process = Process.GetProcessById(processId);
-            if (process.HasExited) return false;
+            if (!Process.TryGetProcessById(processId, out Process? process)) return false;
+            using (process)
+            {
+                if (process.HasExited) return false;
+            }
         }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+        catch (InvalidOperationException)
         {
             // No such process.
             return false;

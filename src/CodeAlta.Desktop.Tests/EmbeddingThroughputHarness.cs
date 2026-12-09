@@ -38,7 +38,7 @@ public sealed class EmbeddingThroughputHarness
             var runs = int.Parse(configuration[..configuration.IndexOf('x')], System.Globalization.CultureInfo.InvariantCulture);
             var threads = int.Parse(new string([.. configuration[(configuration.IndexOf('x') + 1)..].TakeWhile(char.IsDigit)]), System.Globalization.CultureInfo.InvariantCulture);
             var shared = !configuration.EndsWith("engines", StringComparison.Ordinal);
-            var before = Process.GetCurrentProcess().WorkingSet64;
+            var before = Environment.WorkingSet;
             var engines = Enumerable.Range(0, shared ? 1 : runs).Select(_ => factory.Load(new EmbeddingWorkerLoad(id, directory, runtime, threads))).ToArray();
             try
             {
@@ -57,9 +57,7 @@ public sealed class EmbeddingThroughputHarness
                 }, TaskCreationOptions.LongRunning)).ToArray();
                 Task.WaitAll(workers);
                 var seconds = watch.Elapsed.TotalSeconds;
-                Process.GetCurrentProcess().Refresh();
-                var process = Process.GetCurrentProcess();
-                TestContext.WriteLine($"{configuration,-12} batch {Environment.GetEnvironmentVariable("CODEALTA_SEARCH_BENCH_BATCH") ?? "16",-3} sort {Environment.GetEnvironmentVariable("CODEALTA_SEARCH_BENCH_SORT") ?? "0"} {texts.Length / seconds,6:F1} chunks/s  memory {process.WorkingSet64 / (1024 * 1024)} MB (before {before / (1024 * 1024)} MB)");
+                TestContext.WriteLine($"{configuration,-12} batch {Environment.GetEnvironmentVariable("CODEALTA_SEARCH_BENCH_BATCH") ?? "16",-3} sort {Environment.GetEnvironmentVariable("CODEALTA_SEARCH_BENCH_SORT") ?? "0"} {texts.Length / seconds,6:F1} chunks/s  memory {Environment.WorkingSet / (1024 * 1024)} MB (before {before / (1024 * 1024)} MB)");
             }
             finally
             {
@@ -125,8 +123,7 @@ public sealed class EmbeddingThroughputHarness
                 for (var i = 0; i < 10; i++) engine.Embed([model.Query("where did we fix the scroll jump", code: false)]);
                 var query = watch.Elapsed.TotalMilliseconds / 10;
                 var cosines = vectors.Zip(reference, static (left, right) => left.Zip(right, static (a, b) => a * b).Sum()).ToArray();
-                Process.GetCurrentProcess().Refresh();
-                TestContext.WriteLine($"{provider,-11} {file ?? model.ModelFile,-22} load {load,5:F1} s  first batch {first,5:F1} s  {rate,6:F1} chunks/s  query {query,6:F1} ms  cosine {cosines.Average():F4} (min {cosines.Min():F4})  memory {Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024)} MB");
+                TestContext.WriteLine($"{provider,-11} {file ?? model.ModelFile,-22} load {load,5:F1} s  first batch {first,5:F1} s  {rate,6:F1} chunks/s  query {query,6:F1} ms  cosine {cosines.Average():F4} (min {cosines.Min():F4})  memory {Environment.WorkingSet / (1024 * 1024)} MB");
             }
         }
     }

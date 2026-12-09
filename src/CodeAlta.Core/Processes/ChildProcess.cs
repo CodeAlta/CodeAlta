@@ -252,7 +252,7 @@ public sealed class ChildProcess : IDisposable
     {
         try
         {
-            if (!Process.HasExited) Process.Kill(entireProcessTree: true);
+            Process.Kill(entireProcessTree: true);
         }
         catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or NotSupportedException or AggregateException)
         {

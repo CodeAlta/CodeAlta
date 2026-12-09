@@ -111,14 +111,13 @@ internal static class DesktopTerminalStart
         try
         {
             File.Open(TokenPath(token), FileMode.CreateNew).Dispose();
-            var start = new ProcessStartInfo(executable)
+            var start = new ProcessStartInfo(executable, Arguments(options))
             {
                 // Windows starts it as the Start Menu does: neither the console nor the pipes of a caller
                 // that reads this program's output reach the application, which would keep them busy.
                 UseShellExecute = OperatingSystem.IsWindows(),
                 WorkingDirectory = Environment.CurrentDirectory,
             };
-            foreach (var argument in Arguments(options)) start.ArgumentList.Add(argument);
             Environment.SetEnvironmentVariable(Variable, token);
             try
             {

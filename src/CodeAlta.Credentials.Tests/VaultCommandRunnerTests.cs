@@ -25,16 +25,17 @@ public sealed class VaultCommandRunnerTests
     {
         var file = Path.Combine(vault.Bin, "fake-vault.pid");
         if (!File.Exists(file)) return;
-        try
+        if (!Process.TryGetProcessById(int.Parse(File.ReadAllText(file), System.Globalization.CultureInfo.InvariantCulture), out Process? process)) return; // It ended.
+        using (process)
         {
-            using var process = Process.GetProcessById(int.Parse(File.ReadAllText(file), System.Globalization.CultureInfo.InvariantCulture));
-            var ended = process.WaitForExit(CodeAlta.Testing.TestTime.Seconds(5));
-            if (!ended) process.Kill();
+            bool ended = process.WaitForExit(CodeAlta.Testing.TestTime.Seconds(5));
+            if (!ended)
+            {
+                process.Kill();
+                process.WaitForExit();
+            }
+
             Assert.IsTrue(ended, "the program still runs");
-        }
-        catch (ArgumentException)
-        {
-            // It ended.
         }
     }
 

@@ -116,8 +116,8 @@ public sealed class PortOwnersTests
 
         using var folder = new BrowserPluginTests.TempFolder();
         var port = CodeAlta.Browser.Launch.LaunchHelpers.FreePort();
-        var start = new System.Diagnostics.ProcessStartInfo("nc") { WorkingDirectory = folder.Path, UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
-        foreach (var argument in new[] { "-l", "127.0.0.1", port.ToString(System.Globalization.CultureInfo.InvariantCulture) }) start.ArgumentList.Add(argument);
+        using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
+        var start = new System.Diagnostics.ProcessStartInfo("nc", ["-l", "127.0.0.1", port.ToString(System.Globalization.CultureInfo.InvariantCulture)]) { WorkingDirectory = folder.Path, RedirectStandardInput = true, StandardOutputHandle = nullHandle, InheritedHandles = [] };
         System.Diagnostics.Process listener;
         try
         {
@@ -151,7 +151,7 @@ public sealed class PortOwnersTests
             finally
             {
                 listener.Kill(entireProcessTree: true);
-                await listener.WaitForExitAsync();
+                await listener.WaitForExitStatusAsync();
             }
         }
     }

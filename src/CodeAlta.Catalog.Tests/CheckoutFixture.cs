@@ -124,12 +124,9 @@ internal sealed class Checkout : IDisposable
 
     public string GitIn(string folder, params string[] arguments)
     {
-        using var process = Process.Start(Start(folder, arguments))!;
-        var error = process.StandardError.ReadToEndAsync();
-        var output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        Assert.AreEqual(0, process.ExitCode, $"git {string.Join(' ', arguments)}: {error.Result}");
-        return output;
+        ProcessTextOutput result = Process.RunAndCaptureText(Start(folder, arguments));
+        Assert.AreEqual(0, result.ExitStatus.ExitCode, $"git {string.Join(' ', arguments)}: {result.StandardError}");
+        return result.StandardOutput;
     }
 
     // What the scanner and the reader run, with nothing of the machine's or the user's configuration deciding the outcome. As
@@ -152,25 +149,26 @@ internal sealed class Checkout : IDisposable
             limit.CancelAfter(timeout);
             var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
             var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+            ProcessExitStatus status;
             try
             {
-                await process.WaitForExitAsync(limit.Token);
+                status = await process.WaitForExitStatusAsync(limit.Token);
             }
             catch (OperationCanceledException)
             {
                 process.Kill(entireProcessTree: true);
+                await process.WaitForExitStatusAsync(CancellationToken.None);
                 if (cancellationToken.IsCancellationRequested) throw;
                 return new(GitRun.TimedOut, string.Empty, "git did not answer in time.");
             }
 
-            return new(process.ExitCode, await output, await error);
+            return new(status.ExitCode, await output, await error);
         }
     }
 
     private ProcessStartInfo Start(string folder, IReadOnlyList<string> arguments)
     {
-        var start = new ProcessStartInfo("git") { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        ProcessStartInfo start = new("git", arguments) { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true, InheritedHandles = [] };
         foreach (var (name, value) in Isolation) start.Environment[name] = value;
         foreach (var inherited in (ReadOnlySpan<string>)["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_LITERAL_PATHSPECS",
                      "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"])

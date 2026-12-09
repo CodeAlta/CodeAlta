@@ -11,9 +11,9 @@ public sealed class ProcessParentsTests
     {
         var start = OperatingSystem.IsWindows()
             ? new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c ping -n 30 127.0.0.1 > nul")
-            : new ProcessStartInfo("/bin/sleep", "30");
-        start.UseShellExecute = false;
+            : new ProcessStartInfo("/bin/sleep", ["30"]);
         start.CreateNoWindow = true;
+        start.InheritedHandles = [];
         using var child = Process.Start(start)!;
         try
         {
@@ -25,6 +25,7 @@ public sealed class ProcessParentsTests
         finally
         {
             child.Kill(entireProcessTree: true);
+            child.WaitForExitStatus();
         }
 
         Assert.IsNull(ProcessParents.Of(0));

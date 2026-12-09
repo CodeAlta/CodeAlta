@@ -304,17 +304,10 @@ string Fail(string message)
 string Git(params string[] gitArgs)
 {
     // quotepath off: paths with non-ASCII characters are written as they are, not escaped.
-    var info = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
-    foreach (var a in new[] { "-C", repo, "-c", "core.quotepath=false" }.Concat(gitArgs))
-    {
-        info.ArgumentList.Add(a);
-    }
+    ProcessStartInfo info = new("git", ["-C", repo, "-c", "core.quotepath=false", .. gitArgs]) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, InheritedHandles = [] };
 
-    using var process = Process.Start(info) ?? throw new InvalidOperationException("git did not start");
-    var error = process.StandardError.ReadToEndAsync();
-    var text = process.StandardOutput.ReadToEnd();
-    process.WaitForExit();
-    return process.ExitCode == 0 ? text : Fail($"git {string.Join(' ', gitArgs.Take(2))} failed: {error.Result.Trim()}");
+    ProcessTextOutput result = Process.RunAndCaptureText(info);
+    return result.ExitStatus.ExitCode == 0 ? result.StandardOutput : Fail($"git {string.Join(' ', gitArgs.Take(2))} failed: {result.StandardError.Trim()}");
 }
 
 static Regex GlobToRegex(string glob) =>

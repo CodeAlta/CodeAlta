@@ -47,13 +47,12 @@ internal sealed class BrowserProcess : IAsyncDisposable
     /// <exception cref="BrowserLaunchException">The program could not be started.</exception>
     public static BrowserProcess Start(string program, IReadOnlyList<string> arguments, string? temporaryProfile, IReadOnlyDictionary<string, string?>? environment = null)
     {
-        var info = new ProcessStartInfo(program)
+        var info = new ProcessStartInfo(program, arguments)
         {
             CreateNoWindow = true,
             StandardErrorEncoding = Encoding.UTF8,
             StandardOutputEncoding = Encoding.UTF8,
         };
-        foreach (var argument in arguments) info.ArgumentList.Add(argument);
         if (environment is not null)
         {
             foreach (var (name, value) in environment)
@@ -66,7 +65,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
         ChildProcess child;
         try
         {
-            child = ChildProcess.Start(info, ChildProcessStreams.Output | ChildProcessStreams.Error);
+            child = ChildProcess.Start(info, ChildProcessStreams.Output | ChildProcessStreams.Error, ChildProcessStreams.Input);
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
         {

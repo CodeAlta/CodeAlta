@@ -133,14 +133,14 @@ public sealed class CodexCliLiveTests
         fixture.Mode = "bypassPermissions";
         // The line the instructions of a session have while the co-author setting is on.
         fixture.DeveloperInstructions = $"Be brief.\n- Commit messages: end the message of every git commit you create with the trailer `{SystemPromptBuilder.CoAuthorTrailer}`, in its last paragraph with the other trailers. Add it beside the co-author or attribution lines your own tools ask for, never in place of them.";
-        foreach (var arguments in new[] { "init -q", "config user.name Test", "config user.email test@example.invalid", "config commit.gpgsign false" })
+        foreach (string[] arguments in new[] { new[] { "init", "-q" }, ["config", "user.name", "Test"], ["config", "user.email", "test@example.invalid"], ["config", "commit.gpgsign", "false"] })
         {
             await GitAsync(fixture.WorkingDirectory, arguments);
         }
 
         await fixture.RunAsync("Create the file note.txt with the text hello, then commit it with the subject \"Add the note\". Answer with one word: done.");
 
-        var message = await GitAsync(fixture.WorkingDirectory, "log -1 --format=%B");
+        var message = await GitAsync(fixture.WorkingDirectory, "log", "-1", "--format=%B");
         Console.WriteLine(message);
         var trailers = message.TrimEnd().Split("\n\n")[^1];
         Assert.AreEqual(1, Count(trailers, SystemPromptBuilder.CoAuthorTrailer), message);
@@ -151,12 +151,12 @@ public sealed class CodexCliLiveTests
 
     private static int Count(string text, string value) => text.Split(value).Length - 1;
 
-    private static async Task<string> GitAsync(string directory, string arguments)
+    private static async Task<string> GitAsync(string directory, params string[] arguments)
     {
-        using var git = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("git", arguments) { WorkingDirectory = directory, RedirectStandardOutput = true, UseShellExecute = false })!;
+        using var git = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("git", arguments) { WorkingDirectory = directory, RedirectStandardOutput = true, InheritedHandles = [] })!;
         var output = await git.StandardOutput.ReadToEndAsync();
-        await git.WaitForExitAsync();
-        Assert.AreEqual(0, git.ExitCode, $"git {arguments}");
+        System.Diagnostics.ProcessExitStatus status = await git.WaitForExitStatusAsync();
+        Assert.AreEqual(0, status.ExitCode, $"git {string.Join(' ', arguments)}");
         return output.ReplaceLineEndings("\n");
     }
 

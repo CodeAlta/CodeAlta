@@ -60,14 +60,10 @@ public sealed record NodeProfileStatus(string LockFilePath, bool IsHeld, int? Pr
     // counts as running, as the guard counts it.
     private static string? TryGetRunningProcessName(int processId)
     {
-        Process process;
+        Process? process;
         try
         {
-            process = Process.GetProcessById(processId);
-        }
-        catch (ArgumentException)
-        {
-            return null;
+            if (!Process.TryGetProcessById(processId, out process)) return null;
         }
         catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
         {

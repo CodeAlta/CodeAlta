@@ -337,12 +337,10 @@ internal sealed partial class SpaceIdentityChecks : IDisposable
     // A tool started with the variables of the identity, nothing on its input, and a limit on its time.
     private static async Task<IdentityToolRun> RunAsync(string fileName, IReadOnlyList<string> arguments, AgentProcessEnvironment environment, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo
+        var start = new ProcessStartInfo(fileName, arguments)
         {
-            FileName = fileName,
             WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
         environment.ApplyTo(start.Environment);
         // A tool never waits for a prompt it could ask.
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
@@ -390,6 +388,7 @@ internal sealed partial class SpaceIdentityChecks : IDisposable
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 process.Kill();
+                await process.Completion.ConfigureAwait(false);
                 return new(124, string.Empty, "The check command did not answer in time.");
             }
         }

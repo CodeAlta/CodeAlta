@@ -299,19 +299,36 @@ internal static class EvalScenarios
     /// <summary>Runs a program in a folder and gives its exit code and its output, standard error included.</summary>
     internal static (int ExitCode, string Output) Run(string folder, string program, IEnumerable<string> arguments, params (string Name, string Value)[] environment)
     {
-        var start = new ProcessStartInfo(program) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        ProcessStartInfo start = new(program, arguments) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, InheritedHandles = [] };
         foreach (var (name, value) in environment) start.Environment[name] = value;
-        using var process = Process.Start(start) ?? throw new InvalidOperationException($"{program} did not start.");
-        var error = process.StandardError.ReadToEndAsync();
-        var output = process.StandardOutput.ReadToEndAsync();
-        if (!process.WaitForExit(TimeSpan.FromMinutes(2)))
+        TimeSpan timeout = TimeSpan.FromMinutes(2);
+        var clock = Stopwatch.StartNew();
+        using Process process = Process.Start(start)!;
+        (string StandardOutput, string StandardError) text;
+        try
         {
-            process.Kill(entireProcessTree: true);
-            return (-1, "timed out");
+            // One deadline for the output and the exit: a process the program left behind can keep its output open.
+            text = process.ReadAllText(timeout);
+        }
+        catch (TimeoutException)
+        {
+            return TimedOut(process);
         }
 
-        return (process.ExitCode, output.Result + error.Result);
+        TimeSpan remaining = timeout - clock.Elapsed;
+        if (!process.TryWaitForExitStatus(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, out ProcessExitStatus? status))
+        {
+            return TimedOut(process);
+        }
+
+        return (status.ExitCode, text.StandardOutput + text.StandardError);
+
+        static (int ExitCode, string Output) TimedOut(Process process)
+        {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExitStatus();
+            return (-1, "timed out");
+        }
     }
 }
 

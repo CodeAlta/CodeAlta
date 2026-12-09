@@ -155,19 +155,15 @@ public sealed class SessionLeaseStoreTests
             [Console]::Out.WriteLine('HELD'); [Console]::Out.Flush()
             [Console]::In.ReadLine() | Out-Null
             """;
-        var start = new ProcessStartInfo(shell)
+        var start = new ProcessStartInfo(shell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script))])
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            UseShellExecute = false,
+            InheritedHandles = [],
         };
-        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)) })
-        {
-            start.ArgumentList.Add(argument);
-        }
-
         using var child = Process.Start(start)!;
+        bool ended = false;
         try
         {
             using var timeout = new CancellationTokenSource(TestTime.Seconds(30));
@@ -182,11 +178,16 @@ public sealed class SessionLeaseStoreTests
 
             // The holder dies without releasing anything.
             child.Kill(entireProcessTree: true);
-            await child.WaitForExitAsync(timeout.Token);
+            await child.WaitForExitStatusAsync(timeout.Token);
+            ended = true;
         }
         finally
         {
-            if (!child.HasExited) child.Kill(entireProcessTree: true);
+            if (!ended)
+            {
+                child.Kill(entireProcessTree: true);
+                await child.WaitForExitStatusAsync();
+            }
         }
 
         Assert.IsTrue(File.Exists(path), "The file of the crashed holder stays.");

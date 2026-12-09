@@ -180,12 +180,15 @@ internal sealed class ClaudeCodeProcessProbe : IClaudeCodeProcessProbe
 
         try
         {
-            using var process = Process.GetProcessById(pid);
-            return !process.HasExited;
-        }
-        catch (ArgumentException)
-        {
-            return false;
+            if (!Process.TryGetProcessById(pid, out Process? process))
+            {
+                return false;
+            }
+
+            using (process)
+            {
+                return !process.HasExited;
+            }
         }
         catch (InvalidOperationException)
         {
@@ -213,8 +216,17 @@ internal sealed class ClaudeCodeProcessProbe : IClaudeCodeProcessProbe
                 return ReadLinuxStart(pid) is { } token ? new ClaudeCodeProcessStart(null, token) : null;
             }
 
-            using var process = Process.GetProcessById(pid);
-            var startTime = process.StartTime;
+            if (!Process.TryGetProcessById(pid, out Process? process))
+            {
+                return null;
+            }
+
+            DateTime startTime;
+            using (process)
+            {
+                startTime = process.StartTime;
+            }
+
             if (OperatingSystem.IsWindows())
             {
                 return new ClaudeCodeProcessStart(startTime, null);

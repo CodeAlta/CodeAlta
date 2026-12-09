@@ -382,22 +382,21 @@ internal sealed partial class EvalScenarioRunner(string altacli, string scenario
 
     private async Task<TurnReading> RunTurnAsync(string prompt, IEnumerable<string> arguments, string project, string transcript, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(altacli)
+        ProcessStartInfo start = new(altacli, arguments)
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = project,
-            StandardInputEncoding = new UTF8Encoding(false),
+            StandardInputEncoding = new UTF8Encoding(false), InheritedHandles = [],
         };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
         var clock = Stopwatch.StartNew();
-        using var process = Process.Start(start) ?? throw new InvalidOperationException($"{altacli} did not start.");
-        await process.StandardInput.WriteAsync(prompt).ConfigureAwait(false);
-        process.StandardInput.Close();
+        using Process process = Process.Start(start)!;
         // A process the run started and left behind (a test that never ends) can keep the output of altacli open after it
         // exited: the reads stop a few seconds after the exit, whatever is still open.
         using var output = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var exited = process.WaitForExitAsync(cancellationToken);
+        Task<ProcessExitStatus> exited = process.SafeHandle.WaitForExitOrKillOnCancellationAsync(cancellationToken);
         _ = exited.ContinueWith(_ => output.CancelAfter(TimeSpan.FromSeconds(10)), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         var errors = process.StandardError.ReadToEndAsync(output.Token);
+        await process.StandardInput.WriteAsync(prompt).ConfigureAwait(false);
+        process.StandardInput.Close();
         var reading = new TurnReading();
         await using (var writer = new StreamWriter(transcript, false, new UTF8Encoding(false)) { AutoFlush = true })
         {
@@ -414,7 +413,7 @@ internal sealed partial class EvalScenarioRunner(string altacli, string scenario
             }
         }
 
-        await exited.ConfigureAwait(false);
+        ProcessExitStatus status = await exited.ConfigureAwait(false);
         string stderr;
         try
         {
@@ -426,7 +425,7 @@ internal sealed partial class EvalScenarioRunner(string altacli, string scenario
         }
 
         if (stderr.Length > 0) await File.WriteAllTextAsync(Path.ChangeExtension(transcript, ".stderr.txt"), stderr, cancellationToken).ConfigureAwait(false);
-        reading.ExitCode = process.ExitCode;
+        reading.ExitCode = status.ExitCode;
         if (reading.DurationMs == 0) reading.DurationMs = clock.ElapsedMilliseconds;
         return reading;
     }

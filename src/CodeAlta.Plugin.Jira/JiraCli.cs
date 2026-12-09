@@ -162,14 +162,12 @@ internal sealed class JiraCli : IJiraCli, IDisposable
     {
         ArgumentNullException.ThrowIfNull(arguments);
         if (Locate() is not { } path) return new(127, string.Empty, "The Atlassian CLI is not installed.");
-        var start = new ProcessStartInfo
+        var start = new ProcessStartInfo(path, arguments)
         {
-            FileName = path,
             WorkingDirectory = _cacheDirectory is { } directory && Directory.Exists(directory) ? directory : Environment.CurrentDirectory,
             StandardOutputEncoding = System.Text.Encoding.UTF8,
             StandardErrorEncoding = System.Text.Encoding.UTF8,
         };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
         // The CLI draws colors and marks for a terminal: plain text is what is read here.
         start.Environment["NO_COLOR"] = "1";
         var run = await ProcessRunner.RunAsync(start, timeout, input, cancellationToken).ConfigureAwait(false);

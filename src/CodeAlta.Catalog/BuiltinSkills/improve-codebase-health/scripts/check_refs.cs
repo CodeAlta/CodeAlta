@@ -124,16 +124,12 @@ static string? GitRoot(string folder)
 {
     try
     {
-        var info = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var a in new[] { "-C", folder, "rev-parse", "--show-toplevel" })
-        {
-            info.ArgumentList.Add(a);
-        }
+        ProcessStartInfo info = new("git", ["-C", folder, "rev-parse", "--show-toplevel"]) { RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [] };
 
-        using var process = Process.Start(info)!;
-        var text = process.StandardOutput.ReadToEnd().Trim();
-        process.WaitForExit();
-        return process.ExitCode == 0 && text.Length > 0 ? text : null;
+        // Both outputs are read: git never waits on a full error pipe nobody reads.
+        ProcessTextOutput result = Process.RunAndCaptureText(info);
+        string text = result.StandardOutput.Trim();
+        return result.ExitStatus.ExitCode == 0 && text.Length > 0 ? text : null;
     }
     catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
     {

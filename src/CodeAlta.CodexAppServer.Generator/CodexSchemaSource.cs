@@ -105,36 +105,33 @@ internal sealed record CodexSchemaSource(string SchemaDirectory, string? SourceR
 
     private static async Task<string> RunGitAsync(string repository, IReadOnlyList<string> arguments, Stream? stdout, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo("git")
+        ProcessStartInfo start = new("git", ["-C", repository, .. arguments])
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            UseShellExecute = false,
             CreateNoWindow = true,
+            InheritedHandles = [],
         };
-        start.ArgumentList.Add("-C");
-        start.ArgumentList.Add(repository);
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("git could not be started.");
-        var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        using Process process = Process.Start(start)!;
+        using StreamReader standardOutput = process.StandardOutput;
+        using StreamReader standardError = process.StandardError;
+        Task<ProcessExitStatus> exited = process.SafeHandle.WaitForExitOrKillOnCancellationAsync(cancellationToken);
+        var error = standardError.ReadToEndAsync(cancellationToken);
         string output = string.Empty;
         if (stdout is null)
         {
-            output = await process.StandardOutput.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+            output = await standardOutput.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            await process.StandardOutput.BaseStream.CopyToAsync(stdout, cancellationToken).ConfigureAwait(false);
+            await standardOutput.BaseStream.CopyToAsync(stdout, cancellationToken).ConfigureAwait(false);
         }
 
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        if (process.ExitCode != 0)
+        ProcessExitStatus status = await exited.ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (status.ExitCode != 0)
         {
-            throw new InvalidOperationException($"git {string.Join(' ', arguments)} failed ({process.ExitCode}): {(await error.ConfigureAwait(false)).Trim()}");
+            throw new InvalidOperationException($"git {string.Join(' ', arguments)} failed ({status.ExitCode}): {(await error.ConfigureAwait(false)).Trim()}");
         }
 
         return output;

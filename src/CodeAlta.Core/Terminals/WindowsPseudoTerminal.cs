@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -19,24 +20,24 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
     private const int PipeSize = 128 * 1024;
 
     private readonly Lock _gate = new();
-    private readonly SafeProcessHandle _process;
+    private readonly Process _process;
+    // Owned by _process: never disposed on its own.
+    private readonly SafeProcessHandle _handle;
     private readonly SafeFileHandle _input;
     private readonly SafeFileHandle _output;
     private readonly TaskCompletionSource<int> _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly ProcessWaitHandle _wait;
-    private readonly RegisteredWaitHandle _registration;
     private nint _console;
     private bool _disposed;
 
-    private WindowsPseudoTerminal(SafeProcessHandle process, int processId, nint console, SafeFileHandle input, SafeFileHandle output)
+    private WindowsPseudoTerminal(Process process, nint console, SafeFileHandle input, SafeFileHandle output)
     {
         _process = process;
-        ProcessId = processId;
+        _handle = process.SafeHandle;
+        ProcessId = process.Id;
         _console = console;
         _input = input;
         _output = output;
-        _wait = new ProcessWaitHandle(process);
-        _registration = ThreadPool.RegisterWaitForSingleObject(_wait, static (state, _) => ((WindowsPseudoTerminal)state!).ProcessEnded(), this, Timeout.Infinite, executeOnlyOnce: true);
+        _ = WatchExitAsync();
     }
 
     /// <inheritdoc />
@@ -54,34 +55,44 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
         try
         {
             if (!CreatePipe(out inputRead, out inputWrite, 0, PipeSize) || !CreatePipe(out outputRead, out outputWrite, 0, PipeSize)) throw Failure("The pipes of the terminal could not be created.");
-            var result = CreatePseudoConsole(new Coordinates((short)start.Columns, (short)start.Rows), inputRead, outputWrite, 0, out console);
-            if (result != 0) throw new PseudoTerminalException("The pseudoconsole could not be created.", Marshal.GetExceptionForHR(result));
-            // The console host has its own copies of these two ends: ours are closed so that the pipes end with it.
-            inputRead.Dispose();
-            outputWrite.Dispose();
 
             nuint size = 0;
             _ = InitializeProcThreadAttributeList(0, 1, 0, ref size);
             attributes = Marshal.AllocHGlobal((nint)size);
             if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref size)) throw Failure("The start of the program could not be prepared.");
             initialized = true;
-            if (!UpdateProcThreadAttribute(attributes, 0, PseudoConsoleAttribute, console, (nuint)nint.Size, 0, 0)) throw Failure("The program could not be given its console.");
 
-            var startup = new StartupInformationEx { Attributes = attributes };
-            startup.Information.Size = Marshal.SizeOf<StartupInformationEx>();
-            // With this flag and no handle, the program has the handles of its console: without it, a program
-            // started by a process whose own output is redirected would write there.
-            startup.Information.Flags = UseStandardHandles;
             // The command line is written in place by CreateProcess: a buffer of its own, ended by a null.
             var commandLine = (CommandLine(start.FileName, start.Arguments) + "\0").ToCharArray();
             var environment = EnvironmentBlock(start.Environment);
-            if (!CreateProcess(null, ref commandLine[0], 0, 0, false, ExtendedStartupInformation | UnicodeEnvironment, ref environment[0], start.WorkingDirectory, ref startup,
-                    out var created))
+            // The command line, environment and standard handles the runtime prepares are not used: the program gets
+            // the handles of its console, and the block above keeps the rules of the terminal for its environment.
+            ProcessStartInfo info = new(start.FileName) { WorkingDirectory = start.WorkingDirectory, InheritedHandles = [] };
+            // CreatePseudoConsole makes inheritable copies of the pipe ends for the console host it starts: under the lock
+            // of process starts, no other program started by this process inherits them and keeps the pipes open.
+            Process process = WindowsProcessStartArguments.Start(info, prepared =>
             {
-                throw Failure($"'{start.FileName}' could not be started.");
-            }
-            _ = CloseHandle(created.Thread);
-            var terminal = new WindowsPseudoTerminal(new SafeProcessHandle(created.Process, ownsHandle: true), created.ProcessId, console, inputWrite, outputRead);
+                var result = CreatePseudoConsole(new Coordinates((short)start.Columns, (short)start.Rows), inputRead, outputWrite, 0, out console);
+                if (result != 0) throw new PseudoTerminalException("The pseudoconsole could not be created.", Marshal.GetExceptionForHR(result));
+                // The console host has its own copies of these two ends: ours are closed so that the pipes end with it.
+                inputRead.Dispose();
+                outputWrite.Dispose();
+                if (!UpdateProcThreadAttribute(attributes, 0, PseudoConsoleAttribute, console, (nuint)nint.Size, 0, 0)) throw Failure("The program could not be given its console.");
+
+                var startup = new StartupInformationEx { Attributes = attributes };
+                startup.Information.Size = Marshal.SizeOf<StartupInformationEx>();
+                // With this flag and no handle, the program has the handles of its console: without it, a program
+                // started by a process whose own output is redirected would write there.
+                startup.Information.Flags = UseStandardHandles;
+                if (!CreateProcess(null, ref commandLine[0], 0, 0, false, ExtendedStartupInformation | UnicodeEnvironment, ref environment[0], start.WorkingDirectory, ref startup,
+                        out var created))
+                {
+                    throw Failure($"'{start.FileName}' could not be started.");
+                }
+                _ = CloseHandle(created.Thread);
+                return created.Process;
+            });
+            var terminal = new WindowsPseudoTerminal(process, console, inputWrite, outputRead);
             console = 0;
             inputWrite = null;
             outputRead = null;
@@ -164,14 +175,12 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
             _disposed = true;
         }
         Terminate();
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             // Closing the console can wait until what the program wrote last was read: it is read here, and dropped.
             var drained = Task.Run(Drain);
             CloseConsole();
-            drained.Wait();
-            _registration.Unregister(null);
-            _wait.Dispose();
+            await drained.ConfigureAwait(false);
             _input.Dispose();
             _output.Dispose();
             _process.Dispose();
@@ -181,16 +190,17 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
 
     // The program of the terminal has ended: its console is closed, which ends what else is attached to it
     // and then the output pipe, once everything written was read.
-    private void ProcessEnded()
+    private async Task WatchExitAsync()
     {
-        var code = -1;
+        int code;
         try
         {
-            if (GetExitCodeProcess(_process, out var value)) code = unchecked((int)value);
+            code = (await _process.WaitForExitStatusAsync().ConfigureAwait(false)).ExitCode;
         }
-        catch (ObjectDisposedException)
+        catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException or Win32Exception)
         {
             // Disposed while it ended.
+            code = -1;
         }
         _exited.TrySetResult(code);
         CloseConsole();
@@ -217,7 +227,7 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
 
     private void Terminate()
     {
-        try { _ = TerminateProcess(_process, 1); }
+        try { _ = TerminateProcess(_handle, 1); }
         catch (ObjectDisposedException)
         {
             // Already gone.
@@ -275,11 +285,6 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
         if (block.Length == 0) block.Append('\0');
         block.Append('\0');
         return block.ToString().ToCharArray();
-    }
-
-    private sealed class ProcessWaitHandle : WaitHandle
-    {
-        public ProcessWaitHandle(SafeProcessHandle process) => SafeWaitHandle = new SafeWaitHandle(process.DangerousGetHandle(), ownsHandle: false);
     }
 
     private const uint ExtendedStartupInformation = 0x00080000, UnicodeEnvironment = 0x00000400;
@@ -352,10 +357,6 @@ internal sealed partial class WindowsPseudoTerminal : PseudoTerminal
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool WriteFile(SafeFileHandle file, in byte buffer, int count, out int written, nint overlapped);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GetExitCodeProcess(SafeProcessHandle process, out uint code);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

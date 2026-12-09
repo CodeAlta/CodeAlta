@@ -3796,22 +3796,15 @@ public sealed partial class AltaLiveToolTests
     {
         static void Git(string folder, params string[] arguments)
         {
-            var start = new System.Diagnostics.ProcessStartInfo("git") { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-            foreach (var argument in arguments)
-            {
-                start.ArgumentList.Add(argument);
-            }
+            var start = new System.Diagnostics.ProcessStartInfo("git", arguments) { WorkingDirectory = folder, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true, InheritedHandles = [] };
 
             foreach (var inherited in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE" })
             {
                 start.Environment.Remove(inherited);
             }
 
-            using var process = System.Diagnostics.Process.Start(start)!;
-            var error = process.StandardError.ReadToEndAsync();
-            process.StandardOutput.ReadToEnd();
-            process.WaitForExit();
-            Assert.AreEqual(0, process.ExitCode, $"git {string.Join(' ', arguments)}: {error.Result}");
+            System.Diagnostics.ProcessTextOutput result = System.Diagnostics.Process.RunAndCaptureText(start);
+            Assert.AreEqual(0, result.ExitStatus.ExitCode, $"git {string.Join(' ', arguments)}: {result.StandardError}");
         }
 
         try

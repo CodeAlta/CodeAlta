@@ -541,18 +541,18 @@ public sealed class CliAcpTests
     {
         var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "altacli.exe" : "altacli");
         using var root = new CliTestRoot();
-        var start = new ProcessStartInfo(executable)
+        // A whole profile of its own, empty: no provider, no plugin, nothing of the user's.
+        var start = new ProcessStartInfo(executable, ["acp", "--profile", root.Profile, "--ignore-user-config", "--no-plugins", "--offline"])
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,
-            UseShellExecute = false,
+            InheritedHandles = [],
         };
-        // A whole profile of its own, empty: no provider, no plugin, nothing of the user's.
-        foreach (var arg in new[] { "acp", "--profile", root.Profile, "--ignore-user-config", "--no-plugins", "--offline" }) start.ArgumentList.Add(arg);
         Directory.CreateDirectory(root.Profile);
         using var process = Process.Start(start)!;
         var stderr = process.StandardError.ReadToEndAsync();
+        ProcessExitStatus? status = null;
         try
         {
             await using var client = await AcpClient.ConnectAsync(process.StandardOutput.BaseStream, process.StandardInput.BaseStream, new InitializeRequest
@@ -564,14 +564,18 @@ public sealed class CliAcpTests
             Assert.AreEqual("altacli", client.InitializeResponse.AgentInfo!.Name);
             Assert.IsTrue(client.InitializeResponse.AgentCapabilities.LoadSession);
             process.StandardInput.Close();
-            await process.WaitForExitAsync().WithinAsync(Timeout);
+            status = await process.WaitForExitStatusAsync().WithinAsync(Timeout);
         }
         finally
         {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            if (status is null)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitStatusAsync();
+            }
         }
 
-        Assert.AreEqual(CliExitCodes.Completed, process.ExitCode, await stderr);
+        Assert.AreEqual(CliExitCodes.Completed, status!.ExitCode, await stderr);
     }
 
     private static SessionConfigOption Option(IEnumerable<SessionConfigOption> options, string id) => options.Single(option => option.Id == id);

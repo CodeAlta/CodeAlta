@@ -490,15 +490,10 @@ public sealed partial class PluginBuildService : IPluginBuildService
 
     internal static ProcessStartInfo CreateFileBuildStartInfo(SourcePluginPackage package)
     {
-        var startInfo = new ProcessStartInfo
+        var startInfo = new ProcessStartInfo("dotnet", ["build", Path.GetRelativePath(package.PackageDirectory, package.EntryFilePath), "--nologo", "-v:minimal"])
         {
-            FileName = "dotnet",
             WorkingDirectory = package.PackageDirectory,
         };
-        startInfo.ArgumentList.Add("build");
-        startInfo.ArgumentList.Add(Path.GetRelativePath(package.PackageDirectory, package.EntryFilePath));
-        startInfo.ArgumentList.Add("--nologo");
-        startInfo.ArgumentList.Add("-v:minimal");
         RemoveInheritedSdk(startInfo.Environment);
         return startInfo;
     }

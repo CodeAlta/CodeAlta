@@ -149,16 +149,11 @@ static int? Uncommitted(string root)
 {
     try
     {
-        var info = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var a in new[] { "-C", root, "status", "--porcelain", "--", ".", ":(exclude).alta" })
-        {
-            info.ArgumentList.Add(a);
-        }
+        ProcessStartInfo info = new("git", ["-C", root, "status", "--porcelain", "--", ".", ":(exclude).alta"]) { RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [] };
 
-        using var process = Process.Start(info)!;
-        var text = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        return process.ExitCode == 0 ? text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length : null;
+        // Both outputs are read: git never waits on a full error pipe nobody reads.
+        ProcessTextOutput result = Process.RunAndCaptureText(info);
+        return result.ExitStatus.ExitCode == 0 ? result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length : null;
     }
     catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
     {
@@ -170,16 +165,11 @@ static string? RepoRoot(string folder)
 {
     try
     {
-        var info = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var a in new[] { "-C", folder, "rev-parse", "--show-toplevel" })
-        {
-            info.ArgumentList.Add(a);
-        }
+        ProcessStartInfo info = new("git", ["-C", folder, "rev-parse", "--show-toplevel"]) { RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [] };
 
-        using var process = Process.Start(info)!;
-        var text = process.StandardOutput.ReadToEnd().Trim();
-        process.WaitForExit();
-        return process.ExitCode == 0 && text.Length > 0 ? Path.GetFullPath(text) : null;
+        ProcessTextOutput result = Process.RunAndCaptureText(info);
+        string text = result.StandardOutput.Trim();
+        return result.ExitStatus.ExitCode == 0 && text.Length > 0 ? Path.GetFullPath(text) : null;
     }
     catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
     {

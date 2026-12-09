@@ -169,8 +169,8 @@ public sealed class McpPortRecord
     {
         try
         {
-            using var process = Process.GetProcessById(processId);
-            return !process.HasExited;
+            if (!Process.TryGetProcessById(processId, out Process? process)) return false;
+            using (process) return !process.HasExited;
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
         {

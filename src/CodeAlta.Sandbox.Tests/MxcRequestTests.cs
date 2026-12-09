@@ -269,9 +269,8 @@ public sealed class MxcRequestTests
 
     private static string Junction(string link, string target)
     {
-        using var process = Process.Start(new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link, target]) { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
-        process.WaitForExit();
-        Assert.AreEqual(0, process.ExitCode);
+        using Microsoft.Win32.SafeHandles.SafeFileHandle nullHandle = File.OpenNullHandle();
+        Assert.AreEqual(0, Process.Run(new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link, target]) { StandardOutputHandle = nullHandle, CreateNoWindow = true, InheritedHandles = [] }).ExitCode);
         return link;
     }
 

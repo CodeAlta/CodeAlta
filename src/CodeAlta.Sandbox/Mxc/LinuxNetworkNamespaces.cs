@@ -27,8 +27,7 @@ internal static class LinuxNetworkNamespaces
         string error;
         try
         {
-            var start = new ProcessStartInfo(unshare);
-            foreach (var argument in ProbeArguments) start.ArgumentList.Add(argument);
+            var start = new ProcessStartInfo(unshare, ProbeArguments);
             var run = ProcessRunner.Run(start, ProbeTime);
             if (run.Status == ProcessRunStatus.TimedOut) return Refused(RealPath(unshare), $"no answer in {ProbeTime.TotalSeconds:0} s");
             if (run.Succeeded) return null;

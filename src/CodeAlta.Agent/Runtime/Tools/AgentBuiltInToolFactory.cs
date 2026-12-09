@@ -897,7 +897,7 @@ public static partial class AgentBuiltInToolFactory
         ChildProcess child;
         try
         {
-            child = ChildProcess.Start(processSpec.StartInfo, ChildProcessStreams.Output | ChildProcessStreams.Error);
+            child = ChildProcess.Start(processSpec.StartInfo, ChildProcessStreams.Output | ChildProcessStreams.Error, ChildProcessStreams.Input);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
@@ -2148,17 +2148,11 @@ public static partial class AgentBuiltInToolFactory
 
     private static ProcessStartInfo CreateProcessStartInfo(string fileName, IReadOnlyList<string> arguments, string workdir, AgentProcessEnvironment? environment)
     {
-        var startInfo = new ProcessStartInfo
+        var startInfo = new ProcessStartInfo(fileName, arguments)
         {
-            FileName = fileName,
             WorkingDirectory = workdir,
             CreateNoWindow = true,
         };
-
-        foreach (var argument in arguments)
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
 
         // The identity of the session, such as its Git author: over the environment of the application.
         environment?.ApplyTo(startInfo.Environment);

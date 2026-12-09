@@ -213,15 +213,13 @@ internal static partial class ClaudeCodeCloud
     public static async Task<ClaudeCodeCommandResult> RunAsync(ClaudeCodeLaunch launch, string? input, TimeSpan timeout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(launch);
-        var startInfo = new ProcessStartInfo
+        var startInfo = new ProcessStartInfo(launch.FileName, launch.Arguments)
         {
-            FileName = launch.FileName,
             StandardInputEncoding = input is null ? null : new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
         if (!string.IsNullOrWhiteSpace(launch.WorkingDirectory)) startInfo.WorkingDirectory = launch.WorkingDirectory;
-        foreach (var argument in launch.Arguments) startInfo.ArgumentList.Add(argument);
         foreach (var (name, value) in launch.Environment)
         {
             if (value is null) startInfo.Environment.Remove(name);

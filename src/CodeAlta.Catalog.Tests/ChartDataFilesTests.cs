@@ -131,9 +131,7 @@ public sealed class ChartDataFilesTests
         }
 
         // A junction needs no privilege on Windows, where a symbolic link may.
-        using var process = Process.Start(new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link, target]) { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
-        process.WaitForExit();
-        return process.ExitCode == 0;
+        return Process.Run("cmd.exe", ["/c", "mklink", "/J", link, target], silent: true).ExitCode == 0;
     }
 
     private sealed class TempFolder : IDisposable

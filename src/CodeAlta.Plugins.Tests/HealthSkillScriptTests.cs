@@ -53,39 +53,32 @@ public sealed class HealthSkillScriptTests
 
     private static async Task<(int ExitCode, string Output)> RunScriptAsync(string script, params string[] arguments)
     {
-        var info = new ProcessStartInfo("dotnet")
+        var info = new ProcessStartInfo("dotnet", ["run", script, "--", .. arguments])
         {
             // As the skill says: from the folder of the scripts, so that no global.json of a reviewed project applies.
             WorkingDirectory = Path.Combine(SkillRoot, "scripts"),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
+            InheritedHandles = [],
         };
-        info.ArgumentList.Add("run");
-        info.ArgumentList.Add(script);
-        info.ArgumentList.Add("--");
-        foreach (var argument in arguments)
-        {
-            info.ArgumentList.Add(argument);
-        }
-
         PluginBuildService.RemoveInheritedSdk(info.Environment);
         // A build node that stayed for the next build would keep the pipes of this one open.
         info.Environment["MSBUILDDISABLENODEREUSE"] = "1";
 
-        using var process = Process.Start(info) ?? throw new InvalidOperationException("dotnet did not start.");
+        using var process = Process.Start(info)!;
         // The first run compiles the script: a deadline for a machine under load, not a wait.
         using var deadline = new CancellationTokenSource(TestTime.Seconds(300));
         try
         {
-            var output = process.StandardOutput.ReadToEndAsync(deadline.Token);
-            var error = process.StandardError.ReadToEndAsync(deadline.Token);
-            await process.WaitForExitAsync(deadline.Token);
-            return (process.ExitCode, await output + await error);
+            (string output, string error) = await process.ReadAllTextAsync(deadline.Token);
+            ProcessExitStatus status = await process.WaitForExitStatusAsync(deadline.Token);
+            return (status.ExitCode, output + error);
         }
         catch (OperationCanceledException)
         {
             process.Kill(entireProcessTree: true);
+            await process.WaitForExitStatusAsync();
             Assert.Fail($"`dotnet run {script}` did not end within five minutes.");
             throw;
         }

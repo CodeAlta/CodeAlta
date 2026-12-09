@@ -494,13 +494,12 @@ public sealed class ClaudeCodeTranscriptRelocationTests
     {
         if (OperatingSystem.IsWindows())
         {
-            using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe")
+            System.Diagnostics.ProcessTextOutput mklink = System.Diagnostics.Process.RunAndCaptureText(new System.Diagnostics.ProcessStartInfo("cmd.exe", ["/c", "mklink", "/J", link, target])
             {
-                ArgumentList = { "/c", "mklink", "/J", link, target }, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true,
-            })!;
-            mklink.WaitForExit();
-            if (mklink.ExitCode != 0 || !Directory.Exists(link)) Assert.Inconclusive($"mklink /J failed: {mklink.StandardError.ReadToEnd()}");
+                CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [],
+            });
+            if (mklink.ExitStatus.ExitCode != 0 || !Directory.Exists(link)) Assert.Inconclusive($"mklink /J failed: {mklink.StandardError}");
             return;
         }
 

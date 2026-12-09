@@ -137,9 +137,7 @@ public sealed class ProcessOutputLineReaderTests
             return;
         }
 
-        var startInfo = new ProcessStartInfo("/bin/sh");
-        startInfo.ArgumentList.Add("-c");
-        startInfo.ArgumentList.Add("echo started >&2; while read line; do echo \"got $line\"; done; echo ended >&2");
+        var startInfo = new ProcessStartInfo("/bin/sh", ["-c", "echo started >&2; while read line; do echo \"got $line\"; done; echo ended >&2"]);
         var transport = new ClaudeCodeProcessTransport(ChildProcess.Start(startInfo, ChildProcessStreams.All));
         try
         {

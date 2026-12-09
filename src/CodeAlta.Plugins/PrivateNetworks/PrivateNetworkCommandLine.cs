@@ -47,8 +47,7 @@ internal static class PrivateNetworkCommandLine
     /// <summary>How a command starts: without a window.</summary>
     internal static ProcessStartInfo Info(string path, IReadOnlyList<string> args)
     {
-        var info = new ProcessStartInfo(path) { CreateNoWindow = true };
-        foreach (var arg in args) info.ArgumentList.Add(arg);
+        var info = new ProcessStartInfo(path, args) { CreateNoWindow = true };
         return info;
     }
 }
