@@ -179,7 +179,7 @@ export function useLineCommentLayer({ editor, path, side = "new", threads, actio
         options: { isWholeLine: true, className: "review-line-range", glyphMarginClassName: "review-glyph-range" } }] : []);
     };
     const glyphLine = (event: monaco.editor.IEditorMouseEvent) => event.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN
-      || event.target.type === monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS ? event.target.position?.lineNumber ?? null : null;
+      ? event.target.position?.lineNumber ?? null : null;
     const finish = () => {
       window.removeEventListener("pointerup", finish, true);
       if (!drag) return;

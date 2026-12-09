@@ -14,7 +14,17 @@ import { ProjectEditor } from "./ProjectEditor";
 import "./editor.css";
 
 const page = (name: string) => `# Page ${name}\n\nFirst paragraph of ${name}.\n\nSecond paragraph of ${name}.\n\nThird paragraph of ${name}.\n`;
-const texts: Readonly<Record<string, string>> = { "docs/a.md": page("A"), "docs/b.md": page("B") };
+const code = [
+  "export function sample() {",
+  "  const first = 1;",
+  "  const second = 2;",
+  "  return first + second;",
+  "}",
+  "",
+  "export const tail = sample();",
+  "",
+].join("\n");
+const texts: Readonly<Record<string, string>> = { "docs/a.md": page("A"), "docs/b.md": page("B"), "src/sample.ts": code };
 const tab: FileTab = { projectId: "p", projectPath: "/work/project", view: "editor" };
 const refused = async () => ({ status: "unavailable" }) as never;
 const api = {
