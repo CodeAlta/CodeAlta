@@ -77,6 +77,19 @@ public enum SearchMode : byte
     Meaning = 2,
 }
 
+/// <summary>How the conversations a query finds are ordered: the messages, notes, plans and tasks, which have a date.</summary>
+public enum SearchOrder : byte
+{
+    /// <summary>By how well they match.</summary>
+    Relevance = 0,
+
+    /// <summary>By how well they match, a little more for the newer: it breaks near ties and never buries a clearly better match.</summary>
+    Recent = 1,
+
+    /// <summary>The newest first, among those that match.</summary>
+    Newest = 2,
+}
+
 /// <summary>How a hit was found.</summary>
 public enum SearchMatch : byte
 {
@@ -288,8 +301,8 @@ public sealed record SearchRequest(string Query, SearchScope Scope)
     /// <summary>Gets whether the last word is a prefix being typed, as in the search window.</summary>
     public bool PrefixLastTerm { get; init; }
 
-    /// <summary>Gets whether hits by age get a decay, the newest first among equal ones.</summary>
-    public bool Recent { get; init; }
+    /// <summary>Gets how the conversations found are ordered; the other kinds are always ordered by how well they match.</summary>
+    public SearchOrder Order { get; init; }
 
     /// <summary>Gets who asks: <c>window</c>, <c>agent</c> or <c>tool_search</c>, for the activity.</summary>
     public string Origin { get; init; } = "agent";

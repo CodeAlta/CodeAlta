@@ -130,7 +130,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         scope = scope with { Since = since, Until = until, Role = role };
         var response = await search.SearchAsync(new SearchRequest(query, scope)
         {
-            Limit = limit, Mode = mode.Value, Recent = recent, PrefixLastTerm = prefix, Origin = NormalizeOptionalText(context.Caller.SourceSessionId) is null ? "client" : "agent",
+            Limit = limit, Mode = mode.Value, Order = recent ? SearchOrder.Recent : SearchOrder.Relevance, PrefixLastTerm = prefix, Origin = NormalizeOptionalText(context.Caller.SourceSessionId) is null ? "client" : "agent",
             OriginSessionId = NormalizeOptionalText(context.Caller.SourceSessionId),
         }, context.CancellationToken).ConfigureAwait(false);
 

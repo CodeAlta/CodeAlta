@@ -45,3 +45,30 @@ test("a category not searched yet says ? until it is chosen, and keeps its numbe
     await page.until(`${count("Conversations")} === '2'`, "the answer for this text");
   }, options);
 });
+
+const orderSelect = "document.querySelector('.global-search-order')";
+const orderKey = "codealta.desktop.search.conversationOrder.v1";
+
+test("the order of the conversations is chosen in the window, asked of the host, and kept", { skip: !edge, timeout: testLimit(120_000) }, async () => {
+  await withCanvas(async page => {
+    await page.until("document.activeElement?.id === 'search-input'", "the search opened");
+    await page.type("review");
+    assert.equal(await page.evaluate(orderSelect), null, "Sessions has no order to choose.");
+
+    // Conversations asks for the soft preference for the newer, until another order was chosen.
+    await page.evaluate(`${tab("Conversations")}.click()`);
+    await page.until(`${orderSelect}?.value === 'recent'`, "the order shown");
+    await page.until("searchCountsFixture.state.orders.at(-1) === 'recent'", "the host asked in that order");
+
+    // A choice is asked again, and kept for the next time the window opens.
+    await page.evaluate(`{ const select = ${orderSelect};
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'newest'); select.dispatchEvent(new Event('change', { bubbles: true })); }`);
+    await page.until("searchCountsFixture.state.orders.at(-1) === 'newest'", "the host asked in the new order");
+    assert.equal(await page.evaluate(`localStorage.getItem('${orderKey}')`), "newest");
+
+    // Every category shows the same order, on the group of the conversations.
+    await page.evaluate(`${tab("All")}.click()`);
+    await page.until(`document.querySelectorAll('.global-search-group .global-search-order').length === 1 && ${orderSelect}.value === 'newest'`, "the order on the group");
+    await page.evaluate(`localStorage.removeItem('${orderKey}')`);
+  }, options);
+});

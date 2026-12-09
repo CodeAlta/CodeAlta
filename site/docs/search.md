@@ -21,6 +21,8 @@ Press `Ctrl+P` and type a few words. Besides sessions, projects, files, commands
   <figcaption class="small text-secondary mt-2">The search window finds the prompts and answers of your sessions, your plans, the guide and the tools. <strong>≈</strong> marks a hit found by its meaning only.</figcaption>
 </figure>
 
+A dropdown on the **Conversations** group orders what it finds: **Best match**, **Favor recent** (the start: a newer conversation comes a little before an older one that matches as well, and a much better match still comes first) or **Newest first**. The window keeps your choice.
+
 `Tab` moves between groups, and `Enter` opens the selection:
 
 | You open | What happens |

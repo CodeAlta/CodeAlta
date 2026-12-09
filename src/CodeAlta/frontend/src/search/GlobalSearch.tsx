@@ -15,6 +15,7 @@ import { sessionTime } from "../sessionTime";
 import { plainTitle } from "../sessionTitle";
 import { useShellLanguage } from "../shellLanguage";
 import { contentGroups, contentIcon, contentKinds, contentKindsFor, contentResults, markedParts, titleWords, type ContentGroup, type ContentResult } from "./contentResults";
+import { conversationOrderKey, conversationOrders, persistConversationOrder, restoreConversationOrder, type ConversationOrder } from "./conversationOrder";
 import { categoryCounts, categoryLimit, flatResults, matchRanges, nextCategory, readQuery, searchArchivedSessions, searchCategories, searchProjects, searchSessions, shownGroups, suggestedCommands, searchClaudeCodeConversations,
   type CommandResult, type FileResult, type SearchCategory, type SearchedCounts, type SearchGroup, type SearchResult } from "./searchResults";
 import { searchSkills, type SkillChoice } from "./skillResults";
@@ -32,7 +33,8 @@ const noFiles: FoundFiles = { query: "", project: "", items: [], state: "idle" }
 type FoundContent = Readonly<{ key: string; items: Readonly<Record<ContentGroup, readonly ContentResult[]>>; state: "idle" | "loading" | "ready" | "failed" }>;
 const noContent: FoundContent = { key: "", items: { conversations: [], docs: [], tools: [] }, state: "idle" };
 /** The index of the host, as the search window asks it. */
-export type ContentSearch = Readonly<{ search: (query: string, kinds: readonly string[], projectId: string | null, signal: AbortSignal) => Promise<LocalSearchQueryResponse> }>;
+export type ContentSearch = Readonly<{ search: (query: string, kinds: readonly string[], projectId: string | null, order: ConversationOrder, signal: AbortSignal) => Promise<LocalSearchQueryResponse> }>;
+const orderLabels: Readonly<Record<ConversationOrder, MessageKey>> = { relevance: "Best match", recent: "Favor recent", newest: "Newest first" };
 const noArchived: readonly WorkspaceSession[] = [];
 const noSkills: readonly SkillChoice[] = [];
 // What a text that starts with "/" can show: commands and skills together, or one of them.
@@ -133,6 +135,8 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
   // The project whose sessions the search keeps to: undefined for every project and the chats.
   const [scope, setScope] = useState<string | null | undefined>(start.projectId);
   const [active, setActive] = useState(0);
+  // How the conversations are ordered: the last choice, kept for the next time the window opens.
+  const [order, setOrder] = useState(() => restoreConversationOrder(() => localStorage.getItem(conversationOrderKey)));
   const [foundFiles, setFoundFiles] = useState<FoundFiles>(noFiles);
   const [attempt, setAttempt] = useState(0);
   const [now] = useState(() => Date.now());
@@ -182,7 +186,7 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
   const searched = useRef<SearchedCounts>({ query: "", counts: new Map() });
   const contentQuery = query.commands ? "" : text.trim();
   const askedKinds = scoped ? scope === null ? [] : contentKinds.conversations : contentKindsFor(category);
-  const contentKey = `${contentQuery}\u0000${askedKinds.join(",")}\u0000${scoped ? scope ?? "" : ""}`;
+  const contentKey = `${contentQuery}\u0000${askedKinds.join(",")}\u0000${scoped ? scope ?? "" : ""}\u0000${order}`;
   const wantContent = !!content && contentQuery !== "" && askedKinds.length > 0;
   useEffect(() => {
     const current = latest.current.content;
@@ -190,7 +194,7 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
     const controller = new AbortController();
     setFoundContent(value => value.key === contentKey ? value : { ...value, state: "loading" });
     const timer = setTimeout(() => {
-      void current.search(contentQuery, askedKinds, scoped ? scope ?? null : null, controller.signal).then(reply => {
+      void current.search(contentQuery, askedKinds, scoped ? scope ?? null : null, order, controller.signal).then(reply => {
         if (controller.signal.aborted) return;
         setFoundContent(reply.status === "ok" ? { key: contentKey, items: contentResults(reply.hits, readQuery(contentQuery).words), state: "ready" } : { ...noContent, key: contentKey, state: "failed" });
       }, () => { if (!controller.signal.aborted) setFoundContent({ ...noContent, key: contentKey, state: "failed" }); });
@@ -261,6 +265,14 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
   }
   const move = (delta: number) => { if (rows.length) setActive((index + delta + rows.length * pageStep) % rows.length); };
   const choose = (value: SearchCategory) => { setCategory(value); setActive(0); input.current?.focus(); };
+  const chooseOrder = (value: ConversationOrder) => {
+    setOrder(value); setActive(0); input.current?.focus();
+    persistConversationOrder(stored => localStorage.setItem(conversationOrderKey, stored), value);
+  };
+  const orderSelect = <select className="global-search-order" value={order} tabIndex={-1} aria-label={t("Order of the conversations")} title={t("Order of the conversations")}
+    onChange={event => chooseOrder(event.target.value as ConversationOrder)}>
+    {conversationOrders.map(value => <option key={value} value={value}>{t(orderLabels[value])}</option>)}
+  </select>;
   const counts: Readonly<Record<SearchGroup, number>> = { sessions: found.sessions.length, projects: found.projects.length, files: found.files.length,
     commands: found.commands.length, settings: found.settings.length, skills: found.skills.length, archived: found.archived.length, conversations: found.conversations.length,
     docs: found.docs.length, tools: found.tools.length };
@@ -327,11 +339,14 @@ export function GlobalSearch({ snapshot, favorites, start, files, note, availabl
             {t(categoryLabels[value])}{count !== undefined && <span className="global-search-count" title={count === null ? t("Not searched yet: choose this category to search it.") : undefined}>{count ?? "?"}</span>}</button>;
         })}
       </div>}
+      {!!content && shownCategory === "conversations" && <div className="global-search-order-row">{orderSelect}</div>}
       <div ref={list} id="search-results" className="global-search-results" role="listbox" aria-label={t("Results")}>
         {groups.map(group => <div key={group.group} role="group" aria-label={groupLabel(group.group)}>
           <div className="global-search-group" role="presentation"><span>{groupLabel(group.group)}</span>
-            {shownCategory === "all" && group.total > group.results.length && <button type="button" tabIndex={-1} onClick={() => choose(group.group)}>
-              {t("Show all {count}", { count: group.total })}<AppIcon name="chevronRight" size={12} /></button>}</div>
+            <span className="global-search-group-tools">
+              {shownCategory === "all" && group.group === "conversations" && orderSelect}
+              {shownCategory === "all" && group.total > group.results.length && <button type="button" tabIndex={-1} onClick={() => choose(group.group)}>
+                {t("Show all {count}", { count: group.total })}<AppIcon name="chevronRight" size={12} /></button>}</span></div>
           {group.results.map(result => { option++; const at = option;
             return <SearchRow key={result.key} result={result} words={words} id={`search-option-${at}`} selected={at === index} enabled={enabled(result)} reason={reason(result)} locale={locale} now={now}
               onHover={() => { if (at !== index) setActive(at); }} onOpen={() => open(result)} />; })}

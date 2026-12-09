@@ -147,6 +147,16 @@ internal sealed record SearchRanking(double FusionK, int CandidatesPerList, int 
 
     /// <summary>Gets the recent uses at which <see cref="UsageBoost"/> is whole; it grows with their logarithm below.</summary>
     public double UsageSaturation { get; init; } = 16;
+
+    /// <summary>
+    /// Gets the share of its score that a conversation keeps however old it is, for <see cref="SearchOrder.Recent"/>. Scores of
+    /// rank fusion are close together (1 / (k + rank)), so a share this high already moves a very old best match some fifteen places down;
+    /// a lower one (0.6 is forty places) would let age override what matches.
+    /// </summary>
+    public double RecencyFloor { get; init; } = 0.8;
+
+    /// <summary>Gets the days in which half of what is above <see cref="RecencyFloor"/> is lost.</summary>
+    public double RecencyHalfLifeDays { get; init; } = 60;
 }
 
 /// <summary>The queries of the search index: by words, by meaning, and both merged by rank.</summary>
@@ -409,7 +419,12 @@ public sealed class SearchService
                 score *= 1 + ranking.UsageBoost * Math.Min(1, Math.Log2(1 + uses) / Math.Log2(1 + ranking.UsageSaturation));
             }
 
-            if (request.Recent) score /= 1 + Math.Max(0, (now - item.At).TotalDays) / 30;
+            // A conversation keeps a share of its score however old it is, and gains the rest the newer it is.
+            if (request.Order == SearchOrder.Recent && IsConversation(item.Kind))
+            {
+                score *= ranking.RecencyFloor + (1 - ranking.RecencyFloor) * Math.Pow(0.5, Math.Max(0, (now - item.At).TotalDays) / ranking.RecencyHalfLifeDays);
+            }
+
             var (snippet, marks) = fused.Snippet is { } raw ? SearchText.ReadSnippet(raw) : (SearchText.Window(fused.Text ?? "", request.Query), Array.Empty<SearchMark>());
             // A message matches the title of its session too: one whose own text has none of the words is the session's
             // hit, not its own, unless its meaning found it.
@@ -475,12 +490,23 @@ public sealed class SearchService
             result = kept.Take(limit).ToList();
         }
 
+        if (request.Order == SearchOrder.Newest) result = NewestFirst(result);
         return (result, kept.Count > result.Count);
 
         Fused Get(long chunkId)
         {
             if (!chunks.TryGetValue(chunkId, out var fused)) chunks[chunkId] = fused = new Fused { ChunkId = chunkId };
             return fused;
+        }
+
+        static bool IsConversation(SearchKind kind) => kind is SearchKind.Message or SearchKind.Note or SearchKind.Plan or SearchKind.Task;
+
+        // The conversations among the hits chosen, by date, in the places that conversations had: the other hits keep theirs.
+        static List<SearchHit> NewestFirst(IReadOnlyList<SearchHit> hits)
+        {
+            var newest = hits.Where(static hit => IsConversation(hit.Kind)).OrderByDescending(static hit => hit.At).ToList();
+            var next = 0;
+            return [.. hits.Select(hit => IsConversation(hit.Kind) ? newest[next++] : hit)];
         }
 
         static int? Min(int? left, int? right) => left is null ? right : right is null ? left : Math.Min(left.Value, right.Value);
