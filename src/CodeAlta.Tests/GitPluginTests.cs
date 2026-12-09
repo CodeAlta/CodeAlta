@@ -478,11 +478,13 @@ public sealed class GitPluginTests
                         InheritedHandles = [],
                     },
                 };
+                var timeout = TestTime.Seconds(10);
+                var clock = Stopwatch.StartNew();
                 process.Start();
                 string stdout, stderr;
                 try
                 {
-                    (stdout, stderr) = process.ReadAllText(TimeSpan.FromMilliseconds(TestTime.MillisecondsInt(10_000)));
+                    (stdout, stderr) = process.ReadAllText(timeout);
                 }
                 catch (TimeoutException)
                 {
@@ -491,8 +493,16 @@ public sealed class GitPluginTests
                     return false;
                 }
 
+                var remaining = timeout - clock.Elapsed;
+                if (!process.TryWaitForExitStatus(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, out var status))
+                {
+                    TryKill(process);
+                    error = "git timed out.";
+                    return false;
+                }
+
                 error = string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim();
-                return process.WaitForExitStatus().ExitCode == 0;
+                return status.ExitCode == 0;
             }
             catch (Exception ex)
             {

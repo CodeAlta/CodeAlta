@@ -1,7 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Text;
-using Microsoft.Win32.SafeHandles;
 
 namespace CodeAlta.Core.Processes;
 
@@ -57,10 +55,6 @@ public static class ProcessRunner
     // How long the outputs of a command that was ended are still read: a process it left behind may hold them open.
     private static readonly TimeSpan OutputGrace = TimeSpan.FromSeconds(2);
 
-    // The smallest default pipe buffer of the supported systems (Windows). A larger input should be written to a file
-    // given to the command through StandardInputHandle = File.OpenHandle(...).
-    private const int MaxInputBytes = 4096;
-
     /// <summary>Runs a command with nothing on its input and returns the text of its two outputs.</summary>
     /// <param name="startInfo">The program, its arguments, folder, environment and encodings; the overload that takes a reader of the outputs says what is set on it.</param>
     /// <param name="timeout">How long the command and its outputs may take; <see cref="Timeout.InfiniteTimeSpan"/> for no limit.</param>
@@ -102,51 +96,9 @@ public static class ProcessRunner
     /// <returns>How the command ended and what it wrote.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="startInfo"/> is null.</exception>
     /// <exception cref="InvalidOperationException"><paramref name="startInfo"/> names no program.</exception>
-    /// <exception cref="ArgumentException"><paramref name="input"/> is larger than the buffer of a pipe (4 KB).</exception>
     public static ProcessRunResult Run(ProcessStartInfo startInfo, TimeSpan timeout, string? input)
-    {
-        ArgumentNullException.ThrowIfNull(startInfo);
-        startInfo.UseShellExecute = false;
-        startInfo.CreateNoWindow = true;
-        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) startInfo.KillOnParentExit = true;
-        startInfo.RedirectStandardOutput = true;
-        startInfo.RedirectStandardError = true;
-        startInfo.InheritedHandles ??= [];
-        Encoding inputEncoding = startInfo.StandardInputEncoding ?? new UTF8Encoding(false);
-        startInfo.StandardInputEncoding = null;
-
-        SafeFileHandle inputHandle;
-        if (input is null)
-        {
-            inputHandle = File.OpenNullHandle();
-        }
-        else
-        {
-            // The whole input is written before the command starts, so it must fit in the buffer of the pipe: a larger one would block the write forever.
-            byte[] bytes = inputEncoding.GetBytes(input);
-            if (bytes.Length > MaxInputBytes) throw new ArgumentException($"The input is {bytes.Length} bytes; at most {MaxInputBytes} fit in the pipe.", nameof(input));
-            SafeFileHandle.CreateAnonymousPipe(out inputHandle, out SafeFileHandle writePipe);
-            using (FileStream stream = new(writePipe, FileAccess.Write)) stream.Write(bytes);
-        }
-
-        startInfo.StandardInputHandle = inputHandle;
-        try
-        {
-            ProcessTextOutput result;
-            using (inputHandle) result = Process.RunAndCaptureText(startInfo, timeout == Timeout.InfiniteTimeSpan ? null : timeout);
-            return result.ExitStatus.Canceled
-                ? new(ProcessRunStatus.TimedOut, -1, result.StandardOutput, result.StandardError, null)
-                : new(ProcessRunStatus.Exited, result.ExitStatus.ExitCode, result.StandardOutput, result.StandardError, null);
-        }
-        catch (Exception exception) when (exception is Win32Exception or FileNotFoundException or DirectoryNotFoundException)
-        {
-            return new(ProcessRunStatus.NotStarted, -1, string.Empty, string.Empty, exception.Message);
-        }
-        catch (TimeoutException)
-        {
-            return new(ProcessRunStatus.TimedOut, -1, string.Empty, string.Empty, null);
-        }
-    }
+        // Nothing in the run goes back to the context of the caller: waiting here cannot block it.
+        => RunAsync(startInfo, timeout, input, CancellationToken.None).GetAwaiter().GetResult();
 
     /// <summary>Runs a command and returns what <paramref name="read"/> makes of its two outputs.</summary>
     /// <typeparam name="T">What the reader of the outputs gives.</typeparam>
@@ -235,8 +187,7 @@ public static class ProcessRunner
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested && output is not null)
             {
-                process.Kill();
-                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+                await process.KillAsync(OutputGrace).ConfigureAwait(false);
                 ended = true;
                 // What a command wrote before its time ran out still says why; a canceled caller wants nothing of it.
                 readingEnded = true;
@@ -248,8 +199,7 @@ public static class ProcessRunner
             {
                 if (!ended)
                 {
-                    process.Kill();
-                    await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+                    await process.KillAsync(OutputGrace).ConfigureAwait(false);
                 }
 
                 if (output is not null && !readingEnded)

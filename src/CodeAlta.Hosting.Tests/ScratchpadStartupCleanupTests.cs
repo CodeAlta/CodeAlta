@@ -1166,11 +1166,13 @@ public sealed class ScratchpadStartupCleanupTests
     // Runs a tool to its end; returns null when it succeeded, else what it wrote on its error output.
     private static string? RunTool(string tool, params string[] arguments)
     {
+        var timeout = TestTime.Seconds(10);
+        var clock = Stopwatch.StartNew();
         using Process process = Process.Start(new ProcessStartInfo(tool, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, InheritedHandles = [] })!;
         string error;
         try
         {
-            error = process.ReadAllText(TestTime.Seconds(10)).StandardError;
+            error = process.ReadAllText(timeout).StandardError;
         }
         catch (TimeoutException)
         {
@@ -1178,7 +1180,15 @@ public sealed class ScratchpadStartupCleanupTests
             _ = process.WaitForExitStatus();
             throw new AssertFailedException($"{tool} did not end.");
         }
-        ProcessExitStatus status = process.WaitForExitStatus();
+
+        var remaining = timeout - clock.Elapsed;
+        if (!process.TryWaitForExitStatus(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, out ProcessExitStatus? status))
+        {
+            process.Kill(entireProcessTree: true);
+            _ = process.WaitForExitStatus();
+            throw new AssertFailedException($"{tool} did not end.");
+        }
+
         return status.ExitCode == 0 ? null : $"{tool} exited with {status.ExitCode}: {error.Trim()}";
     }
 

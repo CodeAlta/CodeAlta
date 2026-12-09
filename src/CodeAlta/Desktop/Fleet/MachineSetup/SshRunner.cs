@@ -248,8 +248,10 @@ internal sealed class OpenSshRunner : ISshRunner
             }
         }
 
+        var closed = 0;
         void Close()
         {
+            if (Interlocked.Exchange(ref closed, 1) != 0) return;
             child.Kill();
             child.Process.WaitForExitStatus();
             child.Dispose();

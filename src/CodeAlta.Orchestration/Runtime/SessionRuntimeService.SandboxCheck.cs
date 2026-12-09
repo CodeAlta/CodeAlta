@@ -133,7 +133,14 @@ public sealed partial class SessionRuntimeService
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             process.Kill();
-            await process.Completion.ConfigureAwait(false);
+            try
+            {
+                await process.Completion.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+
             return (-1, $"no answer in {SandboxCheckCommandTime.TotalSeconds:0} s");
         }
     }

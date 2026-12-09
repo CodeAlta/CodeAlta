@@ -167,7 +167,7 @@ public sealed partial class ServerSupervisor : IAsyncDisposable
         Process? process = null;
         try
         {
-            if (Process.TryGetProcessById(run.ProcessId, out process)
+            if (run.ProcessId > 0 && Process.TryGetProcessById(run.ProcessId, out process)
                 && Math.Abs(process.StartTime.ToUniversalTime().Ticks - run.StartedTicks) > TimeSpan.FromSeconds(2).Ticks) { process.Dispose(); process = null; }
         }
         catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)

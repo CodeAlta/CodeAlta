@@ -622,6 +622,7 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
 
     private static bool IsRunning(int processId)
     {
+        if (processId <= 0) return false;
         if (processId == Environment.ProcessId) return true;
         if (!Process.TryGetProcessById(processId, out Process? process)) return false;
         try

@@ -14,8 +14,7 @@ public static class ProcessOutput
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public static async Task<string?> ReadAsync(string program, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var start = new ProcessStartInfo(program);
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        var start = new ProcessStartInfo(program, arguments);
         try
         {
             var run = await ProcessRunner.RunAsync(start, timeout, cancellationToken).ConfigureAwait(false);
