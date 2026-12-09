@@ -471,7 +471,9 @@ public sealed class HarnessToolCallBridge
             AgentToolResult result;
             try
             {
-                result = await registered.Handler(invocation, cancellationToken).ConfigureAwait(false);
+                // The arguments of the MCP call are the ones the harness gets the result of. The call it told may hold
+                // other ones, or none: Junie gives no input in its tool call, which the session then records as {}.
+                result = await registered.Handler(invocation with { Arguments = pending.Call.Arguments }, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
