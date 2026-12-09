@@ -374,11 +374,12 @@ internal sealed class AutomationStateStore
     /// Records what an event trigger has seen. Only the latest items are kept by their number: the older ones
     /// are remembered as everything up to the highest of them.
     /// </summary>
-    internal void SetWatermark(string automationId, string triggerKey, AutomationWatermark watermark, bool rememberDroppedHeads = false)
-        => SetWatermark(automationId, triggerKey, watermark, MaximumSeen, MaximumHeads, rememberDroppedHeads);
+    internal void SetWatermark(string automationId, string triggerKey, AutomationWatermark watermark, bool rememberDroppedHeads = false, IReadOnlySet<string>? keepHeads = null)
+        => SetWatermark(automationId, triggerKey, watermark, MaximumSeen, MaximumHeads, rememberDroppedHeads, keepHeads);
 
     /// <summary>Records what a trigger has seen, keeping at most so many items and heads: a trigger of another tool keeps more.</summary>
-    internal void SetWatermark(string automationId, string triggerKey, AutomationWatermark watermark, int maximumSeen, int maximumHeads, bool rememberDroppedHeads = false)
+    internal void SetWatermark(string automationId, string triggerKey, AutomationWatermark watermark, int maximumSeen, int maximumHeads, bool rememberDroppedHeads = false,
+        IReadOnlySet<string>? keepHeads = null)
     {
         ArgumentNullException.ThrowIfNull(watermark);
         lock (_gate)
@@ -397,11 +398,24 @@ internal sealed class AutomationStateStore
 
             if (watermark.Heads.Count > maximumHeads)
             {
-                var old = watermark.Heads.Keys.OrderByDescending(static key => key.Length).ThenByDescending(static key => key, StringComparer.Ordinal)
+                var old = watermark.Heads.Keys
+                    .OrderByDescending(key => keepHeads?.Contains(key) == true ? 1 : 0)
+                    .ThenByDescending(static key => key.Length)
+                    .ThenByDescending(static key => key, StringComparer.Ordinal)
                     .Skip(maximumHeads).ToArray();
                 // Remember that an item whose label state expired may already have fired.
-                if (rememberDroppedHeads && long.TryParse(old[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var highest))
-                    watermark = watermark with { Floor = Math.Max(watermark.Floor, highest) };
+                if (rememberDroppedHeads)
+                {
+                    var highest = watermark.Floor;
+                    foreach (var number in old)
+                    {
+                        if (long.TryParse(number, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value) && value > highest)
+                            highest = value;
+                    }
+
+                    watermark = watermark with { Floor = highest };
+                }
+
                 foreach (var number in old) watermark.Heads.Remove(number);
             }
             _state.Watermarks[automationId + "|" + triggerKey] = watermark;

@@ -1468,6 +1468,35 @@ public sealed class AutomationServiceTests
         fixture.Feed.Issues.Add(recent);
         await fixture.Service.LookAsync(default);
         Assert.AreEqual(1, fixture.Runner.Starts.Count, "An item whose label state expired must not start a duplicate run.");
+
+        // Once the watermark is full of higher numbers, observing an old issue absent on the current page still lets its next label addition fire.
+        var fullHeads = Enumerable.Range(100, 512).ToDictionary(static n => n.ToString(System.Globalization.CultureInfo.InvariantCulture), static _ => "absent", StringComparer.Ordinal);
+        fixture.State.SetWatermark(First, trigger.Key, new AutomationWatermark { Since = Noon, Floor = 99, Heads = fullHeads }, rememberDroppedHeads: true);
+        var older = Item(10, Noon.AddDays(-5)) with { Labels = [] };
+        fixture.Feed.Issues.Clear();
+        fixture.Feed.Issues.Add(older);
+        fixture.Clock.Now = Noon.AddMinutes(10);
+        await fixture.Service.LookAsync(default);
+        Assert.AreEqual(1, fixture.Runner.Starts.Count);
+
+        fixture.Feed.Issues[0] = older with { Labels = ["create-plan"] };
+        fixture.Clock.Now = Noon.AddMinutes(15);
+        await fixture.Service.LookAsync(default);
+        var olderRun = await fixture.Runner.NextAsync();
+        Assert.AreEqual("#10 Title 10", olderRun.Detail, "Current-page absent observation survives capacity eviction.");
+        olderRun.Complete(new(AutomationRun.Completed, null));
+        await fixture.UntilAsync(() => !fixture.Service.IsRunning(First));
+
+        // Large non-ASCII label lists are trimmed to fit MaximumEventJsonLength instead of dropping the structured event.
+        var manyLabels = Enumerable.Range(0, 100).Select(static i => new string('あ', 100) + i).Append("create-plan").ToArray();
+        var hugeEvent = AutomationService.RepositoryEventJson(trigger, GitRepositoryReference.GitHub("org", "repo"),
+            Item(42, Noon) with { Labels = manyLabels }, "create-plan");
+        Assert.IsNotNull(hugeEvent);
+        Assert.IsLessThanOrEqualTo(AutomationService.MaximumEventJsonLength, hugeEvent.Length);
+        using var hugeDoc = System.Text.Json.JsonDocument.Parse(hugeEvent);
+        Assert.AreEqual(42, hugeDoc.RootElement.GetProperty("number").GetInt32());
+        Assert.AreEqual("create-plan", hugeDoc.RootElement.GetProperty("label").GetString());
+        CollectionAssert.Contains(hugeDoc.RootElement.GetProperty("labels").EnumerateArray().Select(static e => e.GetString()).ToArray(), "create-plan");
     }
 
     [TestMethod]

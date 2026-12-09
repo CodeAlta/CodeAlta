@@ -341,7 +341,9 @@ internal sealed partial class AutomationService
             changed = true;
         }
 
-        if (changed) _state.SetWatermark(entry.Id, trigger.Key, next, rememberDroppedHeads: labeled);
+        if (changed)
+            _state.SetWatermark(entry.Id, trigger.Key, next, rememberDroppedHeads: labeled,
+                keepHeads: labeled ? page.Items.Select(Number).ToHashSet(StringComparer.Ordinal) : null);
         return held;
     }
 
@@ -534,12 +536,15 @@ internal sealed partial class AutomationService
         if (AutomationText.Line(item.Author, 80) is { Length: > 0 } author) data["author"] = author;
         data["url"] = AutomationText.Line(item.Url, 500);
         data["labels"] = labels;
+        string? keepLabel = null;
         if (trigger.Event == "labeled" && AutomationText.Line(matchedLabel ?? trigger.Label, AutomationTrigger.MaximumLabelLength) is { Length: > 0 } matched)
+        {
             data["label"] = matched;
+            keepLabel = matched;
+        }
         if (trigger.Kind == AutomationTriggerKind.PullRequest && AutomationText.Line(item.Head, 128) is { Length: > 0 } head)
             data["head"] = head;
-        var text = data.ToJsonString();
-        return text.Length <= MaximumEventJsonLength ? text : null;
+        return BoundedEventJson(data, labels, keepLabel);
     }
 
     /// <summary>
@@ -568,7 +573,21 @@ internal sealed partial class AutomationService
         if (AutomationText.Line(item.Author, 80) is { Length: > 0 } author) data["author"] = author;
         if (AutomationText.Line(item.Url, 500) is { Length: > 0 } url) data["url"] = url;
         data["labels"] = labels;
+        return BoundedEventJson(data, labels);
+    }
+
+    private static string? BoundedEventJson(JsonObject data, JsonArray labels, string? keepLabel = null)
+    {
         var text = data.ToJsonString();
+        while (text.Length > MaximumEventJsonLength && labels.Count > 0)
+        {
+            var drop = labels.Count - 1;
+            if (keepLabel is not null && labels.Count > 1 && string.Equals(labels[drop]?.GetValue<string>(), keepLabel, StringComparison.OrdinalIgnoreCase))
+                drop--;
+            labels.RemoveAt(drop);
+            text = data.ToJsonString();
+        }
+
         return text.Length <= MaximumEventJsonLength ? text : null;
     }
 

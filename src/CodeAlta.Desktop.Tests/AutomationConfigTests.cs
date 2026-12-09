@@ -524,6 +524,10 @@ public sealed class AutomationConfigTests
         Assert.AreEqual(("labeled", "create-plan"), (back.Triggers[0].Event, back.Triggers[0].Label));
         Assert.AreEqual(("labeled", "review", AutomationAuthors.Anyone), (back.Triggers[1].Event, back.Triggers[1].Label, back.Triggers[1].Authors));
         Assert.AreNotEqual(labeled.Fingerprint(), (labeled with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "other" }, labeled.Triggers[1]] }).Fingerprint());
+        // A pipe in a label must not collide with two separate triggers joined in the approval fingerprint.
+        var oneWithPipe = valid with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "foo|issue:opened:anyone" }] };
+        var twoTriggers = valid with { Triggers = [new(AutomationTriggerKind.Issue) { Event = "labeled", Label = "foo" }, new(AutomationTriggerKind.Issue) { Event = "opened", Authors = AutomationAuthors.Anyone }] };
+        Assert.AreNotEqual(oneWithPipe.Fingerprint(), twoTriggers.Fingerprint());
     }
 
     [TestMethod]

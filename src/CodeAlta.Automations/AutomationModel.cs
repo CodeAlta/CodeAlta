@@ -352,7 +352,7 @@ internal sealed record AutomationTrigger(AutomationTriggerKind Kind)
         AutomationTriggerKind.Source => $"source:{Source}:{string.Join(',', On)}\t" + string.Join('\t', Settings.Values
             .Where(static pair => !IsSecretReference(pair.Value)).Select(static pair => pair.Key + "=" + pair.Value)),
         _ => $"{KindName}:{Event}:{(Authors == AutomationAuthors.Anyone ? "anyone" : "trusted")}"
-            + (Label is { } label ? ":" + label.ToLowerInvariant() : string.Empty),
+            + (Label is { } label ? ":" + Uri.EscapeDataString(label.ToLowerInvariant()) : string.Empty),
     };
 
     private static bool IsSecretReference(CodeAlta.Plugins.Abstractions.PluginTriggerValue value)

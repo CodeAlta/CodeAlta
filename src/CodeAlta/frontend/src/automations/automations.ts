@@ -476,9 +476,9 @@ export function isScriptArguments(text: string): boolean {
   }
 }
 
-/** The arguments a script is shown with in a form: the JSON of an object with its required parameters, empty ones. */
+/** The arguments a script is shown with in a form: the JSON of an object with its required parameters, empty ones, omitting the trigger-supplied `event`. */
 export function scriptArgumentsTemplate(parameters: readonly Readonly<{ name: string; type: string | null; required: boolean }>[]): string {
-  const required = parameters.filter(parameter => parameter.required);
+  const required = parameters.filter(parameter => parameter.required && parameter.name !== "event");
   if (required.length === 0) return "";
   const empty = (type: string | null): unknown => type === "string" ? "" : type === "number" || type === "integer" ? 0 : type === "boolean" ? false
     : type === "array" ? [] : type === "object" ? {} : null;

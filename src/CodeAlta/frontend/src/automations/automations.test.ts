@@ -193,6 +193,8 @@ test("an automation that runs a script sends its script and arguments, and no pr
   assert.deepEqual(formOf(item("a", { script: "triage", scriptArguments: '{"days":1}', prompt: "" })).script, "triage");
   assert.equal(filterAutomations([item("a", { script: "triage", prompt: "" })], "triage", "all").length, 1, "A search finds the script.");
   assert.equal(scriptArgumentsTemplate([{ name: "pr", type: "integer", required: true }, { name: "depth", type: "string", required: false }]), '{\n  "pr": 0\n}');
+  assert.equal(scriptArgumentsTemplate([{ name: "workflow", type: "string", required: true }, { name: "event", type: "object", required: true }]), '{\n  "workflow": ""\n}');
+  assert.equal(scriptArgumentsTemplate([{ name: "event", type: "object", required: true }]), "");
   assert.equal(scriptArgumentsTemplate([{ name: "depth", type: "string", required: false }]), "");
 });
 
