@@ -34,6 +34,11 @@ internal sealed partial class CopilotSdkSession(string sessionId, CopilotSdkRunt
     public AgentToolDefinition? ResolveTool(AgentMessagePart.ToolCall call, AgentToolDefinition? registered)
         => _bridge.Resolve(call, registered, "A tool run by GitHub Copilot.", AbortAsync);
     public Task? WhenToolStarts(AgentMessagePart.ToolCall call) => _bridge.WhenStarted(call.CallId);
+    public AgentMessagePart.ToolCall? GetCurrentToolCall(AgentMessagePart.ToolCall call) => _bridge.GetCurrent(call);
+    public IDisposable? SubscribeToolCallUpdates(AgentMessagePart.ToolCall call, Action<AgentMessagePart.ToolCall> onUpdated)
+        => _bridge.SubscribeUpdates(call.CallId, onUpdated);
+    public IDisposable? SubscribeToolCallUpdates(AgentMessagePart.ToolCall call, Action<AgentMessagePart.ToolCall> onUpdated, out AgentMessagePart.ToolCall? current)
+        => _bridge.SubscribeUpdates(call, onUpdated, out current);
 
     public async Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> update, Func<AgentTurnSessionUpdate, CancellationToken, ValueTask> status, CancellationToken cancellationToken)
     {

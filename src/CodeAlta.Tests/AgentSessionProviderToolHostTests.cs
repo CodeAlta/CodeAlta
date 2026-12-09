@@ -368,8 +368,478 @@ public sealed class AgentSessionProviderToolHostTests
         Assert.IsTrue(usage.CurrentTokens is >= 44_000 and < 50_000, $"Expected the count of the provider, got {usage.CurrentTokens}.");
     }
 
+    [TestMethod]
+    public async Task ToolCallUpdatedWhileRunning_UpdatesActivityConversationReplayAndLoadedSkills()
+    {
+        using var directory = TestTempDirectory.Create();
+        var stateRoot = Path.Combine(directory.Path, ".sessions");
+        var realArguments = JsonSerializer.SerializeToElement(new { args = new[] { "skill", "activate", "demo-skill" } });
+        AgentMessagePart.ToolCall? updatedCall = null;
+        Action<AgentMessagePart.ToolCall>? subscriber = null;
+        var skillTranscript =
+            """{"type":"alta.result","version":1,"exitCode":0}""" + "\n" +
+            """{"type":"alta.skill.activated","name":"demo-skill","payload":"<skill_content name=\"demo-skill\">Use demo skill</skill_content>"}""";
+
+        var provider = new ToolHostProvider
+        {
+            Responses =
+            [
+                Call("call-1", "alta", new { }),
+                new AgentMessagePart.Text("done"),
+            ],
+            GetCurrent = (_, call) => updatedCall is not null && call.CallId == "call-1" ? updatedCall : null,
+            SubscribeUpdates = (_, call, onUpdated) =>
+            {
+                if (call.CallId != "call-1") return null;
+                subscriber = onUpdated;
+                return new ActionDisposable(() => subscriber = null);
+            },
+        };
+        var events = new List<AgentEvent>();
+        string sessionId;
+        await using (var runtime = new AgentRuntime(provider.Descriptor.ProviderId, "Fixture", new AgentRuntimeOptions
+        {
+            StateRootPath = stateRoot,
+            Providers = [provider.CreateProviderRegistration()],
+        }))
+        {
+            await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+            {
+                ProviderKey = "tool-host-fixture",
+                WorkingDirectory = directory.Path,
+                Tools =
+                [
+                    new AgentToolDefinition(
+                        new AgentToolSpec("alta", "CodeAlta gateway.", JsonSerializer.SerializeToElement(new { type = "object" })),
+                        (_, _) =>
+                        {
+                            updatedCall = new AgentMessagePart.ToolCall("call-1", "alta", realArguments);
+                            subscriber?.Invoke(updatedCall);
+                            return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text(skillTranscript)]));
+                        }),
+                ],
+                OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+            });
+            sessionId = session.SessionId;
+            session.Subscribe(events.Add);
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("activate"), EnableUserInputTool = false });
+
+            // The live progressed and completed activity events carry the real arguments while keeping ActivityKind
+            // consistent with Requested (ToolCall) so live projections never orphan a non-terminal row.
+            var progressed = events.OfType<AgentActivityEvent>().Single(static e => e.ActivityId == "call-1" && e.Phase == AgentActivityPhase.Progressed);
+            Assert.AreEqual(AgentActivityKind.ToolCall, progressed.Kind);
+            Assert.AreEqual(realArguments.GetRawText(), progressed.Details!.Value.GetProperty("arguments").GetRawText());
+
+            var completed = events.OfType<AgentActivityEvent>().Single(static e => e.ActivityId == "call-1" && e.Phase == AgentActivityPhase.Completed);
+            Assert.AreEqual(AgentActivityKind.ToolCall, completed.Kind);
+            Assert.AreEqual(realArguments.GetRawText(), completed.Details!.Value.GetProperty("arguments").GetRawText());
+
+            var output = events.OfType<AgentContentCompletedEvent>().Single(static e => e.Kind == AgentContentKind.ToolOutput && e.ParentActivityId == "call-1");
+            Assert.AreEqual(realArguments.GetRawText(), output.Details!.Value.GetProperty("arguments").GetRawText());
+
+            // The next turn's conversation already holds the refined arguments instead of {}.
+            var replayedCall = provider.LastRequest!.Conversation
+                .SelectMany(static message => message.Parts)
+                .OfType<AgentMessagePart.ToolCall>()
+                .Single(static part => part.CallId == "call-1");
+            Assert.AreEqual(realArguments.GetRawText(), replayedCall.Arguments.GetRawText());
+
+            // LoadedSkills recorded the activated skill even though the initial tool call had {}.
+            var state = await runtime.SessionStore.GetStateAsync(provider.RuntimeDescriptor.ProtocolFamily, "tool-host-fixture", sessionId);
+            Assert.IsNotNull(state);
+            Assert.IsTrue(state.LoadedSkills.Any(static skill => skill.Name == "demo-skill"), "LoadedSkills must include skills activated after arguments arrive.");
+        }
+
+        // Reloading the session from disk replays local.toolCallUpdate into the conversation.
+        var reloadProvider = new ToolHostProvider { Responses = [new AgentMessagePart.Text("next")] };
+        await using var reloadRuntime = new AgentRuntime(reloadProvider.Descriptor.ProviderId, "Fixture", new AgentRuntimeOptions
+        {
+            StateRootPath = stateRoot,
+            Providers = [reloadProvider.CreateProviderRegistration()],
+        });
+        await using var reloaded = await reloadRuntime.ResumeSessionAsync(sessionId, new AgentSessionResumeOptions
+        {
+            ProviderKey = "tool-host-fixture",
+            WorkingDirectory = directory.Path,
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        await reloaded.SendAsync(new AgentSendOptions { Input = AgentInput.Text("follow up"), EnableUserInputTool = false });
+
+        var reloadedCall = reloadProvider.LastRequest!.Conversation
+            .SelectMany(static message => message.Parts)
+            .OfType<AgentMessagePart.ToolCall>()
+            .Single(static part => part.CallId == "call-1");
+        Assert.AreEqual(realArguments.GetRawText(), reloadedCall.Arguments.GetRawText());
+    }
+
+    [TestMethod]
+    public async Task UnmatchedProviderMcpToolCall_RunsWithActiveRunTools_EmitsOwnerActivity_AndCancelsOnAbort()
+    {
+        using var directory = TestTempDirectory.Create();
+        var sawNestedTools = false;
+        var sawRunTools = false;
+        AgentToolResult? duringRun = null;
+        var helperTool = new AgentToolDefinition(
+            new AgentToolSpec("helper_tool", "Helper tool.", JsonSerializer.SerializeToElement(new { type = "object" })),
+            static (_, _) => Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("helper ok")])));
+        var execTool = new AgentToolDefinition(
+            new AgentToolSpec("exec", "Runs scripts.", JsonSerializer.SerializeToElement(new { type = "object" })),
+            async (invocation, ct) =>
+            {
+                sawNestedTools = invocation.Tools is not null;
+                sawRunTools = invocation.RunTools is not null;
+                var nested = await invocation.Tools!.InvokeAsync(
+                    new AgentNestedToolCall("helper_tool", JsonSerializer.SerializeToElement(new { })),
+                    ct);
+                return new AgentToolResult(nested.Success, nested.Items);
+            });
+
+        ToolHostProvider? provider = null;
+        provider = new ToolHostProvider
+        {
+            Responses =
+            [
+                Call("ext-1", "agent_tool", new { }),
+                new AgentMessagePart.Text("done"),
+            ],
+            OnProviderTool = async _ =>
+            {
+                duringRun = await provider!.Run!.RunUnmatchedToolAsync!(
+                    execTool,
+                    JsonSerializer.SerializeToElement(new { code = "return 1;" }),
+                    CancellationToken.None);
+                return new AgentToolResult(true, [new AgentToolResultItem.Text("ext done")]);
+            },
+        };
+
+        var events = new List<AgentEvent>();
+        await using var session = await provider.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = "tool-host-fixture",
+            WorkingDirectory = directory.Path,
+            Tools = [execTool, helperTool],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        session.Subscribe(events.Add);
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("run"), EnableUserInputTool = false });
+
+        Assert.IsNotNull(duringRun);
+        Assert.IsTrue(duringRun.Success);
+        Assert.IsTrue(sawNestedTools, "Unmatched MCP call during an active run must receive the session's NestedToolInvoker.");
+        Assert.IsTrue(sawRunTools, "Unmatched MCP call during an active run must receive RunTools.");
+
+        // Synthetic parent activity owns the nested helper call without inventing a conversation message.
+        var nestedActivity = events.OfType<AgentActivityEvent>().First(static e => e.Name == "helper_tool");
+        Assert.IsNotNull(nestedActivity.ParentActivityId);
+        Assert.IsTrue(events.OfType<AgentActivityEvent>().Any(e => e.ActivityId == nestedActivity.ParentActivityId && e.Phase == AgentActivityPhase.Started));
+        Assert.IsTrue(events.OfType<AgentActivityEvent>().Any(e => e.ActivityId == nestedActivity.ParentActivityId && e.Phase == AgentActivityPhase.Completed));
+        Assert.IsFalse(provider.LastRequest!.Conversation.SelectMany(static m => m.Parts).OfType<AgentMessagePart.ToolCall>().Any(c => c.CallId == nestedActivity.ParentActivityId));
+
+        // After the run ends, out-of-turn calls receive null so detached handling (and exec's guard) applies.
+        var afterRun = await provider.Run!.RunUnmatchedToolAsync!(
+            execTool,
+            JsonSerializer.SerializeToElement(new { code = "return 2;" }),
+            CancellationToken.None);
+        Assert.IsNull(afterRun);
+
+        // Aborting an active run cancels a blocked unmatched fallback handler even when the MCP token is not cancelled.
+        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handlerCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockingTool = new AgentToolDefinition(
+            new AgentToolSpec("exec", "Blocks.", JsonSerializer.SerializeToElement(new { type = "object" })),
+            async (_, ct) =>
+            {
+                handlerStarted.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    handlerCancelled.TrySetResult();
+                    throw;
+                }
+
+                return new AgentToolResult(true, []);
+            });
+        ToolHostProvider? abortProvider = null;
+        Task<AgentToolResult?>? fallbackTask = null;
+        abortProvider = new ToolHostProvider
+        {
+            Responses = [Call("ext-abort", "agent_tool", new { })],
+            OnProviderToolWithToken = async (_, ct) =>
+            {
+                fallbackTask = abortProvider!.Run!.RunUnmatchedToolAsync!(
+                    blockingTool,
+                    JsonSerializer.SerializeToElement(new { code = "wait" }),
+                    CancellationToken.None);
+                await Task.Delay(Timeout.Infinite, ct);
+                return new AgentToolResult(true, []);
+            },
+        };
+        await using var abortSession = await abortProvider.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = "tool-host-fixture",
+            WorkingDirectory = directory.Path,
+            Tools = [blockingTool],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        var runTask = abortSession.SendAsync(new AgentSendOptions { Input = AgentInput.Text("abort me"), EnableUserInputTool = false });
+        await handlerStarted.Task.WithinAsync(TestTime.Seconds(10));
+        await abortSession.AbortAsync().WithinAsync(TestTime.Seconds(10));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => runTask.WithinAsync(TestTime.Seconds(10)));
+        await handlerCancelled.Task.WithinAsync(TestTime.Seconds(10));
+        var fallbackResult = await fallbackTask!.WithinAsync(TestTime.Seconds(10));
+        Assert.IsNotNull(fallbackResult);
+        Assert.IsFalse(fallbackResult.Success);
+    }
+
+    [TestMethod]
+    public async Task ToolCallUpdatedWithSecret_MasksLiveConversationAndJournal()
+    {
+        using var directory = TestTempDirectory.Create();
+        const string secret = "super-secret-token-987654";
+        var masker = new AgentSecretMasker(() => [secret]);
+        var realArguments = JsonSerializer.SerializeToElement(new { args = new[] { "note", secret } });
+        AgentMessagePart.ToolCall? updatedCall = null;
+        Action<AgentMessagePart.ToolCall>? subscriber = null;
+
+        var provider = new ToolHostProvider
+        {
+            Responses =
+            [
+                Call("call-secret", "alta", new { }),
+                new AgentMessagePart.Text("done"),
+            ],
+            GetCurrent = (_, call) => updatedCall is not null && call.CallId == "call-secret" ? updatedCall : null,
+            SubscribeUpdates = (_, call, onUpdated) =>
+            {
+                if (call.CallId != "call-secret") return null;
+                subscriber = onUpdated;
+                return new ActionDisposable(() => subscriber = null);
+            },
+        };
+
+        var events = new List<AgentEvent>();
+        await using var runtime = new AgentRuntime(provider.Descriptor.ProviderId, "Fixture", new AgentRuntimeOptions
+        {
+            StateRootPath = Path.Combine(directory.Path, ".sessions"),
+            SecretMasker = masker,
+            Providers = [provider.CreateProviderRegistration()],
+        });
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = "tool-host-fixture",
+            WorkingDirectory = directory.Path,
+            Tools =
+            [
+                new AgentToolDefinition(
+                    new AgentToolSpec("alta", "CodeAlta gateway.", JsonSerializer.SerializeToElement(new { type = "object" })),
+                    (_, _) =>
+                    {
+                        updatedCall = new AgentMessagePart.ToolCall("call-secret", "alta", realArguments);
+                        subscriber?.Invoke(updatedCall);
+                        return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("ok")]));
+                    }),
+            ],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        session.Subscribe(events.Add);
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("run"), EnableUserInputTool = false });
+
+        var nextTurnCall = provider.LastRequest!.Conversation
+            .SelectMany(static m => m.Parts)
+            .OfType<AgentMessagePart.ToolCall>()
+            .Single(static c => c.CallId == "call-secret");
+        Assert.IsFalse(nextTurnCall.Arguments.GetRawText().Contains(secret, StringComparison.Ordinal), "Live conversation must mask secrets in late tool arguments.");
+        StringAssert.Contains(nextTurnCall.Arguments.GetRawText(), AgentSecretMasker.Mask);
+
+        var rawUpdate = events.OfType<AgentRawEvent>().Single(static e => e.BackendEventType == "local.toolCallUpdate");
+        Assert.IsFalse(rawUpdate.Raw.GetRawText().Contains(secret, StringComparison.Ordinal), "Journal update event must mask secrets.");
+    }
+
+    [TestMethod]
+    public async Task ToolCallUpdatedThenAborted_ReplaysRefinedArgumentsOnResume()
+    {
+        using var directory = TestTempDirectory.Create();
+        var stateRoot = Path.Combine(directory.Path, ".sessions");
+        var realArguments = JsonSerializer.SerializeToElement(new { args = new[] { "session", "list" } });
+        AgentMessagePart.ToolCall? updatedCall = null;
+        Action<AgentMessagePart.ToolCall>? subscriber = null;
+        var progressedSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var provider = new ToolHostProvider
+        {
+            Responses = [Call("call-abort", "alta", new { })],
+            GetCurrent = (_, call) => updatedCall is not null && call.CallId == "call-abort" ? updatedCall : null,
+            SubscribeUpdates = (_, call, onUpdated) =>
+            {
+                if (call.CallId != "call-abort") return null;
+                subscriber = onUpdated;
+                return new ActionDisposable(() => subscriber = null);
+            },
+        };
+
+        string sessionId;
+        await using (var runtime = new AgentRuntime(provider.Descriptor.ProviderId, "Fixture", new AgentRuntimeOptions
+        {
+            StateRootPath = stateRoot,
+            Providers = [provider.CreateProviderRegistration()],
+        }))
+        {
+            await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+            {
+                ProviderKey = "tool-host-fixture",
+                WorkingDirectory = directory.Path,
+                Tools =
+                [
+                    new AgentToolDefinition(
+                        new AgentToolSpec("alta", "CodeAlta gateway.", JsonSerializer.SerializeToElement(new { type = "object" })),
+                        async (_, ct) =>
+                        {
+                            updatedCall = new AgentMessagePart.ToolCall("call-abort", "alta", realArguments);
+                            subscriber?.Invoke(updatedCall);
+                            await Task.Delay(Timeout.Infinite, ct);
+                            return new AgentToolResult(true, []);
+                        }),
+                ],
+                OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+            });
+            sessionId = session.SessionId;
+            session.Subscribe(evt =>
+            {
+                if (evt is AgentActivityEvent { ActivityId: "call-abort", Phase: AgentActivityPhase.Progressed })
+                {
+                    progressedSeen.TrySetResult();
+                }
+            });
+
+            var run = session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("start"), EnableUserInputTool = false });
+            await progressedSeen.Task.WithinAsync(TestTime.Seconds(10));
+            await session.AbortAsync().WithinAsync(TestTime.Seconds(10));
+            await Assert.ThrowsAsync<OperationCanceledException>(() => run.WithinAsync(TestTime.Seconds(10)));
+        }
+
+        var reloadProvider = new ToolHostProvider { Responses = [new AgentMessagePart.Text("resumed")] };
+        await using var reloadRuntime = new AgentRuntime(reloadProvider.Descriptor.ProviderId, "Fixture", new AgentRuntimeOptions
+        {
+            StateRootPath = stateRoot,
+            Providers = [reloadProvider.CreateProviderRegistration()],
+        });
+        await using var reloaded = await reloadRuntime.ResumeSessionAsync(sessionId, new AgentSessionResumeOptions
+        {
+            ProviderKey = "tool-host-fixture",
+            WorkingDirectory = directory.Path,
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        await reloaded.SendAsync(new AgentSendOptions { Input = AgentInput.Text("continue"), EnableUserInputTool = false });
+
+        var replayedCall = reloadProvider.LastRequest!.Conversation
+            .SelectMany(static m => m.Parts)
+            .OfType<AgentMessagePart.ToolCall>()
+            .Single(static c => c.CallId == "call-abort");
+        Assert.AreEqual(realArguments.GetRawText(), replayedCall.Arguments.GetRawText(), "Interrupted call must still replay its persisted refined arguments.");
+    }
+
+    [TestMethod]
+    public async Task UnmatchedFallback_AbortedBeforeDispatch_DoesNotRunDetached_AndInternalTimeoutEmitsFailedActivity()
+    {
+        using var directory = TestTempDirectory.Create();
+
+        // 1. If a run is aborted before fallback dispatch, RunUnmatchedToolAsync returns an interrupted failure
+        //    (never null, which would let HarnessToolCallBridge fall through and execute the handler detached).
+        var detachedRuns = 0;
+        var safeTool = new AgentToolDefinition(
+            new AgentToolSpec("alta", "Gateway.", JsonSerializer.SerializeToElement(new { type = "object" })),
+            (_, _) =>
+            {
+                detachedRuns++;
+                return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("must not run")]));
+            });
+        var toolStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var abortProvider = new ToolHostProvider
+        {
+            Responses = [Call("ext-wait", "agent_tool", new { })],
+            OnProviderToolWithToken = async (_, ct) =>
+            {
+                toolStarted.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+                return new AgentToolResult(true, []);
+            },
+        };
+        await using (var abortSession = await abortProvider.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = "tool-host-fixture",
+            WorkingDirectory = directory.Path,
+            Tools = [safeTool],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        }))
+        {
+            var run = abortSession.SendAsync(new AgentSendOptions { Input = AgentInput.Text("go"), EnableUserInputTool = false });
+            await toolStarted.Task.WithinAsync(TestTime.Seconds(10));
+            await abortSession.AbortAsync().WithinAsync(TestTime.Seconds(10));
+            await Assert.ThrowsAsync<OperationCanceledException>(() => run.WithinAsync(TestTime.Seconds(10)));
+
+            var bridge = new CodeAlta.Agent.Harness.HarnessToolCallBridge();
+            var result = await bridge.CallFromMcpAsync(
+                new CodeAlta.Agent.Harness.HarnessMcpToolCall("alta", JsonSerializer.SerializeToElement(new { args = new[] { "status" } }), null),
+                name => name == "alta" ? safeTool : null,
+                abortProvider.Descriptor.ProviderId,
+                abortSession.SessionId,
+                abortProvider.Run!.RunUnmatchedToolAsync,
+                CancellationToken.None);
+            Assert.IsFalse(result.Success);
+            Assert.AreEqual(0, detachedRuns, "Aborted run must not fall through to detached tool execution.");
+        }
+
+        // 2. An unmatched tool whose internal timeout throws OperationCanceledException while neither token is cancelled
+        //    must still emit a terminal Failed activity and ToolOutput rather than leaving its synthetic activity open.
+        var timingOutTool = new AgentToolDefinition(
+            new AgentToolSpec("exec", "Times out.", JsonSerializer.SerializeToElement(new { type = "object" })),
+            static (_, _) => Task.FromException<AgentToolResult>(new OperationCanceledException("internal timeout")));
+        ToolHostProvider? timeoutProvider = null;
+        AgentToolResult? timeoutResult = null;
+        timeoutProvider = new ToolHostProvider
+        {
+            Responses = [Call("ext-timeout", "agent_tool", new { }), new AgentMessagePart.Text("done")],
+            OnProviderTool = async _ =>
+            {
+                timeoutResult = await timeoutProvider!.Run!.RunUnmatchedToolAsync!(
+                    timingOutTool,
+                    JsonSerializer.SerializeToElement(new { code = "timeout" }),
+                    CancellationToken.None);
+                return new AgentToolResult(true, [new AgentToolResultItem.Text("ext ok")]);
+            },
+        };
+        var events = new List<AgentEvent>();
+        await using (var timeoutSession = await timeoutProvider.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = "tool-host-fixture",
+            WorkingDirectory = directory.Path,
+            Tools = [timingOutTool],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        }))
+        {
+            timeoutSession.Subscribe(events.Add);
+            await timeoutSession.SendAsync(new AgentSendOptions { Input = AgentInput.Text("go"), EnableUserInputTool = false });
+        }
+
+        Assert.IsNotNull(timeoutResult);
+        Assert.IsFalse(timeoutResult.Success);
+        var syntheticStart = events.OfType<AgentActivityEvent>().Single(static e => e.Name == "exec" && e.Phase == AgentActivityPhase.Started);
+        Assert.IsTrue(events.OfType<AgentActivityEvent>().Any(e => e.ActivityId == syntheticStart.ActivityId && e.Phase == AgentActivityPhase.Failed));
+        Assert.IsTrue(events.OfType<AgentContentCompletedEvent>().Any(e => e.Kind == AgentContentKind.ToolOutput && e.ParentActivityId == syntheticStart.ActivityId));
+    }
+
     private static AgentMessagePart Call(string id, string name, object arguments)
         => new AgentMessagePart.ToolCall(id, name, JsonSerializer.SerializeToElement(arguments));
+
+    private sealed class ActionDisposable(Action onDispose) : IDisposable
+    {
+        public void Dispose() => onDispose();
+    }
 
     // The events of a session, which calls that run at the same time write from several threads.
     private sealed class EventLog
@@ -415,6 +885,8 @@ public sealed class AgentSessionProviderToolHostTests
         public Func<AgentMessagePart.ToolCall, CancellationToken, Task<AgentToolResult>>? OnProviderToolWithToken { get; set; }
         // When the provider starts a call; nothing is said of a call when it is not set.
         public Func<AgentMessagePart.ToolCall, Task?>? Started { get; init; }
+        public Func<string, AgentMessagePart.ToolCall, AgentMessagePart.ToolCall?>? GetCurrent { get; init; }
+        public Func<string, AgentMessagePart.ToolCall, Action<AgentMessagePart.ToolCall>, IDisposable?>? SubscribeUpdates { get; init; }
         public AgentTurnRequest? LastRequest { get; private set; }
         public Func<AgentTurnRequest, AgentSessionUsage?>? Usage { get; init; }
         public AgentCompactionOutcome? Compaction { get; init; }
@@ -468,6 +940,12 @@ public sealed class AgentSessionProviderToolHostTests
         }
 
         public Task? WhenToolStarts(string sessionId, AgentMessagePart.ToolCall toolCall) => Started?.Invoke(toolCall);
+
+        public AgentMessagePart.ToolCall? GetCurrentToolCall(string sessionId, AgentMessagePart.ToolCall toolCall)
+            => GetCurrent?.Invoke(sessionId, toolCall);
+
+        public IDisposable? SubscribeToolCallUpdates(string sessionId, AgentMessagePart.ToolCall toolCall, Action<AgentMessagePart.ToolCall> onUpdated)
+            => SubscribeUpdates?.Invoke(sessionId, toolCall, onUpdated);
 
         public Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)
         {

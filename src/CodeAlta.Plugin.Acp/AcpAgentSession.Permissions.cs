@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeAlta.Acp;
 using CodeAlta.Agent;
+using CodeAlta.Agent.Harness;
 using CodeAlta.Agent.Runtime;
 using XenoAtom.Logging;
 
@@ -67,79 +68,148 @@ internal sealed partial class AcpAgentSession
     // Returns the option the request is answered with, or null to cancel it.
     private async Task<string?> DecideAsync(Connection connection, JsonElement parameters, CancellationToken cancellationToken)
     {
-        AcpJson.TryGetObject(parameters, "toolCall", out var toolCall);
-        // ACP allows session/request_permission to send a minimal ToolCallUpdate (for example only toolCallId);
-        // merge with the cached tool_call state so hooks, permission modes, and approval dialogs see full metadata.
-        toolCall = MergeToolCall(connection, toolCall);
-        if (Standalone)
+        AcpJson.TryGetObject(parameters, "toolCall", out var rawToolCall);
+        var rawCallId = AcpJson.GetString(rawToolCall, "toolCallId");
+
+        // Re-evaluate if permission-relevant cached metadata for this callId mutates while awaiting hooks or approval
+        // (for example a contradictory tool_call_update arriving while a tool hook is pending).
+        for (var attempt = 0; attempt < 8; attempt++)
         {
-            // A turn that belongs to no session runs no tool: even a read the permission modes allow is refused.
-            _logger?.Info($"A tool call of {_options.AgentName} in a turn without tools was refused: {Limit(AcpJson.GetString(toolCall, "title") ?? "a tool")}");
-            return AcpPermissionOptions.Select(parameters, "reject_once", "reject_always");
+            var cachedToolCall = rawCallId is { Length: > 0 } && connection.ToolCalls.TryGetValue(rawCallId, out var cached)
+                ? cached
+                : null;
+            // ACP allows session/request_permission to send a minimal ToolCallUpdate (for example only toolCallId);
+            // merge with the cached tool_call state so hooks, permission modes, and approval dialogs see full metadata.
+            var toolCall = MergeToolCall(connection, rawToolCall);
+            if (Standalone)
+            {
+                // A turn that belongs to no session runs no tool: even a read the permission modes allow is refused.
+                _logger?.Info($"A tool call of {_options.AgentName} in a turn without tools was refused: {Limit(AcpJson.GetString(toolCall, "title") ?? "a tool")}");
+                return AcpPermissionOptions.Select(parameters, "reject_once", "reject_always");
+            }
+
+            var callId = AcpJson.GetString(toolCall, "toolCallId");
+            var kind = AcpJson.GetString(toolCall, "kind");
+
+            string? permissionMode;
+            AgentProviderRunContext? run;
+            CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor? interceptor;
+            lock (_gate)
+            {
+                permissionMode = _permissionMode;
+                run = _run;
+                interceptor = _toolInterceptor;
+            }
+
+            var exposedTools = connection.Endpoint is not null ? ExposedTools : EmptyTools;
+            var autoAllowInvalidated = cachedToolCall?.AutoAllowInvalidated == true;
+            // If the raw permission request explicitly changes the tool name or title, evaluate hooks, mapping, and
+            // approval against the raw request so cached wrapper metadata cannot mask it. (When a prior contradictory
+            // update invalidated auto-allow, CacheToolCall already dropped stale inherited wrapper input while keeping
+            // any new command/input supplied by the update.)
+            var hasConflictingIdentity = HasConflictingExplicitIdentity(rawToolCall, cachedToolCall, toolCall, exposedTools);
+            var evaluationToolCall = hasConflictingIdentity ? rawToolCall : toolCall;
+            var (mappedName, mappedArguments, isCodeAltaTool) = AcpToolCalls.Map(
+                evaluationToolCall,
+                exposedTools,
+                connection.WorkingDirectory);
+
+            // The tool hooks of the session decide before anything else: a call they block is refused, in every mode.
+            if (interceptor is not null && await BlockedByToolHooksAsync(connection, interceptor, evaluationToolCall, mappedName, mappedArguments, callId, cancellationToken).ConfigureAwait(false) is { } blocked)
+            {
+                _logger?.Info($"A tool call of {_options.AgentName} was refused by a tool hook: {Limit(blocked)}");
+                return AcpPermissionOptions.Select(parameters, "reject_once", "reject_always");
+            }
+
+            if (HasPermissionMetadataChanged(connection, callId, cachedToolCall))
+            {
+                continue;
+            }
+
+            // Only auto-allow when the current permission request maps to the exact same live CodeAlta MCP call that
+            // was successfully matched on this session's endpoint; never trust a callId alone across conflicting actions,
+            // changed tool names/titles (in either tool_call_update or request_permission), changed file targets, or
+            // explicit non-matching/malformed input.
+            if (connection.Endpoint is not null && !autoAllowInvalidated && !hasConflictingIdentity && isCodeAltaTool && callId is not null &&
+                _bridge.Find(callId) is { IsCodeAltaTool: true, IsMcpMatched: true, IsCompleted: false } matched &&
+                string.Equals(matched.Name, mappedName, StringComparison.Ordinal) &&
+                PermissionRequestMatchesMcpCall(rawToolCall, cachedToolCall, matched.Name, mappedArguments, matched.Arguments, exposedTools) &&
+                !HasPermissionMetadataChanged(connection, callId, cachedToolCall))
+            {
+                return AcpPermissionOptions.Select(parameters, "allow_once", "allow_always");
+            }
+
+            if (AcpPermissionOptions.AllowsWithoutAsking(permissionMode, kind))
+            {
+                if (HasPermissionMetadataChanged(connection, callId, cachedToolCall))
+                {
+                    continue;
+                }
+
+                return AcpPermissionOptions.Select(parameters, "allow_once", "allow_always");
+            }
+
+            if (run is null)
+            {
+                return AcpPermissionOptions.Select(parameters, "reject_once", "reject_always");
+            }
+
+            if (callId is not null)
+            {
+                _bridge.MarkStarted(callId);
+            }
+
+            var request = CreatePermissionRequest(connection, evaluationToolCall, hasConflictingIdentity ? AcpJson.GetString(rawToolCall, "kind") : kind, callId ?? Guid.NewGuid().ToString("N"), parameters);
+            var decision = await run.OnPermissionRequest(request, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (decision.Kind is AgentPermissionDecisionKind.AllowOnce or AgentPermissionDecisionKind.AllowForSession or AgentPermissionDecisionKind.AllowAlways &&
+                HasPermissionMetadataChanged(connection, callId, cachedToolCall))
+            {
+                continue;
+            }
+
+            return decision.Kind switch
+            {
+                AgentPermissionDecisionKind.AllowOnce => AcpPermissionOptions.Select(parameters, "allow_once", "allow_always"),
+                AgentPermissionDecisionKind.AllowForSession or AgentPermissionDecisionKind.AllowAlways => AcpPermissionOptions.Select(parameters, "allow_always", "allow_once"),
+                AgentPermissionDecisionKind.Cancel => null,
+                _ => AcpPermissionOptions.Select(parameters, "reject_once", "reject_always"),
+            };
         }
 
-        var callId = AcpJson.GetString(toolCall, "toolCallId");
-        var kind = AcpJson.GetString(toolCall, "kind");
+        // Metadata kept mutating across repeated re-evaluations: fail closed by cancelling the stale permission request.
+        return null;
+    }
 
-        string? permissionMode;
-        AgentProviderRunContext? run;
-        CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor? interceptor;
-        lock (_gate)
+    private static bool HasPermissionMetadataChanged(Connection connection, string? callId, CachedToolCall? baseline)
+    {
+        if (callId is not { Length: > 0 })
         {
-            permissionMode = _permissionMode;
-            run = _run;
-            interceptor = _toolInterceptor;
+            return false;
         }
 
-        // The tool hooks of the session decide before anything else: a call they block is refused, in every mode.
-        if (interceptor is not null && await BlockedByToolHooksAsync(connection, interceptor, toolCall, callId, cancellationToken).ConfigureAwait(false) is { } blocked)
+        if (!connection.ToolCalls.TryGetValue(callId, out var current))
         {
-            _logger?.Info($"A tool call of {_options.AgentName} was refused by a tool hook: {Limit(blocked)}");
-            return AcpPermissionOptions.Select(parameters, "reject_once", "reject_always");
+            return false;
         }
 
-        // Only auto-allow when an actual CodeAlta MCP invocation was matched on this session's endpoint;
-        // never grant permission from agent-supplied display names or titles alone.
-        if (connection.Endpoint is not null && kind is null or "other" &&
-            callId is not null && _bridge.Find(callId) is { IsCodeAltaTool: true, IsMcpMatched: true })
-        {
-            return AcpPermissionOptions.Select(parameters, "allow_once", "allow_always");
-        }
-
-        if (AcpPermissionOptions.AllowsWithoutAsking(permissionMode, kind))
-        {
-            return AcpPermissionOptions.Select(parameters, "allow_once", "allow_always");
-        }
-
-        if (run is null)
-        {
-            return AcpPermissionOptions.Select(parameters, "reject_once", "reject_always");
-        }
-
-        if (callId is not null)
-        {
-            _bridge.MarkStarted(callId);
-        }
-
-        var request = CreatePermissionRequest(connection, toolCall, kind, callId ?? Guid.NewGuid().ToString("N"), parameters);
-        var decision = await run.OnPermissionRequest(request, cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        return decision.Kind switch
-        {
-            AgentPermissionDecisionKind.AllowOnce => AcpPermissionOptions.Select(parameters, "allow_once", "allow_always"),
-            AgentPermissionDecisionKind.AllowForSession or AgentPermissionDecisionKind.AllowAlways => AcpPermissionOptions.Select(parameters, "allow_always", "allow_once"),
-            AgentPermissionDecisionKind.Cancel => null,
-            _ => AcpPermissionOptions.Select(parameters, "reject_once", "reject_always"),
-        };
+        return baseline is null ||
+               current.PermissionVersion != baseline.PermissionVersion ||
+               current.AutoAllowInvalidated != baseline.AutoAllowInvalidated;
     }
 
     // The protocol only says that the call is refused: the agent does not read the reason of the hook.
-    private async Task<string?> BlockedByToolHooksAsync(Connection connection, CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor interceptor,
-        JsonElement toolCall, string? callId, CancellationToken cancellationToken)
+    private async Task<string?> BlockedByToolHooksAsync(
+        Connection connection,
+        CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor interceptor,
+        JsonElement toolCall,
+        string name,
+        JsonElement arguments,
+        string? callId,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var (name, arguments, _) = AcpToolCalls.Map(toolCall, connection.Endpoint is not null ? ExposedTools : EmptyTools, connection.WorkingDirectory);
             AcpJson.TryGetObject(toolCall, "rawInput", out var input);
             var call = CodeAlta.Agent.Runtime.Tools.AgentToolHookCall.Create(
                 new AgentToolInvocation(_providerId, _sessionId, callId ?? Guid.NewGuid().ToString("N"), name, arguments),
@@ -156,6 +226,168 @@ internal sealed partial class AcpAgentSession
             _logger?.Warn($"The tool hooks of a call of {_options.AgentName} failed: {ex.Message}");
             return null;
         }
+    }
+
+    // Returns true when a tool_call_update contradicts an already-identified CodeAlta tool call (especially one
+    // already matched on MCP), so a subsequent permission request on that callId can never be auto-approved.
+    private static bool IsContradictoryCodeAltaUpdate(
+        JsonElement update,
+        JsonElement mergedUpdate,
+        CachedToolCall? existingCached,
+        HarnessToolCall existingCall,
+        IReadOnlyDictionary<string, AgentToolDefinition> exposedTools,
+        string workingDirectory)
+    {
+        if (update.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (RawIdentityConflicts(update, existingCached, existingCall.Name, exposedTools))
+        {
+            return true;
+        }
+
+        if (!existingCall.IsMcpMatched)
+        {
+            return false;
+        }
+
+        if (AcpJson.GetString(update, "kind") is { } updateKind && updateKind is not ("other" or "execute"))
+        {
+            return true;
+        }
+
+        if (AcpJson.TryGetArray(update, "locations", out var updateLocations) && updateLocations.GetArrayLength() > 0)
+        {
+            return true;
+        }
+
+        if (HasExplicitRawInput(update))
+        {
+            if (!update.TryGetProperty("rawInput", out var rawInput) || rawInput.ValueKind != JsonValueKind.Object)
+            {
+                return true;
+            }
+
+            var (mappedName, mappedArguments, isCodeAlta) = AcpToolCalls.Map(mergedUpdate, exposedTools, workingDirectory);
+            if (!isCodeAlta ||
+                !string.Equals(mappedName, existingCall.Name, StringComparison.Ordinal) ||
+                !JsonElement.DeepEquals(existingCall.Arguments, mappedArguments))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasExplicitRawInput(JsonElement toolCall)
+        => toolCall.ValueKind == JsonValueKind.Object &&
+           toolCall.TryGetProperty("rawInput", out var rawInput) &&
+           rawInput.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+
+    // Returns true when the raw permission request explicitly supplies a tool name or title that contradicts the
+    // merged CodeAlta tool (for example changing identity on an existing wrapped callId).
+    private static bool HasConflictingExplicitIdentity(
+        JsonElement rawToolCall,
+        CachedToolCall? cachedToolCall,
+        JsonElement mergedToolCall,
+        IReadOnlyDictionary<string, AgentToolDefinition> exposedTools)
+    {
+        if (rawToolCall.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var (mergedName, _, mergedIsCodeAlta) = AcpToolCalls.Map(mergedToolCall, exposedTools, string.Empty);
+        return mergedIsCodeAlta && RawIdentityConflicts(rawToolCall, cachedToolCall, mergedName, exposedTools);
+    }
+
+    private static bool RawIdentityConflicts(
+        JsonElement rawToolCall,
+        CachedToolCall? cachedToolCall,
+        string expectedToolName,
+        IReadOnlyDictionary<string, AgentToolDefinition> exposedTools)
+    {
+        if (AcpJson.GetString(rawToolCall, "name") is { Length: > 0 } rawName &&
+            !AcpToolCalls.MatchesCodeAltaToolName(rawName, expectedToolName, exposedTools) &&
+            !(cachedToolCall?.Name is { Length: > 0 } cachedName && string.Equals(rawName.Trim(), cachedName.Trim(), StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        if (AcpJson.GetString(rawToolCall, "title") is { Length: > 0 } rawTitle &&
+            !AcpToolCalls.MatchesCodeAltaToolName(rawTitle, expectedToolName, exposedTools) &&
+            !(cachedToolCall?.Title is { Length: > 0 } cachedTitle && string.Equals(rawTitle.Trim(), cachedTitle.Trim(), StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    // Validates that the raw (unmerged) permission request does not contradict the live matched MCP call via a
+    // different tool name or title, non-MCP kind, file locations, malformed rawInput, or explicitly different arguments.
+    private static bool PermissionRequestMatchesMcpCall(
+        JsonElement rawToolCall,
+        CachedToolCall? cachedToolCall,
+        string matchedName,
+        JsonElement mappedArguments,
+        JsonElement matchedArguments,
+        IReadOnlyDictionary<string, AgentToolDefinition> exposedTools)
+    {
+        if (rawToolCall.ValueKind != JsonValueKind.Object)
+        {
+            return true;
+        }
+
+        if (RawIdentityConflicts(rawToolCall, cachedToolCall, matchedName, exposedTools))
+        {
+            return false;
+        }
+
+        if (AcpJson.GetString(rawToolCall, "kind") is { } rawKind &&
+            rawKind is not ("other" or "execute"))
+        {
+            return false;
+        }
+
+        if (AcpJson.TryGetArray(rawToolCall, "locations", out var rawLocations) && rawLocations.GetArrayLength() > 0)
+        {
+            return false;
+        }
+
+        if (rawToolCall.TryGetProperty("rawInput", out var rawInput) &&
+            rawInput.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+        {
+            // Explicit rawInput on the permission request must be a valid object matching the live MCP arguments.
+            if (rawInput.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            return JsonElement.DeepEquals(matchedArguments, mappedArguments);
+        }
+
+        // Minimal / ID-only permission request (or Junie omitting rawInput): allow empty cached arguments or exact match.
+        return IsEmptyObject(mappedArguments) || JsonElement.DeepEquals(matchedArguments, mappedArguments);
+    }
+
+    private static bool IsEmptyObject(JsonElement element)
+    {
+        if (element.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            return true;
+        }
+
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        using var enumerator = element.EnumerateObject();
+        return !enumerator.MoveNext();
     }
 
     private AgentPermissionRequest CreatePermissionRequest(Connection connection, JsonElement toolCall, string? kind, string interactionId, JsonElement parameters)

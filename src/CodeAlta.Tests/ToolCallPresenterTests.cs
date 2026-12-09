@@ -1,6 +1,7 @@
 using CodeAlta.Tui.Threading;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Tui.App;
 using CodeAlta.Tui.Models;
@@ -145,6 +146,55 @@ public sealed class ToolCallPresenterTests
             null));
 
         Assert.IsFalse(flow.FollowTail);
+    }
+
+    [TestMethod]
+    public void TryHandleActivity_AuthoritativeUpdateReplacesLongerPlaceholderArgumentsAndClearsObsoleteCommand()
+    {
+        var presenter = CreatePresenter();
+        var timestamp = DateTimeOffset.UtcNow;
+
+        presenter.TryHandleActivity(new AgentActivityEvent(
+            ModelProviderIds.Codex,
+            "session-1",
+            timestamp,
+            null,
+            AgentActivityKind.ToolCall,
+            AgentActivityPhase.Started,
+            "tool-refine",
+            null,
+            "shell",
+            null,
+            JsonSerializer.SerializeToElement(new
+            {
+                toolCallId = "tool-refine",
+                toolName = "shell",
+                arguments = new { command = "placeholder-command-with-very-long-name", title = "A very verbose placeholder description" },
+            })));
+
+        presenter.TryHandleActivity(new AgentActivityEvent(
+            ModelProviderIds.Codex,
+            "session-1",
+            timestamp.AddMilliseconds(10),
+            null,
+            AgentActivityKind.ToolCall,
+            AgentActivityPhase.Completed,
+            "tool-refine",
+            null,
+            "alta",
+            null,
+            JsonSerializer.SerializeToElement(new
+            {
+                toolCallId = "tool-refine",
+                toolName = "alta",
+                arguments = new { args = new[] { "status" } },
+            })));
+
+        var entry = GetToolCallEntry(presenter, "tool-refine");
+        Assert.IsNull(entry.CommandText, "Obsolete command from superseded placeholder must be cleared.");
+        Assert.IsNotNull(entry.ArgumentText);
+        StringAssert.Contains(entry.ArgumentText, "status");
+        Assert.IsFalse(entry.ArgumentText.Contains("placeholder", StringComparison.Ordinal), "Superseded longer placeholder must not be kept.");
     }
 
     private static ToolCallPresenter CreatePresenter(DocumentFlow? flow = null)

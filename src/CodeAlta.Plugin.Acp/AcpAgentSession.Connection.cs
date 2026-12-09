@@ -75,7 +75,9 @@ internal sealed partial class AcpAgentSession
         JsonElement? RawInput,
         JsonElement? Locations,
         JsonElement? Content,
-        JsonElement? RawOutput);
+        JsonElement? RawOutput,
+        bool AutoAllowInvalidated = false,
+        int PermissionVersion = 0);
 
     private const int CompactionSummaryLimit = 4000;
 
@@ -743,11 +745,15 @@ internal sealed partial class AcpAgentSession
             return;
         }
 
-        if (_bridge.Find(callId) is null)
+        if (_bridge.Find(callId) is not null)
         {
-            EndToolCallsLeftBehind();
+            // A repeated tool_call for an already-known ID routes directly through OnToolCallUpdate before any cache
+            // write so a duplicate announcement cannot overwrite cached identity ahead of invalidation checks.
+            OnToolCallUpdate(connection, update);
+            return;
         }
 
+        EndToolCallsLeftBehind();
         CacheToolCall(connection, callId, update);
         var (name, arguments, codeAlta) = AcpToolCalls.Map(update, connection.Endpoint is not null ? ExposedTools : EmptyTools, connection.WorkingDirectory);
         _bridge.Register(callId, name, arguments, codeAlta);
@@ -772,26 +778,31 @@ internal sealed partial class AcpAgentSession
             return;
         }
 
-        CacheToolCall(connection, callId, update);
+        var exposedTools = connection.Endpoint is not null ? ExposedTools : EmptyTools;
+        var existingBeforeUpdate = connection.ToolCalls.TryGetValue(callId, out var prevCached) ? prevCached : null;
+        var merged = MergeToolCall(connection, update);
+        var invalidateAutoAllow = _bridge.Find(callId) is { IsCodeAltaTool: true } existingCall &&
+                                  IsContradictoryCodeAltaUpdate(update, merged, existingBeforeUpdate, existingCall, exposedTools, connection.WorkingDirectory);
+        CacheToolCall(connection, callId, update, invalidateAutoAllow);
+        var (name, arguments, codeAlta) = AcpToolCalls.Map(merged, exposedTools, connection.WorkingDirectory);
+        _bridge.Update(callId, name, arguments, codeAlta);
         switch (AcpJson.GetString(update, "status"))
         {
             case "in_progress":
                 _bridge.MarkStarted(callId);
                 break;
             case "completed":
-                var completed = MergeToolCall(connection, update);
                 connection.ToolCalls.TryRemove(callId, out _);
-                _bridge.Complete(callId, AcpToolCalls.CreateResult(completed, success: true, connection.WorkingDirectory));
+                _bridge.Complete(callId, AcpToolCalls.CreateResult(merged, success: true, connection.WorkingDirectory));
                 break;
             case "failed":
-                var failed = MergeToolCall(connection, update);
                 connection.ToolCalls.TryRemove(callId, out _);
-                _bridge.Complete(callId, AcpToolCalls.CreateResult(failed, success: false, connection.WorkingDirectory));
+                _bridge.Complete(callId, AcpToolCalls.CreateResult(merged, success: false, connection.WorkingDirectory));
                 break;
         }
     }
 
-    private static void CacheToolCall(Connection connection, string callId, JsonElement update)
+    private static void CacheToolCall(Connection connection, string callId, JsonElement update, bool invalidateAutoAllow = false)
     {
         if (update.ValueKind != JsonValueKind.Object)
         {
@@ -800,26 +811,53 @@ internal sealed partial class AcpAgentSession
 
         connection.ToolCalls.AddOrUpdate(
             callId,
-            _ => MergeCached(null, update),
-            (_, existing) => MergeCached(existing, update));
+            _ => MergeCached(null, update, invalidateAutoAllow),
+            (_, existing) => MergeCached(existing, update, invalidateAutoAllow));
 
-        static CachedToolCall MergeCached(CachedToolCall? existing, JsonElement patch)
-            => new(
-                Title: AcpJson.GetString(patch, "title") ?? existing?.Title,
-                Name: AcpJson.GetString(patch, "name") ?? existing?.Name,
-                Kind: AcpJson.GetString(patch, "kind") ?? existing?.Kind,
-                RawInput: patch.TryGetProperty("rawInput", out var rawInput) && rawInput.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
-                    ? rawInput.Clone()
-                    : existing?.RawInput,
-                Locations: AcpJson.TryGetArray(patch, "locations", out var locations)
-                    ? locations.Clone()
-                    : existing?.Locations,
+        static CachedToolCall MergeCached(CachedToolCall? existing, JsonElement patch, bool invalidateAutoAllow)
+        {
+            var nextTitle = AcpJson.GetString(patch, "title") ?? existing?.Title;
+            var nextName = AcpJson.GetString(patch, "name") ?? existing?.Name;
+            var nextKind = AcpJson.GetString(patch, "kind") ?? existing?.Kind;
+            var hasPatchRawInput = patch.TryGetProperty("rawInput", out var rawInput) &&
+                                   rawInput.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+            // When a contradictory update invalidates auto-allow without supplying new rawInput, drop inherited
+            // wrapper input so hooks and approval prompts see the new action; keep any rawInput the new update sent.
+            var nextRawInput = hasPatchRawInput
+                ? rawInput.Clone()
+                : invalidateAutoAllow && existing?.AutoAllowInvalidated != true
+                    ? (JsonElement?)null
+                    : existing?.RawInput;
+            var nextLocations = AcpJson.TryGetArray(patch, "locations", out var locations)
+                ? locations.Clone()
+                : existing?.Locations;
+            var nextAutoAllowInvalidated = (existing?.AutoAllowInvalidated == true) || invalidateAutoAllow;
+            var permissionChanged = existing is not null &&
+                                    (!string.Equals(nextTitle, existing.Title, StringComparison.Ordinal) ||
+                                     !string.Equals(nextName, existing.Name, StringComparison.Ordinal) ||
+                                     !string.Equals(nextKind, existing.Kind, StringComparison.Ordinal) ||
+                                     nextAutoAllowInvalidated != existing.AutoAllowInvalidated ||
+                                     !NullableJsonEquals(nextRawInput, existing.RawInput) ||
+                                     !NullableJsonEquals(nextLocations, existing.Locations));
+            return new(
+                Title: nextTitle,
+                Name: nextName,
+                Kind: nextKind,
+                RawInput: nextRawInput,
+                Locations: nextLocations,
                 Content: AcpJson.TryGetArray(patch, "content", out var content)
                     ? content.Clone()
                     : existing?.Content,
                 RawOutput: patch.TryGetProperty("rawOutput", out var rawOutput) && rawOutput.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
                     ? rawOutput.Clone()
-                    : existing?.RawOutput);
+                    : existing?.RawOutput,
+                AutoAllowInvalidated: nextAutoAllowInvalidated,
+                PermissionVersion: (existing?.PermissionVersion ?? 0) + (permissionChanged ? 1 : 0));
+        }
+
+        static bool NullableJsonEquals(JsonElement? left, JsonElement? right)
+            => left is null && right is null ||
+               left is { } l && right is { } r && JsonElement.DeepEquals(l, r);
     }
 
     private static JsonElement MergeToolCall(Connection connection, JsonElement toolCall)

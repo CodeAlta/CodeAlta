@@ -305,6 +305,15 @@ public sealed record AgentSessionState
 /// <param name="References">The references of the tools, as <see cref="AgentRunTools.KeepLoaded"/> was given them.</param>
 internal sealed record AgentToolLoadRecord(IReadOnlyList<string> References);
 
+/// <summary>
+/// The payload of a <c>local.toolCallUpdate</c> event: the refined name and arguments of an earlier tool call learned
+/// after its assistant message was recorded (for example from a matched MCP invocation or an ACP <c>tool_call_update</c>).
+/// </summary>
+/// <param name="CallId">The identifier of the tool call part to update.</param>
+/// <param name="Name">The refined tool name.</param>
+/// <param name="Arguments">The refined tool arguments.</param>
+internal sealed record AgentToolCallUpdateRecord(string CallId, string Name, JsonElement Arguments);
+
 /// <summary>How a session continues a conversation that a provider keeps on its side.</summary>
 public enum AgentProviderBranchKind
 {

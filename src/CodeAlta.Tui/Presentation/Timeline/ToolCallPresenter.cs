@@ -1,5 +1,6 @@
 using CodeAlta.Tui.Threading;
 using System.Text;
+using System.Text.Json;
 using CodeAlta.Catalog;
 using CodeAlta.Agent;
 using CodeAlta.Tui.App;
@@ -81,8 +82,18 @@ internal sealed class ToolCallPresenter
         entry.DisplayName = ToolCallEventInterpreter.PreferToolDisplayName(entry.DisplayName, ToolCallEventInterpreter.ResolveToolDisplayName(activity), activity);
         entry.ParentToolCallId = PreferLongerText(entry.ParentToolCallId, activity.ParentActivityId);
         entry.StatusMessage = PreferLongerText(entry.StatusMessage, activity.Message);
-        entry.CommandText = PreferLongerText(entry.CommandText, ToolCallEventInterpreter.ResolveToolCommandText(activity));
-        entry.ArgumentText = PreferLongerText(entry.ArgumentText, ToolCallEventInterpreter.ResolveToolArgumentText(activity));
+        var resolvedCommand = ToolCallEventInterpreter.ResolveToolCommandText(activity);
+        var resolvedArguments = ToolCallEventInterpreter.ResolveToolArgumentText(activity);
+        if (HasAuthoritativeArguments(activity.Details))
+        {
+            entry.CommandText = resolvedCommand;
+            entry.ArgumentText = resolvedArguments;
+        }
+        else
+        {
+            entry.CommandText = PreferLongerText(entry.CommandText, resolvedCommand);
+            entry.ArgumentText = PreferLongerText(entry.ArgumentText, resolvedArguments);
+        }
         entry.ArgumentPreview = ToolCallEventInterpreter.BuildToolPreview(entry.ArgumentText);
         entry.Details = activity.Details;
         entry.DiffText = PreferLongerText(entry.DiffText, ToolCallEventInterpreter.ResolveToolDiff(activity.Details));
@@ -549,6 +560,11 @@ internal sealed class ToolCallPresenter
 
     private static string? PreferLongerText(string? existing, string? candidate)
         => string.IsNullOrWhiteSpace(candidate) ? existing : string.IsNullOrWhiteSpace(existing) || candidate.Length >= existing.Length ? candidate : existing;
+
+    private static bool HasAuthoritativeArguments(JsonElement? details)
+        => details is { ValueKind: JsonValueKind.Object } obj &&
+           obj.TryGetProperty("arguments", out var arguments) &&
+           arguments.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
 
     private static void UpdateStatus(ToolCallEntryState entry, ToolCallDisplayStatus status)
     {

@@ -45,9 +45,11 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
     private Connection? _connection;
     private ModelProviderId _providerId;
     private AgentProviderRunContext? _run;
+    private long _runGeneration;
     private string? _permissionMode;
     private AgentToolInterceptor? _toolInterceptor;
     private IReadOnlyDictionary<string, AgentToolDefinition> _exposedTools = new Dictionary<string, AgentToolDefinition>(StringComparer.Ordinal);
+    private bool _toolsChangedPending;
     // Completed when the session gives the next segment, with its tools.
     private TaskCompletionSource _toolsSynced = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? _idle;
@@ -92,13 +94,25 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
         }
     }
 
-    /// <summary>Gives the handlers of a run before its first turn.</summary>
+    /// <summary>Gives the handlers and exposed tools of a run atomically before its first turn.</summary>
     public void AttachRun(AgentProviderRunContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        var exposed = context.Tools is { } tools ? BuildExposedTools(tools) : null;
+        var generation = _bridge.AdvanceGeneration();
         lock (_gate)
         {
             _run = context;
+            _runGeneration = generation;
+            if (exposed is not null)
+            {
+                if (!exposed.Keys.Order(StringComparer.Ordinal).SequenceEqual(_exposedTools.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal))
+                {
+                    _toolsChangedPending = true;
+                }
+
+                _exposedTools = exposed;
+            }
         }
 
         if (_connection is not { TurnActive: true })
@@ -109,9 +123,20 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
     }
 
     public AgentToolDefinition? ResolveTool(AgentMessagePart.ToolCall toolCall, AgentToolDefinition? registered)
-        => _bridge.Resolve(toolCall, registered, $"A tool run by {_options.ProviderName}.", InterruptAsync);
+        => _bridge.Resolve(toolCall, registered, $"A tool run by {_options.ProviderName}.", InterruptAsync, name => ExposedTools.GetValueOrDefault(name));
 
     public Task? WhenToolStarts(AgentMessagePart.ToolCall toolCall) => _bridge.WhenStarted(toolCall.CallId);
+
+    public AgentMessagePart.ToolCall? GetCurrentToolCall(AgentMessagePart.ToolCall toolCall) => _bridge.GetCurrent(toolCall);
+
+    public IDisposable? SubscribeToolCallUpdates(AgentMessagePart.ToolCall toolCall, Action<AgentMessagePart.ToolCall> onUpdated)
+        => _bridge.SubscribeUpdates(toolCall.CallId, onUpdated);
+
+    public IDisposable? SubscribeToolCallUpdates(
+        AgentMessagePart.ToolCall toolCall,
+        Action<AgentMessagePart.ToolCall> onUpdated,
+        out AgentMessagePart.ToolCall? current)
+        => _bridge.SubscribeUpdates(toolCall, onUpdated, out current);
 
     /// <summary>
     /// Returns the next assistant message of Codex for the session: it starts or resumes the app-server and its thread
@@ -489,22 +514,31 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
             : null;
     }
 
-    // Returns whether the tools differ from the ones Codex may have listed: a tool registered during the run (the UI
-    // tools, an MCP server of CodeAlta) or one gone.
-    private bool SetExposedTools(IReadOnlyList<AgentToolDefinition> tools)
+    private static Dictionary<string, AgentToolDefinition> BuildExposedTools(IReadOnlyList<AgentToolDefinition> tools)
     {
         var exposed = new Dictionary<string, AgentToolDefinition>(StringComparer.Ordinal);
         foreach (var (name, definition) in AgentToolBridge.CreateDefinitionMap(tools))
         {
-            if (!CodexCliPrompts.ReplacedTools.Contains(name))
+            if (definition.Spec.Exposure != AgentToolExposure.Scripts && !CodexCliPrompts.ReplacedTools.Contains(name))
             {
                 exposed[name] = definition;
             }
         }
 
+        return exposed;
+    }
+
+    // Returns whether the tools differ from the ones Codex may have listed: a tool registered during the run (the UI
+    // tools, an MCP server of CodeAlta) or one gone.
+    private bool SetExposedTools(IReadOnlyList<AgentToolDefinition> tools)
+    {
+        var exposed = BuildExposedTools(tools);
+
         lock (_gate)
         {
-            var changed = !exposed.Keys.Order(StringComparer.Ordinal).SequenceEqual(_exposedTools.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+            var changed = _toolsChangedPending ||
+                          !exposed.Keys.Order(StringComparer.Ordinal).SequenceEqual(_exposedTools.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+            _toolsChangedPending = false;
             _exposedTools = exposed;
             return changed;
         }
@@ -536,13 +570,56 @@ internal sealed partial class CodexCliSession : IAsyncDisposable
     private async Task<AgentToolResult> CallToolFromMcpAsync(HarnessMcpToolCall call, CancellationToken cancellationToken)
     {
         var synced = Volatile.Read(ref _toolsSynced).Task;
-        var result = await _bridge.CallFromMcpAsync(call, name => ExposedTools.GetValueOrDefault(name), _providerId, _sessionId, cancellationToken).ConfigureAwait(false);
-        try
+        AgentProviderRunContext? run;
+        long arrivalGeneration;
+        lock (_gate)
         {
-            await synced.WaitAsync(ToolsSyncTimeout, cancellationToken).ConfigureAwait(false);
+            run = _run;
+            arrivalGeneration = _runGeneration;
         }
-        catch (TimeoutException)
+
+        AgentToolDefinition? FindToolForGeneration(string name)
         {
+            lock (_gate)
+            {
+                return _runGeneration == arrivalGeneration ? _exposedTools.GetValueOrDefault(name) : null;
+            }
+        }
+
+        var unmatched = false;
+        var result = await _bridge.CallFromMcpAsync(
+                call,
+                FindToolForGeneration,
+                _providerId,
+                _sessionId,
+                async (definition, arguments, token) =>
+                {
+                    unmatched = true;
+                    if (run is null)
+                    {
+                        return null;
+                    }
+
+                    if (run.RunUnmatchedToolAsync is { } fallback)
+                    {
+                        return await fallback(definition, arguments, token).ConfigureAwait(false)
+                               ?? HarnessToolCallBridge.Failure($"Tool '{call.Name}' could not run because the turn ended.");
+                    }
+
+                    return null;
+                },
+                arrivalGeneration,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!unmatched)
+        {
+            try
+            {
+                await synced.WaitAsync(ToolsSyncTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
         }
 
         return result;

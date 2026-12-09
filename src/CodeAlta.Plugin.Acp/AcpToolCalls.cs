@@ -25,7 +25,8 @@ internal static class AcpToolCalls
         var toolName = AcpJson.GetString(update, "name");
         var kind = AcpJson.GetString(update, "kind");
         update.TryGetProperty("rawInput", out var rawInput);
-        if (kind is null or "other" && FindCodeAltaTool(toolName, title, rawInput, codeAltaTools) is { } tool)
+        var hasLocations = AcpJson.TryGetArray(update, "locations", out var locations) && locations.GetArrayLength() > 0;
+        if (FindCodeAltaTool(kind, toolName, title, rawInput, hasLocations, codeAltaTools) is { } tool)
         {
             return (tool.Name, tool.Arguments, true);
         }
@@ -268,21 +269,25 @@ internal static class AcpToolCalls
     }
 
     // The names under which an agent that calls the tools of MCP servers through a tool of its own (Grok Build's
-    // `use_tool`: { tool_name: "codealta__exec", tool_input: { ... } }) gives the tool, its server and its arguments.
+    // `use_tool`: { tool_name: "codealta__exec", tool_input: { ... } }, or Antigravity's `call_mcp_tool`:
+    // { ServerName: "codealta", ToolName: "alta", Arguments: { ... } }) gives the tool, its server and its arguments.
+    // Matched case-insensitively so camelCase, snake_case and PascalCase wrappers all work.
     private static readonly System.Collections.Immutable.ImmutableArray<string> WrappedToolKeys = ["tool", "toolName", "tool_name"];
     private static readonly System.Collections.Immutable.ImmutableArray<string> WrappedServerKeys = ["server", "serverName", "server_name"];
     private static readonly System.Collections.Immutable.ImmutableArray<string> WrappedArgumentKeys = ["arguments", "tool_input", "toolInput", "input"];
 
-    // A call of a tool of the MCP server of CodeAlta: its title names the tool, alone or after the name of the server
-    // ("alta", "codealta/alta", "mcp__codealta__alta", "mcp_codealta_alta"), or a tool of the agent that relays calls
-    // names it in its input.
+    // A call of a tool of the MCP server of CodeAlta: its title or name names the tool, alone or after the name of the
+    // server ("alta", "codealta/alta", "mcp__codealta__alta", "mcp_codealta_alta"), or a tool of the agent that relays
+    // MCP calls names it in its input.
     // A relayed call must be known as the tool of CodeAlta it is: the call the agent then makes on the MCP server is
     // matched to it and runs with the session's run, where a call matched to none runs by itself, without the run's
     // tools (a script of `exec` would have no `tools`).
     private static (string Name, JsonElement Arguments)? FindCodeAltaTool(
+        string? kind,
         string? toolName,
         string? title,
         JsonElement rawInput,
+        bool hasLocations,
         IReadOnlyDictionary<string, AgentToolDefinition> tools)
     {
         if (tools.Count == 0)
@@ -290,20 +295,26 @@ internal static class AcpToolCalls
             return null;
         }
 
-        if (rawInput.ValueKind == JsonValueKind.Object &&
-            FirstString(rawInput, WrappedToolKeys) is { } wrapped &&
-            MatchName(wrapped, tools) is { } wrappedName &&
-            (FirstString(rawInput, WrappedServerKeys) ?? AcpPrompts.McpServerName) == AcpPrompts.McpServerName)
+        var isOtherKind = kind is null or "other";
+        // Only "other" (or omitted) and "execute" without file locations (e.g. Antigravity's call_mcp_tool) can wrap
+        // CodeAlta MCP calls; file-action kinds ("edit", "delete", "move", "read", ...) must never be rewritten as MCP tools.
+        var canWrap = isOtherKind || (string.Equals(kind, "execute", StringComparison.Ordinal) && !hasLocations);
+        if (canWrap && FindWrappedCodeAltaTool(rawInput, tools, requireExplicitServer: !isOtherKind) is { } wrappedTool)
         {
-            return (wrappedName, WrappedArguments(rawInput));
+            return wrappedTool;
         }
 
-        if (toolName is not null && MatchName(toolName.Trim(), tools) is { } matchedName)
+        if (!isOtherKind)
+        {
+            return null;
+        }
+
+        if (toolName is not null && MatchName(toolName.Trim(), tools, out _) is { } matchedName)
         {
             return (matchedName, rawInput.ValueKind == JsonValueKind.Object ? rawInput.Clone() : AcpJson.EmptyObject);
         }
 
-        if (title is null || MatchName(title.Trim(), tools) is not { } name)
+        if (title is null || MatchName(title.Trim(), tools, out _) is not { } name)
         {
             return null;
         }
@@ -311,17 +322,77 @@ internal static class AcpToolCalls
         return (name, rawInput.ValueKind == JsonValueKind.Object ? rawInput.Clone() : AcpJson.EmptyObject);
     }
 
-    private static string? FirstString(JsonElement input, System.Collections.Immutable.ImmutableArray<string> names)
+    private static (string Name, JsonElement Arguments)? FindWrappedCodeAltaTool(
+        JsonElement rawInput,
+        IReadOnlyDictionary<string, AgentToolDefinition> tools,
+        bool requireExplicitServer)
+    {
+        if (rawInput.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        // A shell command carrying a command field is never treated as a relayed CodeAlta MCP tool.
+        if (requireExplicitServer && FindCommand(rawInput) is not null)
+        {
+            return null;
+        }
+
+        if (FirstStringIgnoreCase(rawInput, WrappedToolKeys) is not { } wrapped ||
+            MatchName(wrapped.Trim(), tools, out var wrappedHasServerPrefix) is not { } wrappedName)
+        {
+            return null;
+        }
+
+        var server = FirstStringIgnoreCase(rawInput, WrappedServerKeys);
+        if (server is not null)
+        {
+            if (!string.Equals(server.Trim(), AcpPrompts.McpServerName, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+        }
+        else if (requireExplicitServer && !wrappedHasServerPrefix)
+        {
+            return null;
+        }
+
+        return (wrappedName, WrappedArguments(rawInput));
+    }
+
+    private static string? FirstStringIgnoreCase(JsonElement input, System.Collections.Immutable.ImmutableArray<string> names)
     {
         foreach (var name in names)
         {
-            if (AcpJson.GetString(input, name) is { Length: > 0 } value)
+            if (TryGetPropertyIgnoreCase(input, name, out var value) &&
+                value.ValueKind == JsonValueKind.String &&
+                value.GetString() is { Length: > 0 } text)
             {
-                return value;
+                return text;
             }
         }
 
         return null;
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement input, string name, out JsonElement value)
+    {
+        if (input.TryGetProperty(name, out value))
+        {
+            return true;
+        }
+
+        foreach (var property in input.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
     }
 
     // The arguments of a relayed call: an object, or an object written as a JSON string.
@@ -329,7 +400,7 @@ internal static class AcpToolCalls
     {
         foreach (var name in WrappedArgumentKeys)
         {
-            if (!input.TryGetProperty(name, out var value))
+            if (!TryGetPropertyIgnoreCase(input, name, out var value))
             {
                 continue;
             }
@@ -359,10 +430,15 @@ internal static class AcpToolCalls
         return AcpJson.EmptyObject;
     }
 
-    private static string? MatchName(string text, IReadOnlyDictionary<string, AgentToolDefinition> tools)
+    /// <summary>Returns whether <paramref name="name" /> identifies <paramref name="expectedToolName" /> in <paramref name="tools" />.</summary>
+    public static bool MatchesCodeAltaToolName(string name, string expectedToolName, IReadOnlyDictionary<string, AgentToolDefinition> tools)
+        => string.Equals(MatchName(name.Trim(), tools, out _), expectedToolName, StringComparison.Ordinal);
+
+    private static string? MatchName(string text, IReadOnlyDictionary<string, AgentToolDefinition> tools, out bool hasServerPrefix)
     {
         if (tools.ContainsKey(text))
         {
+            hasServerPrefix = false;
             return text;
         }
 
@@ -372,9 +448,21 @@ internal static class AcpToolCalls
             foreach (var separator in ServerSeparators)
             {
                 var start = prefix + AcpPrompts.McpServerName + separator;
-                if (text.StartsWith(start, StringComparison.OrdinalIgnoreCase) && tools.ContainsKey(text[start.Length..]))
+                if (!text.StartsWith(start, StringComparison.OrdinalIgnoreCase))
                 {
-                    return text[start.Length..];
+                    continue;
+                }
+
+                var remainder = text[start.Length..];
+                if (separator is ":" or "/" or "-")
+                {
+                    remainder = remainder.TrimStart();
+                }
+
+                if (tools.ContainsKey(remainder))
+                {
+                    hasServerPrefix = true;
+                    return remainder;
                 }
             }
         }
@@ -383,9 +471,11 @@ internal static class AcpToolCalls
         var open = text.IndexOf(" (", StringComparison.Ordinal);
         if (open > 0 && text.EndsWith(')') && text.Contains(AcpPrompts.McpServerName, StringComparison.OrdinalIgnoreCase) && tools.ContainsKey(text[..open]))
         {
+            hasServerPrefix = true;
             return text[..open];
         }
 
+        hasServerPrefix = false;
         return null;
     }
 }

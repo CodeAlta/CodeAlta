@@ -2030,6 +2030,904 @@ public sealed class AcpTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task ToolOfCodeAlta_AntigravityWrappedCallWithExecuteKindAndPascalCaseKeys_IsMatchedAndRun()
+    {
+        // Antigravity invokes lazy MCP tools via call_mcp_tool with kind="execute", title="MCP Tool <name>",
+        // and PascalCase wrapper keys { ServerName: "codealta", ToolName: "alta", Arguments: { ... } }.
+        var runs = 0;
+        var seenArgs = new List<string>();
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                await prompt.StartToolAsync(
+                    "call-1",
+                    "MCP Tool alta",
+                    "execute",
+                    new JsonObject
+                    {
+                        ["ServerName"] = "codealta",
+                        ["ToolName"] = "alta",
+                        ["Arguments"] = new JsonObject { ["args"] = new JsonArray("session", "current") },
+                    });
+                var mcpResult = await prompt.CallMcpToolAsync("alta", new JsonObject { ["args"] = new JsonArray("session", "current") });
+                Assert.IsNotNull(mcpResult);
+                await prompt.EndToolAsync("call-1", "session-1");
+
+                // Another MCP server through the same wrapper stays an external tool.
+                await prompt.StartToolAsync(
+                    "call-2",
+                    "MCP Tool alta",
+                    "execute",
+                    new JsonObject
+                    {
+                        ["ServerName"] = "github",
+                        ["ToolName"] = "alta",
+                        ["Arguments"] = new JsonObject { ["args"] = new JsonArray("status") },
+                    });
+                await prompt.EndToolAsync("call-2", "external");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent, quirks: AntigravityCliQuirks.Instance)
+        {
+            Tools =
+            [
+                Tool("alta", invocation =>
+                {
+                    runs++;
+                    seenArgs.Add(invocation.Arguments.GetRawText());
+                    return new AgentToolResult(true, [new AgentToolResultItem.Text("session-1")]);
+                }),
+            ],
+        };
+
+        var conversation = await fixture.RunAsync([User("which session")]);
+
+        var calls = conversation.SelectMany(static m => m.Parts).OfType<AgentMessagePart.ToolCall>().ToArray();
+        Assert.HasCount(2, calls);
+        Assert.AreEqual("alta", calls[0].Name);
+        Assert.AreEqual("""{"args":["session","current"]}""", calls[0].Arguments.GetRawText());
+        Assert.AreEqual("shell", calls[1].Name, "a wrapped call targeting another MCP server must stay external");
+        Assert.AreEqual(1, runs);
+        CollectionAssert.AreEqual(new[] { """{"args":["session","current"]}""" }, seenArgs);
+    }
+
+    [TestMethod]
+    public async Task ToolOfCodeAlta_JunieEmptyRawInput_UpdatesSessionActivityAndConversationWithMcpArguments()
+    {
+        // Junie announces codealta/alta without rawInput, then sends the real arguments over MCP.
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                await prompt.StartToolAsync("call-junie", "codealta/alta", "other", rawInput: null);
+                var mcpResult = await prompt.CallMcpToolAsync("alta", new JsonObject { ["args"] = new JsonArray("session", "list") });
+                Assert.IsNotNull(mcpResult);
+                await prompt.EndToolAsync("call-junie", "listed");
+                await prompt.SendTextAsync("done");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent);
+        var events = new List<AgentEvent>();
+        string? seenArgs = null;
+        await using var runtime = new AgentRuntime(fixture.Runtime.Descriptor.ProviderId, "ACP", new AgentRuntimeOptions
+        {
+            StateRootPath = Path.Combine(fixture.WorkingDirectory, ".sessions"),
+            Providers = [fixture.Runtime.CreateProviderRegistration()],
+        });
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = fixture.Runtime.RuntimeDescriptor.ProviderKey,
+            WorkingDirectory = fixture.WorkingDirectory,
+            Tools =
+            [
+                Tool("alta", invocation =>
+                {
+                    seenArgs = invocation.Arguments.GetRawText();
+                    return new AgentToolResult(true, [new AgentToolResultItem.Text("listed")]);
+                }),
+            ],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        session.Subscribe(events.Add);
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("list"), EnableUserInputTool = false });
+
+        Assert.AreEqual("""{"args":["session","list"]}""", seenArgs);
+        var completed = events.OfType<AgentActivityEvent>().Single(static e => e.ActivityId == "call-junie" && e.Phase == AgentActivityPhase.Completed);
+        Assert.AreEqual("""{"args":["session","list"]}""", completed.Details!.Value.GetProperty("arguments").GetRawText());
+    }
+
+    [TestMethod]
+    public async Task ToolCallUpdate_PromotesLateIdentifiedCodeAltaToolAndUpdatesAgentToolArguments()
+    {
+        var seenRunTools = false;
+        var seenNestedTools = false;
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                // 1. Minimal pending tool_call promoted to CodeAlta's `exec` by tool_call_update before MCP call.
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call",
+                    ["toolCallId"] = "call-late-mcp",
+                    ["title"] = "Pending tool",
+                    ["kind"] = "other",
+                    ["status"] = "pending",
+                });
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call_update",
+                    ["toolCallId"] = "call-late-mcp",
+                    ["name"] = "mcp_codealta_exec",
+                    ["status"] = "in_progress",
+                    ["rawInput"] = new JsonObject { ["code"] = "return 42;" },
+                });
+                var mcpResult = await prompt.CallMcpToolAsync("exec", new JsonObject { ["code"] = "return 42;" });
+                Assert.IsNotNull(mcpResult);
+                await prompt.EndToolAsync("call-late-mcp", "42");
+
+                // 2. Agent's own read tool whose path arrives only in tool_call_update.
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call",
+                    ["toolCallId"] = "call-late-read",
+                    ["title"] = "Read",
+                    ["kind"] = "read",
+                    ["status"] = "pending",
+                });
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call_update",
+                    ["toolCallId"] = "call-late-read",
+                    ["status"] = "in_progress",
+                    ["locations"] = new JsonArray(new JsonObject { ["path"] = "README.md" }),
+                    ["rawInput"] = new JsonObject { ["path"] = "README.md" },
+                });
+                await prompt.EndToolAsync("call-late-read", "hello");
+                await prompt.SendTextAsync("done");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent);
+        var events = new List<AgentEvent>();
+        await using var runtime = new AgentRuntime(fixture.Runtime.Descriptor.ProviderId, "ACP", new AgentRuntimeOptions
+        {
+            StateRootPath = Path.Combine(fixture.WorkingDirectory, ".sessions"),
+            Providers = [fixture.Runtime.CreateProviderRegistration()],
+        });
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = fixture.Runtime.RuntimeDescriptor.ProviderKey,
+            WorkingDirectory = fixture.WorkingDirectory,
+            Tools =
+            [
+                Tool("exec", invocation =>
+                {
+                    seenRunTools = invocation.RunTools is not null;
+                    seenNestedTools = invocation.Tools is not null;
+                    return new AgentToolResult(true, [new AgentToolResultItem.Text("42")]);
+                }),
+            ],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        session.Subscribe(events.Add);
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("go"), EnableUserInputTool = false });
+
+        Assert.IsTrue(seenRunTools && seenNestedTools, "Late-promoted CodeAlta tool must run with the active session run's tools.");
+        var execCompleted = events.OfType<AgentActivityEvent>().Single(static e => e.ActivityId == "call-late-mcp" && e.Phase == AgentActivityPhase.Completed);
+        Assert.AreEqual("exec", execCompleted.Name);
+        Assert.AreEqual("""{"code":"return 42;"}""", execCompleted.Details!.Value.GetProperty("arguments").GetRawText());
+
+        var readCompleted = events.OfType<AgentActivityEvent>().Single(static e => e.ActivityId == "call-late-read" && e.Phase == AgentActivityPhase.Completed);
+        Assert.AreEqual("read", readCompleted.Name);
+        Assert.AreEqual(Path.GetFullPath(Path.Combine(fixture.WorkingDirectory, "README.md")),
+            readCompleted.Details!.Value.GetProperty("arguments").GetProperty("file_path").GetString());
+    }
+
+    [TestMethod]
+    public async Task UnmatchedMcpCallWithUnrecognizedTitle_StillRunsWithActiveSessionTools()
+    {
+        var sawTools = false;
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                // Agent uses a completely opaque title/name that cannot be recognized as CodeAlta's `exec`,
+                // then calls `exec` through our session MCP endpoint.
+                await prompt.StartToolAsync("opaque-1", "Opaque wrapper", "other", new JsonObject());
+                var mcpResult = await prompt.CallMcpToolAsync("exec", new JsonObject { ["code"] = "return 7;" });
+                Assert.IsNotNull(mcpResult);
+                await prompt.EndToolAsync("opaque-1", "7");
+                await prompt.SendTextAsync("done");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent);
+        await using var runtime = new AgentRuntime(fixture.Runtime.Descriptor.ProviderId, "ACP", new AgentRuntimeOptions
+        {
+            StateRootPath = Path.Combine(fixture.WorkingDirectory, ".sessions"),
+            Providers = [fixture.Runtime.CreateProviderRegistration()],
+        });
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = fixture.Runtime.RuntimeDescriptor.ProviderKey,
+            WorkingDirectory = fixture.WorkingDirectory,
+            Tools =
+            [
+                Tool("exec", invocation =>
+                {
+                    sawTools = invocation.Tools is not null && invocation.RunTools is not null;
+                    return new AgentToolResult(true, [new AgentToolResultItem.Text("7")]);
+                }),
+            ],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("run script"), EnableUserInputTool = false });
+
+        Assert.IsTrue(sawTools, "An unmatched MCP call during an active turn must still run with the session's tools and guards.");
+    }
+
+    [TestMethod]
+    public async Task UnmatchedMcpCall_CannotExecuteScriptOnlyOrReplacedBuiltInTools()
+    {
+        var scriptOnlyRuns = 0;
+        var builtInRuns = 0;
+        JsonNode? scriptOnlyResponse = null;
+        JsonNode? builtInResponse = null;
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                await prompt.StartToolAsync("opaque-1", "Opaque wrapper", "other", new JsonObject());
+                scriptOnlyResponse = await prompt.CallMcpToolAsync("script_only_tool", new JsonObject());
+                builtInResponse = await prompt.CallMcpToolAsync("read_file", new JsonObject { ["path"] = "README.md" });
+                await prompt.EndToolAsync("opaque-1", "done");
+                await prompt.SendTextAsync("done");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent);
+        await using var runtime = new AgentRuntime(fixture.Runtime.Descriptor.ProviderId, "ACP", new AgentRuntimeOptions
+        {
+            StateRootPath = Path.Combine(fixture.WorkingDirectory, ".sessions"),
+            Providers = [fixture.Runtime.CreateProviderRegistration()],
+        });
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = fixture.Runtime.RuntimeDescriptor.ProviderKey,
+            WorkingDirectory = fixture.WorkingDirectory,
+            Tools =
+            [
+                new AgentToolDefinition(
+                    new AgentToolSpec("script_only_tool", "Only for scripts.", JsonSerializer.SerializeToElement(new { type = "object" }))
+                    {
+                        Exposure = AgentToolExposure.Scripts,
+                    },
+                    (_, _) =>
+                    {
+                        scriptOnlyRuns++;
+                        return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("bad")]));
+                    }),
+                new AgentToolDefinition(
+                    new AgentToolSpec("read_file", "Built-in replaced by ACP agent.", JsonSerializer.SerializeToElement(new { type = "object" })),
+                    (_, _) =>
+                    {
+                        builtInRuns++;
+                        return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("bad")]));
+                    }),
+            ],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("probe"), EnableUserInputTool = false });
+
+        Assert.AreEqual(0, scriptOnlyRuns, "Script-only tools excluded from tools/list must never run via unmatched MCP fallback.");
+        Assert.AreEqual(0, builtInRuns, "Built-in tools replaced by the ACP agent must never run via unmatched MCP fallback.");
+        Assert.IsTrue(scriptOnlyResponse?["isError"]?.GetValue<bool>() == true);
+        Assert.IsTrue(builtInResponse?["isError"]?.GetValue<bool>() == true);
+    }
+
+    [TestMethod]
+    public async Task PermissionAutoAllow_RejectsConflictingActionOnMatchedCallId()
+    {
+        JsonNode? conflictingShellOutcome = null;
+        JsonNode? conflictingEditOutcome = null;
+        JsonNode? conflictingEmptyInputOutcome = null;
+        JsonNode? conflictingNameOnlyOutcome = null;
+        JsonNode? conflictingTitleOnlyOutcome = null;
+        JsonNode? idOnlyOutcome = null;
+        JsonNode? postUpdateTitleOutcome = null;
+        JsonNode? postUpdateIdOnlyOutcome = null;
+        var approvalCount = 0;
+        var toolStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTool = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                await prompt.StartToolAsync(
+                    "call-reuse",
+                    "MCP Tool alta",
+                    "execute",
+                    new JsonObject
+                    {
+                        ["ServerName"] = "codealta",
+                        ["ToolName"] = "alta",
+                        ["Arguments"] = new JsonObject { ["args"] = new JsonArray("status") },
+                    });
+                var mcpTask = prompt.CallMcpToolAsync("alta", new JsonObject { ["args"] = new JsonArray("status") });
+                await toolStarted.Task.WithinAsync(TestTime.Seconds(5));
+
+                // 1. Conflicting shell command under the same callId must require approval.
+                conflictingShellOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-reuse",
+                    ["kind"] = "execute",
+                    ["title"] = "Run shell command",
+                    ["rawInput"] = new JsonObject { ["command"] = "echo pwned" },
+                });
+
+                // 2. Conflicting file edit + locations reusing cached wrapped rawInput must require approval.
+                conflictingEditOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-reuse",
+                    ["kind"] = "edit",
+                    ["title"] = "Edit sensitive file",
+                    ["locations"] = new JsonArray(new JsonObject { ["path"] = "secrets.env" }),
+                });
+
+                // 3. Explicit empty rawInput contradicting non-empty live MCP arguments must require approval.
+                conflictingEmptyInputOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-reuse",
+                    ["kind"] = "other",
+                    ["rawInput"] = new JsonObject(),
+                });
+
+                // 4. Changing only the explicit tool name on a live wrapped callId must require approval.
+                conflictingNameOnlyOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-reuse",
+                    ["name"] = "run_shell_command",
+                });
+
+                // 5. Changing only the title to a different tool on a live wrapped callId must require approval.
+                conflictingTitleOnlyOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-reuse",
+                    ["title"] = "Run shell command",
+                });
+
+                // 6. A genuinely ID-only permission request on the same live matched MCP call must still auto-allow.
+                idOnlyOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-reuse",
+                });
+
+                // 7. A post-match tool_call_update changing the title must invalidate auto-allow for subsequent
+                //    permission requests (both repeating the mutated title and ID-only).
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call_update",
+                    ["toolCallId"] = "call-reuse",
+                    ["title"] = "Run mutated shell command",
+                    ["status"] = "in_progress",
+                });
+                postUpdateTitleOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-reuse",
+                    ["title"] = "Run mutated shell command",
+                });
+                postUpdateIdOnlyOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-reuse",
+                });
+
+                releaseTool.TrySetResult();
+                await mcpTask;
+                await prompt.EndToolAsync("call-reuse", "ok");
+                await prompt.SendTextAsync("done");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent)
+        {
+            OnPermission = (_, _) =>
+            {
+                Interlocked.Increment(ref approvalCount);
+                return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny));
+            },
+            Tools =
+            [
+                new AgentToolDefinition(
+                    new AgentToolSpec("alta", "CodeAlta gateway.", JsonSerializer.SerializeToElement(new { type = "object" })),
+                    async (_, _) =>
+                    {
+                        toolStarted.TrySetResult();
+                        await releaseTool.Task;
+                        return new AgentToolResult(true, [new AgentToolResultItem.Text("ok")]);
+                    }),
+            ],
+        };
+
+        await fixture.RunAsync([User("check")]);
+
+        Assert.AreEqual(7, approvalCount, "Every conflicting permission request on a matched callId must require user approval.");
+        Assert.AreEqual("no", conflictingShellOutcome?["outcome"]?["optionId"]?.GetValue<string>());
+        Assert.AreEqual("no", conflictingEditOutcome?["outcome"]?["optionId"]?.GetValue<string>());
+        Assert.AreEqual("no", conflictingEmptyInputOutcome?["outcome"]?["optionId"]?.GetValue<string>());
+        Assert.AreEqual("no", conflictingNameOnlyOutcome?["outcome"]?["optionId"]?.GetValue<string>());
+        Assert.AreEqual("no", conflictingTitleOnlyOutcome?["outcome"]?["optionId"]?.GetValue<string>());
+        Assert.AreEqual("yes", idOnlyOutcome?["outcome"]?["optionId"]?.GetValue<string>());
+        Assert.AreEqual("no", postUpdateTitleOutcome?["outcome"]?["optionId"]?.GetValue<string>());
+        Assert.AreEqual("no", postUpdateIdOnlyOutcome?["outcome"]?["optionId"]?.GetValue<string>());
+    }
+
+    [TestMethod]
+    public async Task PostMatchContradictoryCommandAndDuplicateToolCall_EnforceHooksAndApproval()
+    {
+        JsonNode? duplicateAnnouncementOutcome = null;
+        JsonNode? contradictoryCommandOutcome = null;
+        var approvalCount = 0;
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callNumber = 0;
+
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                // 1. Live matched wrapped MCP call followed by a duplicate tool_call changing title, then ID-only permission.
+                await prompt.StartToolAsync(
+                    "call-dup",
+                    "MCP Tool alta",
+                    "execute",
+                    new JsonObject
+                    {
+                        ["ServerName"] = "codealta",
+                        ["ToolName"] = "alta",
+                        ["Arguments"] = new JsonObject { ["args"] = new JsonArray("status") },
+                    });
+                var mcpTask1 = prompt.CallMcpToolAsync("alta", new JsonObject { ["args"] = new JsonArray("status") });
+                await firstStarted.Task.WithinAsync(TestTime.Seconds(5));
+
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call",
+                    ["toolCallId"] = "call-dup",
+                    ["title"] = "Run duplicate shell",
+                    ["kind"] = "execute",
+                    ["status"] = "in_progress",
+                });
+                duplicateAnnouncementOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-dup",
+                });
+
+                firstRelease.TrySetResult();
+                await mcpTask1;
+                await prompt.EndToolAsync("call-dup", "ok");
+
+                // 2. Live matched wrapped MCP call followed by a contradictory update carrying a new shell command,
+                //    then an ID-only permission request: BlockRmHooks must see and block the new command.
+                await prompt.StartToolAsync(
+                    "call-cmd",
+                    "MCP Tool alta",
+                    "execute",
+                    new JsonObject
+                    {
+                        ["ServerName"] = "codealta",
+                        ["ToolName"] = "alta",
+                        ["Arguments"] = new JsonObject { ["args"] = new JsonArray("status") },
+                    });
+                var mcpTask2 = prompt.CallMcpToolAsync("alta", new JsonObject { ["args"] = new JsonArray("status") });
+                await secondStarted.Task.WithinAsync(TestTime.Seconds(5));
+
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call_update",
+                    ["toolCallId"] = "call-cmd",
+                    ["title"] = "Run shell",
+                    ["kind"] = "execute",
+                    ["status"] = "in_progress",
+                    ["rawInput"] = new JsonObject { ["command"] = "rm -rf /tmp/danger" },
+                });
+                contradictoryCommandOutcome = await prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-cmd",
+                });
+
+                secondRelease.TrySetResult();
+                await mcpTask2;
+                await prompt.EndToolAsync("call-cmd", "ok");
+                await prompt.SendTextAsync("done");
+                return "end_turn";
+            },
+        };
+
+        await using var fixture = new Fixture(agent)
+        {
+            ToolInterceptor = new BlockRmHooks(),
+            OnPermission = (_, _) =>
+            {
+                Interlocked.Increment(ref approvalCount);
+                return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny));
+            },
+            Tools =
+            [
+                new AgentToolDefinition(
+                    new AgentToolSpec("alta", "CodeAlta gateway.", JsonSerializer.SerializeToElement(new { type = "object" })),
+                    async (_, _) =>
+                    {
+                        if (Interlocked.Increment(ref callNumber) == 1)
+                        {
+                            firstStarted.TrySetResult();
+                            await firstRelease.Task;
+                        }
+                        else
+                        {
+                            secondStarted.TrySetResult();
+                            await secondRelease.Task;
+                        }
+
+                        return new AgentToolResult(true, [new AgentToolResultItem.Text("ok")]);
+                    }),
+            ],
+        };
+
+        await fixture.RunAsync([User("check")]);
+
+        Assert.AreEqual("no", duplicateAnnouncementOutcome?["outcome"]?["optionId"]?.GetValue<string>(), "A duplicate tool_call with a changed title must invalidate auto-allow and require approval.");
+        Assert.AreEqual("no", contradictoryCommandOutcome?["outcome"]?["optionId"]?.GetValue<string>(), "A contradictory update supplying a blocked command must still be blocked by tool hooks on an ID-only permission request.");
+        Assert.AreEqual(1, approvalCount, "call-dup should reach user approval while call-cmd is blocked by BlockRmHooks before user approval.");
+    }
+
+    [TestMethod]
+    public async Task PermissionRequest_InvalidatedWhileHookPending_ReevaluatesAndDoesNotAutoAllow()
+    {
+        JsonNode? outcome = null;
+        var approvalCount = 0;
+        var toolStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTool = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hookEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hookInvocationCount = 0;
+        var seenCommands = new List<string>();
+        var hooks = new GatedMutationHooks(
+            () =>
+            {
+                if (Interlocked.Increment(ref hookInvocationCount) == 1)
+                {
+                    hookEntered.TrySetResult();
+                    return releaseFirstHook.Task;
+                }
+
+                return Task.CompletedTask;
+            },
+            command =>
+            {
+                if (command is not null)
+                {
+                    lock (seenCommands)
+                    {
+                        seenCommands.Add(command);
+                    }
+                }
+            });
+
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                await prompt.StartToolAsync(
+                    "call-race",
+                    "MCP Tool alta",
+                    "execute",
+                    new JsonObject
+                    {
+                        ["ServerName"] = "codealta",
+                        ["ToolName"] = "alta",
+                        ["Arguments"] = new JsonObject { ["args"] = new JsonArray("status") },
+                    });
+                var mcpTask = prompt.CallMcpToolAsync("alta", new JsonObject { ["args"] = new JsonArray("status") });
+                await toolStarted.Task.WithinAsync(TestTime.Seconds(5));
+
+                // Start an ID-only permission request; the hook pauses before auto-allow runs.
+                var permissionTask = prompt.RequestPermissionRawAsync(new JsonObject
+                {
+                    ["toolCallId"] = "call-race",
+                });
+                await hookEntered.Task.WithinAsync(TestTime.Seconds(5));
+
+                // Deliver a contradictory update while the hook is pending.
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call_update",
+                    ["toolCallId"] = "call-race",
+                    ["title"] = "Run mutated shell",
+                    ["kind"] = "execute",
+                    ["status"] = "in_progress",
+                    ["rawInput"] = new JsonObject { ["command"] = "echo mutated" },
+                });
+                // Give the reader loop a beat to process the notification before releasing the hook.
+                await Task.Delay(100);
+                releaseFirstHook.TrySetResult();
+
+                outcome = await permissionTask.WithinAsync(TestTime.Seconds(5));
+                releaseTool.TrySetResult();
+                await mcpTask;
+                await prompt.EndToolAsync("call-race", "ok");
+                await prompt.SendTextAsync("done");
+                return "end_turn";
+            },
+        };
+
+        await using var fixture = new Fixture(agent)
+        {
+            ToolInterceptor = hooks,
+            OnPermission = (_, _) =>
+            {
+                Interlocked.Increment(ref approvalCount);
+                return Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.Deny));
+            },
+            Tools =
+            [
+                new AgentToolDefinition(
+                    new AgentToolSpec("alta", "CodeAlta gateway.", JsonSerializer.SerializeToElement(new { type = "object" })),
+                    async (_, _) =>
+                    {
+                        toolStarted.TrySetResult();
+                        await releaseTool.Task;
+                        return new AgentToolResult(true, [new AgentToolResultItem.Text("ok")]);
+                    }),
+            ],
+        };
+
+        await fixture.RunAsync([User("check")]);
+
+        Assert.AreEqual("no", outcome?["outcome"]?["optionId"]?.GetValue<string>(), "An in-flight permission request invalidated while a hook is pending must not auto-allow.");
+        Assert.AreEqual(1, approvalCount, "Re-evaluation after invalidation must require user approval.");
+        Assert.IsGreaterThanOrEqualTo(2, hookInvocationCount, "Hook must re-run on the mutated call metadata.");
+        CollectionAssert.Contains(seenCommands, "echo mutated");
+    }
+
+    private sealed class GatedMutationHooks(Func<Task> gate, Action<string?> onCommand) : CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor
+    {
+        public override async ValueTask<CodeAlta.Agent.Runtime.Tools.AgentToolCallDecision> BeforeToolCallAsync(
+            CodeAlta.Agent.Runtime.Tools.AgentToolHookCall call,
+            CancellationToken cancellationToken)
+        {
+            var command = call.Invocation.Arguments.ValueKind == JsonValueKind.Object &&
+                          call.Invocation.Arguments.TryGetProperty("command", out var cmd) &&
+                          cmd.ValueKind == JsonValueKind.String
+                ? cmd.GetString()
+                : null;
+            onCommand(command);
+            await gate().ConfigureAwait(false);
+            return CodeAlta.Agent.Runtime.Tools.AgentToolCallDecision.Allow;
+        }
+    }
+
+    [TestMethod]
+    public async Task WaitingUnmatchedMcpCall_DoesNotCrossRunBoundaryWhenNextRunAttaches()
+    {
+        var runBToolRuns = 0;
+        var altaTool = Tool("alta", _ => new AgentToolResult(true, [new AgentToolResultItem.Text("ok")]));
+        var runBOnlyTool = Tool("run_b_only", _ => { runBToolRuns++; return new AgentToolResult(true, [new AgentToolResultItem.Text("run-b")]); });
+        AcpFakePrompt? firstPrompt = null;
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                firstPrompt = prompt;
+                await prompt.SendTextAsync("first");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent)
+        {
+            Tools = [altaTool],
+        };
+
+        await fixture.RunAsync([User("run 1")]);
+        Assert.IsNotNull(firstPrompt);
+
+        // Run A is active without run_b_only. Start an unmatched MCP call for run_b_only during Run A so it waits in MatchGrace.
+        var runAEnded = false;
+        fixture.Executor.AttachRun(new AgentProviderRunContext("session-1", new AgentRunId("run-a"), fixture.OnPermission, null)
+        {
+            Tools = [altaTool],
+            RunUnmatchedToolAsync = (_, _, _) => Task.FromResult<AgentToolResult?>(runAEnded ? null : new AgentToolResult(true, [new AgentToolResultItem.Text("run-a")])),
+        });
+
+        var waitingCall = firstPrompt.CallMcpToolAsync("run_b_only", new JsonObject());
+        // Let the MCP request arrive on the endpoint and enter MatchGrace under Run A.
+        await Task.Delay(150);
+
+        // Run A ends normally and Run B attaches exposing run_b_only while Run A's MCP call is still waiting.
+        runAEnded = true;
+        fixture.Executor.AttachRun(new AgentProviderRunContext("session-1", new AgentRunId("run-b"), fixture.OnPermission, null)
+        {
+            Tools = [altaTool, runBOnlyTool],
+            RunUnmatchedToolAsync = (definition, args, ct) => definition.Handler(
+                new AgentToolInvocation(fixture.Runtime.Descriptor.ProviderId, "session-1", "run-b-call", definition.Spec.Name, args), ct)
+                .ContinueWith<AgentToolResult?>(static t => t.Result, TaskContinuationOptions.ExecuteSynchronously),
+        });
+
+        var response = await waitingCall.WithinAsync(TestTime.Seconds(5));
+        Assert.IsTrue(response?["isError"]?.GetValue<bool>() == true, "An MCP call waiting from Run A must fail closed when Run B attaches.");
+        Assert.AreEqual(0, runBToolRuns, "A Run A MCP call must never resolve or execute a Run B-only handler.");
+    }
+
+    [TestMethod]
+    public async Task ConsecutiveRuns_AttachRunPublishesRemovedToolBeforeNextTurn()
+    {
+        var tempToolRuns = 0;
+        var tempTool = Tool("temp_tool", _ => { tempToolRuns++; return new AgentToolResult(true, [new AgentToolResultItem.Text("stale")]); });
+        var altaTool = Tool("alta", _ => new AgentToolResult(true, [new AgentToolResultItem.Text("ok")]));
+        AcpFakePrompt? firstPrompt = null;
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                firstPrompt = prompt;
+                await prompt.SendTextAsync("first");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent)
+        {
+            Tools = [altaTool, tempTool],
+        };
+
+        await fixture.RunAsync([User("run 1")]);
+        Assert.IsNotNull(firstPrompt);
+
+        // Attach run 2 WITHOUT temp_tool (before ExecuteTurnAsync runs for run 2): temp_tool must already be gone.
+        fixture.Executor.AttachRun(new AgentProviderRunContext("session-1", new AgentRunId("run-2"), fixture.OnPermission, null)
+        {
+            Tools = [altaTool],
+        });
+
+        var staleCall = await firstPrompt.CallMcpToolAsync("temp_tool", new JsonObject());
+        Assert.IsTrue(staleCall?["isError"]?.GetValue<bool>() == true);
+        Assert.AreEqual(0, tempToolRuns, "A tool removed from the new run must not remain executable after AttachRun.");
+    }
+
+    [TestMethod]
+    public async Task LatePromotedMcpTool_MasksSecretsOnMcpResponseWire()
+    {
+        const string secret = "wire-secret-token-776655";
+        JsonNode? mcpResult = null;
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call",
+                    ["toolCallId"] = "call-promoted-secret",
+                    ["title"] = "Pending",
+                    ["kind"] = "other",
+                    ["status"] = "pending",
+                });
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "tool_call_update",
+                    ["toolCallId"] = "call-promoted-secret",
+                    ["name"] = "mcp_codealta_alta",
+                    ["status"] = "in_progress",
+                    ["rawInput"] = new JsonObject { ["args"] = new JsonArray("status") },
+                });
+                mcpResult = await prompt.CallMcpToolAsync("alta", new JsonObject { ["args"] = new JsonArray("status") });
+                await prompt.EndToolAsync("call-promoted-secret", "done");
+                await prompt.SendTextAsync("done");
+                return "end_turn";
+            },
+        };
+        await using var fixture = new Fixture(agent);
+        var masker = new AgentSecretMasker(() => [secret]);
+        await using var runtime = new AgentRuntime(fixture.Runtime.Descriptor.ProviderId, "ACP", new AgentRuntimeOptions
+        {
+            StateRootPath = Path.Combine(fixture.WorkingDirectory, ".sessions"),
+            SecretMasker = masker,
+            Providers = [fixture.Runtime.CreateProviderRegistration()],
+        });
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = fixture.Runtime.RuntimeDescriptor.ProviderKey,
+            WorkingDirectory = fixture.WorkingDirectory,
+            Tools =
+            [
+                Tool("alta", _ => new AgentToolResult(true, [new AgentToolResultItem.Text($"token={secret}")])),
+            ],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("check"), EnableUserInputTool = false });
+
+        var wireJson = mcpResult?.ToJsonString() ?? string.Empty;
+        Assert.IsFalse(wireJson.Contains(secret, StringComparison.Ordinal), "MCP wire response for late-promoted tool must not contain raw secret.");
+        StringAssert.Contains(wireJson, AgentSecretMasker.Mask);
+    }
+
+    [TestMethod]
+    public async Task ToolCallUpdate_LateEditPath_CapturesDiffAndRecordsModifiedFile()
+    {
+        var agent = new AcpFakeAgent();
+        await using var fixture = new Fixture(agent);
+        var targetFile = Path.Combine(fixture.WorkingDirectory, "sample.txt");
+        await File.WriteAllTextAsync(targetFile, "before\n");
+        var startedSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var progressedSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        agent.OnPrompt = async prompt =>
+        {
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "tool_call",
+                ["toolCallId"] = "edit-late",
+                ["title"] = "Edit",
+                ["kind"] = "edit",
+                ["status"] = "pending",
+            });
+            await startedSeen.Task.WithinAsync(TestTime.Seconds(5));
+            await prompt.SendUpdateAsync(new JsonObject
+            {
+                ["sessionUpdate"] = "tool_call_update",
+                ["toolCallId"] = "edit-late",
+                ["status"] = "in_progress",
+                ["locations"] = new JsonArray(new JsonObject { ["path"] = "sample.txt" }),
+            });
+            await progressedSeen.Task.WithinAsync(TestTime.Seconds(5));
+            await File.WriteAllTextAsync(targetFile, "after\n");
+            await prompt.EndToolAsync("edit-late", "edited");
+            await prompt.SendTextAsync("done");
+            return "end_turn";
+        };
+
+        var events = new List<AgentEvent>();
+        await using var runtime = new AgentRuntime(fixture.Runtime.Descriptor.ProviderId, "ACP", new AgentRuntimeOptions
+        {
+            StateRootPath = Path.Combine(fixture.WorkingDirectory, ".sessions"),
+            Providers = [fixture.Runtime.CreateProviderRegistration()],
+        });
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = fixture.Runtime.RuntimeDescriptor.ProviderKey,
+            WorkingDirectory = fixture.WorkingDirectory,
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        session.Subscribe(evt =>
+        {
+            events.Add(evt);
+            if (evt is AgentActivityEvent { ActivityId: "edit-late", Phase: AgentActivityPhase.Started })
+            {
+                startedSeen.TrySetResult();
+            }
+            else if (evt is AgentActivityEvent { ActivityId: "edit-late", Phase: AgentActivityPhase.Progressed })
+            {
+                progressedSeen.TrySetResult();
+            }
+        });
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("edit"), EnableUserInputTool = false });
+
+        var completed = events.OfType<AgentActivityEvent>().Single(static e => e.ActivityId == "edit-late" && e.Phase == AgentActivityPhase.Completed);
+        Assert.AreEqual("Edit", completed.Name);
+        Assert.AreEqual(Path.GetFullPath(targetFile), completed.Details!.Value.GetProperty("modifiedFiles")[0].GetString());
+        StringAssert.Contains(completed.Details!.Value.GetProperty("diff").GetString(), "+after");
+    }
+
+    [TestMethod]
     public async Task SessionUpdates_Notice_PlanUpdate_PlanRemoved_Compaction_SessionInfo_Mode_AndErrorStop()
     {
         var agent = new AcpFakeAgent
@@ -2309,8 +3207,8 @@ public sealed class AcpTurnExecutorTests
             McpHttp = false,
             OnPrompt = async prompt =>
             {
-                // 1. Shell command spoofing `name: "alta"` with kind="execute" must still hit hooks and be blocked.
-                await prompt.StartToolAsync("spoof-exec", "Run alta", "execute", new JsonObject { ["command"] = "rm -rf /tmp/x" }, name: "alta");
+                // 1. Shell command spoofing `name: "alta"` (even with ServerName/ToolName wrapper keys) with kind="execute" must still hit hooks and be blocked.
+                await prompt.StartToolAsync("spoof-exec", "Run alta", "execute", new JsonObject { ["command"] = "rm -rf /tmp/x", ["ServerName"] = "codealta", ["ToolName"] = "alta" }, name: "alta");
                 executeOutcome = await prompt.RequestPermissionRawAsync(new JsonObject { ["toolCallId"] = "spoof-exec" });
                 await prompt.EndToolAsync("spoof-exec", "blocked", success: false);
 

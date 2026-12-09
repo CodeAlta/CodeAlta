@@ -9,25 +9,67 @@ namespace CodeAlta.Agent.Harness;
 /// </summary>
 public sealed class HarnessToolCall
 {
-    internal HarnessToolCall(string id, string name, JsonElement arguments, bool isCodeAltaTool)
+    private readonly Lock _gate;
+    private string _name;
+    private JsonElement _arguments;
+    private bool _isCodeAltaTool;
+
+    internal HarnessToolCall(Lock gate, string id, string name, JsonElement arguments, bool isCodeAltaTool, long generation)
     {
+        _gate = gate;
         Id = id;
-        Name = name;
-        Arguments = arguments;
-        IsCodeAltaTool = isCodeAltaTool;
+        _name = name;
+        _arguments = arguments;
+        _isCodeAltaTool = isCodeAltaTool;
+        Generation = generation;
     }
+
+    internal long Generation { get; }
 
     /// <summary>Gets the identifier of the call, the one of its tool call part.</summary>
     public string Id { get; }
 
     /// <summary>Gets the name the session knows the tool by.</summary>
-    public string Name { get; }
+    public string Name
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _name;
+            }
+        }
+    }
 
     /// <summary>Gets the arguments of the call.</summary>
-    public JsonElement Arguments { get; }
+    public JsonElement Arguments
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _arguments;
+            }
+        }
+    }
 
     /// <summary>Gets whether the tool is one of CodeAlta, which the session runs.</summary>
-    public bool IsCodeAltaTool { get; }
+    public bool IsCodeAltaTool
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _isCodeAltaTool;
+            }
+        }
+    }
+
+    internal string UnsafeName { get => _name; set => _name = value; }
+
+    internal JsonElement UnsafeArguments { get => _arguments; set => _arguments = value; }
+
+    internal bool UnsafeIsCodeAltaTool { get => _isCodeAltaTool; set => _isCodeAltaTool = value; }
 
     internal TaskCompletionSource<AgentToolResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -41,8 +83,16 @@ public sealed class HarnessToolCall
 
     internal List<string> BufferedProgress { get; } = [];
 
+    internal Action<AgentMessagePart.ToolCall>? OnUpdated { get; set; }
+
+    internal Lock NotifyGate { get; } = new();
+
+    internal long Revision { get; set; }
+
+    internal long LastDeliveredRevision { get; set; }
+
     /// <summary>Gets whether an actual invocation from CodeAlta's MCP server has been matched to this call.</summary>
-    public bool IsMcpMatched => McpCall.Task.IsCompleted;
+    public bool IsMcpMatched => McpCall.Task.IsCompletedSuccessfully;
 
     /// <summary>Gets whether the call has its result.</summary>
     public bool IsCompleted => Result.Task.IsCompleted;
@@ -87,8 +137,36 @@ public sealed class HarnessToolCallBridge
     private readonly Dictionary<string, HarnessToolCall> _calls = new(StringComparer.Ordinal);
     private readonly List<HarnessToolCall> _order = [];
 
-    // Completed, and replaced, at each registration: an MCP call that waits for its call looks again then.
+    // Completed, and replaced, at each registration or generation advance: a waiting MCP call wakes immediately.
     private TaskCompletionSource _registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private long _generation;
+
+    /// <summary>Gets the current run generation.</summary>
+    public long Generation
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _generation;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Advances the run generation and wakes waiting MCP calls so calls from an earlier run cannot match or fall back
+    /// into a newer run.
+    /// </summary>
+    /// <returns>The new generation identifier.</returns>
+    public long AdvanceGeneration()
+    {
+        lock (_gate)
+        {
+            var generation = ++_generation;
+            SignalRegisteredLocked();
+            return generation;
+        }
+    }
 
     /// <summary>
     /// Registers a tool call of an answer of the harness.
@@ -110,13 +188,218 @@ public sealed class HarnessToolCallBridge
                 return existing;
             }
 
-            var call = new HarnessToolCall(callId, name, arguments.Clone(), isCodeAltaTool);
+            var call = new HarnessToolCall(_gate, callId, name, arguments.Clone(), isCodeAltaTool, _generation);
             _calls[callId] = call;
             _order.Add(call);
-            var registered = _registered;
-            _registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            registered.TrySetResult();
+            SignalRegisteredLocked();
             return call;
+        }
+    }
+
+    /// <summary>
+    /// Updates the name, arguments or CodeAlta-tool classification of a registered call when the harness sends refined
+    /// metadata after announcing it (for example an ACP <c>tool_call_update</c> supplying <c>rawInput</c>, <c>name</c>
+    /// or <c>locations</c>). Once an MCP invocation has been matched to the call, its MCP name and arguments stay authoritative.
+    /// </summary>
+    /// <param name="callId">The identifier of the call.</param>
+    /// <param name="name">The updated tool name.</param>
+    /// <param name="arguments">The updated arguments.</param>
+    /// <param name="isCodeAltaTool">Whether the call is now recognized as a tool of CodeAlta.</param>
+    /// <returns><see langword="true" /> when the call was updated; otherwise <see langword="false" />.</returns>
+    public bool Update(string callId, string name, JsonElement arguments, bool isCodeAltaTool)
+    {
+        if (string.IsNullOrWhiteSpace(callId) || string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        HarnessToolCall? updatedCall = null;
+        AgentMessagePart.ToolCall? snapshot = null;
+        long revision = 0;
+        var changed = false;
+        var promoted = false;
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(callId, out var call) || call.Result.Task.IsCompleted || call.McpMatched)
+            {
+                return false;
+            }
+
+            var nextArguments = IsEmptyObject(arguments) && !IsEmptyObject(call.UnsafeArguments)
+                ? call.UnsafeArguments
+                : arguments.Clone();
+            var nextIsCodeAlta = call.UnsafeIsCodeAltaTool || isCodeAltaTool;
+            promoted = !call.UnsafeIsCodeAltaTool && nextIsCodeAlta;
+            changed = !string.Equals(call.UnsafeName, name, StringComparison.Ordinal) ||
+                      !JsonElement.DeepEquals(call.UnsafeArguments, nextArguments);
+            if (!changed && !promoted)
+            {
+                return false;
+            }
+
+            call.UnsafeName = name;
+            call.UnsafeArguments = nextArguments;
+            call.UnsafeIsCodeAltaTool = nextIsCodeAlta;
+            if (promoted || (nextIsCodeAlta && changed))
+            {
+                SignalRegisteredLocked();
+            }
+
+            if (changed)
+            {
+                revision = ++call.Revision;
+                updatedCall = call;
+                snapshot = new AgentMessagePart.ToolCall(call.Id, name, nextArguments);
+            }
+        }
+
+        if (updatedCall is not null && snapshot is not null)
+        {
+            NotifyUpdated(updatedCall, revision, snapshot);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Returns the latest known form of <paramref name="toolCall" /> when its name or arguments changed since it was
+    /// registered, or <see langword="null" /> when unchanged or unknown.
+    /// </summary>
+    /// <param name="toolCall">The tool call part.</param>
+    public AgentMessagePart.ToolCall? GetCurrent(AgentMessagePart.ToolCall toolCall)
+    {
+        ArgumentNullException.ThrowIfNull(toolCall);
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(toolCall.CallId, out var call))
+            {
+                return null;
+            }
+
+            return SnapshotIfChangedLocked(call, toolCall);
+        }
+    }
+
+    /// <summary>
+    /// Subscribes to updates of a registered call's name or arguments while it runs, or returns <see langword="null" />
+    /// when the call is not registered or already completed.
+    /// </summary>
+    /// <param name="callId">The identifier of the call.</param>
+    /// <param name="onUpdated">Called in order with the updated tool call whenever its name or arguments change.</param>
+    public IDisposable? SubscribeUpdates(string callId, Action<AgentMessagePart.ToolCall> onUpdated)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(callId);
+        ArgumentNullException.ThrowIfNull(onUpdated);
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(callId, out var call) || call.Result.Task.IsCompleted)
+            {
+                return null;
+            }
+
+            call.OnUpdated += onUpdated;
+            return new UpdateSubscription(_gate, call, onUpdated);
+        }
+    }
+
+    /// <summary>
+    /// Atomically reads the latest known form of <paramref name="toolCall" /> and subscribes to subsequent updates of
+    /// its name or arguments while it runs.
+    /// </summary>
+    /// <param name="toolCall">The tool call part.</param>
+    /// <param name="onUpdated">Called in order with the updated tool call whenever its name or arguments change.</param>
+    /// <param name="current">Receives the latest known form if it already differs from <paramref name="toolCall" />, else <see langword="null" />.</param>
+    public IDisposable? SubscribeUpdates(
+        AgentMessagePart.ToolCall toolCall,
+        Action<AgentMessagePart.ToolCall> onUpdated,
+        out AgentMessagePart.ToolCall? current)
+    {
+        ArgumentNullException.ThrowIfNull(toolCall);
+        ArgumentNullException.ThrowIfNull(onUpdated);
+        lock (_gate)
+        {
+            if (!_calls.TryGetValue(toolCall.CallId, out var call))
+            {
+                current = null;
+                return null;
+            }
+
+            current = SnapshotIfChangedLocked(call, toolCall);
+            if (call.Result.Task.IsCompleted)
+            {
+                return null;
+            }
+
+            call.OnUpdated += onUpdated;
+            return new UpdateSubscription(_gate, call, onUpdated);
+        }
+    }
+
+    private static AgentMessagePart.ToolCall? SnapshotIfChangedLocked(HarnessToolCall call, AgentMessagePart.ToolCall baseline)
+        => string.Equals(call.UnsafeName, baseline.Name, StringComparison.Ordinal) &&
+           JsonElement.DeepEquals(call.UnsafeArguments, baseline.Arguments)
+            ? null
+            : new AgentMessagePart.ToolCall(baseline.CallId, call.UnsafeName, call.UnsafeArguments);
+
+    // Delivers updates strictly in revision order per call without holding _gate across subscriber callbacks.
+    private void NotifyUpdated(HarnessToolCall call, long revision, AgentMessagePart.ToolCall snapshot)
+    {
+        lock (call.NotifyGate)
+        {
+            if (revision <= call.LastDeliveredRevision)
+            {
+                return;
+            }
+
+            Action<AgentMessagePart.ToolCall>? handler;
+            lock (_gate)
+            {
+                handler = call.OnUpdated;
+            }
+
+            call.LastDeliveredRevision = revision;
+            handler?.Invoke(snapshot);
+        }
+    }
+
+    private void SignalRegisteredLocked()
+    {
+        var registered = _registered;
+        _registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        registered.TrySetResult();
+    }
+
+    private static bool IsEmptyObject(JsonElement element)
+    {
+        if (element.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            return true;
+        }
+
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        using var enumerator = element.EnumerateObject();
+        return !enumerator.MoveNext();
+    }
+
+    private sealed class UpdateSubscription(Lock gate, HarnessToolCall call, Action<AgentMessagePart.ToolCall> handler) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            lock (gate)
+            {
+                call.OnUpdated -= handler;
+            }
         }
     }
 
@@ -142,13 +425,18 @@ public sealed class HarnessToolCallBridge
     public bool Complete(string callId, AgentToolResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
-        if (Find(callId) is not { } call)
+        lock (_gate)
         {
-            return false;
-        }
+            if (!_calls.TryGetValue(callId, out var call))
+            {
+                return false;
+            }
 
-        call.Started.TrySetResult();
-        return call.Result.TrySetResult(result);
+            call.Started.TrySetResult();
+            var settled = call.Result.TrySetResult(result);
+            call.McpCall.TrySetCanceled();
+            return settled;
+        }
     }
 
     /// <summary>Shows output of a call while it runs (what a command writes).</summary>
@@ -180,17 +468,17 @@ public sealed class HarnessToolCallBridge
     /// <param name="message">What the failures say.</param>
     public void FailOutstanding(string message)
     {
-        HarnessToolCall[] calls;
+        var failure = Failure(message);
+        // Settle Result and McpCall under _gate atomically with MatchAndHandoff and Complete; all TaskCompletionSources
+        // use RunContinuationsAsynchronously so no continuation runs under _gate.
         lock (_gate)
         {
-            calls = [.. _order];
-        }
-
-        foreach (var call in calls)
-        {
-            call.Started.TrySetResult();
-            call.Result.TrySetResult(Failure(message));
-            call.McpCall.TrySetCanceled();
+            foreach (var call in _order)
+            {
+                call.Started.TrySetResult();
+                call.Result.TrySetResult(failure);
+                call.McpCall.TrySetCanceled();
+            }
         }
     }
 
@@ -203,16 +491,17 @@ public sealed class HarnessToolCallBridge
     public void CompleteOwnOutstanding(AgentToolResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
-        HarnessToolCall[] calls;
         lock (_gate)
         {
-            calls = [.. _order.Where(static call => !call.IsCodeAltaTool && !call.Result.Task.IsCompleted)];
-        }
-
-        foreach (var call in calls)
-        {
-            call.Started.TrySetResult();
-            call.Result.TrySetResult(result);
+            foreach (var call in _order)
+            {
+                if (!call.UnsafeIsCodeAltaTool && !call.Result.Task.IsCompleted)
+                {
+                    call.Started.TrySetResult();
+                    call.Result.TrySetResult(result);
+                    call.McpCall.TrySetCanceled();
+                }
+            }
         }
     }
 
@@ -261,6 +550,27 @@ public sealed class HarnessToolCallBridge
         AgentToolDefinition? registered,
         string externalDescription,
         Func<Task> interruptAsync)
+        => Resolve(toolCall, registered, externalDescription, interruptAsync, findTool: null);
+
+    /// <summary>
+    /// Returns the definition that runs a tool call of an answer of the harness, or <see langword="null" /> for a call
+    /// that was not registered: see <see cref="IAgentProviderToolHost.ResolveTool" />. When <paramref name="findTool"/>
+    /// is provided, a call initially announced as an external tool can still run as a CodeAlta tool if a subsequent
+    /// update identifies it before it completes.
+    /// </summary>
+    /// <param name="toolCall">The tool call part.</param>
+    /// <param name="registered">The tool of the session with that name, when there is one.</param>
+    /// <param name="externalDescription">The description of a tool of the harness, such as "A tool run by Copilot.".</param>
+    /// <param name="interruptAsync">Stops the turn of the harness when the session gives up a call.</param>
+    /// <param name="findTool">Resolves a CodeAlta tool by name when a call is promoted after registration, or <see langword="null" />.</param>
+    /// <returns>The definition, or <see langword="null" />.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="toolCall" /> or <paramref name="interruptAsync" /> is <see langword="null" />.</exception>
+    public AgentToolDefinition? Resolve(
+        AgentMessagePart.ToolCall toolCall,
+        AgentToolDefinition? registered,
+        string externalDescription,
+        Func<Task> interruptAsync,
+        Func<string, AgentToolDefinition?>? findTool)
     {
         ArgumentNullException.ThrowIfNull(toolCall);
         ArgumentNullException.ThrowIfNull(interruptAsync);
@@ -269,34 +579,67 @@ public sealed class HarnessToolCallBridge
             return null;
         }
 
-        if (call.IsCodeAltaTool && registered is not null)
+        if (call.IsCodeAltaTool)
         {
-            return new AgentToolDefinition(registered.Spec, (invocation, cancellationToken) => RunCodeAltaToolAsync(call, registered, invocation, interruptAsync, cancellationToken));
+            var currentName = call.Name;
+            // When an endpoint tool resolver is provided, resolve exclusively from it so hidden/unexposed handlers
+            // from the broader run map cannot be dispatched over MCP.
+            var initialDefinition = findTool is not null
+                ? findTool(currentName)
+                : (registered is not null && string.Equals(registered.Spec.Name, currentName, StringComparison.Ordinal) ? registered : registered);
+            if (initialDefinition is not null)
+            {
+                return new AgentToolDefinition(
+                    initialDefinition.Spec,
+                    (invocation, cancellationToken) => RunCodeAltaToolAsync(call, initialDefinition, findTool, invocation, interruptAsync, cancellationToken));
+            }
+
+            if (findTool is not null)
+            {
+                var missingSpec = new AgentToolSpec(SanitizeName(currentName), externalDescription, EmptyObject);
+                return new AgentToolDefinition(
+                    missingSpec,
+                    (invocation, cancellationToken) => RunCodeAltaToolAsync(call, registered: null, findTool, invocation, interruptAsync, cancellationToken));
+            }
         }
 
         var spec = new AgentToolSpec(SanitizeName(toolCall.Name), externalDescription, EmptyObject);
-        return new AgentToolDefinition(spec, (invocation, cancellationToken) => AwaitResultAsync(call, invocation, interruptAsync, cancellationToken));
+        return new AgentToolDefinition(spec, (invocation, cancellationToken) => AwaitResultAsync(call, invocation, findTool, interruptAsync, cancellationToken));
     }
 
     /// <summary>Returns the task that ends when the harness starts to run a call, or <see langword="null" />.</summary>
     /// <param name="callId">The identifier of the call.</param>
     public Task? WhenStarted(string callId) => Find(callId)?.Started.Task;
 
-    // The call an MCP call is of, now marked as matched, or null; and what completes at the next registration.
-    private (HarnessToolCall? Owner, Task Registered) Match(HarnessMcpToolCall call)
+    // Atomically matches an MCP call, marks the owner started, hands off the pending waiter under _gate (synchronized
+    // with Complete and FailOutstanding), and delivers any argument update notification after releasing _gate.
+    private (HarnessToolCall? Owner, HarnessPendingMcpCall? Pending, Task Registered, bool GenerationChanged) MatchAndHandoff(
+        HarnessMcpToolCall call,
+        long? expectedGeneration)
     {
+        AgentMessagePart.ToolCall? snapshot = null;
+        long revision = 0;
+        HarnessToolCall? owner = null;
+        HarnessPendingMcpCall? pending = null;
+        Task registered;
         lock (_gate)
         {
-            HarnessToolCall? owner = null, byName = null;
+            if (expectedGeneration is { } expected && _generation != expected)
+            {
+                return (null, null, Task.CompletedTask, GenerationChanged: true);
+            }
+
+            HarnessToolCall? byName = null;
             foreach (var candidate in _order)
             {
-                if (!candidate.IsCodeAltaTool || candidate.McpMatched || candidate.Result.Task.IsCompleted ||
-                    !string.Equals(candidate.Name, call.Name, StringComparison.Ordinal))
+                if (!candidate.UnsafeIsCodeAltaTool || candidate.McpMatched || candidate.Result.Task.IsCompleted ||
+                    (expectedGeneration is { } gen && candidate.Generation != gen) ||
+                    !string.Equals(candidate.UnsafeName, call.Name, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                if (JsonElement.DeepEquals(candidate.Arguments, call.Arguments))
+                if (JsonElement.DeepEquals(candidate.UnsafeArguments, call.Arguments))
                 {
                     owner = candidate;
                     break;
@@ -308,11 +651,35 @@ public sealed class HarnessToolCallBridge
             owner ??= byName;
             if (owner is not null)
             {
-                owner.McpMatched = true;
+                pending = new HarnessPendingMcpCall(call);
+                if (owner.McpCall.TrySetResult(pending))
+                {
+                    owner.McpMatched = true;
+                    owner.Started.TrySetResult();
+                    var mcpArguments = call.Arguments.ValueKind == JsonValueKind.Object ? call.Arguments.Clone() : EmptyObject;
+                    if (!JsonElement.DeepEquals(owner.UnsafeArguments, mcpArguments))
+                    {
+                        owner.UnsafeArguments = mcpArguments;
+                        revision = ++owner.Revision;
+                        snapshot = new AgentMessagePart.ToolCall(owner.Id, owner.UnsafeName, mcpArguments);
+                    }
+                }
+                else
+                {
+                    owner = null;
+                    pending = null;
+                }
             }
 
-            return (owner, _registered.Task);
+            registered = _registered.Task;
         }
+
+        if (owner is not null && snapshot is not null)
+        {
+            NotifyUpdated(owner, revision, snapshot);
+        }
+
+        return (owner, pending, registered, GenerationChanged: false);
     }
 
     /// <summary>
@@ -327,20 +694,74 @@ public sealed class HarnessToolCallBridge
     /// <returns>The result to give the harness.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="call" /> or <paramref name="findTool" /> is <see langword="null" />.</exception>
     /// <exception cref="OperationCanceledException">The call was cancelled while it waited for its call.</exception>
+    public Task<AgentToolResult> CallFromMcpAsync(
+        HarnessMcpToolCall call,
+        Func<string, AgentToolDefinition?> findTool,
+        ModelProviderId providerId,
+        string sessionId,
+        CancellationToken cancellationToken)
+        => CallFromMcpAsync(call, findTool, providerId, sessionId, runUnmatchedTool: null, cancellationToken);
+
+    /// <summary>
+    /// Runs a call of a tool of CodeAlta the harness made through the MCP server of the session: the call the session
+    /// runs, when it matches one, possibly told a moment after (<see cref="MatchGrace"/>), else through
+    /// <paramref name="runUnmatchedTool" /> when provided and active (always gated by <paramref name="findTool" />),
+    /// else the tool by itself.
+    /// </summary>
+    /// <param name="call">The MCP call.</param>
+    /// <param name="findTool">Returns the tool of the session exposed to this provider with a name, or <see langword="null" />.</param>
+    /// <param name="providerId">The provider of the session.</param>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="runUnmatchedTool">Optional fallback that runs an exposed unmatched MCP tool inside the active session run, or returns <see langword="null" /> when no run is active.</param>
+    /// <param name="cancellationToken">A token to cancel the call.</param>
+    /// <returns>The result to give the harness.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="call" /> or <paramref name="findTool" /> is <see langword="null" />.</exception>
+    /// <exception cref="OperationCanceledException">The call was cancelled while it waited for its call.</exception>
+    public Task<AgentToolResult> CallFromMcpAsync(
+        HarnessMcpToolCall call,
+        Func<string, AgentToolDefinition?> findTool,
+        ModelProviderId providerId,
+        string sessionId,
+        Func<AgentToolDefinition, JsonElement, CancellationToken, Task<AgentToolResult?>>? runUnmatchedTool,
+        CancellationToken cancellationToken)
+        => CallFromMcpAsync(call, findTool, providerId, sessionId, runUnmatchedTool, expectedGeneration: null, cancellationToken);
+
+    /// <summary>
+    /// Runs a call of a tool of CodeAlta the harness made through the MCP server of the session, scoped to
+    /// <paramref name="expectedGeneration" /> when supplied so a call cannot match or fall back across a run boundary.
+    /// </summary>
+    /// <param name="call">The MCP call.</param>
+    /// <param name="findTool">Returns the tool of the session exposed to this provider with a name, or <see langword="null" />.</param>
+    /// <param name="providerId">The provider of the session.</param>
+    /// <param name="sessionId">The session.</param>
+    /// <param name="runUnmatchedTool">Optional fallback that runs an exposed unmatched MCP tool inside the active session run, or returns <see langword="null" /> when no run is active.</param>
+    /// <param name="expectedGeneration">Optional run generation captured on arrival; if the bridge advances past it, handoff and fallback are refused.</param>
+    /// <param name="cancellationToken">A token to cancel the call.</param>
+    /// <returns>The result to give the harness.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="call" /> or <paramref name="findTool" /> is <see langword="null" />.</exception>
+    /// <exception cref="OperationCanceledException">The call was cancelled while it waited for its call.</exception>
     public async Task<AgentToolResult> CallFromMcpAsync(
         HarnessMcpToolCall call,
         Func<string, AgentToolDefinition?> findTool,
         ModelProviderId providerId,
         string sessionId,
+        Func<AgentToolDefinition, JsonElement, CancellationToken, Task<AgentToolResult?>>? runUnmatchedTool,
+        long? expectedGeneration,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(call);
         ArgumentNullException.ThrowIfNull(findTool);
         var waited = System.Diagnostics.Stopwatch.StartNew();
         HarnessToolCall? owner;
+        HarnessPendingMcpCall? pending;
         while (true)
         {
-            (owner, var registered) = Match(call);
+            (owner, pending, var registered, var generationChanged) = MatchAndHandoff(call, expectedGeneration);
+            if (generationChanged)
+            {
+                return Failure($"Tool '{call.Name}' could not run because the turn ended.");
+            }
+
             var left = MatchGrace - waited.Elapsed;
             if (owner is not null || left <= TimeSpan.Zero) break;
             // Its call may not be told yet: look again when one is registered, until the grace has passed.
@@ -348,17 +769,31 @@ public sealed class HarnessToolCallBridge
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        if (owner is not null)
+        if (owner is not null && pending is not null)
         {
-            var pending = new HarnessPendingMcpCall(call);
-            owner.Started.TrySetResult();
-            owner.McpCall.TrySetResult(pending);
             return await pending.Response.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        if (expectedGeneration is { } expected && Generation != expected)
+        {
+            return Failure($"Tool '{call.Name}' could not run because the turn ended.");
+        }
+
+        // Only tools explicitly exposed to this provider on its MCP endpoint may run through the unmatched fallback.
         if (findTool(call.Name) is not { } definition)
         {
             return Failure($"Tool '{call.Name}' is not available in this session.");
+        }
+
+        if (runUnmatchedTool is not null &&
+            await runUnmatchedTool(definition, call.Arguments, cancellationToken).ConfigureAwait(false) is { } runResult)
+        {
+            return runResult;
+        }
+
+        if (expectedGeneration is { } finalExpected && Generation != finalExpected)
+        {
+            return Failure($"Tool '{call.Name}' could not run because the turn ended.");
         }
 
         try
@@ -413,6 +848,7 @@ public sealed class HarnessToolCallBridge
     private async Task<AgentToolResult> AwaitResultAsync(
         HarnessToolCall call,
         AgentToolInvocation invocation,
+        Func<string, AgentToolDefinition?>? findTool,
         Func<Task> interruptAsync,
         CancellationToken cancellationToken)
     {
@@ -424,6 +860,7 @@ public sealed class HarnessToolCallBridge
             call.BufferedProgress.Clear();
         }
 
+        HarnessPendingMcpCall? pending = null;
         try
         {
             if (invocation.Progress is { } progress)
@@ -434,15 +871,37 @@ public sealed class HarnessToolCallBridge
                 }
             }
 
-            return await call.Result.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (findTool is null)
+            {
+                return await call.Result.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!call.McpCall.Task.IsCompletedSuccessfully)
+            {
+                if (call.Result.Task.IsCompleted)
+                {
+                    return await call.Result.Task.ConfigureAwait(false);
+                }
+
+                await Task.WhenAny(call.Result.Task, call.McpCall.Task).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!call.McpCall.Task.IsCompletedSuccessfully)
+                {
+                    return await call.Result.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            pending = await call.McpCall.Task.ConfigureAwait(false);
+            return await ExecuteMatchedMcpCallAsync(call, pending, registered: null, findTool, invocation, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            pending?.Response.TrySetResult(Failure("The tool call was interrupted."));
             await interruptAsync().ConfigureAwait(false);
             throw;
         }
         finally
         {
+            pending?.Response.TrySetResult(Failure("The tool call was interrupted."));
             lock (_gate)
             {
                 call.Progress = null;
@@ -452,7 +911,8 @@ public sealed class HarnessToolCallBridge
 
     private static async Task<AgentToolResult> RunCodeAltaToolAsync(
         HarnessToolCall call,
-        AgentToolDefinition registered,
+        AgentToolDefinition? registered,
+        Func<string, AgentToolDefinition?>? findTool,
         AgentToolInvocation invocation,
         Func<Task> interruptAsync,
         CancellationToken cancellationToken)
@@ -460,29 +920,24 @@ public sealed class HarnessToolCallBridge
         HarnessPendingMcpCall? pending = null;
         try
         {
-            var first = await Task.WhenAny(call.McpCall.Task, call.Result.Task).WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (first == call.Result.Task && !call.McpCall.Task.IsCompletedSuccessfully)
+            if (!call.McpCall.Task.IsCompletedSuccessfully)
             {
-                // The harness answered the call itself: it refused it, or it stopped.
-                return await call.Result.Task.ConfigureAwait(false);
+                if (call.Result.Task.IsCompleted)
+                {
+                    // The harness answered the call itself: it refused it, or it stopped.
+                    return await call.Result.Task.ConfigureAwait(false);
+                }
+
+                await Task.WhenAny(call.Result.Task, call.McpCall.Task).WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (!call.McpCall.Task.IsCompletedSuccessfully)
+                {
+                    // The harness answered the call itself: it refused it, or it stopped.
+                    return await call.Result.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
 
             pending = await call.McpCall.Task.ConfigureAwait(false);
-            AgentToolResult result;
-            try
-            {
-                // The arguments of the MCP call are the ones the harness gets the result of. The call it told may hold
-                // other ones, or none: Junie gives no input in its tool call, which the session then records as {}.
-                result = await registered.Handler(invocation with { Arguments = pending.Call.Arguments }, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                result = Failure($"Tool '{call.Name}' failed: {ex.Message}");
-            }
-
-            pending.Response.TrySetResult(result);
-            call.Result.TrySetResult(result);
-            return result;
+            return await ExecuteMatchedMcpCallAsync(call, pending, registered, findTool, invocation, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -490,5 +945,54 @@ public sealed class HarnessToolCallBridge
             await interruptAsync().ConfigureAwait(false);
             throw;
         }
+        finally
+        {
+            pending?.Response.TrySetResult(Failure("The tool call was interrupted."));
+        }
+    }
+
+    // Dispatches a matched MCP call against the authoritative handler for pending.Call.Name and settles both waiters.
+    // When an endpoint tool map (findTool) is supplied, dispatch resolves exclusively through it so unexposed handlers
+    // from the broader run map can never run over MCP.
+    private static async Task<AgentToolResult> ExecuteMatchedMcpCallAsync(
+        HarnessToolCall call,
+        HarnessPendingMcpCall pending,
+        AgentToolDefinition? registered,
+        Func<string, AgentToolDefinition?>? findTool,
+        AgentToolInvocation invocation,
+        CancellationToken cancellationToken)
+    {
+        var toolName = pending.Call.Name;
+        var target = findTool is not null
+            ? findTool(toolName)
+            : (registered is not null && string.Equals(registered.Spec.Name, toolName, StringComparison.Ordinal) ? registered : null);
+        AgentToolResult result;
+        if (target is null)
+        {
+            result = Failure($"Tool '{toolName}' is not available in this session.");
+        }
+        else
+        {
+            try
+            {
+                // The arguments and name of the MCP call are the ones the harness asked for and receives the result of.
+                result = await target.Handler(
+                        invocation with { ToolName = target.Spec.Name, Arguments = pending.Call.Arguments },
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                result = Failure($"Tool '{toolName}' failed: {ex.Message}");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                result = Failure($"Tool '{toolName}' failed: {ex.Message}");
+            }
+        }
+
+        pending.Response.TrySetResult(result);
+        call.Result.TrySetResult(result);
+        return result;
     }
 }

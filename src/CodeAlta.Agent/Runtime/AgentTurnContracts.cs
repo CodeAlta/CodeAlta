@@ -69,6 +69,19 @@ public sealed record AgentProviderRunContext(
     /// (such as ACP <c>elicitation/create</c>); <see langword="null"/> when the host cannot show live questions.
     /// </summary>
     public AgentInteractiveAskHandler? OnInteractiveAsk { get; init; }
+
+    /// <summary>
+    /// Gets or initializes the tools available to this run so provider tool hosts can publish the run context and its
+    /// exposed tool map atomically when <see cref="IAgentProviderToolHost.AttachRun"/> is called.
+    /// </summary>
+    public IReadOnlyList<AgentToolDefinition>? Tools { get; init; }
+
+    /// <summary>
+    /// Gets or initializes a handler that runs an already-exposed CodeAlta tool invoked directly over a provider's MCP
+    /// channel when it did not match an announced tool call while this run is active, preserving the run's tools, hooks
+    /// and guards. Returns <see langword="null"/> once the run has ended so out-of-turn calls fall back to detached handling.
+    /// </summary>
+    public Func<AgentToolDefinition, JsonElement, CancellationToken, Task<AgentToolResult?>>? RunUnmatchedToolAsync { get; init; }
 }
 
 /// <summary>
@@ -213,6 +226,49 @@ public interface IAgentProviderToolHost
     /// <param name="toolCall">The tool call the executor returned.</param>
     /// <returns>The task, or <see langword="null" /> for a call that runs when the calls before it ended.</returns>
     Task? WhenToolStarts(string sessionId, AgentMessagePart.ToolCall toolCall);
+
+    /// <summary>
+    /// Returns the latest known form of <paramref name="toolCall" /> when the provider learned refined arguments or a
+    /// refined name after returning the assistant message (for example from a matched MCP invocation or a subsequent
+    /// <c>tool_call_update</c>), or <see langword="null" /> when nothing changed.
+    /// </summary>
+    /// <param name="sessionId">The session of the call.</param>
+    /// <param name="toolCall">The tool call the executor returned.</param>
+    /// <returns>The updated tool call, or <see langword="null" /> when unchanged.</returns>
+    AgentMessagePart.ToolCall? GetCurrentToolCall(string sessionId, AgentMessagePart.ToolCall toolCall) => null;
+
+    /// <summary>
+    /// Subscribes to updates of <paramref name="toolCall" />'s name or arguments while it runs, or returns
+    /// <see langword="null" /> when the provider does not update calls after returning them.
+    /// </summary>
+    /// <param name="sessionId">The session of the call.</param>
+    /// <param name="toolCall">The tool call the executor returned.</param>
+    /// <param name="onUpdated">Called with the updated tool call whenever its name or arguments change.</param>
+    /// <returns>A registration to dispose when the call ends, or <see langword="null" />.</returns>
+    IDisposable? SubscribeToolCallUpdates(
+        string sessionId,
+        AgentMessagePart.ToolCall toolCall,
+        Action<AgentMessagePart.ToolCall> onUpdated) => null;
+
+    /// <summary>
+    /// Atomically reads the latest known form of <paramref name="toolCall" /> and subscribes to subsequent updates of
+    /// its name or arguments while it runs, avoiding a race window between snapshot and subscription.
+    /// </summary>
+    /// <param name="sessionId">The session of the call.</param>
+    /// <param name="toolCall">The tool call the executor returned.</param>
+    /// <param name="onUpdated">Called in order with the updated tool call whenever its name or arguments change.</param>
+    /// <param name="current">Receives the latest known form of <paramref name="toolCall" /> if it already changed, or <see langword="null" />.</param>
+    /// <returns>A registration to dispose when the call ends, or <see langword="null" />.</returns>
+    IDisposable? SubscribeToolCallUpdates(
+        string sessionId,
+        AgentMessagePart.ToolCall toolCall,
+        Action<AgentMessagePart.ToolCall> onUpdated,
+        out AgentMessagePart.ToolCall? current)
+    {
+        var subscription = SubscribeToolCallUpdates(sessionId, toolCall, onUpdated);
+        current = GetCurrentToolCall(sessionId, toolCall);
+        return subscription;
+    }
 }
 
 /// <summary>

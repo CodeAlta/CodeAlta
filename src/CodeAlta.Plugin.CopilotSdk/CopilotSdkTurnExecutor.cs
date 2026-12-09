@@ -87,6 +87,36 @@ internal sealed class CopilotSdkTurnExecutor :
         return _sessions.TryGetValue(sessionId, out var session) ? session.WhenToolStarts(toolCall) : null;
     }
 
+    public AgentMessagePart.ToolCall? GetCurrentToolCall(string sessionId, AgentMessagePart.ToolCall toolCall)
+    {
+        ArgumentNullException.ThrowIfNull(toolCall);
+        return _sessions.TryGetValue(sessionId, out var session) ? session.GetCurrentToolCall(toolCall) : null;
+    }
+
+    public IDisposable? SubscribeToolCallUpdates(string sessionId, AgentMessagePart.ToolCall toolCall, Action<AgentMessagePart.ToolCall> onUpdated)
+    {
+        ArgumentNullException.ThrowIfNull(toolCall);
+        ArgumentNullException.ThrowIfNull(onUpdated);
+        return _sessions.TryGetValue(sessionId, out var session) ? session.SubscribeToolCallUpdates(toolCall, onUpdated) : null;
+    }
+
+    public IDisposable? SubscribeToolCallUpdates(
+        string sessionId,
+        AgentMessagePart.ToolCall toolCall,
+        Action<AgentMessagePart.ToolCall> onUpdated,
+        out AgentMessagePart.ToolCall? current)
+    {
+        ArgumentNullException.ThrowIfNull(toolCall);
+        ArgumentNullException.ThrowIfNull(onUpdated);
+        if (_sessions.TryGetValue(sessionId, out var session))
+        {
+            return session.SubscribeToolCallUpdates(toolCall, onUpdated, out current);
+        }
+
+        current = null;
+        return null;
+    }
+
     public Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);

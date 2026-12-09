@@ -139,6 +139,296 @@ public sealed class HarnessTests
     }
 
     [TestMethod]
+    public async Task ToolCallBridge_UpdatePromotesExternalCallToCodeAltaToolAndNotifiesSubscribers()
+    {
+        var tool = CreateTool("alta", static (invocation, _) =>
+            Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text($"{invocation.ToolName}:{invocation.Arguments.GetRawText()}")])));
+        var bridge = new HarnessToolCallBridge();
+        var initial = Parse("{}");
+        bridge.Register("call-1", "tool", initial, isCodeAltaTool: false);
+
+        var updates = new List<AgentMessagePart.ToolCall>();
+        using var subscription = bridge.SubscribeUpdates("call-1", updates.Add);
+        Assert.IsNotNull(subscription);
+
+        var definition = bridge.Resolve(
+            new AgentMessagePart.ToolCall("call-1", "tool", initial),
+            registered: null,
+            "A tool run by the agent.",
+            static () => Task.CompletedTask,
+            name => name == "alta" ? tool : null)!;
+        var sessionRun = definition.Handler(new AgentToolInvocation(Provider, "s1", "call-1", "tool", initial), CancellationToken.None);
+
+        // A subsequent update identifies the call as CodeAlta's `alta` tool with real arguments.
+        Assert.IsTrue(bridge.Update("call-1", "alta", Parse("""{"args":["status"]}"""), isCodeAltaTool: true));
+        Assert.HasCount(1, updates);
+        Assert.AreEqual("alta", updates[0].Name);
+        Assert.AreEqual("""{"args":["status"]}""", updates[0].Arguments.GetRawText());
+
+        var harnessCall = await bridge.CallFromMcpAsync(
+            new HarnessMcpToolCall("alta", Parse("""{"args":["status"]}"""), null),
+            name => name == "alta" ? tool : null,
+            Provider,
+            "s1",
+            CancellationToken.None);
+
+        Assert.AreEqual("""alta:{"args":["status"]}""", ((AgentToolResultItem.Text)harnessCall.Items[0]).Value);
+        Assert.AreSame(harnessCall, await sessionRun);
+
+        var current = bridge.GetCurrent(new AgentMessagePart.ToolCall("call-1", "tool", initial));
+        Assert.IsNotNull(current);
+        Assert.AreEqual("alta", current.Name);
+        Assert.AreEqual("""{"args":["status"]}""", current.Arguments.GetRawText());
+    }
+
+    [TestMethod]
+    public async Task ToolCallBridge_McpMatchUpdatesArgumentsAndIgnoresLaterEmptyUpdate()
+    {
+        var tool = CreateTool("alta", static (invocation, _) =>
+            Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text(invocation.Arguments.GetRawText())])));
+        var bridge = new HarnessToolCallBridge();
+        var empty = Parse("{}");
+        var mcpArgs = Parse("""{"args":["session","list"]}""");
+        bridge.Register("call-1", "alta", empty, isCodeAltaTool: true);
+
+        var updates = new List<AgentMessagePart.ToolCall>();
+        using var subscription = bridge.SubscribeUpdates("call-1", updates.Add);
+        var definition = bridge.Resolve(new AgentMessagePart.ToolCall("call-1", "alta", empty), tool, "x", static () => Task.CompletedTask)!;
+        var sessionRun = definition.Handler(new AgentToolInvocation(Provider, "s1", "call-1", "alta", empty), CancellationToken.None);
+
+        var harnessCall = await bridge.CallFromMcpAsync(new HarnessMcpToolCall("alta", mcpArgs, null), _ => tool, Provider, "s1", CancellationToken.None);
+        await sessionRun;
+
+        Assert.HasCount(1, updates);
+        Assert.AreEqual("""{"args":["session","list"]}""", updates[0].Arguments.GetRawText());
+
+        // A late update from the harness cannot clobber the authoritative MCP arguments.
+        Assert.IsFalse(bridge.Update("call-1", "alta", empty, isCodeAltaTool: true));
+        var current = bridge.GetCurrent(new AgentMessagePart.ToolCall("call-1", "alta", empty));
+        Assert.IsNotNull(current);
+        Assert.AreEqual("""{"args":["session","list"]}""", current.Arguments.GetRawText());
+        Assert.AreEqual("""{"args":["session","list"]}""", ((AgentToolResultItem.Text)harnessCall.Items[0]).Value);
+    }
+
+    [TestMethod]
+    public async Task ToolCallBridge_UnmatchedMcpCallUsesActiveRunFallbackOnlyForExposedTools()
+    {
+        var detachedRuns = 0;
+        var tool = CreateTool("exec", (_, _) =>
+        {
+            detachedRuns++;
+            return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("detached")]));
+        });
+        var bridge = new HarnessToolCallBridge();
+        var fallbackCalls = 0;
+
+        // A tool NOT advertised by findTool must never reach runUnmatchedTool.
+        var unexposed = await bridge.CallFromMcpAsync(
+            new HarnessMcpToolCall("read_file", Parse("""{"path":"secret.txt"}"""), null),
+            name => name == "exec" ? tool : null,
+            Provider,
+            "s1",
+            (_, _, _) =>
+            {
+                fallbackCalls++;
+                return Task.FromResult<AgentToolResult?>(new AgentToolResult(true, [new AgentToolResultItem.Text("must not run")]));
+            },
+            CancellationToken.None);
+        Assert.IsFalse(unexposed.Success);
+        Assert.AreEqual(0, fallbackCalls);
+
+        var activeResult = await bridge.CallFromMcpAsync(
+            new HarnessMcpToolCall("exec", Parse("""{"code":"return 1;"}"""), null),
+            name => name == "exec" ? tool : null,
+            Provider,
+            "s1",
+            (definition, args, _) =>
+            {
+                fallbackCalls++;
+                return Task.FromResult<AgentToolResult?>(new AgentToolResult(true, [new AgentToolResultItem.Text($"in-run:{definition.Spec.Name}:{args.GetRawText()}")]));
+            },
+            CancellationToken.None);
+
+        Assert.AreEqual("""in-run:exec:{"code":"return 1;"}""", ((AgentToolResultItem.Text)activeResult.Items[0]).Value);
+        Assert.AreEqual(1, fallbackCalls);
+        Assert.AreEqual(0, detachedRuns);
+
+        // Once the run ends, returning null from the fallback lets CallFromMcpAsync fall through to detached handling.
+        var endedResult = await bridge.CallFromMcpAsync(
+            new HarnessMcpToolCall("exec", Parse("""{"code":"return 1;"}"""), null),
+            name => name == "exec" ? tool : null,
+            Provider,
+            "s1",
+            static (_, _, _) => Task.FromResult<AgentToolResult?>(null),
+            CancellationToken.None);
+
+        Assert.AreEqual("detached", ((AgentToolResultItem.Text)endedResult.Items[0]).Value);
+        Assert.AreEqual(1, detachedRuns);
+    }
+
+    [TestMethod]
+    public async Task ToolCallBridge_LateRenameBeforeAndAfterResolve_DispatchesAuthoritativeToolHandler()
+    {
+        var toolARuns = 0;
+        var toolBRuns = 0;
+        var toolA = CreateTool("alta", (_, _) =>
+        {
+            toolARuns++;
+            return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("from-A")]));
+        });
+        var toolB = CreateTool("exec", (invocation, _) =>
+        {
+            toolBRuns++;
+            return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text($"from-B:{invocation.ToolName}:{invocation.Arguments.GetRawText()}")]));
+        });
+        AgentToolDefinition? FindTool(string name) => name switch { "alta" => toolA, "exec" => toolB, _ => null };
+
+        // Case 1: renamed from A -> B BEFORE Resolve.
+        var bridge1 = new HarnessToolCallBridge();
+        var empty = Parse("{}");
+        bridge1.Register("c1", "alta", empty, isCodeAltaTool: true);
+        Assert.IsTrue(bridge1.Update("c1", "exec", Parse("""{"code":"1"}"""), isCodeAltaTool: true));
+        var def1 = bridge1.Resolve(new AgentMessagePart.ToolCall("c1", "alta", empty), toolA, "x", static () => Task.CompletedTask, FindTool)!;
+        var run1 = def1.Handler(new AgentToolInvocation(Provider, "s1", "c1", "alta", empty), CancellationToken.None);
+        var mcp1 = await bridge1.CallFromMcpAsync(new HarnessMcpToolCall("exec", Parse("""{"code":"1"}"""), null), FindTool, Provider, "s1", CancellationToken.None);
+        Assert.AreSame(mcp1, await run1);
+        Assert.AreEqual("""from-B:exec:{"code":"1"}""", ((AgentToolResultItem.Text)mcp1.Items[0]).Value);
+
+        // Case 2: renamed from A -> B AFTER Resolve, while session handler is waiting for MCP.
+        var bridge2 = new HarnessToolCallBridge();
+        bridge2.Register("c2", "alta", empty, isCodeAltaTool: true);
+        var def2 = bridge2.Resolve(new AgentMessagePart.ToolCall("c2", "alta", empty), toolA, "x", static () => Task.CompletedTask, FindTool)!;
+        var run2 = def2.Handler(new AgentToolInvocation(Provider, "s1", "c2", "alta", empty), CancellationToken.None);
+        Assert.IsTrue(bridge2.Update("c2", "exec", Parse("""{"code":"2"}"""), isCodeAltaTool: true));
+        var mcp2 = await bridge2.CallFromMcpAsync(new HarnessMcpToolCall("exec", Parse("""{"code":"2"}"""), null), FindTool, Provider, "s1", CancellationToken.None);
+        Assert.AreSame(mcp2, await run2);
+        Assert.AreEqual("""from-B:exec:{"code":"2"}""", ((AgentToolResultItem.Text)mcp2.Items[0]).Value);
+
+        Assert.AreEqual(0, toolARuns, "superseded handler A must never run");
+        Assert.AreEqual(2, toolBRuns);
+    }
+
+    [TestMethod]
+    public async Task ToolCallBridge_PromotedInternalTimeoutAndHandoffInterruption_SettleBothWaiters()
+    {
+        // 1. A promoted tool whose own internal timeout throws OperationCanceledException while session token stays active
+        //    must settle both the MCP caller and the session handler instead of stranding CallFromMcpAsync.
+        var timingOutTool = CreateTool("alta", static (_, _) => Task.FromException<AgentToolResult>(new OperationCanceledException("internal timeout")));
+        var bridge1 = new HarnessToolCallBridge();
+        var empty = Parse("{}");
+        bridge1.Register("c-timeout", "tool", empty, isCodeAltaTool: false);
+        var def1 = bridge1.Resolve(new AgentMessagePart.ToolCall("c-timeout", "tool", empty), null, "x", static () => Task.CompletedTask, name => name == "alta" ? timingOutTool : null)!;
+        var run1 = def1.Handler(new AgentToolInvocation(Provider, "s1", "c-timeout", "tool", empty), CancellationToken.None);
+        Assert.IsTrue(bridge1.Update("c-timeout", "alta", Parse("""{"args":["status"]}"""), isCodeAltaTool: true));
+
+        var mcp1 = await bridge1.CallFromMcpAsync(new HarnessMcpToolCall("alta", Parse("""{"args":["status"]}"""), null), _ => timingOutTool, Provider, "s1", CancellationToken.None)
+            .WithinAsync(TestTime.Seconds(5));
+        var session1 = await run1.WithinAsync(TestTime.Seconds(5));
+        Assert.IsFalse(mcp1.Success);
+        Assert.AreSame(mcp1, session1);
+
+        // 2. FailOutstanding cancelling McpCall must report IsMcpMatched == false (never true on cancellation).
+        var bridge2 = new HarnessToolCallBridge();
+        var call2 = bridge2.Register("c-cancel", "alta", empty, isCodeAltaTool: true);
+        bridge2.FailOutstanding("stopped");
+        Assert.IsFalse(call2.IsMcpMatched, "cancelled McpCall must not report IsMcpMatched");
+        Assert.IsTrue(call2.IsCompleted);
+    }
+
+    [TestMethod]
+    public async Task ToolCallBridge_MatchedCallUsesEndpointResolverExclusively_AndFailsClosedWhenMissing()
+    {
+        var hiddenRuns = 0;
+        var exposedRuns = 0;
+        var hiddenTool = CreateTool("alta", (_, _) =>
+        {
+            hiddenRuns++;
+            return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("hidden")]));
+        });
+        var exposedTool = CreateTool("alta", (_, _) =>
+        {
+            exposedRuns++;
+            return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("exposed")]));
+        });
+
+        // Colliding names: findTool (endpoint map) must win over registered (full run map).
+        var bridge1 = new HarnessToolCallBridge();
+        var args = Parse("""{"args":["status"]}""");
+        bridge1.Register("c1", "alta", args, isCodeAltaTool: true);
+        var def1 = bridge1.Resolve(new AgentMessagePart.ToolCall("c1", "alta", args), hiddenTool, "x", static () => Task.CompletedTask, name => name == "alta" ? exposedTool : null)!;
+        var run1 = def1.Handler(new AgentToolInvocation(Provider, "s1", "c1", "alta", args), CancellationToken.None);
+        var mcp1 = await bridge1.CallFromMcpAsync(new HarnessMcpToolCall("alta", args, null), name => name == "alta" ? exposedTool : null, Provider, "s1", CancellationToken.None);
+        Assert.AreEqual("exposed", ((AgentToolResultItem.Text)mcp1.Items[0]).Value);
+        Assert.AreSame(mcp1, await run1);
+        Assert.AreEqual(0, hiddenRuns);
+        Assert.AreEqual(1, exposedRuns);
+
+        // Absent from endpoint resolver: must fail closed and never invoke hidden registered handler.
+        var bridge2 = new HarnessToolCallBridge();
+        bridge2.Register("c2", "alta", args, isCodeAltaTool: true);
+        var def2 = bridge2.Resolve(new AgentMessagePart.ToolCall("c2", "alta", args), hiddenTool, "x", static () => Task.CompletedTask, static _ => null)!;
+        var run2 = def2.Handler(new AgentToolInvocation(Provider, "s1", "c2", "alta", args), CancellationToken.None);
+        var mcp2 = await bridge2.CallFromMcpAsync(new HarnessMcpToolCall("alta", args, null), static _ => null, Provider, "s1", CancellationToken.None);
+        Assert.IsFalse(mcp2.Success);
+        Assert.AreSame(mcp2, await run2);
+        Assert.AreEqual(0, hiddenRuns);
+    }
+
+    [TestMethod]
+    public async Task ToolCallBridge_CompleteRacingDuringMatchNotification_SettlesBothWaiters()
+    {
+        var tool = CreateTool("alta", static (invocation, _) =>
+            Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text($"ran:{invocation.Arguments.GetRawText()}")])));
+        var bridge = new HarnessToolCallBridge();
+        var empty = Parse("{}");
+        var mcpArgs = Parse("""{"args":["status"]}""");
+        bridge.Register("c-race", "alta", empty, isCodeAltaTool: true);
+
+        // Complete fires right inside the Match update notification callback.
+        using var subscription = bridge.SubscribeUpdates("c-race", _ =>
+        {
+            bridge.Complete("c-race", new AgentToolResult(true, [new AgentToolResultItem.Text("acp-complete")]));
+        });
+
+        var def = bridge.Resolve(new AgentMessagePart.ToolCall("c-race", "alta", empty), tool, "x", static () => Task.CompletedTask, name => name == "alta" ? tool : null)!;
+        var sessionRun = def.Handler(new AgentToolInvocation(Provider, "s1", "c-race", "alta", empty), CancellationToken.None);
+        var mcpCall = await bridge.CallFromMcpAsync(new HarnessMcpToolCall("alta", mcpArgs, null), _ => tool, Provider, "s1", CancellationToken.None)
+            .WithinAsync(TestTime.Seconds(5));
+        var sessionResult = await sessionRun.WithinAsync(TestTime.Seconds(5));
+
+        Assert.IsTrue(mcpCall.Success);
+        Assert.AreEqual("""ran:{"args":["status"]}""", ((AgentToolResultItem.Text)mcpCall.Items[0]).Value);
+        Assert.AreSame(mcpCall, sessionResult);
+    }
+
+    [TestMethod]
+    public async Task ToolCallBridge_FailOutstandingRacingDuringMatchNotification_SettlesBothWaiters()
+    {
+        var tool = CreateTool("alta", static (invocation, _) =>
+            Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text($"ran:{invocation.Arguments.GetRawText()}")])));
+        var bridge = new HarnessToolCallBridge();
+        var empty = Parse("{}");
+        var mcpArgs = Parse("""{"args":["status"]}""");
+        bridge.Register("c-fail-race", "alta", empty, isCodeAltaTool: true);
+
+        // Prompt termination fires right inside the Match update notification callback.
+        using var subscription = bridge.SubscribeUpdates("c-fail-race", _ =>
+        {
+            bridge.FailOutstanding("prompt ended");
+        });
+
+        var def = bridge.Resolve(new AgentMessagePart.ToolCall("c-fail-race", "alta", empty), tool, "x", static () => Task.CompletedTask, name => name == "alta" ? tool : null)!;
+        var sessionRun = def.Handler(new AgentToolInvocation(Provider, "s1", "c-fail-race", "alta", empty), CancellationToken.None);
+        var mcpCall = await bridge.CallFromMcpAsync(new HarnessMcpToolCall("alta", mcpArgs, null), _ => tool, Provider, "s1", CancellationToken.None)
+            .WithinAsync(TestTime.Seconds(5));
+        var sessionResult = await sessionRun.WithinAsync(TestTime.Seconds(5));
+
+        Assert.IsTrue(mcpCall.Success);
+        Assert.AreEqual("""ran:{"args":["status"]}""", ((AgentToolResultItem.Text)mcpCall.Items[0]).Value);
+        Assert.AreSame(mcpCall, sessionResult);
+    }
+
+    [TestMethod]
     public async Task ToolCallBridge_AnMcpCallThatComesBeforeItsCall_WaitsForIt_AndRunsAsThatCall()
     {
         // The harness tells its call and makes its MCP call by two channels: under load the MCP call came first and ran by
@@ -222,6 +512,44 @@ public sealed class HarnessTests
         Assert.AreEqual("tool", HarnessToolCallBridge.SanitizeName("  "));
         Assert.AreEqual("tool", HarnessToolCallBridge.SanitizeName("…"));
         Assert.AreEqual(64, HarnessToolCallBridge.SanitizeName(new string('a', 100)).Length);
+    }
+
+    [TestMethod]
+    public async Task ToolCallBridge_AdvanceGeneration_WakesWaitingMcpCallAndRefusesNextRunHandoff()
+    {
+        var bridge = new HarnessToolCallBridge();
+        var gen1 = bridge.AdvanceGeneration();
+        var findToolCalls = 0;
+        var handlerRuns = 0;
+        var tool = CreateTool("alta", (_, _) =>
+        {
+            handlerRuns++;
+            return Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text("ran")]));
+        });
+
+        var waitingMcp = bridge.CallFromMcpAsync(
+            new HarnessMcpToolCall("alta", Parse("""{"args":["status"]}"""), null),
+            _ =>
+            {
+                findToolCalls++;
+                return tool;
+            },
+            new ModelProviderId("acp"),
+            "session-1",
+            runUnmatchedTool: null,
+            expectedGeneration: gen1,
+            CancellationToken.None);
+
+        await Task.Delay(50);
+        var gen2 = bridge.AdvanceGeneration();
+        Assert.AreNotEqual(gen1, gen2);
+        var gen2Call = bridge.Register("c-gen2", "alta", Parse("""{"args":["status"]}"""), isCodeAltaTool: true);
+
+        var result = await waitingMcp.WithinAsync(TestTime.Seconds(2));
+        Assert.IsFalse(result.Success);
+        Assert.IsFalse(gen2Call.IsMcpMatched, "A call from an earlier generation must not match a newer generation's registered tool call.");
+        Assert.AreEqual(0, findToolCalls);
+        Assert.AreEqual(0, handlerRuns);
     }
 
     [TestMethod]

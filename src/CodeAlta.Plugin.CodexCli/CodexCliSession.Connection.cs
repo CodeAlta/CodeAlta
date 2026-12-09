@@ -578,6 +578,10 @@ internal sealed partial class CodexCliSession
             // An item Codex reports only once it is done (a web search): its call comes first.
             OnItemStarted(connection, item);
         }
+        else
+        {
+            _bridge.Update(call.CallId, call.Name, call.Arguments, call.CodeAlta);
+        }
 
         if (CodexCliToolCalls.Result(item) is { } result)
         {

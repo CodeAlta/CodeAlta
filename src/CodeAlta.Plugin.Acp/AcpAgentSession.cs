@@ -43,10 +43,12 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
     private Connection? _connection;
     private ModelProviderId _providerId;
     private AgentProviderRunContext? _run;
+    private long _runGeneration;
     private string? _permissionMode;
     // The tool hooks of the session (those of plugins), asked before a tool the agent asks permission for.
     private CodeAlta.Agent.Runtime.Tools.AgentToolInterceptor? _toolInterceptor;
     private IReadOnlyDictionary<string, AgentToolDefinition> _exposedTools = new Dictionary<string, AgentToolDefinition>(StringComparer.Ordinal);
+    private bool _toolsChangedPending;
     private static readonly TimeSpan ToolsSyncTimeout = TimeSpan.FromSeconds(2);
     // Completed when the session gives the next segment, with its tools.
     private TaskCompletionSource _toolsSynced = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -94,13 +96,25 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
     /// </summary>
     public string InstructionsChannel => _options.Profile.Capabilities?.SystemPrompt == true ? SystemPromptChannel : FirstPromptChannel;
 
-    /// <summary>Gives the handlers of a run before its first turn.</summary>
+    /// <summary>Gives the handlers and exposed tools of a run atomically before its first turn.</summary>
     public void AttachRun(AgentProviderRunContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        var exposed = context.Tools is { } tools ? BuildExposedTools(tools) : null;
+        var generation = _bridge.AdvanceGeneration();
         lock (_gate)
         {
             _run = context;
+            _runGeneration = generation;
+            if (exposed is not null)
+            {
+                if (!exposed.Keys.Order(StringComparer.Ordinal).SequenceEqual(_exposedTools.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal))
+                {
+                    _toolsChangedPending = true;
+                }
+
+                _exposedTools = exposed;
+            }
         }
 
         if (_connection is not { PromptActive: true })
@@ -111,9 +125,20 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
     }
 
     public AgentToolDefinition? ResolveTool(AgentMessagePart.ToolCall toolCall, AgentToolDefinition? registered)
-        => _bridge.Resolve(toolCall, registered, $"A tool run by {_options.AgentName}.", InterruptAsync);
+        => _bridge.Resolve(toolCall, registered, $"A tool run by {_options.AgentName}.", InterruptAsync, name => ExposedTools.GetValueOrDefault(name));
 
     public Task? WhenToolStarts(AgentMessagePart.ToolCall toolCall) => _bridge.WhenStarted(toolCall.CallId);
+
+    public AgentMessagePart.ToolCall? GetCurrentToolCall(AgentMessagePart.ToolCall toolCall) => _bridge.GetCurrent(toolCall);
+
+    public IDisposable? SubscribeToolCallUpdates(AgentMessagePart.ToolCall toolCall, Action<AgentMessagePart.ToolCall> onUpdated)
+        => _bridge.SubscribeUpdates(toolCall.CallId, onUpdated);
+
+    public IDisposable? SubscribeToolCallUpdates(
+        AgentMessagePart.ToolCall toolCall,
+        Action<AgentMessagePart.ToolCall> onUpdated,
+        out AgentMessagePart.ToolCall? current)
+        => _bridge.SubscribeUpdates(toolCall, onUpdated, out current);
 
     /// <summary>
     /// Returns the next assistant message of the agent for the session: it starts or resumes the agent when needed,
@@ -439,22 +464,31 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
         return newMessages;
     }
 
-    // Returns whether the tools differ from the ones the agent may have listed: a tool registered during the run (the
-    // UI tools, an MCP server of CodeAlta) or one gone.
-    private bool SetExposedTools(IReadOnlyList<AgentToolDefinition> tools)
+    private static Dictionary<string, AgentToolDefinition> BuildExposedTools(IReadOnlyList<AgentToolDefinition> tools)
     {
         var exposed = new Dictionary<string, AgentToolDefinition>(StringComparer.Ordinal);
         foreach (var (name, definition) in AgentToolBridge.CreateDefinitionMap(tools))
         {
-            if (!AcpPrompts.ReplacedTools.Contains(name))
+            if (definition.Spec.Exposure != AgentToolExposure.Scripts && !AcpPrompts.ReplacedTools.Contains(name))
             {
                 exposed[name] = definition;
             }
         }
 
+        return exposed;
+    }
+
+    // Returns whether the tools differ from the ones the agent may have listed: a tool registered during the run (the
+    // UI tools, an MCP server of CodeAlta) or one gone.
+    private bool SetExposedTools(IReadOnlyList<AgentToolDefinition> tools)
+    {
+        var exposed = BuildExposedTools(tools);
+
         lock (_gate)
         {
-            var changed = !exposed.Keys.Order(StringComparer.Ordinal).SequenceEqual(_exposedTools.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+            var changed = _toolsChangedPending ||
+                          !exposed.Keys.Order(StringComparer.Ordinal).SequenceEqual(_exposedTools.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+            _toolsChangedPending = false;
             _exposedTools = exposed;
             return changed;
         }
@@ -486,13 +520,56 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
     private async Task<AgentToolResult> CallToolFromMcpAsync(HarnessMcpToolCall call, CancellationToken cancellationToken)
     {
         var synced = Volatile.Read(ref _toolsSynced).Task;
-        var result = await _bridge.CallFromMcpAsync(call, name => ExposedTools.GetValueOrDefault(name), _providerId, _sessionId, cancellationToken).ConfigureAwait(false);
-        try
+        AgentProviderRunContext? run;
+        long arrivalGeneration;
+        lock (_gate)
         {
-            await synced.WaitAsync(ToolsSyncTimeout, cancellationToken).ConfigureAwait(false);
+            run = _run;
+            arrivalGeneration = _runGeneration;
         }
-        catch (TimeoutException)
+
+        AgentToolDefinition? FindToolForGeneration(string name)
         {
+            lock (_gate)
+            {
+                return _runGeneration == arrivalGeneration ? _exposedTools.GetValueOrDefault(name) : null;
+            }
+        }
+
+        var unmatched = false;
+        var result = await _bridge.CallFromMcpAsync(
+                call,
+                FindToolForGeneration,
+                _providerId,
+                _sessionId,
+                async (definition, arguments, token) =>
+                {
+                    unmatched = true;
+                    if (run is null)
+                    {
+                        return null;
+                    }
+
+                    if (run.RunUnmatchedToolAsync is { } fallback)
+                    {
+                        return await fallback(definition, arguments, token).ConfigureAwait(false)
+                               ?? HarnessToolCallBridge.Failure($"Tool '{call.Name}' could not run because the turn ended.");
+                    }
+
+                    return null;
+                },
+                arrivalGeneration,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!unmatched)
+        {
+            try
+            {
+                await synced.WaitAsync(ToolsSyncTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
         }
 
         return result;
@@ -541,12 +618,14 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
         _ = task.ContinueWith(
             static (completed, state) =>
             {
-                var connection = (Connection)state!;
+                var (session, connection) = ((AcpAgentSession, Connection))state!;
+                // Unblock any tool-call wait in AgentSession immediately when the prompt ends or fails with an open tool call.
+                session._bridge.FailOutstanding($"{session._options.AgentName} ended its turn before the tool call completed.");
                 connection.Post(completed.IsCompletedSuccessfully
                     ? new PromptEndedEvent(completed.Result, null)
                     : new PromptEndedEvent(null, completed.Exception?.GetBaseException() ?? new OperationCanceledException()));
             },
-            connection,
+            (this, connection),
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);

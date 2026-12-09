@@ -284,6 +284,71 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    public async Task CompletedNativeItem_UpdatesRefinedArgumentsOnBridgeBeforeCompletion()
+    {
+        var server = new CodexAppServerFake
+        {
+            OnTurn = async turn =>
+            {
+                await turn.Connection.NotifyAsync("item/started", new JsonObject
+                {
+                    ["threadId"] = turn.ThreadId,
+                    ["turnId"] = turn.TurnId,
+                    ["startedAtMs"] = 1,
+                    ["item"] = new JsonObject
+                    {
+                        ["type"] = "commandExecution",
+                        ["id"] = "cmd-refine",
+                        ["command"] = "initial",
+                        ["cwd"] = ".",
+                        ["commandActions"] = new JsonArray(),
+                        ["source"] = "agent",
+                        ["status"] = "inProgress",
+                    },
+                });
+                await turn.Connection.NotifyAsync("item/completed", new JsonObject
+                {
+                    ["threadId"] = turn.ThreadId,
+                    ["turnId"] = turn.TurnId,
+                    ["completedAtMs"] = 2,
+                    ["item"] = new JsonObject
+                    {
+                        ["type"] = "commandExecution",
+                        ["id"] = "cmd-refine",
+                        ["command"] = "dotnet test --filter Fast",
+                        ["cwd"] = ".",
+                        ["commandActions"] = new JsonArray(),
+                        ["source"] = "agent",
+                        ["status"] = "completed",
+                        ["aggregatedOutput"] = "ok",
+                        ["exitCode"] = 0,
+                    },
+                });
+                await turn.SendTextAsync("done");
+            },
+        };
+        await using var fixture = new Fixture(server);
+        var events = new List<AgentEvent>();
+        await using var runtime = new AgentRuntime(fixture.Runtime.Descriptor.ProviderId, "Codex", new AgentRuntimeOptions
+        {
+            StateRootPath = Path.Combine(fixture.WorkingDirectory, ".sessions"),
+            Providers = [fixture.Runtime.CreateProviderRegistration()],
+        });
+        await using var session = await runtime.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = fixture.Runtime.RuntimeDescriptor.ProviderKey,
+            WorkingDirectory = fixture.WorkingDirectory,
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        session.Subscribe(events.Add);
+
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("run"), EnableUserInputTool = false });
+
+        var completed = events.OfType<AgentActivityEvent>().Single(static e => e.ActivityId == "cmd-refine" && e.Phase == AgentActivityPhase.Completed);
+        Assert.AreEqual("dotnet test --filter Fast", completed.Details!.Value.GetProperty("arguments").GetProperty("command").GetString());
+    }
+
+    [TestMethod]
     public async Task DefaultMode_AsksTheUserForACommand_AndDeclinesWhatTheUserRefuses()
     {
         string? accepted = null, refused = null;

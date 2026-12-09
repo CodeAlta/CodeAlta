@@ -28,6 +28,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private const string ToolMessageEventType = "local.toolMessage";
     private const string SkillActivationEventType = "local.skillActivation";
     private const string ToolLoadEventType = "local.toolLoad";
+    private const string ToolCallUpdateEventType = "local.toolCallUpdate";
     private const string ReadFileToolName = "read_file";
     private const string CompactionSnapshotEventType = "local.compactionSnapshot";
     private const string CompactionCheckpointEventType = "local.compactionCheckpoint";
@@ -864,17 +865,19 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 throw new InvalidOperationException(refusal);
             var allTools = Intercepted(WithoutDisabledTools(AppendSendTools(BuildAvailableTools(permissionRequestHandler,
                 userInputRequestHandler, options.EnableUserInputTool), options.AdditionalTools)));
+            var modelInfo = await ResolveModelInfoAsync(isModelOverridden ? runModelId : null, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
+            var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
+            var runTools = new AgentRunTools(toolMap.Keys, allTools.Where(static tool => tool.Spec.Deferred).Select(static tool => tool.Spec));
+            var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools, linkedCts.Token) { Tools = toolMap, Intercept = InterceptedTool };
+            using var endToolRun = new ToolRunEnd(toolRun);
             providerToolHost?.AttachRun(new AgentProviderRunContext(SessionId, runId, permissionRequestHandler,
                 options.EnableUserInputTool ? userInputRequestHandler : null, options.IsProviderInitiated,
                 options.OnConversationHeld ?? _options.OnConversationHeld)
             {
                 OnInteractiveAsk = options.OnInteractiveAsk ?? _options.OnInteractiveAsk,
+                Tools = allTools,
+                RunUnmatchedToolAsync = (definition, arguments, token) => RunUnmatchedProviderToolAsync(toolRun, definition, arguments, token),
             });
-            var modelInfo = await ResolveModelInfoAsync(isModelOverridden ? runModelId : null, options.ContextSizeOverride, linkedCts.Token).ConfigureAwait(false);
-            var toolMap = AgentToolBridge.CreateDefinitionMap(allTools);
-            var runTools = new AgentRunTools(toolMap.Keys, allTools.Where(static tool => tool.Spec.Deferred).Select(static tool => tool.Spec));
-            var toolRun = new ToolCallRun(runId, fileChangeTracker, instructionBundle, modelInfo, runTools) { Tools = toolMap, Intercept = InterceptedTool };
-            using var endToolRun = new ToolRunEnd(toolRun);
 
             while (true)
             {
@@ -1013,7 +1016,8 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         AgentTurnFileChangeTracker FileChanges,
         AgentInstructionBundle Instructions,
         AgentModelInfo? ModelInfo,
-        AgentRunTools RunTools)
+        AgentRunTools RunTools,
+        CancellationToken CancellationToken)
     {
         private volatile IReadOnlyDictionary<string, AgentToolDefinition> _tools = new Dictionary<string, AgentToolDefinition>(StringComparer.Ordinal);
         private volatile bool _ended;
@@ -1089,9 +1093,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 var before = running.Count == 0 ? Task.CompletedTask : Task.WhenAll(running);
                 if (providerToolHost?.WhenToolStarts(SessionId, toolCall) is { } started)
                 {
-                    var files = GetTrackedFileMutationPaths(toolCall, _summary.ExecutionDirectory);
+                    var files = GetTrackedFileMutationPaths(providerToolHost.GetCurrentToolCall(SessionId, toolCall) ?? toolCall, _summary.ExecutionDirectory);
                     var sameFiles = files.Select(file => changing.GetValueOrDefault(file)).OfType<Task>().Distinct().ToArray();
-                    var call = RunStartedToolCallAsync(run, toolCall, toolDefinition, started, before,
+                    var call = RunStartedToolCallAsync(run, toolCall, toolDefinition, providerToolHost, started, before,
                         sameFiles.Length == 0 ? Task.CompletedTask : Task.WhenAll(sameFiles), gate, batch);
                     running.Add(call);
                     foreach (var file in files)
@@ -1103,7 +1107,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 }
 
                 await before.ConfigureAwait(false);
-                await RunToolCallAsync(run, toolCall, toolDefinition, gate, batch.Token).ConfigureAwait(false);
+                await RunToolCallAsync(run, toolCall, toolDefinition, providerToolHost, gate, batch.Token).ConfigureAwait(false);
             }
 
             await Task.WhenAll(running).ConfigureAwait(false);
@@ -1129,6 +1133,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         ToolCallRun run,
         AgentMessagePart.ToolCall toolCall,
         AgentToolDefinition toolDefinition,
+        IAgentProviderToolHost? providerToolHost,
         Task started,
         Task before,
         Task sameFiles,
@@ -1143,7 +1148,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             await sameFiles.WaitAsync(batch.Token).ConfigureAwait(false);
             await Task.WhenAny(started, before).WaitAsync(batch.Token).ConfigureAwait(false);
             batch.Token.ThrowIfCancellationRequested();
-            await RunToolCallAsync(run, toolCall, toolDefinition, gate, batch.Token).ConfigureAwait(false);
+            await RunToolCallAsync(run, toolCall, toolDefinition, providerToolHost, gate, batch.Token).ConfigureAwait(false);
         }
         catch
         {
@@ -1170,64 +1175,163 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         ToolCallRun run,
         AgentMessagePart.ToolCall toolCall,
         AgentToolDefinition toolDefinition,
+        IAgentProviderToolHost? providerToolHost,
         SemaphoreSlim gate,
         CancellationToken cancellationToken)
     {
-        var activityKind = IsSkillActivationTool(toolCall)
+        var initialToolCall = toolCall;
+        // Keep the activity kind consistent with the Requested event already emitted for this ActivityId so live
+        // projections never orphan an in-flight ToolCall row if late arguments reclassify it as a skill activation.
+        var activityKind = IsSkillActivationTool(initialToolCall)
             ? AgentActivityKind.Skill
             : AgentActivityKind.ToolCall;
-
-        var started = new AgentActivityEvent(
-            ProviderId,
-            SessionId,
-            DateTimeOffset.UtcNow,
-            run.RunId,
-            activityKind,
-            AgentActivityPhase.Started,
-            toolCall.CallId,
-            null,
-            toolCall.Name,
-            null,
-            CreateToolCallDetails(toolCall, _summary.ExecutionDirectory));
-        var toolOutputContentId = $"{toolCall.CallId}:output";
-        var trackedModifiedFiles = GetTrackedFileMutationPaths(toolCall, _summary.ExecutionDirectory);
+        var toolOutputContentId = $"{initialToolCall.CallId}:output";
+        var trackedModifiedFiles = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         AgentTurnFileChangeTracker? toolFileChangeTracker = null;
+        var lastPersistedToolCall = initialToolCall;
+
+        // Subscribe atomically before emitting Started so no provider update can slip into a race gap.
+        var updateGate = new Lock();
+        var currentToolCall = initialToolCall;
+        var startedEmitted = false;
+        var queuedBeforeStart = false;
+        var updatesClosed = false;
+        var updateTail = Task.CompletedTask;
+
+        async Task CaptureNewMutationPathsLockedAsync(AgentMessagePart.ToolCall candidate, CancellationToken token)
+        {
+            var newPaths = GetTrackedFileMutationPaths(candidate, _summary.ExecutionDirectory)
+                .Where(path => trackedModifiedFiles.Add(path))
+                .ToArray();
+            if (newPaths.Length == 0)
+            {
+                return;
+            }
+
+            toolFileChangeTracker ??= new AgentTurnFileChangeTracker(_summary.ExecutionDirectory);
+            await toolFileChangeTracker.CaptureBeforeAsync(newPaths, token).ConfigureAwait(false);
+            await run.FileChangesGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                await run.FileChanges.CaptureBeforeAsync(newPaths, token).ConfigureAwait(false);
+            }
+            finally
+            {
+                run.FileChangesGate.Release();
+            }
+        }
+
+        AgentRawEvent? TryRecordToolCallUpdateLocked(AgentMessagePart.ToolCall candidate)
+        {
+            if (string.Equals(candidate.Name, lastPersistedToolCall.Name, StringComparison.Ordinal) &&
+                JsonElement.DeepEquals(candidate.Arguments, lastPersistedToolCall.Arguments))
+            {
+                return null;
+            }
+
+            var maskedRecord = MaskToolCallUpdate(new AgentToolCallUpdateRecord(candidate.CallId, candidate.Name, candidate.Arguments));
+            ApplyToolCallUpdate(_conversation, maskedRecord);
+            lastPersistedToolCall = candidate;
+            return new AgentRawEvent(
+                ProviderId,
+                SessionId,
+                DateTimeOffset.UtcNow,
+                ToolCallUpdateEventType,
+                JsonSerializer.SerializeToElement(maskedRecord, AgentJsonSerializerContext.Default.AgentToolCallUpdateRecord),
+                run.RunId);
+        }
+
+        AgentMessagePart.ToolCall? snapshotAtSubscribe = null;
+        IDisposable? updateSubscription = providerToolHost?.SubscribeToolCallUpdates(SessionId, initialToolCall, updated =>
+        {
+            lock (updateGate)
+            {
+                if (updatesClosed)
+                {
+                    return;
+                }
+
+                currentToolCall = updated;
+                if (!startedEmitted)
+                {
+                    queuedBeforeStart = true;
+                    return;
+                }
+
+                var previous = updateTail;
+                updateTail = EmitToolCallUpdatedAsync(
+                    previous,
+                    run,
+                    updated,
+                    activityKind,
+                    TryRecordToolCallUpdateLocked,
+                    CaptureNewMutationPathsLockedAsync,
+                    gate,
+                    cancellationToken);
+            }
+        }, out snapshotAtSubscribe);
+        if (snapshotAtSubscribe is not null)
+        {
+            lock (updateGate)
+            {
+                if (!queuedBeforeStart)
+                {
+                    currentToolCall = snapshotAtSubscribe;
+                }
+            }
+        }
+
         // A read of lines the model has in its conversation, of a file unchanged since, is answered with a note.
         var isRead = string.Equals(toolDefinition.Spec.Name, ReadFileToolName, StringComparison.Ordinal);
         string? knownRead = null;
         AgentReadFileGuard.FileStamp? readStamp = null;
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (isRead)
-            {
-                knownRead = _readFileGuard.TryAnswer(toolCall.Arguments, _summary.ExecutionDirectory, IsInConversation, out readStamp);
-            }
-
-            await AppendEventsAsync([started], cancellationToken).ConfigureAwait(false);
-            if (trackedModifiedFiles.Count > 0)
-            {
-                toolFileChangeTracker = new AgentTurnFileChangeTracker(_summary.ExecutionDirectory);
-                await toolFileChangeTracker.CaptureBeforeAsync(trackedModifiedFiles, cancellationToken).ConfigureAwait(false);
-                await run.FileChangesGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                try
-                {
-                    await run.FileChanges.CaptureBeforeAsync(trackedModifiedFiles, cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    run.FileChangesGate.Release();
-                }
-            }
-        }
-        finally
-        {
-            gate.Release();
-        }
 
         AgentToolResult result;
         try
         {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                lock (updateGate)
+                {
+                    toolCall = currentToolCall;
+                    startedEmitted = true;
+                }
+
+                if (isRead)
+                {
+                    knownRead = _readFileGuard.TryAnswer(toolCall.Arguments, _summary.ExecutionDirectory, IsInConversation, out readStamp);
+                }
+
+                var started = new AgentActivityEvent(
+                    ProviderId,
+                    SessionId,
+                    DateTimeOffset.UtcNow,
+                    run.RunId,
+                    activityKind,
+                    AgentActivityPhase.Started,
+                    toolCall.CallId,
+                    null,
+                    toolCall.Name,
+                    null,
+                    CreateToolCallDetails(toolCall, _summary.ExecutionDirectory));
+                var startUpdateEvent = TryRecordToolCallUpdateLocked(toolCall);
+                if (startUpdateEvent is not null)
+                {
+                    await AppendEventsAsync([startUpdateEvent, started], cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await AppendEventsAsync([started], cancellationToken).ConfigureAwait(false);
+                }
+
+                await CaptureNewMutationPathsLockedAsync(toolCall, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                gate.Release();
+            }
+
             result = knownRead is not null ? new AgentToolResult(true, [new AgentToolResultItem.Text(knownRead)]) : await toolDefinition.Handler(
                     new AgentToolInvocation(
                         ProviderId,
@@ -1261,7 +1365,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                             {
                                 gate.Release();
                             }
-                        }) { RunTools = run.RunTools, Tools = new NestedToolInvoker(this, run, toolCall) },
+                        }) { RunTools = run.RunTools, Tools = new NestedToolInvoker(this, run, () => Volatile.Read(ref currentToolCall)) },
                     cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -1273,6 +1377,30 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         {
             result = CreateToolExecutionFailureResult(toolCall.Name, ex);
         }
+        finally
+        {
+            Task pendingUpdates;
+            lock (updateGate)
+            {
+                updatesClosed = true;
+                pendingUpdates = updateTail;
+            }
+
+            updateSubscription?.Dispose();
+            try
+            {
+                await pendingUpdates.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+        }
+
+        toolCall = Volatile.Read(ref currentToolCall);
+        if (providerToolHost?.GetCurrentToolCall(SessionId, toolCall) is { } currentAtEnd)
+        {
+            toolCall = currentAtEnd;
+        }
 
         // A secret of the machine a tool wrote is masked before the model, the journal or the user see it.
         result = SecretMasker?.MaskResult(result) ?? result;
@@ -1282,17 +1410,20 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var rawToolCallUpdateEvent = TryRecordToolCallUpdateLocked(toolCall);
+
             if (trackedModifiedFiles.Count > 0)
             {
+                var trackedPaths = trackedModifiedFiles.ToArray();
                 if (toolFileChangeTracker is not null)
                 {
-                    await toolFileChangeTracker.CaptureAfterAsync(trackedModifiedFiles, cancellationToken).ConfigureAwait(false);
+                    await toolFileChangeTracker.CaptureAfterAsync(trackedPaths, cancellationToken).ConfigureAwait(false);
                 }
 
                 await run.FileChangesGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                 try
                 {
-                    await run.FileChanges.CaptureAfterAsync(trackedModifiedFiles, cancellationToken).ConfigureAwait(false);
+                    await run.FileChanges.CaptureAfterAsync(trackedPaths, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -1398,7 +1529,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     run.RunId);
             }
 
-            var events = new List<AgentEvent>(5) { rawToolEvent };
+            var events = new List<AgentEvent>(6);
+            if (rawToolCallUpdateEvent is not null) events.Add(rawToolCallUpdateEvent);
+            events.Add(rawToolEvent);
             if (rawSkillActivationEvent is not null) events.Add(rawSkillActivationEvent);
             if (rawToolLoadEvent is not null) events.Add(rawToolLoadEvent);
             events.Add(completed);
@@ -1412,6 +1545,223 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         finally
         {
             gate.Release();
+        }
+    }
+
+    private async Task EmitToolCallUpdatedAsync(
+        Task previous,
+        ToolCallRun run,
+        AgentMessagePart.ToolCall updated,
+        AgentActivityKind activityKind,
+        Func<AgentMessagePart.ToolCall, AgentRawEvent?> tryRecordUpdateLocked,
+        Func<AgentMessagePart.ToolCall, CancellationToken, Task> captureNewMutationPathsLockedAsync,
+        SemaphoreSlim gate,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await previous.ConfigureAwait(false);
+        }
+        catch
+        {
+            // An earlier progress write failure does not prevent a newer update from being emitted.
+        }
+
+        try
+        {
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var rawUpdate = tryRecordUpdateLocked(updated);
+                if (rawUpdate is null)
+                {
+                    return;
+                }
+
+                await captureNewMutationPathsLockedAsync(updated, cancellationToken).ConfigureAwait(false);
+                var progressed = new AgentActivityEvent(
+                    ProviderId,
+                    SessionId,
+                    DateTimeOffset.UtcNow,
+                    run.RunId,
+                    activityKind,
+                    AgentActivityPhase.Progressed,
+                    updated.CallId,
+                    null,
+                    updated.Name,
+                    null,
+                    CreateToolCallDetails(updated, _summary.ExecutionDirectory));
+                await AppendEventsAsync([rawUpdate, progressed], cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    // Runs an already-exposed MCP tool call that did not match any announced tool call while this run is active,
+    // preserving the active run's tools, hooks, cancellation and parent activity ownership; returns an interrupted
+    // failure if the run was aborted, or null once the run ended normally so out-of-turn calls stay detached.
+    private async Task<AgentToolResult?> RunUnmatchedProviderToolAsync(
+        ToolCallRun run,
+        AgentToolDefinition definition,
+        JsonElement arguments,
+        CancellationToken cancellationToken)
+    {
+        if (run.CancellationToken.IsCancellationRequested)
+        {
+            return new AgentToolResult(false, [new AgentToolResultItem.Text("The tool call was interrupted.")], "The tool call was interrupted.");
+        }
+
+        if (run.Ended)
+        {
+            return null;
+        }
+
+        var callId = $"harness-mcp-{Guid.NewGuid():N}";
+        var syntheticCall = new AgentMessagePart.ToolCall(callId, definition.Spec.Name, arguments);
+        var activityKind = IsSkillActivationTool(syntheticCall) ? AgentActivityKind.Skill : AgentActivityKind.ToolCall;
+        var outputContentId = $"{callId}:output";
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, run.CancellationToken);
+
+        var started = new AgentActivityEvent(
+            ProviderId,
+            SessionId,
+            DateTimeOffset.UtcNow,
+            run.RunId,
+            activityKind,
+            AgentActivityPhase.Started,
+            callId,
+            null,
+            definition.Spec.Name,
+            null,
+            CreateToolCallDetails(syntheticCall, _summary.ExecutionDirectory));
+        await AppendEventsAsync([started], linked.Token).ConfigureAwait(false);
+
+        AgentToolResult result;
+        try
+        {
+            result = await definition.Handler(
+                    new AgentToolInvocation(ProviderId, SessionId, callId, definition.Spec.Name, arguments)
+                    {
+                        RunTools = run.RunTools,
+                        Tools = new NestedToolInvoker(this, run, () => syntheticCall),
+                    },
+                    linked.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            var cancelled = new AgentToolResult(false, [new AgentToolResultItem.Text("The tool call was interrupted.")], "The tool call was interrupted.");
+            await AppendUnmatchedEndAsync(run, syntheticCall, activityKind, outputContentId, cancelled, AgentActivityPhase.Canceled).ConfigureAwait(false);
+            throw;
+        }
+        catch (OperationCanceledException) when (run.CancellationToken.IsCancellationRequested)
+        {
+            var interrupted = new AgentToolResult(false, [new AgentToolResultItem.Text("The tool call was interrupted.")], "The tool call was interrupted.");
+            await AppendUnmatchedEndAsync(run, syntheticCall, activityKind, outputContentId, interrupted, AgentActivityPhase.Canceled).ConfigureAwait(false);
+            return interrupted;
+        }
+        catch (OperationCanceledException ex)
+        {
+            // Internal timeout or cancellation from the tool itself while neither caller token was cancelled.
+            result = CreateToolExecutionFailureResult(definition.Spec.Name, ex);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            result = CreateToolExecutionFailureResult(definition.Spec.Name, ex);
+        }
+
+        result = SecretMasker?.MaskResult(result) ?? result;
+        await WriteNestedRecordsAsync().ConfigureAwait(false);
+        await AppendUnmatchedEndAsync(
+                run,
+                syntheticCall,
+                activityKind,
+                outputContentId,
+                result,
+                result.Success ? AgentActivityPhase.Completed : AgentActivityPhase.Failed)
+            .ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task AppendUnmatchedEndAsync(
+        ToolCallRun run,
+        AgentMessagePart.ToolCall syntheticCall,
+        AgentActivityKind activityKind,
+        string outputContentId,
+        AgentToolResult result,
+        AgentActivityPhase phase)
+    {
+        var withoutApp = result.App is null ? result : result with { App = null };
+        var completed = new AgentActivityEvent(
+            ProviderId,
+            SessionId,
+            DateTimeOffset.UtcNow,
+            run.RunId,
+            activityKind,
+            phase,
+            syntheticCall.CallId,
+            null,
+            syntheticCall.Name,
+            result.Error,
+            CreateToolResultDetails(syntheticCall, result, _summary.ExecutionDirectory));
+        var output = new AgentContentCompletedEvent(
+            ProviderId,
+            SessionId,
+            DateTimeOffset.UtcNow,
+            run.RunId,
+            AgentContentKind.ToolOutput,
+            outputContentId,
+            syntheticCall.CallId,
+            result.Display ?? RenderToolResult(result),
+            CreateToolResultDetails(syntheticCall, withoutApp, _summary.ExecutionDirectory));
+        await AppendEventsAsync([completed, output], CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private AgentToolCallUpdateRecord MaskToolCallUpdate(AgentToolCallUpdateRecord record)
+    {
+        if (SecretMasker is not { IsEmpty: false } masker)
+        {
+            return record;
+        }
+
+        var raw = record.Arguments.GetRawText();
+        var maskedJson = masker.MaskJson(raw);
+        if (ReferenceEquals(maskedJson, raw))
+        {
+            return record;
+        }
+
+        using var document = JsonDocument.Parse(maskedJson);
+        return record with { Arguments = document.RootElement.Clone() };
+    }
+
+    private static void ApplyToolCallUpdate(List<AgentConversationMessage> conversation, AgentToolCallUpdateRecord update)
+    {
+        for (var messageIndex = conversation.Count - 1; messageIndex >= 0; messageIndex--)
+        {
+            var message = conversation[messageIndex];
+            if (message.Role != AgentConversationRole.Assistant)
+            {
+                continue;
+            }
+
+            for (var partIndex = 0; partIndex < message.Parts.Count; partIndex++)
+            {
+                if (message.Parts[partIndex] is AgentMessagePart.ToolCall existing &&
+                    string.Equals(existing.CallId, update.CallId, StringComparison.Ordinal))
+                {
+                    var parts = message.Parts.ToArray();
+                    parts[partIndex] = existing with { Name = update.Name, Arguments = update.Arguments.Clone() };
+                    conversation[messageIndex] = message with { Parts = parts };
+                    return;
+                }
+            }
         }
     }
 
@@ -1683,17 +2033,21 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     }
 
     /// <summary>The tools of a run, as the script of one of its tool calls calls them.</summary>
-    private sealed class NestedToolInvoker(AgentSession session, ToolCallRun run, AgentMessagePart.ToolCall parent) : IAgentRunToolInvoker
+    private sealed class NestedToolInvoker(AgentSession session, ToolCallRun run, Func<AgentMessagePart.ToolCall> getParent) : IAgentRunToolInvoker
     {
         private int _count;
 
         public IReadOnlyList<AgentToolSpec> ListTools()
-            => [.. run.Tools.Values.Where(tool => tool.Spec.Exposure != AgentToolExposure.Model && !string.Equals(tool.Spec.Name, parent.Name, StringComparison.Ordinal))
+        {
+            var parent = getParent();
+            return [.. run.Tools.Values.Where(tool => tool.Spec.Exposure != AgentToolExposure.Model && !string.Equals(tool.Spec.Name, parent.Name, StringComparison.Ordinal))
                 .Select(static tool => tool.Spec)];
+        }
 
         public Task<AgentToolResult> InvokeAsync(AgentNestedToolCall call, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(call);
+            var parent = getParent();
             var callId = parent.CallId + "/" + Interlocked.Increment(ref _count).ToString(System.Globalization.CultureInfo.InvariantCulture);
             return session.RunNestedToolCallAsync(run, parent, callId, call, cancellationToken);
         }
@@ -2394,13 +2748,38 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             : builtIns;
     }
 
-    // Every tool the session runs goes through the tool hooks of the session, before its handler: the guards, the permission
-    // prompt and the sandbox of a tool are in its handler, so they apply to the arguments the hooks leave.
+    // Every tool the session runs goes through the tool hooks and secret masker of the session, before its handler
+    // returns to either the session or a harness MCP endpoint: the guards, permissions, sandbox and masking apply to
+    // every direct, matched, promoted and unmatched call.
     private IReadOnlyList<AgentToolDefinition> Intercepted(IReadOnlyList<AgentToolDefinition> tools)
-        => _options.ToolInterceptor is null ? tools : [.. tools.Select(InterceptedTool)];
+        => _options.ToolInterceptor is null && SecretMasker is null ? tools : [.. tools.Select(InterceptedTool)];
 
     private AgentToolDefinition InterceptedTool(AgentToolDefinition tool)
-        => _options.ToolInterceptor is { } interceptor ? interceptor.Intercept(tool, _summary.ExecutionDirectory) : tool;
+    {
+        var intercepted = _options.ToolInterceptor is { } interceptor ? interceptor.Intercept(tool, _summary.ExecutionDirectory) : tool;
+        return SecretMasker is { } masker ? MaskToolHandler(intercepted, masker) : intercepted;
+    }
+
+    private static AgentToolDefinition MaskToolHandler(AgentToolDefinition tool, AgentSecretMasker masker)
+        => tool with
+        {
+            Handler = async (invocation, cancellationToken) =>
+            {
+                try
+                {
+                    var result = await tool.Handler(invocation, cancellationToken).ConfigureAwait(false);
+                    return masker.MaskResult(result);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    throw masker.MaskException(ex);
+                }
+            },
+        };
 
     // The tools the patterns of the session turn off are never offered, nor run when a model names them anyway.
     private IReadOnlyList<AgentToolDefinition> WithoutDisabledTools(IReadOnlyList<AgentToolDefinition> tools)
@@ -5831,6 +6210,17 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 if (message is not null)
                 {
                     conversation.Add(message);
+                }
+
+                continue;
+            }
+
+            if (rawEvent.BackendEventType == ToolCallUpdateEventType)
+            {
+                var update = rawEvent.Raw.Deserialize(AgentJsonSerializerContext.Default.AgentToolCallUpdateRecord);
+                if (update is not null)
+                {
+                    ApplyToolCallUpdate(conversation, update);
                 }
 
                 continue;
