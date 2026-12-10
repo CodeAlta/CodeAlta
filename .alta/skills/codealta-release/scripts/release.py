@@ -212,11 +212,20 @@ def ci_runs_of(sha: str) -> list[dict]:
     return runs or []
 
 
+def push_runs_of_ref(runs: list[dict], ref: str) -> list[dict]:
+    """The push runs of a commit that ran for the branch or tag asked: a tag is often on a commit main ran already.
+    A commit id takes the runs of every ref."""
+    push = [r for r in runs if r["event"] == "push"]
+    if re.fullmatch(r"[0-9a-f]{7,40}", ref):
+        return push
+    return [r for r in push if r["headBranch"] == ref]
+
+
 def cmd_ci(args: argparse.Namespace) -> int:
     sha = run("git", "rev-parse", f"{args.ref}^{{commit}}")
     runs: list[dict] = []
     for _ in range(args.wait_start):
-        runs = [r for r in ci_runs_of(sha) if r["event"] == "push"]
+        runs = push_runs_of_ref(ci_runs_of(sha), args.ref)
         if runs:
             break
         time.sleep(10)
