@@ -85,6 +85,7 @@ internal sealed class WorkItemsService
 
         var links = _items!.Links.ToDictionary(static link => (link.ProjectId, link.Kind, link.Id));
         var rows = new List<WorkItemsProject>();
+        var plansFolders = new List<WorkItemsProjectPlansFolder>();
         foreach (var project in request.ProjectIds is { } wanted ? wanted.Select(id => projects.FirstOrDefault(project => project.Id == id)).OfType<ProjectDescriptor>() : projects)
         {
             if (project.Archived) continue;
@@ -96,12 +97,14 @@ internal sealed class WorkItemsService
             {
                 tasks = _items.ExpireClosedTasks(project, tasks);
             }
+            var plansFolder = _items.GetPlansFolder(project);
+            plansFolders.Add(new(project.Id, plansFolder));
             var plans = _items.ListPlans(project);
             if (tasks.Count == 0 && plans.Count == 0) continue;
             var tags = _items.ListTags(project, tasks);
             rows.Add(new(project.Id,
                 [.. Shown(tasks, ClosedTask).Select(task => Row(task, links.GetValueOrDefault((project.Id, WorkItemKinds.Task, task.Id))))],
-                [.. Shown(plans, DonePlan).Select(plan => Row(plan, links.GetValueOrDefault((project.Id, WorkItemKinds.Plan, plan.Id))))],
+                [.. Shown(plans, DonePlan).Select(plan => Row(plan, plansFolder, links.GetValueOrDefault((project.Id, WorkItemKinds.Plan, plan.Id))))],
                 tasks.Count(ClosedTask) > MaximumClosedRows || plans.Count(DonePlan) > MaximumClosedRows,
                 [.. tags.Tags.Select(static tag => new WorkItemTagRow(tag.Name, tag.Description, tag.OpenTasks, tag.Listed))],
                 tags.Declined,
@@ -109,10 +112,11 @@ internal sealed class WorkItemsService
                     [.. proposal.Tasks.Select(static match => new WorkItemTagMatchRow(match.TaskId, match.Reason))]))])
             {
                 NoRepository = CodeAlta.Catalog.Worktrees.GitWorktreeService.FindCheckoutRoot(project.ProjectPath) is null ? true : null,
+                PlansFolder = plansFolder,
             });
         }
 
-        return new("ok", rows, Settings(_items.Settings));
+        return new("ok", rows, Settings(_items.Settings), plansFolders);
     }
 
     /// <summary>The Markdown of one item, without its front matter.</summary>
@@ -267,9 +271,27 @@ internal sealed class WorkItemsService
             || WorkItemSettings.ParseStart(wanted.Start) is not { } start
             || wanted.ClosedTaskDays is < WorkItemSettings.MinimumClosedTaskDays or > WorkItemSettings.MaximumClosedTaskDays)
             return Task.FromResult(new WorkItemsSettingsResponse("invalid_request", null));
+        string plansFolder;
+        if (string.IsNullOrWhiteSpace(wanted.PlansFolder))
+        {
+            plansFolder = WorkItemFiles.PlansFolder;
+        }
+        else if (!WorkItemFiles.TryNormalizePlansFolder(wanted.PlansFolder, out plansFolder, out var error))
+        {
+            return Task.FromResult(new WorkItemsSettingsResponse("invalid_request", Settings(_items!.Settings), error));
+        }
+
         try
         {
-            _items!.SaveSettings(new WorkItemSettings(wanted.Propose, wanted.Notify, completed, dismissed, plans, start) { ClosedTaskDays = wanted.ClosedTaskDays });
+            _items!.SaveSettings(new WorkItemSettings(wanted.Propose, wanted.Notify, completed, dismissed, plans, start)
+            {
+                ClosedTaskDays = wanted.ClosedTaskDays,
+                PlansFolder = plansFolder,
+            });
+        }
+        catch (ArgumentException exception)
+        {
+            return Task.FromResult(new WorkItemsSettingsResponse("invalid_request", Settings(_items!.Settings), exception.Message));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -277,6 +299,62 @@ internal sealed class WorkItemsService
         }
 
         return Task.FromResult(new WorkItemsSettingsResponse("ok", Settings(_items.Settings)));
+    }
+
+    /// <summary>Reads the project-level plans folder setting: its effective folder, own override, and inherited fallback.</summary>
+    [NeoRpcMethod("projectSettings")]
+    public async Task<WorkItemsProjectSettingsResponse> ProjectSettingsAsync(WorkItemsProjectSettingsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null, null, null, null);
+        if (!Identifier(request.ProjectId)) return new("invalid_request", null, null, null, null);
+        if (await ProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false) is not { } project) return new("not_found", null, null, null, null);
+        return ProjectSettingsOf(project);
+    }
+
+    /// <summary>Saves or clears the project-level plans folder override in the project's <c>.alta/config.toml</c>.</summary>
+    [NeoRpcMethod("saveProjectSettings")]
+    public async Task<WorkItemsProjectSettingsResponse> SaveProjectSettingsAsync(WorkItemsSaveProjectSettingsRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (Refuse(request.ExpectedEpoch) is { } refused) return new(refused, null, null, null, null);
+        if (!Identifier(request.ProjectId)) return new("invalid_request", null, null, null, null);
+        if (await ProjectAsync(request.ProjectId, cancellationToken).ConfigureAwait(false) is not { } project) return new("not_found", null, null, null, null);
+        var current = ProjectSettingsOf(project);
+        if (current.SharesGlobalConfig)
+        {
+            return current with { Status = "invalid_request", Message = "This project shares the global configuration file; change the global Plans folder setting instead." };
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.PlansFolder) && !WorkItemFiles.TryNormalizePlansFolder(request.PlansFolder, out _, out var error))
+        {
+            return current with { Status = "invalid_request", Message = error };
+        }
+
+        try
+        {
+            _items!.SaveProjectPlansFolder(project, request.PlansFolder);
+        }
+        catch (ArgumentException exception)
+        {
+            return ProjectSettingsOf(project) with { Status = "invalid_request", Message = exception.Message };
+        }
+        catch (InvalidOperationException exception)
+        {
+            return ProjectSettingsOf(project) with { Status = "invalid_request", Message = exception.Message };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return ProjectSettingsOf(project) with { Status = "write_failed", Message = exception.Message };
+        }
+
+        return ProjectSettingsOf(project);
+    }
+
+    private WorkItemsProjectSettingsResponse ProjectSettingsOf(ProjectDescriptor project)
+    {
+        var (effective, own, inherited, source, sharesGlobalConfig) = _items!.GetProjectPlansFolderInfo(project);
+        return new("ok", effective, own, inherited, source, SharesGlobalConfig: sharesGlobalConfig);
     }
 
     /// <summary>Tells when tasks, plans or the choices changed through the application: the page then lists again.</summary>
@@ -347,9 +425,9 @@ internal sealed class WorkItemsService
         => new(task.Id, WorkItemKinds.Task, task.Title, task.Summary, task.Kind, WorkItemFiles.NameOf(task.Status), null, task.Created,
             WorkItemFiles.TasksFolder + "/" + task.Id + ".md", link?.ProposedBy, link?.Runner, link?.Acknowledged ?? false, RunsWith(link), task.ShortId, Updated(task.Path), task.Tags);
 
-    private static WorkItemRow Row(WorkPlan plan, WorkItemLink? link)
+    private static WorkItemRow Row(WorkPlan plan, string plansFolder, WorkItemLink? link)
         => new(plan.Id, WorkItemKinds.Plan, plan.Title, plan.Summary, null, WorkItemFiles.NameOf(plan.Status), plan.StatusText, plan.Created,
-            WorkItemFiles.PlansFolder + "/" + plan.Id + ".md", link?.ProposedBy, link?.Runner, link?.Acknowledged ?? false, RunsWith(link), Updated: Updated(plan.Path));
+            plansFolder + "/" + plan.Id + ".md", link?.ProposedBy, link?.Runner, link?.Acknowledged ?? false, RunsWith(link), Updated: Updated(plan.Path));
 
     // When the file of an item was last written; null when it cannot be read.
     private static DateTimeOffset? Updated(string path)
@@ -363,15 +441,21 @@ internal sealed class WorkItemsService
 
     private static WorkItemsSettings Settings(WorkItemSettings settings)
         => new(settings.Propose, settings.Notify, WorkItemSettings.NameOf(settings.CompletedTasks), WorkItemSettings.NameOf(settings.DismissedTasks),
-            WorkItemSettings.NameOf(settings.CompletedPlans), WorkItemSettings.NameOf(settings.Start), settings.ClosedTaskDays);
+            WorkItemSettings.NameOf(settings.CompletedPlans), WorkItemSettings.NameOf(settings.Start), settings.ClosedTaskDays, settings.PlansFolder);
 }
 
 /// <param name="ProjectIds">The projects to list, in the order of the answer; every project when null.</param>
 internal sealed record WorkItemsRequest(string? ExpectedEpoch, IReadOnlyList<string>? ProjectIds = null);
 
+/// <param name="ProjectId">The project id.</param>
+/// <param name="PlansFolder">The effective relative plans folder for the project.</param>
+internal sealed record WorkItemsProjectPlansFolder(string ProjectId, string PlansFolder);
+
 /// <param name="Projects">The projects that have tasks or plans.</param>
 /// <param name="Settings">The user's choices; null when the answer is not <c>ok</c>.</param>
-internal sealed record WorkItemsListResponse(string Status, IReadOnlyList<WorkItemsProject> Projects, WorkItemsSettings? Settings);
+/// <param name="PlansFolders">The effective plans folder of each queried project, including projects without work items yet.</param>
+internal sealed record WorkItemsListResponse(string Status, IReadOnlyList<WorkItemsProject> Projects, WorkItemsSettings? Settings,
+    IReadOnlyList<WorkItemsProjectPlansFolder>? PlansFolders = null);
 
 /// <param name="Truncated">The project has more closed tasks or done plans than the answer holds.</param>
 /// <param name="Tags">The tags of the tasks of the project: those of its tags file, then those only found on its tasks.</param>
@@ -383,6 +467,10 @@ internal sealed record WorkItemsProject(string ProjectId, IReadOnlyList<WorkItem
     /// <summary>Gets whether the folder of the project is in no git repository: its work starts in no worktree; absent in a repository.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public bool? NoRepository { get; init; }
+
+    /// <summary>Gets the effective relative plans folder for this project.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PlansFolder { get; init; }
 }
 
 /// <param name="Name">The name of the tag.</param>
@@ -433,7 +521,9 @@ internal sealed record WorkItemRunsWith(string ProviderId, string? ModelId, stri
 /// <param name="CompletedPlans"><c>delete</c> or <c>keep</c>.</param>
 /// <param name="Start"><c>worktree</c>, <c>session</c> or <c>here</c>.</param>
 /// <param name="ClosedTaskDays">The days a task closed with <c>keep_for_days</c> is kept.</param>
-internal sealed record WorkItemsSettings(bool Propose, bool Notify, string CompletedTasks, string DismissedTasks, string CompletedPlans, string Start, int ClosedTaskDays);
+/// <param name="PlansFolder">The default relative plans folder (<c>.alta/plans</c> by default).</param>
+internal sealed record WorkItemsSettings(bool Propose, bool Notify, string CompletedTasks, string DismissedTasks, string CompletedPlans, string Start, int ClosedTaskDays,
+    string PlansFolder = WorkItemFiles.PlansFolder);
 
 internal sealed record WorkItemRequest(string? ExpectedEpoch, string ProjectId, string Kind, string Id);
 
@@ -481,6 +571,13 @@ internal sealed record WorkItemActionResponse(string Status)
 
 internal sealed record WorkItemsSettingsRequest(string? ExpectedEpoch, WorkItemsSettings? Settings);
 
-internal sealed record WorkItemsSettingsResponse(string Status, WorkItemsSettings? Settings);
+internal sealed record WorkItemsSettingsResponse(string Status, WorkItemsSettings? Settings, string? Message = null);
+
+internal sealed record WorkItemsProjectSettingsRequest(string? ExpectedEpoch, string ProjectId);
+
+internal sealed record WorkItemsSaveProjectSettingsRequest(string? ExpectedEpoch, string ProjectId, string? PlansFolder);
+
+internal sealed record WorkItemsProjectSettingsResponse(string Status, string? Effective, string? Own, string? Inherited, string? Source,
+    string? Message = null, bool SharesGlobalConfig = false);
 
 internal sealed record WorkItemsEvent(int Revision);

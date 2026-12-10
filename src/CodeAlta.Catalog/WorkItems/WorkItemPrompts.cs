@@ -41,12 +41,24 @@ public static class WorkItemPrompts
     /// <returns>The prompt.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     public static string ForPlan(WorkPlan plan, string projectPath, string workingDirectory)
+        => ForPlan(plan, projectPath, workingDirectory, WorkItemFiles.PlansFolder);
+
+    /// <summary>Writes the prompt that asks a session to carry out a plan in the configured plans folder.</summary>
+    /// <param name="plan">The plan, as the project has it.</param>
+    /// <param name="projectPath">The folder of the project.</param>
+    /// <param name="workingDirectory">The folder the session works in: the folder of the project, or a git worktree of it.</param>
+    /// <param name="plansFolder">The relative plans folder of the project, or null/blank for <see cref="WorkItemFiles.PlansFolder"/>.</param>
+    /// <returns>The prompt.</returns>
+    /// <exception cref="ArgumentNullException">An argument is null.</exception>
+    public static string ForPlan(WorkPlan plan, string projectPath, string workingDirectory, string? plansFolder)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(projectPath);
         ArgumentNullException.ThrowIfNull(workingDirectory);
-        var file = $"{WorkItemFiles.PlansFolder}/{plan.Id}.md";
-        if (File.Exists(Path.Combine(WorkItemFiles.PlansDirectory(workingDirectory), plan.Id + ".md")))
+        var folder = WorkItemFiles.NormalizePlansFolderOrDefault(plansFolder);
+        var file = $"{folder}/{plan.Id}.md";
+        var worktreeFile = Path.Combine(WorkItemFiles.PlansDirectory(workingDirectory, folder), plan.Id + ".md");
+        if (File.Exists(worktreeFile) && !WorkItemFiles.IsLinked(workingDirectory, worktreeFile))
         {
             return $"Execute the approved plan at `{file}`. Run `alta plan status {plan.Id} in-progress` first, keep the checkboxes of the plan up to date as you go, and run `alta plan status {plan.Id} done` when everything is implemented and verified.";
         }

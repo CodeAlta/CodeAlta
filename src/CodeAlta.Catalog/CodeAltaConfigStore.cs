@@ -1527,10 +1527,21 @@ public sealed partial class CodeAltaConfigStore
     /// </summary>
     /// <param name="settings">The choices.</param>
     /// <exception cref="ArgumentNullException"><paramref name="settings"/> is null.</exception>
+    /// <exception cref="ArgumentException"><see cref="WorkItems.WorkItemSettings.PlansFolder"/> is not a valid relative project folder.</exception>
     /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>).</exception>
     public void SaveGlobalWorkItemSettings(WorkItems.WorkItemSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        string plansFolder;
+        if (string.IsNullOrWhiteSpace(settings.PlansFolder))
+        {
+            plansFolder = WorkItems.WorkItemFiles.PlansFolder;
+        }
+        else if (!WorkItems.WorkItemFiles.TryNormalizePlansFolder(settings.PlansFolder, out plansFolder, out var error))
+        {
+            throw new ArgumentException(error, nameof(settings));
+        }
+
         ThrowIfReadOnly();
         var defaults = WorkItems.WorkItemSettings.Default;
         using var writing = ConfigFileLock.Acquire(_options.ConfigPath);
@@ -1545,9 +1556,170 @@ public sealed partial class CodeAltaConfigStore
             ClosedTaskDays = settings.ClosedTaskDays == defaults.ClosedTaskDays ? null : settings.ClosedTaskDays,
             CompletedPlans = settings.CompletedPlans == defaults.CompletedPlans ? null : WorkItems.WorkItemSettings.NameOf(settings.CompletedPlans),
             Start = settings.Start == defaults.Start ? null : WorkItems.WorkItemSettings.NameOf(settings.Start),
+            PlansFolder = string.Equals(plansFolder, defaults.PlansFolder, StringComparison.Ordinal) ? null : plansFolder,
         };
-        document.WorkItems = tasks is { Propose: null, Notify: null, CompletedTasks: null, DismissedTasks: null, ClosedTaskDays: null, CompletedPlans: null, Start: null } ? null : tasks;
+        document.WorkItems = tasks is { Propose: null, Notify: null, CompletedTasks: null, DismissedTasks: null, ClosedTaskDays: null, CompletedPlans: null, Start: null, PlansFolder: null } ? null : tasks;
         Save(_options.ConfigPath, document);
+    }
+
+    /// <summary>
+    /// Reads the global default plans folder from the user's configuration file (<c>[work_items] plans_folder</c>).
+    /// </summary>
+    /// <returns>The normalized relative folder; <see cref="WorkItems.WorkItemFiles.PlansFolder"/> when absent, invalid or unreadable.</returns>
+    public string LoadGlobalPlansFolder()
+    {
+        try
+        {
+            return WorkItems.WorkItemFiles.NormalizePlansFolderOrDefault(ReadSharedGlobalDocument().WorkItems?.PlansFolder);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
+        {
+            return WorkItems.WorkItemFiles.PlansFolder;
+        }
+    }
+
+    /// <summary>
+    /// Gets whether the project's <c>.alta/config.toml</c> is the same file as the user's global configuration file
+    /// (for example when the home directory itself is opened as a project).
+    /// </summary>
+    /// <param name="projectRoot">The folder of the project.</param>
+    /// <returns>True when the project shares the global configuration file.</returns>
+    public bool IsProjectSharingGlobalConfig(string? projectRoot)
+        => !string.IsNullOrWhiteSpace(projectRoot) && IsGlobalConfigOfProject(projectRoot);
+
+    /// <summary>
+    /// Resolves a project's plans folder layer by layer: own <c>.alta/config.toml</c>, then nearest inherited
+    /// repository <c>.alta/config.toml</c>, then global <c>config.toml</c>, then <see cref="WorkItems.WorkItemFiles.PlansFolder"/>.
+    /// An invalid value in a nearer layer is ignored so the next valid layer still applies consistently everywhere.
+    /// </summary>
+    /// <param name="projectRoot">The folder of the project, or null for the global default.</param>
+    /// <returns>The effective folder, the project's own override (if any), the inherited fallback, the effective source, and whether the project shares the global config file.</returns>
+    public (string Effective, string? Own, string Inherited, string Source, bool SharesGlobalConfig) ResolveProjectPlansFolder(string? projectRoot)
+    {
+        var sharesGlobal = IsProjectSharingGlobalConfig(projectRoot);
+        var own = sharesGlobal ? null : ReadValidProjectPlansFolder(projectRoot);
+        var (inherited, inheritedSource) = LoadInheritedPlansFolder(projectRoot);
+        var effective = own ?? inherited;
+        var source = own is not null ? "project" : inheritedSource;
+        return (effective, own, inherited, source, sharesGlobal);
+    }
+
+    /// <summary>
+    /// Reads the plans folder override of a project's effective configuration (<c>[work_items] plans_folder</c>),
+    /// including what a sub-project inherits from its repository.
+    /// </summary>
+    /// <param name="projectRoot">The folder of the project.</param>
+    /// <returns>The normalized relative folder when overridden by the project or its repository; null otherwise.</returns>
+    public string? LoadProjectPlansFolder(string? projectRoot)
+    {
+        if (string.IsNullOrWhiteSpace(projectRoot) || IsGlobalConfigOfProject(projectRoot)) return null;
+        if (ReadValidProjectPlansFolder(projectRoot) is { } own) return own;
+        var inheritedRoots = _options.InheritedProjectRoots?.Invoke(projectRoot) ?? [];
+        foreach (var root in inheritedRoots)
+        {
+            if (string.IsNullOrWhiteSpace(root) || IsGlobalConfigOfProject(root)) continue;
+            if (ReadValidProjectPlansFolder(root) is { } inherited) return inherited;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Reads the plans folder explicitly set in a project's own <c>.alta/config.toml</c>, without inherited repository layers.
+    /// </summary>
+    /// <param name="projectRoot">The folder of the project.</param>
+    /// <returns>The normalized relative folder when set directly on the project; null otherwise.</returns>
+    public string? LoadProjectOwnPlansFolder(string? projectRoot)
+        => string.IsNullOrWhiteSpace(projectRoot) || IsGlobalConfigOfProject(projectRoot) ? null : ReadValidProjectPlansFolder(projectRoot);
+
+    private string? ReadValidProjectPlansFolder(string? projectRoot)
+    {
+        if (string.IsNullOrWhiteSpace(projectRoot)) return null;
+        try
+        {
+            var raw = ReadSharedProjectDocument(projectRoot).WorkItems?.PlansFolder;
+            return WorkItems.WorkItemFiles.TryNormalizePlansFolder(raw, out var normalized, out _) ? normalized : null;
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException || IsConfigLoadException(exception))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads the plans folder a project would inherit when its own <c>.alta/config.toml</c> sets none, together with its source
+    /// (<c>repository</c>, <c>global</c> or <c>default</c>).
+    /// </summary>
+    /// <param name="projectRoot">The folder of the project.</param>
+    /// <returns>The inherited relative folder and where it comes from.</returns>
+    public (string Folder, string Source) LoadInheritedPlansFolder(string? projectRoot)
+    {
+        if (!string.IsNullOrWhiteSpace(projectRoot) && !IsGlobalConfigOfProject(projectRoot))
+        {
+            var inheritedRoots = _options.InheritedProjectRoots?.Invoke(projectRoot) ?? [];
+            foreach (var root in inheritedRoots)
+            {
+                if (string.IsNullOrWhiteSpace(root) || IsGlobalConfigOfProject(root)) continue;
+                if (ReadValidProjectPlansFolder(root) is { } normalized)
+                {
+                    return (normalized, "repository");
+                }
+            }
+        }
+
+        var global = LoadGlobalPlansFolder();
+        return string.Equals(global, WorkItems.WorkItemFiles.PlansFolder, StringComparison.Ordinal)
+            ? (WorkItems.WorkItemFiles.PlansFolder, "default")
+            : (global, "global");
+    }
+
+    /// <summary>
+    /// Resolves the effective plans folder for a project: project effective <c>.alta/config.toml</c>, then global
+    /// <c>config.toml</c>, then <see cref="WorkItems.WorkItemFiles.PlansFolder"/>.
+    /// </summary>
+    /// <param name="projectRoot">The folder of the project, or null for the global default.</param>
+    /// <returns>The normalized relative folder.</returns>
+    public string LoadEffectivePlansFolder(string? projectRoot)
+        => ResolveProjectPlansFolder(projectRoot).Effective;
+
+    /// <summary>
+    /// Persists or clears the project-level plans folder override (<c>[work_items] plans_folder</c>) in the project's
+    /// <c>.alta/config.toml</c>. Passing null or blank removes the override so the project inherits again.
+    /// </summary>
+    /// <param name="projectRoot">The folder of the project.</param>
+    /// <param name="plansFolder">The relative folder to set, or null/blank to clear the override.</param>
+    /// <exception cref="ArgumentException"><paramref name="projectRoot"/> is blank or <paramref name="plansFolder"/> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">The store is read-only (<see cref="CodeAltaConfigOptions.ReadOnly"/>), or the project shares the global configuration file.</exception>
+    public void SaveProjectPlansFolder(string projectRoot, string? plansFolder)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
+        if (IsGlobalConfigOfProject(projectRoot))
+        {
+            throw new InvalidOperationException("This project shares the global configuration file; change the global Plans folder setting instead.");
+        }
+
+        string? normalized = null;
+        if (!string.IsNullOrWhiteSpace(plansFolder))
+        {
+            if (!WorkItems.WorkItemFiles.TryNormalizePlansFolder(plansFolder, out var valid, out var error))
+            {
+                throw new ArgumentException(error, nameof(plansFolder));
+            }
+
+            normalized = valid;
+        }
+
+        ThrowIfReadOnly();
+        var path = GetProjectConfigPath(projectRoot);
+        using var writing = ConfigFileLock.Acquire(path);
+        var document = LoadDocument(path);
+        NormalizeDocument(document);
+        var workItems = document.WorkItems ?? new CodeAltaWorkItemSettingsDocument();
+        workItems.PlansFolder = normalized;
+        document.WorkItems = workItems is { Propose: null, Notify: null, CompletedTasks: null, DismissedTasks: null, ClosedTaskDays: null, CompletedPlans: null, Start: null, PlansFolder: null }
+            ? null
+            : workItems;
+        Save(path, document);
     }
 
     /// <summary>

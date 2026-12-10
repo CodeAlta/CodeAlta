@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using CodeAlta.Agent;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Reviews;
+using CodeAlta.Catalog.WorkItems;
 using CodeAlta.Desktop.WorkItems;
 using CodeAlta.Orchestration.Runtime;
 using NeoAstra.Rpc;
@@ -33,6 +34,7 @@ internal sealed class ReviewsService
     private readonly OwnedSessionAskService? _asks;
     private readonly Func<string, string, CancellationToken, Task<string?>>? _send;
     private readonly ISessionStarter? _starter;
+    private readonly Func<ProjectDescriptor, string>? _plansFolderOf;
     private readonly string? _epoch;
 
     /// <summary>Creates an unavailable service for launches without an owned host.</summary>
@@ -47,8 +49,9 @@ internal sealed class ReviewsService
     /// <param name="send">Sends a prompt to a session, queued when it is busy; returns why it failed, or null.</param>
     /// <param name="starter">Starts a new session for a round.</param>
     /// <param name="epoch">The host epoch that requests must name.</param>
+    /// <param name="plansFolderOf">Resolves the configured plans folder for a project; defaults to <see cref="WorkItemFiles.PlansFolder"/> when null.</param>
     internal ReviewsService(ReviewService reviews, ProjectCatalog projects, OwnedSessionAskService asks, Func<string, string, CancellationToken, Task<string?>> send,
-        ISessionStarter starter, string epoch)
+        ISessionStarter starter, string epoch, Func<ProjectDescriptor, string>? plansFolderOf = null)
     {
         ArgumentNullException.ThrowIfNull(reviews);
         ArgumentNullException.ThrowIfNull(projects);
@@ -56,7 +59,7 @@ internal sealed class ReviewsService
         ArgumentNullException.ThrowIfNull(send);
         ArgumentNullException.ThrowIfNull(starter);
         ArgumentException.ThrowIfNullOrWhiteSpace(epoch);
-        (_reviews, _projects, _asks, _send, _starter, _epoch) = (reviews, projects, asks, send, starter, epoch);
+        (_reviews, _projects, _asks, _send, _starter, _epoch, _plansFolderOf) = (reviews, projects, asks, send, starter, epoch, plansFolderOf);
     }
 
     /// <summary>The threads of a target of a checkout, placed on the lines of the files as they are now.</summary>
@@ -271,7 +274,7 @@ internal sealed class ReviewsService
 
             // A new session in the checkout of the review: in Plan mode for a plan.
             var fresh = await _reviews!.PrepareRoundAsync(scope, new(request.Target, path, request.Verdict, request.Overall, "new"), cancellationToken).ConfigureAwait(false);
-            var plan = path is not null && path.StartsWith(".alta/plans/", StringComparison.Ordinal);
+            var plan = WorkItemFiles.IsPlanPath(path, _plansFolderOf?.Invoke(scope.Project));
             var title = path is not null ? "Review of " + Path.GetFileName(path) : request.Target == ReviewTargets.Branch ? "Review of the branch" : "Review of the changes";
             return await SendRoundAsync(scope, fresh, async record =>
             {

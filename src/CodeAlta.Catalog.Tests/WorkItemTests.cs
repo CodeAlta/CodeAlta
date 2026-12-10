@@ -778,6 +778,195 @@ public sealed class WorkItemTests
         Assert.AreEqual(WorkItemPrompts.MaximumSessionTitle, WorkItemPrompts.SessionTitle(new string('t', 400)).Length);
     }
 
+    [TestMethod]
+    public void PlansFolder_ValidatesAndNormalizesPaths_AndRejectsInvalidValues()
+    {
+        Assert.IsTrue(WorkItemFiles.TryNormalizePlansFolder("docs/plans", out var normalized, out var error));
+        Assert.AreEqual(("docs/plans", (string?)null), (normalized, error));
+        Assert.IsTrue(WorkItemFiles.TryNormalizePlansFolder(@"  design\plans\  ", out normalized, out error));
+        Assert.AreEqual("design/plans", normalized);
+        Assert.IsTrue(WorkItemFiles.TryNormalizePlansFolder(".alta/plans", out normalized, out _));
+        Assert.AreEqual(".alta/plans", normalized);
+        Assert.IsTrue(WorkItemFiles.TryNormalizePlansFolder("plans", out normalized, out _));
+        Assert.AreEqual("plans", normalized);
+
+        foreach (var invalid in new[]
+        {
+            "", "   ", ".", "..", "./docs/plans", "docs/../plans", "../plans",
+            "/etc/plans", "\\server\\share", "C:\\plans", "C:/plans", "D:plans", "~/plans",
+            "docs//plans", ".git", ".git/plans", "sub/.git", "sub/.git/plans",
+            ".claude/plans", "docs/.claude", ".codex/plans", ".copilot/plans", ".gemini/plans", ".vscode/plans", ".cursor/plans",
+            ".alta", ".alta/custom-plans", ".alta/plans/nested", "sub/.alta/prompts", "sub/.alta/plans",
+            ".alta/plugins", ".alta/plugins/sub", ".alta/skills", ".alta/prompts", ".alta/local", ".alta/plugin-data", ".alta/tasks",
+            ".alta/artifacts", ".alta/scripts", ".alta/memory", ".ALTA/Skills", "docs/bad:name", "docs/trail.", "docs/`bad`", "docs/\u0085plans",
+        })
+        {
+            Assert.IsFalse(WorkItemFiles.TryNormalizePlansFolder(invalid, out _, out var why), $"Expected '{invalid}' to be rejected.");
+            Assert.IsFalse(string.IsNullOrWhiteSpace(why), $"Expected an error message for '{invalid}'.");
+        }
+
+        Assert.IsTrue(WorkItemFiles.IsPlanPath("docs/plans/2026-12-10-feature.md", "docs/plans"));
+        Assert.IsTrue(WorkItemFiles.IsPlanPath(@"docs\plans\2026-12-10-feature.md", "docs/plans"));
+        Assert.IsFalse(WorkItemFiles.IsPlanPath(".alta/plans/2026-12-10-feature.md", "docs/plans"));
+        Assert.IsFalse(WorkItemFiles.IsPlanPath("docs/plans/nested/2026-12-10-feature.md", "docs/plans"));
+        Assert.IsFalse(WorkItemFiles.IsPlanPath("docs/plans/readme.txt", "docs/plans"));
+        Assert.ThrowsExactly<ArgumentException>(() => WorkItemFiles.PlansDirectory("/project", "../outside"));
+    }
+
+    [TestMethod]
+    public async Task PlansFolder_ResolvesProjectOverGlobalOverDefault_IncludingSubProjects()
+    {
+        using var root = new TempRoot();
+        var globalRoot = Directory.CreateDirectory(root.Options.GlobalRoot!).FullName;
+        var repoPath = Directory.CreateDirectory(Path.Combine(root.Path, "repo")).FullName;
+        var subPath = Directory.CreateDirectory(Path.Combine(repoPath, "packages", "web")).FullName;
+        var standalonePath = Directory.CreateDirectory(Path.Combine(root.Path, "standalone")).FullName;
+
+        var options = new CatalogOptions
+        {
+            GlobalRoot = globalRoot,
+            InheritedProjectRoots = folder => string.Equals(folder, subPath, StringComparison.OrdinalIgnoreCase) ? [repoPath] : [],
+        };
+        var catalog = new ProjectCatalog(options);
+        var repo = await catalog.UpsertFromPathAsync(repoPath);
+        var sub = await catalog.UpsertFromPathAsync(subPath);
+        var standalone = await catalog.UpsertFromPathAsync(standalonePath);
+        var config = new CodeAltaConfigStore(options);
+        var items = new WorkItemService(config, Path.Combine(root.Path, "state"));
+
+        // 1. Default everywhere.
+        Assert.AreEqual(".alta/plans", items.GetPlansFolder(repo));
+        Assert.AreEqual(".alta/plans", items.GetPlansFolder(sub));
+        Assert.AreEqual(".alta/plans", items.GetPlansFolder(standalone));
+
+        // 2. Global setting applies to all projects.
+        items.SaveSettings(WorkItemSettings.Default with { PlansFolder = "docs/plans" });
+        Assert.AreEqual("docs/plans", items.GetPlansFolder(repo));
+        Assert.AreEqual("docs/plans", items.GetPlansFolder(sub));
+        Assert.AreEqual("docs/plans", items.GetPlansFolder(standalone));
+        StringAssert.Contains(File.ReadAllText(options.ConfigPath), "plans_folder = \"docs/plans\"");
+
+        // 3. Repository override applies to repo and inherited by sub-project, not standalone.
+        items.SaveProjectPlansFolder(repo, "design/plans");
+        Assert.AreEqual("design/plans", items.GetPlansFolder(repo));
+        Assert.AreEqual("design/plans", items.GetPlansFolder(sub));
+        Assert.AreEqual("docs/plans", items.GetPlansFolder(standalone));
+        Assert.AreEqual(("design/plans", "repository"), items.GetInheritedPlansFolder(sub));
+        Assert.IsNull(items.GetProjectOwnPlansFolder(sub));
+
+        // 4. Sub-project overrides repository; project can also explicitly override back to `.alta/plans`.
+        items.SaveProjectPlansFolder(sub, "web-plans");
+        items.SaveProjectPlansFolder(standalone, ".alta/plans");
+        Assert.AreEqual("web-plans", items.GetPlansFolder(sub));
+        Assert.AreEqual(".alta/plans", items.GetPlansFolder(standalone));
+        Assert.AreEqual(".alta/plans", items.GetProjectOwnPlansFolder(standalone));
+
+        // 5. Clearing project override returns to inherited value.
+        items.SaveProjectPlansFolder(sub, null);
+        Assert.AreEqual("design/plans", items.GetPlansFolder(sub));
+        items.SaveProjectPlansFolder(standalone, "");
+        Assert.AreEqual("docs/plans", items.GetPlansFolder(standalone));
+
+        // 6. Invalid values rejected on save, and ignored layer-by-layer when hand-edited into TOML.
+        Assert.ThrowsExactly<ArgumentException>(() => items.SaveSettings(WorkItemSettings.Default with { PlansFolder = "../escape" }));
+        Assert.ThrowsExactly<ArgumentException>(() => items.SaveProjectPlansFolder(standalone, ".alta/skills"));
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(standalonePath, ".alta")).FullName, "config.toml"),
+            "[work_items]\nplans_folder = \"../escape\"\n");
+        Assert.AreEqual("docs/plans", items.GetPlansFolder(standalone), "Invalid project plans_folder falls back safely to global.");
+
+        // An invalid sub-project override falls back to the valid repository layer, and GetProjectPlansFolderInfo agrees.
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(subPath, ".alta")).FullName, "config.toml"),
+            "[work_items]\nplans_folder = \"../bad\"\n");
+        var subInfo = items.GetProjectPlansFolderInfo(sub);
+        Assert.AreEqual(("design/plans", (string?)null, "design/plans", "repository", false), subInfo);
+        Assert.AreEqual("design/plans", items.GetPlansFolder(sub));
+
+        // 7. A project whose `.alta/config.toml` IS the global config file cannot be edited via project-scoped save.
+        var homeParent = Directory.CreateDirectory(Path.Combine(root.Path, "home-project")).FullName;
+        var homeGlobalRoot = Path.Combine(homeParent, ".alta");
+        Directory.CreateDirectory(homeGlobalRoot);
+        var homeOptions = new CatalogOptions { GlobalRoot = homeGlobalRoot };
+        var homeProject = await new ProjectCatalog(homeOptions).UpsertFromPathAsync(homeParent);
+        var homeItems = new WorkItemService(new CodeAltaConfigStore(homeOptions), Path.Combine(root.Path, "home-state"));
+        Assert.IsTrue(homeItems.GetProjectPlansFolderInfo(homeProject).SharesGlobalConfig);
+        Assert.ThrowsExactly<InvalidOperationException>(() => homeItems.SaveProjectPlansFolder(homeProject, "docs/plans"));
+
+        // 8. Malformed global TOML falls back to WorkItemSettings.Default without throwing.
+        File.WriteAllText(options.ConfigPath, "not = [valid toml");
+        Assert.AreEqual(WorkItemSettings.Default, items.Settings);
+    }
+
+    [TestMethod]
+    public async Task PlansFolder_CustomDepth_WorksInWorktree_DeletesWithExactPath_AndRejectsLinks()
+    {
+        using var root = new TempRoot();
+        var (items, project) = await root.CreateAsync();
+        var worktree = Directory.CreateDirectory(Path.Combine(root.Path, "worktree")).FullName;
+
+        // Test both 1-level ("plans") and 3-level ("docs/design/plans") folders to verify no 2-level assumptions remain.
+        foreach (var folder in new[] { "plans", "docs/design/plans" })
+        {
+            items.SaveProjectPlansFolder(project, folder);
+            var projectDir = Directory.CreateDirectory(WorkItemFiles.PlansDirectory(project.ProjectPath, folder)).FullName;
+            var worktreeDir = Directory.CreateDirectory(WorkItemFiles.PlansDirectory(worktree, folder)).FullName;
+
+            File.WriteAllText(Path.Combine(projectDir, "2026-12-10-shared.md"), "---\ntitle: Shared\nstatus: approved\n---\n# Shared\n");
+            File.WriteAllText(Path.Combine(worktreeDir, "2026-12-10-wt.md"), "---\ntitle: Worktree Only\nstatus: draft\n---\n# Worktree Only\n");
+
+            var listed = items.ListPlans(project, worktree);
+            CollectionAssert.AreEquivalent(new[] { "2026-12-10-shared", "2026-12-10-wt" }, listed.Select(static p => p.Id).ToArray());
+
+            var handover = items.GetHandover(project, WorkItemKinds.Plan, "2026-12-10-shared");
+            Assert.IsNotNull(handover);
+            StringAssert.Contains(handover.Prompt(project.ProjectPath), $"`{folder}/2026-12-10-shared.md`");
+            StringAssert.Contains(handover.Prompt(worktree), $"`{folder}/2026-12-10-shared.md`");
+
+            // Completing a plan when CompletedPlans == Delete deletes it and reports exact checkout root and relative path.
+            items.SaveSettings(WorkItemSettings.Default with { CompletedPlans = WorkItemClosing.Delete });
+            (string Root, string Relative)? deleted = null;
+            void OnDeleted(ProjectDescriptor _, string checkoutRoot, string relativePath) => deleted = (checkoutRoot, relativePath);
+            items.PlanDeleted += OnDeleted;
+            try
+            {
+                Assert.IsTrue(items.SetPlanStatus(project, "2026-12-10-wt", WorkPlanStatus.Done, worktree));
+                Assert.AreEqual((worktree, $"{folder}/2026-12-10-wt.md"), deleted);
+                Assert.IsTrue(items.RemovePlan(project, "2026-12-10-shared"));
+                Assert.AreEqual((project.ProjectPath, $"{folder}/2026-12-10-shared.md"), deleted);
+            }
+            finally
+            {
+                items.PlanDeleted -= OnDeleted;
+                items.SaveSettings(WorkItemSettings.Default);
+            }
+        }
+
+        // Verify symbolic links inside a custom-depth plans folder are rejected by ListPlans and WorkItemPrompts.ForPlan.
+        items.SaveProjectPlansFolder(project, "docs/design/plans");
+        var outsideDir = Directory.CreateDirectory(Path.Combine(root.Path, "outside")).FullName;
+        var outsidePlan = Path.Combine(outsideDir, "secret.md");
+        File.WriteAllText(outsidePlan, "---\ntitle: Outside Secret\nstatus: approved\n---\n# Secret\n");
+        var customDir = Directory.CreateDirectory(WorkItemFiles.PlansDirectory(project.ProjectPath, "docs/design/plans")).FullName;
+        var customWorktreeDir = Directory.CreateDirectory(WorkItemFiles.PlansDirectory(worktree, "docs/design/plans")).FullName;
+        var projectRealPlan = Path.Combine(customDir, "2026-12-10-real.md");
+        File.WriteAllText(projectRealPlan, "---\ntitle: Real Plan\nstatus: approved\n---\n# Real\n");
+        try
+        {
+            File.CreateSymbolicLink(Path.Combine(customDir, "2026-12-10-linked.md"), outsidePlan);
+            File.CreateSymbolicLink(Path.Combine(customWorktreeDir, "2026-12-10-real.md"), outsidePlan);
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or IOException)
+        {
+            return;
+        }
+
+        var plans = items.ListPlans(project);
+        CollectionAssert.AreEqual(new[] { "2026-12-10-real" }, plans.Select(static p => p.Id).ToArray());
+        var linkedHandover = items.GetHandover(project, WorkItemKinds.Plan, "2026-12-10-real");
+        Assert.IsNotNull(linkedHandover);
+        StringAssert.Contains(linkedHandover.Prompt(worktree), "alta plan show 2026-12-10-real",
+            "A symlinked worktree copy must not be selected as the executable plan.");
+    }
+
     private sealed class ManualTime(DateTimeOffset now) : TimeProvider
     {
         public DateTimeOffset Now { get; set; } = now;

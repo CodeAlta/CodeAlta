@@ -34,7 +34,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             "Each comment has an id (`c12`). Address every comment of a review, then answer them all with one `alta review reply --stdin`. Only the user resolves a comment.",
             "When the user reviews changes before commit, never commit by yourself: run `alta review request changes` when the work is done and verified, end your turn, and commit only what a review approved. `alta review status` says whether that applies to this session.",
             "`alta ask` only asks questions; a review request can carry questions too, so one request collects the review and the answers.",
-            "Examples: `alta review request file .alta/plans/2026-10-20-x.md --stdin`; `alta review request changes`; `alta review status`; `alta review list`; `alta review reply --stdin`.");
+            "Examples: `alta review request file .alta/plans/2026-10-20-x.md --stdin` (using the default `.alta/plans/` folder); `alta review request changes`; `alta review status`; `alta review list`; `alta review reply --stdin`.");
         return group;
     }
 
@@ -57,7 +57,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             "`file <path>` shows the file to the user: a Markdown file (a plan) rendered, with comments on its blocks; any other text file with comments on its lines. `changes` opens the uncommitted changes of your checkout; `branch` what your branch changed since it left its base branch.",
             "Questions are optional: give them for the decisions the user must take, such as the open points of a plan. The answers come in the same prompt as the review.",
             "One request per turn, whatever started the turn: a prompt of the user, the result of a child session or of a background job. After `alta.review.queued`, end your turn; do not poll.",
-            "Examples: `alta review request file .alta/plans/2026-10-20-x.md --stdin` with {\"questions\":[{\"title\":\"Plan review\",\"question\":\"Does this plan match your intent?\",\"choices\":[{\"title\":\"Approve\"},{\"title\":\"Needs changes\"}]}]}; `alta review request changes --title \"Price cache\"`.");
+            "Examples: `alta review request file .alta/plans/2026-10-20-x.md --stdin` (using the default `.alta/plans/` folder) with {\"questions\":[{\"title\":\"Plan review\",\"question\":\"Does this plan match your intent?\",\"choices\":[{\"title\":\"Approve\"},{\"title\":\"Needs changes\"}]}]}; `alta review request changes --title \"Price cache\"`.");
         return command;
     }
 

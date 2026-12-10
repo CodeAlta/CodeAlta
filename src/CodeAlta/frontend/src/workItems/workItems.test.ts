@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkItemRow, WorkItemsProject } from "#neoastra";
-import { carriedBy, createdDay, filterWorkItems, readingOrder, sessionCards, shownTags, sortWorkItems, stageCounts, startChoices, tagColor, tagNameOf, workCounts, workDateGroup,
+import { carriedBy, createdDay, defaultPlansFolder, defaultWorkSettings, filterWorkItems, normalizePlansFolder, plansFolderError, projectPlansFolder, readingOrder, sessionCards, shownTags, sortWorkItems, stageCounts, startChoices, tagColor, tagNameOf, workCounts, workDateGroup,
   readWorkItemsFocus, workItemKey, workItems, workStage, workStatusLabel } from "./workItems";
 
 const row = (id: string, kind: "task" | "plan", status: string, more: Partial<WorkItemRow> = {}): WorkItemRow => ({ id, kind, title: `Title of ${id}`, summary: null,
@@ -159,4 +159,24 @@ test("the focus another window sends is read back, and what is not a focus is re
   assert.deepEqual(readWorkItemsFocus(JSON.stringify({ projectId: null, kind: "review" })), { projectId: null, kind: "review" });
   assert.deepEqual(readWorkItemsFocus(JSON.stringify({ projectId: "p1", kind: "bogus", key: 3 })), { projectId: "p1" });
   for (const text of [null, undefined, "", "not json", "null", "3", "{}", JSON.stringify({ projectId: 3 })]) assert.equal(readWorkItemsFocus(text), null, String(text));
+});
+
+test("plans folder validation mirrors host rules and resolves project over global", () => {
+  assert.equal(plansFolderError(""), null);
+  assert.equal(plansFolderError(".alta/plans"), null);
+  assert.equal(plansFolderError("docs/plans"), null);
+  assert.equal(plansFolderError("design\\plans\\"), null);
+  assert.equal(normalizePlansFolder("  design\\plans\\ "), "design/plans");
+  for (const bad of [
+    "..", ".", "../plans", "/etc/plans", "C:\\plans", "~/plans",
+    ".alta", ".alta/custom-plans", ".alta/plans/nested", ".alta/skills", ".alta/plugins/sub", ".alta/tasks",
+    "sub/.alta/prompts", "sub/.alta/plans", ".git/plans", "sub/.git", "docs/.claude", ".codex/plans",
+    "a//b", "docs/`bad`", "docs/\u0085plans",
+  ]) {
+    const error = plansFolderError(bad);
+    assert.ok(error !== null && typeof error.key === "string" && error.key.length > 0, `expected localized error for ${bad}`);
+  }
+  assert.equal(projectPlansFolder({ p1: "design/plans" }, { plansFolder: "docs/plans" }, "p1"), "design/plans");
+  assert.equal(projectPlansFolder({ p1: "design/plans" }, { plansFolder: "docs/plans" }, "p2"), "docs/plans");
+  assert.equal(projectPlansFolder({}, defaultWorkSettings, null), defaultPlansFolder);
 });

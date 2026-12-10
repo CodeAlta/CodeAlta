@@ -10,7 +10,7 @@ Ask which findings to do, defer or reject, once, with the first wave of the orde
 - Set `status` of the findings in `report.json` (`accepted`, `deferred`, `rejected`) and build again.
 - For each accepted finding, create what tracks it, and put its id or path in `task`:
   - small (`S`): a task. `alta task create --title "<the title of the finding>" --kind problem|improvement --summary "<its claim>" --stdin`, with the finding as the description: problem, evidence, change, first step, verification, risks, and the path of the report.
-  - larger, or several findings that depend on each other: a plan under `.alta/plans/` with one checkbox per step, each step ending in its verification.
+  - larger, or several findings that depend on each other: a plan in the project's plans folder (`.alta/plans/` by default, or the `Plans folder` named in Session Context) with one checkbox per step, each step ending in its verification.
 - Create nothing for what the user did not choose.
 
 "Copy as a prompt" on a finding of the HTML report gives the same brief for a session started by hand.

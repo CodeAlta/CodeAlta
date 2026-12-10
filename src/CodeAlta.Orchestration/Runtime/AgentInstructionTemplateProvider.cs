@@ -413,6 +413,7 @@ public sealed class AgentInstructionTemplateProvider
             ExcludeClaudeNativeInstructions = excludeClaudeNative,
             ApprovedExternalInstructionImports = instructionSettings.GetApprovedImportsForProject(project?.ProjectPath ?? session.WorkingDirectory, repositoryKey),
             MemoryIndexMarkdown = memoryIndexMarkdown,
+            PlansFolder = _configStore?.LoadEffectivePlansFolder(project?.ProjectPath),
         });
     }
 

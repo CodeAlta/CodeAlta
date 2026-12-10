@@ -282,6 +282,8 @@ internal static class DesktopSettingBindings
                 value => Do(() => items!.SaveSettings(items!.Settings with { ClosedTaskDays = value.GetInt32() })), HasItems);
             Add("work_items.completed_plans", () => SettingValues.Of(WorkItemSettings.NameOf(items!.Settings.CompletedPlans)),
                 value => WorkItemSettings.ParsePlanClosing(value.GetString()) is { } closing ? Do(() => items!.SaveSettings(items!.Settings with { CompletedPlans = closing })) : "Unknown choice.", HasItems);
+            Add("work_items.plans_folder", () => SettingValues.Of(items!.Settings.PlansFolder),
+                value => SavePlansFolder(items!, value.GetString()), HasItems);
         }
 
         var credentials = sources.Credentials;
@@ -367,6 +369,21 @@ internal static class DesktopSettingBindings
     private static string WorktreeLocation(CodeAltaConfigStore config) => config.LoadGlobal().Worktrees?.Location is { Length: > 0 } location ? location : WorktreeSettings.GlobalName;
 
     private static string? WorktreeFolder(CodeAltaConfigStore config) => config.LoadGlobal().Worktrees?.Folder;
+
+    private static string? SavePlansFolder(WorkItemService items, string? raw)
+    {
+        string folder;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            folder = WorkItemFiles.PlansFolder;
+        }
+        else if (!WorkItemFiles.TryNormalizePlansFolder(raw, out folder, out var error))
+        {
+            return error;
+        }
+
+        return Do(() => items.SaveSettings(items.Settings with { PlansFolder = folder }));
+    }
 
     // The rules of the Worktrees page: a folder of the user's own needs a folder, and a folder must be one CodeAlta can use.
     private static string? SaveWorktrees(CodeAltaConfigStore config, string? location, string? folder)

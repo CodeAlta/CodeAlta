@@ -171,7 +171,7 @@ Other providers follow the same pattern with their own variables, such as `CODEA
 3. Type a prompt, and press `Enter` to send it. `Shift+Enter` adds a new line.
 4. Watch the timeline: reasoning, messages, tool calls and their results, statistics and changed files.
 
-The built-in **Default** agent prompt inspects, edits, verifies and reports. **Plan** researches and writes a plan under `.alta/plans/` for your review before any change. See [Agent Prompts]({{site.basepath}}/docs/prompts/) for these modes and your own.
+The built-in **Default** agent prompt inspects, edits, verifies and reports. **Plan** researches and writes a plan (under `.alta/plans/` by default; configurable in [Work items]({{site.basepath}}/docs/work-items/#files)) for your review before any change. See [Agent Prompts]({{site.basepath}}/docs/prompts/) for these modes and your own.
 
 Useful first prompts:
 

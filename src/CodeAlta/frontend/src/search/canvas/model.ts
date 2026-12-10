@@ -212,10 +212,16 @@ export function hitTarget(hit: Pick<LocalSearchHit, "kind" | "ref" | "sessionId"
     case "session": case "note": return hit.sessionId ? { kind: "session", sessionId: hit.sessionId } : null;
     case "plan": case "task": {
       const project = projects.find(item => hit.projectId && item.id.toLowerCase() === hit.projectId.toLowerCase());
-      const id = extra.id;
-      if (!project || !id || !/^[^/\\]+$/u.test(id) || id === "." || id === "..") return null;
+      if (!project) return null;
       const separator = project.path.includes("\\") && !project.path.includes("/") ? "\\" : "/";
       const folder = project.path.replace(/[\\/]+$/u, "");
+      if (extra.file) {
+        const parts = extra.file.split("/");
+        if (parts.length === 0 || parts.some(part => !part || part === "." || part === ".." || part.includes("\\"))) return null;
+        return { kind: "file", path: [folder, ...parts].join(separator) };
+      }
+      const id = extra.id;
+      if (!id || !/^[^/\\]+$/u.test(id) || id === "." || id === "..") return null;
       return { kind: "file", path: [folder, ".alta", hit.kind === "plan" ? "plans" : "tasks", `${id}.md`].join(separator) };
     }
     case "doc": return extra.page ? { kind: "documentation", page: extra.page, anchor: extra.anchor ?? null } : { kind: "documentation", page: null, anchor: null };

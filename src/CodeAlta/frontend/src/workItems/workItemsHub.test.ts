@@ -25,7 +25,7 @@ function host(found: Record<string, WorkItemRow[]>) {
       if (hold) await new Promise<void>(resolve => pending.push(resolve));
       const projects: WorkItemsProject[] = (request.projectIds ?? Object.keys(found)).filter(id => found[id]?.length)
         .map(id => ({ projectId: id, tasks: found[id], plans: [], truncated: false, tags: null, declinedTags: null, tagProposals: null }));
-      return { status: request.expectedEpoch === "epoch" ? "ok" : "stale_epoch", projects, settings } satisfies WorkItemsListResponse;
+      return { status: request.expectedEpoch === "epoch" ? "ok" : "stale_epoch", projects, settings, plansFolders: [] } satisfies WorkItemsListResponse;
     },
     async read() { return { status: "ok", markdown: "Text.", truncated: false }; },
     async act(request) {
@@ -42,7 +42,7 @@ function host(found: Record<string, WorkItemRow[]>) {
       acted.push(`tag:${request.action}:${request.name}:${request.value ?? ""}`);
       return { status: request.action === "rename" ? "exists" : "ok", sessionId: null, message: null, reason: null, prompt: null, agentPromptId: null };
     },
-    async saveSettings(request) { settings = request.settings!; return { status: "ok", settings }; },
+    async saveSettings(request) { settings = request.settings!; return { status: "ok", settings, message: null }; },
     async watch(_request, options) {
       return (async function* () {
         yield { revision: 0 };

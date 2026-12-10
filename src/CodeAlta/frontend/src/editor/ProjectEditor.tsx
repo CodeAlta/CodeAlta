@@ -54,7 +54,7 @@ import type { monaco } from "../monaco/monacoEnvironment";
  * Where the comments on the files of a project's editor can be sent: the sessions of the project folder (the one
  * the user was in first), and how to open one. The editor of a folder that is not a project takes no comments.
  */
-export type EditorReview = Readonly<{ sessions: readonly ReviewSessionChoice[]; current: string | null; openSession: (sessionId: string) => void }>;
+export type EditorReview = Readonly<{ sessions: readonly ReviewSessionChoice[]; current: string | null; openSession: (sessionId: string) => void; plansFolder?: string | null }>;
 
 type EditorApi = Pick<typeof projectFiles, "read" | "write" | "list" | "stat" | "create" | "rename" | "delete" | "image" | "reveal" | "search">;
 type Point = Readonly<{ x: number; y: number }>;
@@ -964,7 +964,7 @@ export function ProjectEditor({ tab, projectName, epoch, visible, active, platfo
           notice={shownDocument?.dirty ? t("Save the file to comment on it.") : null} onReveal={revealReview}
           onResolveAddressed={async () => (await reviews.resolveAddressed(reviewScope, reviewTarget)).ok} onDelete={reviewDeleter(reviews, reviewScope, reviewTarget, t)}
           submit={review && <SubmitReviewButton disabled={!!reviewList.readOnly} comments={threadCounts(reviewList.threads)} sessions={review.sessions}
-            defaultSessionId={review.current} plan={isPlanPath(reviewPath)} onSubmit={reviewSubmitter(reviews, reviewScope, reviewTarget, t, review.openSession)} />} />}
+            defaultSessionId={review.current} plan={isPlanPath(reviewPath, review.plansFolder ?? undefined)} onSubmit={reviewSubmitter(reviews, reviewScope, reviewTarget, t, review.openSession)} />} />}
       <div className="editor-stage">
         <EditorSurface documents={surfaceDocuments} active={showSurface ? shownDocument.id : null} hidden={!showSurface} readOnly={!!shownDocument?.readOnly || !!shownDocument?.saving}
           wrap={preferences.wrap} minimap={preferences.minimap} label={activePath ?? t("Editor")} handle={surface}

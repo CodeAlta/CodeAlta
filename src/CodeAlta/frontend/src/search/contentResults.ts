@@ -83,8 +83,10 @@ export function contentTarget(hit: LocalSearchHit): ContentTarget {
     case "message": return hit.sessionId ? { kind: "message", ref: hit.ref, sessionId: hit.sessionId, projectId: hit.projectId ?? null } : details(hit);
     case "note": case "session": return hit.sessionId ? { kind: "session", sessionId: hit.sessionId, projectId: hit.projectId ?? null } : details(hit);
     case "doc": return extra.page ? { kind: "doc", page: extra.page, anchor: extra.anchor ?? null } : details(hit);
-    case "plan": case "task":
-      return hit.projectId && extra.id ? { kind: "file", projectId: hit.projectId, path: `.alta/${hit.kind === "plan" ? "plans" : "tasks"}/${extra.id}.md` } : details(hit);
+    case "plan": case "task": {
+      const path = extra.file || (extra.id ? `.alta/${hit.kind === "plan" ? "plans" : "tasks"}/${extra.id}.md` : null);
+      return hit.projectId && path ? { kind: "file", projectId: hit.projectId, path } : details(hit);
+    }
     case "mcp": return { kind: "settings", page: "mcp" };
     case "plugin": return { kind: "settings", page: "plugins" };
     default: return details(hit);

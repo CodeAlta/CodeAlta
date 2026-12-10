@@ -42,6 +42,7 @@ internal static class CodeAltaConfigDocumentCopy
                     ClosedTaskDays = workItems.ClosedTaskDays,
                     CompletedPlans = workItems.CompletedPlans,
                     Start = workItems.Start,
+                    PlansFolder = workItems.PlansFolder,
                 }
                 : null,
             Storage = document.Storage is { } storage

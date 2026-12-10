@@ -1175,6 +1175,40 @@ public sealed class SystemPromptInfrastructureTests
         StringAssert.Contains(bundle.DeveloperInstructions!, "Page body.");
     }
 
+    [TestMethod]
+    public void SystemPrompt_ExpandsPlansFolderVariable_AndIncludesNonDefaultInSessionContext()
+    {
+        using var temp = TempDirectory.Create();
+        var app = Directory.CreateDirectory(Path.Combine(temp.Path, "app")).FullName;
+        var global = Directory.CreateDirectory(Path.Combine(temp.Path, "global")).FullName;
+        WriteSystem(app, "default", "System base.");
+        WritePrompt(app, "default", "Default", "default", "Default body.");
+        WritePrompt(app, "plan", "Plan", "default", "Write plans under `{{plans_folder}}/` and review with `alta review request file \"{{plans_folder}}/x.md\"`.");
+
+        var builder = new SystemPromptBuilder(new FileSystemPromptContentLocator(app));
+        var session = new SessionViewDescriptor { SessionId = "s-plan", Title = "Plan", ProviderKey = "codex", AgentPromptId = "plan" };
+
+        var defaultBundle = builder.Build(new SystemPromptBuildRequest
+        {
+            ProviderKey = "codex", ProviderType = "codex", ProtocolFamily = "openai-codex", Model = "gpt-5",
+            Session = session, UserCodeAltaRoot = global, SelectedPromptName = "plan",
+        });
+        StringAssert.Contains(defaultBundle.DeveloperInstructions!, "Write plans under `.alta/plans/`");
+        StringAssert.Contains(defaultBundle.DeveloperInstructions!, "alta review request file \".alta/plans/x.md\"");
+        Assert.IsFalse(All(defaultBundle).Contains("{{plans_folder}}", StringComparison.Ordinal));
+        Assert.IsFalse(All(defaultBundle).Contains("- Plans folder:", StringComparison.Ordinal));
+
+        var customBundle = builder.Build(new SystemPromptBuildRequest
+        {
+            ProviderKey = "codex", ProviderType = "codex", ProtocolFamily = "openai-codex", Model = "gpt-5",
+            Session = session, UserCodeAltaRoot = global, SelectedPromptName = "plan", PlansFolder = "docs/plans",
+        });
+        StringAssert.Contains(customBundle.DeveloperInstructions!, "Write plans under `docs/plans/`");
+        StringAssert.Contains(customBundle.DeveloperInstructions!, "alta review request file \"docs/plans/x.md\"");
+        StringAssert.Contains(customBundle.SessionInstructions!, "- Plans folder: `docs/plans`");
+        Assert.IsFalse(All(customBundle).Contains("{{plans_folder}}", StringComparison.Ordinal));
+    }
+
     // The developer instructions and the Session Context, as a provider is sent them.
     private static string All(SystemPromptBundle bundle) => bundle.DeveloperInstructions + "\n\n" + bundle.SessionInstructions;
 

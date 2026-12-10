@@ -256,7 +256,7 @@ import { sessionSettingsApi } from "./sessionSettings/sessionSettingsApi";
 import { SessionSettingsChip, useSessionSettingsChoices } from "./sessionSettings/SessionSettingsChip";
 import { machineRunProviders, onMachine } from "./machines/machineProviderNames";
 import { startWorkItem, type WorkStartSession } from "./workItems/startWorkItem";
-import { carriedBy, readingOrder, sessionCards, workCounts, readWorkItemsFocus, workItemKey, workItems, type WorkItem, type WorkItemsFocus, type WorkStart } from "./workItems/workItems";
+import { carriedBy, projectPlansFolder, readingOrder, sessionCards, workCounts, readWorkItemsFocus, workItemKey, workItems, type WorkItem, type WorkItemsFocus, type WorkStart } from "./workItems/workItems";
 import { SessionWorkMark } from "./workItems/SessionWorkMark";
 import { findTaskReference, taskReferenceIndex, TaskReferencesContext, type TaskReferences } from "./workItems/taskReferences";
 import { TerminalList } from "./terminal/TerminalList";
@@ -1474,6 +1474,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   function refreshConfiguration() {
     // A provider enabled, disabled or given to other spaces changes what the tiers give.
     if (spacesEpoch) void tierStore.refreshAll(spacesEpoch);
+    void workHub.refresh();
     return configuration.snapshot({}, { timeoutMilliseconds: 8_000 })
       .then(value => { if (creationAlive.current) setConfigurationState({ snapshot: value }); })
       .catch(() => { /* The previous inventory stays visible. */ });
@@ -7713,7 +7714,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
               // The files of a project take comments, sent to one of its sessions; a folder that is not a project's, none.
               review={owned && !isFolderTab(tab) && snapshot?.projects.some(project => project.id === tab.projectId)
                 ? { sessions: reviewSessions(snapshot.sessions, tab.projectId, null, selectedSession?.id ?? null), current: selectedSession?.projectId === tab.projectId ? selectedSession.id : null,
-                  openSession: id => void openAutomationSession(id) } : null} />}>
+                  openSession: id => void openAutomationSession(id), plansFolder: projectPlansFolder(workState.plansFolders, workState.settings, tab.projectId) } : null} />}>
           <div id="active-session-content" className="active-session-content">
           {error && <div className="banner banner-error" role="alert">{error}</div>}
           {draftHandoffNotice && <p role="status" className="notice">{draftHandoffNotice}</p>}
@@ -7853,7 +7854,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       : settingsSection === "worktrees" ? <WorktreeSettings epoch={owned ? status!.hostEpoch : null}
         pick={owned ? initial => pickFolder(desktopShell.pickFolder, t("Folder for worktrees"), initial) : undefined}
         onOpenFile={owned ? closeSettings : undefined} />
-      : settingsSection === "workItems" ? <WorkItemSettings hub={workHub} providers={runProviders} loadModels={loadRunModels} onOpenProviders={() => navigate("providers")}
+      : settingsSection === "workItems" ? <WorkItemSettings hub={workHub} project={settingsProject} providers={runProviders} loadModels={loadRunModels} onOpenProviders={() => navigate("providers")}
         epoch={owned ? status!.hostEpoch : null} onOpenFile={owned ? closeSettings : undefined} />
       : settingsSection === "pullRequests" ? <PullRequestSettings api={pullRequestPrompts} epoch={!status ? undefined : owned ? status.hostEpoch : null}
           project={selectedProject && !selectedProject.archived ? { id: selectedProject.id, name: selectedProject.name } : null}

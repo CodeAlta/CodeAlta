@@ -66,6 +66,9 @@ test("a hit leads where the search window would open it", () => {
   assert.deepEqual(hitTarget(hit({ kind: "message", ref: "msg:s1/c1", sessionId: "s1" }), projects), { kind: "message", ref: "msg:s1/c1", sessionId: "s1" });
   assert.deepEqual(hitTarget(hit({ kind: "note", sessionId: "s1" }), projects), { kind: "session", sessionId: "s1" });
   assert.deepEqual(hitTarget(hit({ kind: "plan", projectId: "p1", extra: '{"id":"2026-10-17-pelican"}' }), projects), { kind: "file", path: "/code/alpha/.alta/plans/2026-10-17-pelican.md" });
+  assert.deepEqual(hitTarget(hit({ kind: "plan", projectId: "p1", extra: '{"id":"2026-10-17-pelican","file":"docs/plans/2026-10-17-pelican.md"}' }), projects), { kind: "file", path: "/code/alpha/docs/plans/2026-10-17-pelican.md" });
+  assert.deepEqual(hitTarget(hit({ kind: "plan", projectId: "p2", extra: '{"id":"2026-10-17-pelican","file":"docs/plans/2026-10-17-pelican.md"}' }), projects), { kind: "file", path: "C:\\code\\beta\\docs\\plans\\2026-10-17-pelican.md" });
+  assert.equal(hitTarget(hit({ kind: "plan", projectId: "p1", extra: '{"id":"a","file":"../secret.md"}' }), projects), null);
   assert.deepEqual(hitTarget(hit({ kind: "task", projectId: "p2", extra: '{"id":"fix-it"}' }), projects), { kind: "file", path: "C:\\code\\beta\\.alta\\tasks\\fix-it.md" },
     "the folder of the project, with its own separators");
   assert.equal(hitTarget(hit({ kind: "plan", projectId: "p1", extra: '{"id":"../secret"}' }), projects), null, "an id is a file name, never a path");

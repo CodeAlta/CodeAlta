@@ -86,7 +86,7 @@ Each work item is a Markdown file of its project, which you can read, edit and c
 | Kind | File | Status |
 |---|---|---|
 | Task | `.alta/tasks/yyyy-mm-dd-name-xxxx.md` | `pending` (Inbox), `later` (Backlog) |
-| Plan | `.alta/plans/yyyy-mm-dd-name.md` | `draft`, `approved`, `in-progress`, `done`, `blocked` |
+| Plan | `<plans_folder>/yyyy-mm-dd-name.md` (`.alta/plans/` by default) | `draft`, `approved`, `in-progress`, `done`, `blocked` |
 
 The name of a task ends with four random characters, its [short id](#short-ids), so that two branches of a project never create the same file.
 
@@ -115,7 +115,21 @@ tags:
 declined: [ci-noise]
 ```
 
-A completed or dismissed task is deleted, and a completed plan is kept. **Settings > Work items** changes both, turns task proposals off, hides the cards, and chooses which way of starting comes first.
+A completed or dismissed task is deleted, and a completed plan is kept. **Settings > Agent & models > Work items** changes both, turns task proposals off, hides the cards, chooses which way of starting comes first, and lets you configure the **Plans folder** globally or for the selected project.
+
+To change where plans are stored via configuration files, set `plans_folder` under `[work_items]`:
+
+```toml
+# ~/.alta/config.toml: default for every project
+[work_items]
+plans_folder = "docs/plans"
+
+# <project>/.alta/config.toml: override for this project, shared with the team
+[work_items]
+plans_folder = "design/plans"
+```
+
+A project's `.alta/config.toml` takes precedence over the global `config.toml`, which falls back to `.alta/plans`. Sub-projects inherit their repository's setting unless they set their own, and git worktrees use the same relative folder inside each worktree. The path must be relative to the project root (no absolute paths, `..` segments, symbolic links, or protected `.alta` folders such as `plugins`, `skills`, `prompts`, `local`, or `tasks`). Changing the plans folder does not move existing plan files: plans left in the old folder are no longer listed until you move them. The tasks folder (`.alta/tasks`) is unchanged.
 
 A closed task can also be kept for a while: choose **Keep the file, then delete it**, and set **Days before deleting a closed task** (14 by default). The file then says when the task was closed (`closed: 2026-12-01`), and CodeAlta deletes it once those days are over. Its short id then stops being a chip in conversations. A project holds at most 300 task files, kept closed tasks included.
 

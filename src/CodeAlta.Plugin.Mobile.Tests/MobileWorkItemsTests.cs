@@ -51,6 +51,21 @@ public sealed class MobileWorkItemsTests
     }
 
     [TestMethod]
+    public async Task TheList_ReturnsEffectivePlansFolders_EvenWithoutOpenPlans()
+    {
+        var alta = Alta()
+            .Answer("plan list --project p1", new JsonObject { ["type"] = "alta.plan.summary", ["count"] = 0, ["truncated"] = false, ["plansFolder"] = "design/plans" })
+            .Answer("plan list --project p2", new JsonObject { ["type"] = "alta.plan.summary", ["count"] = 0, ["truncated"] = false, ["plansFolder"] = ".alta/plans" });
+        var api = Api(alta);
+
+        var page = await api.WorkItemsAsync(null, default);
+
+        Assert.AreEqual(0, page["items"]!.AsArray().Count);
+        Assert.AreEqual("design/plans", (string?)page["plansFolders"]!["p1"]);
+        Assert.AreEqual(".alta/plans", (string?)page["plansFolders"]!["p2"]);
+    }
+
+    [TestMethod]
     public async Task EveryTaskOfTheList_IsWhereItIsWhenOpened_HoweverManySessionsCarriedTasksOut()
     {
         // Forty tasks, each left by a session that was deleted since: none is in progress, in the list as when it is opened.

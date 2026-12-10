@@ -203,6 +203,16 @@
 .work-settings-row .bp6-control { margin: 0; }
 .work-settings-days.bp6-input-group { width: 92px; }
 .work-settings-days input { font-variant-numeric: tabular-nums; text-align: right; }
+.work-settings-folder-wrap { display: grid; justify-items: end; gap: 4px; min-width: 0; }
+.work-settings-folder-controls { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.work-settings-folder.bp6-input-group { width: 210px; max-width: 100%; }
+.work-settings-folder input { font-family: var(--code-font); font-size: 12.5px; }
+.work-settings-error { font-size: 11.5px; color: var(--red); text-align: right; max-width: 280px; }
+@media (max-width: 960px) {
+  .work-settings-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .work-settings-folder-wrap { justify-items: start; }
+  .work-settings-error { text-align: left; }
+}
 
 /* A plan under review, and a review whose worktree is gone. */
 .work-row-review { display: inline-flex; color: var(--accent); }

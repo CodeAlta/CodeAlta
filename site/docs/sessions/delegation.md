@@ -167,7 +167,7 @@ To have you review a file or changes, agents use `alta review request` instead: 
 For broad work, ask for a plan first:
 
 ```text
-Use Plan mode for this task. Inspect the relevant files, write an implementation-ready plan under .alta/plans/, and ask me to review it before execution.
+Use Plan mode for this task. Inspect the relevant files, write an implementation-ready plan, and ask me to review it before execution.
 ```
 
 After you approve it, CodeAlta Desktop shows the plan as a card with the choices of a [work item](../work-items.md#plans). In CodeAlta TUI, ask the session to execute it:

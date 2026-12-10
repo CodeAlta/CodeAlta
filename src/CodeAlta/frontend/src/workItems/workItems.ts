@@ -13,10 +13,61 @@ export type WorkItem = WorkItemRow & Readonly<{ projectId: string; stage: WorkSt
 export type WorkStart = "worktree" | "session" | "here";
 
 export const workStarts: readonly WorkStart[] = ["worktree", "session", "here"];
-export const defaultWorkSettings: WorkItemsSettings = { propose: true, notify: true, completedTasks: "delete", dismissedTasks: "delete", completedPlans: "keep", start: "worktree", closedTaskDays: 14 };
+export const defaultPlansFolder = ".alta/plans";
+export const defaultWorkSettings: WorkItemsSettings = { propose: true, notify: true, completedTasks: "delete", dismissedTasks: "delete", completedPlans: "keep", start: "worktree", closedTaskDays: 14, plansFolder: defaultPlansFolder };
 /** The bounds of the days a closed task is kept for, as the host checks them. */
 export const minimumClosedTaskDays = 1;
 export const maximumClosedTaskDays = 365;
+
+const maximumPlansFolderLength = 200;
+const protectedFolderNames = new Set([".git", ".claude", ".codex", ".copilot", ".gemini", ".vscode", ".cursor"]);
+
+/** A localized validation error for a plans folder path. */
+export type PlansFolderValidationError = Readonly<{ key: MessageKey; values?: Readonly<Record<string, string | number>> }>;
+
+/** Validates a relative plans folder as the host does; null when empty (default/inherited) or valid. */
+export function plansFolderError(value: string): PlansFolderValidationError | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > maximumPlansFolderLength) return { key: "The plans folder must be at most {max} characters.", values: { max: maximumPlansFolderLength } };
+  if (/[\x00-\x1f\x7f-\x9f]/u.test(trimmed)) return { key: "The plans folder cannot contain control characters." };
+  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || trimmed.startsWith("~") || /^[A-Za-z]:/u.test(trimmed)) {
+    return { key: "The plans folder must be a relative path inside the project." };
+  }
+  const slash = trimmed.replace(/\\/gu, "/").replace(/\/+$/u, "");
+  if (!slash) return { key: "The plans folder must be a subfolder of the project." };
+  const segments = slash.split("/");
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index];
+    if (!segment) return { key: "The plans folder cannot contain empty path segments." };
+    if (segment === "." || segment === "..") return { key: "The plans folder cannot contain '.' or '..' segments." };
+    if (segment !== segment.trim() || segment.endsWith(".") || /[<>:"|?*`]/u.test(segment)) {
+      return { key: "The path segment '{segment}' is not allowed in the plans folder.", values: { segment } };
+    }
+    const lower = segment.toLowerCase();
+    if (protectedFolderNames.has(lower)) {
+      return { key: "The plans folder cannot be inside '{segment}'.", values: { segment } };
+    }
+    if (lower === ".alta") {
+      if (index === 0 && segments.length === 2 && segments[1].toLowerCase() === "plans") return null;
+      return index === 0 && segments.length > 1
+        ? { key: "'.alta/{segment}' is reserved by CodeAlta and cannot be used as the plans folder.", values: { segment: segments[1] } }
+        : { key: "Inside '.alta', only '.alta/plans' can be used as the plans folder." };
+    }
+  }
+  return null;
+}
+
+/** Normalizes a relative plans folder to forward slashes without a trailing slash. */
+export function normalizePlansFolder(value: string): string {
+  return value.trim().replace(/\\/gu, "/").replace(/\/+$/u, "");
+}
+
+/** The effective plans folder for a project: its project-specific folder if known, else the global default. */
+export function projectPlansFolder(plansFolders: Readonly<Record<string, string>>, settings: Pick<WorkItemsSettings, "plansFolder">, projectId: string | null | undefined): string {
+  if (projectId && plansFolders[projectId]) return plansFolders[projectId];
+  return settings.plansFolder || defaultPlansFolder;
+}
 
 /** The key of an item among all the items of the window. */
 export const workItemKey = (item: Readonly<{ projectId: string; kind: string; id: string }>) => `${item.projectId}\n${item.kind}\n${item.id}`;

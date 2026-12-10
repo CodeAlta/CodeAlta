@@ -313,6 +313,51 @@ public sealed class DesktopSearchTests
         Assert.AreEqual(0, await FoundAsync("zebra"));
     }
 
+    [TestMethod]
+    public async Task Search_IndexesPlansInCustomPlansFolder_WithFileInExtra_AndRefreshesOnConfigChange()
+    {
+        using var temp = new TempFolder();
+        var global = Directory.CreateDirectory(Path.Combine(temp.Path, "global")).FullName;
+        var project = Directory.CreateDirectory(Path.Combine(temp.Path, "project")).FullName;
+        var customDir = Directory.CreateDirectory(Path.Combine(project, "docs", "plans")).FullName;
+        var defaultDir = Directory.CreateDirectory(Path.Combine(project, ".alta", "plans")).FullName;
+        File.WriteAllText(Path.Combine(defaultDir, "2026-12-10-default.md"), "---\ntitle: Default Albatross\n---\nDefault albatross plan.\n");
+        File.WriteAllText(Path.Combine(customDir, "2026-12-10-custom.md"), "---\ntitle: Custom Flamingo\n---\nCustom flamingo plan.\n");
+
+        var relay = new DesktopSearchRelay();
+        await using var host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
+        {
+            GlobalRoot = global, CurrentProjectPath = project, IsHeadless = true, AutoApproveOwnedPermissions = true, OwnedCommandReceiptCapacity = 32,
+            PluginBuiltIns = [DesktopSearchPlugin.Definition(relay)],
+        }, CancellationToken.None);
+        var projectId = (await host.ProjectCatalog.UpsertFromPathAsync(project)).Id;
+        await using var search = DesktopSearch.Start(host, relay, DesktopPlugins.CreateJournalCatalog(host.CatalogOptions), null, temp.Path, [], null, null,
+            new SearchIndexerOptions { StartDelay = TimeSpan.Zero, QuietStart = TimeSpan.Zero, FileQuiet = TimeSpan.FromMilliseconds(10) });
+
+        async Task<SearchResponse> QueryPlansAsync(string word)
+            => await search.Service.SearchAsync(new SearchRequest(word, new SearchScope
+            {
+                Kinds = new HashSet<SearchKind> { SearchKind.Plan },
+                Projects = new HashSet<string> { projectId },
+            }) { Mode = SearchMode.Keyword });
+
+        // Initially default folder is indexed.
+        await UntilAsync(async () => (await QueryPlansAsync("albatross")).Hits.Count == 1);
+        Assert.AreEqual(0, (await QueryPlansAsync("flamingo")).Hits.Count);
+        var defaultHit = (await QueryPlansAsync("albatross")).Hits.Single();
+        StringAssert.Contains(defaultHit.Extra!, "\"file\":\".alta/plans/2026-12-10-default.md\"");
+
+        // Configure project plans_folder = "docs/plans" and refresh index.
+        var configStore = new CodeAlta.Catalog.CodeAltaConfigStore(host.CatalogOptions);
+        configStore.SaveProjectPlansFolder(project, "docs/plans");
+        search.Indexer.SignalPass();
+
+        await UntilAsync(async () => (await QueryPlansAsync("flamingo")).Hits.Count == 1);
+        await UntilAsync(async () => (await QueryPlansAsync("albatross")).Hits.Count == 0);
+        var customHit = (await QueryPlansAsync("flamingo")).Hits.Single();
+        StringAssert.Contains(customHit.Extra!, "\"file\":\"docs/plans/2026-12-10-custom.md\"");
+    }
+
     private static async Task UntilAsync(Func<Task<bool>> condition)
     {
         using var timeout = new CancellationTokenSource(TestTime.Seconds(20));

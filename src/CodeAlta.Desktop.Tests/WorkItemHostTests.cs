@@ -796,6 +796,65 @@ public sealed class WorkItemHostTests
         CollectionAssert.AreEquivalent(new[] { mine, theirs }, Of(inDefault, "alta.task").Select(static record => Text(record, "id")).ToArray());
     }
 
+    [TestMethod]
+    public async Task CustomPlansFolder_WorksThroughRpcSettingsProjectOverrideAndAltaCommands()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+
+        // Global save via RPC rejects invalid paths and persists valid ones.
+        var badGlobal = await fixture.Rpc.SaveSettingsAsync(new(Epoch, new(true, true, "delete", "delete", "keep", "worktree", 14, "../escape")), default);
+        Assert.AreEqual("invalid_request", badGlobal.Status);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(badGlobal.Message));
+
+        var savedGlobal = await fixture.Rpc.SaveSettingsAsync(new(Epoch, new(true, true, "delete", "delete", "keep", "worktree", 14, "docs/plans")), default);
+        Assert.AreEqual(("ok", "docs/plans"), (savedGlobal.Status, savedGlobal.Settings?.PlansFolder));
+
+        // Project settings RPC shows inherited global value and allows per-project override.
+        var inherited = await fixture.Rpc.ProjectSettingsAsync(new(Epoch, fixture.Project.Id), default);
+        Assert.AreEqual(("ok", "docs/plans", (string?)null, "docs/plans", "global"), (inherited.Status, inherited.Effective, inherited.Own, inherited.Inherited, inherited.Source));
+
+        var badProject = await fixture.Rpc.SaveProjectSettingsAsync(new(Epoch, fixture.Project.Id, ".alta/skills"), default);
+        Assert.AreEqual("invalid_request", badProject.Status);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(badProject.Message));
+
+        var overridden = await fixture.Rpc.SaveProjectSettingsAsync(new(Epoch, fixture.Project.Id, "design/plans"), default);
+        Assert.AreEqual(("ok", "design/plans", "design/plans", "docs/plans", "project"), (overridden.Status, overridden.Effective, overridden.Own, overridden.Inherited, overridden.Source));
+
+        // Plan created in custom folder appears in RPC list and alta plan list/show with custom relative file path.
+        var dir = Directory.CreateDirectory(WorkItemFiles.PlansDirectory(fixture.Project.ProjectPath, "design/plans")).FullName;
+        File.WriteAllText(Path.Combine(dir, "2026-12-10-custom.md"), "---\ntitle: Custom plan\nstatus: draft\n---\n# Custom plan\nBody.\n");
+        var listed = await fixture.Rpc.ListAsync(new(Epoch, [fixture.Project.Id]), default);
+        Assert.AreEqual("ok", listed.Status);
+        Assert.AreEqual("design/plans", listed.PlansFolders!.Single(p => p.ProjectId == fixture.Project.Id).PlansFolder);
+        Assert.AreEqual("design/plans/2026-12-10-custom.md", listed.Projects.Single().Plans.Single().File);
+
+        var shown = await fixture.One("alta.plan", ["plan", "show", "2026-12-10-custom"]);
+        Assert.AreEqual("design/plans/2026-12-10-custom.md", Text(shown, "file"));
+
+        // `alta plan list` reports plansFolder on the summary record even when there are no open plans.
+        var emptySummary = await fixture.One("alta.plan.summary", ["plan", "list", "--project", fixture.Other.Id]);
+        Assert.AreEqual("docs/plans", Text(emptySummary, "plansFolder"));
+
+        // Clearing project override falls back to global.
+        var cleared = await fixture.Rpc.SaveProjectSettingsAsync(new(Epoch, fixture.Project.Id, ""), default);
+        Assert.AreEqual(("ok", "docs/plans", (string?)null, "docs/plans", "global", false),
+            (cleared.Status, cleared.Effective, cleared.Own, cleared.Inherited, cleared.Source, cleared.SharesGlobalConfig));
+
+        // A project sharing the global config directory reports SharesGlobalConfig and rejects project-scoped saves.
+        var homeParent = Path.GetDirectoryName(fixture.Options.GlobalRoot)!;
+        var homeGlobalRoot = Path.Combine(homeParent, ".alta");
+        Directory.CreateDirectory(homeGlobalRoot);
+        var homeOptions = new CatalogOptions { GlobalRoot = homeGlobalRoot };
+        var homeProjects = new ProjectCatalog(homeOptions);
+        var homeProject = await homeProjects.UpsertFromPathAsync(homeParent);
+        var homeItems = new WorkItemService(new CodeAltaConfigStore(homeOptions), Path.Combine(homeParent, "home-state"));
+        var homeRpc = new WorkItemsService(homeItems, homeProjects, fixture.Runner, Epoch);
+        var homeSettings = await homeRpc.ProjectSettingsAsync(new(Epoch, homeProject.Id), default);
+        Assert.IsTrue(homeSettings.SharesGlobalConfig);
+        var homeSave = await homeRpc.SaveProjectSettingsAsync(new(Epoch, homeProject.Id, "docs/plans"), default);
+        Assert.AreEqual("invalid_request", homeSave.Status);
+    }
+
     private static string? Text(JsonElement record, string name) => record.TryGetProperty(name, out var value) ? value.ToString() : null;
 
     private static JsonElement[] Of(List<JsonElement> records, string type) => [.. records.Where(record => Text(record, "type") == type)];

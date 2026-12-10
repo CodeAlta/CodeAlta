@@ -34,6 +34,7 @@ internal sealed class DesktopSearchSources
     private static readonly AltaCallerIdentity Caller = new() { Kind = "mcp" };
 
     private readonly CodeAltaHost _host;
+    private readonly CodeAltaConfigStore _config;
     private readonly DesktopSearchHost _searchHost;
     private readonly ShippedDocumentation? _documentation;
     private readonly string? _profile;
@@ -46,7 +47,7 @@ internal sealed class DesktopSearchSources
     private IReadOnlyList<SearchDocument>? _builtInTools;
     private IReadOnlyList<SearchDocument>? _commands;
     private IReadOnlyList<SearchDocument> _windowCommands = [];
-    private readonly Dictionary<string, FolderSearchSource> _plans = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string PlansFolder, FolderSearchSource Source)> _plans = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ISearchSource> _memories = new(StringComparer.Ordinal);
     // The body of each SKILL.md as last read, by path: read again only when its length or its write time changes.
     private readonly Dictionary<string, (long Length, DateTime Written, string Body)> _skillBodies = new(StringComparer.Ordinal);
@@ -55,6 +56,7 @@ internal sealed class DesktopSearchSources
         IReadOnlyList<BuiltInPluginDefinition> builtIns, Func<IReadOnlyList<(string Name, string Description)>>? uiTools, McpHome? mcpHome = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
+        _config = new CodeAltaConfigStore(host.CatalogOptions);
         _searchHost = searchHost ?? throw new ArgumentNullException(nameof(searchHost));
         _documentation = documentation;
         _profile = profile;
@@ -103,13 +105,14 @@ internal sealed class DesktopSearchSources
             foreach (var project in _searchHost.LastProjects)
             {
                 var key = "plans:" + project.ProjectId;
-                if (!_plans.TryGetValue(key, out var source))
+                var plansFolder = _config.LoadEffectivePlansFolder(project.Path);
+                if (!_plans.TryGetValue(key, out var cached) || !string.Equals(cached.PlansFolder, plansFolder, StringComparison.Ordinal))
                 {
-                    source = PlansOf(project);
-                    _plans[key] = source;
+                    cached = (plansFolder, PlansOf(project, plansFolder));
+                    _plans[key] = cached;
                 }
 
-                sources.Add(source);
+                sources.Add(cached.Source);
             }
 
             foreach (var (memScope, scopeId, scopeKey, dir) in _host.RuntimeService.MemoryStore.EnumerateExistingScopes())
@@ -198,11 +201,11 @@ internal sealed class DesktopSearchSources
         }
     }
 
-    internal static FolderSearchSource PlansOf(SearchProjectInfo project)
+    internal static FolderSearchSource PlansOf(SearchProjectInfo project, string plansFolder = WorkItemFiles.PlansFolder)
     {
-        var folder = Path.Combine(project.Path, ".alta");
+        var normalized = WorkItemFiles.NormalizePlansFolderOrDefault(plansFolder);
         return new FolderSearchSource("plans:" + project.ProjectId,
-            [(Path.Combine(folder, "plans"), SearchKind.Plan, "plan"), (Path.Combine(folder, "tasks"), SearchKind.Task, "task")],
+            [(WorkItemFiles.PlansDirectory(project.Path, normalized), SearchKind.Plan, "plan"), (WorkItemFiles.TasksDirectory(project.Path), SearchKind.Task, "task")],
             (path, kind, text) =>
             {
                 // Sessions write these files, sandboxed ones too: a link would index a file outside the project, which
@@ -211,6 +214,7 @@ internal sealed class DesktopSearchSources
                 var id = Path.GetFileNameWithoutExtension(path);
                 var (title, body) = SplitMarkdown(text);
                 var prefix = kind == SearchKind.Plan ? "plan" : "task";
+                var file = kind == SearchKind.Plan ? $"{normalized}/{id}.md" : $"{WorkItemFiles.TasksFolder}/{id}.md";
                 // The day in its name, which is its own: the write time of a file is the day of a checkout, a copy or a change of status.
                 DateTimeOffset at;
                 if (CreatedOn(id) is { } created) at = created;
@@ -223,12 +227,13 @@ internal sealed class DesktopSearchSources
                 return new SearchDocument($"{prefix}:{project.ProjectId}/{id}", kind, title ?? id, body, at)
                 {
                     ProjectId = project.ProjectId,
-                    Extra = Extra(("id", id), ("project", project.Name)),
+                    Extra = Extra(("id", id), ("project", project.Name), ("file", file)),
                     EmbeddingTitle = (title ?? id) + " · " + project.Name,
                 };
             })
         {
-            Revision = "created-on",
+            Revision = $"created-on:{normalized}",
+            ShouldSkip = path => WorkItemFiles.IsLinked(project.Path, path),
         };
     }
 

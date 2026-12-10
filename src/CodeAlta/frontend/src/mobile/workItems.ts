@@ -101,19 +101,38 @@ export function workDoneText(action: WorkItemAction, item: Pick<WorkItem, "kind"
 }
 
 /**
- * The file of a task or of a plan that a link of a message names (`<folder>/.alta/tasks/<id>.md`, `<folder>/.alta/plans/<id>.md`,
+ * The file of a task or of a plan that a link of a message names (`<folder>/.alta/tasks/<id>.md`, `<folder>/<plansFolder>/<id>.md`,
  * with or without a place in the file), with the folder it is in: empty for a path relative to the folder the session works
  * in. Null for a link to anything else.
  */
-export function workItemLink(href: string | null | undefined): Readonly<{ kind: "task" | "plan"; id: string; folder: string }> | null {
+export function workItemLink(href: string | null | undefined, plansFolder = ".alta/plans"): Readonly<{ kind: "task" | "plan"; id: string; folder: string }> | null {
   if (!href) return null;
   let path = href.split("#", 1)[0].replace(/:\d+(?::\d+)?$/u, "");
   try { path = decodeURIComponent(path); } catch { /* Not escapes: the path is as it is written. */ }
   // As the folders are written: on a system that tells cases apart, `.ALTA` is another folder.
-  const found = /^(?:(.*)[\\/])?\.alta[\\/](tasks|plans)[\\/]([^\\/]+)\.md$/u.exec(path);
-  if (!found) return null;
-  const folder = (found[1] ?? "").replace(/^\.(?:[\\/]|$)/u, "");
-  return { kind: found[2] === "tasks" ? "task" : "plan", id: found[3], folder };
+  const taskFound = /^(?:(.*)[\\/])?\.alta[\\/]tasks[\\/]([^\\/]+)\.md$/u.exec(path);
+  if (taskFound) {
+    const folder = (taskFound[1] ?? "").replace(/^\.(?:[\\/]|$)/u, "");
+    return { kind: "task", id: taskFound[2], folder };
+  }
+  const normalizedPlans = (plansFolder || ".alta/plans").trim().replace(/\\/gu, "/").replace(/\/+$/u, "");
+  if (!normalizedPlans) return null;
+  const escaped = normalizedPlans.split("/").map(segment => segment.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("[\\\\/]");
+  const planFound = new RegExp(`^(?:(.*)[\\\\/])?${escaped}[\\\\/]([^\\\\/]+)\\.md$`, "u").exec(path);
+  if (!planFound) return null;
+  const folder = (planFound[1] ?? "").replace(/^\.(?:[\\/]|$)/u, "");
+  return { kind: "plan", id: planFound[2], folder };
+}
+
+/** Extracts the configured plans folder from a project's work items (from any plan's `file` path), or `.alta/plans` when unknown. */
+export function plansFolderOfItems(items: readonly Pick<WorkItem, "kind" | "file">[]): string {
+  for (const item of items) {
+    if (item.kind !== "plan" || !item.file) continue;
+    const normalized = item.file.replace(/\\/gu, "/");
+    const slash = normalized.lastIndexOf("/");
+    if (slash > 0) return normalized.slice(0, slash);
+  }
+  return ".alta/plans";
 }
 
 /**

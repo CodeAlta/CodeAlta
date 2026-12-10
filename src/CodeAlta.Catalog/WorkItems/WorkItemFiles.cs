@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -13,8 +14,17 @@ public static partial class WorkItemFiles
     /// <summary>The folder of the tasks, under the folder of a project.</summary>
     public const string TasksFolder = ".alta/tasks";
 
-    /// <summary>The folder of the plans, under the folder of a project.</summary>
+    /// <summary>The default folder of the plans, under the folder of a project.</summary>
     public const string PlansFolder = ".alta/plans";
+
+    /// <summary>The most characters of a configured plans folder path.</summary>
+    public const int MaximumPlansFolderLength = 200;
+
+    // Folders, at any depth, that git or coding agents treat as configuration, hooks or MCP definitions.
+    private static readonly FrozenSet<string> ProtectedFolderNames =
+        new[] { ".git", ".claude", ".codex", ".copilot", ".gemini", ".vscode", ".cursor" }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly char[] InvalidSegmentCharacters = ['<', '>', ':', '"', '|', '?', '*', '`'];
 
     /// <summary>The most characters of the body of a task.</summary>
     public const int MaximumTaskBody = 16 * 1024;
@@ -49,14 +59,169 @@ public static partial class WorkItemFiles
         return Path.Combine(projectPath, ".alta", "tasks");
     }
 
-    /// <summary>Gets the folder of the plans of a project.</summary>
+    /// <summary>Gets the default folder of the plans of a project.</summary>
     /// <param name="projectPath">The folder of the project.</param>
     /// <returns>The full path of the folder, which may not exist.</returns>
     /// <exception cref="ArgumentException"><paramref name="projectPath"/> is blank.</exception>
-    public static string PlansDirectory(string projectPath)
+    public static string PlansDirectory(string projectPath) => PlansDirectory(projectPath, PlansFolder);
+
+    /// <summary>Gets the folder of the plans of a project for a configured relative plans folder.</summary>
+    /// <param name="projectPath">The folder of the project.</param>
+    /// <param name="plansFolder">The relative plans folder, or null/blank for <see cref="PlansFolder"/>.</param>
+    /// <returns>The full path of the folder, which may not exist.</returns>
+    /// <exception cref="ArgumentException"><paramref name="projectPath"/> is blank or <paramref name="plansFolder"/> is invalid.</exception>
+    public static string PlansDirectory(string projectPath, string? plansFolder)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectPath);
-        return Path.Combine(projectPath, ".alta", "plans");
+        string normalized;
+        if (string.IsNullOrWhiteSpace(plansFolder))
+        {
+            normalized = PlansFolder;
+        }
+        else if (!TryNormalizePlansFolder(plansFolder, out normalized, out var error))
+        {
+            throw new ArgumentException(error, nameof(plansFolder));
+        }
+
+        return Path.Combine(projectPath, normalized.Replace('/', Path.DirectorySeparatorChar));
+    }
+
+    /// <summary>
+    /// Validates and normalizes a configured relative plans folder (<c>plans_folder</c>): forward slashes, no trailing slash,
+    /// relative to the project only, no <c>.</c> or <c>..</c> segments, not <c>.git</c>, and not a protected folder of <c>.alta</c>.
+    /// </summary>
+    /// <param name="value">The raw value.</param>
+    /// <param name="normalized">The normalized relative folder using <c>/</c> separators when valid.</param>
+    /// <param name="error">Why the value was rejected; null when valid.</param>
+    /// <returns>True when <paramref name="value"/> is a valid relative plans folder.</returns>
+    public static bool TryNormalizePlansFolder(string? value, out string normalized, out string? error)
+    {
+        normalized = string.Empty;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            error = "The plans folder cannot be empty.";
+            return false;
+        }
+
+        var trimmed = value.Trim();
+        if (trimmed.Length > MaximumPlansFolderLength)
+        {
+            error = $"The plans folder must be at most {MaximumPlansFolderLength} characters.";
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (char.IsControl(ch))
+            {
+                error = "The plans folder cannot contain control characters.";
+                return false;
+            }
+        }
+
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('\\') || trimmed.StartsWith('~')
+            || Path.IsPathRooted(trimmed) || Path.IsPathFullyQualified(trimmed)
+            || (trimmed.Length >= 2 && trimmed[1] == ':'))
+        {
+            error = "The plans folder must be a relative path inside the project.";
+            return false;
+        }
+
+        var slash = trimmed.Replace('\\', '/').TrimEnd('/');
+        if (slash.Length == 0)
+        {
+            error = "The plans folder must be a subfolder of the project.";
+            return false;
+        }
+
+        var segments = slash.Split('/');
+        for (var index = 0; index < segments.Length; index++)
+        {
+            var segment = segments[index];
+            if (segment.Length == 0)
+            {
+                error = "The plans folder cannot contain empty path segments.";
+                return false;
+            }
+
+            if (segment is "." or "..")
+            {
+                error = "The plans folder cannot contain '.' or '..' segments.";
+                return false;
+            }
+
+            if (segment != segment.Trim() || segment.EndsWith('.') || segment.IndexOfAny(InvalidSegmentCharacters) >= 0)
+            {
+                error = $"The path segment '{segment}' is not allowed in the plans folder.";
+                return false;
+            }
+
+            if (ProtectedFolderNames.Contains(segment))
+            {
+                error = $"The plans folder cannot be inside '{segment}'.";
+                return false;
+            }
+
+            if (string.Equals(segment, ".alta", StringComparison.OrdinalIgnoreCase))
+            {
+                // Inside `.alta`, only the top-level `.alta/plans` folder is writable by agents (AgentWriteGuard).
+                if (index == 0 && segments.Length == 2 && string.Equals(segments[1], "plans", StringComparison.OrdinalIgnoreCase))
+                {
+                    normalized = PlansFolder;
+                    error = null;
+                    return true;
+                }
+
+                error = index == 0 && segments.Length > 1
+                    ? $"'.alta/{segments[1]}' is reserved by CodeAlta and cannot be used as the plans folder."
+                    : "Inside '.alta', only '.alta/plans' can be used as the plans folder.";
+                return false;
+            }
+        }
+
+        normalized = string.Join('/', segments);
+        error = null;
+        return true;
+    }
+
+    /// <summary>Gets the validation error for a plans folder value, or null when it is blank (default/inherited) or valid.</summary>
+    /// <param name="value">The raw value.</param>
+    /// <returns>An error message when invalid; null when blank or valid.</returns>
+    public static string? GetPlansFolderError(string? value)
+        => string.IsNullOrWhiteSpace(value) || TryNormalizePlansFolder(value, out _, out var error) ? null : error;
+
+    /// <summary>Normalizes a plans folder, returning <see cref="PlansFolder"/> when null, blank or invalid.</summary>
+    /// <param name="value">The raw value.</param>
+    /// <returns>A valid normalized plans folder.</returns>
+    public static string NormalizePlansFolderOrDefault(string? value)
+        => TryNormalizePlansFolder(value, out var normalized, out _) ? normalized : PlansFolder;
+
+    /// <summary>Gets whether a project-relative file path is a Markdown plan file in <paramref name="plansFolder"/>.</summary>
+    /// <param name="relativePath">The file path, relative to the project or checkout root.</param>
+    /// <param name="plansFolder">The configured plans folder, or null/blank for <see cref="PlansFolder"/>.</param>
+    /// <returns>True when the file is directly inside the plans folder and ends with <c>.md</c>.</returns>
+    public static bool IsPlanPath(string? relativePath, string? plansFolder)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            return false;
+        }
+
+        var folder = NormalizePlansFolderOrDefault(plansFolder);
+        var path = relativePath.Trim().Replace('\\', '/');
+        while (path.StartsWith("./", StringComparison.Ordinal))
+        {
+            path = path[2..];
+        }
+
+        var prefix = folder + "/";
+        if (!path.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var fileName = path[prefix.Length..];
+        return fileName.Length > 3 && !fileName.Contains('/') && fileName.EndsWith(".md", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

@@ -146,6 +146,12 @@ public sealed class FolderSearchSource : ISearchSource
     /// </summary>
     public string Revision { get; init; } = string.Empty;
 
+    /// <summary>
+    /// Gets an optional predicate that returns true for a directory or file path that must be skipped before enumeration or reading
+    /// (for example symbolic links or junctions outside a project root).
+    /// </summary>
+    public Func<string, bool>? ShouldSkip { get; init; }
+
     /// <inheritdoc />
     public async ValueTask<SearchSourceRead?> ReadAsync(string? previousStamp, CancellationToken cancellationToken)
     {
@@ -153,9 +159,10 @@ public sealed class FolderSearchSource : ISearchSource
         var stamp = new System.Text.StringBuilder(Revision.Length == 0 ? string.Empty : Revision + ";");
         foreach (var (folder, kind, _) in _folders)
         {
-            if (!Directory.Exists(folder)) continue;
+            if (!Directory.Exists(folder) || ShouldSkip?.Invoke(folder) == true) continue;
             foreach (var file in Directory.EnumerateFiles(folder, "*.md").Order(StringComparer.Ordinal))
             {
+                if (ShouldSkip?.Invoke(file) == true) continue;
                 var info = new FileInfo(file);
                 stamp.Append(info.Name).Append('|').Append(info.Length).Append('|').Append(info.LastWriteTimeUtc.Ticks).Append(';');
                 files.Add((file, kind));

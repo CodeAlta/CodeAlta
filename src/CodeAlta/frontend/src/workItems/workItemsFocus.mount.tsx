@@ -8,7 +8,7 @@ import type { WorkItemsHub, WorkItemsState } from "./workItemsHub";
 // Forty tasks of one project, so that the list scrolls: the page asks the tab to show the last one, as another part of the window does.
 const row = (index: number): WorkItemRow => ({ id: `task-${index}`, kind: "task", title: `Task ${index}`, summary: null, category: "problem", status: "pending", statusText: null,
   created: "2026-11-10", file: `.alta/tasks/task-${index}.md`, proposedBy: null, runner: null, acknowledged: false, runsWith: null, tags: null, shortId: null, updated: null });
-const value: WorkItemsState = { loaded: true, complete: true, available: true, settings: defaultWorkSettings,
+const value: WorkItemsState = { loaded: true, complete: true, available: true, settings: defaultWorkSettings, plansFolders: {},
   projects: [{ projectId: "p", truncated: false, tags: null, declinedTags: null, tagProposals: null, plans: [], tasks: Array.from({ length: 40 }, (_, index) => row(index + 1)) }] };
 const hub = { subscribe: () => () => { }, getSnapshot: () => value, connect: () => { }, setProjects: () => { }, refresh: async () => { },
   read: () => new Promise(() => { }), act: async () => ({ ok: true }), saveSettings: async () => { } } as unknown as WorkItemsHub;

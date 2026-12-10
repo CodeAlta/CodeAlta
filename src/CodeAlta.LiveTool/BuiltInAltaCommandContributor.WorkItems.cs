@@ -139,7 +139,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
     private static Command CreatePlanCommand(AltaCommandContext context)
     {
-        var group = Group("plan", "Use the plans of a project: Markdown files under `.alta/plans/` that say how a piece of work will be done.");
+        var group = Group("plan", "Use the plans of a project: Markdown files under its plans folder (`.alta/plans/` by default) that say how a piece of work will be done.");
         string? project = null;
         string? status = null;
         var all = false;
@@ -184,7 +184,7 @@ internal sealed partial class BuiltInAltaCommandContributor
 
         AddHelpText(
             group,
-            "A plan is written as a file, `.alta/plans/yyyy-mm-dd-<name>.md`, with a front matter (`title`, `status`, `created`, `summary`). These commands list the plans, read one, and change its status without rewriting the file.",
+            "A plan is written as a file, `<plans_folder>/yyyy-mm-dd-<name>.md` (`.alta/plans/` by default, configurable via `[work_items] plans_folder`), with a front matter (`title`, `status`, `created`, `summary`). These commands list the plans, read one, and change its status without rewriting the file.",
             "The id of a plan is the name of its file without `.md`. A session that works in a git worktree which has the plan reads and updates that copy.",
             "Examples: `alta plan list`; `alta plan show 2026-10-07-task-cards`; `alta plan status 2026-10-07-task-cards approved`.");
         return group;
@@ -314,19 +314,36 @@ internal sealed partial class BuiltInAltaCommandContributor
             else
             {
                 var worktree = all ? null : CallerWorktree(context, project);
+                var plansFolder = items.GetPlansFolder(project);
                 foreach (var plan in items.ListPlans(project, worktree))
                 {
                     var name = WorkItemFiles.NameOf(plan.Status);
                     if (filter == "all" || filter == name || filter == "open" && plan.Status != WorkPlanStatus.Done)
                     {
-                        AltaJsonlWriter.WriteRecord(context.Stdout, PlanRecord(context, project, plan, items.GetLink(project.Id, kind, plan.Id), markdown: null, truncated: false));
+                        AltaJsonlWriter.WriteRecord(context.Stdout, PlanRecord(context, project, plan, plansFolder, items.GetLink(project.Id, kind, plan.Id), markdown: null, truncated: false));
                         count++;
                     }
                 }
             }
         }
 
-        WriteSummary(context, $"alta.{kind}.summary", count, truncated: false);
+        if (kind == WorkItemKinds.Plan && projects.Count == 1)
+        {
+            AltaJsonlWriter.WriteRecord(context.Stdout, new
+            {
+                type = "alta.plan.summary",
+                version = 1,
+                correlationId = context.CorrelationId,
+                count,
+                truncated = false,
+                plansFolder = items.GetPlansFolder(projects[0]),
+            });
+        }
+        else
+        {
+            WriteSummary(context, $"alta.{kind}.summary", count, truncated: false);
+        }
+
         return AltaExitCodes.Success;
     }
 
@@ -366,7 +383,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             return WorkItemNotFound(context, kind, itemId);
         }
 
-        AltaJsonlWriter.WriteRecord(context.Stdout, PlanRecord(context, project, plan, items.GetLink(project.Id, kind, plan.Id), text.Markdown, text.Truncated));
+        AltaJsonlWriter.WriteRecord(context.Stdout, PlanRecord(context, project, plan, items.GetPlansFolder(project), items.GetLink(project.Id, kind, plan.Id), text.Markdown, text.Truncated));
         return AltaExitCodes.Success;
     }
 
@@ -604,7 +621,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             return AltaExitCodes.Success;
         }
 
-        AltaJsonlWriter.WriteRecord(context.Stdout, PlanRecord(context, project, plan, items.GetLink(project.Id, WorkItemKinds.Plan, planId), markdown: null, truncated: false) with
+        AltaJsonlWriter.WriteRecord(context.Stdout, PlanRecord(context, project, plan, items.GetPlansFolder(project), items.GetLink(project.Id, WorkItemKinds.Plan, planId), markdown: null, truncated: false) with
         {
             type = "alta.plan.changed",
             nextStep = next == WorkPlanStatus.Approved
@@ -804,9 +821,9 @@ internal sealed partial class BuiltInAltaCommandContributor
         => new("alta.task", 1, context.CorrelationId, task.Id, task.ShortId, project.Id, project.Slug, task.Title, task.Kind, TaskStatusName(task, link), null, task.Tags.Count > 0 ? [.. task.Tags] : null, task.Summary, task.Created,
             WorkItemFiles.TasksFolder + "/" + task.Id + ".md", link?.ProposedBy, link?.Runner, markdown, null, null);
 
-    private static WorkItemRecord PlanRecord(AltaCommandContext context, ProjectDescriptor project, WorkPlan plan, WorkItemLink? link, string? markdown, bool truncated)
+    private static WorkItemRecord PlanRecord(AltaCommandContext context, ProjectDescriptor project, WorkPlan plan, string plansFolder, WorkItemLink? link, string? markdown, bool truncated)
         => new("alta.plan", 1, context.CorrelationId, plan.Id, null, project.Id, project.Slug, plan.Title, null, WorkItemFiles.NameOf(plan.Status), plan.StatusText, null, plan.Summary, plan.Created,
-            WorkItemFiles.PlansFolder + "/" + plan.Id + ".md", link?.ProposedBy, link?.Runner, markdown, truncated ? true : null, null);
+            plansFolder + "/" + plan.Id + ".md", link?.ProposedBy, link?.Runner, markdown, truncated ? true : null, null);
 
 #pragma warning disable IDE1006, SA1300 // The names are those of the JSONL record.
     private sealed record WorkItemRecord(string type, int version, string correlationId, string id, string? shortId, string projectId, string project, string title, string? kind,

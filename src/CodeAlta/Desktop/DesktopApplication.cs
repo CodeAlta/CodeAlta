@@ -1181,6 +1181,24 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     DesktopPlugins.ForWindow(ui, uiSessions, options.ReviewOwnedCommandPermissions, search: searchRelay, browser: browserHost, profileRoot: options.Profile),
                     options.ReviewOwnedCommandPermissions ? null : () => [.. ui.Tools.Select(static tool => (tool.Name, tool.Description))],
                     static line => LogManager.GetLogger("CodeAlta.Search").Info(line), skillUsage: _skillUsage, mcpHome: options.McpHome);
+                // When the global or a project's plans folder changes, refresh only the affected plan search source(s).
+                void SignalPlanSources(string? projectId)
+                {
+                    if (projectId is not null)
+                    {
+                        search.Indexer.Signal("plans:" + projectId);
+                        return;
+                    }
+
+                    foreach (var source in search.Sources.List())
+                    {
+                        if (source.Key.StartsWith("plans:", StringComparison.Ordinal))
+                        {
+                            search.Indexer.Signal(source.Key);
+                        }
+                    }
+                }
+                workItems.PlansFolderChanged += SignalPlanSources;
                 // Search by meaning: a model downloaded once the user turns it on, run in a worker process of its own. An
                 // instance on explicit roots is automation and stays off the network: it has keyword search alone.
                 if (roots.Home is null)
@@ -1407,9 +1425,9 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                     builder.AddReleaseNotesService(new ReleaseNotesService(releaseNotes));
                     var globalConfig = new GlobalConfigService(configStore, host.ModelProviderRegistry, options.CatalogRoot, epoch)
                     {
-                        // The file may change the levels of the log: they are taken at once.
+                        // The file may change the levels of the log or the plans folder: they are taken at once.
                         // A provider added, removed or changed in the file can change the policy that applies.
-                        Saved = () => { applicationLogs.Reload(); _copilotPolicies?.RefreshSoon(); },
+                        Saved = () => { applicationLogs.Reload(); _copilotPolicies?.RefreshSoon(); workItems.NotifyChanged(); SignalPlanSources(null); },
                         ProvidersChanged = () => _copilotPolicies?.RefreshSoon(),
                         SecretChanged = () => host.AgentHub.SecretMasker?.Refresh(),
                         ProviderStates = () => host.ModelProviderInitializationService.CurrentStates,
@@ -1538,7 +1556,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                         var sent = await altaCommands.InvokeAsync(["session", "send", sessionId, "--stdin", "--queue-if-busy"], stdin: text,
                             caller: AltaCallerIdentity.Host with { PromptProvenance = CodeAlta.Agent.AgentPromptProvenance.UserReview }, cancellationToken: token).ConfigureAwait(false);
                         return sent.ExitCode == 0 ? null : FirstLine(sent.Stderr.Length > 0 ? sent.Stderr : sent.Stdout);
-                    }, sessionStarter, epoch));
+                    }, sessionStarter, epoch, project => workItems.GetPlansFolder(project)));
                     // The Workflows tab: a script runs in a new session started from the window; Save as script asks the session of a run.
                     builder.AddWorkflowsService(new WorkflowsService(host.CodeModeScripts, host.CodeModeRuns, host.ProjectCatalog, sessionStarter, async (sessionId, text, token) =>
                     {

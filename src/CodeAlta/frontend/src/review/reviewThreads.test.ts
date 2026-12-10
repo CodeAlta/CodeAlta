@@ -83,6 +83,10 @@ test("a comment-only round needs a comment or an overall comment; a verdict need
   assert.equal(canSubmitReview({ draft: 0, open: 0 }, "approved", ""), true);
   assert.equal(isPlanPath(".alta/plans/2026-10-20-x.md"), true);
   assert.equal(isPlanPath("doc/x.md"), false);
+  assert.equal(isPlanPath("docs/plans/2026-12-10-x.md", "docs/plans"), true);
+  assert.equal(isPlanPath("docs\\plans\\2026-12-10-x.md", "docs/plans"), true);
+  assert.equal(isPlanPath(".alta/plans/2026-12-10-x.md", "docs/plans"), false);
+  assert.equal(isPlanPath("docs/plans/nested/2026-12-10-x.md", "docs/plans"), false);
 });
 
 test("a card goes after the widest block that starts in its thread and holds its last line, else the narrowest that holds it", () => {

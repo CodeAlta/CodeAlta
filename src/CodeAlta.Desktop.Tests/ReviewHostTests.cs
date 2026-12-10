@@ -197,6 +197,27 @@ public sealed class ReviewHostTests
         Assert.AreEqual("stale_epoch", (await fixture.Rpc.ApprovalAsync(new("6f1c8f0e-2a4b-4c55-9d1e-000000000000", fixture.Project.Id, null), default)).Status);
     }
 
+    [TestMethod]
+    public async Task Submit_OfPlanInCustomPlansFolder_StartsNewSessionInPlanMode()
+    {
+        await using var fixture = await Fixture.CreateAsync(plansFolder: "design/plans");
+        var customDir = Directory.CreateDirectory(Path.Combine(fixture.Project.ProjectPath, "design", "plans")).FullName;
+        File.WriteAllText(Path.Combine(customDir, "custom.md"), "# Custom Plan\n\n- step one\n");
+
+        var added = await fixture.Rpc.AddAsync(new(Epoch, fixture.Project.Id, null, "file", "design/plans/custom.md", "new", 3, 3, "Clarify step one.", null), default);
+        Assert.AreEqual("ok", added.Status, added.Message);
+        var submitted = await fixture.Rpc.SubmitAsync(new(Epoch, fixture.Project.Id, null, "file", "design/plans/custom.md", "changes_requested", null, null, true), default);
+        Assert.AreEqual("ok", submitted.Status, submitted.Message);
+        Assert.AreEqual("plan", fixture.Starter.Starts.Single().Model?.AgentPromptId);
+
+        // With design/plans configured, a file in .alta/plans is not treated as a plan review.
+        var addedOld = await fixture.Rpc.AddAsync(new(Epoch, fixture.Project.Id, null, "file", Fixture.Plan, "new", 3, 3, "Old note.", null), default);
+        Assert.AreEqual("ok", addedOld.Status, addedOld.Message);
+        var submittedOld = await fixture.Rpc.SubmitAsync(new(Epoch, fixture.Project.Id, null, "file", Fixture.Plan, "changes_requested", null, null, true), default);
+        Assert.AreEqual("ok", submittedOld.Status, submittedOld.Message);
+        Assert.IsNull(fixture.Starter.Starts[1].Model?.AgentPromptId);
+    }
+
     private static bool Git(string folder, params string[] arguments)
     {
         try
@@ -217,11 +238,12 @@ public sealed class ReviewHostTests
     {
         public const string Plan = ".alta/plans/plan.md";
         private readonly string _root;
+        private readonly string? _plansFolder;
         private OwnedSessionAskService _owner = new(true, static (_, _) => throw new AssertFailedException("No answer expected."));
 
-        private Fixture(string root, ProjectCatalog projects, ProjectDescriptor project)
+        private Fixture(string root, ProjectCatalog projects, ProjectDescriptor project, string? plansFolder = null)
         {
-            (_root, Project) = (root, project);
+            (_root, Project, _plansFolder) = (root, project, plansFolder);
             Reviews = new ReviewService(Path.Combine(root, "state"));
             Projects = projects;
             Rpc = Create();
@@ -251,7 +273,7 @@ public sealed class ReviewHostTests
             }
         }
 
-        public static async Task<Fixture> CreateAsync()
+        public static async Task<Fixture> CreateAsync(string? plansFolder = null)
         {
             var root = Directory.CreateTempSubdirectory("codealta-review-host-").FullName;
             var options = new CatalogOptions { GlobalRoot = Directory.CreateDirectory(Path.Combine(root, "global")).FullName };
@@ -260,7 +282,7 @@ public sealed class ReviewHostTests
             Directory.CreateDirectory(Path.Combine(folder, ".alta", "plans"));
             File.WriteAllText(Path.Combine(folder, ".alta", "plans", "plan.md"), "# Plan\n\n- one\n- two\n");
             var project = await projects.UpsertFromPathAsync(folder);
-            return new Fixture(root, projects, project);
+            return new Fixture(root, projects, project, plansFolder);
         }
 
         private ReviewsService Create() => new(Reviews, Projects, _owner, async (sessionId, text, _) =>
@@ -269,7 +291,7 @@ public sealed class ReviewHostTests
             Sent.Add((sessionId, text));
             if (DuringSend is { } during) await during();
             return null;
-        }, Starter, Epoch);
+        }, Starter, Epoch, _plansFolder is null ? null : _ => _plansFolder);
 
         public ValueTask DisposeAsync()
         {

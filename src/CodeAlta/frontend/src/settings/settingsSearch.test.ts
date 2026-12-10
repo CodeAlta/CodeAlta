@@ -78,6 +78,8 @@ test("Fleet pages, per-feature log levels, and newly indexed settings are found 
   assert.ok(ids("llama.cpp").includes("model_servers.builds"));
   assert.ok(ids("verify the chain").includes("fleet_audit.verify_chain"));
   assert.ok(ids("recovery key").includes("fleet_server.recovery"));
+  assert.ok(ids("plans folder").includes("work_items.plans_folder"));
+  assert.ok(ids("plans_folder").includes("work_items.plans_folder"));
   assert.ok(ids("git log level").includes("logging.features.git"));
   assert.ok(ids("show other spaces").includes("spaces.show_others"));
   assert.ok(ids("release notes").includes("about.release_notes.hide_on_startup"));

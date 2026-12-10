@@ -80,6 +80,27 @@ public sealed class DesktopSettingsTests
     }
 
     [TestMethod]
+    public async Task PlansFolder_Setting_ReadsWritesValidatesAndResets()
+    {
+        using var fixture = Fixture.Create();
+        var initial = await fixture.Settings.GetAsync("work_items.plans_folder", null, CancellationToken.None);
+        Assert.AreEqual((AltaSettingStatus.Ok, ".alta/plans", "default"), (initial.Status, initial.Value!.Value.GetString(), initial.Source));
+
+        var invalid = await fixture.Settings.SetAsync("work_items.plans_folder", Value("\"../escape\""), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Invalid, invalid.Status);
+        var protectedAlta = await fixture.Settings.SetAsync("work_items.plans_folder", Value("\".alta/skills\""), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual(AltaSettingStatus.Invalid, protectedAlta.Status);
+
+        var written = await fixture.Settings.SetAsync("work_items.plans_folder", Value("\"docs/plans/\""), null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual((AltaSettingStatus.Ok, "docs/plans"), (written.Status, written.Value!.Value.GetString()));
+        var after = await fixture.Settings.GetAsync("work_items.plans_folder", null, CancellationToken.None);
+        Assert.AreEqual((AltaSettingStatus.Ok, "docs/plans", "user"), (after.Status, after.Value!.Value.GetString(), after.Source));
+
+        var reset = await fixture.Settings.SetAsync("work_items.plans_folder", null, null, AltaSettingOrigin.Window, CancellationToken.None);
+        Assert.AreEqual((AltaSettingStatus.Ok, ".alta/plans"), (reset.Status, reset.Value!.Value.GetString()));
+    }
+
+    [TestMethod]
     public async Task Set_KeepsTheCommentsOfTheUser_OnLinesOfTheirOwn()
     {
         using var fixture = Fixture.Create("""

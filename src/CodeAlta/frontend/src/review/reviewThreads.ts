@@ -184,7 +184,15 @@ export function canSubmitReview(counts: Pick<ReviewCounts, "draft" | "open">, ve
 }
 
 /** Whether a file is a plan of CodeAlta: a review of it starts a new session in Plan mode. */
-export const isPlanPath = (path: string | null | undefined) => !!path && path.startsWith(".alta/plans/") && /\.md$/iu.test(path);
+export function isPlanPath(path: string | null | undefined, plansFolder = ".alta/plans"): boolean {
+  if (!path) return false;
+  const folder = (plansFolder || ".alta/plans").trim().replace(/\\/gu, "/").replace(/\/+$/u, "") || ".alta/plans";
+  const normalized = path.trim().replace(/\\/gu, "/").replace(/^(?:\.\/)+/u, "");
+  const prefix = `${folder}/`;
+  if (!normalized.startsWith(prefix)) return false;
+  const fileName = normalized.slice(prefix.length);
+  return fileName.length > 3 && !fileName.includes("/") && /\.md$/iu.test(fileName);
+}
 
 /** A block of a rendered document and the lines of the source it comes from. */
 export type SourceBlock = Readonly<{ start: number; end: number }>;

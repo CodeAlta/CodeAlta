@@ -468,7 +468,7 @@ export type WorkItem = Readonly<{
 }>;
 
 /** `GET /api/work`: the work items that are not closed, of the projects the phone keeps to. */
-export type WorkItemList = Readonly<{ items: readonly WorkItem[]; projects?: readonly string[]; truncated?: boolean; error: string | null }>;
+export type WorkItemList = Readonly<{ items: readonly WorkItem[]; projects?: readonly string[]; plansFolders?: Readonly<Record<string, string>>; truncated?: boolean; error: string | null }>;
 
 /** `GET /api/work/<project>/<kind>/<id>`: an item with its Markdown. */
 export type WorkItemPage = Readonly<{ item: WorkItem; markdown: string; truncated: boolean; error: string | null }>;

@@ -249,8 +249,8 @@ export const automations = Object.freeze({ list: noAutomations, refresh: noAutom
 export const workflows = Object.freeze({ scripts: async () => ({ status: "unavailable", scripts: [] }), runs: async () => ({ status: "unavailable", runs: [] }),
   run: unavailable, saveAsScript: unavailable, resume: unavailable, stop: unavailable, source: async () => ({ status: "unavailable", source: null }), runDetail: async () => ({ status: "unavailable", run: null, records: [], source: null, result: null, mermaid: null }) });
 // The demo has no project folder to keep tasks and plans in.
-export const workItems = Object.freeze({ list: async () => ({ status: "unavailable", projects: [], settings: null }), read: unavailable, act: unavailable,
-  saveSettings: unavailable, watch: unavailable });
+export const workItems = Object.freeze({ list: async () => ({ status: "unavailable", projects: [], settings: null, plansFolders: [] }), read: unavailable, act: unavailable,
+  saveSettings: unavailable, projectSettings: unavailable, saveProjectSettings: unavailable, watch: unavailable });
 // The demo has no checkout whose plans and changes the user reviews.
 export const reviews = Object.freeze({ list: async () => ({ status: "unavailable", threads: [], rounds: [], viewed: [], request: null, readOnly: null, message: null }),
   add: unavailable, update: unavailable, delete: unavailable, resolve: unavailable, resolveAddressed: unavailable, reply: unavailable, viewed: unavailable,

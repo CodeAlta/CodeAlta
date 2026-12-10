@@ -43,7 +43,7 @@ import { createSessionFind } from "./sessionFind";
 import { createTimelineView } from "./timelineView";
 import { dressTaskReferences, findTaskReference, taskReferenceAt, taskReferenceAttribute, taskReferenceIndex } from "../workItems/taskReferences";
 import type { WorkItem, WorkItemPage } from "./contract";
-import { linksProjectItem, parseWorkHash, workHash, workItemLink, workKey, workKindLabel, workKindTone, workListHash, workStatusLabel, type WorkRoute } from "./workItems";
+import { linksProjectItem, parseWorkHash, plansFolderOfItems, workHash, workItemLink, workKey, workKindLabel, workKindTone, workListHash, workStatusLabel, type WorkRoute } from "./workItems";
 import { createWorkItemsPage } from "./workItemsPage";
 
 /** Starts the phone page in a window whose document is `mobile.html`. */
@@ -540,7 +540,7 @@ export function startMobile(window: Window & typeof globalThis) {
   // The work items a session of this computer names are those of its project: the tasks its messages name in code (`p53b`) are
   // chips that open them, and a link to the file of a task or a plan opens the item. The open tasks of the project are read when
   // a session of it opens, at most once a minute.
-  const taskNames = new Map<string, { at: number; index: ReadonlyMap<string, ReadonlyMap<string, WorkItem>> }>();
+  const taskNames = new Map<string, { at: number; index: ReadonlyMap<string, ReadonlyMap<string, WorkItem>>; plansFolder: string }>();
   const workProject = (id: string | null) => id && isLocalMachine(machineOf(id)) && offersWork() ? sessions.view(id)?.projectId ?? null : null;
   function dressTasks(root: HTMLElement) {
     const project = workProject(detail.id), index = project ? taskNames.get(project)?.index : undefined;
@@ -550,10 +550,11 @@ export function startMobile(window: Window & typeof globalThis) {
     const project = workProject(id), known = project ? taskNames.get(project) : undefined;
     if (!project || known && Date.now() - known.at < 60_000) return;
     // Said read at once: the head of a session is drawn often, and asks neither while this read runs nor just after it failed.
-    taskNames.set(project, { at: Date.now(), index: known?.index ?? new Map() });
+    taskNames.set(project, { at: Date.now(), index: known?.index ?? new Map(), plansFolder: known?.plansFolder ?? ".alta/plans" });
     try {
       const page = await api.workItems([project]);
-      taskNames.set(project, { at: Date.now(), index: taskReferenceIndex(page.items ?? []) });
+      const items = page.items ?? [];
+      taskNames.set(project, { at: Date.now(), index: taskReferenceIndex(items), plansFolder: page.plansFolders?.[project] || plansFolderOfItems(items) });
       if (detail.id === id) dressTasks(timeline);
     } catch { /* Not read: the names stay code. */ }
   }
@@ -567,7 +568,8 @@ export function startMobile(window: Window & typeof globalThis) {
   timeline.addEventListener("click", openNamedTask);
   timeline.addEventListener("keydown", event => { if (event.key === "Enter") openNamedTask(event); });
   markdown.handle(timeline, text => showToast(text), (href, seq) => {
-    const named = workItemLink(href), id = detail.id, project = workProject(id);
+    const id = detail.id, project = workProject(id);
+    const named = workItemLink(href, (project ? taskNames.get(project)?.plansFolder : undefined) ?? ".alta/plans");
     // Only a file in the folder of the project is the item of the project; any other, and one the project has no item for, opens as the file it is.
     const own = !!named && !!id && !!project && linksProjectItem(named, sessions.view(id) ?? {}, projectLists.get(localMachineId)?.projects.find(p => p.id === project)?.path);
     if (!named || !project || !own) { openLinkedFile(href, seq); return; }

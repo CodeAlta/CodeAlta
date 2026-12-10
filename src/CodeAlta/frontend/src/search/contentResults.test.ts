@@ -34,6 +34,7 @@ test("Enter leads to the message, the page of the guide, the plan, or the settin
   assert.deepEqual(contentTarget(hit("doc", "doc:worktrees.md#cleanup", { page: "worktrees.md", anchor: "cleanup" })), { kind: "doc", page: "worktrees.md", anchor: "cleanup" });
   assert.deepEqual(contentTarget(hit("doc", "doc:api/X", { api: "X" })).kind, "details");
   assert.deepEqual(contentTarget(hit("plan", "plan:p1/x", { id: "2026-10-17-x" }, { projectId: "p1" })), { kind: "file", projectId: "p1", path: ".alta/plans/2026-10-17-x.md" });
+  assert.deepEqual(contentTarget(hit("plan", "plan:p1/x", { id: "2026-10-17-x", file: "docs/plans/2026-10-17-x.md" }, { projectId: "p1" })), { kind: "file", projectId: "p1", path: "docs/plans/2026-10-17-x.md" });
   assert.deepEqual(contentTarget(hit("task", "task:p1/t", { id: "t" }, { projectId: "p1" })), { kind: "file", projectId: "p1", path: ".alta/tasks/t.md" });
   assert.deepEqual(contentTarget(hit("mcp", "mcp:slack", { server: "slack" })), { kind: "settings", page: "mcp" });
   assert.deepEqual(contentTarget(hit("tool", "tool:builtin/grep")), { kind: "details", title: "tool:builtin/grep", text: "a snippet" });

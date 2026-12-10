@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkItem } from "./contract";
-import { linksProjectItem, parseWorkHash, workCommands, workDay, workDoneText, workHash, workItemLink, workKindLabel, workSections, workStartHash, workStartable, workStatusLabel, workStatusTone } from "./workItems";
+import { linksProjectItem, parseWorkHash, plansFolderOfItems, workCommands, workDay, workDoneText, workHash, workItemLink, workKindLabel, workSections, workStartHash, workStartable, workStatusLabel, workStatusTone } from "./workItems";
 
 const item = (id: string, extra: Partial<WorkItem> = {}): WorkItem => ({
   projectId: "p1", project: "parser", kind: "task", id, shortId: id.slice(-4), title: `Title of ${id}`, summary: null, category: "problem", status: "pending", statusText: null,
@@ -64,6 +64,11 @@ test("a link to the file of a task or a plan names it and the folder it is in", 
   assert.deepEqual(workItemLink("C:\\code\\parser\\.alta\\plans\\2026-10-07-task-cards.md#L12"), { kind: "plan", id: "2026-10-07-task-cards", folder: "C:\\code\\parser" });
   assert.deepEqual(workItemLink("/home/me/parser/.alta/plans/a%20plan.md:40"), { kind: "plan", id: "a plan", folder: "/home/me/parser" });
   assert.deepEqual(workItemLink("../other/.alta/tasks/x.md"), { kind: "task", id: "x", folder: "../other" });
+  assert.deepEqual(workItemLink("docs/plans/2026-12-10-custom.md", "docs/plans"), { kind: "plan", id: "2026-12-10-custom", folder: "" });
+  assert.deepEqual(workItemLink("C:\\code\\parser\\docs\\plans\\2026-12-10-custom.md#L4", "docs/plans"), { kind: "plan", id: "2026-12-10-custom", folder: "C:\\code\\parser" });
+  assert.equal(workItemLink(".alta/plans/2026-12-10-old.md", "docs/plans"), null);
+  assert.equal(plansFolderOfItems([{ kind: "plan", file: "docs/plans/2026-12-10-custom.md" }]), "docs/plans");
+  assert.equal(plansFolderOfItems([{ kind: "task", file: ".alta/tasks/t.md" }]), ".alta/plans");
   for (const href of [null, "", "readme.md", ".alta/tasks/", ".alta/tasks/x.txt", ".alta/tasks/sub/x.md", "alta/tasks/x.md", "https://example.org/.alta/issues/x.md",
     // Where cases tell folders apart, these are other files.
     ".ALTA/tasks/x.md", ".alta/Plans/x.md", ".alta/tasks/x.MD"]) assert.equal(workItemLink(href), null, String(href));

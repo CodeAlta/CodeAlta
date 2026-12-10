@@ -98,7 +98,7 @@ Trusted plugins can add prompt parts, and read or replace the final instructions
 | Mode | Prompt id | Best for | What it does |
 |---|---|---|---|
 | **Default** | `default` | Implementation work | Inspects the relevant files, edits, verifies, reviews its diff, reports the outcome, executes approved plan files, and proposes [follow-up tasks](work-items.md) for what it found beside the request. |
-| **Plan** | `plan` | Larger or riskier tasks | Researches read-only, writes a Markdown plan under `.alta/plans/` and asks for your review. Once you approve it, you choose where it is carried out. |
+| **Plan** | `plan` | Larger or riskier tasks | Researches read-only, writes a Markdown plan in the project's [plans folder](work-items.md#files) (`.alta/plans/` by default) and asks for your review. Once you approve it, you choose where it is carried out. |
 
 <figure class="my-4">
   <img class="img-fluid rounded-4 shadow" src="{{site.basepath}}/img/alta-plan-mode.png" alt="CodeAlta Plan mode session showing a saved plan and review workflow" loading="lazy">
@@ -121,7 +121,7 @@ Execute the approved plan at .alta/plans/2026-06-04-workflow-docs.md.
 
 A plan starts with what changes and why, shows examples and diagrams where they help, then lists the steps. In CodeAlta Desktop an approved plan is a card of the session: start it in a new worktree, in the same session or in a new one, or keep it for later. See [Work items](work-items.md).
 
-When git is active and `.alta/plans/` is not ignored, plan files are part of the repository: Plan keeps the plan current, and Default checks its steps off as it works.
+When git is active and the plans folder (`.alta/plans/` by default) is not ignored, plan files are part of the repository: Plan keeps the plan current, and Default checks its steps off as it works.
 
 ## Where prompts live
 

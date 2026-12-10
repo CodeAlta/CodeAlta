@@ -54,7 +54,8 @@ public sealed class CodeAltaConfigDocument
     public CodeAltaWorktreeSettingsDocument? Worktrees { get; set; }
 
     /// <summary>
-    /// Gets or sets the choices for work items: the tasks agents propose, and plans. Read from the user's file only.
+    /// Gets or sets the choices for work items: the tasks agents propose, and plans. Most keys are read from the user's
+    /// file only; <see cref="CodeAltaWorkItemSettingsDocument.PlansFolder"/> may also be overridden per project.
     /// </summary>
     [JsonPropertyName("work_items")]
     public CodeAltaWorkItemSettingsDocument? WorkItems { get; set; }
@@ -489,6 +490,13 @@ public sealed class CodeAltaWorkItemSettingsDocument
     /// </summary>
     [JsonPropertyName("start")]
     public string? Start { get; set; }
+
+    /// <summary>
+    /// Gets or sets the folder of plan files, relative to the project root; <c>.alta/plans</c> when absent.
+    /// May be set globally or overridden per project in <c>.alta/config.toml</c>.
+    /// </summary>
+    [JsonPropertyName("plans_folder")]
+    public string? PlansFolder { get; set; }
 }
 
 /// <summary>

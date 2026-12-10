@@ -130,8 +130,9 @@ public sealed class SystemPromptBuilder
 
         var parts = new List<SystemPromptManifestPart>();
         var disabledFeatures = request.DisabledFeatures;
+        var plansFolder = CodeAlta.Catalog.WorkItems.WorkItemFiles.NormalizePlansFolderOrDefault(request.PlansFolder);
         var conditionTools = ConditionTools(request, disabledTools);
-        var systemMessage = ApplyConditions(systemResolution.Body!, conditionTools, disabledFeatures).Trim();
+        var systemMessage = ApplyConditions(systemResolution.Body!, conditionTools, disabledFeatures, plansFolder).Trim();
         foreach (var applied in systemResolution.Applied)
         {
             parts.Add(CreateResourcePart(applied.Resource, "system", selectedSystemName, "system", 100, applied.Status, applied.Replaces));
@@ -157,7 +158,7 @@ public sealed class SystemPromptBuilder
         }
 
         var agentPromptBody = JoinPromptBodies(inherited.Select(static prompt => prompt.Resolution.Body!).Append(promptResolution.Body!));
-        developerParts.Add(new RenderedPromptPart($"agents/{composition.AgentPromptName}", RenderSection("Agent Prompt", ApplyConditions(agentPromptBody, conditionTools, disabledFeatures))));
+        developerParts.Add(new RenderedPromptPart($"agents/{composition.AgentPromptName}", RenderSection("Agent Prompt", ApplyConditions(agentPromptBody, conditionTools, disabledFeatures, plansFolder))));
         foreach (var skipped in promptResolution.Skipped)
         {
             parts.Add(CreateResourcePart(skipped.Resource, "agent_prompt", composition.AgentPromptName, "developer", 300, skipped.Status, null));
@@ -202,7 +203,8 @@ public sealed class SystemPromptBuilder
 
         if (composition.PartOptions.Skills && !string.IsNullOrWhiteSpace(request.ActiveSkillsMarkdown))
         {
-            AddGeneratedPart(developerParts, parts, "skills.active", "active_skills", "Active Skills", 575, request.ActiveSkillsMarkdown!);
+            var activeSkills = ApplyVariables(request.ActiveSkillsMarkdown!, plansFolder);
+            AddGeneratedPart(developerParts, parts, "skills.active", "active_skills", "Active Skills", 575, activeSkills);
         }
 
         if (composition.PartOptions.ProjectContext)
@@ -282,10 +284,15 @@ public sealed class SystemPromptBuilder
         };
     }
 
-    // The text of a prompt file for the tools and the features of the session: the tools first, whose `else` would
+    // The text of a prompt file for the tools, features and variables of the session: the tools first, whose `else` would
     // otherwise be read as the one of a feature.
-    private static string ApplyConditions(string text, IReadOnlySet<string> disabledTools, IReadOnlySet<string>? disabledFeatures)
-        => PromptFeatureConditions.Apply(PromptToolConditions.Apply(text, disabledTools), disabledFeatures);
+    private static string ApplyConditions(string text, IReadOnlySet<string> disabledTools, IReadOnlySet<string>? disabledFeatures, string plansFolder)
+        => ApplyVariables(PromptFeatureConditions.Apply(PromptToolConditions.Apply(text, disabledTools), disabledFeatures), plansFolder);
+
+    private static string ApplyVariables(string text, string plansFolder)
+        => text.Contains("{{plans_folder}}", StringComparison.Ordinal)
+            ? text.Replace("{{plans_folder}}", plansFolder, StringComparison.Ordinal)
+            : text;
 
     // The tools the text of the prompt files is read for: a session has exec only in Code Mode, so the text written for it
     // is left out of the others, as for a tool turned off.
@@ -763,6 +770,12 @@ public sealed class SystemPromptBuilder
         else if (projectRoot is not null)
         {
             sessionLines.Add($"- Project root: {MarkdownCode(projectRoot)}");
+        }
+
+        var plansFolder = CodeAlta.Catalog.WorkItems.WorkItemFiles.NormalizePlansFolderOrDefault(request.PlansFolder);
+        if (!string.Equals(plansFolder, CodeAlta.Catalog.WorkItems.WorkItemFiles.PlansFolder, StringComparison.Ordinal))
+        {
+            sessionLines.Add($"- Plans folder: {MarkdownCode(plansFolder)}");
         }
 
         // A sub-project is a folder of the repository whose map declares it: the agent knows where it is and how to
@@ -2130,6 +2143,12 @@ public sealed class SystemPromptBuildRequest
 
     /// <summary>Gets active-skills markdown restored from session state.</summary>
     public string? ActiveSkillsMarkdown { get; init; }
+
+    /// <summary>
+    /// Gets the configured plans folder relative to the project root, used to expand <c>{{plans_folder}}</c> in prompts;
+    /// defaults to <see cref="CodeAlta.Catalog.WorkItems.WorkItemFiles.PlansFolder"/> when null or blank.
+    /// </summary>
+    public string? PlansFolder { get; init; }
 
     internal IReadOnlyList<string> BoundSkillNames { get; init; } = [];
 

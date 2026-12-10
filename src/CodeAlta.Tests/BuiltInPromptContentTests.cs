@@ -17,7 +17,7 @@ public sealed class BuiltInPromptContentTests
         StringAssert.Contains(plan.Description!, "Read-only planning mode");
         StringAssert.Contains(plan.Description!, ".alta/plans/");
         StringAssert.Contains(plan.Description!, "Default");
-        StringAssert.Contains(plan.Body, ".alta/plans/yyyy-mm-dd-{plan-name}.md");
+        StringAssert.Contains(plan.Body, "{{plans_folder}}/yyyy-mm-dd-{plan-name}.md");
         StringAssert.Contains(plan.Body, "Initial understanding");
         StringAssert.Contains(plan.Body, "Design and validation");
         StringAssert.Contains(plan.Body, "Plan file lifecycle");

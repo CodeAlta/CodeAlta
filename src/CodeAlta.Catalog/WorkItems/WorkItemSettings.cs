@@ -79,6 +79,11 @@ public sealed record WorkItemSettings(bool Propose, bool Notify, WorkItemClosing
     /// </summary>
     public int ClosedTaskDays { get; init; } = DefaultClosedTaskDays;
 
+    /// <summary>
+    /// Gets the default folder of plan files, relative to each project root (<see cref="WorkItemFiles.PlansFolder"/> when absent).
+    /// </summary>
+    public string PlansFolder { get; init; } = WorkItemFiles.PlansFolder;
+
     /// <summary>Gets whether a closed task can expire: its completion or its dismissal keeps it for a number of days.</summary>
     public bool ClosedTasksExpire => CompletedTasks == WorkItemClosing.KeepForDays || DismissedTasks == WorkItemClosing.KeepForDays;
 
@@ -95,6 +100,7 @@ public sealed record WorkItemSettings(bool Propose, bool Notify, WorkItemClosing
             ParseStart(document.Start) ?? Default.Start)
         {
             ClosedTaskDays = document.ClosedTaskDays is >= MinimumClosedTaskDays and <= MaximumClosedTaskDays and var days ? days : DefaultClosedTaskDays,
+            PlansFolder = WorkItemFiles.NormalizePlansFolderOrDefault(document.PlansFolder),
         };
 
     /// <summary>Gets the name of a closing in the configuration file.</summary>

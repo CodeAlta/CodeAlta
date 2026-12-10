@@ -63,6 +63,12 @@ public sealed partial class WorkItemService
     public event Action? Changed;
 
     /// <summary>
+    /// Raised after the configured plans folder changed: with the project id when a project override changed, or
+    /// <see langword="null"/> when the global default changed.
+    /// </summary>
+    public event Action<string?>? PlansFolderChanged;
+
+    /// <summary>
     /// Raised after this service deleted the file of a plan (removed, or done when completed plans are not kept),
     /// with the project, the folder the plan was in (the project folder or a worktree) and its path relative to that
     /// folder: what was said of the plan, such as its review, goes with it.
@@ -78,7 +84,7 @@ public sealed partial class WorkItemService
             {
                 return WorkItemSettings.Read(_config.LoadGlobal().WorkItems);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or FormatException)
             {
                 return WorkItemSettings.Default;
             }
@@ -88,12 +94,90 @@ public sealed partial class WorkItemService
     /// <summary>Saves the user's choices.</summary>
     /// <param name="settings">The choices.</param>
     /// <exception cref="ArgumentNullException"><paramref name="settings"/> is null.</exception>
+    /// <exception cref="ArgumentException"><see cref="WorkItemSettings.PlansFolder"/> is not a valid relative project folder.</exception>
     public void SaveSettings(WorkItemSettings settings)
     {
+        var previousPlansFolder = Settings.PlansFolder;
         _config.SaveGlobalWorkItemSettings(settings);
         Volatile.Write(ref _settingsSavedAt, _time.GetUtcNow().Ticks);
         Changed?.Invoke();
+        if (!string.Equals(previousPlansFolder, Settings.PlansFolder, StringComparison.Ordinal))
+        {
+            PlansFolderChanged?.Invoke(null);
+        }
     }
+
+    /// <summary>
+    /// Resolves the effective plans folder for a project: its effective <c>.alta/config.toml</c> (including inherited
+    /// repository layers for a sub-project), else global <c>config.toml</c>, else <see cref="WorkItemFiles.PlansFolder"/>.
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <returns>The normalized relative plans folder.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
+    public string GetPlansFolder(ProjectDescriptor project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return _config.LoadEffectivePlansFolder(project.ProjectPath);
+    }
+
+    /// <summary>Resolves the effective plans folder for a project folder path, or the global default when null or blank.</summary>
+    /// <param name="projectPath">The project folder path.</param>
+    /// <returns>The normalized relative plans folder.</returns>
+    public string GetPlansFolder(string? projectPath)
+        => _config.LoadEffectivePlansFolder(projectPath);
+
+    /// <summary>Gets the plans folder explicitly set in a project's own <c>.alta/config.toml</c>, or null when inherited.</summary>
+    /// <param name="project">The project.</param>
+    /// <returns>The normalized relative plans folder set directly on the project, or null.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
+    public string? GetProjectOwnPlansFolder(ProjectDescriptor project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return _config.LoadProjectOwnPlansFolder(project.ProjectPath);
+    }
+
+    /// <summary>
+    /// Gets the plans folder a project inherits when its own <c>.alta/config.toml</c> sets none, together with its source
+    /// (<c>repository</c>, <c>global</c> or <c>default</c>).
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <returns>The inherited relative folder and where it comes from.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
+    public (string Folder, string Source) GetInheritedPlansFolder(ProjectDescriptor project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return _config.LoadInheritedPlansFolder(project.ProjectPath);
+    }
+
+    /// <summary>
+    /// Resolves the project's plans folder layer by layer: effective folder, project's own override, inherited fallback,
+    /// effective source, and whether the project shares the global configuration file.
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <returns>The resolved plans folder details.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
+    public (string Effective, string? Own, string Inherited, string Source, bool SharesGlobalConfig) GetProjectPlansFolderInfo(ProjectDescriptor project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return _config.ResolveProjectPlansFolder(project.ProjectPath);
+    }
+
+    /// <summary>Saves or clears the project-level plans folder override in the project's <c>.alta/config.toml</c>.</summary>
+    /// <param name="project">The project.</param>
+    /// <param name="plansFolder">The relative folder to set, or null/blank to clear the override.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="plansFolder"/> is invalid.</exception>
+    /// <exception cref="InvalidOperationException">The project shares the global configuration file.</exception>
+    public void SaveProjectPlansFolder(ProjectDescriptor project, string? plansFolder)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        _config.SaveProjectPlansFolder(project.ProjectPath, plansFolder);
+        Changed?.Invoke();
+        PlansFolderChanged?.Invoke(project.Id);
+    }
+
+    /// <summary>Notifies listeners that underlying configuration or files may have changed outside this service.</summary>
+    public void NotifyChanged() => Changed?.Invoke();
 
     /// <summary>Gets whether <see cref="SaveSettings"/> wrote the user's choices within <paramref name="window"/>.</summary>
     /// <param name="window">The duration to check.</param>
@@ -118,7 +202,7 @@ public sealed partial class WorkItemService
     {
         ArgumentNullException.ThrowIfNull(project);
         var tasks = new List<WorkTask>();
-        foreach (var path in Files(WorkItemFiles.TasksDirectory(project.ProjectPath)))
+        foreach (var path in Files(project.ProjectPath, WorkItemFiles.TasksDirectory(project.ProjectPath)))
         {
             if (WorkItemFiles.ReadHead(path, plan: false) is { } text)
             {
@@ -348,7 +432,7 @@ public sealed partial class WorkItemService
     public IReadOnlyList<WorkPlan> ListPlans(ProjectDescriptor project)
     {
         ArgumentNullException.ThrowIfNull(project);
-        return ListPlansIn(project.ProjectPath);
+        return ListPlansIn(project.ProjectPath, GetPlansFolder(project));
     }
 
     /// <summary>Lists the plans visible to a session, including plans found only in its worktree, the newest first.</summary>
@@ -361,9 +445,11 @@ public sealed partial class WorkItemService
     /// <exception cref="ArgumentNullException"><paramref name="project"/> is null.</exception>
     public IReadOnlyList<WorkPlan> ListPlans(ProjectDescriptor project, string? workingDirectory)
     {
-        var plans = ListPlans(project);
+        ArgumentNullException.ThrowIfNull(project);
+        var plansFolder = GetPlansFolder(project);
+        var plans = ListPlansIn(project.ProjectPath, plansFolder);
         if (string.IsNullOrWhiteSpace(workingDirectory)) return plans;
-        return ListPlansIn(workingDirectory).Concat(plans)
+        return ListPlansIn(workingDirectory, plansFolder).Concat(plans)
             .DistinctBy(static plan => plan.Id, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             .OrderByDescending(static plan => plan.Id, StringComparer.OrdinalIgnoreCase)
             .Take(MaximumItems)
@@ -381,8 +467,8 @@ public sealed partial class WorkItemService
     public WorkPlan? GetPlan(ProjectDescriptor project, string id, string? workingDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(project);
-        return PlanPath(project, id, workingDirectory) is { } path && WorkItemFiles.ReadHead(path, plan: true) is { } text
-            ? WorkItemFiles.ParsePlan(path, text)
+        return PlanLocation(project, id, workingDirectory) is { } found && WorkItemFiles.ReadHead(found.Path, plan: true) is { } text
+            ? WorkItemFiles.ParsePlan(found.Path, text)
             : null;
     }
 
@@ -422,23 +508,23 @@ public sealed partial class WorkItemService
     public bool SetPlanStatus(ProjectDescriptor project, string id, WorkPlanStatus status, string? workingDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(project);
-        if (PlanPath(project, id, workingDirectory) is not { } path)
+        if (PlanLocation(project, id, workingDirectory) is not { } found)
         {
             return false;
         }
 
         var deleted = status == WorkPlanStatus.Done && Settings.CompletedPlans == WorkItemClosing.Delete;
-        if (deleted ? !Delete(path) : !Rewrite(path, text => WorkItemFiles.WithStatus(text, WorkItemFiles.NameOf(status))))
+        if (deleted ? !Delete(found.Path) : !Rewrite(found.Path, text => WorkItemFiles.WithStatus(text, WorkItemFiles.NameOf(status))))
         {
             return false;
         }
 
         if (deleted)
         {
-            Deleted(project, path);
+            Deleted(project, found.Root, found.PlansFolder, found.Path);
         }
 
-        if (deleted && PlanPath(project, id, null) is null)
+        if (deleted && PlanLocation(project, id, null) is null)
         {
             _links.Remove(project.Id, WorkItemKinds.Plan, id);
         }
@@ -464,12 +550,12 @@ public sealed partial class WorkItemService
     public bool RemovePlan(ProjectDescriptor project, string id)
     {
         ArgumentNullException.ThrowIfNull(project);
-        if (PlanPath(project, id, null) is not { } path || !Delete(path))
+        if (PlanLocation(project, id, null) is not { } found || !Delete(found.Path))
         {
             return false;
         }
 
-        Deleted(project, path);
+        Deleted(project, found.Root, found.PlansFolder, found.Path);
         _links.Remove(project.Id, WorkItemKinds.Plan, id);
         Changed?.Invoke();
         return true;
@@ -486,7 +572,7 @@ public sealed partial class WorkItemService
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumLength);
-        var path = kind == WorkItemKinds.Task ? TaskPath(project, id) : PlanPath(project, id, workingDirectory);
+        var path = kind == WorkItemKinds.Task ? TaskPath(project, id) : PlanLocation(project, id, workingDirectory)?.Path;
         if (path is null || !File.Exists(path))
         {
             return null;
@@ -527,7 +613,7 @@ public sealed partial class WorkItemService
         {
             WorkItemKinds.Task => GetTask(project, id) is { } task ? new(WorkItemPrompts.SessionTitle(task.Title), _ => WorkItemPrompts.ForTask(task)) : null,
             WorkItemKinds.Plan => GetPlan(project, id, workingDirectory) is { } plan
-                ? new(WorkItemPrompts.SessionTitle(plan.Title), folder => WorkItemPrompts.ForPlan(plan, project.ProjectPath, folder))
+                ? new(WorkItemPrompts.SessionTitle(plan.Title), folder => WorkItemPrompts.ForPlan(plan, project.ProjectPath, folder, GetPlansFolder(project)))
                 : null,
             _ => null,
         };
@@ -627,10 +713,10 @@ public sealed partial class WorkItemService
     /// <param name="id">The id of the item.</param>
     public void Acknowledge(string projectId, string kind, string id) => Link(projectId, kind, id, static link => link with { Acknowledged = true });
 
-    internal static IReadOnlyList<WorkPlan> ListPlansIn(string projectPath)
+    internal static IReadOnlyList<WorkPlan> ListPlansIn(string projectPath, string plansFolder = WorkItemFiles.PlansFolder)
     {
         var plans = new List<WorkPlan>();
-        foreach (var path in Files(WorkItemFiles.PlansDirectory(projectPath)))
+        foreach (var path in Files(projectPath, WorkItemFiles.PlansDirectory(projectPath, plansFolder)))
         {
             if (WorkItemFiles.ReadHead(path, plan: true) is { } text)
             {
@@ -760,12 +846,11 @@ public sealed partial class WorkItemService
             ? path
             : null;
 
-    // A plan file is <folder>/.alta/plans/<id>.md: the folder is two levels above its own.
-    private void Deleted(ProjectDescriptor project, string path)
+    private void Deleted(ProjectDescriptor project, string checkoutRoot, string plansFolder, string path)
     {
-        if (Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(path))) is { Length: > 0 } folder)
+        if (!string.IsNullOrWhiteSpace(checkoutRoot))
         {
-            PlanDeleted?.Invoke(project, folder, $"{WorkItemFiles.PlansFolder}/{Path.GetFileName(path)}");
+            PlanDeleted?.Invoke(project, checkoutRoot, $"{plansFolder}/{Path.GetFileName(path)}");
         }
     }
 
@@ -793,26 +878,31 @@ public sealed partial class WorkItemService
         }
     }
 
-    private static string? PlanPath(ProjectDescriptor project, string id, string? workingDirectory)
+    private (string Path, string Root, string PlansFolder)? PlanLocation(ProjectDescriptor project, string id, string? workingDirectory)
     {
         if (!WorkItemFiles.IsValidId(id))
         {
             return null;
         }
 
+        var plansFolder = GetPlansFolder(project);
+
         // The folder a session works in, unless it is the folder of the project itself: `/work/Repo` is a worktree of
         // `/work/repo` on Linux, and the same folder on Windows, as for the other checkouts of the catalog.
         if (!string.IsNullOrWhiteSpace(workingDirectory) && !CheckoutPaths.Same(workingDirectory, project.ProjectPath)
-            && ItemFile(WorkItemFiles.PlansDirectory(workingDirectory), id) is { } local)
+            && ItemFile(WorkItemFiles.PlansDirectory(workingDirectory, plansFolder), id) is { } local)
         {
-            return WorkItemFiles.IsLinked(workingDirectory, local) ? null : local;
+            return WorkItemFiles.IsLinked(workingDirectory, local) ? null : (local, workingDirectory, plansFolder);
         }
 
-        return ItemFile(WorkItemFiles.PlansDirectory(project.ProjectPath), id) is { } path && !WorkItemFiles.IsLinked(project.ProjectPath, path) ? path : null;
+        return ItemFile(WorkItemFiles.PlansDirectory(project.ProjectPath, plansFolder), id) is { } path
+            && !WorkItemFiles.IsLinked(project.ProjectPath, path)
+            ? (path, project.ProjectPath, plansFolder)
+            : null;
     }
 
     // The newest first: the names start with the day.
-    private static IEnumerable<string> Files(string directory)
+    private static IEnumerable<string> Files(string projectPath, string directory)
     {
         string[] files;
         try
@@ -829,9 +919,7 @@ public sealed partial class WorkItemService
             return [];
         }
 
-        // The folder is <project>/.alta/<tasks or plans>.
-        var project = Path.GetDirectoryName(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(directory))) ?? directory;
-        return files.Where(path => WorkItemFiles.IsValidId(Path.GetFileNameWithoutExtension(path)) && !WorkItemFiles.IsLinked(project, path))
+        return files.Where(path => WorkItemFiles.IsValidId(Path.GetFileNameWithoutExtension(path)) && !WorkItemFiles.IsLinked(projectPath, path))
             .OrderByDescending(static path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
             .Take(MaximumItems);
     }

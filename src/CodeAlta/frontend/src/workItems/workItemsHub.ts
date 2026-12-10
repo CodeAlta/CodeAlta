@@ -1,17 +1,19 @@
 // The page's link to the work items of the application: what they are now, and the calls that change them.
-import type { workItems, WorkItemActionResponse, WorkItemsProject, WorkItemsSettings } from "#neoastra";
+import type { workItems, WorkItemActionResponse, WorkItemsProject, WorkItemsProjectSettingsResponse, WorkItemsSettings } from "#neoastra";
 import { storedSessionOptions } from "../sessionSettings/sessionOptions";
 import type { SessionStartRequest } from "../sessionSettings/sessionSettings";
 import { defaultWorkSettings, type WorkKind } from "./workItems";
 
-export type WorkItemsApi = Pick<typeof workItems, "list" | "read" | "act" | "tag" | "saveSettings" | "watch">;
+export type WorkItemsApi = Pick<typeof workItems, "list" | "read" | "act" | "tag" | "saveSettings" | "watch">
+  & Partial<Pick<typeof workItems, "projectSettings" | "saveProjectSettings">>;
 type Timers = Readonly<{ set: (run: () => void, milliseconds: number) => unknown; clear: (timer: unknown) => void }>;
 
 /**
  * What the page shows of the work items. `loaded` is false until the host answered once; `complete` until
  * it answered for every project: the projects used last are read first, and shown as they come.
  */
-export type WorkItemsState = Readonly<{ loaded: boolean; complete: boolean; available: boolean; projects: readonly WorkItemsProject[]; settings: WorkItemsSettings }>;
+export type WorkItemsState = Readonly<{ loaded: boolean; complete: boolean; available: boolean; projects: readonly WorkItemsProject[]; settings: WorkItemsSettings;
+  plansFolders: Readonly<Record<string, string>> }>;
 /** How a change ended: done, or refused with what the host said. */
 export type WorkItemOutcome = Readonly<{ ok: boolean; status: string; message: string | null; reason: string | null; sessionId: string | null;
   prompt: string | null; agentPromptId: string | null }>;
@@ -19,7 +21,7 @@ export type WorkItemTarget = Readonly<{ projectId: string; kind: string; id: str
 /** A change of the tags of a project: see the `tag` method of the host. */
 export type WorkTagAction = "set" | "rename" | "delete" | "decline" | "forget" | "apply" | "dismiss";
 
-const empty: WorkItemsState = { loaded: false, complete: false, available: false, projects: [], settings: defaultWorkSettings };
+const empty: WorkItemsState = { loaded: false, complete: false, available: false, projects: [], settings: defaultWorkSettings, plansFolders: {} };
 const failed: WorkItemOutcome = { ok: false, status: "failed", message: null, reason: null, sessionId: null, prompt: null, agentPromptId: null };
 /** How long the page waits before it listens again after the host stopped telling. */
 export const reconnectMilliseconds = 2000;
@@ -70,11 +72,22 @@ export function createWorkItemsHub(api: WorkItemsApi, timers: Timers = { set: (r
     return [...known.values()].filter(project => places.has(project.projectId)).sort((a, b) => places.get(a.projectId)! - places.get(b.projectId)!);
   }
 
+  function mergePlansFolders(asked: readonly string[], projects: readonly WorkItemsProject[], listed: readonly Readonly<{ projectId: string; plansFolder: string }>[] | null | undefined): Readonly<Record<string, string>> {
+    const next: Record<string, string> = { ...state.plansFolders };
+    const knownOrder = new Set(order ?? []);
+    for (const id of Object.keys(next)) if (!knownOrder.has(id)) delete next[id];
+    for (const id of asked) delete next[id];
+    for (const project of projects) if (project.plansFolder) next[project.projectId] = project.plansFolder;
+    for (const entry of listed ?? []) if (entry.plansFolder) next[entry.projectId] = entry.plansFolder;
+    return next;
+  }
+
   async function ask(host: string, projects: readonly string[], current: () => boolean): Promise<boolean> {
     const reply = await api.list({ expectedEpoch: host, projectIds: [...projects] }, { timeoutMilliseconds: 30_000 });
     if (epoch !== host || !current()) return false;
     if (reply.status !== "ok") { publish({ ...empty, loaded: true, complete: true }); return false; }
-    publish({ ...state, loaded: true, available: true, projects: merge(projects, reply.projects), settings: reply.settings ?? state.settings });
+    publish({ ...state, loaded: true, available: true, projects: merge(projects, reply.projects), settings: reply.settings ?? state.settings,
+      plansFolders: mergePlansFolders(projects, reply.projects, reply.plansFolders) });
     return true;
   }
 
@@ -122,6 +135,19 @@ export function createWorkItemsHub(api: WorkItemsApi, timers: Timers = { set: (r
       return { ok: reply.status === "ok", status: reply.status, message: reply.message ?? null, reason: reply.reason ?? null, sessionId: reply.sessionId ?? null,
         prompt: reply.prompt ?? null, agentPromptId: reply.agentPromptId ?? null };
     } catch { return failed; }
+  }
+
+  async function saveSettingsDetailed(settings: WorkItemsSettings): Promise<Readonly<{ ok: boolean; message: string | null }>> {
+    const host = epoch;
+    if (!host) return { ok: false, message: null };
+    try {
+      const reply = await api.saveSettings({ expectedEpoch: host, settings }, { timeoutMilliseconds: 15_000 });
+      if (reply.status === "ok" && reply.settings) {
+        publish({ ...state, settings: reply.settings });
+        void read();
+      }
+      return { ok: reply.status === "ok", message: reply.message ?? null };
+    } catch { return { ok: false, message: null }; }
   }
 
   return {
@@ -204,13 +230,27 @@ export function createWorkItemsHub(api: WorkItemsApi, timers: Timers = { set: (r
       } catch { return failed; }
     },
     async saveSettings(settings: WorkItemsSettings): Promise<boolean> {
+      const result = await saveSettingsDetailed(settings);
+      return result.ok;
+    },
+    saveSettingsDetailed,
+    /** Reads the project-level plans folder setting (effective, own override, inherited fallback). */
+    async projectSettings(projectId: string, signal?: AbortSignal): Promise<WorkItemsProjectSettingsResponse | null> {
       const host = epoch;
-      if (!host) return false;
+      if (!host || !api.projectSettings) return null;
       try {
-        const reply = await api.saveSettings({ expectedEpoch: host, settings }, { timeoutMilliseconds: 15_000 });
-        if (reply.status === "ok" && reply.settings) publish({ ...state, settings: reply.settings });
-        return reply.status === "ok";
-      } catch { return false; }
+        return await api.projectSettings({ expectedEpoch: host, projectId }, { signal, timeoutMilliseconds: 15_000 });
+      } catch { return null; }
+    },
+    /** Saves or clears the project-level plans folder override in `<project>/.alta/config.toml`. */
+    async saveProjectSettings(projectId: string, plansFolder: string | null): Promise<WorkItemsProjectSettingsResponse | null> {
+      const host = epoch;
+      if (!host || !api.saveProjectSettings) return null;
+      try {
+        const reply = await api.saveProjectSettings({ expectedEpoch: host, projectId, plansFolder }, { timeoutMilliseconds: 15_000 });
+        if (reply.status === "ok") await readProject(projectId);
+        return reply;
+      } catch { return null; }
     },
   };
 }

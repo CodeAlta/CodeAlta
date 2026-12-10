@@ -18,7 +18,7 @@ const render = (element: ReactElement, locale: (typeof locales)[number] = "en") 
   renderToStaticMarkup(createElement(ShellLanguageContext.Provider, { value: { locale, choice: locale, setLanguage: never } }, element));
 const row = (id: string, kind: "task" | "plan", status: string, more: Partial<WorkItemRow> = {}): WorkItemRow => ({ id, kind, title: `Title of ${id}`, summary: `Summary of ${id}`,
   category: kind === "task" ? "problem" : null, status, statusText: null, created: "2026-10-07", file: `.alta/${kind}s/${id}.md`, proposedBy: "s1", runner: null, acknowledged: false, runsWith: null, tags: null, shortId: null, updated: null, ...more });
-const state = (more: Partial<WorkItemsState> = {}): WorkItemsState => ({ loaded: true, complete: true, available: true, settings: defaultWorkSettings,
+const state = (more: Partial<WorkItemsState> = {}): WorkItemsState => ({ loaded: true, complete: true, available: true, settings: defaultWorkSettings, plansFolders: {},
   projects: [{ projectId: "p", truncated: false, tags: null, declinedTags: null, tagProposals: null, tasks: [row("task", "task", "pending"), row("running", "task", "pending", { runner: "s2" }), row("parked", "task", "later")],
     plans: [row("plan", "plan", "approved")] }], ...more });
 // A hub that shows a state and is asked nothing while a view is drawn.
@@ -163,13 +163,15 @@ test("an item that can be started says what its session runs with, and which pro
 });
 
 test("the settings show the choices of the user, in every language", () => {
-  const settings: WorkItemsSettings = { propose: false, notify: true, completedTasks: "keep", dismissedTasks: "delete", completedPlans: "delete", start: "session", closedTaskDays: 14 };
+  const settings: WorkItemsSettings = { propose: false, notify: true, completedTasks: "keep", dismissedTasks: "delete", completedPlans: "delete", start: "session", closedTaskDays: 14, plansFolder: "docs/plans" };
   const html = render(createElement(WorkItemSettings, { hub: hub(state({ settings })) }));
   assert.match(html, /aria-label="Let agents propose follow-up tasks"/);
   assert.equal(/<input[^>]*aria-label="Let agents propose follow-up tasks"[^>]*checked/.test(html), false);
   assert.match(html, /<input[^>]*checked=""[^>]*aria-label="Show proposals in the session"|<input[^>]*aria-label="Show proposals in the session"[^>]*checked=""/);
   assert.match(html, /<option value="session" selected="">Start in a new session<\/option>/);
   assert.match(html, /aria-label="When a task is completed"[^>]*>.*?<option value="keep" selected="">Keep the file<\/option>/s);
+  assert.match(html, /aria-label="Plans folder"[^>]*value="docs\/plans"|value="docs\/plans"[^>]*aria-label="Plans folder"/);
+  assert.match(html, /data-setting="work_items\.plans_folder"/);
   assert.match(html, /aria-label="When a plan is completed"[^>]*><option value="delete" selected="">Delete the file<\/option>/);
   // Only a task is kept for some days, and the days wait for a choice that uses them.
   const plan = html.slice(html.indexOf('aria-label="When a plan is completed"'));
@@ -181,6 +183,6 @@ test("the settings show the choices of the user, in every language", () => {
   assert.ok(!/<input[^>]*disabled=""[^>]*aria-label="Days before deleting a closed task"|<input[^>]*aria-label="Days before deleting a closed task"[^>]*disabled=""/.test(expiring));
   for (const locale of locales) {
     const localized = render(createElement(WorkItemSettings, { hub: hub(state({ settings })) }), locale);
-    assert.ok(localized.includes(translate(locale, "Work items")) && localized.includes(translate(locale, "Closed tasks")) && localized.includes(translate(locale, "Completed plans")), locale);
+    assert.ok(localized.includes(translate(locale, "Work items")) && localized.includes(translate(locale, "Closed tasks")) && localized.includes(translate(locale, "Plans")) && localized.includes(translate(locale, "Plans folder")), locale);
   }
 });

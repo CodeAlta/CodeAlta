@@ -28,6 +28,7 @@ internal sealed partial class MobileApi
         var kept = (projectIds ?? []).Where(IsId).Distinct(StringComparer.OrdinalIgnoreCase).Take(MobileSessions.MaximumProjects).ToArray();
         var listed = projects.Where(project => kept.Length == 0 || kept.Contains(project.Id, StringComparer.OrdinalIgnoreCase)).ToArray();
         var read = new List<(MobileProject Project, string Kind, JsonObject Record)>();
+        var plansFolders = new JsonObject();
         foreach (var batch in listed.Chunk(ProjectsAtATime))
         {
             foreach (var (project, tasks, plans) in await Task.WhenAll(batch.Select(ReadAsync)).ConfigureAwait(false))
@@ -35,6 +36,10 @@ internal sealed partial class MobileApi
                 error ??= tasks.Error ?? plans.Error ?? (tasks.Truncated || plans.Truncated ? $"The work items of {project.Name} were not all read." : null);
                 read.AddRange(tasks.OfType("alta.task").Select(record => (project, "task", record)));
                 read.AddRange(plans.OfType("alta.plan").Select(record => (project, "plan", record)));
+                if (MobileAlta.Text(plans.OfType("alta.plan.summary").FirstOrDefault(), "plansFolder") is { Length: > 0 } folder)
+                {
+                    plansFolders[project.Id] = folder;
+                }
             }
         }
 
@@ -47,7 +52,7 @@ internal sealed partial class MobileApi
         return new JsonObject
         {
             ["items"] = new JsonArray([.. read.Select(entry => (JsonNode)DescribeWorkItem(entry.Project, entry.Kind, entry.Record, runners))]),
-            ["projects"] = new JsonArray([.. kept.Select(static project => (JsonNode)project)]), ["truncated"] = truncated, ["error"] = error,
+            ["projects"] = new JsonArray([.. kept.Select(static project => (JsonNode)project)]), ["plansFolders"] = plansFolders, ["truncated"] = truncated, ["error"] = error,
         };
 
         async Task<(MobileProject Project, MobileAltaResult Tasks, MobileAltaResult Plans)> ReadAsync(MobileProject project)
