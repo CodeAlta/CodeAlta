@@ -5,7 +5,7 @@ description: Create, edit, organize, lint, and export Markdown-first presentatio
 
 # Author a Slides Artifact
 
-A `slides` artifact is a Git-friendly presentation deck kept in a project folder (`artifacts/<name>/`). Its native source is plain Markdown (`deck.md` plus optional per-slide includes in `slides/*.md`), deterministically compiled in pure C# to `generated/` and `index.html`.
+A `slides` artifact is a Git-friendly presentation deck kept in a project folder (`artifacts/<name>/`). Its native source is plain Markdown (`deck.md` plus optional per-slide includes in `slides/*.md`), deterministically compiled in pure C# into `generated/`.
 
 For a complete, production-grade reference deck covering custom GLSL shaders, Magic Move, native charts, inline SVG diagrams, dark/light visual rhythm, CSS class styling, and speaker notes, inspect the bundled flagship sample about CodeAlta itself: [samples/codealta-presentation/deck.md](samples/codealta-presentation/deck.md) (with its companion stylesheet [samples/codealta-presentation/deck.css](samples/codealta-presentation/deck.css)).
 
@@ -15,7 +15,8 @@ For a complete, production-grade reference deck covering custom GLSL shaders, Ma
 - `slides/*.md` — optional extracted single-slide Markdown files (no numeric prefixes).
 - `deck.css` — optional scoped CSS overrides layered above standalone or bound Design System themes.
 - `assets/` — local portable images, SVGs, fonts, and media referenced with artifact-root-relative paths (`assets/...`).
-- `generated/` + `index.html` — deterministically compiled audience HTML, `deck.json`, `board.json`, offline player `index.html`, and 3-way SHA-256 `build.json` receipt. Never hand-edit `generated/*` or `index.html`.
+- `generated/` — deterministically compiled audience HTML (`generated/slides/*.html`), `generated/deck.json`, `generated/board.json`, offline player (`generated/index.html`), and 3-way SHA-256 `generated/build.json` receipt. Never hand-edit `generated/*` and never commit `generated/` to Git (CodeAlta rebuilds it on demand).
+- **Git hygiene:** Whenever you create or update a project artifact (`scope: repo`) inside a Git repository, verify that its `generated/` folder is excluded from Git (`git check-ignore -q <artifact-path>/generated/`). If it is not ignored, add `artifacts/*/generated/` (when the artifact lives under `artifacts/`) or `<artifact-relative-path>/generated/` to the **repository root `.gitignore`** — never place a `.gitignore` file inside the artifact folder itself, because dotfiles are forbidden inside artifacts.
 
 ## Deck frontmatter
 
@@ -58,7 +59,7 @@ Prefer typed operations over raw file rewrites so slide IDs, byte spans, and com
 - Split/merge & theme: `extract-slide`, `inline-slide`, `split-deck`, `merge-deck`, `detach-theme-keeping-look`
 - Spatial storyboard: `save-storyboard` (persists Board coordinates in `storyboard.yaml` without changing `deck.md` order), `apply-storyboard-order` (previews with `dryRun: true` or reorders `deck.md`)
 - Notes & master: `set-notes`, `update-master` (accepts `theme`, `header`, `footer`, `number`, `fontDisplay`, `fontBody`, `fontMono`), `sync`
-- **Web fonts (bundled offline):** browse 2,100+ open-source Fontsource / Google Fonts with `alta artifact font search [query] [--category sans-serif|serif|display|monospace|handwriting]` and bundle any family into the deck with `alta artifact font install <ref> <font-id> [--weights 400,600,700]` (writes `assets/fonts/*.woff2` + `assets/catalog.json`, recompiles `@font-face` into every slide and the offline `index.html`, and inlines `.woff2` data URIs on HTML export). Pass the returned `stack` to `update-master` (`{"fontDisplay": "..."}`, `{"fontBody": "..."}`, `{"fontMono": "..."}`). Use `alta artifact font list <ref>` to inspect bundled fonts.
+- **Web fonts (bundled offline):** browse 2,100+ open-source Fontsource / Google Fonts with `alta artifact font search [query] [--category sans-serif|serif|display|monospace|handwriting]` and bundle any family into the deck with `alta artifact font install <ref> <font-id> [--weights 400,600,700]` (writes `assets/fonts/*.woff2` + `assets/catalog.json`, recompiles `@font-face` into every slide and the offline `generated/index.html`, and inlines `.woff2` data URIs on HTML export). Pass the returned `stack` to `update-master` (`{"fontDisplay": "..."}`, `{"fontBody": "..."}`, `{"fontMono": "..."}`). Use `alta artifact font list <ref>` to inspect bundled fonts.
 
 `set-slide`, `change-layout`, `insert-slide` and `update-master` refuse a layout, tone, mode, transition or theme that does not exist (`slides.invalidInput`, `slides.invalidLayout`) and list the valid ones.
 

@@ -14,7 +14,8 @@ A `design-system` artifact is a first-class, reusable visual language kept as a 
 - `assets/catalog.json` — locally stored fonts/logos/icons with explicit redistribution `rights` (`redistributable` | `internal-only` | `unknown`)
 - `DESIGN.md` and `docs/*.md` — human- and agent-readable overview brief (auto-synced YAML front matter + hand-authored prose below `---`) plus additional Markdown guides (writing, patterns, accessibility, brand rules)
 - `meta/pages.json` — optional custom pages, custom artboards, and renamed page/artboard titles
-- `generated/` + `index.html` — deterministically compiled `tokens.css`, `slides.css`, `board.json`, adaptive spatial artboards (`generated/boards/*.html`), standalone Living Specimen (`index.html`), and 3-way drift receipt (`generated/build.json`)
+- `generated/` — deterministically compiled `tokens.css`, `slides.css`, `board.json`, adaptive spatial artboards (`generated/boards/*.html`), standalone Living Specimen (`generated/index.html`), and 3-way drift receipt (`generated/build.json`). Never hand-edit `generated/*` and never commit `generated/` to Git (CodeAlta rebuilds it on demand).
+- **Git hygiene:** Whenever you create or update a project design system (`scope: repo`) inside a Git repository, verify that its `generated/` folder is excluded from Git (`git check-ignore -q <artifact-path>/generated/`). If it is not ignored, add `artifacts/*/generated/` (when the artifact lives under `artifacts/`) or `<artifact-relative-path>/generated/` to the **repository root `.gitignore`** — never place a `.gitignore` file inside the artifact folder itself, because dotfiles are forbidden inside artifacts.
 
 Every `design-system` artifact offers two versioned protocols to consumers: `design.tokens/v1` and `design.deck-theme/v1`. Consumers bind it optionally via `--use theme=<ref>` (or `--use partner=<ref>`) into pinned, offline-portable `inputs/<slot>/` snapshots.
 

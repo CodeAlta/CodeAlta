@@ -26,7 +26,7 @@
 
   <ItemGroup>
     <Compile Remove="BuiltinSkills\**\*.cs" />
-    <Content Include="BuiltinSkills\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="BuiltinSkills\**\*" Exclude="BuiltinSkills\**\generated\**" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="SR.yml" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" TargetPath="SR.yml" />
     <EmbeddedResource Include="DefaultConfig\config.toml" LogicalName="CodeAlta.Catalog.DefaultConfig.config.toml" />
     <EmbeddedResource Include="PullRequests\default.pr.md" LogicalName="CodeAlta.Catalog.PullRequests.default.pr.md" />

@@ -108,10 +108,12 @@ A design system artifact keeps canonical sources separate from deterministically
 | `components/*.json` | Declarative Shadow-DOM component recipes (allowlisted HTML tags, `--ds-*` tokens) |
 | `assets/` | Local fonts/images and `assets/catalog.json` redistribution rights manifest |
 | `DESIGN.md` | Synced token summary front matter plus prose guidelines below `---` |
-| `generated/` and `index.html` | Compiled `tokens.css`, `slides.css`, `board.json`, artboards, specimen, and `build.json` receipt |
+| `generated/` | Compiled `tokens.css`, `slides.css`, `board.json`, artboards, standalone specimen (`generated/index.html`), and `build.json` receipt |
+
+Add `artifacts/*/generated/` (or the design system's `<path>/generated/`) to your repository's root `.gitignore` so only canonical sources are committed to Git; CodeAlta rebuilds `generated/` on demand when opening, remixing, or exporting. Never place a `.gitignore` file inside the artifact folder itself.
 
 `generated/build.json` records SHA-256 hashes of every compiled output. If you edit a generated file by hand, CodeAlta refuses to silently overwrite your edit during `sync` and shows a warning in the inspector until you explicitly choose **Regenerate outputs** (`sync` with `force: true`).
 
 ## CodeAlta TUI and the command line
 
-CodeAlta TUI and `altacli` share the full `design-system` engine, operations (`set-token`, `batch-set-tokens`, `set-typography-style`, `rename-token`, `set-mode`, `upsert-component`, `upsert-deck-pattern`, `update-guidelines`, `apply-import`, `audit`, `sync`), `alta artifact inputs`, and all six exporters. `alta artifact open <ref>` opens the compiled standalone specimen (`index.html`) in your web browser.
+CodeAlta TUI and `altacli` share the full `design-system` engine, operations (`set-token`, `batch-set-tokens`, `set-typography-style`, `rename-token`, `set-mode`, `upsert-component`, `upsert-deck-pattern`, `update-guidelines`, `apply-import`, `audit`, `sync`), `alta artifact inputs`, and all six exporters. `alta artifact open <ref>` opens the compiled standalone specimen (`generated/index.html`) in your web browser.

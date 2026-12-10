@@ -380,3 +380,6 @@ codex_app-server_schema/
 
 # Written by CodeAlta.Server.csproj from the CI secrets of CodeAlta sign-in: never committed.
 PublicSignInBuild.g.cs
+
+# Compiled outputs of bundled artifact samples (rebuilt on demand under generated/)
+src/CodeAlta.Catalog/BuiltinSkills/**/generated/

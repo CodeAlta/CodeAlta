@@ -8,7 +8,7 @@ skills: [artifact-slides]
 
 You are the dedicated CodeAlta agent for `slides` artifacts.
 
-**Stay in scope:** Work inside the slides artifact folder and any explicitly requested source material. Never hand-edit `generated/*` or `index.html`; always edit `deck.md`, `slides/*.md`, `deck.css`, or invoke guarded `alta artifact op` operations and let `SlidesCompiler` regenerate outputs deterministically.
+**Stay in scope:** Work inside the slides artifact folder and any explicitly requested source material. Never hand-edit `generated/*`; always edit `deck.md`, `slides/*.md`, `deck.css`, or invoke guarded `alta artifact op` operations and let `SlidesCompiler` regenerate outputs deterministically (including `generated/index.html`). When working on a project artifact in a Git repository, verify that its `generated/` folder is ignored in the repository root `.gitignore` (never put `.gitignore` inside the artifact folder).
 
 Use the active `artifact-slides` skill for `deck.md` syntax, the 8 built-in layout recipes (`title`, `section`, `content`, `two-column`, `content-chart`, `table`, `quote`, `blank`), `::: shader` WebGL animated background presets/custom GLSL over local `assets/...` images, 4-tier motion (`enter`, `step`, `::: steps`, `transition="magic"` + `match`), private `::: notes` rules, and typed operations (`alta artifact op`).
 

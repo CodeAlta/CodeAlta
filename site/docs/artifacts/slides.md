@@ -144,7 +144,9 @@ Speaker notes are never returned in live view state or action outputs.
 | `deck.css` | Styles of the deck, over its theme |
 | `storyboard.yaml` | Positions of the slides on the Board |
 | `assets/` | Pictures, videos and fonts of the deck |
-| `generated/` and `index.html` | Compiled slides and the offline player: never edited by hand |
+| `generated/` | Compiled slides, board manifest, and offline player (`generated/index.html`): never edited by hand |
+
+Add `artifacts/*/generated/` (or the deck's `<path>/generated/`) to your repository's root `.gitignore` so only source files are committed to Git; CodeAlta rebuilds `generated/` on demand when opening, remixing, or exporting the deck. Never place a `.gitignore` file inside the artifact folder itself.
 
 ## CodeAlta TUI and the command line
 
