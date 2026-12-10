@@ -17,8 +17,8 @@ namespace CodeAlta.Acp;
 /// `session/set_config_option`, an unknown `configId`, a `type` that does not match the
 /// option, or a value that is not allowed is ignored instead of rejected.
 /// 
-/// Clients only send `type: "boolean"` entries when they advertise
-/// `sessionCapabilities.configOptions.boolean`.
+/// Clients MUST NOT send `type: "boolean"` entries unless they advertised
+/// `clientCapabilities.session.configOptions.boolean`.
 /// </summary>
 public partial struct InitialSessionConfigOption
 {

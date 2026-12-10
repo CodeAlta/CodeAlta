@@ -7,26 +7,24 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
-/// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
-/// 
 /// Request parameters for setting the title of a session.
 /// 
 /// Only available if the Agent supports the `sessionCapabilities.title` capability.
 /// 
-/// The session does not need to be active on the connection. Any session the Agent would
-/// return from `session/list` can be retitled. A session that does not exist gets `-32002`.
+/// The session does not need to be active on the connection, so Clients can rename sessions
+/// they found through `session/list`. A session that does not exist gets `-32002`.
 /// 
-/// The Agent responds only after it has stored the title. After a successful response, the
-/// Agent SHOULD NOT replace the title with one it generates automatically.
+/// The Agent responds once it has stored the title. After that, the Agent SHOULD NOT
+/// replace the title with one it generates.
+/// 
+/// See protocol docs: [Setting a title](https://agentclientprotocol.com/protocol/v1/draft/session-titles#setting-a-title)
 /// </summary>
 public sealed partial record SetSessionTitleRequest
 {
-    /// <summary>The ID of the session to retitle.</summary>
+    /// <summary>The ID of the session to rename.</summary>
     [JsonPropertyName("sessionId")]
     public SessionId SessionId { get; set; } = default!;
-    /// <summary>The new title for the session.  Required and non-null. Omission and explicit `null` are both invalid. The Agent MAY normalize the title before storing it, for example by trimming whitespace or truncating it. The Agent rejects a title that fails its validation, including one that is empty after normalization, with `-32602`.</summary>
+    /// <summary>The new title for the session.  Required and non-null. The Agent MAY normalize the title before storing it, for example by trimming whitespace or truncating it. A title the Agent doesn't accept, including one that is empty after normalization, gets `-32602`.</summary>
     [JsonPropertyName("title")]
     public string Title { get; set; } = string.Empty;
     /// <summary>The _meta property is reserved by ACP to allow clients and agents to attach additional metadata to their interactions. Implementations MUST NOT make assumptions about values at these keys.  See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/draft/extensibility)</summary>

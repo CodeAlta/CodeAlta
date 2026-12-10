@@ -7,14 +7,11 @@ using System.Text.Json.Serialization;
 namespace CodeAlta.Acp;
 
 /// <summary>
-/// **UNSTABLE**
+/// Capabilities for the `session/set_title` method.
 /// 
-/// This capability is not part of the spec yet, and may be removed or changed at any point.
+/// Supplying `{}` means Clients can set session titles.
 /// 
-/// Capabilities for Client-set session titles.
-/// 
-/// Supplying `{}` means the agent supports `session/set_title`. Agents report titles
-/// through `session/list` and `session_info_update` without this capability.
+/// See protocol docs: [Checking support](https://agentclientprotocol.com/protocol/v1/draft/session-titles#checking-support)
 /// </summary>
 public sealed partial record SessionTitleCapabilities
 {

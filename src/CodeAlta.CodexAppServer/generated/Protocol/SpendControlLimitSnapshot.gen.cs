@@ -8,12 +8,17 @@ namespace CodeAlta.CodexAppServer.Protocol;
 
 public sealed partial record SpendControlLimitSnapshot
 {
+    /// <summary>Decimal amount, or "unlimited" when the provider has no spend cap.</summary>
     [JsonPropertyName("limit")]
     public string Limit { get; set; } = string.Empty;
+    /// <summary>For an unlimited cap this is 100 for compatibility. Ignore it for display and warnings.</summary>
     [JsonPropertyName("remainingPercent")]
     public int RemainingPercent { get; set; }
     [JsonPropertyName("resetsAt")]
     public long ResetsAt { get; set; }
     [JsonPropertyName("used")]
     public string Used { get; set; } = string.Empty;
+    /// <summary>Unit of `used` and any numeric `limit`. Older servers omit this for credits.</summary>
+    [JsonPropertyName("unit")]
+    public SpendControlUnit Unit { get; set; } = default!;
 }

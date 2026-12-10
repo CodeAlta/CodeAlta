@@ -247,6 +247,7 @@ namespace CodeAlta.CodexAppServer.Protocol;
 [JsonSerializable(typeof(SessionSource.Vscode))]
 [JsonSerializable(typeof(Settings))]
 [JsonSerializable(typeof(SpendControlLimitSnapshot))]
+[JsonSerializable(typeof(SpendControlUnit))]
 [JsonSerializable(typeof(SubAgentActivityKind))]
 [JsonSerializable(typeof(SubAgentSource))]
 [JsonSerializable(typeof(SubAgentSource.Compact))]

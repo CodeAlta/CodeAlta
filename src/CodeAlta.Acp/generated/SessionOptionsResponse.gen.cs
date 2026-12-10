@@ -16,8 +16,8 @@ namespace CodeAlta.Acp;
 /// The result is a snapshot. The options a session actually starts with are the ones in
 /// the session setup response.
 /// 
-/// Agents only return `type: "boolean"` options when the Client advertises
-/// `sessionCapabilities.configOptions.boolean`.
+/// Agents MUST NOT return `type: "boolean"` options unless the Client advertised
+/// `clientCapabilities.session.configOptions.boolean`.
 /// </summary>
 public sealed partial record SessionOptionsResponse
 {

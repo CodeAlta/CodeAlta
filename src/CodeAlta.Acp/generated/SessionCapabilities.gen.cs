@@ -52,7 +52,7 @@ public sealed partial record SessionCapabilities
     /// <summary>Whether the agent supports `systemPrompt` on session lifecycle requests.  Optional. Omitted or `null` both mean the agent does not advertise support. Supplying `{}` means the agent supports `systemPrompt` in `append` mode.</summary>
     [JsonPropertyName("systemPrompt")]
     public SessionSystemPromptCapabilities? SystemPrompt { get; set; }
-    /// <summary>**UNSTABLE**  This capability is not part of the spec yet, and may be removed or changed at any point.  Whether the agent supports `session/set_title`.  Agents report titles through `session/list` and `session_info_update` without this capability. It only advertises that Clients can set titles.  Optional. Omitted or `null` both mean the agent does not advertise support. Supplying `{}` means the agent supports setting session titles.</summary>
+    /// <summary>Whether the Agent supports `session/set_title`.  Optional. Omitted or `null` both mean the Agent does not advertise support. Supplying `{}` means Clients can set session titles.  Agents report titles through `session/list` and `session_info_update` whether or not they advertise this capability.</summary>
     [JsonPropertyName("title")]
     public SessionTitleCapabilities? Title { get; set; }
 }

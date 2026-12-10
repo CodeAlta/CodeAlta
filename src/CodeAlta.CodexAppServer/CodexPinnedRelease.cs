@@ -27,7 +27,7 @@ public sealed record CodexAppServerPackage(string Target, long Size, string Sha2
 public static class CodexPinnedRelease
 {
     /// <summary>The version of Codex CodeAlta runs.</summary>
-    public const string Version = "0.174.0";
+    public const string Version = "0.175.0";
 
     /// <summary>The tag of the release in the Codex repository.</summary>
     public const string Tag = "rust-v" + Version;
@@ -42,12 +42,12 @@ public static class CodexPinnedRelease
 
     private static readonly FrozenDictionary<string, CodexAppServerPackage> PackagesByTarget = new CodexAppServerPackage[]
     {
-        new("aarch64-apple-darwin", 132_787_030, "6ec329efb81f4e95b0f235413fc1051bacf5bd048dcfed27bc539751fc454fa0"),
-        new("x86_64-apple-darwin", 143_837_869, "73ed5102f0941457e07b857f985d5acc528fc26e8cb18fa99901e1298bc55e59"),
-        new("aarch64-unknown-linux-musl", 145_399_339, "f09461f50b5dd9d76f49505f4627b49ba9f36b6a71fab1bb3818ea714971c1a8"),
-        new("x86_64-unknown-linux-musl", 143_851_459, "506db37aa1abaeb3ef44abadb4f9971e2b54fd692acc5792f4fd77971d7c2eb2"),
-        new("aarch64-pc-windows-msvc", 147_658_593, "a15a57324dcfd1d70da5ebd517968eb5b239bd6d04bb789d0fa9eaadc35b6896"),
-        new("x86_64-pc-windows-msvc", 159_983_272, "e0638acf2a8563038b63e2a220f33c7bd31264cb75ea12059656285c21e3dd2c"),
+        new("aarch64-apple-darwin", 133_518_953, "99455054ddeb011726433d1b8c09f697017f3cd8325002e704e25f984eb8e41a"),
+        new("x86_64-apple-darwin", 144_713_484, "e5f7fdec4d5fb7438e6e4c5c1c48501015b40357b3078342c1e6fda6b1d40867"),
+        new("aarch64-unknown-linux-musl", 146_496_583, "3c8de52fea454cabdfa9577a1c08efd9fa346e72c0757948523327fbadb585d1"),
+        new("x86_64-unknown-linux-musl", 144_866_269, "6ccd22cdac1bf7fdba1c0d89685e8653c3ce14d6a37f53b3232fd05630498297"),
+        new("aarch64-pc-windows-msvc", 148_417_306, "4c358c8f2c8b8d14f46f1934d709b13bcb57a18a02be5582cd2b8182ec771b9d"),
+        new("x86_64-pc-windows-msvc", 160_663_882, "1c0ee778f9f0d0ccb30d089cb6b25ffc6b7a5cf6b50349ef5bcd3fcff1d82eb5"),
     }.ToFrozenDictionary(static package => package.Target, StringComparer.Ordinal);
 
     /// <summary>Gets the packages of the pinned release, one per platform.</summary>

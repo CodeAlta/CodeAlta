@@ -51,6 +51,8 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <!-- Sign-in (doc/fleet/identity.md): the discovery documents, keys and ID tokens of the providers people sign in with (MIT). -->
     <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" />
+    <!-- Override vulnerable transitive Microsoft.Bcl.Cryptography 10.0.2 from Microsoft.IdentityModel.Tokens (GHSA-jhxf-6qff-p2jg). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <!-- Its own traces, metrics and logs, and ASP.NET Core's, over OTLP when a collector is named (doc/fleet/observability.md). -->
     <PackageReference Include="OpenTelemetry" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
