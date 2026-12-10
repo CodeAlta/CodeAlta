@@ -150,7 +150,7 @@ og_type: website
           <div class="alta-story-copy">
             <p class="alta-kicker"><span>05</span> Markdown Editor</p>
             <h3 id="feature-title-markdown">Write Markdown.<br>See it come alive.</h3>
-            <p>Open any Markdown file in CodeAlta’s new rich WYSIWYG editor and edit headings, GitHub alerts, task checklists, inline images and Mermaid diagrams directly in place. Edit tables interactively cell by cell, write LaTeX equations with live KaTeX rendering and the visual MathLive <a href="{{site.basepath}}/docs/workspace/prompt/#equations">Equation Editor</a> (<kbd>Alt+=</kbd>), jump through sections with the floating Outline, or switch to Source and Preview in one click.</p>
+            <p>Open any Markdown file in CodeAlta’s rich WYSIWYG editor and edit headings, GitHub alerts, task checklists, inline images and Mermaid diagrams directly in place. Edit tables interactively cell by cell, write LaTeX equations with live KaTeX rendering and the visual MathLive <a href="{{site.basepath}}/docs/workspace/prompt/#equations">Equation Editor</a> (<kbd>Alt+=</kbd>), jump through sections with the floating Outline, or switch to Source and Preview in one click.</p>
             <a href="{{site.basepath}}/docs/workspace/code/#markdown-editor">Try the Markdown Editor <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
           </div>
           <div class="alta-window alta-story-shot"><img src="{{site.basepath}}/img/alta-desktop-markdown-editor.webp" alt="CodeAlta Markdown Editor in Rich WYSIWYG mode showing a Tip alert, interactive checklist, formatted table, rendered LaTeX equations, a Mermaid diagram, formatting toolbar and floating Outline" width="2400" height="1500" loading="lazy"></div>
