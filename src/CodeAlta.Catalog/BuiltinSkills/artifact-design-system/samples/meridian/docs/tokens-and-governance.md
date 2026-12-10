@@ -14,7 +14,7 @@ Tokens are the contract between Meridian and everything that consumes it. This g
 | `patterns/deck.json` | Slide canvas, masters, chart series |
 | `assets/catalog.json` | Fonts and their redistribution rights |
 | `DESIGN.md`, `docs/*.md` | The brief and the guides |
-| `generated/`, `index.html` | Compiled output. **Never edit by hand** |
+| `generated/` | Compiled output (`tokens.css`, `slides.css`, `board.json`, `boards/*.html`, `index.html`, `build.json`). **Never edit by hand or commit to Git** |
 
 Change the sources only through `alta artifact op meridian-design-system <operation>`. The compiler rewrites `generated/` and records a drift receipt in `generated/build.json`.
 

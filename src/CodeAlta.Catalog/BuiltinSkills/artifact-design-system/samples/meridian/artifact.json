@@ -4,7 +4,7 @@
   "type": "design-system",
   "typeVersion": 1,
   "bridgeVersion": "1.0",
-  "entry": "index.html",
+  "entry": "generated/index.html",
   "card": {
     "title": "Meridian Design System",
     "description": "Comprehensive reference design system for Meridian \u2014 warm archival paper, obsidian-slate dark, and high-contrast modes, offline Fontsource typography, W3C DTCG 2025.10 tokens, Shadow-DOM component recipes, 16:9 deck masters, and brand book.",

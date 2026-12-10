@@ -4,7 +4,7 @@
   "type": "slides",
   "typeVersion": 1,
   "bridgeVersion": "1.0",
-  "entry": "index.html",
+  "entry": "generated/index.html",
   "card": {
     "title": "CodeAlta",
     "description": "Flagship marketing keynote showcasing CodeAlta \u2014 shipped as the comprehensive built-in Slides sample deck.",
