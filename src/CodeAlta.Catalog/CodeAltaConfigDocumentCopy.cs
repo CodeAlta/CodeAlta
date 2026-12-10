@@ -222,6 +222,7 @@ internal static class CodeAltaConfigDocumentCopy
         ConfigDir = provider.ConfigDir,
         Env = Copy(provider.Env, static value => value),
         CodexHome = provider.CodexHome,
+        CodexCliProvider = provider.CodexCliProvider,
         GitHubEnterpriseUrl = provider.GitHubEnterpriseUrl,
         GitHubTokenEnv = provider.GitHubTokenEnv,
         CopilotTokenEnv = provider.CopilotTokenEnv,

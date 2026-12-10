@@ -183,6 +183,38 @@ public sealed class ProviderUsageRpcTests
         Assert.AreEqual(1, fake.Reads);
     }
 
+    [TestMethod]
+    public async Task ChangingCodexCliProvider_BypassesTheShortCache_AndProjectsSourceProviderKey()
+    {
+        var paired = (string?)null;
+        var reads = 0;
+        var operations = new ProviderUsageOperations(
+            () => [new() { ProviderKey = "codex", ProviderType = "codex", Enabled = true, CodexCliProvider = paired }],
+            static (_, _) => Task.FromResult(AgentSubscriptionUsageReading.ToolNotSignedIn))
+        {
+            Now = static () => Start,
+            ReadWithContext = (definition, _, _) =>
+            {
+                reads++;
+                return Task.FromResult(definition.CodexCliProvider is "codex-cli"
+                    ? new CodeAlta.Hosting.ConfiguredProviderUsageResult(
+                        new AgentSubscriptionUsageReading(AgentSubscriptionUsageReading.Ok,
+                            new AgentSubscriptionUsage("pro", [new AgentSubscriptionLimit("codex:primary", UsedPercent: 18, ResetsAt: Reset, WindowMinutes: 300)], Start)),
+                        "codex-cli")
+                    : new CodeAlta.Hosting.ConfiguredProviderUsageResult(AgentSubscriptionUsageReading.ToolNotSignedIn));
+            },
+        };
+        using var service = new ProviderUsageService(operations, Epoch);
+
+        var first = await service.ReadAsync(new(Epoch, "codex", false), default);
+        Assert.AreEqual(("tool_signed_out", "Codex CLI", (string?)null), (first.Status, first.Tool, first.SourceProviderKey));
+
+        paired = "codex-cli";
+        var second = await service.ReadAsync(new(Epoch, "codex", true), default);
+        Assert.AreEqual(("ok", "codex-cli"), (second.Status, second.SourceProviderKey));
+        Assert.AreEqual(2, reads, "Changing codex_cli_provider invalidates the cached reading immediately.");
+    }
+
     private sealed class Fake
     {
         public static readonly Func<CodeAltaProviderDocument, CancellationToken, Task<AgentSubscriptionUsageReading>> Answer = static (_, _) =>

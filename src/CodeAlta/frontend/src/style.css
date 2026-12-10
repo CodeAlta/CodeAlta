@@ -1692,6 +1692,12 @@ dialog > .app-window .app-window-body :is(.reminder-editor, .reminder-recovery) 
 .provider-usage h4 { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; font-weight: 650; }
 .provider-usage-spacer { flex: 1; }
 .provider-usage-note { margin: 0; color: var(--muted); font-size: 12.5px; }
+.provider-usage-guided { display: grid; gap: 10px; }
+.provider-usage-pairing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
+.provider-usage-pairing > label { color: var(--muted); }
+.provider-usage-pairing .bp6-html-select select { font-size: 12.5px; }
+.provider-usage-pairing-subtle { padding-top: 8px; border-top: 1px solid var(--line); }
+.provider-usage-error { margin: 0; color: var(--red); font-size: 12.5px; }
 /* The policy of the organization of a Copilot account: what it enforces, and the mark of a setting it decides. */
 .managed-policy-lines { display: grid; gap: 4px; margin: 0; padding-left: 18px; font-size: 12.5px; }
 .managed-policy-failure { display: grid; gap: 6px; justify-items: start; }

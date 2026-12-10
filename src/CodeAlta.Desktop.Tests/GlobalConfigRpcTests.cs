@@ -1344,6 +1344,39 @@ type = "fake-agent"
     }
 
     [TestMethod]
+    public async Task SetCodexUsageProvider_PairsClearsAndIsOmittedWhenDuplicated()
+    {
+        await using var fixture = new Fixture("""
+            [providers.codex]
+            type = "codex"
+            enabled = true
+
+            [providers.codex-cli]
+            type = "codex-cli"
+            enabled = true
+            """);
+        var listed = fixture.Service.Providers(new(Epoch));
+        Assert.IsNull(listed.Providers.Single(static provider => provider.Key == "codex").CodexCliProvider);
+
+        var paired = fixture.Service.SetCodexUsageProvider(new(Epoch, listed.Revision, "codex", "codex-cli"));
+        Assert.AreEqual("ok", paired.Status, paired.Message);
+        var afterPair = fixture.Service.Providers(new(Epoch));
+        Assert.AreEqual("codex-cli", afterPair.Providers.Single(static provider => provider.Key == "codex").CodexCliProvider);
+
+        // Duplicating a paired Codex provider does not copy its pairing to the new account.
+        var duplicated = fixture.Service.DuplicateProvider(new(Epoch, afterPair.Revision, "codex"));
+        Assert.AreEqual("ok", duplicated.Status, duplicated.Message);
+        var afterDuplicate = fixture.Service.Providers(new(Epoch));
+        Assert.IsNull(afterDuplicate.Providers.Single(provider => provider.Key == duplicated.Key).CodexCliProvider);
+
+        // Clearing returns the provider to automatic matching; missing targets are rejected.
+        Assert.AreEqual("invalid", fixture.Service.SetCodexUsageProvider(new(Epoch, afterDuplicate.Revision, "codex", "missing-cli")).Status);
+        var cleared = fixture.Service.SetCodexUsageProvider(new(Epoch, afterDuplicate.Revision, "codex", null));
+        Assert.AreEqual("ok", cleared.Status, cleared.Message);
+        Assert.IsNull(fixture.Service.Providers(new(Epoch)).Providers.Single(static provider => provider.Key == "codex").CodexCliProvider);
+    }
+
+    [TestMethod]
     public async Task DuplicateProvider_DuplicatesPluginProviderWithoutSecretsOrSpaces_AndIsolatesAcpDataFolder()
     {
         await using var fixture = new Fixture("""

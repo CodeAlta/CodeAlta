@@ -79,7 +79,9 @@ internal sealed class ProviderUsageService : IDisposable
                 .. store.LoadGlobalExternalProviders().Select(ConfiguredProviderUsage.DescribePluginProvider).OfType<CodeAltaProviderDocument>()],
             (definition, cancellationToken) => reader.ReadAsync(definition, http, secretIssued, boundSecrets, cancellationToken))
         {
+            ReadWithContext = (definition, definitions, cancellationToken) => reader.ReadWithSourceAsync(definition, definitions, http, secretIssued, boundSecrets, cancellationToken),
             MayInstallTool = reader.MayInstallTool,
+            MayInstallToolWithContext = reader.MayInstallTool,
         };
         _epoch = epoch;
     }
@@ -88,16 +90,17 @@ internal sealed class ProviderUsageService : IDisposable
     [NeoRpcMethod("read")]
     public async Task<ProviderUsageResponse> ReadAsync(ProviderUsageRequest request, CancellationToken cancellationToken)
     {
-        var (code, key, definition) = Resolve(request?.ExpectedEpoch, request?.Key);
+        var (code, key, definition, allDefinitions) = Resolve(request?.ExpectedEpoch, request?.Key);
         if (definition is null) return Empty(code, key, supported: false);
         if (!ConfiguredProviderUsage.Supports(definition.ProviderType)) return Empty("ok", key, supported: false);
 
+        var configKey = (definition.CodexCliProvider, definition.CodexHome);
         var entry = _entries.GetOrAdd(key!, static _ => new Entry());
         await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var now = _operations!.Now();
-            if (entry.Response is { } kept)
+            if (entry.Response is { } kept && entry.ConfigKey == configKey)
             {
                 var age = now - entry.At;
                 var lifetime = kept.Status == "ok" && request?.Refresh != true ? Freshness : ShortestInterval;
@@ -106,10 +109,15 @@ internal sealed class ProviderUsageService : IDisposable
 
             ProviderUsageResponse response;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(_operations.MayInstallTool?.Invoke(definition) == true ? InstallReadTimeout : ReadTimeout);
+            var mayInstall = _operations.MayInstallToolWithContext?.Invoke(definition, allDefinitions)
+                             ?? _operations.MayInstallTool?.Invoke(definition) == true;
+            timeout.CancelAfter(mayInstall ? InstallReadTimeout : ReadTimeout);
             try
             {
-                response = Project(key!, await _operations.Read(definition, timeout.Token).ConfigureAwait(false), ToolOf(definition.ProviderType));
+                var result = _operations.ReadWithContext is { } readWithContext
+                    ? await readWithContext(definition, allDefinitions, timeout.Token).ConfigureAwait(false)
+                    : new ConfiguredProviderUsageResult(await _operations.Read(definition, timeout.Token).ConfigureAwait(false));
+                response = Project(key!, result.Reading, ToolOf(definition.ProviderType), result.SourceProviderKey);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -121,7 +129,7 @@ internal sealed class ProviderUsageService : IDisposable
                 response = Empty("failed", key, supported: true);
             }
 
-            (entry.Response, entry.At) = (response, _operations.Now());
+            (entry.Response, entry.At, entry.ConfigKey) = (response, _operations.Now(), configKey);
             return response;
         }
         finally
@@ -137,18 +145,19 @@ internal sealed class ProviderUsageService : IDisposable
         _http?.Dispose();
     }
 
-    internal static ProviderUsageResponse Project(string key, AgentSubscriptionUsageReading reading, string? tool = null)
+    internal static ProviderUsageResponse Project(string key, AgentSubscriptionUsageReading reading, string? tool = null, string? sourceProviderKey = null)
     {
         ArgumentNullException.ThrowIfNull(reading);
+        var source = Bound(sourceProviderKey);
         if (reading.Status != AgentSubscriptionUsageReading.Ok || reading.Usage is not { } usage)
         {
             return reading.Status switch
             {
                 AgentSubscriptionUsageReading.SignedOut => Empty("signed_out", key, supported: true),
                 // The page names the tool that is missing, or that has to be signed in.
-                AgentSubscriptionUsageReading.ToolMissing when tool is not null => Empty("tool_missing", key, supported: true) with { Tool = tool },
-                AgentSubscriptionUsageReading.ToolSignedOut when tool is not null => Empty("tool_signed_out", key, supported: true) with { Tool = tool },
-                _ => Empty("not_available", key, supported: true),
+                AgentSubscriptionUsageReading.ToolMissing when tool is not null => Empty("tool_missing", key, supported: true) with { Tool = tool, SourceProviderKey = source },
+                AgentSubscriptionUsageReading.ToolSignedOut when tool is not null => Empty("tool_signed_out", key, supported: true) with { Tool = tool, SourceProviderKey = source },
+                _ => Empty("not_available", key, supported: true) with { SourceProviderKey = source },
             };
         }
 
@@ -165,29 +174,30 @@ internal sealed class ProviderUsageService : IDisposable
             })
             .ToArray();
         return limits.Length == 0
-            ? Empty("not_available", key, supported: true)
-            : new("ok", key, true, Bound(usage.Plan), limits, usage.ObservedAt);
+            ? Empty("not_available", key, supported: true) with { SourceProviderKey = source }
+            : new("ok", key, true, Bound(usage.Plan), limits, usage.ObservedAt, SourceProviderKey: source);
     }
 
-    private (string Code, string? Key, CodeAltaProviderDocument? Definition) Resolve(string? expectedEpoch, string? requestedKey)
+    private (string Code, string? Key, CodeAltaProviderDocument? Definition, IReadOnlyList<CodeAltaProviderDocument> AllDefinitions) Resolve(string? expectedEpoch, string? requestedKey)
     {
-        if (_operations is null) return ("unavailable", null, null);
-        if (!string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal)) return ("stale_epoch", null, null);
+        if (_operations is null) return ("unavailable", null, null, []);
+        if (!string.Equals(expectedEpoch, _epoch, StringComparison.Ordinal)) return ("stale_epoch", null, null, []);
         var key = requestedKey?.Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(key) || key.Length > 64 || !key.All(static character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_'))
-            return ("invalid", null, null);
+            return ("invalid", null, null, []);
         try
         {
-            var definition = _operations.LoadDefinitions().FirstOrDefault(value => string.Equals(value.ProviderKey, key, StringComparison.OrdinalIgnoreCase));
-            return definition is null ? ("unknown_provider", key, null) : ("ok", key, definition);
+            var definitions = _operations.LoadDefinitions();
+            var definition = definitions.FirstOrDefault(value => string.Equals(value.ProviderKey, key, StringComparison.OrdinalIgnoreCase));
+            return definition is null ? ("unknown_provider", key, null, definitions) : ("ok", key, definition, definitions);
         }
         catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException)
         {
-            return ("config_invalid", key, null);
+            return ("config_invalid", key, null, []);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return ("read_failed", key, null);
+            return ("read_failed", key, null, []);
         }
     }
 
@@ -232,6 +242,7 @@ internal sealed class ProviderUsageService : IDisposable
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public ProviderUsageResponse? Response { get; set; }
         public DateTimeOffset At { get; set; }
+        public (string? CodexCliProvider, string? CodexHome) ConfigKey { get; set; }
     }
 }
 
@@ -247,6 +258,12 @@ internal sealed record ProviderUsageOperations(
 
     /// <summary>Gets whether reading a provider's usage may need to download its pinned CLI first.</summary>
     public Func<CodeAltaProviderDocument, bool>? MayInstallTool { get; init; }
+
+    /// <summary>Gets whether reading a provider's usage may need to download its pinned CLI first, given all configured providers.</summary>
+    public Func<CodeAltaProviderDocument, IReadOnlyList<CodeAltaProviderDocument>, bool>? MayInstallToolWithContext { get; init; }
+
+    /// <summary>Asks the provider of a definition for the usage of its subscription, given all configured providers.</summary>
+    public Func<CodeAltaProviderDocument, IReadOnlyList<CodeAltaProviderDocument>, CancellationToken, Task<ConfiguredProviderUsageResult>>? ReadWithContext { get; init; }
 }
 
 /// <summary>Asks for the usage of one provider. <c>Refresh</c> asks the provider again instead of giving the answer of the last minute.</summary>
@@ -260,7 +277,7 @@ internal sealed record ProviderUsageRequest(string? ExpectedEpoch, string? Key, 
 /// usage), <c>failed</c>, and the codes of a provider that cannot be resolved.
 /// </summary>
 internal sealed record ProviderUsageResponse(string Status, string? Key, bool Supported, string? Plan,
-    IReadOnlyList<ProviderUsageLimit> Limits, DateTimeOffset? ObservedAt, string? Tool = null);
+    IReadOnlyList<ProviderUsageLimit> Limits, DateTimeOffset? ObservedAt, string? Tool = null, string? SourceProviderKey = null);
 
 /// <summary>
 /// One limit: a window of time (<c>WindowMinutes</c>) or a quota, with how much is used in percent and, when the

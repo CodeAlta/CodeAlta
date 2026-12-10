@@ -336,6 +336,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(GlobalConfigBuiltInProvider))]
 [JsonSerializable(typeof(GlobalConfigAddBuiltInProviderRequest))]
 [JsonSerializable(typeof(GlobalConfigKeepKeyRequest))]
+[JsonSerializable(typeof(GlobalConfigSetCodexUsageProviderRequest))]
 [JsonSerializable(typeof(GlobalConfigProviderEdit))]
 [JsonSerializable(typeof(GlobalConfigSaveProviderRequest))]
 [JsonSerializable(typeof(GlobalConfigDeleteProviderRequest))]

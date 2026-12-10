@@ -6,7 +6,7 @@ import { ProviderAccount } from "./ProviderAccount";
 import { ProviderKeySecret } from "./secrets/ProviderKeySecret";
 import { ProviderKeyVault } from "./secrets/ProviderKeyVault";
 import { ProviderModelPicker } from "./ProviderModelPicker";
-import { ProviderUsagePanel } from "./UsageLimits";
+import { ProviderUsagePanel, type CodexInstallProgress, type CodexUsagePairing } from "./UsageLimits";
 import { ManagedPolicyPanel } from "./managedPolicy/ManagedPolicyPanel";
 import type { ManagedPolicyApi } from "./managedPolicy/managedPolicy";
 import { ProviderModelVisibility } from "./ProviderModelVisibility";
@@ -120,7 +120,7 @@ export const providerSettingTabs: Readonly<Record<string, ProviderFormTab>> = Ob
  * Saving writes the global configuration and re-registers the providers in the running host.
  */
 export function ProviderSettings({ epoch, config = globalConfig, plugins = globalConfig, login = providerLogin, usage = providerUsage, cli, readRuntime, readModels = modelCatalog.models, probe, onOpenModels, onOpenConfiguration, onApplied, guide = false, onGuideClosed, onOpenFile, filesApi, providerSessions, spaceScope = null, runInTerminal, sandbox = sandboxSettings, codeMode = globalConfig, initialProvider = null, focusTab = null, secretKeys = globalConfig, policy = managedPolicy }: {
-  epoch: string; config?: Pick<typeof globalConfig, "providers" | "saveProvider" | "deleteProvider" | "addBuiltInProvider" | "duplicateProvider">;
+  epoch: string; config?: Pick<typeof globalConfig, "providers" | "saveProvider" | "deleteProvider" | "addBuiltInProvider" | "duplicateProvider"> & Partial<Pick<typeof globalConfig, "setCodexUsageProvider">>;
   /** Moves the key of a provider into a secret of this machine; the host by default. */
   secretKeys?: Pick<typeof globalConfig, "keepKeyAsSecret" | "useSecretForKey">;
   /** The providers whose type a plugin runs (ACP agents): their form, their catalog and their sign-in; the host by default. */
@@ -381,6 +381,50 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
       : `[data-provider-key="${CSS.escape(step.provider ?? "")}"]`) ?? null,
   }));
 
+  const codexCliProviders = providers.filter(provider => provider.type === "codex-cli").map(provider => ({ key: provider.key, name: provider.effectiveName, enabled: provider.enabled }));
+  const codexUsagePairing: CodexUsagePairing | undefined = original && original.type === "codex" && form?.type === "codex"
+    ? {
+      linkedProvider: original.codexCliProvider ?? null,
+      cliProviders: codexCliProviders,
+      canAddCliProvider: catalogs.some(type => type.type === "codex-cli"),
+      disabled: busy,
+      onLink: async cliProviderKey => {
+        if (!listing || !config.setCodexUsageProvider) return false;
+        const reply = await config.setCodexUsageProvider({ expectedEpoch: epoch, expectedRevision: listing.revision, key: original.key, codexCliProvider: cliProviderKey }, { timeoutMilliseconds: 30000 });
+        if (!alive.current) return false;
+        if (reply.status === "ok" || reply.status === "apply_failed") {
+          selectAfterLoad.current = original.key;
+          setGeneration(value => value + 1);
+          return true;
+        }
+        return false;
+      },
+      onOpenProvider: cliProviderKey => { setTab("general"); choose(cliProviderKey); },
+      onAddCliProvider: async (onProgress: (progress: CodexInstallProgress) => void) => {
+        const events = await plugins.installPluginProvider({ expectedEpoch: epoch, type: "codex-cli", entryId: "codex-cli" }, { timeoutMilliseconds: 900000 });
+        let createdKey: string | null = null;
+        let failureReason: string | null = null;
+        for await (const event of events) {
+          if (!alive.current) return null;
+          if (event.state === "progress") onProgress({ message: event.message, received: event.received, total: event.total });
+          else if (event.state === "done" && event.key) createdKey = event.key;
+          else failureReason = event.message ?? event.status ?? "failed";
+        }
+        if (!alive.current) return null;
+        if (!createdKey) return t("{name} could not be added: {reason}", { name: t("Codex CLI"), reason: failureReason ?? "failed" });
+        if (config.setCodexUsageProvider) {
+          await config.setCodexUsageProvider({ expectedEpoch: epoch, expectedRevision: null, key: original.key, codexCliProvider: createdKey }, { timeoutMilliseconds: 30000 }).catch(() => undefined);
+        }
+        if (!alive.current) return null;
+        setTab("general");
+        selectAfterLoad.current = createdKey;
+        setGeneration(value => value + 1);
+        onApplied?.();
+        return null;
+      },
+    }
+    : undefined;
+
   return <main ref={page} className="configuration-page provider-settings" aria-label={t("Provider management")}>
     <header className="page-heading provider-settings-heading">
       <div><span className="eyebrow">{t("Agent & models")}</span><h1>{t("Providers")}</h1>
@@ -519,7 +563,7 @@ export function ProviderSettings({ epoch, config = globalConfig, plugins = globa
                         { timeoutMilliseconds: 60000 }), original.key)} /></div>}
                 </FormSection>}
               {original && original.type === form.type && (hasSubscriptionUsage(form.type) || mayHaveSubscriptionUsage(form.type))
-                && <div data-setting="providers.usage"><ProviderUsagePanel key={`${original.key}:usage`} epoch={epoch} providerKey={original.key} api={usage} whenSupported={mayHaveSubscriptionUsage(form.type)} /></div>}
+                && <div data-setting="providers.usage"><ProviderUsagePanel key={`${original.key}:usage`} epoch={epoch} providerKey={original.key} api={usage} whenSupported={mayHaveSubscriptionUsage(form.type)} codexPairing={codexUsagePairing} /></div>}
               {/* The organization of a Copilot account can set a policy that every session follows. */}
               {original && original.type === form.type && (form.type === "copilot" || form.type === "copilot-sdk") && <div data-setting="providers.organization_policy"><ManagedPolicyPanel key={`${original.key}:policy`} epoch={epoch} api={policy} /></div>}
               <FormSection icon="newSession" title={t("New sessions")} setting="providers.new_sessions">

@@ -7,7 +7,7 @@ import { locales, translate } from "./localization";
 import { ShellLanguageContext } from "./shellLanguage";
 import { elapsedPercent, hasSubscriptionUsage, limitAmount, limitIntent, limitLabel, limitsMarkdown, mayHaveSubscriptionUsage, planLabel,
   resetMoment, sessionLimits, timeLeft, withLiveWindows, type UsageLimit } from "./subscriptionUsage";
-import { UsageLimitList, usageNote } from "./UsageLimits";
+import { UsageLimitList, suggestedCodexCliProvider, usageNote } from "./UsageLimits";
 import { pinRegionalFormat } from "./testRegion";
 
 pinRegionalFormat();
@@ -156,7 +156,7 @@ test("the limits are meters with what is counted and when they start over, in ev
 });
 
 test("why a provider shows no usage, and the copy of the usage as Markdown", () => {
-  const response = (status: string, tool: string | null = null): ProviderUsageResponse => ({ status, key: "codex", supported: true, plan: null, limits: [], observedAt: null, tool });
+  const response = (status: string, tool: string | null = null, sourceProviderKey: string | null = null): ProviderUsageResponse => ({ status, key: "codex", supported: true, plan: null, limits: [], observedAt: null, tool, sourceProviderKey });
   assert.equal(usageNote(null), null);
   assert.equal(usageNote(response("ok")), null);
   assert.deepEqual(usageNote(response("signed_out")), { key: "Sign in to see the usage." });
@@ -177,4 +177,23 @@ test("why a provider shows no usage, and the copy of the usage as Markdown", () 
     limit({ id: "extra_usage", windowMinutes: null, usedPercent: 30, resetsAt: null, used: 15, total: 50, currency: "USD" })], "max", now),
   ["", "## Subscription usage", "", "- Plan: max", "- 5-hour limit: 40% used · resets in 2 h", "- AI credits: 23% used · 4,678 of 20,000 credits", "- Weekly limit (Opus): unlimited",
     "- Usage credits: €20.99 spent", "- Usage credits: 30% used · $15.00 of $50.00"]);
+});
+
+test("suggests the best Codex CLI provider to open for a direct Codex provider", () => {
+  const candidates = [
+    { key: "codex-cli-business", name: "Codex CLI Business", enabled: true },
+    { key: "codex-cli", name: "Codex CLI", enabled: true },
+    { key: "codex-cli-disabled", name: "Codex CLI Disabled", enabled: false },
+  ];
+  assert.equal(suggestedCodexCliProvider("codex", "codex-cli-disabled", null, candidates)?.key, "codex-cli-disabled", "explicit pairing wins");
+  assert.equal(suggestedCodexCliProvider("codex", null, "codex-cli-business", candidates)?.key, "codex-cli-business", "source provider wins when automatic");
+  assert.equal(suggestedCodexCliProvider("codex", null, null, candidates)?.key, "codex-cli", "suffix affinity pairs codex with codex-cli");
+  assert.equal(suggestedCodexCliProvider("codex-business", null, null, candidates)?.key, "codex-cli-business", "suffix affinity pairs codex-business with codex-cli-business");
+  assert.equal(suggestedCodexCliProvider("codex-alt", null, null, candidates)?.key, "codex-cli-business", "falls back to first enabled provider");
+  assert.equal(suggestedCodexCliProvider("codex", null, null, [{ key: "codex-cli-disabled", name: "Codex CLI Disabled", enabled: false }])?.key, "codex-cli-disabled");
+  assert.equal(suggestedCodexCliProvider("codex", null, null, []), null);
+  for (const locale of locales) {
+    assert.ok(translate(locale, "OpenAI only reports ChatGPT plan usage through Codex CLI, which requires its own sign-in for this account.").length > 0, locale);
+    assert.ok(translate(locale, "Open {name} to sign in", { name: "Codex CLI" }).includes("Codex CLI"), locale);
+  }
 });

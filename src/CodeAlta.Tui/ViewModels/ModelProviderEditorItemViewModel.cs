@@ -259,6 +259,7 @@ internal sealed partial class ModelProviderEditorItemViewModel
         definition.ConfigDir = runsCli ? definition.ConfigDir : null;
         definition.Env = runsCli ? definition.Env : null;
         definition.CodexHome = ProviderType == "codex" ? definition.CodexHome : null;
+        definition.CodexCliProvider = ProviderType == "codex" ? definition.CodexCliProvider : null;
         definition.Command = runsCli && !UseDefaultCommand ? NormalizeText(Command) : null;
         definition.PermissionMode = runsCli && !UseDefaultPermissionMode ? NormalizeText(PermissionMode) : null;
         definition.Arguments = runsCli ? definition.Arguments : null;

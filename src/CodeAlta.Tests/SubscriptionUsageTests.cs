@@ -588,16 +588,117 @@ public sealed class SubscriptionUsageTests
 
         await SaveDirectCodexCredentialAsync(temp.Path, "codex", "someone@example.test");
 
-        // Unsupported platform without PATH CLI reports ToolMissing.
+        // Fresh direct Codex without PATH CLI, without explicit codex_home, and without configured codex-cli providers
+        // returns ToolMissing immediately instead of silently downloading the ~160 MB pinned package into an unsigned-in home.
+        var fresh = await ConfiguredProviderUsage.ReadAsync(
+            definition, temp.Path, http, null, null, offlineInstaller, static () => null, null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.ToolMissing, fresh.Status);
+        Assert.AreEqual(0, offlineHandler.Requests);
+
+        var explicitHomeDefinition = new CodeAltaProviderDocument { ProviderKey = "codex", ProviderType = "codex", CodexHome = "~/codex-work" };
+
+        // Unsupported platform without PATH CLI reports ToolMissing even with explicit codex_home.
         var unsupported = await ConfiguredProviderUsage.ReadAsync(
-            definition, temp.Path, http, null, null, unsupportedInstaller, static () => null, null, CancellationToken.None);
+            explicitHomeDefinition, temp.Path, http, null, null, unsupportedInstaller, static () => null, null, CancellationToken.None);
         Assert.AreEqual(AgentSubscriptionUsageReading.ToolMissing, unsupported.Status);
 
         // Network failure during automatic install surfaces as InvalidOperationException rather than ToolMissing.
         var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
             ConfiguredProviderUsage.ReadAsync(
-                definition, temp.Path, http, null, null, offlineInstaller, static () => null, null, CancellationToken.None));
+                explicitHomeDefinition, temp.Path, http, null, null, offlineInstaller, static () => null, null, CancellationToken.None));
         Assert.IsInstanceOfType<CodexInstallException>(error.InnerException);
+    }
+
+    [TestMethod]
+    public async Task DirectCodexUsage_MatchesConfiguredCodexCliProvidersAutomatically_AndHonorsExplicitPairing()
+    {
+        using var temp = new TempDirectory();
+        await SaveDirectCodexCredentialAsync(temp.Path, "codex", "personal@example.test");
+        await SaveDirectCodexCredentialAsync(temp.Path, "codex-business", "work@example.test");
+        await SaveDirectCodexCredentialAsync(temp.Path, "codex-alt", "work@example.test");
+
+        var archive = CreatePinnedCodexArchive(CodexPinnedRelease.Version, "test-target");
+        var package = new CodexAppServerPackage("test-target", archive.Length, Convert.ToHexStringLower(SHA256.HashData(archive)));
+        var handler = new FakePackageHandler(archive);
+        using var installer = new CodexAppServerInstaller(ConfiguredProviderUsage.GetCodexCliCacheRoot(temp.Path), handler, package);
+        using var http = new HttpClient(new FakePackageHandler([]));
+
+        var personalCliHome = CodexAppServerHome.GetDefault(temp.Path, "codex-cli");
+        var businessCliHome = CodexAppServerHome.GetDefault(temp.Path, "codex-cli-business");
+        Directory.CreateDirectory(personalCliHome);
+        Directory.CreateDirectory(businessCliHome);
+
+        CodeAltaProviderDocument[] cliProviders =
+        [
+            new() { ProviderKey = "codex-cli", ProviderType = "codex-cli", Enabled = true },
+            new() { ProviderKey = "codex-cli-business", ProviderType = "codex-cli", Enabled = true },
+            new() { ProviderKey = "codex-cli-uninitialized", ProviderType = "codex-cli", Enabled = true },
+        ];
+
+        var probed = new List<(string? Account, string? Home)>();
+        Task<AgentSubscriptionUsageReading> ReadFake(string? account, string? home, CancellationToken _, string? command)
+        {
+            probed.Add((account, home));
+            if (string.Equals(home, personalCliHome, StringComparison.OrdinalIgnoreCase) && account == "personal@example.test")
+            {
+                return Task.FromResult(new AgentSubscriptionUsageReading(
+                    AgentSubscriptionUsageReading.Ok,
+                    new AgentSubscriptionUsage("plus", [new AgentSubscriptionLimit("codex:primary", UsedPercent: 10, WindowMinutes: 300)], Now)));
+            }
+
+            if (string.Equals(home, businessCliHome, StringComparison.OrdinalIgnoreCase) && account == "work@example.test")
+            {
+                return Task.FromResult(new AgentSubscriptionUsageReading(
+                    AgentSubscriptionUsageReading.Ok,
+                    new AgentSubscriptionUsage("business", [new AgentSubscriptionLimit("codex:primary", UsedPercent: 25, WindowMinutes: 300)], Now)));
+            }
+
+            return Task.FromResult(AgentSubscriptionUsageReading.ToolNotSignedIn);
+        }
+
+        // Suffix affinity pairs codex -> codex-cli and codex-business -> codex-cli-business on the first probe.
+        var personal = await ConfiguredProviderUsage.ReadWithSourceAsync(
+            new CodeAltaProviderDocument { ProviderKey = "codex", ProviderType = "codex" },
+            temp.Path, http, null, null, cliProviders, installer, static () => null, ReadFake, directoryExists: null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Ok, personal.Reading.Status);
+        Assert.AreEqual("codex-cli", personal.SourceProviderKey);
+        Assert.HasCount(1, probed);
+
+        probed.Clear();
+        var business = await ConfiguredProviderUsage.ReadWithSourceAsync(
+            new CodeAltaProviderDocument { ProviderKey = "codex-business", ProviderType = "codex" },
+            temp.Path, http, null, null, cliProviders, installer, static () => null, ReadFake, directoryExists: null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Ok, business.Reading.Status);
+        Assert.AreEqual("codex-cli-business", business.SourceProviderKey);
+        Assert.HasCount(1, probed);
+
+        // A differently named direct provider falls through existing codex-cli homes and matches by account e-mail,
+        // skipping codex-cli-uninitialized whose folder does not exist.
+        probed.Clear();
+        var alt = await ConfiguredProviderUsage.ReadWithSourceAsync(
+            new CodeAltaProviderDocument { ProviderKey = "codex-alt", ProviderType = "codex" },
+            temp.Path, http, null, null, cliProviders, installer, static () => null, ReadFake, directoryExists: null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Ok, alt.Reading.Status);
+        Assert.AreEqual("codex-cli-business", alt.SourceProviderKey);
+        Assert.IsFalse(probed.Any(item => item.Home?.Contains("codex-cli-uninitialized", StringComparison.Ordinal) == true));
+
+        // Explicit pairing queries ONLY the linked codex-cli provider (even when another would match).
+        probed.Clear();
+        var mismatchedExplicit = await ConfiguredProviderUsage.ReadWithSourceAsync(
+            new CodeAltaProviderDocument { ProviderKey = "codex", ProviderType = "codex", CodexCliProvider = "codex-cli-business" },
+            temp.Path, http, null, null, cliProviders, installer, static () => null, ReadFake, directoryExists: null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.ToolSignedOut, mismatchedExplicit.Reading.Status);
+        Assert.AreEqual("codex-cli-business", mismatchedExplicit.SourceProviderKey);
+        Assert.HasCount(1, probed);
+        Assert.AreEqual(businessCliHome, probed[0].Home);
+
+        // An explicit pairing to a removed provider falls back to automatic matching instead of breaking usage.
+        probed.Clear();
+        var removedExplicit = await ConfiguredProviderUsage.ReadWithSourceAsync(
+            new CodeAltaProviderDocument { ProviderKey = "codex", ProviderType = "codex", CodexCliProvider = "codex-cli-deleted" },
+            temp.Path, http, null, null, cliProviders, installer, static () => null, ReadFake, directoryExists: null, CancellationToken.None);
+        Assert.AreEqual(AgentSubscriptionUsageReading.Ok, removedExplicit.Reading.Status);
+        Assert.AreEqual("codex-cli", removedExplicit.SourceProviderKey);
     }
 
     private static ValueTask SaveDirectCodexCredentialAsync(string stateRoot, string providerKey, string email)

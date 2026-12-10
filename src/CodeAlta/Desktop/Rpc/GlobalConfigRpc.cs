@@ -523,7 +523,7 @@ internal sealed partial class GlobalConfigService
                             !string.IsNullOrEmpty(definition?.ApiKey), defaults.For(effective))
                         { Icon = Bound(definition?.Icon), Color = Bound(definition?.Color), AnthropicApiKey = Bound(definition?.AnthropicApiKey), PermissionMode = Bound(definition?.PermissionMode),
                           DisableClaudeMds = definition?.DisableClaudeMds, UseNativeMemory = definition?.UseNativeMemory,
-                          ConfigDir = Bound(definition?.ConfigDir), Command = Bound(definition?.Command), ModelsOrder = ConfiguredModelsOrder(definition?.ModelsOrder, definition?.SortModels),
+                          ConfigDir = Bound(definition?.ConfigDir), Command = Bound(definition?.Command), CodexCliProvider = Bound(definition?.CodexCliProvider), ModelsOrder = ConfiguredModelsOrder(definition?.ModelsOrder, definition?.SortModels),
                           ModelsHide = ModelRules(definition?.ModelsHide), ModelsShow = ModelRules(definition?.ModelsShow),
                           ContextSize = ContextSizeContract.Of(definition?.ContextSize),
                           MaxConcurrentRequests = definition?.MaxConcurrentRequests is > 0 ? definition.MaxConcurrentRequests : null,
@@ -671,6 +671,9 @@ internal sealed partial class GlobalConfigService
             // The settings of the TOML that only the anthropic type reads are kept for it, and left behind otherwise.
             definition.RefusalFallback = definition.ProviderType == "anthropic" ? definition.RefusalFallback : null;
             definition.PromptCacheTtl = definition.ProviderType == "anthropic" ? definition.PromptCacheTtl : null;
+            // Same for codex-only fields when a provider's type is changed away from codex.
+            definition.CodexHome = definition.ProviderType == "codex" ? definition.CodexHome : null;
+            definition.CodexCliProvider = definition.ProviderType == "codex" ? definition.CodexCliProvider : null;
             // Only a provider that runs the CLI takes a permission mode; the store refuses the field for any
             // other type, so a type changed away from it leaves the mode behind.
             definition.PermissionMode = TakesPermissionMode(definition.ProviderType) ? permissionMode : null;
@@ -807,6 +810,43 @@ internal sealed partial class GlobalConfigService
     /// or account folder. A plugin that isolates additional instances (such as ACP's <c>data_dir</c>) sets its copy
     /// settings on the new key. It is not the default provider. The providers are re-registered.
     /// </summary>
+    /// <summary>
+    /// Pairs a direct <c>codex</c> provider with a configured <c>codex-cli</c> provider for reading subscription usage
+    /// (<c>codex_cli_provider</c>), or clears the pairing back to automatic matching when <c>CodexCliProvider</c> is blank.
+    /// </summary>
+    [NeoRpcMethod("setCodexUsageProvider")]
+    public GlobalConfigSaveResponse SetCodexUsageProvider(GlobalConfigSetCodexUsageProviderRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var key = request.Key?.Trim();
+        if (string.IsNullOrEmpty(key) || key.Length > 64) return new("invalid", null, "A provider key is required.", null, null, 0);
+        var target = Optional(request.CodexCliProvider)?.ToLowerInvariant();
+        if (target is not null && (target.Length > 64 || !target.All(static character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_')))
+        {
+            return new("invalid", null, "A Codex CLI provider key uses letters, digits, '-' or '_' (at most 64).", null, null, 0);
+        }
+
+        return Mutate(request.ExpectedEpoch, request.ExpectedRevision, applyProviders: false, (store, definitions) =>
+        {
+            if (definitions.FirstOrDefault(value => string.Equals(value.ProviderKey, key, StringComparison.OrdinalIgnoreCase)) is not { } definition)
+                return (false, "The provider no longer exists in the configuration.");
+            if (!string.Equals(definition.ProviderType, "codex", StringComparison.Ordinal))
+                return (false, "Only a direct Codex provider can be paired with a Codex CLI provider.");
+            if (target is not null)
+            {
+                var linked = store.LoadGlobalExternalProviders()
+                    .FirstOrDefault(value => string.Equals(value.ProviderKey, target, StringComparison.OrdinalIgnoreCase) &&
+                                             string.Equals(value.ProviderType, "codex-cli", StringComparison.Ordinal));
+                if (linked is null)
+                    return (false, $"The Codex CLI provider '{target}' no longer exists in the configuration.");
+                target = linked.ProviderKey.Trim().ToLowerInvariant();
+            }
+
+            definition.CodexCliProvider = target;
+            return (true, null);
+        }, checkRevision: !string.IsNullOrWhiteSpace(request.ExpectedRevision));
+    }
+
     [NeoRpcMethod("duplicateProvider")]
     public GlobalConfigSaveResponse DuplicateProvider(GlobalConfigDuplicateProviderRequest request)
     {
@@ -827,6 +867,7 @@ internal sealed partial class GlobalConfigService
                 // A token of the variables belongs to the account of the source, as its folder does.
                 copy.Env = null;
                 copy.CodexHome = null;
+                copy.CodexCliProvider = null;
                 definitions.Add(copy);
                 created = key;
                 return (true, null);
@@ -1457,6 +1498,9 @@ internal sealed record GlobalConfigAddBuiltInProviderRequest(string? ExpectedEpo
 /// <param name="SecretName">The name of the secret.</param>
 internal sealed record GlobalConfigKeepKeyRequest(string? ExpectedEpoch, string? ExpectedRevision, string? Key, string? SecretName);
 
+/// <summary>Pairs a direct <c>codex</c> provider with a <c>codex-cli</c> provider for reading subscription usage, or clears the pairing.</summary>
+internal sealed record GlobalConfigSetCodexUsageProviderRequest(string? ExpectedEpoch, string? ExpectedRevision, string? Key, string? CodexCliProvider);
+
 /// <summary>One configured provider: values as written (null when the file leaves them to defaults) plus effective display values.</summary>
 internal sealed record GlobalConfigProvider(string Key, string Type, bool Enabled, string? DisplayName, string EffectiveName,
     string? Model, string? ReasoningEffort, string? ApiUrl, string? EffectiveApiUrl, string? ApiKeyEnv, bool HasApiKey,
@@ -1493,6 +1537,13 @@ internal sealed record GlobalConfigProvider(string Key, string Type, bool Enable
     /// null for the folder of Claude Code itself.
     /// </summary>
     public string? ConfigDir { get; init; }
+
+    /// <summary>
+    /// The key of the <c>codex-cli</c> provider paired with this <c>codex</c> provider for reading subscription usage
+    /// (<c>codex_cli_provider</c>); null for automatic matching.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CodexCliProvider { get; init; }
 
     /// <summary>The executable a provider that runs a CLI names (<c>command</c>), as the file writes it; null when CodeAlta finds it.</summary>
     public string? Command { get; init; }

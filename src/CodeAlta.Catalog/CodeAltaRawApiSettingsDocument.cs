@@ -440,6 +440,14 @@ public sealed class CodeAltaProviderDocument
     public string? CodexHome { get; set; }
 
     /// <summary>
+    /// Gets or sets the key of a configured <c>codex-cli</c> provider whose Codex CLI sign-in is used to read
+    /// subscription usage for this <c>codex</c> provider. When empty, CodeAlta matches a signed-in
+    /// <c>codex-cli</c> provider or default <c>CODEX_HOME</c> automatically.
+    /// </summary>
+    [JsonPropertyName("codex_cli_provider")]
+    public string? CodexCliProvider { get; set; }
+
+    /// <summary>
     /// Gets or sets the GitHub Enterprise URL or domain for the GitHub Copilot direct provider.
     /// </summary>
     [JsonPropertyName("github_enterprise_url")]

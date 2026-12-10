@@ -129,6 +129,31 @@ public static class ConfiguredProviderUsage
         Func<string?>? resolveCodexCliOnPath,
         Func<string?, string?, CancellationToken, string?, Task<AgentSubscriptionUsageReading>>? readCodexUsage,
         CancellationToken cancellationToken)
+        => (await ReadWithSourceAsync(
+            definition,
+            stateRootPath,
+            httpClient,
+            secretIssued,
+            boundSecrets,
+            codexCliProviders: null,
+            codexInstaller,
+            resolveCodexCliOnPath,
+            readCodexUsage,
+            directoryExists: null,
+            cancellationToken).ConfigureAwait(false)).Reading;
+
+    internal static async Task<ConfiguredProviderUsageResult> ReadWithSourceAsync(
+        CodeAltaProviderDocument definition,
+        string stateRootPath,
+        HttpClient httpClient,
+        Action<string>? secretIssued,
+        CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets,
+        IReadOnlyList<CodeAltaProviderDocument>? codexCliProviders,
+        CodexAppServerInstaller? codexInstaller,
+        Func<string?>? resolveCodexCliOnPath,
+        Func<string?, string?, CancellationToken, string?, Task<AgentSubscriptionUsageReading>>? readCodexUsage,
+        Func<string, bool>? directoryExists,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentException.ThrowIfNullOrWhiteSpace(stateRootPath);
@@ -138,43 +163,36 @@ public static class ConfiguredProviderUsage
         switch (definition.ProviderType)
         {
             case "codex":
-                var credential = await new FileOpenAICodexSubscriptionCredentialStore(stateRootPath)
-                    .LoadAsync(definition.ProviderKey, cancellationToken).ConfigureAwait(false);
-                if (!OpenAICodexSubscriptionLoginManager.IsRegistration(credential) || string.IsNullOrWhiteSpace(credential.AccessToken))
-                {
-                    return AgentSubscriptionUsageReading.NotSignedIn;
-                }
-
-                var codexCommand = await ResolveDirectCodexCommandAsync(
+                return await ReadDirectCodexAsync(
+                    definition,
                     stateRootPath,
+                    codexCliProviders,
                     codexInstaller,
                     resolveCodexCliOnPath ?? ResolveCodexCliOnPath,
+                    readCodex,
+                    directoryExists ?? Directory.Exists,
                     cancellationToken).ConfigureAwait(false);
-                return codexCommand is null
-                    ? AgentSubscriptionUsageReading.NoTool
-                    : await readCodex(credential.Email ?? credential.AccountLabel, Text(definition.CodexHome), cancellationToken, codexCommand)
-                        .ConfigureAwait(false);
             case "codex-cli":
                 // The app-server of the provider, in its own CODEX_HOME: the pinned one CodeAlta downloaded, else the
                 // command its settings name. Its sign-in is the one of that home, so any account of it is shown.
                 var command = ResolveCodexCliCommand(definition, stateRootPath, codexInstaller);
-                return command is null
+                return new(command is null
                     ? AgentSubscriptionUsageReading.NoTool
                     : await readCodex(null, CodexAppServerHome.Resolve(Text(definition.CodexHome), stateRootPath, definition.ProviderKey), cancellationToken, command)
-                        .ConfigureAwait(false);
+                        .ConfigureAwait(false));
             case "copilot":
             case "copilot-sdk":
                 var domain = CopilotDirectAuthUtilities.NormalizeGitHubHost(definition.GitHubEnterpriseUrl);
-                return Text(definition.AuthSource) switch
+                return new(Text(definition.AuthSource) switch
                 {
                     null or CopilotDirectAuthSources.GitHubDeviceFlow => await CopilotAccountUsage.ReadAsync(
                         httpClient, stateRootPath, definition.ProviderKey, domain, null, cancellationToken).ConfigureAwait(false),
                     CopilotDirectAuthSources.GitHubTokenEnvironment => await CopilotAccountUsage.ReadWithTokenAsync(
                         httpClient, domain, ConfiguredCopilotAccount.EnvironmentToken(definition, stateRootPath), cancellationToken).ConfigureAwait(false),
                     _ => AgentSubscriptionUsageReading.NotAvailable, // No host-owned GitHub account.
-                };
+                });
             case "claude-code":
-                return await ClaudeCodeAccountUsage.ReadAsync(
+                return new(await ClaudeCodeAccountUsage.ReadAsync(
                     new ClaudeCodeModelProviderRuntimeOptions
                     {
                         ProviderKey = definition.ProviderKey,
@@ -185,20 +203,184 @@ public static class ConfiguredProviderUsage
                         ExtraArguments = definition.Arguments is { Count: > 0 } arguments ? [.. arguments] : [],
                         ApiKeyPolicy = ClaudeCodeModelProviderRuntimeOptions.ParseApiKeyPolicy(definition.AnthropicApiKey),
                     },
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken).ConfigureAwait(false));
             case AcpType:
                 // The Antigravity CLI the provider runs as its agent: its sign-in and profile are the ones of the provider.
-                return Text(definition.Command) is { } agy
+                return new(Text(definition.Command) is { } agy
                     ? await AntigravityAccountUsage.ReadAsync(
                         agy,
                         Text(definition.ConfigDir),
                         definition.Arguments,
                         ResolveEnvironment(definition.Env, stateRootPath, definition.ProviderKey, secrets),
                         cancellationToken).ConfigureAwait(false)
-                    : AgentSubscriptionUsageReading.NoTool;
+                    : AgentSubscriptionUsageReading.NoTool);
             default:
                 throw new ArgumentException($"The provider type '{definition.ProviderType}' has no usage to read.", nameof(definition));
         }
+    }
+
+    private static async Task<ConfiguredProviderUsageResult> ReadDirectCodexAsync(
+        CodeAltaProviderDocument definition,
+        string stateRootPath,
+        IReadOnlyList<CodeAltaProviderDocument>? codexCliProviders,
+        CodexAppServerInstaller? codexInstaller,
+        Func<string?> resolveCliOnPath,
+        Func<string?, string?, CancellationToken, string?, Task<AgentSubscriptionUsageReading>> readCodex,
+        Func<string, bool> directoryExists,
+        CancellationToken cancellationToken)
+    {
+        var credential = await new FileOpenAICodexSubscriptionCredentialStore(stateRootPath)
+            .LoadAsync(definition.ProviderKey, cancellationToken).ConfigureAwait(false);
+        if (!OpenAICodexSubscriptionLoginManager.IsRegistration(credential) || string.IsNullOrWhiteSpace(credential.AccessToken))
+        {
+            return new(AgentSubscriptionUsageReading.NotSignedIn);
+        }
+
+        var expectedAccount = credential.Email ?? credential.AccountLabel;
+        if (Text(definition.CodexHome) is { } explicitHome)
+        {
+            var explicitCommand = await ResolveDirectCodexCommandAsync(
+                stateRootPath,
+                codexInstaller,
+                resolveCliOnPath,
+                allowInstall: true,
+                preferPinned: false,
+                cancellationToken).ConfigureAwait(false);
+            return new(explicitCommand is null
+                ? AgentSubscriptionUsageReading.NoTool
+                : await readCodex(expectedAccount, explicitHome, cancellationToken, explicitCommand).ConfigureAwait(false));
+        }
+
+        var cliProviders = codexCliProviders is { Count: > 0 }
+            ? codexCliProviders.Where(static item => item is not null && string.Equals(item.ProviderType, "codex-cli", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(item.ProviderKey)).ToArray()
+            : [];
+
+        // Explicit pairing: ask only the paired codex-cli provider so accounts that share an e-mail never collide.
+        if (Text(definition.CodexCliProvider) is { } linkedKey &&
+            cliProviders.FirstOrDefault(item => string.Equals(item.ProviderKey, linkedKey, StringComparison.OrdinalIgnoreCase)) is { } linked)
+        {
+            var linkedCommand = Text(linked.Command) is { } named
+                ? CodexAppServerCommand.FromUserCommand(named)?.FileName
+                : await ResolveDirectCodexCommandAsync(
+                    stateRootPath,
+                    codexInstaller,
+                    resolveCliOnPath,
+                    allowInstall: true,
+                    preferPinned: true,
+                    cancellationToken).ConfigureAwait(false);
+            if (linkedCommand is null)
+            {
+                return new(AgentSubscriptionUsageReading.NoTool, linked.ProviderKey);
+            }
+
+            var linkedHome = CodexAppServerHome.Resolve(Text(linked.CodexHome), stateRootPath, linked.ProviderKey);
+            if (!directoryExists(linkedHome))
+            {
+                return new(AgentSubscriptionUsageReading.ToolNotSignedIn, linked.ProviderKey);
+            }
+
+            var linkedReading = await readCodex(expectedAccount, linkedHome, cancellationToken, linkedCommand).ConfigureAwait(false);
+            return new(linkedReading, linked.ProviderKey);
+        }
+
+        // Automatic matching: probe configured codex-cli providers first (preferring matching key suffix and enabled ones),
+        // then fall back to the default ~/.codex home. Without a codex-cli provider or PATH CLI, do not silently download
+        // the ~160 MB pinned package into an unsigned-in home: let the UI guide the user to add/sign in to Codex CLI.
+        var ordered = cliProviders
+            .OrderBy(item => CodexCliAffinity(definition.ProviderKey, item.ProviderKey))
+            .ThenBy(static item => item.Enabled == false ? 1 : 0)
+            .ThenBy(static item => item.ProviderKey, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var hasConfiguredCli = ordered.Length > 0;
+        var sharedCommand = await ResolveDirectCodexCommandAsync(
+            stateRootPath,
+            codexInstaller,
+            resolveCliOnPath,
+            allowInstall: hasConfiguredCli && ordered.Any(static item => Text(item.Command) is null),
+            preferPinned: hasConfiguredCli,
+            cancellationToken).ConfigureAwait(false);
+
+        ConfiguredProviderUsageResult? unavailableMatch = null;
+        var hasAnyCommand = sharedCommand is not null;
+        var probedHomes = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var cli in ordered)
+        {
+            var cliCommand = Text(cli.Command) is { } named
+                ? CodexAppServerCommand.FromUserCommand(named)?.FileName
+                : sharedCommand;
+            if (cliCommand is null)
+            {
+                continue;
+            }
+
+            hasAnyCommand = true;
+            var home = CodexAppServerHome.Resolve(Text(cli.CodexHome), stateRootPath, cli.ProviderKey);
+            if (!probedHomes.Add(home) || !directoryExists(home))
+            {
+                continue;
+            }
+
+            var reading = await readCodex(expectedAccount, home, cancellationToken, cliCommand).ConfigureAwait(false);
+            if (reading.Status == AgentSubscriptionUsageReading.Ok)
+            {
+                return new(reading, cli.ProviderKey);
+            }
+
+            if (reading.Status == AgentSubscriptionUsageReading.Unavailable)
+            {
+                unavailableMatch ??= new(reading, cli.ProviderKey);
+            }
+        }
+
+        if (sharedCommand is not null)
+        {
+            var defaultReading = await readCodex(expectedAccount, null, cancellationToken, sharedCommand).ConfigureAwait(false);
+            if (defaultReading.Status == AgentSubscriptionUsageReading.Ok)
+            {
+                return new(defaultReading);
+            }
+
+            return unavailableMatch ?? new(defaultReading);
+        }
+
+        return unavailableMatch ?? new(hasAnyCommand ? AgentSubscriptionUsageReading.ToolNotSignedIn : AgentSubscriptionUsageReading.NoTool);
+    }
+
+    // Pairs codex -> codex-cli and codex-business -> codex-cli-business before probing other codex-cli homes.
+    internal static int CodexCliAffinity(string? directKey, string? cliKey)
+    {
+        if (TryCodexSuffix(directKey, "codex", out var directSuffix) &&
+            TryCodexSuffix(cliKey, "codex-cli", out var cliSuffix) &&
+            string.Equals(directSuffix, cliSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+
+        return 1;
+    }
+
+    private static bool TryCodexSuffix(string? key, string prefix, out string suffix)
+    {
+        suffix = string.Empty;
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return false;
+        }
+
+        var trimmed = key.Trim();
+        if (string.Equals(trimmed, prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (trimmed.StartsWith(prefix + "-", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith(prefix + "_", StringComparison.OrdinalIgnoreCase))
+        {
+            suffix = trimmed[(prefix.Length + 1)..];
+            return true;
+        }
+
+        return false;
     }
 
     private static Dictionary<string, string>? ReadEnvironment(CodeAltaExternalProvider provider)
@@ -259,11 +441,13 @@ public static class ConfiguredProviderUsage
         string stateRootPath,
         CodexAppServerInstaller? codexInstaller,
         Func<string?> resolveCliOnPath,
+        bool allowInstall,
+        bool preferPinned,
         CancellationToken cancellationToken)
     {
-        if (resolveCliOnPath() is { } onPath)
+        if (!preferPinned && resolveCliOnPath() is { } onPathFirst)
         {
-            return onPath;
+            return onPathFirst;
         }
 
         CodexAppServerInstaller? owned = null;
@@ -273,6 +457,16 @@ public static class ConfiguredProviderUsage
             if (installer.Installed is { } installed)
             {
                 return installed.Executable;
+            }
+
+            if (preferPinned && resolveCliOnPath() is { } onPathFallback)
+            {
+                return onPathFallback;
+            }
+
+            if (!allowInstall)
+            {
+                return null;
             }
 
             return (await installer.EnsureInstalledAsync(progress: null, cancellationToken).ConfigureAwait(false)).Executable;
@@ -312,6 +506,11 @@ public static class ConfiguredProviderUsage
     private static string? Text(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }
 
+/// <summary>The result of reading subscription usage for a configured provider, plus the companion provider that answered when one was used.</summary>
+/// <param name="Reading">The subscription usage reading.</param>
+/// <param name="SourceProviderKey">The key of the <c>codex-cli</c> provider that answered for a direct <c>codex</c> provider, or <see langword="null"/>.</param>
+public sealed record ConfiguredProviderUsageResult(AgentSubscriptionUsageReading Reading, string? SourceProviderKey = null);
+
 /// <summary>
 /// Long-lived reader for <see cref="ConfiguredProviderUsage"/> that reuses one <see cref="CodexAppServerInstaller"/>
 /// so concurrent reads share the in-process download gate and never leak installer resources.
@@ -347,14 +546,38 @@ public sealed class ConfiguredProviderUsageReader : IDisposable
     /// Returns whether reading the usage of <paramref name="definition"/> may need to download the pinned Codex app-server first.
     /// </summary>
     /// <param name="definition">The type-completed provider definition.</param>
-    /// <returns><see langword="true"/> when <paramref name="definition"/> is a direct Codex provider and neither <c>codex</c> on <c>PATH</c> nor the pinned cache is present.</returns>
+    /// <returns><see langword="true"/> when <paramref name="definition"/> is a direct Codex provider with an explicit <c>codex_home</c> and neither <c>codex</c> on <c>PATH</c> nor the pinned cache is present.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="definition"/> is null.</exception>
     public bool MayInstallTool(CodeAltaProviderDocument definition)
+        => MayInstallTool(definition, codexCliProviders: null);
+
+    /// <summary>
+    /// Returns whether reading the usage of <paramref name="definition"/> may need to download the pinned Codex app-server first,
+    /// taking configured <c>codex-cli</c> providers into account.
+    /// </summary>
+    /// <param name="definition">The type-completed provider definition.</param>
+    /// <param name="codexCliProviders">Configured <c>codex-cli</c> providers, or <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> when reading usage may download the pinned Codex app-server.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="definition"/> is null.</exception>
+    public bool MayInstallTool(CodeAltaProviderDocument definition, IReadOnlyList<CodeAltaProviderDocument>? codexCliProviders)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        return string.Equals(definition.ProviderType, "codex", StringComparison.Ordinal)
-               && _codexInstaller.Installed is null
-               && _resolveCodexCliOnPath() is null;
+        if (!string.Equals(definition.ProviderType, "codex", StringComparison.Ordinal) ||
+            _codexInstaller.Installed is not null ||
+            _resolveCodexCliOnPath() is not null)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(definition.CodexHome))
+        {
+            return true;
+        }
+
+        return codexCliProviders is { Count: > 0 } &&
+               codexCliProviders.Any(static item => item is not null &&
+                   string.Equals(item.ProviderType, "codex-cli", StringComparison.Ordinal) &&
+                   string.IsNullOrWhiteSpace(item.Command));
     }
 
     /// <summary>Asks the provider of a definition for the usage of its subscription, resolving vault secrets when provided.</summary>
@@ -379,6 +602,37 @@ public sealed class ConfiguredProviderUsageReader : IDisposable
             _codexInstaller,
             _resolveCodexCliOnPath,
             readCodexUsage: null,
+            cancellationToken);
+
+    /// <summary>
+    /// Asks the provider of a definition for the usage of its subscription, reusing configured <c>codex-cli</c> providers
+    /// when applicable and returning which companion provider answered.
+    /// </summary>
+    /// <param name="definition">The type-completed provider definition.</param>
+    /// <param name="codexCliProviders">Configured <c>codex-cli</c> providers available for pairing.</param>
+    /// <param name="httpClient">The client that sends the requests of the providers that are asked over HTTP.</param>
+    /// <param name="secretIssued">Callback invoked when a secret is resolved, or <see langword="null"/>.</param>
+    /// <param name="boundSecrets">Session-bound secret source, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <returns>The usage reading and optional companion provider key.</returns>
+    public Task<ConfiguredProviderUsageResult> ReadWithSourceAsync(
+        CodeAltaProviderDocument definition,
+        IReadOnlyList<CodeAltaProviderDocument>? codexCliProviders,
+        HttpClient httpClient,
+        Action<string>? secretIssued,
+        CodeAlta.Agent.Runtime.IBoundSecretSource? boundSecrets,
+        CancellationToken cancellationToken)
+        => ConfiguredProviderUsage.ReadWithSourceAsync(
+            definition,
+            _stateRootPath,
+            httpClient,
+            secretIssued,
+            boundSecrets,
+            codexCliProviders,
+            _codexInstaller,
+            _resolveCodexCliOnPath,
+            readCodexUsage: null,
+            directoryExists: null,
             cancellationToken);
 
     /// <inheritdoc />

@@ -175,14 +175,14 @@ Each limit is a meter. Its fill is what is used; the small mark shows how far th
 {.table}
 | Provider | What is shown | Where it comes from |
 |---|---|---|
-| Codex | The windows of the ChatGPT plan (5 hours, a week), the limits of a model, the credits | The Codex CLI of OpenAI (`codex` on the `PATH`, or the pinned Codex CodeAlta downloads automatically, signed in with the same account) |
+| Codex | The windows of the ChatGPT plan (5 hours, a week), the limits of a model, the credits | A matching signed-in **Codex CLI** provider (or `codex` on the `PATH`), signed in with the same account |
 | Codex CLI | The same, for the account of the provider | Codex, in the folder of the provider |
 | Copilot and [Copilot SDK](setup.md#copilot-sdk) | The AI credits or premium requests of the month, chat and completions | GitHub, with the provider's GitHub sign-in or GitHub token. Usage is not available with a Copilot token or the CLI's sign-in. |
 | Claude Code | The 5-hour window, the week, the weekly limit of a model, the usage credits spent | The Claude Code CLI |
 | Google Antigravity | The 5-hour window and the week of each group of models: the Gemini models, and the Claude and GPT models | The Antigravity CLI (`agy`) the provider runs |
 
 - CodeAlta asks when you open the page or the context usage, or choose **Refresh usage**, never in the background. An answer is kept for a minute.
-- For Codex, Claude Code and Google Antigravity, CodeAlta asks the provider's command-line program and never reads its credentials. For Codex, CodeAlta uses `codex` on the `PATH` when present and otherwise downloads its pinned Codex automatically; when Codex is signed in with another account or signed out, the Usage section says so.
+- For Codex, Claude Code and Google Antigravity, CodeAlta asks the provider's command-line program and never reads its credentials. OpenAI only exposes ChatGPT plan usage through Codex CLI, which requires its own sign-in: for a direct Codex provider, CodeAlta automatically reuses a matching **Codex CLI** provider (or lets you pair or add one from the Usage section) and falls back to `codex` on the `PATH`.
 - In a session, the limits the last turns reported are shown until the provider answers, and keep its answer up to date while the turns run.
 
 ## Prompt caching

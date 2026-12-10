@@ -3660,6 +3660,7 @@ public sealed partial class CodeAltaConfigStore
         definition.InstallationIdSource ??= CodexSubscriptionDefaultInstallationIdSource;
         definition.Experimental ??= false;
         definition.CodexHome = NormalizeText(definition.CodexHome);
+        definition.CodexCliProvider = NormalizeText(definition.CodexCliProvider)?.ToLowerInvariant();
     }
 
     private static void ApplyCopilotDirectDefaults(CodeAltaProviderDocument definition)
@@ -3763,6 +3764,7 @@ public sealed partial class CodeAltaConfigStore
             RejectUnsupportedField(definition, "service_tier", definition.ServiceTier);
             RejectUnsupportedField(definition, "web_search", definition.WebSearch);
             RejectUnsupportedField(definition, "codex_home", definition.CodexHome);
+            RejectUnsupportedField(definition, "codex_cli_provider", definition.CodexCliProvider);
         }
 
         if (!string.Equals(definition.ProviderType, CodexSubscriptionProviderType, StringComparison.Ordinal) &&
@@ -3802,6 +3804,7 @@ public sealed partial class CodeAltaConfigStore
 
         ValidateFolderField(definition, "config_dir", definition.ConfigDir);
         ValidateFolderField(definition, "codex_home", definition.CodexHome);
+        ValidateProviderKeyReferenceField(definition, "codex_cli_provider", definition.CodexCliProvider);
 
         switch (definition.ProviderType)
         {
@@ -4151,6 +4154,21 @@ public sealed partial class CodeAltaConfigStore
         throw new InvalidOperationException($"providers.{definition.ProviderKey} {fieldName} must be a full path or start with ~.");
     }
 
+    private static void ValidateProviderKeyReferenceField(CodeAltaProviderDocument definition, string fieldName, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return;
+        }
+
+        if (value.Length <= 64 && value.All(static character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_'))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException($"providers.{definition.ProviderKey} {fieldName} must be a valid provider key (letters, digits, '-' or '_', at most 64).");
+    }
+
     private static void RejectUnsupportedField(CodeAltaProviderDocument definition, string fieldName, object? value)
     {
         var hasValue = value switch
@@ -4461,6 +4479,7 @@ public sealed partial class CodeAltaConfigStore
                !string.IsNullOrWhiteSpace(definition.ConfigDir) ||
                definition.Env is { Count: > 0 } ||
                !string.IsNullOrWhiteSpace(definition.CodexHome) ||
+               !string.IsNullOrWhiteSpace(definition.CodexCliProvider) ||
                !string.IsNullOrWhiteSpace(definition.GitHubEnterpriseUrl) ||
                !string.IsNullOrWhiteSpace(definition.GitHubTokenEnv) ||
                !string.IsNullOrWhiteSpace(definition.CopilotTokenEnv) ||
@@ -4580,6 +4599,7 @@ public sealed partial class CodeAltaConfigStore
             ConfigDir = definition.ConfigDir,
             Env = definition.Env is null ? null : new Dictionary<string, string>(definition.Env, StringComparer.Ordinal),
             CodexHome = definition.CodexHome,
+            CodexCliProvider = definition.CodexCliProvider,
             GitHubEnterpriseUrl = definition.GitHubEnterpriseUrl,
             GitHubTokenEnv = definition.GitHubTokenEnv,
             CopilotTokenEnv = definition.CopilotTokenEnv,

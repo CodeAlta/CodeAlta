@@ -657,6 +657,7 @@ public sealed class CodeAltaConfigStoreRawApiTests
     [DataRow("anthropic_api_key = \"use\"", "anthropic_api_key")]
     [DataRow("config_dir = \"~/.claude-work\"", "config_dir")]
     [DataRow("codex_home = \"~/.codex-work\"", "codex_home")]
+    [DataRow("codex_cli_provider = \"codex-cli\"", "codex_cli_provider")]
     [DataRow("env = { CLAUDE_CODE_OAUTH_TOKEN = \"x\" }", "env")]
     public void LoadGlobalProviderDefinitions_RejectsCliSettingsForApiProviders(string setting, string field)
     {
@@ -806,6 +807,29 @@ public sealed class CodeAltaConfigStoreRawApiTests
         var provider = store.LoadGlobalProviderDefinitions(includeDisabled: true).Single(static provider => provider.ProviderKey == "codex-work");
 
         Assert.AreEqual("~/.codex-work", provider.CodexHome);
+    }
+
+    [TestMethod]
+    public void LoadGlobalProviderDefinitions_CodexNormalizesAndValidatesCodexCliProvider()
+    {
+        using var temp = TempDirectory.Create();
+        File.WriteAllText(Path.Combine(temp.Path, "config.toml"), """
+            [providers.codex-work]
+            type = "codex"
+            codex_cli_provider = " Codex-CLI-Business "
+            """);
+        var store = new CodeAltaConfigStore(new CatalogOptions { GlobalRoot = temp.Path });
+
+        var provider = store.LoadGlobalProviderDefinitions(includeDisabled: true).Single(static provider => provider.ProviderKey == "codex-work");
+        Assert.AreEqual("codex-cli-business", provider.CodexCliProvider);
+
+        File.WriteAllText(Path.Combine(temp.Path, "config.toml"), """
+            [providers.codex-work]
+            type = "codex"
+            codex_cli_provider = "bad key!"
+            """);
+        var failure = Assert.ThrowsExactly<InvalidDataException>(() => store.LoadGlobalProviderDefinitions(includeDisabled: true));
+        StringAssert.Contains(failure.InnerException?.Message, "codex_cli_provider");
     }
 
     [TestMethod]
