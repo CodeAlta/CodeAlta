@@ -50,6 +50,12 @@ An agentic development environment. Run AI coding agents on your projects — on
 <div class="trust"><span><b>No telemetry</b></span><span>Your files stay yours</span><span>BSD-2-Clause licensed</span></div>
 :::
 
+
+| Metric | Baseline | Target |
+| --- | ---: | ---: |
+| Latency | 42 ms | 12 ms |
+| Throughput | 1.2k/s | 4.8k/s |
+
 ::: notes
 Welcome. CodeAlta is an open-source agentic development environment: one workspace for your AI coding agents, and a fleet when a single machine is not enough.
 
