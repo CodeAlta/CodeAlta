@@ -13,12 +13,15 @@ namespace CodeAlta.Plugin.DesignSystem;
 ///   <item><c>generated/tokens.css</c> (mode-scoped variables, typography sub-vars, local <c>@font-face</c>)</item>
 ///   <item><c>generated/slides.css</c> (16:9 presentation canvas &amp; chart series variables)</item>
 ///   <item><c>generated/board.json</c> + <c>generated/boards/*.html</c> (multi-page spatial artboards for Board View)</item>
-///   <item><c>index.html</c> (standalone 7-view offline Living Specimen with Shadow DOM component previews)</item>
+///   <item><c>generated/index.html</c> (standalone 7-view offline Living Specimen with Shadow DOM component previews)</item>
 ///   <item><c>generated/build.json</c> (input &amp; output SHA-256 receipt with zero timestamps for 3-way drift safety)</item>
 /// </list>
 /// </summary>
 public static partial class DesignSystemCompiler
 {
+    /// <summary>Artifact-relative path of the compiled standalone offline Living Specimen document.</summary>
+    public const string GeneratedIndexDocument = "generated/index.html";
+
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
 
     /// <summary>Result of compiling a design-system artifact.</summary>
@@ -40,7 +43,7 @@ public static partial class DesignSystemCompiler
 
     private static bool IsKnownCompilerOutput(string path)
     {
-        if (path is "generated/tokens.css" or "generated/slides.css" or "generated/board.json" or "index.html")
+        if (path is "generated/tokens.css" or "generated/slides.css" or "generated/board.json" or GeneratedIndexDocument or "index.html")
             return true;
         if (path.StartsWith("generated/boards/", StringComparison.Ordinal)
             && path.EndsWith(".html", StringComparison.Ordinal))
@@ -210,7 +213,7 @@ public static partial class DesignSystemCompiler
             ["generated/tokens.css"] = Utf8.GetBytes(EmitTokensCss(model, assets, slotKey: null, assetUrlPrefix: "../")),
             ["generated/slides.css"] = Utf8.GetBytes(slidesCss),
             ["generated/board.json"] = Utf8.GetBytes(JsonSerializer.Serialize(board, DesignSystemJsonContext.Default.DesignSystemBoardManifest) + "\n"),
-            ["index.html"] = Utf8.GetBytes(EmitStandaloneSpecimenHtml(title, model, audit, deck, components, assets, decisions, docs, isEmpty)),
+            [GeneratedIndexDocument] = Utf8.GetBytes(EmitStandaloneSpecimenHtml(title, model, audit, deck, components, assets, decisions, docs, isEmpty)),
         };
 
         var docsById = docs.ToDictionary(static d => d.Id, StringComparer.Ordinal);

@@ -38,12 +38,13 @@ public sealed class DesignSystemTests
 
             // Byte-identical rebuild check
             var firstCss = File.ReadAllBytes(Path.Combine(folder, "generated", "tokens.css"));
-            var firstIndex = File.ReadAllBytes(Path.Combine(folder, "index.html"));
+            var firstIndex = File.ReadAllBytes(Path.Combine(folder, "generated", "index.html"));
             var firstReceipt = File.ReadAllBytes(Path.Combine(folder, "generated", "build.json"));
 
             var second = DesignSystemCompiler.Compile(folder, preset.DisplayName, force: false);
             CollectionAssert.AreEqual(firstCss, File.ReadAllBytes(Path.Combine(folder, "generated", "tokens.css")), $"{preset.Id} tokens.css must be byte-deterministic.");
-            CollectionAssert.AreEqual(firstIndex, File.ReadAllBytes(Path.Combine(folder, "index.html")), $"{preset.Id} index.html must be byte-deterministic.");
+            CollectionAssert.AreEqual(firstIndex, File.ReadAllBytes(Path.Combine(folder, "generated", "index.html")), $"{preset.Id} generated/index.html must be byte-deterministic.");
+            Assert.IsFalse(File.Exists(Path.Combine(folder, "index.html")), $"{preset.Id} must not emit root index.html.");
             CollectionAssert.AreEqual(firstReceipt, File.ReadAllBytes(Path.Combine(folder, "generated", "build.json")), $"{preset.Id} build.json must be byte-deterministic (zero timestamps).");
             Assert.IsFalse(second.DriftBeforeCompile.HasManualEdits);
         }
@@ -887,7 +888,7 @@ public sealed class DesignSystemTests
         await service.CreateAsync(new() { Folder = dsFolder, Type = DesignSystemArtifactType.TypeId, Title = "Modes Specimen", Input = Json("""{ "preset": "warm-paper" }""") }, CancellationToken.None);
         await service.RunOperationAsync(dsFolder, "set-mode", Json("""{ "mode": "high-contrast" }"""), null, null, CancellationToken.None);
 
-        var indexHtml = File.ReadAllText(Path.Combine(dsFolder, "index.html"));
+        var indexHtml = File.ReadAllText(Path.Combine(dsFolder, "generated", "index.html"));
         StringAssert.Contains(indexHtml, """data-ds-mode-btn="light" aria-pressed="true">Light</button>""");
         StringAssert.Contains(indexHtml, """data-ds-mode-btn="dark" aria-pressed="false">Dark</button>""");
         StringAssert.Contains(indexHtml, """data-ds-mode-btn="high-contrast" aria-pressed="false">High Contrast</button>""");
@@ -898,7 +899,7 @@ public sealed class DesignSystemTests
         File.WriteAllText(resolverPath, File.ReadAllText(resolverPath).Replace("\"default\": \"light\"", "\"default\": \"dark\"", StringComparison.Ordinal));
         await service.RunOperationAsync(dsFolder, "sync", Json("""{ "force": true }"""), null, null, CancellationToken.None);
 
-        var darkDefaultHtml = File.ReadAllText(Path.Combine(dsFolder, "index.html"));
+        var darkDefaultHtml = File.ReadAllText(Path.Combine(dsFolder, "generated", "index.html"));
         StringAssert.Contains(darkDefaultHtml, """<html lang="en" data-ds-mode="dark">""");
         StringAssert.Contains(darkDefaultHtml, """data-ds-mode-btn="dark" aria-pressed="true">Dark</button>""");
         StringAssert.Contains(darkDefaultHtml, """data-ds-mode-btn="light" aria-pressed="false">Light</button>""");
@@ -1027,7 +1028,7 @@ public sealed class DesignSystemTests
             Type = DesignSystemArtifactType.TypeId,
             TypeVersion = 1,
             BridgeVersion = "1.0",
-            Entry = "index.html",
+            Entry = DesignSystemCompiler.GeneratedIndexDocument,
             Card = new ArtifactCard { Title = "Tall DS" },
         };
         File.WriteAllText(Path.Combine(folder, ArtifactManifest.FileName), JsonSerializer.Serialize(manifest));
@@ -1114,6 +1115,74 @@ public sealed class DesignSystemTests
         Assert.AreEqual(740, tightBoard.Sections.Single(static s => s.Id == "sec-decks").Y);
         var tightCheck = ArtifactCheck.Run(folder);
         Assert.IsFalse(tightCheck.Warnings.Any(static w => w.Code == "board.sectionOverlap"), string.Join("; ", tightCheck.Warnings.Select(static w => w.Message)));
+    }
+
+    [TestMethod]
+    public async Task GeneratedIndex_EnsureGenerated_Remix_Pack_AndLegacySyncMigration_WorkEndToEnd()
+    {
+        var service = new ArtifactService(new ArtifactServiceOptions
+        {
+            Types = static () =>
+            [
+                new(PageArtifactType.Contribution, ArtifactsPlugin.Id),
+                new(DesignSystemArtifactType.Contribution, DesignSystemPlugin.Id),
+            ],
+            Exporters = static () =>
+            [
+                new(SingleHtmlArtifactExporter.Contribution, ArtifactsPlugin.Id),
+            ],
+        });
+
+        var dsFolder = Path.Combine(_root, "gen-index-ds");
+        var created = await service.CreateAsync(new()
+        {
+            Folder = dsFolder,
+            Type = DesignSystemArtifactType.TypeId,
+            Title = "Generated Index DS",
+            Input = Json("""{ "preset": "warm-paper" }"""),
+        }, CancellationToken.None);
+        Assert.AreEqual(DesignSystemCompiler.GeneratedIndexDocument, created.Manifest.Manifest!.Entry);
+        Assert.IsTrue(File.Exists(Path.Combine(dsFolder, "generated", "index.html")));
+        Assert.IsFalse(File.Exists(Path.Combine(dsFolder, "index.html")));
+
+        var specimenHtml = File.ReadAllText(Path.Combine(dsFolder, "generated", "index.html"));
+        StringAssert.Contains(specimenHtml, """href="tokens.css" data-ds-tokens="1">""");
+        StringAssert.Contains(specimenHtml, """href="slides.css">""");
+
+        // Simulate a source-only git checkout with generated/ absent.
+        Directory.Delete(Path.Combine(dsFolder, "generated"), recursive: true);
+        Assert.IsFalse(Directory.Exists(Path.Combine(dsFolder, "generated")));
+
+        // Export and Pack work from source-only folder without mutating it.
+        var exportedHtml = Path.Combine(_root, "ds-standalone.html");
+        await service.ExportAsync(dsFolder, SingleHtmlArtifactExporter.FormatId, exportedHtml, false, null, null, null, CancellationToken.None);
+        Assert.IsTrue(File.Exists(exportedHtml));
+        Assert.IsFalse(Directory.Exists(Path.Combine(dsFolder, "generated")), "ExportAsync must not mutate the source folder.");
+
+        var packedZip = Path.Combine(_root, "ds-packed.alta-artifact.zip");
+        await service.PackAsync(dsFolder, packedZip, false, null, CancellationToken.None);
+        Assert.IsTrue(File.Exists(packedZip));
+        Assert.IsFalse(Directory.Exists(Path.Combine(dsFolder, "generated")), "PackAsync must not mutate the source folder.");
+
+        // Remixing a source-only design system compiles generated/ in the new copy automatically.
+        var remixedFolder = Path.Combine(_root, "gen-index-ds-remix");
+        var remixed = await service.RemixAsync(dsFolder, remixedFolder, "Remixed DS", null, false, CancellationToken.None);
+        Assert.IsTrue(File.Exists(Path.Combine(remixedFolder, "generated", "index.html")));
+        Assert.AreEqual(DesignSystemCompiler.GeneratedIndexDocument, remixed.Manifest.Manifest!.Entry);
+
+        // EnsureGeneratedAsync compiles missing generated/ on demand for opening a source-only checkout.
+        Assert.IsTrue(await service.EnsureGeneratedAsync(dsFolder, null, CancellationToken.None));
+        Assert.IsTrue(File.Exists(Path.Combine(dsFolder, "generated", "index.html")));
+        Assert.IsFalse(await service.EnsureGeneratedAsync(dsFolder, null, CancellationToken.None), "Second call must be a no-op once generated/ exists.");
+
+        // Legacy sync migration: an older manifest with entry="index.html" migrates cleanly to generated/index.html and removes root index.html.
+        var manifestPath = Path.Combine(dsFolder, ArtifactManifest.FileName);
+        File.WriteAllText(manifestPath, File.ReadAllText(manifestPath).Replace(DesignSystemCompiler.GeneratedIndexDocument, "index.html", StringComparison.Ordinal));
+        File.WriteAllText(Path.Combine(dsFolder, "index.html"), "<html>legacy</html>");
+        await service.RunOperationAsync(dsFolder, "sync", Json("""{ "force": true }"""), null, null, CancellationToken.None);
+        Assert.AreEqual(DesignSystemCompiler.GeneratedIndexDocument, service.Open(dsFolder).Manifest.Manifest!.Entry);
+        Assert.IsFalse(File.Exists(Path.Combine(dsFolder, "index.html")));
+        Assert.IsTrue(File.Exists(Path.Combine(dsFolder, "generated", "index.html")));
     }
 
     private sealed class DiagnosticTestArtifactType(Func<IReadOnlyList<ArtifactProblem>> onValidate) : CodeAlta.Plugins.Abstractions.IArtifactType

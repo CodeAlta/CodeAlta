@@ -64,13 +64,16 @@ public sealed record SlidesCompileResult(
 /// <summary>
 /// Deterministic pure-C# compiler for <c>type: "slides"</c>. Emits audience-safe per-slide HTML
 /// (<c>generated/slides/&lt;id&gt;.html</c>), <c>generated/deck.json</c>, shared Stage <c>generated/board.json</c>,
-/// standalone offline <c>index.html</c> (zero notes, zero skipped slides, zero host RPC), and <c>generated/build.json</c>.
+/// standalone offline <c>generated/index.html</c> (zero notes, zero skipped slides, zero host RPC), and <c>generated/build.json</c>.
 /// Writes ONLY changed files so a no-op compile touches zero bytes.
 /// </summary>
 public static class SlidesCompiler
 {
     /// <summary>Current compiler version recorded in <c>generated/build.json</c>.</summary>
     public const string CompilerVersion = "1.0.0";
+
+    /// <summary>Artifact-relative path of the compiled standalone offline deck document.</summary>
+    public const string GeneratedIndexDocument = "generated/index.html";
 
     private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -126,6 +129,7 @@ public static class SlidesCompiler
         var rawDsSlidesCss = ReadOptionalThemeFile(fullFolder, "inputs/theme/slides.css");
         var dsSlidesCss = rawDsSlidesCss is not null ? SlidesThemeBinding.SanitizeBoundSlidesCss(rawDsSlidesCss, diagnostics) : null;
         var slideLocalFontsCss = ArtifactFontCss.EmitFontFaces(fullFolder, assetUrlPrefix: "../../", redistributableFontsOnly);
+        var generatedIndexLocalFontsCss = ArtifactFontCss.EmitFontFaces(fullFolder, assetUrlPrefix: "../", redistributableFontsOnly);
         var indexLocalFontsCss = ArtifactFontCss.EmitFontFaces(fullFolder, assetUrlPrefix: "", redistributableFontsOnly);
         var deckFontsKey = $"{ast.Frontmatter.Fonts?.Display ?? ""}|{ast.Frontmatter.Fonts?.Body ?? ""}|{ast.Frontmatter.Fonts?.Mono ?? ""}";
         var themeHash = SlidesMarkdownParser.ComputeSha256Hex(Utf8.GetBytes($"{theme.Id}|{deckFontsKey}|{deckCss ?? ""}|{dsTokensCss ?? ""}|{dsSlidesCss ?? ""}|{indexLocalFontsCss}"));
@@ -133,6 +137,7 @@ public static class SlidesCompiler
         var compiledSlides = new List<CompiledSlideModel>(ast.Segments.Count);
         var pendingFiles = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var visibleSlideHtmlFragments = new List<(CompiledSlideModel Model, string BodyInnerHtml)>();
+        var generatedVisibleSlideHtmlFragments = new List<(CompiledSlideModel Model, string BodyInnerHtml)>();
         var totalVisible = ast.Segments.Count(static s => !s.Header.Skip);
         var visibleNumber = 0;
 
@@ -197,6 +202,8 @@ public static class SlidesCompiler
             {
                 var rootBodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, visibleNumber, totalVisible, assetPrefix: "", new RenderScope(fullFolder, seg.SlideId, seg.SourceFile, null));
                 visibleSlideHtmlFragments.Add((model, rootBodyHtml));
+                var generatedBodyHtml = RenderSlideBodyHtml(model, recipe, assignment, ast.Frontmatter.Chrome, chromeMode, visibleNumber, totalVisible, assetPrefix: "../", new RenderScope(fullFolder, seg.SlideId, seg.SourceFile, null));
+                generatedVisibleSlideHtmlFragments.Add((model, generatedBodyHtml));
             }
         }
 
@@ -219,9 +226,11 @@ public static class SlidesCompiler
         // Emit generated/board.json (shared Stage v2 manifest, honoring optional storyboard.yaml coordinates).
         pendingFiles["generated/board.json"] = BuildBoardManifestBytes(fullFolder, scene, diagnostics);
 
-        // Emit standalone offline audience index.html (strips notes, skipped slides, review, host RPC).
-        var indexHtml = BuildOfflineIndexHtml(scene, theme, visibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, indexLocalFontsCss);
-        pendingFiles["index.html"] = Utf8.GetBytes(indexHtml);
+        // Emit standalone offline audience generated/index.html (strips notes, skipped slides, review, host RPC).
+        // AudienceHtml stays root-relative for in-memory presentation shows, single-HTML export, and offline Web ZIP.
+        var indexHtml = BuildOfflineIndexHtml(scene, theme, visibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, indexLocalFontsCss, assetPrefix: "");
+        var generatedIndexHtml = BuildOfflineIndexHtml(scene, theme, generatedVisibleSlideHtmlFragments, deckCss, dsTokensCss, dsSlidesCss, generatedIndexLocalFontsCss, assetPrefix: "../");
+        pendingFiles[GeneratedIndexDocument] = Utf8.GetBytes(generatedIndexHtml);
 
         // Build deterministic 3-way SHA-256 receipt (zero timestamps).
         var inputHashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -606,7 +615,8 @@ public static class SlidesCompiler
         string? deckCss,
         string? dsTokensCss,
         string? dsSlidesCss,
-        string? localFontsCss)
+        string? localFontsCss,
+        string assetPrefix = "")
     {
         var richFeatures = default(SlidesRichFeatures);
         foreach (var slide in visibleSlides)
@@ -618,16 +628,16 @@ public static class SlidesCompiler
           .Append("  <meta charset=\"utf-8\" />\n")
           .Append("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n")
           .Append("  <title>").Append(Enc(scene.Title)).Append("</title>\n");
-        SlidesRichContent.AppendHeadAssets(sb, richFeatures, ArtifactContent.HostLibraryPrefix);
+        SlidesRichContent.AppendHeadAssets(sb, richFeatures, assetPrefix + ArtifactContent.HostLibraryPrefix);
         sb.Append("  <style>\n").Append(baseCss).Append("\n");
         if (!string.IsNullOrWhiteSpace(localFontsCss))
             sb.Append(SlideHtmlSanitizer.SanitizeStyleTagContent(localFontsCss)).Append('\n');
         if (!string.IsNullOrWhiteSpace(dsTokensCss))
-            sb.Append("@layer ds-tokens {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(RewriteCssThemeUrls(dsTokensCss, "inputs/theme/"))).Append("\n}\n");
+            sb.Append("@layer ds-tokens {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(RewriteCssThemeUrls(dsTokensCss, assetPrefix + "inputs/theme/"))).Append("\n}\n");
         if (!string.IsNullOrWhiteSpace(dsSlidesCss))
-            sb.Append("@layer ds-slides {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(RewriteCssThemeUrls(dsSlidesCss, "inputs/theme/"))).Append("\n}\n");
+            sb.Append("@layer ds-slides {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(RewriteCssThemeUrls(dsSlidesCss, assetPrefix + "inputs/theme/"))).Append("\n}\n");
         if (!string.IsNullOrWhiteSpace(deckCss))
-            sb.Append("@layer deck-theme {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(deckCss)).Append("\n}\n");
+            sb.Append("@layer deck-theme {\n").Append(SlideHtmlSanitizer.SanitizeStyleTagContent(string.IsNullOrEmpty(assetPrefix) ? deckCss : RewriteCssDeckAssetUrls(deckCss, assetPrefix))).Append("\n}\n");
 
         sb.Append($$"""
             html, body { width: 100vw; height: 100vh; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; }

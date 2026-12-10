@@ -342,6 +342,18 @@ internal sealed partial class BuiltInAltaCommandContributor
                 return AltaExitCodes.PolicyDenied;
             }
 
+            if (context.Services.Get<ArtifactService>() is { } artifactsService)
+            {
+                try
+                {
+                    await artifactsService.EnsureGeneratedAsync(target.Folder, target.Repository?.ProjectPath, context.CancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    // Best-effort compile for missing generated outputs before opening in browser.
+                }
+            }
+
             if (server is null)
             {
                 // Neither a window nor a browser here: the preview of the session is how the artifact is shown.

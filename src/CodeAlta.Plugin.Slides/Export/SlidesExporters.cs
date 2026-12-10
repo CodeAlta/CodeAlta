@@ -359,7 +359,7 @@ public sealed class SlidesPdfExporter : IArtifactExporter
             && osp.ValueKind == JsonValueKind.True;
 
         context.ReportProgress?.Invoke(new ArtifactExportProgress("Preparing slides for PDF…"));
-        var (bundled, problems, _) = SlidesHtmlBundler.BundleHtml(context.Folder, ArtifactContent.IndexDocument);
+        var (bundled, problems, _) = SlidesHtmlBundler.BundleHtml(context.Folder, SlidesCompiler.GeneratedIndexDocument);
         if (oneSlidePerBuildStep)
         {
             bundled = ExpandPdfBuildStepsHtml(bundled);

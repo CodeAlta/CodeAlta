@@ -62,10 +62,14 @@ public sealed class AcmeChecklistPlugin : PluginBase
         return JsonSerializer.Deserialize<List<ChecklistItem>>(File.ReadAllText(path, Utf8), JsonOptions) ?? [];
     }
 
+    internal const string GeneratedIndexPath = "generated/index.html";
+
     internal static void WriteItemsAndHtml(string folder, string title, IReadOnlyList<ChecklistItem> items)
     {
         File.WriteAllText(Path.Combine(folder, "items.json"), JsonSerializer.Serialize(items, JsonOptions), Utf8);
-        File.WriteAllText(Path.Combine(folder, "index.html"), RenderHtml(title, items), Utf8);
+        var indexPath = ArtifactPath.Combine(folder, GeneratedIndexPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(indexPath)!);
+        File.WriteAllText(indexPath, RenderHtml(title, items), Utf8);
     }
 
     internal static string RenderHtml(string title, IReadOnlyList<ChecklistItem> items)
@@ -118,7 +122,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
                 new ArtifactOperation
                 {
                     Name = "add-item",
-                    Description = "Adds a checklist item and recompiles index.html.",
+                    Description = "Adds a checklist item and recompiles generated/index.html.",
                     Staged = true,
                     InputSchema = """{"type":"object","properties":{"title":{"type":"string"},"done":{"type":"boolean"}},"required":["title"],"additionalProperties":false}""",
                     Handler = AddItemAsync,
@@ -126,7 +130,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
                 new ArtifactOperation
                 {
                     Name = "remove-item",
-                    Description = "Removes a checklist item by id and recompiles index.html.",
+                    Description = "Removes a checklist item by id and recompiles generated/index.html.",
                     Staged = true,
                     InputSchema = """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}""",
                     Handler = RemoveItemAsync,
@@ -142,7 +146,16 @@ public sealed class AcmeChecklistPlugin : PluginBase
                 new ChecklistItem("item-1", "Verify build & automated tests", false),
                 new ChecklistItem("item-2", "Review release notes", false),
             ]);
-            return ValueTask.FromResult(context.Manifest with { Entry = "index.html" });
+            return ValueTask.FromResult(context.Manifest with { Entry = GeneratedIndexPath });
+        }
+
+        public ValueTask<bool> EnsureGeneratedAsync(ArtifactTypeContext context, CancellationToken cancellationToken)
+        {
+            var indexPath = ArtifactPath.Combine(context.Folder, GeneratedIndexPath);
+            if (File.Exists(indexPath)) return ValueTask.FromResult(false);
+            Directory.CreateDirectory(Path.GetDirectoryName(indexPath)!);
+            File.WriteAllText(indexPath, RenderHtml(context.Manifest.Card?.Title ?? "Checklist", ReadItems(context.Folder)), Utf8);
+            return ValueTask.FromResult(true);
         }
 
         public ValueTask<IReadOnlyList<ArtifactProblem>> ValidateAsync(ArtifactTypeContext context, CancellationToken cancellationToken)
@@ -202,7 +215,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
 
             return ValueTask.FromResult(new ArtifactOperationResult
             {
-                Changed = ["items.json", "index.html"],
+                Changed = ["items.json", GeneratedIndexPath],
                 Output = JsonSerializer.SerializeToElement(new { id, count = items.Count }, JsonOptions),
                 Undo = new ArtifactUndoOperation("remove-item", JsonSerializer.SerializeToElement(new { id }, JsonOptions), $"Add '{title}'"),
             });
@@ -219,7 +232,7 @@ public sealed class AcmeChecklistPlugin : PluginBase
             WriteItemsAndHtml(context.Folder, context.Manifest.Card?.Title ?? "Checklist", items);
             return ValueTask.FromResult(new ArtifactOperationResult
             {
-                Changed = ["items.json", "index.html"],
+                Changed = ["items.json", GeneratedIndexPath],
                 Output = JsonSerializer.SerializeToElement(new { removed = id, count = items.Count }, JsonOptions),
             });
         }

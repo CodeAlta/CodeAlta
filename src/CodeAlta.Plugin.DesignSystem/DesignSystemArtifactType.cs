@@ -240,7 +240,7 @@ public sealed class DesignSystemArtifactType : IArtifactType
         new()
         {
             Name = "sync",
-            Description = "Deterministically recompiles generated/tokens.css, generated/slides.css, generated/board.json, artboards, index.html, and generated/build.json. Refuses to clobber manually edited generated files unless force is true.",
+            Description = "Deterministically recompiles generated/tokens.css, generated/slides.css, generated/board.json, artboards, generated/index.html, and generated/build.json. Refuses to clobber manually edited generated files unless force is true.",
             Staged = true,
             InputSchema = """{"type":"object","properties":{"force":{"type":"boolean"}},"additionalProperties":false}""",
             Handler = SyncAsync,
@@ -323,7 +323,28 @@ public sealed class DesignSystemArtifactType : IArtifactType
             Title = title,
             Color = accentHex,
         };
-        return new(context.Manifest with { Entry = "index.html", Card = card });
+        return new(context.Manifest with { Entry = DesignSystemCompiler.GeneratedIndexDocument, Card = card });
+    }
+
+    /// <inheritdoc />
+    public ValueTask<bool> EnsureGeneratedAsync(ArtifactTypeContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (File.Exists(ArtifactPath.Combine(context.Folder, DesignSystemCompiler.GeneratedIndexDocument))
+            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/tokens.css"))
+            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/board.json"))
+            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/build.json")))
+        {
+            return new(false);
+        }
+
+        var drift = DesignSystemCompiler.CheckDrift(context.Folder);
+        if (drift.HasManualEdits)
+            return new(false);
+
+        var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force: false);
+        return new(compiled.WrittenFiles.Count > 0);
     }
 
     /// <inheritdoc />
@@ -1177,9 +1198,23 @@ public sealed class DesignSystemArtifactType : IArtifactType
         }
 
         var compiled = DesignSystemCompiler.Compile(context.Folder, context.Manifest.Card?.Title ?? "Design System", force: true);
+        var changed = new List<string>(compiled.WrittenFiles);
+        ArtifactManifest? updatedManifest = null;
+        if (string.Equals(context.Manifest.Entry, ArtifactContent.IndexDocument, StringComparison.Ordinal))
+        {
+            updatedManifest = context.Manifest with { Entry = DesignSystemCompiler.GeneratedIndexDocument };
+            var legacyIndex = ArtifactPath.Combine(context.Folder, ArtifactContent.IndexDocument);
+            if (File.Exists(legacyIndex))
+            {
+                File.Delete(legacyIndex);
+                changed.Add(ArtifactContent.IndexDocument);
+            }
+        }
+
         return new(new ArtifactOperationResult
         {
-            Changed = compiled.WrittenFiles,
+            Manifest = updatedManifest,
+            Changed = changed,
             Output = ToElement(new JsonObject
             {
                 ["written"] = compiled.WrittenFiles.Count,

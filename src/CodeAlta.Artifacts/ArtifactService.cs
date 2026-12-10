@@ -302,6 +302,36 @@ public sealed partial class ArtifactService
         return Read(full, projectPath);
     }
 
+    /// <summary>
+    /// Ensures derived outputs (such as files under <c>generated/</c>) exist for a writable artifact when its type
+    /// compiles outputs on demand and they are absent (for example after cloning a repository that ignores <c>generated/</c>).
+    /// </summary>
+    /// <param name="folder">The folder of the artifact.</param>
+    /// <param name="projectPath">The folder of its project, which says which types of a project it may use; null for none.</param>
+    /// <param name="cancellationToken">A token to cancel the build.</param>
+    /// <returns><see langword="true"/> when generated files were written; otherwise <see langword="false"/>.</returns>
+    public async ValueTask<bool> EnsureGeneratedAsync(string folder, string? projectPath, CancellationToken cancellationToken)
+    {
+        var full = FullPath(folder);
+        using var held = await _options.Locks.AcquireAsync(full, cancellationToken).ConfigureAwait(false);
+        var artifact = Read(full, projectPath);
+        if (artifact.Manifest is not { IsWritable: true, Manifest: { } manifest }
+            || artifact.Type is not { } type
+            || manifest.TypeVersion != type.Contribution.CurrentTypeVersion)
+        {
+            return false;
+        }
+
+        // Never invoke type compilers on an unsafe tree (symlinks, escaping paths, or forbidden files).
+        var treeProblems = new List<ArtifactProblem>();
+        var paths = ArtifactArchive.ListContent(full, includeReview: true, treeProblems);
+        ArtifactArchive.CheckContent(full, paths, ArtifactArchiveLimits.Default, treeProblems);
+        if (treeProblems.Any(static p => p.IsError && UnsafeTreeErrorCodes.Contains(p.Code)))
+            return false;
+
+        return await type.Contribution.Handler.EnsureGeneratedAsync(new ArtifactTypeContext(full, Clone(manifest)), cancellationToken).ConfigureAwait(false);
+    }
+
     // Reads an artifact whose lock the caller holds.
     private ArtifactSnapshot Read(string folder, string? projectPath = null)
     {
@@ -448,6 +478,11 @@ public sealed partial class ArtifactService
         {
             CopyContent(source, target, includeReview: withReview, cancellationToken);
             WriteManifest(target, copy);
+            var copyType = copy.Type is { } copyTypeId
+                ? GetTypes(projectPath).FirstOrDefault(candidate => candidate.Contribution.Id == copyTypeId)
+                : null;
+            if (copyType is not null && copy.TypeVersion == copyType.Contribution.CurrentTypeVersion)
+                await copyType.Contribution.Handler.EnsureGeneratedAsync(new ArtifactTypeContext(target, Clone(copy)), cancellationToken).ConfigureAwait(false);
             var check = ArtifactCheck.Run(target);
             if (!check.IsValid) throw new InvalidDataException(Reasons("The copy is not an artifact", check.Problems));
         }
@@ -1549,15 +1584,26 @@ public sealed partial class ArtifactService
         string? withLibraries = null;
         try
         {
-            // An artifact that names libraries it does not carry is packed from a copy that does.
+            // An artifact that names libraries it does not carry, or lacks compiled generated outputs, is packed from a staged copy.
             var source = full;
-            if (!LeavesAsItIs(full, manifest))
+            var packType = manifest?.Type is { } packTypeId
+                ? GetTypes(null).FirstOrDefault(candidate => candidate.Contribution.Id == packTypeId)
+                : null;
+            var needsCompile = manifest is not null
+                && packType is not null
+                && manifest.TypeVersion == packType.Contribution.CurrentTypeVersion
+                && manifest.Entry is { } entryPath
+                && ArtifactPath.IsSafe(entryPath)
+                && !File.Exists(ArtifactPath.Combine(full, entryPath));
+            if (!LeavesAsItIs(full, manifest) || needsCompile)
             {
                 // Beside the staged zip, in the folder that is the user's alone: these files are not scanned yet.
                 source = withLibraries = Path.Combine(Path.GetDirectoryName(staged)!, "with-libraries");
                 Directory.CreateDirectory(source);
                 CopyContent(full, source, includeReview, cancellationToken);
                 CarryDeclaredLibraries(source, manifest, cancellationToken);
+                if (needsCompile)
+                    await packType!.Contribution.Handler.EnsureGeneratedAsync(new ArtifactTypeContext(source, Clone(manifest!)), cancellationToken).ConfigureAwait(false);
             }
 
             await using var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
@@ -1718,6 +1764,8 @@ public sealed partial class ArtifactService
             Directory.CreateDirectory(copy);
             CopyContent(full, copy, includeReview, cancellationToken);
             CarryDeclaredLibraries(copy, manifest, cancellationToken);
+            if (artifact.Type is { } exportType && manifest.TypeVersion == exportType.Contribution.CurrentTypeVersion)
+                await exportType.Contribution.Handler.EnsureGeneratedAsync(new ArtifactTypeContext(copy, Clone(manifest)), cancellationToken).ConfigureAwait(false);
             onProgress?.Invoke(new ArtifactExportProgress("Scanning files for secrets…"));
             var findings = new List<ArtifactSecretFinding>();
             foreach (var file in ArtifactArchive.ListContent(copy, includeReview, []))

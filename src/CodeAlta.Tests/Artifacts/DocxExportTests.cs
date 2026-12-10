@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text;
 using CodeAlta.Artifacts;
 using CodeAlta.Plugin.Artifacts;
+using CodeAlta.Plugin.Slides.Compile;
 using OfficeIMO.Markdown;
 
 namespace CodeAlta.Tests.Artifacts;
@@ -199,12 +200,17 @@ public sealed class DocxExportTests
     public async Task CodeAltaPresentation_ExportsToWord_WithAllSlidesVisibleAndNoSurfaceLimitCrash()
     {
         var presentationFolder = FindBundledSampleFolder("codealta-presentation");
-        var read = ArtifactService.ReadManifest(presentationFolder);
+        using var temp = TestTempDirectory.Create();
+        var workFolder = Path.Combine(temp.Path, "codealta-presentation");
+        CopyDirectory(presentationFolder, workFolder);
+        SlidesCompiler.Compile(workFolder, writeOutputs: true);
+
+        var read = ArtifactService.ReadManifest(workFolder);
         Assert.AreEqual(ArtifactManifestState.Current, read.State);
         var manifest = read.Manifest!;
 
         using var written = new MemoryStream();
-        var losses = await OfficeImoDocumentExporter.Contribution.Handler.ExportAsync(new(presentationFolder, manifest), written, CancellationToken.None);
+        var losses = await OfficeImoDocumentExporter.Contribution.Handler.ExportAsync(new(workFolder, manifest), written, CancellationToken.None);
 
         Assert.IsTrue(written.Length > 0);
         Assert.IsTrue(losses.Count <= OfficeImoDocumentExporter.MaximumLosses);
@@ -262,6 +268,19 @@ public sealed class DocxExportTests
         }
 
         throw new DirectoryNotFoundException($"Could not locate bundled sample `{sampleName}` from `{AppContext.BaseDirectory}`.");
+    }
+
+    private static void CopyDirectory(string sourceDir, string destinationDir)
+    {
+        Directory.CreateDirectory(destinationDir);
+        foreach (var file in Directory.GetFiles(sourceDir))
+            File.Copy(file, Path.Combine(destinationDir, Path.GetFileName(file)), overwrite: true);
+        foreach (var dir in Directory.GetDirectories(sourceDir))
+        {
+            var name = Path.GetFileName(dir);
+            if (string.Equals(name, "generated", StringComparison.OrdinalIgnoreCase)) continue;
+            CopyDirectory(dir, Path.Combine(destinationDir, name));
+        }
     }
 
     // The text of the body of a Word document, the images it holds, and what its body names outside itself.

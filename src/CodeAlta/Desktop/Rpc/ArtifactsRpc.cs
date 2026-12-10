@@ -336,6 +336,17 @@ internal sealed partial class ArtifactsService
             if (!File.Exists(Path.Combine(folder, ArtifactManifest.FileName)))
                 return IsPlainDocument(folder) ? await ShowDocumentAsync(folder, space, cancellationToken).ConfigureAwait(false) : new("not_found", null);
             var place = await _places!.LocateAsync(folder, cancellationToken).ConfigureAwait(false);
+            if (!place.FromOutside)
+            {
+                try
+                {
+                    await _artifacts!.InSpace(space).EnsureGeneratedAsync(place.Folder, place.Repository?.ProjectPath, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    if (LogManager.IsInitialized) LogManager.GetLogger(LogName).Warn(exception, "Could not compile missing generated artifact outputs before opening.");
+                }
+            }
             // The stamp of the files first, then what the artifact is trusted with: a change of either after this is
             // one the view did not show, and the next stamp says so. The trust is read a moment before the view is
             // there to be closed: when it changed in between (given, or taken back, which closes the views of the

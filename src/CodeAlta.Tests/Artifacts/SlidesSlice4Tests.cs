@@ -261,7 +261,7 @@ public sealed class SlidesSlice4Tests
         Assert.AreEqual(0, bundleProblems.Count);
 
         // 4. PDF step expansion splits 2-step slide into 3 pages (0, 1, 2).
-        var (idxBytes, _, _) = SlidesHtmlBundler.BundleHtml(folder, "index.html");
+        var (idxBytes, _, _) = SlidesHtmlBundler.BundleHtml(folder, SlidesCompiler.GeneratedIndexDocument);
         var expandedPdfHtml = Encoding.UTF8.GetString(SlidesPdfExporter.ExpandPdfBuildStepsHtml(idxBytes));
         var slideCountInPdf = System.Text.RegularExpressions.Regex.Matches(expandedPdfHtml, "class=\"deck-slide\"").Count;
         Assert.AreEqual(3, slideCountInPdf, "Expected 3 expanded PDF pages for steps 0..2.");

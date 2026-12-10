@@ -90,7 +90,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
         new() { Name = "merge-deck", Description = "Inlines all included `slides/*.md` files back into `deck.md`.", Staged = true, Handler = MergeDeckAsync },
         new() { Name = "set-notes", Description = "Updates or clears the top-level `::: notes` speaker notes block of a slide.", Staged = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"markdown":{"type":"string"}},"required":["slideId","markdown"],"additionalProperties":false}""", Handler = SetNotesAsync },
         new() { Name = "update-master", Description = "Updates deck frontmatter title, theme, chrome (`header`, `footer`, `logo`, `number`), defaults (`layout`, `transition`, `mode`), or deck fonts (`fontDisplay`, `fontBody`, `fontMono`).", Staged = true, InputSchema = """{"type":"object","properties":{"title":{"type":"string"},"theme":{"type":"string"},"header":{"type":["string","null"]},"footer":{"type":["string","null"]},"logo":{"type":["string","null"]},"number":{"type":"boolean"},"defaultLayout":{"type":"string"},"defaultTransition":{"type":"string"},"defaultMode":{"type":"string"},"fontDisplay":{"type":["string","null"]},"fontBody":{"type":["string","null"]},"fontMono":{"type":["string","null"]}},"additionalProperties":false}""", Handler = UpdateMasterAsync },
-        new() { Name = "sync", Description = "Recompiles `deck.md` and included slides into `generated/` and `index.html`.", Staged = true, Handler = SyncAsync },
+        new() { Name = "sync", Description = "Recompiles `deck.md` and included slides into `generated/`.", Staged = true, Handler = SyncAsync },
         // Slice 2 direct content, geometry, style, custom layout, and atomic batch operations.
         new() { Name = "replace-text", Description = "Replaces a node's inner Markdown text span after verifying `beforeHash` and optional `structuralGuard`.", Staged = true, HotApply = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"nodeId":{"type":"string"},"beforeHash":{"type":"string"},"structuralGuard":{"type":["string","null"]},"markdown":{"type":"string"},"text":{"type":"string"}},"required":["slideId","nodeId","beforeHash"],"additionalProperties":false}""", Handler = ReplaceTextAsync },
         new() { Name = "set-cell", Description = "Replaces a single pipe-table cell's Markdown text after verifying `beforeHash`.", Staged = true, HotApply = true, InputSchema = """{"type":"object","properties":{"slideId":{"type":"string"},"tableId":{"type":"string"},"row":{"type":"integer","minimum":0},"column":{"type":"integer","minimum":0},"beforeHash":{"type":"string"},"structuralGuard":{"type":["string","null"]},"markdown":{"type":"string"},"text":{"type":"string"}},"required":["slideId","tableId","row","column","beforeHash"],"additionalProperties":false}""", Handler = SetCellAsync },
@@ -148,7 +148,7 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
 
         var updatedManifest = context.Manifest with
         {
-            Entry = ArtifactContent.IndexDocument,
+            Entry = SlidesCompiler.GeneratedIndexDocument,
             Card = (context.Manifest.Card ?? new ArtifactCard { Title = title }) with
             {
                 Title = context.Manifest.Card?.Title ?? title,
@@ -156,6 +156,22 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
             },
         };
         return new(updatedManifest);
+    }
+
+    /// <inheritdoc />
+    public ValueTask<bool> EnsureGeneratedAsync(ArtifactTypeContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (File.Exists(ArtifactPath.Combine(context.Folder, SlidesCompiler.GeneratedIndexDocument))
+            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/board.json"))
+            && File.Exists(ArtifactPath.Combine(context.Folder, "generated/build.json")))
+        {
+            return new(false);
+        }
+
+        var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
+        return new(compiled.WrittenFiles.Count > 0);
     }
 
     /// <inheritdoc />
@@ -1019,7 +1035,21 @@ public sealed partial class SlidesArtifactType : IArtifactType, IArtifactDocumen
     private static ValueTask<ArtifactOperationResult> SyncAsync(ArtifactOperationContext context, CancellationToken ct)
     {
         var compiled = SlidesCompiler.Compile(context.Folder, writeOutputs: true);
-        return new(new ArtifactOperationResult { Changed = compiled.WrittenFiles, Diagnostics = compiled.Diagnostics });
+        var changed = new List<string>(compiled.WrittenFiles);
+        ArtifactManifest? updatedManifest = null;
+        if (!SlidesCompiler.HasFatalCompileError(compiled.Diagnostics)
+            && string.Equals(context.Manifest.Entry, ArtifactContent.IndexDocument, StringComparison.Ordinal))
+        {
+            updatedManifest = context.Manifest with { Entry = SlidesCompiler.GeneratedIndexDocument };
+            var legacyIndex = ArtifactPath.Combine(context.Folder, ArtifactContent.IndexDocument);
+            if (File.Exists(legacyIndex))
+            {
+                File.Delete(legacyIndex);
+                changed.Add(ArtifactContent.IndexDocument);
+            }
+        }
+
+        return new(new ArtifactOperationResult { Manifest = updatedManifest, Changed = changed, Diagnostics = compiled.Diagnostics });
     }
 
     private static string WriteUpdatedSlideHeader(string folder, SlideDocumentAst ast, SlideSegmentAst seg, SlideHeaderAttrs attrs)

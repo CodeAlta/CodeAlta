@@ -131,7 +131,7 @@ public static partial class DesignSystemCompiler
         (function() {
           function mountShadowRecipes() {
             var cssLink = document.querySelector('link[data-ds-tokens]');
-            var tokensHref = cssLink ? cssLink.getAttribute('href') : 'generated/tokens.css';
+            var tokensHref = cssLink ? cssLink.getAttribute('href') : 'tokens.css';
             document.querySelectorAll('[data-ds-shadow-recipe]').forEach(function(host) {
               if (host.shadowRoot) return;
               var shadow = host.attachShadow({ mode: 'open' });
@@ -305,7 +305,7 @@ public static partial class DesignSystemCompiler
         bool isEmpty)
     {
         if (isEmpty)
-            return EmitBoardShell(title, RenderWelcomeSection(title), "generated/tokens.css", "generated/slides.css", forcedMode: null);
+            return EmitBoardShell(title, RenderWelcomeSection(title), "tokens.css", "slides.css", forcedMode: null);
 
         var proseMd = docs.FirstOrDefault(static d => d.IsOverview)?.Markdown ?? string.Empty;
         var customDocs = docs.Where(static d => !d.IsOverview).ToArray();
@@ -353,7 +353,7 @@ public static partial class DesignSystemCompiler
         sb.Append("<section class=\"ds-section-view\" data-ds-view=\"spacing\">").Append(RenderSpacingElevationSection(model)).Append("</section>");
         sb.Append("<section class=\"ds-section-view\" data-ds-view=\"components\">").Append(RenderComponentsSection(components, null)).Append(RenderDeckMastersSection(title, model, deck)).Append("</section>");
         if (assets.Assets.Count > 0)
-            sb.Append("<section class=\"ds-section-view\" data-ds-view=\"assets\">").Append(RenderAssetsSection(assets, "")).Append("</section>");
+            sb.Append("<section class=\"ds-section-view\" data-ds-view=\"assets\">").Append(RenderAssetsSection(assets, "../")).Append("</section>");
         sb.Append("<section class=\"ds-section-view\" data-ds-view=\"matrix\">").Append(RenderTokenMatrixSection(model)).Append("</section>");
         sb.Append("<section class=\"ds-section-view\" data-ds-view=\"guidelines\">").Append(RenderGuidelinesSection(proseMd, decisions, audit));
         foreach (var doc in customDocs) sb.Append(RenderDocSection(doc));
@@ -389,7 +389,7 @@ public static partial class DesignSystemCompiler
             </script>
             """);
 
-        return EmitBoardShell(title, sb.ToString(), "generated/tokens.css", "generated/slides.css", forcedMode: model.DefaultMode);
+        return EmitBoardShell(title, sb.ToString(), "tokens.css", "slides.css", forcedMode: model.DefaultMode);
     }
 
     private static string RenderOverviewSection(string title, DesignSystemResolvedModel model, DesignSystemAuditReport audit, DesignSystemDeckPatterns deck, int docCount, int componentCount, int assetCount)

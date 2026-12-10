@@ -199,9 +199,11 @@ public sealed class SlidesPluginTests
 
             await svc.RunOperationAsync(folder, "sync", null, null, null, CancellationToken.None);
 
-            // Verify generated/slides/s1.html and index.html contain zero notes and zero skipped slide content.
+            // Verify generated/slides/s1.html and generated/index.html contain zero notes and zero skipped slide content.
             var s1Html = File.ReadAllText(Path.Combine(folder, "generated", "slides", "s1.html"), Encoding.UTF8);
-            var indexHtml = File.ReadAllText(Path.Combine(folder, "index.html"), Encoding.UTF8);
+            var indexHtml = File.ReadAllText(Path.Combine(folder, "generated", "index.html"), Encoding.UTF8);
+            Assert.IsFalse(File.Exists(Path.Combine(folder, "index.html")));
+            StringAssert.Contains(indexHtml, "src=\"../assets/pixel.png\"");
             Assert.IsFalse(s1Html.Contains(NotesSentinel, StringComparison.Ordinal));
             Assert.IsFalse(indexHtml.Contains(NotesSentinel, StringComparison.Ordinal));
             Assert.IsFalse(indexHtml.Contains(SkippedSentinel, StringComparison.Ordinal));
@@ -291,7 +293,7 @@ public sealed class SlidesPluginTests
 
             // Verify </style> breakout and <script> and remote @import are neutralized in compiled HTML.
             var firstHtml = File.ReadAllText(Path.Combine(folder, "generated", "slides", "first.html"), Encoding.UTF8);
-            var indexHtml = File.ReadAllText(Path.Combine(folder, "index.html"), Encoding.UTF8);
+            var indexHtml = File.ReadAllText(Path.Combine(folder, "generated", "index.html"), Encoding.UTF8);
             Assert.IsFalse(firstHtml.Contains("<script>window.__xss=1</script>", StringComparison.OrdinalIgnoreCase));
             Assert.IsFalse(indexHtml.Contains("<script>window.__xss=1</script>", StringComparison.OrdinalIgnoreCase));
             Assert.IsFalse(firstHtml.Contains("evil.example", StringComparison.OrdinalIgnoreCase));
@@ -403,8 +405,8 @@ public sealed class SlidesPluginTests
             StringAssert.Contains(slideHtml, "url(\"../../assets/fonts/fraunces-400.woff2\") format(\"woff2\")");
             StringAssert.Contains(slideHtml, "--slide-font-display: \"Fraunces\", Georgia, serif;");
 
-            var indexHtml = File.ReadAllText(Path.Combine(folder, "index.html"), Encoding.UTF8);
-            StringAssert.Contains(indexHtml, "url(\"assets/fonts/fraunces-400.woff2\") format(\"woff2\")");
+            var indexHtml = File.ReadAllText(Path.Combine(folder, "generated", "index.html"), Encoding.UTF8);
+            StringAssert.Contains(indexHtml, "url(\"../assets/fonts/fraunces-400.woff2\") format(\"woff2\")");
 
             // Offline single-HTML export inlines the bundled .woff2 as a base64 data URI!
             var offlineHtmlPath = Path.Combine(root.FullName, "deck-offline.html");
@@ -489,6 +491,54 @@ public sealed class SlidesPluginTests
             Assert.AreEqual("'Newsreader', Georgia, serif", effDisplay);
             Assert.AreEqual("'IBM Plex Sans', sans-serif", effBody);
             Assert.AreEqual("'Fira Code', monospace", effMono);
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); } catch (IOException) { }
+        }
+    }
+
+    [TestMethod]
+    public async Task GeneratedIndex_EnsureGenerated_Remix_Pack_AndLegacySyncMigration_WorkEndToEnd()
+    {
+        var root = Directory.CreateTempSubdirectory("codealta-slides-gen-");
+        try
+        {
+            var svc = CreateService();
+            var folder = Path.Combine(root.FullName, "gen-deck");
+            var created = await svc.CreateAsync(new() { Folder = folder, Type = SlidesArtifactType.TypeId, Title = "Generated Deck" }, CancellationToken.None);
+            Assert.AreEqual(SlidesCompiler.GeneratedIndexDocument, created.Manifest.Manifest!.Entry);
+            Assert.IsTrue(File.Exists(Path.Combine(folder, "generated", "index.html")));
+            Assert.IsFalse(File.Exists(Path.Combine(folder, "index.html")));
+
+            // Simulate a source-only git checkout with generated/ absent.
+            Directory.Delete(Path.Combine(folder, "generated"), recursive: true);
+            Assert.IsFalse(Directory.Exists(Path.Combine(folder, "generated")));
+
+            // Pack and Remix succeed from a source-only folder.
+            var packedZip = Path.Combine(root.FullName, "gen-deck.alta-artifact.zip");
+            await svc.PackAsync(folder, packedZip, false, null, CancellationToken.None);
+            Assert.IsTrue(File.Exists(packedZip));
+            Assert.IsFalse(Directory.Exists(Path.Combine(folder, "generated")), "PackAsync must not mutate the source folder.");
+
+            var remixedFolder = Path.Combine(root.FullName, "gen-deck-remix");
+            var remixed = await svc.RemixAsync(folder, remixedFolder, "Remixed Deck", null, false, CancellationToken.None);
+            Assert.IsTrue(File.Exists(Path.Combine(remixedFolder, "generated", "index.html")));
+            Assert.AreEqual(SlidesCompiler.GeneratedIndexDocument, remixed.Manifest.Manifest!.Entry);
+
+            // EnsureGeneratedAsync compiles missing generated/ on demand.
+            Assert.IsTrue(await svc.EnsureGeneratedAsync(folder, null, CancellationToken.None));
+            Assert.IsTrue(File.Exists(Path.Combine(folder, "generated", "index.html")));
+            Assert.IsFalse(await svc.EnsureGeneratedAsync(folder, null, CancellationToken.None));
+
+            // Legacy sync migration updates entry="index.html" to generated/index.html and removes root index.html.
+            var manifestPath = Path.Combine(folder, ArtifactManifest.FileName);
+            File.WriteAllText(manifestPath, File.ReadAllText(manifestPath).Replace(SlidesCompiler.GeneratedIndexDocument, "index.html", StringComparison.Ordinal));
+            File.WriteAllText(Path.Combine(folder, "index.html"), "<html>legacy</html>");
+            await svc.RunOperationAsync(folder, "sync", null, null, null, CancellationToken.None);
+            Assert.AreEqual(SlidesCompiler.GeneratedIndexDocument, svc.Open(folder).Manifest.Manifest!.Entry);
+            Assert.IsFalse(File.Exists(Path.Combine(folder, "index.html")));
+            Assert.IsTrue(File.Exists(Path.Combine(folder, "generated", "index.html")));
         }
         finally
         {

@@ -328,6 +328,16 @@ public interface IArtifactType
     /// <param name="context">The staged copy of the artifact and its updated manifest.</param>
     /// <param name="cancellationToken">A token to cancel the hook.</param>
     ValueTask OnInputsChangedAsync(ArtifactTypeContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+
+    /// <summary>
+    /// Ensures derived outputs (such as files under <c>generated/</c>) exist for an artifact folder when they are missing
+    /// (for example after cloning a git repository that ignores <c>generated/</c>). Implementations should leave existing
+    /// generated outputs untouched when already present, and return <see langword="true"/> when files were written.
+    /// </summary>
+    /// <param name="context">The artifact folder and manifest.</param>
+    /// <param name="cancellationToken">A token to cancel the build.</param>
+    /// <returns><see langword="true"/> when generated files were written; otherwise <see langword="false"/>.</returns>
+    ValueTask<bool> EnsureGeneratedAsync(ArtifactTypeContext context, CancellationToken cancellationToken) => new(false);
 }
 
 /// <summary>An artifact, as a member of its type receives it.</summary>

@@ -102,7 +102,7 @@ public sealed class SlidesPolishTests
 
             // One line ending whatever the checkout of the sources, so the same deck compiles to the same bytes everywhere.
             Assert.IsFalse(html.Contains('\r'));
-            Assert.IsFalse(File.ReadAllText(Path.Combine(folder, "index.html"), Utf8).Contains('\r'));
+            Assert.IsFalse(File.ReadAllText(Path.Combine(folder, "generated", "index.html"), Utf8).Contains('\r'));
         }
         finally
         {
