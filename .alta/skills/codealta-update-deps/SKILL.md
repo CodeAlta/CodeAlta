@@ -24,12 +24,13 @@ CodeAlta pins dependencies across several coupled surfaces (.NET NuGet, native s
 
 ## 1. .NET NuGet Packages (`src/Directory.Packages.props`)
 
-1. **Audit outdated packages**:
+1. **Audit outdated and vulnerable packages**:
    ```sh
    dotnet list src package --outdated
    dotnet list src package --outdated --include-prerelease
+   dotnet list src package --include-transitive --vulnerable
    ```
-   Check for any stray `VersionOverride="..."` in `src/**/*.csproj` that should be aligned with central package management.
+   Check for any stray `VersionOverride="..."` in `src/**/*.csproj` that should be aligned with central package management. If a transitive package triggers `NU1903` (warning-as-error vulnerability in CI) and its parent has no fix yet, add a central `<PackageVersion>` in `src/Directory.Packages.props` and a direct `<PackageReference>` (with a comment citing the GHSA) on the project that pulls it in (`CentralPackageTransitivePinningEnabled` is `false`).
 2. **Update `src/Directory.Packages.props`** to the latest compatible versions, checking every coupled runtime below before finalizing:
 
 ### Coupled .NET Runtimes & Known Gotchas
