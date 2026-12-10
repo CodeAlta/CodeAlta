@@ -57,8 +57,8 @@ Every edit is written back to the Markdown, and can be undone, also deleting or 
 - **Ask AI** opens a session beside the deck that knows which slide and block you look at.
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-slides-agent.webp" alt="CodeAlta Desktop Artifact Mode with an AI session on the left analyzing slide 3 and the warm archival paper quarterly revenue chart slide on the right." loading="lazy">
-  <figcaption class="small text-secondary mt-2">Edit with AI (Artifact Mode) opens an agent session beside the deck with live slide context, ready to review figures, adjust layouts, or refine charts directly in Markdown.</figcaption>
+  <img src="{{site.basepath}}/img/alta-desktop-slides-agent.webp" alt="A session on the left that turned the revenue chart of slide 3 into a line chart and replaced its last bullet, and the changed slide of the quarterly review in Focus on the right." loading="lazy">
+  <figcaption class="small text-secondary mt-2">A session beside the deck: asked for a line chart and a new bullet on slide 3, it changed the Markdown, checked the deck and showed the slide.</figcaption>
 </figure>
 
 A picture or a video whose file is not yet in the deck shows as a labelled placeholder, and the deck check lists it: put the file under `assets/` and correct the path in the **Elements** tab.

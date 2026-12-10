@@ -20,6 +20,11 @@ In CodeAlta Desktop:
 
 The catalog also lists the artifacts of a project, or of all of them. Find one by its words, narrow the list by type, by where it came from (a project, or outside), by the store that keeps it and by space, and select a row to open it.
 
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-artifacts-catalog.webp" alt="The Artifacts tab of CodeAlta Desktop with the Page, Design System and Slides cards for making a new artifact, above thumbnails of two pages, two slide decks and a design system" loading="lazy">
+  <figcaption class="small text-secondary mt-2">The Artifacts tab: a card per type to make a new artifact, then the artifacts of every project.</figcaption>
+</figure>
+
 In the Explorer, an artifact is listed under its project like any [sub-project](../monorepos.md), with its sessions, and drawn with the icon and the color of its card, or of its type. The button on its row shows its page. Selecting the artifact, or opening one of its sessions, shows the page beside the prompt or the session, unless a tab already shows it; the artifact button above the prompt shows it again.
 
 ## Read it in its tab
@@ -44,6 +49,11 @@ Choose **Comment this artifact** to open the comments beside the page. While the
 - **Whole artifact** comments the artifact as a whole.
 - Answer a thread, or resolve it when you agree with the result.
 - **Send the open comments to this session** gives the open threads to a session of the project.
+
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-artifact-comments.webp" alt="A page artifact open beside its session, with numbered dashed pins on the page, and the comments with a thread the agent answered and marked addressed, an open thread and an area comment with its picture" loading="lazy">
+  <figcaption class="small text-secondary mt-2">Comments on a page: the agent answered one thread and marked it addressed; the others wait, one of them with the picture of the area it is about.</figcaption>
+</figure>
 
 The agent does what a thread asks, replies with what it did and marks the thread addressed. Only you resolve it. The comments are files of the artifact (`review/`), with their pictures, so the next person and the next session read them too. They leave with an export only when you ask for it: a picture shows what the page showed, and is not searched for secrets.
 

@@ -9,7 +9,7 @@ A design system artifact is a reusable visual language kept as a folder of your 
 CodeAlta compiles the canonical files into a multi-page spatial studio (`Board`, `Focus`, and `Grid` views), checks every foreground/background pair against WCAG 2.2 AA contrast thresholds, and projects pinned snapshots into pages or other consumer artifacts on demand.
 
 <figure class="alta-figure my-4">
-  <img src="{{site.basepath}}/img/alta-desktop-design-system-board.webp" alt="CodeAlta Desktop showing a Design System artifact in Board View with four light foundation artboards on a pan and zoom canvas, the Pages rail on the left, and the Blueprint Inspector on the right" loading="lazy">
+  <img src="{{site.basepath}}/img/alta-desktop-design-system-board.webp" alt="CodeAlta Desktop showing a Design System artifact in Board View with seven Foundations artboards on a pan and zoom canvas, the Pages rail on the left, and the Blueprint Inspector on the right" loading="lazy">
   <figcaption class="small text-secondary mt-2">Board View shows the Foundations artboards on a pan-and-zoom canvas beside the Pages rail and the Blueprint Inspector.</figcaption>
 </figure>
 
@@ -61,7 +61,7 @@ Every design system runs an automated accessibility check on every edit:
 Consumer artifact types declare typed input slots (for example, `page` declares an optional `theme` slot and an optional `partner` co-brand slot). Design systems are strictly optional for pages—leave the slot at **None (use neutral defaults)** when you do not need one.
 
 <figure class="alta-figure my-4" style="max-width: 32rem;">
-  <img src="{{site.basepath}}/img/alta-desktop-design-system-new-page.webp" alt="The New Page dialog showing the optional Design system slot with a live five-swatch preview and Meridian Labs Design System selected" loading="lazy">
+  <img src="{{site.basepath}}/img/alta-desktop-design-system-new-page.webp" alt="The New Page dialog showing the optional Design system slot with a live swatch preview and the Meridian Design System selected" loading="lazy">
   <figcaption class="small text-secondary mt-2">Binding a design system when creating a Page is optional and shows a live swatch preview of the selected system.</figcaption>
 </figure>
 

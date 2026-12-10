@@ -271,6 +271,11 @@ Google Antigravity runs as an [ACP agent](acp-agents.md) through Google's Antigr
 4. Choose **Test selected provider**. Once ready, the **Account** card shows all four capability tags (**System prompt**, **CodeAlta tools**, **Images**, **Resume**) and the **Usage** card reports your 5-hour and weekly limits for Gemini models and for Claude and GPT models.
 5. Start a session with **Google Antigravity** and pick its model and reasoning effort below the prompt, as with any other provider.
 
+<figure class="alta-figure my-4">
+  <img src="{{site.basepath}}/img/alta-desktop-antigravity-session.webp" alt="A session of CodeAlta Desktop on Google Antigravity with Gemini 4 Hydrogen, showing its tool calls, a thought and its answer about how Markdig parses emphasis" loading="lazy">
+  <figcaption class="small text-secondary mt-2">A Google Antigravity session: the tool calls of the agent, the thoughts of the model and its answer.</figcaption>
+</figure>
+
 <figure class="alta-figure my-4" style="max-width: 40rem;">
   <img src="{{site.basepath}}/img/alta-desktop-antigravity-provider.webp" alt="The Google Antigravity provider form in Settings > Providers showing Ready status, Account card with Sign in and the agy acp command, all four capability tags (System prompt, CodeAlta tools, Images, Resume), Usage meters for Gemini and Claude/GPT 5-hour and weekly limits, and Default model" loading="lazy">
   <figcaption class="small text-secondary mt-2">Google Antigravity configured and ready: sign-in, capability tags, and live 5-hour and weekly subscription usage meters.</figcaption>
