@@ -11,6 +11,10 @@ name = "Tests (failure-only summary)"
 # VSTest's last logger wins over the bare GitHubActions logger added by dotnet-releaser.
 # Keep totals and failure details, without thousands of passed/skipped entries (GitHub's 1 MiB limit).
 args = ["--logger", "GitHubActions;summary-include-passed=false;summary-include-skipped=false"]
+[coverage]
+# Coverlet rewrites the IL of the methods .NET 11 compiles with runtime async, and the JIT rejects some of them
+# (InvalidProgramException in FleetBudgetGate, 5.0.0): the release runs the tests as CI does, without coverage.
+enable = false
 [github]
 user = "CodeAlta"
 repo = "CodeAlta"
