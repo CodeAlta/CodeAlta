@@ -682,6 +682,7 @@ internal sealed record BootClosing(string? Step, int Seconds, bool CanForceExit)
 [JsonSerializable(typeof(FleetPolicySignRequest))]
 [JsonSerializable(typeof(FleetAccessInviteRequest))]
 [JsonSerializable(typeof(FleetAccessRoleRequest))]
+[JsonSerializable(typeof(FleetAccessRenameRequest))]
 [JsonSerializable(typeof(FleetAccessDeprovisionRequest))]
 [JsonSerializable(typeof(FleetAccessNameRequest))]
 [JsonSerializable(typeof(FleetAccessTeamRequest))]

@@ -273,7 +273,7 @@ The management plane, and the whole surface of the console ([console](console.md
   delivery stands, the version as signed), `PUT /api/v1/automations/{id}` (a version or a removal a controller device of
   the machine's owner signed, sealed, never in clear; never replaced by one that is not newer), `DELETE
   .../{id}?machine=` (forgets a removal the machine acknowledged), `POST .../{id}/run` (a signed run by hand, passed to the machine online), `POST .../{id}/runs/{runId}/takeover` (a signed take-over of a run that waits), `GET .../{id}/runs`. A run reported `waiting` (with `approvers = "oncall"` when its automation asks the person on call of its team, and `onCall`, the emails and names its on-call tool gave the machine, which the server matches only among the people who answer its approvals) is told to the people who answer its approvals (its owner, the members of the team that owns it, those granted `automation.approve` on it) once, as a notification of kind `approval`.
-- **Access**: `GET /api/v1/access/self`, `people` (`POST` invites, `PUT .../{id}/role`, `POST .../{id}/deprovision`),
+- **Access**: `GET /api/v1/access/self`, `people` (`POST` invites, `PATCH .../{id}` renames, `PUT .../{id}/role`, `POST .../{id}/deprovision`; no two active people share a name, whatever its case),
   `teams` (and `.../{id}/members/{personId}`, `PUT`/`DELETE .../{id}/oncall` for the rotation of who is on call), `service-identities`, `grants` (`POST .../{id}/keys` once a device of the
   owner of sealed content wrapped its keys), `owners` (`POST .../{kind}/{id}/resume`), `transfers` (`.../accept`,
   `decline`, `cancel`), `access/review`, `access/proposals` (changes agents propose), and the signed access document:

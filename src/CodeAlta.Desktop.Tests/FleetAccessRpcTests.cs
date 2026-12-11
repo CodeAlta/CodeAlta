@@ -61,6 +61,14 @@ public sealed class FleetAccessRpcTests
             Assert.AreEqual("ok", approved.Status, approved.Message);
             var beaId = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Bea").Id;
 
+            // Names tell people apart: a second Bea is refused, and Bea is renamed.
+            var twice = await service.InvitePersonAsync(new FleetAccessInviteRequest(epoch, linkId, "bea", null), token);
+            Assert.AreEqual("access.conflict", twice.Status, twice.Message);
+            Assert.AreEqual("ok", (await service.RenamePersonAsync(new FleetAccessRenameRequest(epoch, linkId, beaId, "Beatrice"), token)).Status);
+            Assert.AreEqual("access.conflict", (await service.RenamePersonAsync(new FleetAccessRenameRequest(epoch, linkId, beaId, "alex"), token)).Status);
+            Assert.AreEqual("Beatrice", (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Id == beaId).Name);
+            Assert.AreEqual("ok", (await service.RenamePersonAsync(new FleetAccessRenameRequest(epoch, linkId, beaId, "Bea"), token)).Status);
+
             Assert.AreEqual("ok", (await service.CreateTeamAsync(new FleetAccessNameRequest(epoch, linkId, "Infra"), token)).Status);
             var team = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).Teams.Single();
             Assert.IsTrue(team.CanManage);

@@ -38,6 +38,23 @@ public sealed partial class FleetServerClient
         return SendAsync(HttpMethod.Post, "api/v1/people", Body(request, AccessJson.InvitePersonRequest), AccessJson.InvitationDto, cancellationToken);
     }
 
+    /// <summary>Renames a person.</summary>
+    /// <param name="personId">The person.</param>
+    /// <param name="request">What changes.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The person.</returns>
+    /// <exception cref="ArgumentException"><paramref name="personId"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
+    /// <exception cref="FleetServerException">The server refused it.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<PersonAccessDto> UpdatePersonAsync(string personId, UpdatePersonRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(personId);
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync(HttpMethod.Patch, $"api/v1/people/{Uri.EscapeDataString(personId)}", Body(request, AccessJson.UpdatePersonRequest), AccessJson.PersonAccessDto,
+            cancellationToken);
+    }
+
     /// <summary>Changes a person's role.</summary>
     /// <param name="personId">The person.</param>
     /// <param name="role">The new role.</param>

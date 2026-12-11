@@ -8,11 +8,11 @@ A [CodeAlta Server](server.md) knows the people of your household or company, wh
 
 At home, the page shows your people and your machines: everything is yours, and the people you invite see what you share with them. Teams, grants and service identities appear when your organization uses them, or with **Show teams, grants and service identities**.
 
-The people are a table: narrow it with **Filter** and the **Role**, **Team** and **Status** menus, change a role in its cell, and click a row for their teams.
+The people are a table: narrow it with **Filter** and the **Role**, **Team** and **Status** menus, change a role in its cell, and click a row for their teams. The pencil at the end of a row renames the person; whoever may change their role may rename them.
 
 ## Invite a person
 
-1. Click **Invite a person…**, give their name and a role (**Member** by default), and click **Invite**.
+1. Click **Invite a person…**, give their name and a role (**Member** by default), and click **Invite**. A name another person of the organization already has is refused, whatever its case; the name of someone removed is free again.
 2. Give them the code and the address of the server, each with **Copy**. The code works once, for three days.
 3. On their computer, they open **Settings** > **Fleet** > **Server**, click **Join an organization…**, give the address and choose **Use an enrollment code instead**.
 4. Their computer shows six words. Approve it on yours when it shows the same words (see [what waits for you](server.md#add-machines-and-computers)).

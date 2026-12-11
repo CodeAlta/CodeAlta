@@ -61,6 +61,23 @@ public sealed partial class SqliteCoordinatorStore : IAccessStore
     }
 
     /// <inheritdoc />
+    public ValueTask<bool> RenamePersonAsync(string organizationId, string personId, string displayName, AuditEntry audit, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(organizationId);
+        ArgumentException.ThrowIfNullOrEmpty(personId);
+        ArgumentException.ThrowIfNullOrEmpty(displayName);
+        ArgumentNullException.ThrowIfNull(audit);
+        return WriteAsync((connection, transaction) =>
+        {
+            if (Execute(connection, transaction, "UPDATE people SET display_name = $name WHERE id = $id AND organization_id = $org",
+                    ("$name", displayName), ("$id", personId), ("$org", organizationId)) == 0)
+                return false;
+            AppendAudit(connection, transaction, audit);
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc />
     public ValueTask<RoleChangeOutcome> SetPersonRoleAsync(string organizationId, string personId, string role, AuditEntry audit, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(organizationId);

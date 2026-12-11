@@ -41,6 +41,17 @@ test("at home the page shows people and machines, invites a person with a code, 
       "the person invited is listed without a reload");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('[data-person=Dana] .fleet-secret-tags .bp6-tag')].map(tag => tag.textContent)`), ["Invited"]);
 
+    // A person is renamed at the end of their row; the owner's own row has no such button.
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Alex] button[aria-label="Rename Alex"]')`), null);
+    await page.evaluate(`document.querySelector('[data-person=Bea] button[aria-label="Rename Bea"]').click()`);
+    await page.until(`document.querySelector('.fleet-access-rename input')?.value === 'Bea'`, "the rename form");
+    await page.evaluate(type(".fleet-access-rename input", "Beatrice"));
+    await page.shot("fleet-access-rename");
+    await page.clickText(".fleet-access-rename .bp6-button", "Rename");
+    await page.until(`window.fleetAccessFixture.calls.length === 2`, "renamed");
+    assert.deepEqual((await page.evaluate(calls) as unknown[])[1], { rename: { personId: "bea", name: "Beatrice" } });
+    await page.until(`!document.querySelector('.fleet-access-rename')`, "the form closes");
+
     await page.evaluate(`[...document.querySelectorAll('.fleet-access-footer label')].find(label => label.textContent.includes('Show teams')).click()`);
     await page.until(`[...document.querySelectorAll('h2')].some(title => title.textContent === 'Teams')`, "the teams under Advanced");
     assert.deepEqual(page.problems, []);

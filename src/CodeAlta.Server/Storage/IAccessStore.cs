@@ -196,6 +196,15 @@ public interface IAccessStore
     /// <returns>A task that completes once written.</returns>
     ValueTask AddPersonAsync(PersonRecord person, EnrollmentTokenRecord invitation, AuditEntry audit, CancellationToken cancellationToken = default);
 
+    /// <summary>Renames a person.</summary>
+    /// <param name="organizationId">The organization.</param>
+    /// <param name="personId">The person.</param>
+    /// <param name="displayName">The new name.</param>
+    /// <param name="audit">The audit record.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>Whether the person exists in the organization.</returns>
+    ValueTask<bool> RenamePersonAsync(string organizationId, string personId, string displayName, AuditEntry audit, CancellationToken cancellationToken = default);
+
     /// <summary>Changes a person's role; never leaves the organization without an active owner.</summary>
     /// <param name="organizationId">The organization.</param>
     /// <param name="personId">The person.</param>

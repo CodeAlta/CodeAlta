@@ -17,7 +17,7 @@ import { assignableRoles, attention, attentionCount, canManagePerson, grantCapab
   proposalDetail, providerId, providerTypes, roleHints, roleLabels } from "./access";
 import { formatLocale } from "../../localization";
 
-export type FleetAccessApi = Pick<typeof fleetServer, "status" | "access" | "invitePerson" | "setPersonRole" | "deprovisionPerson" | "createTeam" | "updateTeam" | "dissolveTeam"
+export type FleetAccessApi = Pick<typeof fleetServer, "status" | "access" | "invitePerson" | "renamePerson" | "setPersonRole" | "deprovisionPerson" | "createTeam" | "updateTeam" | "dissolveTeam"
   | "setTeamMember" | "createGrant" | "revokeGrant" | "confirmGrantKeys" | "offerTransfer" | "decideTransfer" | "resumeResource" | "createServiceIdentity" | "enableServiceIdentity"
   | "decideProposal" | "prepareAccessDocument" | "signAccessDocument" | "accessReview" | "setOnCall" | "setScopeProvider" | "deleteScopeProvider">;
 type Result = Promise<{ status: string; message?: string | null }>;
@@ -213,7 +213,7 @@ const personStatusLabels: Readonly<Record<ReturnType<typeof personStatus>, Messa
 
 /**
  * The people of the organization as a table that scales: filtered by role, team and status, sorted by any column; a row
- * opens their teams in place. Their role is changed in its cell, and their removal is at the end of the row.
+ * opens their teams in place. Their role is changed in its cell; renaming and removing them are at the end of the row.
  */
 function PeopleTable({ context }: { context: Context }) {
   const { t } = useShellLanguage();
@@ -247,7 +247,8 @@ function PeopleTable({ context }: { context: Context }) {
     { id: "role", label: "Role", width: "11rem", sort: person => t(roleLabels[person.role] ?? "Member"), cell: person => <PersonRole context={context} person={person} /> },
     { id: "teams", label: "Teams", secondary: true, sort: person => person.teams.map(team => team.teamName).join(", ") || null,
       cell: person => person.teams.length ? person.teams.map(team => team.teamName).join(", ") : <span className="muted-text">—</span> },
-    { id: "actions", label: "Actions", width: "3.5rem", align: "end", hiddenLabel: true, cell: person => <PersonRemoval context={context} person={person} /> },
+    { id: "actions", label: "Actions", width: "5.5rem", align: "end", hiddenLabel: true, cell: person => <span className="secret-actions">
+      <PersonRename context={context} person={person} /><PersonRemoval context={context} person={person} /></span> },
   ];
   return <section className="fleet-table-section" aria-label={t("People")}>
     <FilterBar label={t("Filter the people")} query={query} onQuery={setQuery} facets={filters} values={values} onValues={setValues} shown={shown.length} total={overview.people.length} />
@@ -320,6 +321,27 @@ function Invite({ context, onClose }: { context: Context; onClose: () => void })
   </form>;
 }
 
+/** The new name of a person, for whom may change their role: no two active people share a name, which the server checks. */
+function PersonRename({ context, person }: { context: Context; person: FleetAccessPersonView }) {
+  const { t } = useShellLanguage();
+  const { overview, api, epoch, linkId, busy, run } = context;
+  const [name, setName] = useState<string | null>(null);
+  if (!canManagePerson(overview, person)) return null;
+  const value = name?.trim() ?? "";
+  const ready = value.length > 0 && value.length <= 64 && value !== person.name && !busy;
+  const submit = () => void run(() => api.renamePerson({ expectedEpoch: epoch, linkId, personId: person.id, name: value }, call)).then(ok => { if (ok) setName(null); });
+  return <>
+    <Button size="small" variant="minimal" icon={<AppIcon name="edit" size={14} />} aria-label={t("Rename {name}", { name: person.name })} title={t("Rename…")}
+      disabled={busy} onClick={() => setName(person.name)} />
+    {name !== null && <PopoverNext isOpen placement="bottom-end" onInteraction={next => { if (!next && !busy) setName(null); }} content={
+      <form className="fleet-server-confirm fleet-access-rename" aria-label={t("Rename {name}", { name: person.name })}
+        onSubmit={event => { event.preventDefault(); if (ready) submit(); }}>
+        <InputGroup small autoFocus value={name} aria-label={t("Name")} disabled={busy} onChange={event => setName(event.target.value)} />
+        <Button type="submit" size="small" intent="primary" disabled={!ready} text={t("Rename")} />
+      </form>}><span /></PopoverNext>}
+  </>;
+}
+
 /** The removal of a person from the organization, for whom may do it: what they owned goes to the one chosen. */
 function PersonRemoval({ context, person }: { context: Context; person: FleetAccessPersonView }) {
   const { t } = useShellLanguage();
@@ -327,7 +349,7 @@ function PersonRemoval({ context, person }: { context: Context; person: FleetAcc
   const [removing, setRemoving] = useState(false);
   const [successor, setSuccessor] = useState("organization:");
   const manage = canManagePerson(overview, person);
-  return <span className="secret-actions">
+  return <>
       {manage && <span className="secret-delete">
         <Button size="small" variant="minimal" intent="danger" icon={<AppIcon name="trash" size={14} />} aria-label={t("Remove {name} from the organization", { name: person.name })}
           disabled={busy} onClick={() => setRemoving(true)} />
@@ -345,7 +367,7 @@ function PersonRemoval({ context, person }: { context: Context; person: FleetAcc
           }} />
         </div>}><span /></PopoverNext>}
       </span>}
-    </span>;
+    </>;
 }
 
 /** The teams: their members and roles, their machines, whether they run the automations of their members. */

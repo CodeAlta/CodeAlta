@@ -210,6 +210,10 @@ public sealed record InvitePersonRequest(string DisplayName, string? Role = null
 /// <param name="ExpiresAt">When the code stops working.</param>
 public sealed record InvitationDto(PersonAccessDto Person, string Token, DateTimeOffset ExpiresAt);
 
+/// <summary>The body of <c>PATCH /api/v1/people/{id}</c>: what changes.</summary>
+/// <param name="DisplayName">The new name, or null.</param>
+public sealed record UpdatePersonRequest(string? DisplayName = null);
+
 /// <summary>The body of <c>PUT /api/v1/people/{id}/role</c>.</summary>
 /// <param name="Role">The new role (<see cref="FleetOrganizationRoles"/>).</param>
 public sealed record SetRoleRequest(string Role);
@@ -402,6 +406,7 @@ public sealed record AccessListDto<T>(IReadOnlyList<T> Items);
 [JsonSerializable(typeof(AccessReviewDto))]
 [JsonSerializable(typeof(InvitePersonRequest))]
 [JsonSerializable(typeof(InvitationDto))]
+[JsonSerializable(typeof(UpdatePersonRequest))]
 [JsonSerializable(typeof(SetRoleRequest))]
 [JsonSerializable(typeof(CreateTeamRequest))]
 [JsonSerializable(typeof(UpdateTeamRequest))]

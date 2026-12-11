@@ -58,6 +58,11 @@ internal static class AccessEndpoints
             .Produces<InvitationDto>(StatusCodes.Status201Created)
             .WithSummary("Invites a person with a role: their computer joins with the code given back, shown once, and the owner approves it.");
 
+        api.MapPatch("/people/{id}", (string id, UpdatePersonRequest? request, HttpContext context, AccessService access) =>
+                Audited(context, "person.rename", id, json.PersonAccessDto, actor => access.UpdatePersonAsync(actor, id, request, ApiEndpoints.Origin(context), context.RequestAborted)))
+            .Produces<PersonAccessDto>()
+            .WithSummary("Renames a person; only an owner renames owners and admins, and no two active people share a name.");
+
         api.MapPut("/people/{id}/role", (string id, SetRoleRequest? request, HttpContext context, AccessService access) =>
                 Audited(context, "person.role", id, json.PersonAccessDto, actor => access.SetRoleAsync(actor, id, request, ApiEndpoints.Origin(context), context.RequestAborted)))
             .Produces<PersonAccessDto>()

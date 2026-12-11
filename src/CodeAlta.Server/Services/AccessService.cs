@@ -118,6 +118,7 @@ internal sealed partial class AccessService
         var (snapshot, person) = await ReadAsync(actor, cancellationToken).ConfigureAwait(false);
         Require(snapshot, person, "access.manage", AccessTarget.Organization);
         var name = SetupService.RequireName(request?.DisplayName, "displayName");
+        RequireUniqueName(snapshot, name, null);
         var role = request?.Role ?? FleetOrganizationRoles.Member;
         if (!FleetOrganizationRoles.IsKnown(role)) throw Invalid($"role is one of {string.Join(", ", FleetOrganizationRoles.All)}.");
         if (FleetOrganizationRoles.Administers(role) && person.Role != FleetOrganizationRoles.Owner) throw Denied("Only an owner makes owners and admins.");
@@ -157,6 +158,31 @@ internal sealed partial class AccessService
             origin.Audit("person.role", actor, personId, details: Json(("from", target.Role), ("to", role!))), cancellationToken).ConfigureAwait(false);
         if (outcome == RoleChangeOutcome.NotFound) throw NotFound("No person of the organization has this id.");
         if (outcome == RoleChangeOutcome.LastOwner) throw LastOwner();
+        Changed(actor.OrganizationId);
+        return await PersonAsync(actor.OrganizationId, personId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Renames a person; only an owner renames an owner or an admin, and no two active people share a name.</summary>
+    /// <param name="actor">The calling controller device.</param>
+    /// <param name="personId">The person.</param>
+    /// <param name="request">What changes.</param>
+    /// <param name="origin">Where the request comes from.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The person as now.</returns>
+    /// <exception cref="CoordinatorException">The caller may not, the person is unknown, or the name does not hold or is taken.</exception>
+    public async Task<PersonAccessDto> UpdatePersonAsync(DeviceRecord actor, string personId, UpdatePersonRequest? request, RequestOrigin origin,
+        CancellationToken cancellationToken)
+    {
+        var (snapshot, person) = await ReadAsync(actor, cancellationToken).ConfigureAwait(false);
+        Require(snapshot, person, "access.manage", AccessTarget.Organization);
+        var target = snapshot.Person(personId) ?? throw NotFound("No person of the organization has this id.");
+        if (FleetOrganizationRoles.Administers(target.Role) && person.Role != FleetOrganizationRoles.Owner) throw Denied("Only an owner renames owners and admins.");
+        var name = request?.DisplayName is null ? target.DisplayName : SetupService.RequireName(request.DisplayName, "displayName");
+        if (name == target.DisplayName) return await PersonAsync(actor.OrganizationId, personId, cancellationToken).ConfigureAwait(false);
+        RequireUniqueName(snapshot, name, personId);
+        if (!await _access.RenamePersonAsync(actor.OrganizationId, personId, name,
+                origin.Audit("person.rename", actor, personId, details: Json(("from", target.DisplayName), ("to", name))), cancellationToken).ConfigureAwait(false))
+            throw NotFound("No person of the organization has this id.");
         Changed(actor.OrganizationId);
         return await PersonAsync(actor.OrganizationId, personId, cancellationToken).ConfigureAwait(false);
     }
@@ -808,6 +834,13 @@ internal sealed partial class AccessService
     internal static CoordinatorException Invalid(string message) => CoordinatorException.BadRequest(CoordinatorErrorCodes.AccessInvalid, message);
 
     internal static CoordinatorException NotFound(string message) => CoordinatorException.NotFound(CoordinatorErrorCodes.AccessNotFound, message);
+
+    // Names tell people apart in every picker: no two active people share one, whatever its case. A suspended person's name is free.
+    private static void RequireUniqueName(AccessSnapshot snapshot, string name, string? exceptId)
+    {
+        if (snapshot.People.Any(other => other.IsActive && other.Id != exceptId && string.Equals(other.DisplayName, name, StringComparison.OrdinalIgnoreCase)))
+            throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "Another person has this name.");
+    }
 
     internal static CoordinatorException LastOwner()
         => CoordinatorException.Conflict(CoordinatorErrorCodes.LastOwner, "The organization keeps an active owner: make another person owner first.");

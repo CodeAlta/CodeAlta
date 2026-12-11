@@ -60,7 +60,7 @@ const api: FleetAccessApi = {
     // The server lists the person invited from then on.
     overview = { ...overview, people: [...overview.people, person(request.name.toLowerCase(), request.name, request.role ?? "member", { joined: false, devices: 0 })] };
     return { status: "ok", message: null, token: "aet_example-code", expiresAt: "2026-11-07T09:00:00Z", serverUrl: "https://home.example" }; },
-  setPersonRole: record("role") as never, deprovisionPerson: async request => { calls.push(JSON.stringify({ deprovision: { personId: request.personId,
+  renamePerson: record("rename") as never, setPersonRole: record("role") as never, deprovisionPerson: async request => { calls.push(JSON.stringify({ deprovision: { personId: request.personId,
     successorKind: request.successorKind, successorId: request.successorId } })); return { status: "ok", message: null, transferred: 1, notRevoked: [] }; },
   createTeam: record("createTeam") as never, updateTeam: record("updateTeam") as never, dissolveTeam: record("dissolveTeam") as never, setTeamMember: record("member") as never, setOnCall: record("oncall") as never,
   createGrant: record("grant") as never, revokeGrant: record("revokeGrant") as never, confirmGrantKeys: record("keys") as never, offerTransfer: record("offer") as never,

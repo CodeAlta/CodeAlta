@@ -67,6 +67,18 @@ internal sealed partial class FleetServerService
             return new FleetSecretActionResult("ok", null);
         });
 
+    /// <summary>Renames a person.</summary>
+    [NeoRpcMethod("renamePerson")]
+    public Task<FleetSecretActionResult> RenamePersonAsync(FleetAccessRenameRequest request, CancellationToken cancellationToken)
+        => SecretActionAsync(request?.ExpectedEpoch, request?.LinkId, async () =>
+        {
+            if (string.IsNullOrEmpty(request!.PersonId) || string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 64)
+                return new FleetSecretActionResult("invalid_request", null);
+            await _servers!.AccessCallAsync(request.LinkId, (client, token) => client.UpdatePersonAsync(request.PersonId, new UpdatePersonRequest(request.Name.Trim()), token),
+                cancellationToken).ConfigureAwait(false);
+            return new FleetSecretActionResult("ok", null);
+        });
+
     /// <summary>
     /// Deprovisions a person who leaves: suspended at once, what they owned given to the successor, paused, and their devices
     /// signed out of the device list by this computer. Machines stop their work once the access document is signed.
@@ -733,6 +745,13 @@ internal sealed record FleetAccessInviteRequest(string ExpectedEpoch, string Lin
 /// <param name="PersonId">The person.</param>
 /// <param name="Role">The new role.</param>
 internal sealed record FleetAccessRoleRequest(string ExpectedEpoch, string LinkId, string PersonId, string Role);
+
+/// <summary>A request to rename a person.</summary>
+/// <param name="ExpectedEpoch">The host epoch the page knows.</param>
+/// <param name="LinkId">The link.</param>
+/// <param name="PersonId">The person.</param>
+/// <param name="Name">Their new name.</param>
+internal sealed record FleetAccessRenameRequest(string ExpectedEpoch, string LinkId, string PersonId, string Name);
 
 /// <summary>A request to deprovision a person.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page knows.</param>

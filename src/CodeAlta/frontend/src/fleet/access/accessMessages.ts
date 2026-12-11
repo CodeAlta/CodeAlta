@@ -53,6 +53,7 @@ export const fleetAccessMessages = {
     "Der Code funktioniert einmal, bis {date}. Du genehmigst den Computer, wenn er seine sechs Wörter zeigt.",
     "コードは {date} まで 1 回だけ使えます。相手のコンピューターに 6 つの単語が表示されたら承認してください。",
     "代码仅可使用一次，有效期至 {date}。当其电脑显示六个单词时，由你批准。"],
+  "Rename {name}": ["Renombrar a {name}", "Renommer {name}", "{name} umbenennen", "{name} の名前を変更", "重命名 {name}"],
   "Remove {name} from the organization": ["Quitar a {name} de la organización", "Retirer {name} de l’organisation", "{name} aus der Organisation entfernen",
     "{name} を組織から削除", "将 {name} 移出组织"],
   "Remove {name} from the organization?": ["¿Quitar a {name} de la organización?", "Retirer {name} de l’organisation ?", "{name} aus der Organisation entfernen?",

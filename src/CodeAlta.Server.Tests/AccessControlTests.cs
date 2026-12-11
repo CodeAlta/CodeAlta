@@ -70,6 +70,44 @@ public sealed class AccessControlTests
     }
 
     [TestMethod]
+    public async Task NoTwoActivePeopleShareAName_AndWhoChangesARoleRenames()
+    {
+        await using var server = await ServerFixture.StartAsync();
+        using var owner = new TestDevice("Alex desktop");
+        using var node = new TestDevice("Home server");
+        var (setup, _) = await server.SetUpWithNodeAsync(owner, node);
+        var (admin, adminId) = await AddPersonAsync(server, owner, setup, "Ada", FleetOrganizationRoles.Admin);
+        var (bea, beaId) = await AddPersonAsync(server, owner, setup, "Bea");
+
+        var twice = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("bea"));
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (twice.Status, twice.Code), "a name is taken whatever its case");
+
+        var renamed = await server.SendAsync(admin, HttpMethod.Patch, $"/api/v1/people/{beaId}", new UpdatePersonRequest("Beatrice"));
+        Assert.AreEqual(HttpStatusCode.OK, renamed.Status, renamed.Body.ToString());
+        Assert.AreEqual("Beatrice", renamed.Read<PersonAccessDto>().DisplayName);
+        var taken = await server.SendAsync(admin, HttpMethod.Patch, $"/api/v1/people/{beaId}", new UpdatePersonRequest("ADA"));
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (taken.Status, taken.Code));
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(admin, HttpMethod.Patch, $"/api/v1/people/{setup.Owner.Id}", new UpdatePersonRequest("Al"))).Status,
+            "an admin renames no owner");
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(bea, HttpMethod.Patch, $"/api/v1/people/{adminId}", new UpdatePersonRequest("Adele"))).Status,
+            "a member renames nobody");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await server.SendAsync(owner, HttpMethod.Patch, "/api/v1/people/nobody", new UpdatePersonRequest("Zoe"))).Status);
+
+        // Once Beatrice left, her name is free again.
+        var left = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{beaId}/deprovision", new DeprovisionRequest());
+        Assert.AreEqual(HttpStatusCode.OK, left.Status, left.Body.ToString());
+        var again = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Beatrice"));
+        Assert.AreEqual(HttpStatusCode.Created, again.Status, again.Body.ToString());
+
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        var rename = audit.Single(record => record.Action == "person.rename" && record.Result == AuditEntry.Success);
+        Assert.AreEqual(beaId, rename.Target);
+        StringAssert.Contains(rename.Details, "Beatrice");
+        CollectionAssert.Contains(audit.Select(static record => (record.Action, record.Result)).ToList(), ("person.rename", CoordinatorErrorCodes.AccessConflict),
+            "a refused rename is audited too");
+    }
+
+    [TestMethod]
     public async Task ATeamIsRunByItsMaintainers_AndGrantsOfContentAreOnOneResource_SealedOnesWaitingForTheirKeys()
     {
         await using var server = await ServerFixture.StartAsync();
