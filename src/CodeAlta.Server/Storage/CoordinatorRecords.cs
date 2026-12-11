@@ -120,7 +120,11 @@ public sealed record EnrollmentTokenRecord(
     DateTimeOffset CreatedAt,
     DateTimeOffset ExpiresAt,
     DateTimeOffset? UsedAt,
-    string? UsedByDeviceId);
+    string? UsedByDeviceId)
+{
+    /// <summary>The label of the token of an invitation, which a person's first computer enrolls with.</summary>
+    public const string InvitationLabel = "invitation";
+}
 
 /// <summary>A machine: the last inventory snapshot a device published.</summary>
 /// <param name="DeviceId">The device of the machine.</param>

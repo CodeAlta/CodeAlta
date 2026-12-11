@@ -38,6 +38,23 @@ public sealed partial class FleetServerClient
         return SendAsync(HttpMethod.Post, "api/v1/people", Body(request, AccessJson.InvitePersonRequest), AccessJson.InvitationDto, cancellationToken);
     }
 
+    /// <summary>Gives a person who has not joined a new code; the codes given before stop working.</summary>
+    /// <param name="personId">The person.</param>
+    /// <param name="request">How long the code works.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The person and the code they join with, shown once.</returns>
+    /// <exception cref="ArgumentException"><paramref name="personId"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
+    /// <exception cref="FleetServerException">The server refused it.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<InvitationDto> ReissueInvitationAsync(string personId, ReissueInvitationRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(personId);
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync(HttpMethod.Post, $"api/v1/people/{Uri.EscapeDataString(personId)}/invitation", Body(request, AccessJson.ReissueInvitationRequest),
+            AccessJson.InvitationDto, cancellationToken);
+    }
+
     /// <summary>Renames a person.</summary>
     /// <param name="personId">The person.</param>
     /// <param name="request">What changes.</param>

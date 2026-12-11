@@ -22,7 +22,7 @@ test("at home the page shows people and machines, invites a person with a code, 
     await page.shot("fleet-access-home");
     const people = await page.evaluate(`[...document.querySelectorAll('.fleet-access-person')].map(row => [row.dataset.person,
       [...row.querySelectorAll('.fleet-secret-tags .bp6-tag')].map(tag => tag.textContent)])`);
-    assert.deepEqual(people, [["Alex", ["You", "Owner"]], ["Bea", []], ["Cy", ["Invited"]]], "the owner's own role is shown, the others' can be changed");
+    assert.deepEqual(people, [["Alex", ["You", "Owner"]], ["Bea", []], ["Cy", ["Invited", "Expired"]]], "the owner's own role is shown, the others' can be changed");
     assert.equal(await page.evaluate(`[...document.querySelectorAll('h2')].some(title => title.textContent === 'Teams')`), false, "no team at home");
     assert.equal(await page.evaluate(`document.querySelector('.fleet-access-waiting')`), null, "nothing waits");
 
@@ -51,6 +51,16 @@ test("at home the page shows people and machines, invites a person with a code, 
     await page.until(`window.fleetAccessFixture.calls.length === 2`, "renamed");
     assert.deepEqual((await page.evaluate(calls) as unknown[])[1], { rename: { personId: "bea", name: "Beatrice" } });
     await page.until(`!document.querySelector('.fleet-access-rename')`, "the form closes");
+
+    // Cy's code expired: a new one is given at the end of her row, and shown once; who joined gets none.
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Bea] button[aria-label="New invitation for Bea"]')`), null);
+    await page.evaluate(`document.querySelector('[data-person=Cy] button[aria-label="New invitation for Cy"]').click()`);
+    await page.until(`document.querySelector('.fleet-access-reinvite')`, "the question");
+    await page.clickText(".fleet-access-reinvite .bp6-button", "New code");
+    await page.until(`window.fleetAccessFixture.calls.length === 3`, "a new code");
+    assert.deepEqual((await page.evaluate(calls) as unknown[])[2], { reinvite: { id: "cy" } });
+    await page.until(`[...document.querySelectorAll('.fleet-access-invitation input')].some(input => input.value === 'aet_new-code')`, "the new code");
+    await page.shot("fleet-access-reinvite");
 
     await page.evaluate(`[...document.querySelectorAll('.fleet-access-footer label')].find(label => label.textContent.includes('Show teams')).click()`);
     await page.until(`[...document.querySelectorAll('h2')].some(title => title.textContent === 'Teams')`, "the teams under Advanced");

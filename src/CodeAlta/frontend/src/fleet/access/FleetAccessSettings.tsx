@@ -17,12 +17,14 @@ import { assignableRoles, attention, attentionCount, canManagePerson, grantCapab
   proposalDetail, providerId, providerTypes, roleHints, roleLabels } from "./access";
 import { formatLocale } from "../../localization";
 
-export type FleetAccessApi = Pick<typeof fleetServer, "status" | "access" | "invitePerson" | "renamePerson" | "setPersonRole" | "deprovisionPerson" | "createTeam" | "updateTeam" | "dissolveTeam"
+export type FleetAccessApi = Pick<typeof fleetServer, "status" | "access" | "invitePerson" | "reinvitePerson" | "renamePerson" | "setPersonRole" | "deprovisionPerson" | "createTeam" | "updateTeam" | "dissolveTeam"
   | "setTeamMember" | "createGrant" | "revokeGrant" | "confirmGrantKeys" | "offerTransfer" | "decideTransfer" | "resumeResource" | "createServiceIdentity" | "enableServiceIdentity"
   | "decideProposal" | "prepareAccessDocument" | "signAccessDocument" | "accessReview" | "setOnCall" | "setScopeProvider" | "deleteScopeProvider">;
 type Result = Promise<{ status: string; message?: string | null }>;
 type Run = (call: () => Result, done?: MessageKey) => Promise<boolean>;
 type Context = { overview: FleetAccessOverview; api: FleetAccessApi; epoch: string; linkId: string; busy: boolean; run: Run; refresh: () => void };
+/** A code a person joins with, shown once, and the address of the server. */
+type Invitation = { name: string; token: string; url: string | null; expiresAt: string | null };
 
 /** How often people and access are read again while the page shows them. */
 const pollMilliseconds = 15_000;
@@ -193,6 +195,7 @@ function People({ context }: { context: Context }) {
   const { t } = useShellLanguage();
   const { overview, linkId, busy } = context;
   const [inviting, setInviting] = useState(false);
+  const [reinvited, setReinvited] = useState<Invitation | null>(null);
   return <Card className="appearance-settings" aria-labelledby={`people-${linkId}`} data-setting="fleet_access.people">
     <div className="fleet-secrets-head">
       <h2 id={`people-${linkId}`}>{t("People")}</h2>
@@ -200,7 +203,8 @@ function People({ context }: { context: Context }) {
         onClick={() => setInviting(true)} />}
     </div>
     {inviting && <Invite context={context} onClose={() => setInviting(false)} />}
-    <PeopleTable context={context} />
+    {reinvited && <InvitationCode context={context} invitation={reinvited} onClose={() => setReinvited(null)} />}
+    <PeopleTable context={context} onReinvited={setReinvited} />
   </Card>;
 }
 
@@ -213,9 +217,10 @@ const personStatusLabels: Readonly<Record<ReturnType<typeof personStatus>, Messa
 
 /**
  * The people of the organization as a table that scales: filtered by role, team and status, sorted by any column; a row
- * opens their teams in place. Their role is changed in its cell; renaming and removing them are at the end of the row.
+ * opens their teams in place. Their role is changed in its cell; a new code for whom has not joined, renaming and removing
+ * them are at the end of the row.
  */
-function PeopleTable({ context }: { context: Context }) {
+function PeopleTable({ context, onReinvited }: { context: Context; onReinvited: (invitation: Invitation) => void }) {
   const { t } = useShellLanguage();
   const { overview } = context;
   const [query, setQuery] = useState("");
@@ -242,13 +247,16 @@ function PeopleTable({ context }: { context: Context }) {
       <span className="fleet-secret-tags">
         {person.isMe && <Tag minimal intent="primary">{t("You")}</Tag>}
         {!person.joined && person.status === "active" && <Tag minimal intent="warning">{t("Invited")}</Tag>}
+        {!person.joined && person.status === "active" && person.invitationExpired && <Tag minimal intent="danger"
+          title={t("Their code expired: give them a new one.")}>{t("Expired")}</Tag>}
         {person.status === "suspended" && <Tag minimal intent="danger">{t("Suspended")}</Tag>}
       </span></span> },
     { id: "role", label: "Role", width: "11rem", sort: person => t(roleLabels[person.role] ?? "Member"), cell: person => <PersonRole context={context} person={person} /> },
     { id: "teams", label: "Teams", secondary: true, sort: person => person.teams.map(team => team.teamName).join(", ") || null,
       cell: person => person.teams.length ? person.teams.map(team => team.teamName).join(", ") : <span className="muted-text">—</span> },
-    { id: "actions", label: "Actions", width: "5.5rem", align: "end", hiddenLabel: true, cell: person => <span className="secret-actions">
-      <PersonRename context={context} person={person} /><PersonRemoval context={context} person={person} /></span> },
+    { id: "actions", label: "Actions", width: "8rem", align: "end", hiddenLabel: true, cell: person => <span className="secret-actions">
+      <PersonReinvite context={context} person={person} onReinvited={onReinvited} /><PersonRename context={context} person={person} />
+      <PersonRemoval context={context} person={person} /></span> },
   ];
   return <section className="fleet-table-section" aria-label={t("People")}>
     <FilterBar label={t("Filter the people")} query={query} onQuery={setQuery} facets={filters} values={values} onValues={setValues} shown={shown.length} total={overview.people.length} />
@@ -279,32 +287,39 @@ function PersonRole({ context, person }: { context: Context; person: FleetAccess
     : <Tag minimal>{t(roleLabels[person.role] ?? "Member")}</Tag>}</span>;
 }
 
-/** The form of an invitation, then the code and the address the person joins with. */
-function Invite({ context, onClose }: { context: Context; onClose: () => void }) {
+/** The code and the address a person joins with, shown once. */
+function InvitationCode({ context, invitation, onClose }: { context: Context; invitation: Invitation; onClose: () => void }) {
   const { t, locale } = useShellLanguage();
-  const { overview, api, epoch, linkId, busy, refresh } = context;
-  const [name, setName] = useState("");
-  const [role, setRole] = useState("member");
-  const [invitation, setInvitation] = useState<{ token: string; url: string | null; expiresAt: string | null } | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const submit = async () => {
-    const result = await api.invitePerson({ expectedEpoch: epoch, linkId, name: name.trim(), role }, call);
-    if (result.status === "ok" && result.token) {
-      setInvitation({ token: result.token, url: result.serverUrl, expiresAt: result.expiresAt });
-      // The person invited is listed from now on.
-      refresh();
-    } else setProblem(result.message ?? result.status);
-  };
-  if (invitation) return <div className="fleet-secret-new fleet-access-invitation" role="status">
-    <p>{t("Give {name} this code and the address of the server. On their computer: Settings > Fleet > Server > Join an organization…", { name: name.trim() })}</p>
-    <div className="fleet-secret-new-row"><InputGroup small readOnly value={invitation.url ?? overview.serverUrl ?? ""} aria-label={t("Address")} />
-      <Button size="small" text={t("Copy")} onClick={() => void navigator.clipboard?.writeText(invitation.url ?? overview.serverUrl ?? "")} /></div>
+  const url = invitation.url ?? context.overview.serverUrl ?? "";
+  return <div className="fleet-secret-new fleet-access-invitation" role="status">
+    <p>{t("Give {name} this code and the address of the server. On their computer: Settings > Fleet > Server > Join an organization…", { name: invitation.name })}</p>
+    <div className="fleet-secret-new-row"><InputGroup small readOnly value={url} aria-label={t("Address")} />
+      <Button size="small" text={t("Copy")} onClick={() => void navigator.clipboard?.writeText(url)} /></div>
     <div className="fleet-secret-new-row"><InputGroup small readOnly value={invitation.token} aria-label={t("Code")} />
       <Button size="small" text={t("Copy")} onClick={() => void navigator.clipboard?.writeText(invitation.token)} /></div>
     <p className="muted-text">{t("The code works once, until {date}. You approve their computer when it shows its six words.",
       { date: invitation.expiresAt ? new Date(invitation.expiresAt).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" }) : "" })}</p>
     <div className="fleet-secret-new-row fleet-secret-new-actions"><Button size="small" intent="primary" text={t("Done")} onClick={onClose} /></div>
   </div>;
+}
+
+/** The form of an invitation, then the code and the address the person joins with. */
+function Invite({ context, onClose }: { context: Context; onClose: () => void }) {
+  const { t } = useShellLanguage();
+  const { overview, api, epoch, linkId, busy, refresh } = context;
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("member");
+  const [invitation, setInvitation] = useState<Invitation | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const submit = async () => {
+    const result = await api.invitePerson({ expectedEpoch: epoch, linkId, name: name.trim(), role }, call);
+    if (result.status === "ok" && result.token) {
+      setInvitation({ name: name.trim(), token: result.token, url: result.serverUrl, expiresAt: result.expiresAt });
+      // The person invited is listed from now on.
+      refresh();
+    } else setProblem(result.message ?? result.status);
+  };
+  if (invitation) return <InvitationCode context={context} invitation={invitation} onClose={onClose} />;
   const ready = name.trim().length > 0 && name.trim().length <= 64 && !busy;
   return <form className="fleet-secret-new fleet-access-invite" aria-label={t("Invite a person…")} onSubmit={event => { event.preventDefault(); if (ready) void submit(); }}>
     <div className="fleet-secret-new-row">
@@ -319,6 +334,36 @@ function Invite({ context, onClose }: { context: Context; onClose: () => void })
       <Button type="submit" size="small" intent="primary" text={t("Invite")} disabled={!ready} />
     </div>
   </form>;
+}
+
+/**
+ * A new code for a person who has not joined, when theirs expired or was lost, for whom may change their role: the codes
+ * given before stop working.
+ */
+function PersonReinvite({ context, person, onReinvited }: { context: Context; person: FleetAccessPersonView; onReinvited: (invitation: Invitation) => void }) {
+  const { t } = useShellLanguage();
+  const { overview, api, epoch, linkId, busy, run } = context;
+  const [asking, setAsking] = useState(false);
+  if (person.joined || person.status !== "active" || !canManagePerson(overview, person)) return null;
+  const reinvite = () => {
+    setAsking(false);
+    let invitation: Invitation | null = null;
+    void run(async () => {
+      const result = await api.reinvitePerson({ expectedEpoch: epoch, linkId, id: person.id }, call);
+      if (result.status === "ok" && result.token) invitation = { name: person.name, token: result.token, url: result.serverUrl, expiresAt: result.expiresAt };
+      return result;
+    }).then(ok => { if (ok && invitation) onReinvited(invitation); });
+  };
+  return <>
+    <Button size="small" variant="minimal" icon={<AppIcon name="send" size={14} />} aria-label={t("New invitation for {name}", { name: person.name })}
+      title={t("New invitation…")} disabled={busy} onClick={() => setAsking(true)} />
+    {asking && <PopoverNext isOpen placement="bottom-end" onInteraction={next => { if (!next && !busy) setAsking(false); }} content={
+      <div className="fleet-server-confirm fleet-access-reinvite">
+        <p><strong>{t("Give {name} a new code?", { name: person.name })}</strong></p>
+        <p className="muted-text">{t("The codes given to them before stop working.")}</p>
+        <Button intent="primary" disabled={busy} text={t("New code")} onClick={reinvite} />
+      </div>}><span /></PopoverNext>}
+  </>;
 }
 
 /** The new name of a person, for whom may change their role: no two active people share a name, which the server checks. */

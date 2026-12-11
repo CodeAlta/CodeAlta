@@ -67,6 +67,25 @@ internal sealed partial class FleetServerService
             return new FleetSecretActionResult("ok", null);
         });
 
+    /// <summary>Gives a person who has not joined a new code, when theirs expired or was lost: the code, shown once, and the address of the server.</summary>
+    [NeoRpcMethod("reinvitePerson")]
+    public async Task<FleetAccessInvitation> ReinvitePersonAsync(FleetSecretRefRequest request, CancellationToken cancellationToken)
+    {
+        if (Refuse(request?.ExpectedEpoch) is { } refused) return new(refused, null, null, null, null);
+        if (!FleetServerLinkStore.IsValidId(request!.LinkId) || string.IsNullOrEmpty(request.Id)) return new("invalid_request", null, null, null, null);
+        try
+        {
+            var invitation = await _servers!.AccessCallAsync(request.LinkId,
+                (client, token) => client.ReissueInvitationAsync(request.Id, new ReissueInvitationRequest(), token), cancellationToken).ConfigureAwait(false);
+            ChangedLocally?.Invoke();
+            return new("ok", null, invitation.Token, invitation.ExpiresAt, _servers.Connections.FirstOrDefault(connection => connection.Link.Id == request.LinkId)?.Link.ShareableUrl);
+        }
+        catch (Exception exception) when (Failure(exception) is { } failure)
+        {
+            return new(failure.Status, failure.Message, null, null, null);
+        }
+    }
+
     /// <summary>Renames a person.</summary>
     [NeoRpcMethod("renamePerson")]
     public Task<FleetSecretActionResult> RenamePersonAsync(FleetAccessRenameRequest request, CancellationToken cancellationToken)
@@ -440,8 +459,10 @@ internal sealed partial class FleetServerService
             FleetScopeKinds.Resource when id is not null && id.StartsWith("session:", StringComparison.Ordinal) => titles.GetValueOrDefault(id["session:".Length..], id),
             _ => id ?? string.Empty,
         };
+        var now = DateTimeOffset.UtcNow;
         FleetAccessPersonView Person(PersonAccessDto person) => new(person.Id, person.DisplayName, person.Role, person.Status, person.Devices,
-            [.. person.Teams.Select(static team => new FleetAccessMembershipView(team.TeamId, team.TeamName, team.Role))], person.Devices > 0, person.Id == me.Id);
+            [.. person.Teams.Select(static team => new FleetAccessMembershipView(team.TeamId, team.TeamName, team.Role))], person.Devices > 0, person.Id == me.Id,
+            person.Devices == 0 && person.InvitationExpiresAt is { } expires && expires <= now);
         return new FleetAccessOverview("ok", null, Person(me), [.. read.Self.Capabilities], read.Self.Signer, read.Self.Advanced,
             new FleetAccessDocumentView((int)Math.Min(read.Self.Document.Number, int.MaxValue), read.Self.Document.SignedBy, read.Self.Document.SignedAt, [.. read.Self.Document.Pending]),
             [.. read.People.Select(Person)],
@@ -567,7 +588,9 @@ internal sealed record FleetAccessSessionView(string Id, string Title, string Ma
 /// <param name="Teams">Their teams.</param>
 /// <param name="Joined">Whether a device of theirs joined: false for a person invited who has not.</param>
 /// <param name="IsMe">Whether they are this computer's person.</param>
-internal sealed record FleetAccessPersonView(string Id, string Name, string Role, string Status, int Devices, FleetAccessMembershipView[] Teams, bool Joined, bool IsMe);
+/// <param name="InvitationExpired">Whether they have not joined and their last code expired: they need a new invitation.</param>
+internal sealed record FleetAccessPersonView(string Id, string Name, string Role, string Status, int Devices, FleetAccessMembershipView[] Teams, bool Joined, bool IsMe,
+    bool InvitationExpired);
 
 /// <summary>A membership of a team.</summary>
 /// <param name="TeamId">The team.</param>

@@ -55,11 +55,19 @@ public sealed class FleetAccessRpcTests
             var invitation = await service.InvitePersonAsync(new FleetAccessInviteRequest(epoch, linkId, "Bea", null), token);
             Assert.AreEqual("ok", invitation.Status, invitation.Message);
             Assert.AreEqual(address.ToString().TrimEnd('/'), invitation.ServerUrl!.TrimEnd('/'));
+            var invited = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Bea");
+            Assert.AreEqual((false, false), (invited.Joined, invited.InvitationExpired));
+            // Her code was lost: a new one replaces it, and her computer joins with that one.
+            var reissued = await service.ReinvitePersonAsync(new FleetSecretRefRequest(epoch, linkId, invited.Id), token);
+            Assert.AreEqual("ok", reissued.Status, reissued.Message);
+            Assert.AreNotEqual(invitation.Token, reissued.Token);
+            Assert.IsNotNull(reissued.ServerUrl);
             using var bea = DeviceIdentity.LoadOrCreate(At("bea"));
-            using (var beaClient = new FleetServerClient(address, bea)) await beaClient.EnrollAsync(invitation.Token!, "Bea laptop", FleetDeviceKinds.Controller, token);
+            using (var beaClient = new FleetServerClient(address, bea)) await beaClient.EnrollAsync(reissued.Token!, "Bea laptop", FleetDeviceKinds.Controller, token);
             var approved = await service.ApproveAsync(new FleetServerDeviceRequest(epoch, linkId, bea.DeviceId, bea.Fingerprint.ToShortWords(), FleetDeviceKinds.Controller), token);
             Assert.AreEqual("ok", approved.Status, approved.Message);
             var beaId = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Bea").Id;
+            Assert.AreEqual("access.conflict", (await service.ReinvitePersonAsync(new FleetSecretRefRequest(epoch, linkId, beaId), token)).Status, "she joined");
 
             // Names tell people apart: a second Bea is refused, and Bea is renamed.
             var twice = await service.InvitePersonAsync(new FleetAccessInviteRequest(epoch, linkId, "bea", null), token);

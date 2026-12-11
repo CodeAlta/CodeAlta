@@ -108,6 +108,69 @@ public sealed class AccessControlTests
     }
 
     [TestMethod]
+    public async Task APersonWhoseCodeExpired_GetsANewOne_AndOnlyTheLastCodeWorks()
+    {
+        await using var server = await ServerFixture.StartAsync();
+        using var owner = new TestDevice("Alex desktop");
+        using var node = new TestDevice("Home server");
+        var (setup, _) = await server.SetUpWithNodeAsync(owner, node);
+        var (mia, _) = await AddPersonAsync(server, owner, setup, "Mia");
+        var first = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Bea"))).Read<InvitationDto>();
+        var beaId = first.Person.Id;
+        var cy = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Cy"))).Read<InvitationDto>().Person.Id;
+
+        server.Clock.Advance(CodeAlta.Server.Services.AccessService.DefaultInvitationLifetime + TimeSpan.FromMinutes(1));
+        Assert.AreNotEqual(HttpStatusCode.Created, (await EnrollAsync(server, first.Token, "Bea old laptop")).Status, "an expired code enrolls nothing");
+        var listed = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/people")).Read<AccessListDto<PersonAccessDto>>().Items.Single(person => person.Id == beaId);
+        Assert.AreEqual(first.ExpiresAt.ToUnixTimeSeconds(), listed.InvitationExpiresAt?.ToUnixTimeSeconds(), "the list tells when her code stopped working");
+
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(mia, HttpMethod.Post, $"/api/v1/people/{beaId}/invitation", new ReissueInvitationRequest())).Status,
+            "a member invites nobody");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people/nobody/invitation", new ReissueInvitationRequest())).Status);
+        var second = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{beaId}/invitation", new ReissueInvitationRequest());
+        Assert.AreEqual(HttpStatusCode.Created, second.Status, second.Body.ToString());
+        Assert.IsTrue(second.Read<InvitationDto>().ExpiresAt > server.Clock.Now);
+        var third = (await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{beaId}/invitation", new ReissueInvitationRequest())).Read<InvitationDto>();
+
+        Assert.AreNotEqual(HttpStatusCode.Created, (await EnrollAsync(server, second.Read<InvitationDto>().Token, "Bea tablet")).Status, "a new code retires the ones before");
+        Assert.AreEqual(HttpStatusCode.Created, (await EnrollAsync(server, third.Token, "Bea desktop")).Status, "the last code works");
+        Assert.IsNull((await server.SendAsync(owner, HttpMethod.Get, "/api/v1/people")).Read<AccessListDto<PersonAccessDto>>().Items.Single(person => person.Id == beaId)
+            .InvitationExpiresAt, "a computer of hers waits for approval: no invitation of hers waits, the codes retired before included");
+        var joined = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{beaId}/invitation", new ReissueInvitationRequest());
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (joined.Status, joined.Code),
+            "a person whose computer joined, even waiting for approval, gets no new code");
+
+        // Her code was used by someone else, whose computer the owner refuses: she gets a new code.
+        var leaked = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Dee"))).Read<InvitationDto>();
+        using (var stranger = new TestDevice("Stranger laptop"))
+        {
+            Assert.AreEqual(HttpStatusCode.Created, (await server.SendAsync(stranger, HttpMethod.Post, "/api/v1/enroll",
+                new EnrollRequest(leaked.Token, stranger.PublicKey, stranger.Name, FleetDeviceKinds.Controller))).Status);
+            var refusedDevice = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/devices/{stranger.DeviceId}/revoke", new DeviceListChangeRequest(null));
+            Assert.AreEqual(HttpStatusCode.OK, refusedDevice.Status, refusedDevice.Body.ToString());
+        }
+        var again = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{leaked.Person.Id}/invitation", new ReissueInvitationRequest());
+        Assert.AreEqual(HttpStatusCode.Created, again.Status, "a refused computer leaves a new code: " + again.Body);
+        Assert.AreEqual(HttpStatusCode.Created, (await EnrollAsync(server, again.Read<InvitationDto>().Token, "Dee desktop")).Status);
+
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{cy}/deprovision", new DeprovisionRequest())).Status);
+        var suspended = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{cy}/invitation", new ReissueInvitationRequest());
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (suspended.Status, suspended.Code), "a suspended person gets no new code");
+
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        Assert.AreEqual(2, audit.Count(record => record.Action == "person.reinvite" && record.Result == AuditEntry.Success && record.Target == beaId));
+        Assert.AreEqual(1, audit.Count(record => record.Action == "device.refuse" && record.Result == AuditEntry.Success));
+        CollectionAssert.Contains(audit.Select(static record => (record.Action, record.Result)).ToList(), ("person.reinvite", CoordinatorErrorCodes.AccessConflict),
+            "a refused new code is audited too");
+
+        static async Task<ApiAnswer> EnrollAsync(ServerFixture server, string token, string name)
+        {
+            using var device = new TestDevice(name);
+            return await server.SendAsync(device, HttpMethod.Post, "/api/v1/enroll", new EnrollRequest(token, device.PublicKey, device.Name, FleetDeviceKinds.Controller));
+        }
+    }
+
+    [TestMethod]
     public async Task ATeamIsRunByItsMaintainers_AndGrantsOfContentAreOnOneResource_SealedOnesWaitingForTheirKeys()
     {
         await using var server = await ServerFixture.StartAsync();

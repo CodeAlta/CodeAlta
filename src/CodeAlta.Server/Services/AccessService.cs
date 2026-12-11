@@ -100,7 +100,8 @@ internal sealed partial class AccessService
         var (snapshot, person) = await ReadAsync(actor, cancellationToken).ConfigureAwait(false);
         Require(snapshot, person, "access.view", AccessTarget.Organization);
         var devices = await _store.ListDevicesAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false);
-        return new([.. snapshot.People.Select(other => ToDto(snapshot, other, devices))]);
+        var invitations = await _access.ListOpenInvitationsAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false);
+        return new([.. snapshot.People.Select(other => ToDto(snapshot, other, devices) with { InvitationExpiresAt = invitations.TryGetValue(other.Id, out var at) ? at : null })]);
     }
 
     /// <summary>
@@ -122,16 +123,10 @@ internal sealed partial class AccessService
         var role = request?.Role ?? FleetOrganizationRoles.Member;
         if (!FleetOrganizationRoles.IsKnown(role)) throw Invalid($"role is one of {string.Join(", ", FleetOrganizationRoles.All)}.");
         if (FleetOrganizationRoles.Administers(role) && person.Role != FleetOrganizationRoles.Owner) throw Denied("Only an owner makes owners and admins.");
-        var lifetime = request?.TtlSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : DefaultInvitationLifetime;
-        if (lifetime < MinInvitationLifetime || lifetime > MaxInvitationLifetime)
-            throw Invalid($"ttlSeconds is from {MinInvitationLifetime.TotalSeconds:0} to {MaxInvitationLifetime.TotalSeconds:0}.");
+        var lifetime = InvitationLifetime(request?.TtlSeconds);
         var now = _time.GetUtcNow();
         var invited = new PersonRecord(SetupService.NewId(), actor.OrganizationId, name, role, now);
-        Span<byte> secret = stackalloc byte[32];
-        RandomNumberGenerator.Fill(secret);
-        var token = InvitationPrefix + Base64Url.EncodeToString(secret);
-        var invitation = new EnrollmentTokenRecord(SetupService.NewId(), actor.OrganizationId, DeviceService.HashToken(token), "invitation", invited.Id, actor.Id, now,
-            now + lifetime, null, null);
+        var (token, invitation) = NewInvitation(actor, invited.Id, now, lifetime);
         await _access.AddPersonAsync(invited, invitation, origin.Audit("person.invite", actor, invited.Id, details: Json(("role", role))), cancellationToken).ConfigureAwait(false);
         Changed(actor.OrganizationId);
         return new InvitationDto(ToDto(snapshot with { People = [.. snapshot.People, invited] }, invited, []), token, invitation.ExpiresAt);
@@ -160,6 +155,35 @@ internal sealed partial class AccessService
         if (outcome == RoleChangeOutcome.LastOwner) throw LastOwner();
         Changed(actor.OrganizationId);
         return await PersonAsync(actor.OrganizationId, personId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Gives a person who has not joined a new code, when the one given expired or was lost: the codes given before stop
+    /// working. Only for a person with no device that waits for its approval or works; a device refused does not count.
+    /// </summary>
+    /// <param name="actor">The calling controller device.</param>
+    /// <param name="personId">The person.</param>
+    /// <param name="request">How long the code works.</param>
+    /// <param name="origin">Where the request comes from.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The person and their new code, shown once.</returns>
+    /// <exception cref="CoordinatorException">The caller may not, the person is unknown, suspended or joined already, or the request does not hold.</exception>
+    public async Task<InvitationDto> ReissueInvitationAsync(DeviceRecord actor, string personId, ReissueInvitationRequest? request, RequestOrigin origin,
+        CancellationToken cancellationToken)
+    {
+        var (snapshot, person) = await ReadAsync(actor, cancellationToken).ConfigureAwait(false);
+        Require(snapshot, person, "access.manage", AccessTarget.Organization);
+        var target = snapshot.Person(personId) ?? throw NotFound("No person of the organization has this id.");
+        if (FleetOrganizationRoles.Administers(target.Role) && person.Role != FleetOrganizationRoles.Owner) throw Denied("Only an owner invites owners and admins.");
+        if (!target.IsActive) throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "This person is suspended.");
+        var lifetime = InvitationLifetime(request?.TtlSeconds);
+        var now = _time.GetUtcNow();
+        var (token, invitation) = NewInvitation(actor, personId, now, lifetime);
+        if (!await _access.ReplaceInvitationAsync(invitation, now, origin.Audit("person.reinvite", actor, personId), cancellationToken).ConfigureAwait(false))
+            throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "A computer of this person joined or waits for approval: approve or refuse it first.");
+        Changed(actor.OrganizationId);
+        var devices = await _store.ListDevicesAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false);
+        return new InvitationDto(ToDto(snapshot, target, devices) with { InvitationExpiresAt = invitation.ExpiresAt }, token, invitation.ExpiresAt);
     }
 
     /// <summary>Renames a person; only an owner renames an owner or an admin, and no two active people share a name.</summary>
@@ -834,6 +858,24 @@ internal sealed partial class AccessService
     internal static CoordinatorException Invalid(string message) => CoordinatorException.BadRequest(CoordinatorErrorCodes.AccessInvalid, message);
 
     internal static CoordinatorException NotFound(string message) => CoordinatorException.NotFound(CoordinatorErrorCodes.AccessNotFound, message);
+
+    private static TimeSpan InvitationLifetime(int? ttlSeconds)
+    {
+        var lifetime = ttlSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : DefaultInvitationLifetime;
+        if (lifetime < MinInvitationLifetime || lifetime > MaxInvitationLifetime)
+            throw Invalid($"ttlSeconds is from {MinInvitationLifetime.TotalSeconds:0} to {MaxInvitationLifetime.TotalSeconds:0}.");
+        return lifetime;
+    }
+
+    // A code a person's first computer enrolls with: shown once, only its hash kept.
+    private static (string Token, EnrollmentTokenRecord Invitation) NewInvitation(DeviceRecord actor, string personId, DateTimeOffset now, TimeSpan lifetime)
+    {
+        Span<byte> secret = stackalloc byte[32];
+        RandomNumberGenerator.Fill(secret);
+        var token = InvitationPrefix + Base64Url.EncodeToString(secret);
+        return (token, new EnrollmentTokenRecord(SetupService.NewId(), actor.OrganizationId, DeviceService.HashToken(token), EnrollmentTokenRecord.InvitationLabel, personId, actor.Id, now,
+            now + lifetime, null, null));
+    }
 
     // Names tell people apart in every picker: no two active people share one, whatever its case. A suspended person's name is free.
     private static void RequireUniqueName(AccessSnapshot snapshot, string name, string? exceptId)

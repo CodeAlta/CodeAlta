@@ -196,6 +196,26 @@ public interface IAccessStore
     /// <returns>A task that completes once written.</returns>
     ValueTask AddPersonAsync(PersonRecord person, EnrollmentTokenRecord invitation, AuditEntry audit, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Gives, for each person with no device that waits or works, when the last invitation given to them stops working, past
+    /// or not, while it is not used.
+    /// </summary>
+    /// <param name="organizationId">The organization.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The expiry of that invitation, by person.</returns>
+    ValueTask<IReadOnlyDictionary<string, DateTimeOffset>> ListOpenInvitationsAsync(string organizationId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gives a person a new invitation, for a person with no device that waits or works: the invitations of theirs not used yet stop
+    /// working now, and the new one is added.
+    /// </summary>
+    /// <param name="invitation">The new invitation, bound to the person.</param>
+    /// <param name="now">The time the invitations before stop working.</param>
+    /// <param name="audit">The audit record.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>Whether it was given: false when the person has a device that waits or works.</returns>
+    ValueTask<bool> ReplaceInvitationAsync(EnrollmentTokenRecord invitation, DateTimeOffset now, AuditEntry audit, CancellationToken cancellationToken = default);
+
     /// <summary>Renames a person.</summary>
     /// <param name="organizationId">The organization.</param>
     /// <param name="personId">The person.</param>

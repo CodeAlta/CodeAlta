@@ -61,6 +61,49 @@ public sealed partial class SqliteCoordinatorStore : IAccessStore
     }
 
     /// <inheritdoc />
+    public ValueTask<IReadOnlyDictionary<string, DateTimeOffset>> ListOpenInvitationsAsync(string organizationId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(organizationId);
+        // The last code given to a person, while it is not used and no device of theirs waits or works: a code a later one
+        // retired is not their invitation any more.
+        return ReadAsync<IReadOnlyDictionary<string, DateTimeOffset>>(connection => QueryList(connection, null,
+                "SELECT t.owner_person_id, t.expires_at FROM enrollment_tokens t WHERE t.organization_id = $org AND t.label = $label " +
+                "AND t.owner_person_id IS NOT NULL AND t.used_at IS NULL " +
+                "AND t.rowid = (SELECT u.rowid FROM enrollment_tokens u WHERE u.organization_id = t.organization_id AND u.owner_person_id = t.owner_person_id " +
+                "AND u.label = t.label ORDER BY u.created_at DESC, u.rowid DESC LIMIT 1) " +
+                "AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.owner_person_id = t.owner_person_id AND d.status <> $revoked)",
+                static reader => (Person: reader.GetString(0), ExpiresAt: FromTime(reader.GetInt64(1))), ("$org", organizationId), ("$label", EnrollmentTokenRecord.InvitationLabel),
+                ("$revoked", DeviceStatuses.Revoked))
+            .ToDictionary(static row => row.Person, static row => row.ExpiresAt, StringComparer.Ordinal), cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public ValueTask<bool> ReplaceInvitationAsync(EnrollmentTokenRecord invitation, DateTimeOffset now, AuditEntry audit, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(invitation);
+        ArgumentException.ThrowIfNullOrEmpty(invitation.OwnerPersonId);
+        ArgumentNullException.ThrowIfNull(audit);
+        return WriteAsync((connection, transaction) =>
+        {
+            // A code used made a device that waits or works: the person joins from there, not with a new code. A device refused
+            // (a code someone else used) leaves them a new code.
+            using (var live = Create(connection, transaction, "SELECT COUNT(*) FROM devices WHERE owner_person_id = $person AND status <> $revoked",
+                       ("$person", invitation.OwnerPersonId), ("$revoked", DeviceStatuses.Revoked)))
+                if (live.ExecuteScalar() is long count && count > 0) return false;
+            Execute(connection, transaction, "UPDATE enrollment_tokens SET expires_at = $now WHERE organization_id = $org AND owner_person_id = $person AND label = $label " +
+                "AND used_at IS NULL AND expires_at > $now",
+                ("$now", ToTime(now)), ("$org", invitation.OrganizationId), ("$person", invitation.OwnerPersonId), ("$label", invitation.Label));
+            Execute(connection, transaction,
+                "INSERT INTO enrollment_tokens (id, organization_id, token_hash, label, owner_person_id, created_by_device_id, created_at, expires_at, used_at, used_by_device_id) " +
+                "VALUES ($id, $org, $hash, $label, $owner, $by, $created, $expires, NULL, NULL)",
+                ("$id", invitation.Id), ("$org", invitation.OrganizationId), ("$hash", invitation.TokenHash), ("$label", invitation.Label), ("$owner", invitation.OwnerPersonId),
+                ("$by", invitation.CreatedByDeviceId), ("$created", ToTime(invitation.CreatedAt)), ("$expires", ToTime(invitation.ExpiresAt)));
+            AppendAudit(connection, transaction, audit);
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc />
     public ValueTask<bool> RenamePersonAsync(string organizationId, string personId, string displayName, AuditEntry audit, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(organizationId);

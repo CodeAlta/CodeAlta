@@ -5,7 +5,7 @@ import { translate, type MessageKey } from "../../localization";
 import { assignableRoles, attention, attentionCount, canManagePerson, isAdvanced, isContentCapability, onCallSummary, ownerTargets, parseTarget, proposalDetail, providerId } from "./access";
 
 const person = (id: string, name: string, role: string, extra: Partial<FleetAccessOverview["people"][number]> = {}) =>
-  ({ id, name, role, status: "active", devices: 1, teams: [], joined: true, isMe: false, ...extra });
+  ({ id, name, role, status: "active", devices: 1, teams: [], joined: true, isMe: false, invitationExpired: false, ...extra });
 
 const home: FleetAccessOverview = {
   status: "ok", message: null, me: person("alex", "Alex", "owner", { isMe: true }), capabilities: ["access.manage", "access.sign", "access.view"], signer: true, advanced: false,
