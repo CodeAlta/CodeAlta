@@ -32,6 +32,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         // An operation of a type that only reads changes nothing; the others do.
         Mutating("artifact op", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact update", requiresRuntime: false, supportsCatalogOnlyContext: true),
+        Mutating("artifact banner", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Read("artifact check", requiresRuntime: false, supportsCatalogOnlyContext: true),
         Mutating("artifact vendor", requiresRuntime: false, supportsCatalogOnlyContext: true),
         // It sends the files of an artifact to a model provider, and keeps what the model said.
@@ -79,6 +80,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         group.Add(CreateArtifactExportCommand(context));
         group.Add(CreateArtifactOperationCommand(context));
         group.Add(CreateArtifactUpdateCommand(context));
+        group.Add(CreateArtifactBannerCommand(context));
         group.Add(CreateArtifactCheckCommand(context));
         group.Add(CreateArtifactVendorCommand(context));
         group.Add(CreateArtifactAnalyzeCommand(context));
@@ -696,6 +698,27 @@ internal sealed partial class BuiltInAltaCommandContributor
             "What is not given stays as it is.",
             "A page loads a library CodeAlta gives it from `_codealta/lib/<name>@<major>/`, a path from the root of the artifact (`../_codealta/lib/...` from a page in a folder), once the artifact names it with `--library`. A library CodeAlta does not have is refused, and the answer lists those it has.",
             "Examples: `alta artifact update q4-metrics --title \"Q4 metrics (final)\"`; `alta artifact update q4-metrics --label finance --label 2026`; `alta artifact update q4-metrics --library echarts@6`.");
+        return command;
+    }
+
+    private static Command CreateArtifactBannerCommand(AltaCommandContext context)
+    {
+        string? reference = null;
+        string? target = null;
+        int? width = null;
+        int? height = null;
+        string? expectedRevision = null;
+        var command = Leaf("banner", "Render the artifact's first view (first slide, primary artboard, or entry page) into `card/banner.jpg` for its catalog card.");
+        command.Add("<ref>", "Artifact id, key, project id or slug, or folder path.", value => reference = value);
+        command.Add("target=", "Optional artboard/slide id or artifact-relative HTML/Markdown path to render instead of the default primary view.", value => target = value);
+        command.Add("width=", "Optional capture viewport width in CSS pixels (320..3840).", (int value) => width = value);
+        command.Add("height=", "Optional capture viewport height in CSS pixels (200..2160).", (int value) => height = value);
+        command.Add("expected-revision=", "The revision read with `alta artifact show`: refused when the artifact changed since.", value => expectedRevision = value);
+        command.Add(async (_, _) => await HandleArtifactBannerAsync(context, reference, target, width, height, expectedRevision).ConfigureAwait(false));
+        AddHelpText(command,
+            "Renders the artifact itself offline in a sealed headless Chromium browser (no AI image generation required), saves `card/banner.jpg`, and sets `card.banner` to `card/banner.jpg`.",
+            "Run this after creating or visually updating an artifact so its card in the Artifacts gallery shows an accurate visual preview.",
+            "Examples: `alta artifact banner q4-deck`; `alta artifact banner q4-deck --target intro`; `alta artifact banner acme-ds --target overview`.");
         return command;
     }
 
@@ -2319,6 +2342,75 @@ internal sealed partial class BuiltInAltaCommandContributor
             AltaJsonlWriter.WriteRecord(context.Stdout, ArtifactDetailRecord(context, "alta.artifact.updated", target, artifacts.Open(target.Folder, target.Scope)));
             NotifyArtifactsChanged(context);
             return AltaExitCodes.Success;
+        }
+        catch (Exception exception) when (IsArtifactFailure(exception))
+        {
+            return ArtifactFailure(context, exception, CommandPath);
+        }
+    }
+
+    private static async ValueTask<int> HandleArtifactBannerAsync(
+        AltaCommandContext context,
+        string? reference,
+        string? requestedTarget,
+        int? width,
+        int? height,
+        string? expectedRevision)
+    {
+        const string CommandPath = "alta artifact banner";
+        if (await ArtifactsOfCallerAsync(context).ConfigureAwait(false) is not { } artifacts) return AltaExitCodes.ServiceUnavailable;
+        var (target, caller, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
+        if (target is null) return exitCode;
+        if (RefuseArtifactChange(context, caller, target.Folder, "update the card banner of an artifact") is { } refused) return refused;
+        if (!ArtifactBannerRenderer.IsBrowserAvailable)
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.chromiumAbsent", AltaExitCodes.ServiceUnavailable,
+                "No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer to render the artifact banner. Opening the artifact in CodeAlta Desktop captures its banner automatically.",
+                CommandPath);
+            return AltaExitCodes.ServiceUnavailable;
+        }
+
+        try
+        {
+            await artifacts.EnsureGeneratedAsync(target.Folder, target.Repository?.ProjectPath, context.CancellationToken).ConfigureAwait(false);
+            var snapshot = artifacts.Open(target.Folder, target.Repository?.ProjectPath);
+            if (snapshot.Manifest is not { IsWritable: true, Manifest: { } manifest })
+                return UsageError(context, "artifact.invalidManifest", "The artifact manifest cannot be read or updated.", CommandPath);
+
+            var expected = NormalizeOptionalText(expectedRevision);
+            if (expected is not null && !string.Equals(snapshot.Revision, expected, StringComparison.Ordinal))
+            {
+                AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.conflict", AltaExitCodes.Failure,
+                    "The artifact changed since it was read: read it again before capturing its banner.", CommandPath);
+                return AltaExitCodes.Failure;
+            }
+
+            var captured = await ArtifactBannerRenderer.CaptureAsync(
+                target.Folder,
+                manifest,
+                ArtifactLibraries.ShippedFolder(),
+                requestedTarget,
+                width,
+                height,
+                context.CancellationToken).ConfigureAwait(false);
+
+            await artifacts.UpdateCardAsync(target.Folder, card => card with { Banner = captured.BannerPath }, labels: null, libraries: null, expectedRevision: null, context.CancellationToken).ConfigureAwait(false);
+            var updated = artifacts.Open(target.Folder, target.Repository?.ProjectPath);
+            var record = ArtifactRecord(context, "alta.artifact.banner", target, updated.Manifest);
+            record["banner"] = captured.BannerPath;
+            record["target"] = captured.TargetPath;
+            record["width"] = captured.Width;
+            record["height"] = captured.Height;
+            record["bytes"] = captured.Bytes;
+            record["revision"] = updated.Revision;
+            AltaJsonlWriter.WriteRecord(context.Stdout, record);
+            NotifyArtifactsChanged(context);
+            return AltaExitCodes.Success;
+        }
+        catch (CodeAlta.Browser.Tools.PagePrintException exception)
+        {
+            AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "artifact.bannerRenderFailed", AltaExitCodes.Failure, exception.Message, CommandPath);
+            return AltaExitCodes.Failure;
         }
         catch (Exception exception) when (IsArtifactFailure(exception))
         {

@@ -1809,6 +1809,34 @@ public sealed class ArtifactsRpcTests
     }
 
     [TestMethod]
+    public void CardPreview_StripsTruncatedStyleBlocksAndFindsWebpBanner()
+    {
+        var options = new CatalogOptions { GlobalRoot = Path.Combine(_root, "home") };
+        var service = new ArtifactsService(new ArtifactService(new ArtifactServiceOptions { Types = static () => [], Trust = _trust, Confirmer = _person }),
+            new ArtifactPlaces(new ProjectCatalog(options), options), _views, Epoch);
+
+        // Simulate a compiled Slides index.html whose <style> block exceeds the 16 KB excerpt prefix.
+        var folder = Artifact(Path.Combine(_contoso.ProjectPath, "artifacts", "large-css"), "Large CSS");
+        var hugeCss = "@layer slide-base, ds-tokens;\n:root { --slide-w: 1920px; }\n" + new string(' ', 20_000) + ".end { color: red; }";
+        File.WriteAllText(Path.Combine(folder, "index.html"), $"<!doctype html><html><head><title>Deck</title><style>{hugeCss}</style></head><body><h1>Slide 1</h1></body></html>");
+
+        var preview = service.CardPreview(new(Epoch, folder));
+        Assert.AreEqual("ok", preview.Status);
+        Assert.IsNull(preview.BannerDataUrl);
+        Assert.IsTrue(preview.Lines is null || preview.Lines.All(l => !l.Contains("@layer", StringComparison.Ordinal) && !l.Contains("--slide-w", StringComparison.Ordinal)),
+            "Truncated <style> CSS must never leak into catalog card fallback lines.");
+
+        // CardPreview also discovers card/banner.webp automatically when manifest omits card.banner.
+        Directory.CreateDirectory(Path.Combine(folder, "card"));
+        var webpBytes = new byte[] { 0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50 };
+        File.WriteAllBytes(Path.Combine(folder, "card", "banner.webp"), webpBytes);
+        var withWebp = service.CardPreview(new(Epoch, folder));
+        Assert.AreEqual("ok", withWebp.Status);
+        Assert.IsNotNull(withWebp.BannerDataUrl);
+        StringAssert.StartsWith(withWebp.BannerDataUrl, "data:image/webp;base64,");
+    }
+
+    [TestMethod]
     public void ArtifactRegionCapture_CropsAndScalesAcrossDpiAndZoom()
     {
         // Build a synthetic 2x HiDPI viewport image (1600x800 backing pixels for an 800x400 CSS viewport)

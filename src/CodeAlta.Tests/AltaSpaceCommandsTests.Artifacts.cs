@@ -1078,4 +1078,92 @@ public sealed partial class AltaSpaceCommandsTests
             "alta.artifact.operation");
         Assert.IsFalse(cleanOp.TryGetProperty("warnings", out _), "Clean op should omit warnings.");
     }
+
+    [TestMethod]
+    public void ArtifactBannerRenderer_ResolvesBoardArtboardsAndManifestEntries()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "codealta-banner-resolve-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var manifest = new CodeAlta.Artifacts.ArtifactManifest
+            {
+                SchemaVersion = 1,
+                Id = Guid.NewGuid().ToString(),
+                Type = "page",
+                Entry = "index.html",
+                Card = new CodeAlta.Artifacts.ArtifactCard { Title = "Test" },
+            };
+            File.WriteAllText(Path.Combine(root, "artifact.json"),
+                """{"schemaVersion":1,"id":"0193a8f2-7c1e-7a4b-9d2e-5f6a7b8c9d0e","type":"page","entry":"index.html","card":{"title":"Test"}}""");
+            File.WriteAllText(Path.Combine(root, "index.html"), "<!doctype html><html><body><h1>Hello</h1></body></html>");
+
+            // Plain page falls back to manifest.Entry with default 1280x720 viewport.
+            var pageTarget = ArtifactBannerRenderer.ResolveTarget(root, manifest);
+            Assert.AreEqual("index.html", pageTarget.TargetPath);
+            Assert.AreEqual(1280, pageTarget.ViewportWidth);
+            Assert.AreEqual(720, pageTarget.ViewportHeight);
+
+            // Board manifest (Slides / Design System) prefers artboards[0] and its dimensions.
+            Directory.CreateDirectory(Path.Combine(root, "generated", "slides"));
+            File.WriteAllText(Path.Combine(root, "generated", "slides", "intro.html"), "<!doctype html><html><body><h1>Slide 1</h1></body></html>");
+            File.WriteAllText(Path.Combine(root, "generated", "slides", "agenda.html"), "<!doctype html><html><body><h1>Slide 2</h1></body></html>");
+            File.WriteAllText(Path.Combine(root, "generated", "board.json"),
+                """{"kind":"slides","artboards":[{"id":"intro","file":"generated/slides/intro.html","width":1920,"height":1080},{"id":"agenda","file":"generated/slides/agenda.html","width":1920,"height":1080}]}""");
+
+            var slideTarget = ArtifactBannerRenderer.ResolveTarget(root, manifest);
+            Assert.AreEqual("generated/slides/intro.html", slideTarget.TargetPath);
+            Assert.AreEqual(1920, slideTarget.ViewportWidth);
+            Assert.AreEqual(1080, slideTarget.ViewportHeight);
+
+            // Explicit --target selects a specific artboard by id.
+            var explicitSlide = ArtifactBannerRenderer.ResolveTarget(root, manifest, requestedTarget: "agenda");
+            Assert.AreEqual("generated/slides/agenda.html", explicitSlide.TargetPath);
+
+            // Explicit path traversal is rejected.
+            Assert.ThrowsExactly<ArgumentException>(() => ArtifactBannerRenderer.ResolveTarget(root, manifest, requestedTarget: "../secret.html"));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task ArtifactBannerCommand_RendersActualArtifactViewToCardBannerJpg()
+    {
+        if (!ArtifactBannerRenderer.IsBrowserAvailable)
+        {
+            Assert.Inconclusive("No Chromium browser installed on this machine.");
+        }
+
+        using var fixture = await Fixture.CreateAsync(artifacts: true);
+        var contoso = await fixture.AddProjectAsync("contoso");
+        var created = fixture.Single(
+            await fixture.OkAsync("artifact", "create", "hero-page", "--type", "page", "--project", contoso.Slug, "--title", "Hero Page"),
+            "alta.artifact.created");
+        var folder = created.GetProperty("path").GetString()!;
+
+        await fixture.OkAsync(
+            ["artifact", "op", "hero-page", "write-file", "--stdin"],
+            stdin: """{"path":"index.html","content":"<!doctype html><html><body style=\"margin:0;background:#0b5fff;color:#ffffff;font-family:sans-serif;display:grid;place-items:center;height:100vh;\"><h1>Rendered Banner</h1></body></html>"}""");
+
+        var banner = fixture.Single(await fixture.OkAsync("artifact", "banner", "hero-page"), "alta.artifact.banner");
+        Assert.AreEqual("card/banner.jpg", banner.GetProperty("banner").GetString());
+        Assert.AreEqual("index.html", banner.GetProperty("target").GetString());
+        Assert.AreEqual(960, banner.GetProperty("width").GetInt32());
+        Assert.AreEqual(540, banner.GetProperty("height").GetInt32());
+        Assert.IsTrue(banner.GetProperty("bytes").GetInt32() > 100);
+
+        var bannerFile = Path.Combine(folder, "card", "banner.jpg");
+        Assert.IsTrue(File.Exists(bannerFile));
+        var jpeg = await File.ReadAllBytesAsync(bannerFile);
+        Assert.IsTrue(jpeg.AsSpan().StartsWith(new byte[] { 0xFF, 0xD8, 0xFF }), "Expected JPEG signature.");
+
+        // Manifest card.banner is updated to card/banner.jpg and passes `alta artifact check`.
+        var shown = fixture.Single(await fixture.OkAsync("artifact", "show", "hero-page"), "alta.artifact.detail");
+        Assert.AreEqual("card/banner.jpg", shown.GetProperty("banner").GetString());
+        var check = fixture.Single(await fixture.OkAsync("artifact", "check", "hero-page"), "alta.artifact.check");
+        Assert.IsTrue(check.GetProperty("valid").GetBoolean());
+    }
 }

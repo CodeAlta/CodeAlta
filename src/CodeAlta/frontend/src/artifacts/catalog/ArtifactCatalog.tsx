@@ -188,29 +188,35 @@ export function ArtifactCatalog({ api, visible, pluginKey }: { api: CatalogApi; 
     return () => { current = false; };
   }, [api, visible, version]);
 
-  // Load lightweight card previews lazily when in Cards view.
-  const previewsVersion = useRef(shellVersion);
+  // Track visibility transitions so switching back to or reopening the Artifacts canvas refreshes card previews from disk.
+  const [visibleSeq, setVisibleSeq] = useState(0);
+  const wasVisibleRef = useRef(false);
+  useEffect(() => {
+    if (visible && !wasVisibleRef.current) setVisibleSeq(seq => seq + 1);
+    wasVisibleRef.current = visible;
+  }, [visible]);
+
+  // Load lightweight card previews lazily when in Cards view; re-fetch fresh from disk on reopen, tab switch, Refresh, or metadata change.
+  const previewEpoch = `${visibleSeq}:${version}:${shellVersion}`;
+  const loadedPreviewKeys = useRef(new Map<string, string>());
   useEffect(() => {
     if (!visible || viewMode !== "cards" || !shell || !artifacts?.length) return;
     let alive = true;
-    const refreshAll = previewsVersion.current !== shellVersion;
-    const paths = artifacts.slice(0, 48).map(item => item.path);
-    const missing = refreshAll ? paths : paths.filter(path => !(path in previews));
-    if (missing.length === 0) return;
-    previewsVersion.current = shellVersion;
-    void Promise.all(missing.map(async path => [path, await shell.cardPreview(path)] as const)).then(entries => {
+    const candidates = artifacts.slice(0, 48);
+    const keyOf = (item: CatalogArtifact) => `${previewEpoch}\n${item.updatedAt ?? ""}\n${item.banner ?? ""}`;
+    const stale = candidates.filter(item => loadedPreviewKeys.current.get(item.path) !== keyOf(item));
+    if (stale.length === 0) return;
+    void Promise.all(stale.map(async item => [item, await shell.cardPreview(item.path, { fresh: true })] as const)).then(entries => {
       if (!alive) return;
+      for (const [item] of entries) loadedPreviewKeys.current.set(item.path, keyOf(item));
       setPreviews(current => {
-        const next = refreshAll ? {} : { ...current };
-        for (const [path, value] of entries) next[path] = value;
+        const next = { ...current };
+        for (const [item, value] of entries) next[item.path] = value;
         return next;
       });
     });
     return () => { alive = false; };
-  }, [visible, viewMode, shell, artifacts, shellVersion]);
-
-  // Clear preview cache on manual refresh or shell mutations so updated banners/excerpts refresh.
-  useEffect(() => { setPreviews({}); }, [version, shellVersion]);
+  }, [visible, viewMode, shell, artifacts, previewEpoch]);
 
   const changeViewMode = (mode: ViewMode) => { setViewMode(mode); writePref(viewStorageKey, mode); };
   const changeSortBy = (next: CatalogSortBy) => { setSortBy(next); writePref(sortStorageKey, next); };

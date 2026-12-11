@@ -114,6 +114,8 @@ Run `alta artifact check <ref>` (and `alta artifact op <ref> audit` for full con
 5. **Visual browser check & cleanup:**
    - Open `generated/boards/components-light.html` and `generated/boards/components-dark.html` with `alta browser open` (uses CodeAlta's built-in browser beside the session in Artifact Mode), use `resize_page` to inspect at artboard width, and take screenshots to catch overflowing components, clipped tables/dates, or dark-mode contrast flaws. If the built-in browser cannot capture (for example on a minimized or headless window), fall back to `alta browser activate --browser edge --headless` (or `--browser chrome --headless`).
    - Once visual verification finishes, **always call `alta browser close` and `alta browser deactivate`** so the browser closes cleanly and returns focus to the artifact (unless the user asked to keep it open).
+6. **Catalog card banner:**
+   - Run `alta artifact banner <ref>` (or `alta.artifact.banner({ ref })` in `exec`) after creating or visually updating the design system so its Artifacts gallery card displays a crisp rendered capture of the System Overview artboard (`card/banner.jpg`; pass `--target <board-id>` to pick another artboard). Do not use an AI image generator for the card banner unless the user explicitly asks for custom artwork.
 
 ## 5. Using the Design System in Other Artifacts
 

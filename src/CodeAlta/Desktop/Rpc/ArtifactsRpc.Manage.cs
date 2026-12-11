@@ -272,7 +272,9 @@ internal sealed partial class ArtifactsService
                     ? ArtifactService.AutoBannerPath
                     : File.Exists(Path.Combine(folder, "card", "banner.png"))
                         ? "card/banner.png"
-                        : null;
+                        : File.Exists(Path.Combine(folder, "card", "banner.webp"))
+                            ? "card/banner.webp"
+                            : null;
             if (candidateBanner is not null)
             {
                 if (ArtifactContent.Resolve(folder, candidateBanner, plain: false) is { } bannerFile
@@ -349,9 +351,11 @@ internal sealed partial class ArtifactsService
         return (heading, lines);
     }
 
-    private static (string? Heading, List<string> Lines) ExtractHtmlPreview(string html)
+    internal static (string? Heading, List<string> Lines) ExtractHtmlPreview(string html)
     {
         var stripped = ScriptStyleBlock().Replace(html, "\n");
+        // If ReadPrefix truncated inside an open <style>, <script>, <svg>, <noscript>, or <head> block, drop the unclosed tail so raw CSS/JS never leaks into card text.
+        stripped = UnclosedScriptStyleBlock().Replace(stripped, "\n");
         string? heading = null;
         if (HeadingTag().Match(stripped) is { Success: true } match)
         {
@@ -409,6 +413,9 @@ internal sealed partial class ArtifactsService
 
     [GeneratedRegex(@"<(?:script|style|svg|noscript|head)\b[^>]*>[\s\S]*?</(?:script|style|svg|noscript|head)>", RegexOptions.IgnoreCase)]
     private static partial Regex ScriptStyleBlock();
+
+    [GeneratedRegex(@"<(?:script|style|svg|noscript|head)\b[^>]*>[\s\S]*$", RegexOptions.IgnoreCase)]
+    private static partial Regex UnclosedScriptStyleBlock();
 
     [GeneratedRegex(@"<h[1-3]\b[^>]*>([\s\S]*?)</h[1-3]>", RegexOptions.IgnoreCase)]
     private static partial Regex HeadingTag();

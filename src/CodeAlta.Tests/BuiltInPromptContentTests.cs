@@ -188,6 +188,20 @@ public sealed class BuiltInPromptContentTests
         Assert.IsFalse(system.Body.Contains("Parallelize independent reads/searches when supported", StringComparison.Ordinal));
     }
 
+    [TestMethod]
+    public void BuiltInArtifactPrompts_InstructBannerCaptureFromRenderedArtifact()
+    {
+        using var root = TempDirectory.Create();
+        var prompts = ListBuiltInPrompts(root.Path);
+
+        foreach (var promptName in new[] { "artifact-page", "artifact-slides", "artifact-design-system" })
+        {
+            var prompt = prompts.Single(p => p.IsBuiltIn && p.PromptName == promptName);
+            StringAssert.Contains(prompt.Body, "alta artifact banner <ref>", $"{promptName} must instruct capturing the card banner with alta artifact banner.");
+            StringAssert.Contains(prompt.Body, "Do not invent a synthetic card banner with an image generator", $"{promptName} must prohibit inventing a synthetic banner unless asked.");
+        }
+    }
+
     private static IReadOnlyList<AgentPromptDescriptor> ListBuiltInPrompts(string userCodeAltaRoot)
         => new AgentPromptCatalog().ListEffectivePrompts(new AgentPromptCatalogQuery
         {

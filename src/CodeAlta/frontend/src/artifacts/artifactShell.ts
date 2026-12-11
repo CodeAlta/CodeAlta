@@ -47,8 +47,8 @@ export type ArtifactShellApi = Readonly<{
   resolveLinkScope?(folder: string, projectId: string | null | undefined, entry?: string | null): MarkdownLinkScope | null;
   renameArtifact(folder: string, title: string, description?: string | null): Promise<ArtifactMutationResult>;
   deleteArtifact(folder: string, deleteFiles: boolean): Promise<ArtifactMutationResult>;
-  cardPreview(folder: string): Promise<ArtifactCardPreview | null>;
-  invalidatePreview?(folder: string): void;
+  cardPreview(folder: string, options?: Readonly<{ fresh?: boolean }>): Promise<ArtifactCardPreview | null>;
+  invalidatePreview?(folder?: string): void;
   typesFor(projectPath: string | null): Promise<readonly ArtifactTypeCard[]>;
   /** Requests that the open Artifacts catalog focus and filter to a specific project. */
   catalogFilter?: Readonly<{ projectId: string; requestId: number }> | null;

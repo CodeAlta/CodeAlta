@@ -61,6 +61,12 @@ public sealed record PagePrintOptions
     public int? ViewportHeight { get; init; }
 }
 
+/// <summary>Response returned by a sealed local site handler for <see cref="PagePrinter.CaptureSealedSiteAsync"/>.</summary>
+/// <param name="Status">HTTP status code (for example 200 or 404).</param>
+/// <param name="ContentType">Optional MIME content type when <paramref name="Status"/> is 200.</param>
+/// <param name="Body">Optional response body bytes.</param>
+public sealed record SealedSiteResponse(int Status, string? ContentType, byte[]? Body);
+
 /// <summary>
 /// A print that failed: this computer has no browser to print with, the browser did not start, or the document did
 /// not finish in time or is more than a print holds. The message says which, for a person.
@@ -91,11 +97,21 @@ public static class PagePrinter
     // How long a page that loaded has to draw what it draws after that: its fonts, the first frames of its scripts.
     private static readonly TimeSpan Settling = TimeSpan.FromSeconds(5);
 
-    // Waits for the fonts of the page, then for two frames (a frame that never comes counts after a moment), and gives nothing.
+    // Waits for the fonts, images, shaders, and first painted frames of the page.
     private const string Settled = """
         (async () => {
           const frame = () => new Promise(done => { requestAnimationFrame(() => done()); setTimeout(done, 250); });
+          const deadline = Date.now() + 3000;
           try { await document.fonts.ready; } catch { }
+          try {
+            const pendingImgs = Array.from(document.images || []).filter(img => !img.complete);
+            if (pendingImgs.length > 0) {
+              await Promise.race([
+                Promise.all(pendingImgs.map(img => new Promise(res => { img.addEventListener('load', res, { once: true }); img.addEventListener('error', res, { once: true }); }))),
+                new Promise(res => setTimeout(res, Math.max(100, deadline - Date.now()))),
+              ]);
+            }
+          } catch { }
           if (typeof window.__codealtaFreezeShadersAsync === 'function') {
             try { await window.__codealtaFreezeShadersAsync(null); } catch { }
           }
@@ -137,6 +153,112 @@ public static class PagePrinter
         return FindBrowser() is { } browser
             ? PrintAsync(browser, html, kind, options, timeout, cancellationToken)
             : Task.FromException<byte[]>(new PagePrintException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer."));
+    }
+
+    /// <summary>
+    /// Renders a local multi-file site (such as an artifact folder served offline) in a sealed loopback Chromium browser
+    /// that can reach only files served by <paramref name="resolve"/>, and captures a PNG screenshot of the viewport.
+    /// </summary>
+    /// <param name="resolve">
+    /// Callback given the secret view path prefix (for example <c>/&lt;secret&gt;/</c>), the encoded path below
+    /// <c>page/</c>, and the request <c>Accept</c> header; returns the response to serve.
+    /// </param>
+    /// <param name="initialRelativePath">Encoded relative path below <c>page/</c> to navigate to.</param>
+    /// <param name="viewportWidth">Viewport width in CSS pixels (clamped to 160..3840).</param>
+    /// <param name="viewportHeight">Viewport height in CSS pixels (clamped to 120..2160).</param>
+    /// <param name="timeout">Total time limit, including browser startup.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>PNG bytes of the captured viewport.</returns>
+    /// <exception cref="PagePrintException">No Chromium browser is available, or rendering failed.</exception>
+    public static Task<byte[]> CaptureSealedSiteAsync(
+        Func<string, string, string?, SealedSiteResponse> resolve,
+        string initialRelativePath,
+        int viewportWidth,
+        int viewportHeight,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(resolve);
+        ArgumentException.ThrowIfNullOrEmpty(initialRelativePath);
+        return FindBrowser() is { } browser
+            ? CaptureSealedSiteWithBrowserAsync(browser, resolve, initialRelativePath, viewportWidth, viewportHeight, timeout, cancellationToken)
+            : Task.FromException<byte[]>(new PagePrintException("No Chromium browser (Microsoft Edge, Google Chrome) was found on this computer."));
+    }
+
+    internal static async Task<byte[]> CaptureSealedSiteWithBrowserAsync(
+        InstalledBrowser browser,
+        Func<string, string, string?, SealedSiteResponse> resolve,
+        string initialRelativePath,
+        int viewportWidth,
+        int viewportHeight,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(browser);
+        ArgumentNullException.ThrowIfNull(resolve);
+        var vw = Math.Clamp(viewportWidth, 160, 3840);
+        var vh = Math.Clamp(viewportHeight, 120, 2160);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
+        var folder = Directory.CreateTempSubdirectory("codealta-site-capture-").FullName;
+        try
+        {
+            await using var site = new SealedSiteHost(resolve);
+            var proxy = $"127.0.0.1:{site.Port}";
+            var launch = await ChromiumLauncher.LaunchAsync(new BrowserLaunchOptions { Executable = browser.ExecutablePath, ProfileDirectory = folder, Headless = true, Proxy = proxy, Sealed = true },
+                deadline.Token).ConfigureAwait(false);
+            CdpBrowserConnection connected;
+            try
+            {
+                connected = await CdpBrowserConnection.ConnectAsync(browser, launch.Endpoint, launch.Process, deadline.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                await launch.Process.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+
+            await using var connection = connected;
+            await using var context = await connection.CreateContextAsync(new BrowserContextOptions
+            {
+                Proxy = proxy,
+                GateDocuments = true,
+                GatesLoopback = true,
+                Gate = (url, _, _) => new(site.IsAllowed(url) ? null : "A sealed artifact capture loads only files of its artifact."),
+            }, deadline.Token).ConfigureAwait(false);
+            var page = await context.NewPageAsync(background: false, deadline.Token).ConfigureAwait(false);
+            await page.EmulateAsync(new EmulationSettings
+            {
+                Viewport = (vw, vh, 1.0, false, false, vw > vh),
+            }, deadline.Token).ConfigureAwait(false);
+            using var dialogs = page.AnswerDialogs(static _ => (false, null));
+            var startUrl = site.PageUri(initialRelativePath);
+            await page.NavigateAsync(startUrl.AbsoluteUri, timeout, deadline.Token).ConfigureAwait(false);
+            await SettleAsync(page, deadline.Token).ConfigureAwait(false);
+            return await page.ScreenshotAsync(new ScreenshotRequest
+            {
+                Format = "png",
+                Clip = (0, 0, vw, vh),
+                Scale = 1.0,
+                MaximumPixels = MaximumPixels,
+            }, deadline.Token).ConfigureAwait(false);
+        }
+        catch (PagePrintException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new PagePrintException($"{browser.Name} did not finish within {timeout.TotalSeconds:0} s: the page never settles, or is too large.");
+        }
+        catch (Exception exception) when (exception is BrowserLaunchException or BrowserToolException or CdpException or WebSocketException or IOException or InvalidDataException or TimeoutException or ObjectDisposedException)
+        {
+            throw new PagePrintException($"{browser.Name} could not capture the page: {exception.Message}", exception);
+        }
+        finally
+        {
+            try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* A browser that is still closing. */ }
+        }
     }
 
     /// <summary>Finds a Chromium browser of this computer to print with; null when it has none.</summary>
@@ -581,6 +703,158 @@ public static class PagePrinter
             Task[] answering;
             lock (_gate) answering = [.. _answering];
             // An answer ends with the print: it is waited for, so that nothing of it runs after.
+            await Task.WhenAll(answering).ConfigureAwait(false);
+            _stop.Dispose();
+        }
+    }
+
+    // Loopback proxy that serves a local artifact's files under a secret prefix (/<secret>/page/...) and refuses every other request.
+    private sealed class SealedSiteHost : IAsyncDisposable
+    {
+        private const int MaximumClients = 32;
+        private static readonly TimeSpan ClientTime = TimeSpan.FromSeconds(15);
+
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly Lock _gate = new();
+        private readonly HashSet<Task> _answering = [];
+        private readonly Func<string, string, string?, SealedSiteResponse> _resolve;
+        private readonly string _viewPrefix;
+        private readonly string _pagePrefix;
+        private readonly Task _serving;
+
+        public SealedSiteHost(Func<string, string, string?, SealedSiteResponse> resolve)
+        {
+            _resolve = resolve;
+            _viewPrefix = "/" + Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)) + "/";
+            _pagePrefix = _viewPrefix + "page/";
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _serving = ServeAsync();
+        }
+
+        public int Port { get; }
+
+        public Uri PageUri(string relativePath)
+            => new($"http://127.0.0.1:{Port}{_pagePrefix}{relativePath.TrimStart('/')}");
+
+        public bool IsAllowed(Uri url)
+            => string.Equals(url.Scheme, "http", StringComparison.OrdinalIgnoreCase)
+               && string.Equals(url.Host, "127.0.0.1", StringComparison.Ordinal)
+               && url.Port == Port
+               && url.AbsolutePath.StartsWith(_pagePrefix, StringComparison.Ordinal);
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    var client = await _listener.AcceptTcpClientAsync(_stop.Token).ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        if (_answering.Count >= MaximumClients)
+                        {
+                            client.Dispose();
+                            continue;
+                        }
+
+                        var answer = Task.Run(() => AnswerAsync(client), CancellationToken.None);
+                        _answering.Add(answer);
+                        _ = answer.ContinueWith(Answered, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException)
+            {
+            }
+        }
+
+        private void Answered(Task answer)
+        {
+            lock (_gate) _answering.Remove(answer);
+        }
+
+        private async Task AnswerAsync(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                using (var time = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
+                {
+                    time.CancelAfter(ClientTime);
+                    var stream = client.GetStream();
+                    var buffer = new byte[8192];
+                    var read = 0;
+                    while (read < buffer.Length && buffer.AsSpan(0, read).IndexOf("\r\n\r\n"u8) < 0)
+                    {
+                        var count = await stream.ReadAsync(buffer.AsMemory(read), time.Token).ConfigureAwait(false);
+                        if (count == 0) break;
+                        read += count;
+                    }
+
+                    var raw = Encoding.ASCII.GetString(buffer, 0, read);
+                    var headerLines = raw.Split("\r\n");
+                    var requestLine = headerLines.Length > 0 ? headerLines[0].Split(' ') : [];
+                    string? accept = null;
+                    for (var i = 1; i < headerLines.Length; i++)
+                    {
+                        if (headerLines[i].Length == 0) break;
+                        if (headerLines[i].StartsWith("Accept:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            accept = headerLines[i]["Accept:".Length..].Trim();
+                            break;
+                        }
+                    }
+
+                    var status = 403;
+                    var contentType = "text/plain; charset=utf-8";
+                    byte[] body = [];
+                    var isHead = requestLine.Length == 3 && requestLine[0] == "HEAD";
+                    if (requestLine.Length == 3 && (requestLine[0] == "GET" || isHead))
+                    {
+                        var reqTarget = requestLine[1];
+                        var path = reqTarget.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                            && Uri.TryCreate(reqTarget, UriKind.Absolute, out var parsed)
+                            ? parsed.AbsolutePath
+                            : reqTarget;
+                        var queryIndex = path.IndexOf('?');
+                        if (queryIndex >= 0) path = path[..queryIndex];
+                        if (path.StartsWith(_pagePrefix, StringComparison.Ordinal))
+                        {
+                            var relative = path[_pagePrefix.Length..];
+                            var resolved = _resolve(_viewPrefix, relative, accept);
+                            status = resolved.Status;
+                            if (!string.IsNullOrWhiteSpace(resolved.ContentType)) contentType = resolved.ContentType;
+                            if (!isHead && resolved.Body is { } bytes) body = bytes;
+                        }
+                    }
+
+                    var statusText = status switch
+                    {
+                        200 => "200 OK",
+                        404 => "404 Not Found",
+                        500 => "500 Internal Server Error",
+                        _ => "403 Forbidden",
+                    };
+                    var head = $"HTTP/1.1 {statusText}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\n"
+                        + "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(head), time.Token).ConfigureAwait(false);
+                    if (body.Length > 0) await stream.WriteAsync(body, time.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
+            {
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync().ConfigureAwait(false);
+            _listener.Stop();
+            await _serving.ConfigureAwait(false);
+            Task[] answering;
+            lock (_gate) answering = [.. _answering];
             await Task.WhenAll(answering).ConfigureAwait(false);
             _stop.Dispose();
         }

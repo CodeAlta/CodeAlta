@@ -503,6 +503,18 @@ internal static class AltaScriptAnnotations
             Result = "ArtifactDetail",
         },
 
+        ["artifact banner"] = new()
+        {
+            Values = new Dictionary<string, AltaValue>(StringComparer.Ordinal)
+            {
+                ["width"] = AltaValue.Number,
+                ["height"] = AltaValue.Number,
+            },
+            Required = ["ref"],
+            Stdin = AltaStdinKind.None,
+            Result = "ArtifactBanner",
+        },
+
         ["artifact check"] = new()
         {
             Required = ["ref"],
@@ -1259,6 +1271,20 @@ internal static class AltaScriptAnnotations
           warnings?: ArtifactProblem[];
           errorCount?: number;
           warningCount?: number;
+        }
+
+        interface ArtifactBanner extends AltaRecord {
+          type: "alta.artifact.banner";
+          id?: string;
+          key?: string;
+          title?: string;
+          path: string;
+          banner: string;
+          target: string;
+          width: number;
+          height: number;
+          bytes: number;
+          revision?: string;
         }
 
         interface ArtifactCheck extends AltaRecord {

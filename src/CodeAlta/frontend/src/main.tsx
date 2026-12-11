@@ -4324,8 +4324,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         readSessionList.current();
         return { ok: true };
       },
-      cardPreview: async folder => {
-        if (artifactPreviewCache.current.has(folder)) return artifactPreviewCache.current.get(folder) ?? null;
+      cardPreview: async (folder, options) => {
+        if (!options?.fresh && artifactPreviewCache.current.has(folder)) return artifactPreviewCache.current.get(folder) ?? null;
         try {
           const reply = await artifactsApi.cardPreview({ expectedEpoch: epoch, folder });
           const preview: ArtifactCardPreview | null = reply.status === "ok"
@@ -4336,7 +4336,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
         } catch { return null; }
       },
       invalidatePreview: folder => {
-        artifactPreviewCache.current.delete(folder);
+        if (folder) artifactPreviewCache.current.delete(folder);
+        else artifactPreviewCache.current.clear();
         setArtifactShellVersion(v => v + 1);
       },
       catalogFilter: catalogFilterRequest,

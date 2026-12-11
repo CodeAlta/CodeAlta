@@ -8,11 +8,16 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="CodeAlta.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="XenoAtom.CommandLine" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\CodeAlta.Agent\CodeAlta.Agent.csproj" />
+    <ProjectReference Include="..\CodeAlta.Browser\CodeAlta.Browser.csproj" />
     <ProjectReference Include="..\CodeAlta.Catalog\CodeAlta.Catalog.csproj" />
     <ProjectReference Include="..\CodeAlta.ModelServers\CodeAlta.ModelServers.csproj" />
     <ProjectReference Include="..\CodeAlta.CodeMode\CodeAlta.CodeMode.csproj" />

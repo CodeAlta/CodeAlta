@@ -78,12 +78,13 @@ for (const s of [{ layout: "two-column", title: "Architecture" }, { layout: "con
   const r = await alta.artifact.op({ ref: created.id, operation: "insert-slide", expectedRevision: rev, stdin: s });
   rev = r.revision;
 }
-const [deckCheck, artCheck, previews] = await Promise.all([
+const [deckCheck, previews] = await Promise.all([
   alta.artifact.op({ ref: created.id, operation: "check-deck" }),
-  alta.artifact.check({ ref: created.id }),
   alta.artifact.op({ ref: created.id, operation: "render-previews", stdin: { contactSheet: true } }),
 ]);
-return { rev, deckCheck, artCheck, sheets: previews.output.sheets };
+const banner = await alta.artifact.banner({ ref: created.id });
+const artCheck = await alta.artifact.check({ ref: created.id });
+return { rev, deckCheck, banner, artCheck, sheets: previews.output.sheets };
 ```
 
 ## Craft and verification rules
@@ -95,6 +96,7 @@ return { rev, deckCheck, artCheck, sheets: previews.output.sheets };
 - Reference only files that exist under `assets/`: a missing picture or video shows as a labelled placeholder and `check-deck` reports `slides.missingAsset`.
 - Run `alta artifact op <ref> check-deck` and `alta artifact check <ref>` before finishing, and resolve what they report (including any `slides.contentOverflow` or `slides.missingAsset` in `output.issues`).
 - **Visually verify every deck with `render-previews`:** call `alta.artifact.op({ ref, operation: "render-previews", stdin: { contactSheet: true } })` (read-only; renders all slides in one sealed Chromium pass to PNGs + labeled 3×3 contact sheets in a temp folder without touching the artifact), then inspect every contact sheet PNG with `view_image` / `read_file` to check visual hierarchy, contrast, spacing, alignment, chart legibility, and image framing. To inspect a specific slide up close, pass `stdin: { slides: ["slide-id"], scale: 1.0, contactSheet: false }`. Never write custom headless-browser scripts when `render-previews` is available.
+- **Capture the catalog card banner from the deck itself:** run `alta artifact banner <ref>` (or `alta.artifact.banner({ ref })` in `exec`) after creating or visually updating the deck. It renders Slide 1 (or a specific slide with `--target <slide-id>`) offline into `card/banner.jpg` and sets `card.banner`, working with any model without AI image generation. Do not generate a synthetic card banner with an image generator unless the user explicitly asks for custom artwork.
 - Report any export fallbacks or losses honestly when exporting to `.pptx`, `.pdf`, `.html`, `slides-web-zip`, or `.md` notes.
 
 ## Rich technical content (LaTeX, Mermaid, syntax highlighting)

@@ -16,7 +16,7 @@ import { noPageTweaks, pageDeclared, pageDocumentStarted, pageEdited, pagePanelV
 import { ArtifactTweaks, allowedTweak, carriedTweaks, changedTweaks, givenTweaks, startingTweaks, tweaksProblem, type ArtifactTweakValues } from "./ArtifactTweaks";
 import { ArtifactComments, commentProblem, openThreads, sendProblem, threadMarks, type ArtifactCommentDraft, type ArtifactReviewSession } from "./ArtifactComments";
 import { ArtifactInlineComposer, ArtifactInlineThreadPopover, matchingThreadsForPin, type InlineAnchorBox } from "./ArtifactInlineComment";
-import { artifactFrameBox, artifactViewports, artifactZooms, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
+import { artifactFrameBox, artifactViewports, artifactZooms, clipBannerCaptureRect, computeFocusedSlideBannerRect, nextArtifactZoom, type ArtifactViewport } from "./artifactViewport";
 import { createArtifactsHost, targetOfView, type ArtifactInputSlotStatus, type ArtifactLeaving, type ArtifactPresentShow, type ArtifactsApi, type ArtifactStagePresence, type ArtifactThread, type ArtifactThreadsResult, type ArtifactTrustAnswer, type ArtifactViewAsks, type ArtifactViewOpened, type ArtifactViewTweak } from "./artifactHost";
 import { beginPaneResize, type PaneResizeEdge } from "./paneResize";
 import { ArtboardCanvas, StageNavigatorRail, parseBoardManifest, resolveFocusedArtboard, resolveStageAdapter, type BoardArtboard, type BoardManifest, type StageTool, type StageViewMode } from "../stage";
@@ -1499,31 +1499,6 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
   const trust = view ? trustLook(view.trust) : null;
   // A plain file of a project is shown, and that is all: it has no review, and nothing to export.
   const plain = !!view?.document;
-  // Automatically capture a preview thumbnail (`card/banner.jpg`) once a rendered artifact settles without errors.
-  const capturedBanner = useRef<string | null>(null);
-  useEffect(() => {
-    if (!host?.captureBanner || !view || !visible || plain || view.fromOutside || kept || errors.length > 0 || !ran) return;
-    const key = `${view.folder}\n${view.stamp}`;
-    if (capturedBanner.current === key) return;
-    const timer = setTimeout(() => {
-      if (!shows.current || !good.current || open.current?.token !== view.token) return;
-      const shown = frame.current, rect = shown?.getBoundingClientRect();
-      const stage = shown?.closest(".artifact-stage"), clip = stage?.getBoundingClientRect();
-      if (!shown || !rect) return;
-      const left = Math.max(0, rect.left + shown.clientLeft, clip ? clip.left + stage!.clientLeft : 0);
-      const top = Math.max(0, rect.top + shown.clientTop, clip ? clip.top + stage!.clientTop : 0);
-      const right = Math.min(window.innerWidth, rect.left + shown.clientLeft + shown.clientWidth, clip ? clip.left + stage!.clientLeft + stage!.clientWidth : window.innerWidth);
-      const bottom = Math.min(window.innerHeight, rect.top + shown.clientTop + shown.clientHeight, clip ? clip.top + stage!.clientTop + stage!.clientHeight : window.innerHeight);
-      const width = right - left, rawHeight = bottom - top;
-      if (width < 64 || rawHeight < 64) return;
-      const height = Math.min(rawHeight, Math.max(240, Math.round(width * 0.75)));
-      capturedBanner.current = key;
-      void host.captureBanner!(view, { x: left, y: top, width, height, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }).then(ok => {
-        if (ok) shellRef.current?.invalidatePreview?.(view.folder);
-      });
-    }, 1200);
-    return () => clearTimeout(timer);
-  }, [host, view, visible, plain, kept, errors.length, ran]);
   const selectedBoardIds = useMemo(
     () => selection.filter(s => s.startsWith("board:")).map(s => s.slice("board:".length)),
     [selection],
@@ -1537,6 +1512,94 @@ export function ArtifactTab({ api, epoch, spaceId = null, folder, title, visible
     () => (board ? resolveFocusedArtboard(board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId) : null),
     [board, activePageId, selectedBoardId, editingBoardId, lastFocusedBoardId],
   );
+  // Automatically capture a preview thumbnail (`card/banner.jpg`) once a rendered artifact settles without errors.
+  // Supports Page frames (`.artifact-frame`), Slides focused slide (letterbox-free), and Design System / Board primary artboards.
+  const capturedBanner = useRef<string | null>(null);
+  useEffect(() => {
+    if (!host?.captureBanner || !view || !visible || plain || view.fromOutside || kept || errors.length > 0) return;
+    const isBoard = !!board;
+    if (!isBoard && !ran) return;
+    if (isBoard && (editingBoardId !== null || commenting || exporting || stageViewMode === "grid")) return;
+    const primaryBoard = board?.artboards[0] ?? null;
+    if (isBoard && !primaryBoard) return;
+    if (board?.kind === "slides" && stageViewMode === "focused" && focusedBoard?.id !== primaryBoard!.id) return;
+
+    const key = `${view.folder}\n${view.stamp}`;
+    if (capturedBanner.current === key) return;
+    const delayMs = isBoard ? 1500 : 1200;
+    const timer = setTimeout(() => {
+      if (!shows.current || open.current?.token !== view.token) return;
+      const viewportSize = { width: window.innerWidth, height: window.innerHeight };
+      let region = null;
+      if (!isBoard) {
+        if (!good.current) return;
+        const shown = frame.current, rect = shown?.getBoundingClientRect();
+        const stage = shown?.closest(".artifact-stage"), clipRect = stage?.getBoundingClientRect();
+        if (!shown || !rect) return;
+        region = clipBannerCaptureRect(
+          {
+            left: rect.left + shown.clientLeft,
+            top: rect.top + shown.clientTop,
+            right: rect.left + shown.clientLeft + shown.clientWidth,
+            bottom: rect.top + shown.clientTop + shown.clientHeight,
+          },
+          clipRect && stage ? {
+            left: clipRect.left + stage.clientLeft,
+            top: clipRect.top + stage.clientTop,
+            right: clipRect.left + stage.clientLeft + stage.clientWidth,
+            bottom: clipRect.top + stage.clientTop + stage.clientHeight,
+          } : null,
+          viewportSize,
+        );
+      } else {
+        const container = stageWrapRef.current;
+        if (!container) return;
+        if (stageViewMode === "focused") {
+          const focusedEl = container.querySelector<HTMLIFrameElement>("iframe.stage-focused-frame");
+          const rect = focusedEl?.getBoundingClientRect();
+          if (!focusedEl || !rect) return;
+          if (board!.kind === "slides") {
+            const slideBox = computeFocusedSlideBannerRect(rect, primaryBoard!.width, primaryBoard!.height);
+            if (!slideBox) return;
+            region = clipBannerCaptureRect(
+              { left: slideBox.x, top: slideBox.y, right: slideBox.x + slideBox.width, bottom: slideBox.y + slideBox.height },
+              { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+              viewportSize,
+              false,
+            );
+          } else {
+            const stageEl = focusedEl.closest(".stage-focused-view");
+            const clipRect = stageEl?.getBoundingClientRect() ?? null;
+            region = clipBannerCaptureRect(
+              { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+              clipRect ? { left: clipRect.left, top: clipRect.top, right: clipRect.right, bottom: clipRect.bottom } : null,
+              viewportSize,
+            );
+          }
+        } else {
+          const boardEl = [...container.querySelectorAll<HTMLElement>(".stage-artboard")].find(el => el.dataset.artboardId === primaryBoard!.id);
+          const liveFrame = boardEl?.querySelector<HTMLIFrameElement>("iframe.stage-artboard-frame");
+          const bodyEl = boardEl?.querySelector<HTMLElement>(".stage-artboard-body");
+          if (!liveFrame || !bodyEl) return;
+          const rect = bodyEl.getBoundingClientRect();
+          const stageBoard = bodyEl.closest(".stage-board");
+          const clipRect = stageBoard?.getBoundingClientRect() ?? null;
+          region = clipBannerCaptureRect(
+            { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+            clipRect ? { left: clipRect.left, top: clipRect.top, right: clipRect.right, bottom: clipRect.bottom } : null,
+            viewportSize,
+            board!.kind !== "slides",
+          );
+        }
+      }
+      if (!region) return;
+      capturedBanner.current = key;
+      void host.captureBanner!(view, { ...region, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }).then(ok => {
+        if (ok) shellRef.current?.invalidatePreview?.(view.folder);
+      });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [host, view, visible, plain, kept, errors.length, ran, board, stageViewMode, focusedBoard?.id, editingBoardId, commenting, exporting]);
   deckKeysRef.current = stageAdapter?.supportsPresent && board && view && !view.fromOutside && host?.presentStart ? {
     present: () => { if (!presentShowRef.current) void startPresent(); },
     step: delta => {
