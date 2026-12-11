@@ -704,6 +704,19 @@ public sealed class FleetSecretsTests
     }
 
     [TestMethod]
+    public async Task AnInvitedPerson_NamedApproverOfAnEnvironment_IsNotDeleted()
+    {
+        await using var fleet = await SecretsFixture.StartAsync();
+        var cyId = (await fleet.Desktop.InvitePersonAsync(new InvitePersonRequest("Cy"))).Person.Id;
+        await fleet.Manager.PutEnvironmentAsync("staging", [cyId], [], [], false, CancellationToken.None);
+
+        // Cy never joined, but the environment names her: deleting her would leave it naming nobody, so she is removed instead.
+        var refused = await Assert.ThrowsExactlyAsync<FleetServerException>(() => fleet.Desktop.DeletePersonAsync(cyId));
+        Assert.AreEqual(CoordinatorErrorCodes.AccessConflict, refused.Code);
+        Assert.IsTrue((await fleet.Desktop.GetOrganizationAsync()).People.Any(person => person.Id == cyId), "she is still a person of the organization");
+    }
+
+    [TestMethod]
     public async Task AnApproval_IsGivenOnlyForARunTheMachineAskedItself()
     {
         await using var fleet = await SecretsFixture.StartAsync();

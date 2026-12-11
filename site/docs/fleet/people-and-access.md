@@ -99,6 +99,8 @@ On their row, click the trash icon, choose who takes what they owned (the organi
 - what they owned goes to the one you chose, paused until resumed; resources whose owner left are listed under **Waiting for you**;
 - once you sign, team machines stop their sessions and refuse the automations they gave.
 
+A person invited who never joined holds nothing: the trash on their row deletes them instead, and their invitation with them, so that their code stops working. Once anything names them, such as a team or an access document you signed, the server refuses it and the page asks to remove them from the organization.
+
 ## Agents and access
 
 Agents read people and access with `alta fleet access show`, `people`, `teams`, `grants`, `owners`, `transfers` and `review`. They never change access: `alta fleet access propose` records a change, which appears under **Waiting for you** with **Apply** and **Dismiss**.

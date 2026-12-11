@@ -17,7 +17,7 @@ import { assignableRoles, attention, attentionCount, canManagePerson, grantCapab
   proposalDetail, providerId, providerTypes, roleHints, roleLabels } from "./access";
 import { formatLocale } from "../../localization";
 
-export type FleetAccessApi = Pick<typeof fleetServer, "status" | "access" | "invitePerson" | "reinvitePerson" | "renamePerson" | "setPersonRole" | "deprovisionPerson" | "createTeam" | "updateTeam" | "dissolveTeam"
+export type FleetAccessApi = Pick<typeof fleetServer, "status" | "access" | "invitePerson" | "reinvitePerson" | "renamePerson" | "deletePerson" | "setPersonRole" | "deprovisionPerson" | "createTeam" | "updateTeam" | "dissolveTeam"
   | "setTeamMember" | "createGrant" | "revokeGrant" | "confirmGrantKeys" | "offerTransfer" | "decideTransfer" | "resumeResource" | "createServiceIdentity" | "enableServiceIdentity"
   | "decideProposal" | "prepareAccessDocument" | "signAccessDocument" | "accessReview" | "setOnCall" | "setScopeProvider" | "deleteScopeProvider">;
 type Result = Promise<{ status: string; message?: string | null }>;
@@ -366,7 +366,7 @@ function PersonReinvite({ context, person, onReinvited }: { context: Context; pe
   </>;
 }
 
-/** The new name of a person, for whom may change their role: no two active people share a name, which the server checks. */
+/** The new name of a person, for whom may change their role: the server refuses a name another active person has. */
 function PersonRename({ context, person }: { context: Context; person: FleetAccessPersonView }) {
   const { t } = useShellLanguage();
   const { overview, api, epoch, linkId, busy, run } = context;
@@ -387,32 +387,45 @@ function PersonRename({ context, person }: { context: Context; person: FleetAcce
   </>;
 }
 
-/** The removal of a person from the organization, for whom may do it: what they owned goes to the one chosen. */
+/**
+ * The removal of a person from the organization, for whom may do it: what they owned goes to the one chosen. A person
+ * invited who never joined holds nothing: the trash deletes them, and their invitation with them. The server refuses it
+ * once anything names them (a team, a signed change): the removal is asked then.
+ */
 function PersonRemoval({ context, person }: { context: Context; person: FleetAccessPersonView }) {
   const { t } = useShellLanguage();
   const { overview, api, epoch, linkId, busy, run } = context;
-  const [removing, setRemoving] = useState(false);
+  const [asking, setAsking] = useState<"delete" | "remove" | null>(null);
   const [successor, setSuccessor] = useState("organization:");
-  const manage = canManagePerson(overview, person);
-  return <>
-      {manage && <span className="secret-delete">
-        <Button size="small" variant="minimal" intent="danger" icon={<AppIcon name="trash" size={14} />} aria-label={t("Remove {name} from the organization", { name: person.name })}
-          disabled={busy} onClick={() => setRemoving(true)} />
-        {removing && <PopoverNext isOpen placement="bottom-end" onInteraction={next => { if (!next && !busy) setRemoving(false); }} content={<div className="fleet-server-confirm fleet-access-remove">
-          <p><strong>{t("Remove {name} from the organization?", { name: person.name })}</strong></p>
-          <p className="muted-text">{t("Their devices are signed out at once. What they owned goes to the one you choose, paused until they resume it; their work on team machines stops once you sign.")}</p>
-          <HTMLSelect value={successor} aria-label={t("What they owned goes to")} onChange={event => setSuccessor(event.target.value)}
-            options={ownerTargets(overview).filter(target => target.id !== person.id).map(target => ({ value: target.value,
-              label: target.kind === "organization" ? t("The organization") : target.kind === "team" ? t("Team {name}", { name: target.name }) : target.name }))} />
-          <Button intent="danger" disabled={busy} text={t("Remove from the organization")} onClick={() => {
-            const target = parseTarget(successor);
-            setRemoving(false);
-            void run(() => api.deprovisionPerson({ expectedEpoch: epoch, linkId, personId: person.id, successorKind: target.kind === "organization" ? null : target.kind,
-              successorId: target.id }, call), "They left: review and sign so that machines stop their work.");
-          }} />
-        </div>}><span /></PopoverNext>}
-      </span>}
-    </>;
+  if (!canManagePerson(overview, person)) return null;
+  const close = (next: boolean) => { if (!next && !busy) setAsking(null); };
+  return <span className="secret-delete">
+    <Button size="small" variant="minimal" intent="danger" icon={<AppIcon name="trash" size={14} />}
+      aria-label={t(person.joined ? "Remove {name} from the organization" : "Delete {name}", { name: person.name })}
+      disabled={busy} onClick={() => setAsking(person.joined ? "remove" : "delete")} />
+    {asking === "delete" && <ConfirmPopover always intent="danger" busy={busy} placement="bottom-end" title={t("Delete this person?")} subject={person.name}
+      detail={t("They never joined: their invitation is cancelled and their code stops working.")} confirmLabel={t("Delete")}
+      onConfirm={() => {
+        setAsking(null);
+        // Something names them already (a conflict): they are removed from the organization instead, as a person who joined.
+        let status = "";
+        void run(async () => { const result = await api.deletePerson({ expectedEpoch: epoch, linkId, id: person.id }, call); status = result.status; return result; })
+          .then(ok => { if (!ok && status === "access.conflict") setAsking("remove"); });
+      }} onCancel={() => setAsking(null)} />}
+    {asking === "remove" && <PopoverNext isOpen placement="bottom-end" onInteraction={close} content={<div className="fleet-server-confirm fleet-access-remove">
+      <p><strong>{t("Remove {name} from the organization?", { name: person.name })}</strong></p>
+      <p className="muted-text">{t("Their devices are signed out at once. What they owned goes to the one you choose, paused until they resume it; their work on team machines stops once you sign.")}</p>
+      <HTMLSelect value={successor} aria-label={t("What they owned goes to")} onChange={event => setSuccessor(event.target.value)}
+        options={ownerTargets(overview).filter(target => target.id !== person.id).map(target => ({ value: target.value,
+          label: target.kind === "organization" ? t("The organization") : target.kind === "team" ? t("Team {name}", { name: target.name }) : target.name }))} />
+      <Button intent="danger" disabled={busy} text={t("Remove from the organization")} onClick={() => {
+        const target = parseTarget(successor);
+        setAsking(null);
+        void run(() => api.deprovisionPerson({ expectedEpoch: epoch, linkId, personId: person.id, successorKind: target.kind === "organization" ? null : target.kind,
+          successorId: target.id }, call), "They left: review and sign so that machines stop their work.");
+      }} />
+    </div>}><span /></PopoverNext>}
+  </span>;
 }
 
 /** The teams: their members and roles, their machines, whether they run the automations of their members. */

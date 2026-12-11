@@ -86,6 +86,16 @@ internal sealed partial class FleetServerService
         }
     }
 
+    /// <summary>Deletes a person invited by mistake who never joined: nothing of theirs is handed over.</summary>
+    [NeoRpcMethod("deletePerson")]
+    public Task<FleetSecretActionResult> DeletePersonAsync(FleetSecretRefRequest request, CancellationToken cancellationToken)
+        => SecretActionAsync(request?.ExpectedEpoch, request?.LinkId, async () =>
+        {
+            if (string.IsNullOrEmpty(request!.Id)) return new FleetSecretActionResult("invalid_request", null);
+            await _servers!.AccessCallAsync(request.LinkId, (client, token) => client.DeletePersonAsync(request.Id, token), cancellationToken).ConfigureAwait(false);
+            return new FleetSecretActionResult("ok", null);
+        });
+
     /// <summary>Renames a person.</summary>
     [NeoRpcMethod("renamePerson")]
     public Task<FleetSecretActionResult> RenamePersonAsync(FleetAccessRenameRequest request, CancellationToken cancellationToken)

@@ -62,6 +62,16 @@ test("at home the page shows people and machines, invites a person with a code, 
     await page.until(`[...document.querySelectorAll('.fleet-access-invitation input')].some(input => input.value === 'aet_new-code')`, "the new code");
     await page.shot("fleet-access-reinvite");
 
+    // Cy never joined: the trash deletes her, with nothing to hand over; Bea joined, and is removed instead.
+    await page.evaluate(`document.querySelector('[data-person=Cy] button[aria-label="Delete Cy"]').click()`);
+    await page.until(`document.querySelector('.confirm-form')?.textContent.includes('Delete this person?')`, "the question");
+    assert.equal(await page.evaluate(`document.querySelector('.confirm-form select')`), null, "nothing to hand over");
+    await page.shot("fleet-access-delete");
+    await page.clickText(".confirm-form .bp6-button", "Delete");
+    await page.until(`window.fleetAccessFixture.calls.length === 4`, "deleted");
+    assert.deepEqual((await page.evaluate(calls) as unknown[])[3], { delete: { id: "cy" } });
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Bea] button[aria-label="Delete Bea"]')`), null);
+
     await page.evaluate(`[...document.querySelectorAll('.fleet-access-footer label')].find(label => label.textContent.includes('Show teams')).click()`);
     await page.until(`[...document.querySelectorAll('h2')].some(title => title.textContent === 'Teams')`, "the teams under Advanced");
     assert.deepEqual(page.problems, []);

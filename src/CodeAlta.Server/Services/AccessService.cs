@@ -186,7 +186,33 @@ internal sealed partial class AccessService
         return new InvitationDto(ToDto(snapshot, target, devices) with { InvitationExpiresAt = invitation.ExpiresAt }, token, invitation.ExpiresAt);
     }
 
-    /// <summary>Renames a person; only an owner renames an owner or an admin, and no two active people share a name.</summary>
+    /// <summary>
+    /// Deletes a person invited by mistake who never joined: nothing of theirs is handed over, since they hold nothing. A
+    /// person who joined, or whom anything names, is removed with deprovisioning instead.
+    /// </summary>
+    /// <param name="actor">The calling controller device.</param>
+    /// <param name="personId">The person.</param>
+    /// <param name="origin">Where the request comes from.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns>The person as they were.</returns>
+    /// <exception cref="CoordinatorException">The caller may not, the person is unknown, or they joined or something names them.</exception>
+    public async Task<PersonAccessDto> DeletePersonAsync(DeviceRecord actor, string personId, RequestOrigin origin, CancellationToken cancellationToken)
+    {
+        var (snapshot, person) = await ReadAsync(actor, cancellationToken).ConfigureAwait(false);
+        Require(snapshot, person, "access.manage", AccessTarget.Organization);
+        var target = snapshot.Person(personId) ?? throw NotFound("No person of the organization has this id.");
+        if (FleetOrganizationRoles.Administers(target.Role) && person.Role != FleetOrganizationRoles.Owner) throw Denied("Only an owner deletes owners and admins.");
+        var devices = await _store.ListDevicesAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false);
+        var deleted = ToDto(snapshot, target, devices);
+        // The audit names them: the audit view reads names from the people, where they are no longer.
+        if (!await _access.DeletePersonAsync(actor.OrganizationId, personId,
+                origin.Audit("person.delete", actor, personId, details: Json(("name", target.DisplayName), ("role", target.Role))), cancellationToken).ConfigureAwait(false))
+            throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "This person has joined or holds something: remove them instead.");
+        Changed(actor.OrganizationId);
+        return deleted;
+    }
+
+    /// <summary>Renames a person; only an owner renames an owner or an admin, and a name another active person has is refused.</summary>
     /// <param name="actor">The calling controller device.</param>
     /// <param name="personId">The person.</param>
     /// <param name="request">What changes.</param>

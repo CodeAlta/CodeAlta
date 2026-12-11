@@ -171,6 +171,48 @@ public sealed class AccessControlTests
     }
 
     [TestMethod]
+    public async Task APersonInvitedWhoNeverJoined_IsDeleted_ButNotOneWhomAnythingNames()
+    {
+        await using var server = await ServerFixture.StartAsync();
+        using var owner = new TestDevice("Alex desktop");
+        using var node = new TestDevice("Home server");
+        var (setup, _) = await server.SetUpWithNodeAsync(owner, node);
+        var (mia, miaId) = await AddPersonAsync(server, owner, setup, "Mia");
+        var dana = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Dana"))).Read<InvitationDto>();
+
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(mia, HttpMethod.Delete, $"/api/v1/people/{dana.Person.Id}")).Status, "a member deletes nobody");
+        var joined = await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{miaId}");
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (joined.Status, joined.Code), "a person who joined is removed instead");
+        var deleted = await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{dana.Person.Id}");
+        Assert.AreEqual(HttpStatusCode.OK, deleted.Status, deleted.Body.ToString());
+        Assert.AreEqual("Dana", deleted.Read<PersonAccessDto>().DisplayName);
+        Assert.IsFalse((await server.SendAsync(owner, HttpMethod.Get, "/api/v1/people")).Read<AccessListDto<PersonAccessDto>>().Items.Any(person => person.Id == dana.Person.Id));
+        using (var device = new TestDevice("Dana desktop"))
+            Assert.AreNotEqual(HttpStatusCode.Created, (await server.SendAsync(device, HttpMethod.Post, "/api/v1/enroll",
+                new EnrollRequest(dana.Token, device.PublicKey, device.Name, FleetDeviceKinds.Controller))).Status, "her code went with her");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{dana.Person.Id}")).Status);
+
+        // Eve is in a team, then in the signed access document: she stays, even once out of the team.
+        var eve = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Eve"))).Read<InvitationDto>().Person.Id;
+        var team = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/teams", new CreateTeamRequest("Web"))).Read<TeamDto>();
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Put, $"/api/v1/teams/{team.Id}/members/{eve}", new SetTeamMemberRequest(FleetTeamRoles.Member))).Status);
+        var member = await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{eve}");
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (member.Status, member.Code), "a member of a team");
+        Assert.AreEqual(HttpStatusCode.Created, (await SignDraftAsync(server, owner)).Status);
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/teams/{team.Id}/members/{eve}")).Status);
+        var signed = await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{eve}");
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (signed.Status, signed.Code), "a signed access document names her");
+
+        // The audit keeps who was deleted: the audit view reads names from the people, where she is no longer.
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        var delete = audit.Single(record => record.Action == "person.delete" && record.Result == AuditEntry.Success);
+        Assert.AreEqual(dana.Person.Id, delete.Target);
+        StringAssert.Contains(delete.Details, "Dana");
+        StringAssert.Contains(delete.Details, FleetOrganizationRoles.Member);
+        Assert.AreEqual(3, audit.Count(record => record.Action == "person.delete" && record.Result == CoordinatorErrorCodes.AccessConflict));
+    }
+
+    [TestMethod]
     public async Task ATeamIsRunByItsMaintainers_AndGrantsOfContentAreOnOneResource_SealedOnesWaitingForTheirKeys()
     {
         await using var server = await ServerFixture.StartAsync();

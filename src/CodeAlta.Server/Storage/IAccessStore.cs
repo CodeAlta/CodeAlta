@@ -216,6 +216,17 @@ public interface IAccessStore
     /// <returns>Whether it was given: false when the person has a device that waits or works.</returns>
     ValueTask<bool> ReplaceInvitationAsync(EnrollmentTokenRecord invitation, DateTimeOffset now, AuditEntry audit, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Deletes a person who never joined and holds nothing, with their invitations and notifications: no device, key, sign-in, secret,
+    /// environment, team, grant, resource, transfer, proposal, rotation or signed access document names them.
+    /// </summary>
+    /// <param name="organizationId">The organization.</param>
+    /// <param name="personId">The person.</param>
+    /// <param name="audit">The audit record.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>Whether they were deleted: false when something names them, or they are not of the organization.</returns>
+    ValueTask<bool> DeletePersonAsync(string organizationId, string personId, AuditEntry audit, CancellationToken cancellationToken = default);
+
     /// <summary>Renames a person.</summary>
     /// <param name="organizationId">The organization.</param>
     /// <param name="personId">The person.</param>

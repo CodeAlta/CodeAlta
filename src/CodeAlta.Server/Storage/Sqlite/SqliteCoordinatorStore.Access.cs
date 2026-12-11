@@ -103,6 +103,50 @@ public sealed partial class SqliteCoordinatorStore : IAccessStore
         }, cancellationToken);
     }
 
+    // Where a person is named by id: a person found in none of them never joined and holds nothing, so that deleting them
+    // hands nothing over and leaves no row pointing to nobody. A table that names people must be added here.
+    private static readonly (string Table, string Column)[] PersonReferences =
+    [
+        ("devices", "owner_person_id"), ("metadata_keys", "person_id"), ("recovery_keys", "person_id"), ("logins", "person_id"), ("passkeys", "person_id"),
+        ("fleet_secrets", "owner_person_id"), ("fleet_secrets", "set_by_person_id"), ("fleet_environments", "owner_person_id"), ("automations", "owner_person_id"),
+        ("budgets", "owner_person_id"), ("hooks", "owner_person_id"), ("sessions", "person_id"),
+        ("teams", "created_by_person_id"), ("team_members", "person_id"), ("service_identities", "owner_id"), ("service_identities", "created_by_person_id"),
+        ("grants", "subject_id"), ("grants", "created_by_person_id"), ("resource_owners", "owner_id"), ("resource_owners", "author_person_id"),
+        ("transfers", "from_id"), ("transfers", "to_id"), ("transfers", "offered_by_person_id"), ("transfers", "decided_by_person_id"),
+        ("access_proposals", "person_id"), ("access_proposals", "decided_by_person_id"), ("oncall_rotations", "updated_by_person_id"),
+        ("scope_providers", "owner_id"), ("scope_providers", "updated_by_person_id"),
+    ];
+
+    // The JSON that may name a person: the signed access documents, the approvers of environments, on-call rotations, the
+    // proposals of agents. Ids are quoted there.
+    private static readonly (string Table, string Column)[] PersonMentions =
+        [("access_documents", "payload"), ("fleet_environments", "payload"), ("oncall_rotations", "people"), ("access_proposals", "payload")];
+
+    /// <inheritdoc />
+    public ValueTask<bool> DeletePersonAsync(string organizationId, string personId, AuditEntry audit, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(organizationId);
+        ArgumentException.ThrowIfNullOrEmpty(personId);
+        ArgumentNullException.ThrowIfNull(audit);
+        return WriteAsync((connection, transaction) =>
+        {
+            if (PersonReferences.Any(reference => CountWhere(connection, transaction, reference.Table, reference.Column, personId) > 0)) return false;
+            var quoted = $"\"{personId}\"";
+            foreach (var (table, column) in PersonMentions)
+            {
+                using var mentions = Create(connection, transaction, $"SELECT COUNT(*) FROM {table} WHERE organization_id = $org AND instr({column}, $quoted) > 0",
+                    ("$org", organizationId), ("$quoted", quoted));
+                if (mentions.ExecuteScalar() is long count && count > 0) return false;
+            }
+            // Their invitations and the notifications addressed to them go with them: nobody else reads them.
+            Execute(connection, transaction, "DELETE FROM enrollment_tokens WHERE organization_id = $org AND owner_person_id = $id", ("$org", organizationId), ("$id", personId));
+            Execute(connection, transaction, "DELETE FROM notifications WHERE organization_id = $org AND person_id = $id", ("$org", organizationId), ("$id", personId));
+            if (Execute(connection, transaction, "DELETE FROM people WHERE id = $id AND organization_id = $org", ("$id", personId), ("$org", organizationId)) == 0) return false;
+            AppendAudit(connection, transaction, audit);
+            return true;
+        }, cancellationToken);
+    }
+
     /// <inheritdoc />
     public ValueTask<bool> RenamePersonAsync(string organizationId, string personId, string displayName, AuditEntry audit, CancellationToken cancellationToken = default)
     {

@@ -68,6 +68,14 @@ public sealed class FleetAccessRpcTests
             Assert.AreEqual("ok", approved.Status, approved.Message);
             var beaId = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Bea").Id;
             Assert.AreEqual("access.conflict", (await service.ReinvitePersonAsync(new FleetSecretRefRequest(epoch, linkId, beaId), token)).Status, "she joined");
+            Assert.AreEqual("access.conflict", (await service.DeletePersonAsync(new FleetSecretRefRequest(epoch, linkId, beaId), token)).Status, "she is removed instead");
+
+            // Zoe was invited by mistake: she never joined, and is deleted.
+            Assert.AreEqual("ok", (await service.InvitePersonAsync(new FleetAccessInviteRequest(epoch, linkId, "Zoe", null), token)).Status);
+            var zoe = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Zoe").Id;
+            var deleted = await service.DeletePersonAsync(new FleetSecretRefRequest(epoch, linkId, zoe), token);
+            Assert.AreEqual("ok", deleted.Status, deleted.Message);
+            Assert.IsFalse((await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Any(person => person.Id == zoe));
 
             // Names tell people apart: a second Bea is refused, and Bea is renamed.
             var twice = await service.InvitePersonAsync(new FleetAccessInviteRequest(epoch, linkId, "bea", null), token);

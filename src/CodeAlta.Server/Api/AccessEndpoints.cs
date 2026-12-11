@@ -67,7 +67,12 @@ internal static class AccessEndpoints
         api.MapPatch("/people/{id}", (string id, UpdatePersonRequest? request, HttpContext context, AccessService access) =>
                 Audited(context, "person.rename", id, json.PersonAccessDto, actor => access.UpdatePersonAsync(actor, id, request, ApiEndpoints.Origin(context), context.RequestAborted)))
             .Produces<PersonAccessDto>()
-            .WithSummary("Renames a person; only an owner renames owners and admins, and no two active people share a name.");
+            .WithSummary("Renames a person; only an owner renames owners and admins, and a name another active person has is refused.");
+
+        api.MapDelete("/people/{id}", (string id, HttpContext context, AccessService access) =>
+                Audited(context, "person.delete", id, json.PersonAccessDto, actor => access.DeletePersonAsync(actor, id, ApiEndpoints.Origin(context), context.RequestAborted)))
+            .Produces<PersonAccessDto>()
+            .WithSummary("Deletes a person invited who never joined and whom nothing names, as they were; a person who joined is deprovisioned instead.");
 
         api.MapPut("/people/{id}/role", (string id, SetRoleRequest? request, HttpContext context, AccessService access) =>
                 Audited(context, "person.role", id, json.PersonAccessDto, actor => access.SetRoleAsync(actor, id, request, ApiEndpoints.Origin(context), context.RequestAborted)))

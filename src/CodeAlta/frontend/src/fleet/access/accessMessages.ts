@@ -67,6 +67,12 @@ export const fleetAccessMessages = {
     "以前に渡したコードは使えなくなります。", "之前给的代码将失效。",
   ],
   "New code": ["Código nuevo", "Nouveau code", "Neuer Code", "新しいコード", "新代码"],
+  "Delete this person?": ["¿Eliminar a esta persona?", "Supprimer cette personne ?", "Diese Person löschen?", "この人を削除しますか？", "删除此人？"],
+  "They never joined: their invitation is cancelled and their code stops working.": [
+    "Nunca se unió: su invitación se cancela y su código deja de funcionar.", "Elle n'a jamais rejoint : son invitation est annulée et son code ne fonctionne plus.",
+    "Diese Person ist nie beigetreten: Ihre Einladung wird storniert und ihr Code funktioniert nicht mehr.",
+    "一度も参加していません。招待は取り消され、コードは使えなくなります。", "此人从未加入：其邀请将被取消，代码将失效。",
+  ],
   "Remove {name} from the organization": ["Quitar a {name} de la organización", "Retirer {name} de l’organisation", "{name} aus der Organisation entfernen",
     "{name} を組織から削除", "将 {name} 移出组织"],
   "Remove {name} from the organization?": ["¿Quitar a {name} de la organización?", "Retirer {name} de l’organisation ?", "{name} aus der Organisation entfernen?",

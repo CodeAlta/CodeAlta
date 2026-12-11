@@ -55,6 +55,19 @@ public sealed partial class FleetServerClient
             AccessJson.InvitationDto, cancellationToken);
     }
 
+    /// <summary>Deletes a person invited who never joined and whom nothing names.</summary>
+    /// <param name="personId">The person.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The person as they were.</returns>
+    /// <exception cref="ArgumentException"><paramref name="personId"/> is empty.</exception>
+    /// <exception cref="FleetServerException">The server refused it.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<PersonAccessDto> DeletePersonAsync(string personId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(personId);
+        return SendAsync(HttpMethod.Delete, $"api/v1/people/{Uri.EscapeDataString(personId)}", null, AccessJson.PersonAccessDto, cancellationToken);
+    }
+
     /// <summary>Renames a person.</summary>
     /// <param name="personId">The person.</param>
     /// <param name="request">What changes.</param>

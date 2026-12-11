@@ -179,6 +179,9 @@ event that the signed definition accepts. The first start by a new person asks t
   or organization scopes (automations, workflow scripts, organization providers) goes to the scope's team or to a named
   successor, paused until that owner resumes it; their personal machines leave the fleet; what they shared stays
   shared or goes, per the organization's policy.
+- **A person invited who never joined** is deleted instead, with their codes: nothing is handed over. The server refuses
+  it once anything names them (a device, a team, a grant, a resource, a transfer, an environment, a signed access
+  document), and the audit log keeps their name and role.
 - **A team is dissolved**: its resources go to the organization (owners decide), never vanish.
 - **Orphans are impossible by construction**: a resource cannot lose its last owner; the console lists resources whose
   owner is suspended.
