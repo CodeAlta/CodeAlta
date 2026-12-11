@@ -683,6 +683,27 @@ public sealed class FleetSecretsTests
     }
 
     [TestMethod]
+    public async Task ASuspendedPerson_IsNamedApproverOfNoNewEnvironment_ButOneThatNamedThemStillChanges()
+    {
+        await using var fleet = await SecretsFixture.StartAsync();
+        var beaId = (await fleet.Desktop.InvitePersonAsync(new InvitePersonRequest("Bea"))).Person.Id;
+        await fleet.Manager.PutEnvironmentAsync("production", [beaId], [], [], false, CancellationToken.None);
+
+        await fleet.Desktop.DeprovisionPersonAsync(beaId, new DeprovisionRequest());
+        Assert.AreEqual(FleetPersonStatuses.Suspended, (await fleet.Desktop.GetOrganizationAsync()).People.Single(person => person.Id == beaId).Status,
+            "the organization tells who is suspended, so that computers offer them no more");
+        var refused = await Assert.ThrowsExactlyAsync<FleetServerException>(() => fleet.Manager.PutEnvironmentAsync("staging", [beaId], [], [], false, CancellationToken.None));
+        Assert.AreEqual(CoordinatorErrorCodes.EnvironmentInvalid, refused.Code, "a suspended person is named approver of no new environment");
+
+        // The environment that named her before still changes, and is removed; added again, it names her no more.
+        await fleet.Manager.PutEnvironmentAsync("production", [beaId], ["prod"], [], false, CancellationToken.None);
+        await fleet.Manager.PutEnvironmentAsync("production", [beaId], ["prod"], [], true, CancellationToken.None);
+        refused = await Assert.ThrowsExactlyAsync<FleetServerException>(() => fleet.Manager.PutEnvironmentAsync("production", [beaId], ["prod"], [], false, CancellationToken.None));
+        Assert.AreEqual(CoordinatorErrorCodes.EnvironmentInvalid, refused.Code, "an environment removed names her no more");
+        await fleet.Manager.PutEnvironmentAsync("production", [], ["prod"], [], false, CancellationToken.None);
+    }
+
+    [TestMethod]
     public async Task AnApproval_IsGivenOnlyForARunTheMachineAskedItself()
     {
         await using var fleet = await SecretsFixture.StartAsync();

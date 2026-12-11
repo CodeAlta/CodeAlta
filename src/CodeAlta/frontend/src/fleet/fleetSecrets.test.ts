@@ -7,8 +7,8 @@ const secret = (change: Partial<FleetSecretView>): FleetSecretView => ({ id: "s1
   version: 1, hostOnly: false, setBy: "Desktop", setAt: "2026-11-03T09:00:00Z", holders: [], flagged: [], value: null, ...change });
 const overview: FleetSecretsOverview = {
   status: "ok", message: null, secrets: [], machines: [], people: [], spaces: [{ id: "work", name: "Work" }], projects: [{ id: "api", name: "API" }],
-  environments: [{ id: "e1", name: "production", version: 1, approvers: [], approverNames: [], labels: [], automations: [], verified: true },
-    { id: "e2", name: "forged", version: 1, approvers: [], approverNames: [], labels: [], automations: [], verified: false }],
+  environments: [{ id: "e1", name: "production", version: 1, approvers: [], approverNames: [], suspendedApprovers: [], labels: [], automations: [], verified: true },
+    { id: "e2", name: "forged", version: 1, approvers: [], approverNames: [], suspendedApprovers: [], labels: [], automations: [], verified: false }],
   approvals: [
     { id: "late", environment: "production", machine: "Mac", runId: "r2", title: null, status: "pending", requestedAt: "2026-11-03T12:00:00Z", mayApprove: true, review: "review" },
     { id: "early", environment: "production", machine: "Mac", runId: "r1", title: null, status: "pending", requestedAt: "2026-11-03T11:00:00Z", mayApprove: true, review: "review" },

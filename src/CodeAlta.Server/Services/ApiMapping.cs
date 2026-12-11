@@ -9,7 +9,7 @@ namespace CodeAlta.Server.Services;
 /// <summary>Maps the records of the store to the contracts of the API and the control connection.</summary>
 internal static class ApiMapping
 {
-    public static PersonDto ToDto(this PersonRecord person) => new(person.Id, person.DisplayName, person.Role);
+    public static PersonDto ToDto(this PersonRecord person) => new(person.Id, person.DisplayName, person.Role, person.Status);
 
     public static DeviceDto ToDto(this DeviceRecord device, bool online)
         => new(device.Id, device.Name, device.Kind, device.PublicKey, device.Fingerprint, device.Status, device.OwnerPersonId, device.EnrolledByDeviceId,

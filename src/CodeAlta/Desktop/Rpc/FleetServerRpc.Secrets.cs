@@ -35,6 +35,7 @@ internal sealed partial class FleetServerService
                 ? $"{DeviceName(id)} ({fingerprint.ToShortWords()})"
                 : $"{DeviceName(id)} ({UnverifiedMachine})";
             string PersonName(string id) => read.People.FirstOrDefault(person => person.Id == id)?.DisplayName ?? id;
+            bool Suspended(string id) => read.People.Any(person => person.Id == id && person.Status == FleetPersonStatuses.Suspended);
             var environments = read.Environments.ToDictionary(static pair => pair.Environment.Id, StringComparer.Ordinal);
             string ScopeLabel(FleetSecretScopeDto scope) => scope.Kind switch
             {
@@ -49,8 +50,8 @@ internal sealed partial class FleetServerService
                 read.Manager.ReadVariable(secret))).ToArray();
             var environmentViews = read.Environments.Where(static pair => pair.Definition is not { Removed: true }).Select(pair => pair.Definition is { } definition
                 ? new FleetEnvironmentView(pair.Environment.Id, definition.Name, (int)Math.Min(definition.Number, int.MaxValue), [.. definition.Approvers], [.. definition.Approvers.Select(PersonName)],
-                    [.. definition.MachineLabels], [.. definition.Automations], true)
-                : new FleetEnvironmentView(pair.Environment.Id, pair.Environment.Name, (int)Math.Min(pair.Environment.Version, int.MaxValue), [], [], [], [], false)).ToArray();
+                    [.. definition.Approvers.Where(Suspended).Select(PersonName)], [.. definition.MachineLabels], [.. definition.Automations], true)
+                : new FleetEnvironmentView(pair.Environment.Id, pair.Environment.Name, (int)Math.Min(pair.Environment.Version, int.MaxValue), [], [], [], [], [], false)).ToArray();
             // The environment of an approval is named by its definition as this computer verified it, at the version the machine asked:
             // never by the name the server lists, which the person would otherwise review and sign.
             var verified = read.Environments.Select(static pair => pair.Definition).OfType<FleetEnvironmentDefinition>().ToArray();
@@ -71,7 +72,8 @@ internal sealed partial class FleetServerService
             var linked = read.ScopeNames;
             return new FleetSecretsOverview("ok", null, secrets, environmentViews, approvals,
                 [.. read.Machines.Select(machine => new FleetSecretTarget(machine.DeviceId, DeviceName(machine.DeviceId)))],
-                [.. read.People.Select(static person => new FleetSecretTarget(person.Id, person.DisplayName))],
+                // Only people who act approve runs: a suspended person is offered no more.
+                [.. read.People.Where(static person => person.Status != FleetPersonStatuses.Suspended).Select(static person => new FleetSecretTarget(person.Id, person.DisplayName))],
                 [.. spaces.Where(space => linked.Values.Contains(space.Name)).Select(static space => new FleetSecretTarget(space.Id, space.Name))],
                 await ProjectTargetsAsync(cancellationToken).ConfigureAwait(false));
         }
@@ -220,10 +222,12 @@ internal sealed record FleetSecretView(string Id, string Kind, string Name, stri
 /// <param name="Version">The version of its definition.</param>
 /// <param name="Approvers">The people who approve its runs, by id.</param>
 /// <param name="ApproverNames">Their names.</param>
+/// <param name="SuspendedApprovers">The names of those of them who are suspended: they approve nothing more.</param>
 /// <param name="Labels">The labels of the machines it runs on.</param>
 /// <param name="Automations">The automations it is open to.</param>
 /// <param name="Verified">Whether its definition verifies against the device list.</param>
-internal sealed record FleetEnvironmentView(string Id, string Name, int Version, string[] Approvers, string[] ApproverNames, string[] Labels, string[] Automations, bool Verified);
+internal sealed record FleetEnvironmentView(string Id, string Name, int Version, string[] Approvers, string[] ApproverNames, string[] SuspendedApprovers, string[] Labels,
+    string[] Automations, bool Verified);
 
 /// <summary>An approval a run asked.</summary>
 /// <param name="Id">The approval.</param>

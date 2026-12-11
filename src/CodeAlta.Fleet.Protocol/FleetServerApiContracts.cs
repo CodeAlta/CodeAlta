@@ -28,7 +28,8 @@ public sealed record OrganizationDto(string Id, string Name, DateTimeOffset Crea
 /// <param name="Id">Their id.</param>
 /// <param name="DisplayName">Their name.</param>
 /// <param name="Role">Their role: <c>owner</c> or <c>member</c>.</param>
-public sealed record PersonDto(string Id, string DisplayName, string Role);
+/// <param name="Status">Whether they act (<see cref="FleetPersonStatuses"/>); a server older than this field leaves it out, and everyone reads as active.</param>
+public sealed record PersonDto(string Id, string DisplayName, string Role, string Status = FleetPersonStatuses.Active);
 
 /// <summary>A device.</summary>
 /// <param name="Id">Its id, derived from its key.</param>

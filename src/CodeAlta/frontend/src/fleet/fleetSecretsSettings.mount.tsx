@@ -22,7 +22,9 @@ let overview: FleetSecretsOverview = {
     { id: "s3", kind: "variable", name: "GRAFANA_URL", scopeKind: "space", scopeId: "space-1", scopeLabel: "Work", version: 1, hostOnly: false,
       setBy: "Desktop", setAt: "2026-11-03T11:00:00Z", holders: [machine("mac", "Mac mini")], flagged: [], value: "https://grafana.example.com" },
   ],
-  environments: [{ id: "env-prod", name: "production", version: 1, approvers: ["p1"], approverNames: ["Alex"], labels: ["prod"], automations: [], verified: true }],
+  // Max, one of its approvers, was suspended since: the people offered as approvers leave him out.
+  environments: [{ id: "env-prod", name: "production", version: 1, approvers: ["p1", "p3"], approverNames: ["Alex", "Max"], suspendedApprovers: ["Max"], labels: ["prod"],
+    automations: [], verified: true }],
   approvals: [{ id: "a1", environment: "production", machine: "Mac mini", runId: "run-1", title: "Deploy the API", status: "pending", requestedAt: "2026-11-03T12:00:00Z",
     mayApprove: true, review: "review-a1" }],
   machines: [{ id: "mac", name: "Mac mini" }, { id: "linux", name: "Linux box" }],
