@@ -36,6 +36,10 @@ public sealed record PersonAccessDto(string Id, string DisplayName, string Role,
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? InvitationExpiresAt { get; init; }
+
+    /// <summary>Gets whether a manager may replace this invitation, including after a pending device was refused. Given in the list of people.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanReinvite { get; init; }
 }
 
 /// <summary>A member of a team.</summary>

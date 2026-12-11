@@ -196,15 +196,17 @@ function People({ context }: { context: Context }) {
   const { overview, linkId, busy } = context;
   const [inviting, setInviting] = useState(false);
   const [reinvited, setReinvited] = useState<Invitation | null>(null);
+  // A code is shown once. Finish copying it before another action can replace or invalidate it.
+  const showingInvitation = inviting || reinvited !== null;
   return <Card className="appearance-settings" aria-labelledby={`people-${linkId}`} data-setting="fleet_access.people">
     <div className="fleet-secrets-head">
       <h2 id={`people-${linkId}`}>{t("People")}</h2>
-      {managesAccess(overview) && <Button size="small" intent="primary" icon={<AppIcon name="plus" size={14} />} disabled={busy || inviting} text={t("Invite a person…")}
+      {managesAccess(overview) && <Button size="small" intent="primary" icon={<AppIcon name="plus" size={14} />} disabled={busy || showingInvitation} text={t("Invite a person…")}
         onClick={() => setInviting(true)} />}
     </div>
     {inviting && <Invite context={context} onClose={() => setInviting(false)} />}
     {reinvited && <InvitationCode context={context} invitation={reinvited} onClose={() => setReinvited(null)} />}
-    <PeopleTable context={context} onReinvited={setReinvited} />
+    <PeopleTable context={showingInvitation ? { ...context, busy: true } : context} onReinvited={setReinvited} />
   </Card>;
 }
 
@@ -344,7 +346,7 @@ function PersonReinvite({ context, person, onReinvited }: { context: Context; pe
   const { t } = useShellLanguage();
   const { overview, api, epoch, linkId, busy, run } = context;
   const [asking, setAsking] = useState(false);
-  if (person.joined || person.status !== "active" || !canManagePerson(overview, person)) return null;
+  if (!person.canReinvite || !canManagePerson(overview, person)) return null;
   const reinvite = () => {
     setAsking(false);
     let invitation: Invitation | null = null;
@@ -371,18 +373,24 @@ function PersonRename({ context, person }: { context: Context; person: FleetAcce
   const { t } = useShellLanguage();
   const { overview, api, epoch, linkId, busy, run } = context;
   const [name, setName] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   if (!canManagePerson(overview, person)) return null;
   const value = name?.trim() ?? "";
   const ready = value.length > 0 && value.length <= 64 && value !== person.name && !busy;
-  const submit = () => void run(() => api.renamePerson({ expectedEpoch: epoch, linkId, personId: person.id, name: value }, call)).then(ok => { if (ok) setName(null); });
+  const submit = () => void run(async () => {
+    const result = await api.renamePerson({ expectedEpoch: epoch, linkId, personId: person.id, name: value }, call);
+    if (result.status !== "ok") setProblem(result.message ?? result.status);
+    return result;
+  }).then(ok => { if (ok) setName(null); });
   return <>
     <Button size="small" variant="minimal" icon={<AppIcon name="edit" size={14} />} aria-label={t("Rename {name}", { name: person.name })} title={t("Rename…")}
-      disabled={busy} onClick={() => setName(person.name)} />
+      disabled={busy} onClick={() => { setProblem(null); setName(person.name); }} />
     {name !== null && <PopoverNext isOpen placement="bottom-end" onInteraction={next => { if (!next && !busy) setName(null); }} content={
       <form className="fleet-server-confirm fleet-access-rename" aria-label={t("Rename {name}", { name: person.name })}
         onSubmit={event => { event.preventDefault(); if (ready) submit(); }}>
-        <InputGroup small autoFocus value={name} aria-label={t("Name")} disabled={busy} onChange={event => setName(event.target.value)} />
+        <InputGroup small autoFocus value={name} aria-label={t("Name")} disabled={busy} onChange={event => { setProblem(null); setName(event.target.value); }} />
         <Button type="submit" size="small" intent="primary" disabled={!ready} text={t("Rename")} />
+        {problem && <Callout compact intent="warning" role="alert">{problem}</Callout>}
       </form>}><span /></PopoverNext>}
   </>;
 }
@@ -401,8 +409,8 @@ function PersonRemoval({ context, person }: { context: Context; person: FleetAcc
   const close = (next: boolean) => { if (!next && !busy) setAsking(null); };
   return <span className="secret-delete">
     <Button size="small" variant="minimal" intent="danger" icon={<AppIcon name="trash" size={14} />}
-      aria-label={t(person.joined ? "Remove {name} from the organization" : "Delete {name}", { name: person.name })}
-      disabled={busy} onClick={() => setAsking(person.joined ? "remove" : "delete")} />
+      aria-label={t(person.canReinvite ? "Delete {name}" : "Remove {name} from the organization", { name: person.name })}
+      disabled={busy} onClick={() => setAsking(person.canReinvite ? "delete" : "remove")} />
     {asking === "delete" && <ConfirmPopover always intent="danger" busy={busy} placement="bottom-end" title={t("Delete this person?")} subject={person.name}
       detail={t("They never joined: their invitation is cancelled and their code stops working.")} confirmLabel={t("Delete")}
       onConfirm={() => {

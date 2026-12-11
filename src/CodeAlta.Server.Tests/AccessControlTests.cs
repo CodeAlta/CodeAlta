@@ -149,6 +149,9 @@ public sealed class AccessControlTests
             var refusedDevice = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/devices/{stranger.DeviceId}/revoke", new DeviceListChangeRequest(null));
             Assert.AreEqual(HttpStatusCode.OK, refusedDevice.Status, refusedDevice.Body.ToString());
         }
+        var refused = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/people")).Read<AccessListDto<PersonAccessDto>>().Items.Single(person => person.Id == leaked.Person.Id);
+        Assert.IsTrue(refused.CanReinvite);
+        Assert.IsNull(refused.InvitationExpiresAt, "The refused device used the code.");
         var again = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{leaked.Person.Id}/invitation", new ReissueInvitationRequest());
         Assert.AreEqual(HttpStatusCode.Created, again.Status, "a refused computer leaves a new code: " + again.Body);
         Assert.AreEqual(HttpStatusCode.Created, (await EnrollAsync(server, again.Read<InvitationDto>().Token, "Dee desktop")).Status);

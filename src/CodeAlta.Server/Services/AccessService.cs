@@ -100,8 +100,12 @@ internal sealed partial class AccessService
         var (snapshot, person) = await ReadAsync(actor, cancellationToken).ConfigureAwait(false);
         Require(snapshot, person, "access.view", AccessTarget.Organization);
         var devices = await _store.ListDevicesAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false);
-        var invitations = await _access.ListOpenInvitationsAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false);
-        return new([.. snapshot.People.Select(other => ToDto(snapshot, other, devices) with { InvitationExpiresAt = invitations.TryGetValue(other.Id, out var at) ? at : null })]);
+        var invitations = await _access.ListReplaceableInvitationsAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false);
+        return new([.. snapshot.People.Select(other =>
+        {
+            var canReinvite = invitations.TryGetValue(other.Id, out var expiresAt);
+            return ToDto(snapshot, other, devices) with { CanReinvite = canReinvite, InvitationExpiresAt = expiresAt };
+        })]);
     }
 
     /// <summary>
@@ -119,7 +123,6 @@ internal sealed partial class AccessService
         var (snapshot, person) = await ReadAsync(actor, cancellationToken).ConfigureAwait(false);
         Require(snapshot, person, "access.manage", AccessTarget.Organization);
         var name = SetupService.RequireName(request?.DisplayName, "displayName");
-        RequireUniqueName(snapshot, name, null);
         var role = request?.Role ?? FleetOrganizationRoles.Member;
         if (!FleetOrganizationRoles.IsKnown(role)) throw Invalid($"role is one of {string.Join(", ", FleetOrganizationRoles.All)}.");
         if (FleetOrganizationRoles.Administers(role) && person.Role != FleetOrganizationRoles.Owner) throw Denied("Only an owner makes owners and admins.");
@@ -127,9 +130,10 @@ internal sealed partial class AccessService
         var now = _time.GetUtcNow();
         var invited = new PersonRecord(SetupService.NewId(), actor.OrganizationId, name, role, now);
         var (token, invitation) = NewInvitation(actor, invited.Id, now, lifetime);
-        await _access.AddPersonAsync(invited, invitation, origin.Audit("person.invite", actor, invited.Id, details: Json(("role", role))), cancellationToken).ConfigureAwait(false);
+        if (!await _access.AddPersonAsync(invited, invitation, origin.Audit("person.invite", actor, invited.Id, details: Json(("role", role))), cancellationToken).ConfigureAwait(false))
+            throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "Another person has this name.");
         Changed(actor.OrganizationId);
-        return new InvitationDto(ToDto(snapshot with { People = [.. snapshot.People, invited] }, invited, []), token, invitation.ExpiresAt);
+        return new InvitationDto(ToDto(snapshot, invited, []) with { CanReinvite = true, InvitationExpiresAt = invitation.ExpiresAt }, token, invitation.ExpiresAt);
     }
 
     /// <summary>Changes a person's role; only an owner gives or takes the roles of owner and admin, and the last owner keeps theirs.</summary>
@@ -179,11 +183,11 @@ internal sealed partial class AccessService
         var lifetime = InvitationLifetime(request?.TtlSeconds);
         var now = _time.GetUtcNow();
         var (token, invitation) = NewInvitation(actor, personId, now, lifetime);
-        if (!await _access.ReplaceInvitationAsync(invitation, now, origin.Audit("person.reinvite", actor, personId), cancellationToken).ConfigureAwait(false))
-            throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "A computer of this person joined or waits for approval: approve or refuse it first.");
+        if (!await _access.ReplaceInvitationAsync(target, invitation, origin.Audit("person.reinvite", actor, personId), cancellationToken).ConfigureAwait(false))
+            throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "This invitation can no longer be replaced. Check the person and their devices.");
         Changed(actor.OrganizationId);
         var devices = await _store.ListDevicesAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false);
-        return new InvitationDto(ToDto(snapshot, target, devices) with { InvitationExpiresAt = invitation.ExpiresAt }, token, invitation.ExpiresAt);
+        return new InvitationDto(ToDto(snapshot, target, devices) with { CanReinvite = true, InvitationExpiresAt = invitation.ExpiresAt }, token, invitation.ExpiresAt);
     }
 
     /// <summary>
@@ -205,7 +209,7 @@ internal sealed partial class AccessService
         var devices = await _store.ListDevicesAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false);
         var deleted = ToDto(snapshot, target, devices);
         // The audit names them: the audit view reads names from the people, where they are no longer.
-        if (!await _access.DeletePersonAsync(actor.OrganizationId, personId,
+        if (!await _access.DeletePersonAsync(target,
                 origin.Audit("person.delete", actor, personId, details: Json(("name", target.DisplayName), ("role", target.Role))), cancellationToken).ConfigureAwait(false))
             throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "This person has joined or holds something: remove them instead.");
         Changed(actor.OrganizationId);
@@ -229,10 +233,9 @@ internal sealed partial class AccessService
         if (FleetOrganizationRoles.Administers(target.Role) && person.Role != FleetOrganizationRoles.Owner) throw Denied("Only an owner renames owners and admins.");
         var name = request?.DisplayName is null ? target.DisplayName : SetupService.RequireName(request.DisplayName, "displayName");
         if (name == target.DisplayName) return await PersonAsync(actor.OrganizationId, personId, cancellationToken).ConfigureAwait(false);
-        RequireUniqueName(snapshot, name, personId);
-        if (!await _access.RenamePersonAsync(actor.OrganizationId, personId, name,
+        if (!await _access.RenamePersonAsync(target, name,
                 origin.Audit("person.rename", actor, personId, details: Json(("from", target.DisplayName), ("to", name))), cancellationToken).ConfigureAwait(false))
-            throw NotFound("No person of the organization has this id.");
+            throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "Another person has this name or the person changed meanwhile.");
         Changed(actor.OrganizationId);
         return await PersonAsync(actor.OrganizationId, personId, cancellationToken).ConfigureAwait(false);
     }
@@ -901,13 +904,6 @@ internal sealed partial class AccessService
         var token = InvitationPrefix + Base64Url.EncodeToString(secret);
         return (token, new EnrollmentTokenRecord(SetupService.NewId(), actor.OrganizationId, DeviceService.HashToken(token), EnrollmentTokenRecord.InvitationLabel, personId, actor.Id, now,
             now + lifetime, null, null));
-    }
-
-    // Names tell people apart in every picker: no two active people share one, whatever its case. A suspended person's name is free.
-    private static void RequireUniqueName(AccessSnapshot snapshot, string name, string? exceptId)
-    {
-        if (snapshot.People.Any(other => other.IsActive && other.Id != exceptId && string.Equals(other.DisplayName, name, StringComparison.OrdinalIgnoreCase)))
-            throw CoordinatorException.Conflict(CoordinatorErrorCodes.AccessConflict, "Another person has this name.");
     }
 
     internal static CoordinatorException LastOwner()

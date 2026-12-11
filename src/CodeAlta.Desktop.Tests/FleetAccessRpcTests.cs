@@ -56,7 +56,7 @@ public sealed class FleetAccessRpcTests
             Assert.AreEqual("ok", invitation.Status, invitation.Message);
             Assert.AreEqual(address.ToString().TrimEnd('/'), invitation.ServerUrl!.TrimEnd('/'));
             var invited = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Bea");
-            Assert.AreEqual((false, false), (invited.Joined, invited.InvitationExpired));
+            Assert.AreEqual((false, false, true), (invited.Joined, invited.InvitationExpired, invited.CanReinvite));
             // Her code was lost: a new one replaces it, and her computer joins with that one.
             var reissued = await service.ReinvitePersonAsync(new FleetSecretRefRequest(epoch, linkId, invited.Id), token);
             Assert.AreEqual("ok", reissued.Status, reissued.Message);
@@ -64,6 +64,8 @@ public sealed class FleetAccessRpcTests
             Assert.IsNotNull(reissued.ServerUrl);
             using var bea = DeviceIdentity.LoadOrCreate(At("bea"));
             using (var beaClient = new FleetServerClient(address, bea)) await beaClient.EnrollAsync(reissued.Token!, "Bea laptop", FleetDeviceKinds.Controller, token);
+            Assert.IsFalse((await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Id == invited.Id).CanReinvite,
+                "A pending device must be approved or refused first.");
             var approved = await service.ApproveAsync(new FleetServerDeviceRequest(epoch, linkId, bea.DeviceId, bea.Fingerprint.ToShortWords(), FleetDeviceKinds.Controller), token);
             Assert.AreEqual("ok", approved.Status, approved.Message);
             var beaId = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Bea").Id;

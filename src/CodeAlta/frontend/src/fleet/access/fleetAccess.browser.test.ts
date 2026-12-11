@@ -41,10 +41,18 @@ test("at home the page shows people and machines, invites a person with a code, 
       "the person invited is listed without a reload");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('[data-person=Dana] .fleet-secret-tags .bp6-tag')].map(tag => tag.textContent)`), ["Invited"]);
 
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Dana] button[aria-label="New invitation for Dana"]').disabled`), true,
+      "the code on screen cannot be replaced until dismissed");
+    await page.clickText(".fleet-access-invitation .bp6-button", "Done");
+
     // A person is renamed at the end of their row; the owner's own row has no such button.
     assert.equal(await page.evaluate(`document.querySelector('[data-person=Alex] button[aria-label="Rename Alex"]')`), null);
     await page.evaluate(`document.querySelector('[data-person=Bea] button[aria-label="Rename Bea"]').click()`);
     await page.until(`document.querySelector('.fleet-access-rename input')?.value === 'Bea'`, "the rename form");
+    await page.evaluate(type(".fleet-access-rename input", "Alex"));
+    await page.clickText(".fleet-access-rename .bp6-button", "Rename");
+    await page.until(`document.querySelector('.fleet-access-rename [role=alert]')?.textContent.includes("Another person has this name.")`, "the conflict in the form");
+    await page.shot("fleet-access-rename-conflict");
     await page.evaluate(type(".fleet-access-rename input", "Beatrice"));
     await page.shot("fleet-access-rename");
     await page.clickText(".fleet-access-rename .bp6-button", "Rename");
@@ -61,6 +69,8 @@ test("at home the page shows people and machines, invites a person with a code, 
     assert.deepEqual((await page.evaluate(calls) as unknown[])[2], { reinvite: { id: "cy" } });
     await page.until(`[...document.querySelectorAll('.fleet-access-invitation input')].some(input => input.value === 'aet_new-code')`, "the new code");
     await page.shot("fleet-access-reinvite");
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Cy] button[aria-label="Delete Cy"]').disabled`), true);
+    await page.clickText(".fleet-access-invitation .bp6-button", "Done");
 
     // Cy never joined: the trash deletes her, with nothing to hand over; Bea joined, and is removed instead.
     await page.evaluate(`document.querySelector('[data-person=Cy] button[aria-label="Delete Cy"]').click()`);

@@ -472,7 +472,7 @@ internal sealed partial class FleetServerService
         var now = DateTimeOffset.UtcNow;
         FleetAccessPersonView Person(PersonAccessDto person) => new(person.Id, person.DisplayName, person.Role, person.Status, person.Devices,
             [.. person.Teams.Select(static team => new FleetAccessMembershipView(team.TeamId, team.TeamName, team.Role))], person.Devices > 0, person.Id == me.Id,
-            person.Devices == 0 && person.InvitationExpiresAt is { } expires && expires <= now);
+            person.CanReinvite, person.Devices == 0 && person.InvitationExpiresAt is { } expires && expires <= now);
         return new FleetAccessOverview("ok", null, Person(me), [.. read.Self.Capabilities], read.Self.Signer, read.Self.Advanced,
             new FleetAccessDocumentView((int)Math.Min(read.Self.Document.Number, int.MaxValue), read.Self.Document.SignedBy, read.Self.Document.SignedAt, [.. read.Self.Document.Pending]),
             [.. read.People.Select(Person)],
@@ -598,9 +598,10 @@ internal sealed record FleetAccessSessionView(string Id, string Title, string Ma
 /// <param name="Teams">Their teams.</param>
 /// <param name="Joined">Whether a device of theirs joined: false for a person invited who has not.</param>
 /// <param name="IsMe">Whether they are this computer's person.</param>
+/// <param name="CanReinvite">Whether the server allows a replacement invitation for this person.</param>
 /// <param name="InvitationExpired">Whether they have not joined and their last code expired: they need a new invitation.</param>
 internal sealed record FleetAccessPersonView(string Id, string Name, string Role, string Status, int Devices, FleetAccessMembershipView[] Teams, bool Joined, bool IsMe,
-    bool InvitationExpired);
+    bool CanReinvite, bool InvitationExpired);
 
 /// <summary>A membership of a team.</summary>
 /// <param name="TeamId">The team.</param>

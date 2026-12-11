@@ -42,62 +42,80 @@ public sealed partial class SqliteCoordinatorStore : IAccessStore
     }
 
     /// <inheritdoc />
-    public ValueTask AddPersonAsync(PersonRecord person, EnrollmentTokenRecord invitation, AuditEntry audit, CancellationToken cancellationToken = default)
+    public ValueTask<bool> AddPersonAsync(PersonRecord person, EnrollmentTokenRecord invitation, AuditEntry audit, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(person);
         ArgumentNullException.ThrowIfNull(invitation);
         ArgumentNullException.ThrowIfNull(audit);
-        return new ValueTask(WriteAsync((connection, transaction) =>
+        return WriteAsync((connection, transaction) =>
         {
+            if (NameTaken(connection, transaction, person.OrganizationId, person.Id, person.DisplayName)) return false;
             InsertPerson(connection, transaction, person);
-            Execute(connection, transaction,
-                "INSERT INTO enrollment_tokens (id, organization_id, token_hash, label, owner_person_id, created_by_device_id, created_at, expires_at, used_at, used_by_device_id) " +
-                "VALUES ($id, $org, $hash, $label, $owner, $by, $created, $expires, NULL, NULL)",
-                ("$id", invitation.Id), ("$org", invitation.OrganizationId), ("$hash", invitation.TokenHash), ("$label", invitation.Label), ("$owner", invitation.OwnerPersonId),
-                ("$by", invitation.CreatedByDeviceId), ("$created", ToTime(invitation.CreatedAt)), ("$expires", ToTime(invitation.ExpiresAt)));
+            InsertInvitation(connection, transaction, invitation);
             AppendAudit(connection, transaction, audit);
             return true;
-        }, cancellationToken).AsTask());
+        }, cancellationToken);
     }
 
+    private static void InsertInvitation(SqliteConnection connection, SqliteTransaction transaction, EnrollmentTokenRecord invitation)
+    {
+        Execute(connection, transaction,
+            "INSERT INTO enrollment_tokens (id, organization_id, token_hash, label, owner_person_id, created_by_device_id, created_at, expires_at, used_at, used_by_device_id) " +
+            "VALUES ($id, $org, $hash, $label, $owner, $by, $created, $expires, NULL, NULL)",
+            ("$id", invitation.Id), ("$org", invitation.OrganizationId), ("$hash", invitation.TokenHash), ("$label", invitation.Label), ("$owner", invitation.OwnerPersonId),
+            ("$by", invitation.CreatedByDeviceId), ("$created", ToTime(invitation.CreatedAt)), ("$expires", ToTime(invitation.ExpiresAt)));
+    }
+
+    // Serialize the case-insensitive check with the write. SQLite NOCASE folds only ASCII.
+    private static bool NameTaken(SqliteConnection connection, SqliteTransaction transaction, string organizationId, string personId, string displayName)
+    {
+        using var command = Create(connection, transaction, "SELECT display_name FROM people WHERE organization_id = $org AND id <> $id AND status = $active",
+            ("$org", organizationId), ("$id", personId), ("$active", FleetPersonStatuses.Active));
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            if (string.Equals(reader.GetString(0), displayName, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    // Only the person whose role and name the caller checked may be changed or named in the audit.
+    private static bool Unchanged(SqliteConnection connection, SqliteTransaction transaction, PersonRecord person)
+        => QuerySingle(connection, transaction, PersonColumns + " FROM people WHERE id = $id AND organization_id = $org", ReadPerson,
+            ("$id", person.Id), ("$org", person.OrganizationId)) == person;
+
+    // Refusing a pending device leaves the invitation replaceable. Revoking a device that was approved does not.
+    private const string ReplaceableInvitations =
+        "SELECT t.owner_person_id, t.expires_at, t.used_at FROM enrollment_tokens t JOIN people p ON p.id = t.owner_person_id " +
+        "WHERE p.organization_id = $org AND p.status = $active AND t.rowid IN " +
+        "(SELECT MAX(rowid) FROM enrollment_tokens WHERE organization_id = $org AND label = $label GROUP BY owner_person_id) " +
+        "AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.owner_person_id = p.id AND (d.status <> $revoked OR d.approved_at IS NOT NULL))";
+
     /// <inheritdoc />
-    public ValueTask<IReadOnlyDictionary<string, DateTimeOffset>> ListOpenInvitationsAsync(string organizationId, CancellationToken cancellationToken = default)
+    public ValueTask<IReadOnlyDictionary<string, DateTimeOffset?>> ListReplaceableInvitationsAsync(string organizationId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(organizationId);
-        // The last code given to a person, while it is not used and no device of theirs waits or works: a code a later one
-        // retired is not their invitation any more.
-        return ReadAsync<IReadOnlyDictionary<string, DateTimeOffset>>(connection => QueryList(connection, null,
-                "SELECT t.owner_person_id, t.expires_at FROM enrollment_tokens t WHERE t.organization_id = $org AND t.label = $label " +
-                "AND t.owner_person_id IS NOT NULL AND t.used_at IS NULL " +
-                "AND t.rowid = (SELECT u.rowid FROM enrollment_tokens u WHERE u.organization_id = t.organization_id AND u.owner_person_id = t.owner_person_id " +
-                "AND u.label = t.label ORDER BY u.created_at DESC, u.rowid DESC LIMIT 1) " +
-                "AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.owner_person_id = t.owner_person_id AND d.status <> $revoked)",
-                static reader => (Person: reader.GetString(0), ExpiresAt: FromTime(reader.GetInt64(1))), ("$org", organizationId), ("$label", EnrollmentTokenRecord.InvitationLabel),
-                ("$revoked", DeviceStatuses.Revoked))
+        return ReadAsync<IReadOnlyDictionary<string, DateTimeOffset?>>(connection => QueryList(connection, null, ReplaceableInvitations,
+                static reader => (Person: reader.GetString(0), ExpiresAt: reader.IsDBNull(2) ? FromTime(reader.GetInt64(1)) : (DateTimeOffset?)null),
+                ("$org", organizationId), ("$label", EnrollmentTokenRecord.InvitationLabel), ("$active", FleetPersonStatuses.Active), ("$revoked", DeviceStatuses.Revoked))
             .ToDictionary(static row => row.Person, static row => row.ExpiresAt, StringComparer.Ordinal), cancellationToken);
     }
 
     /// <inheritdoc />
-    public ValueTask<bool> ReplaceInvitationAsync(EnrollmentTokenRecord invitation, DateTimeOffset now, AuditEntry audit, CancellationToken cancellationToken = default)
+    public ValueTask<bool> ReplaceInvitationAsync(PersonRecord person, EnrollmentTokenRecord invitation, AuditEntry audit, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(person);
         ArgumentNullException.ThrowIfNull(invitation);
-        ArgumentException.ThrowIfNullOrEmpty(invitation.OwnerPersonId);
         ArgumentNullException.ThrowIfNull(audit);
         return WriteAsync((connection, transaction) =>
         {
-            // A code used made a device that waits or works: the person joins from there, not with a new code. A device refused
-            // (a code someone else used) leaves them a new code.
-            using (var live = Create(connection, transaction, "SELECT COUNT(*) FROM devices WHERE owner_person_id = $person AND status <> $revoked",
-                       ("$person", invitation.OwnerPersonId), ("$revoked", DeviceStatuses.Revoked)))
-                if (live.ExecuteScalar() is long count && count > 0) return false;
-            Execute(connection, transaction, "UPDATE enrollment_tokens SET expires_at = $now WHERE organization_id = $org AND owner_person_id = $person AND label = $label " +
-                "AND used_at IS NULL AND expires_at > $now",
-                ("$now", ToTime(now)), ("$org", invitation.OrganizationId), ("$person", invitation.OwnerPersonId), ("$label", invitation.Label));
-            Execute(connection, transaction,
-                "INSERT INTO enrollment_tokens (id, organization_id, token_hash, label, owner_person_id, created_by_device_id, created_at, expires_at, used_at, used_by_device_id) " +
-                "VALUES ($id, $org, $hash, $label, $owner, $by, $created, $expires, NULL, NULL)",
-                ("$id", invitation.Id), ("$org", invitation.OrganizationId), ("$hash", invitation.TokenHash), ("$label", invitation.Label), ("$owner", invitation.OwnerPersonId),
-                ("$by", invitation.CreatedByDeviceId), ("$created", ToTime(invitation.CreatedAt)), ("$expires", ToTime(invitation.ExpiresAt)));
+            if (person.Id != invitation.OwnerPersonId || person.OrganizationId != invitation.OrganizationId || !Unchanged(connection, transaction, person)) return false;
+            using var eligible = Create(connection, transaction, ReplaceableInvitations + " AND p.id = $person",
+                ("$org", person.OrganizationId), ("$label", EnrollmentTokenRecord.InvitationLabel), ("$active", FleetPersonStatuses.Active),
+                ("$revoked", DeviceStatuses.Revoked), ("$person", person.Id));
+            if (eligible.ExecuteScalar() is null) return false;
+            // Expiring at the request time would still admit an enrollment that read the clock before this write.
+            Execute(connection, transaction, "DELETE FROM enrollment_tokens WHERE organization_id = $org AND owner_person_id = $person AND label = $label AND used_at IS NULL",
+                ("$org", person.OrganizationId), ("$person", person.Id), ("$label", EnrollmentTokenRecord.InvitationLabel));
+            InsertInvitation(connection, transaction, invitation);
             AppendAudit(connection, transaction, audit);
             return true;
         }, cancellationToken);
@@ -123,13 +141,15 @@ public sealed partial class SqliteCoordinatorStore : IAccessStore
         [("access_documents", "payload"), ("fleet_environments", "payload"), ("oncall_rotations", "people"), ("access_proposals", "payload")];
 
     /// <inheritdoc />
-    public ValueTask<bool> DeletePersonAsync(string organizationId, string personId, AuditEntry audit, CancellationToken cancellationToken = default)
+    public ValueTask<bool> DeletePersonAsync(PersonRecord person, AuditEntry audit, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrEmpty(organizationId);
-        ArgumentException.ThrowIfNullOrEmpty(personId);
+        ArgumentNullException.ThrowIfNull(person);
+        var organizationId = person.OrganizationId;
+        var personId = person.Id;
         ArgumentNullException.ThrowIfNull(audit);
         return WriteAsync((connection, transaction) =>
         {
+            if (!Unchanged(connection, transaction, person)) return false;
             if (PersonReferences.Any(reference => CountWhere(connection, transaction, reference.Table, reference.Column, personId) > 0)) return false;
             var quoted = $"\"{personId}\"";
             foreach (var (table, column) in PersonMentions)
@@ -148,14 +168,16 @@ public sealed partial class SqliteCoordinatorStore : IAccessStore
     }
 
     /// <inheritdoc />
-    public ValueTask<bool> RenamePersonAsync(string organizationId, string personId, string displayName, AuditEntry audit, CancellationToken cancellationToken = default)
+    public ValueTask<bool> RenamePersonAsync(PersonRecord person, string displayName, AuditEntry audit, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrEmpty(organizationId);
-        ArgumentException.ThrowIfNullOrEmpty(personId);
+        ArgumentNullException.ThrowIfNull(person);
+        var organizationId = person.OrganizationId;
+        var personId = person.Id;
         ArgumentException.ThrowIfNullOrEmpty(displayName);
         ArgumentNullException.ThrowIfNull(audit);
         return WriteAsync((connection, transaction) =>
         {
+            if (!Unchanged(connection, transaction, person) || NameTaken(connection, transaction, organizationId, personId, displayName)) return false;
             if (Execute(connection, transaction, "UPDATE people SET display_name = $name WHERE id = $id AND organization_id = $org",
                     ("$name", displayName), ("$id", personId), ("$org", organizationId)) == 0)
                 return false;
@@ -201,6 +223,9 @@ public sealed partial class SqliteCoordinatorStore : IAccessStore
             if (person.Role == PersonRoles.Owner && person.IsActive && ActiveOwners(connection, transaction, organizationId) <= 1) return RoleChangeOutcome.LastOwner;
             Execute(connection, transaction, "UPDATE people SET status = $status, suspended_at = $at WHERE id = $id",
                 ("$status", FleetPersonStatuses.Suspended), ("$at", ToTime(now)), ("$id", personId));
+            // A person removed instead of deleted must not be able to enroll with their outstanding code.
+            Execute(connection, transaction, "DELETE FROM enrollment_tokens WHERE organization_id = $org AND owner_person_id = $id AND used_at IS NULL",
+                ("$org", organizationId), ("$id", personId));
             // Their teams raise their versions: the next signed document says they left.
             Execute(connection, transaction, "UPDATE teams SET version = version + 1 WHERE id IN (SELECT team_id FROM team_members WHERE person_id = $id)", ("$id", personId));
             Execute(connection, transaction, "DELETE FROM team_members WHERE person_id = $id", ("$id", personId));
