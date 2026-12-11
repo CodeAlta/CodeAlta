@@ -241,10 +241,11 @@ Each issue of the milestone that the release solves gets a comment and is closed
 `release.py tag X.Y.Z` tags `main` (or `--commit <sha>`) and pushes the tag, after checking that the ci run of the
 commit, or of its last code ancestor, is green.
 
-The tag starts the `ci` workflow again, which builds, tests, packs, publishes the NuGet packages and creates the
-GitHub release with the generated notes (dotnet-releaser). Watch it to the end with `release.py ci X.Y.Z` as a
-background job with a time limit of at least 3 hours: it takes about 2 hours (5.0.0), the tests then the packs of the
-tools one after the other, 13 to 15 minutes each, all in its one step "Build, Test, Pack and Publish".
+The tag starts the `ci` workflow again, which runs the Ubuntu .NET test suite and the five tool pack jobs in parallel,
+then publishes the NuGet packages concurrently per platform (in order: `CodeAlta`, `CodeAlta.Node` + `CodeAlta.Server`,
+`CodeAlta.Cli`, `CodeAlta.Tui`), and finally runs `dotnet-releaser changelog` to create the GitHub release with the
+generated notes. Watch it to the end with `release.py ci X.Y.Z` as a background job with a time limit of at least
+90 minutes.
 
 Never cancel the run of a tag because it is long: a long run is not a hung one. Before anything, read what the step
 does (its live log on the run's page; `gh` gives the log of a step only once it ends) and compare with the run of the

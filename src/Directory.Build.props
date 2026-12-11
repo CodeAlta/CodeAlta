@@ -17,9 +17,4 @@
     <Compile Include="$(MSBuildThisFileDirectory)TestSupport/TestLinks.cs" Link="TestSupport/TestLinks.cs" />
     <Using Include="CodeAlta.Testing" />
   </ItemGroup>
-  <!-- Known at restore, before the props of the test packages: the targets of dotnet-releaser add the GitHub Actions logger,
-       which its test runs name, only to a test project they see as one then. -->
-  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
-    <IsTestProject>true</IsTestProject>
-  </PropertyGroup>
 </Project>
