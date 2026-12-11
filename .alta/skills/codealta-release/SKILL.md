@@ -244,10 +244,10 @@ commit, or of its last code ancestor, is green.
 The tag starts the `ci` workflow again, which runs the Ubuntu .NET test suite and the five tool pack jobs in parallel,
 then publishes the NuGet packages concurrently per platform (in order: `CodeAlta`, `CodeAlta.Node` + `CodeAlta.Server`,
 `CodeAlta.Cli`, `CodeAlta.Tui`), and finally runs `dotnet-releaser changelog` to create the GitHub release with the
-generated notes. Watch it to the end with `release.py ci X.Y.Z` as a background job with a time limit of at least
-90 minutes.
+generated notes. Watch it to the end with `release.py ci X.Y.Z` as a background job with a time limit of 1 hour: a
+normal tag run takes about 25 to 30 minutes (5.0.1).
 
-Never cancel the run of a tag because it is long: a long run is not a hung one. Before anything, read what the step
+Never cancel the run of a tag because it is long: a long run is not a hung one. Before anything, read what the job
 does (its live log on the run's page; `gh` gives the log of a step only once it ends) and compare with the run of the
 previous release; when it still cannot be told, ask the owner.
 
