@@ -6,14 +6,15 @@
   "bridgeVersion": "1.0",
   "entry": "generated/index.html",
   "card": {
-    "title": "Q4 Business & Platform Review",
-    "description": "Corporate quarterly executive & engineering review showcasing KPIs, native charts, tables, LaTeX equations, Mermaid diagrams, syntax-highlighted code, sections, and speaker notes.",
+    "title": "Q4 Business \u0026 Platform Review",
+    "description": "Corporate quarterly executive \u0026 engineering review showcasing KPIs, native charts, tables, LaTeX equations, Mermaid diagrams, syntax-highlighted code, sections, and speaker notes.",
     "icon": "presentation",
-    "color": "#8f4722"
+    "color": "#8f4722",
+    "banner": "card/banner.jpg"
   },
   "provenance": {
-    "createdAt": "2026-12-05T15:20:00Z",
-    "updatedAt": "2026-12-05T15:20:00Z",
+    "createdAt": "2026-12-05T15:20:00+00:00",
+    "updatedAt": "2026-12-11T17:54:15.7439697+00:00",
     "appVersion": "4.5.5"
   }
 }

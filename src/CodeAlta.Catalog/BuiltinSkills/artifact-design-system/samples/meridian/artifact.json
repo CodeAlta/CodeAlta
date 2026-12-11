@@ -9,11 +9,12 @@
     "title": "Meridian Design System",
     "description": "Comprehensive reference design system for Meridian \u2014 warm archival paper, obsidian-slate dark, and high-contrast modes, offline Fontsource typography, W3C DTCG 2025.10 tokens, Shadow-DOM component recipes, 16:9 deck masters, and brand book.",
     "icon": "palette",
-    "color": "#0F6B66"
+    "color": "#0F6B66",
+    "banner": "card/banner.jpg"
   },
   "provenance": {
     "createdAt": "2026-12-07T21:21:32.4075817+00:00",
-    "updatedAt": "2026-12-07T21:21:32.5646417+00:00",
+    "updatedAt": "2026-12-11T17:54:18.160662+00:00",
     "appVersion": "4.5.5-alpha.0.272"
   }
 }

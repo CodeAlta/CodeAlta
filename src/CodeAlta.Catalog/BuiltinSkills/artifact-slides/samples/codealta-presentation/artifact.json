@@ -9,11 +9,12 @@
     "title": "CodeAlta",
     "description": "Flagship marketing keynote showcasing CodeAlta \u2014 shipped as the comprehensive built-in Slides sample deck.",
     "icon": "presentation",
-    "color": "#0284c7"
+    "color": "#0284c7",
+    "banner": "card/banner.jpg"
   },
   "provenance": {
     "createdAt": "2026-12-04T22:33:03.2596167+00:00",
-    "updatedAt": "2026-12-04T22:33:03.278323+00:00",
+    "updatedAt": "2026-12-11T17:54:13.320048+00:00",
     "appVersion": "4.5.5-alpha.0.81"
   }
 }
