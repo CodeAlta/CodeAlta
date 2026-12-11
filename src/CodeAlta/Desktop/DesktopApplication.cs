@@ -1,8 +1,9 @@
-using CodeAlta.Desktop.Artifacts;
-using CodeAlta.Desktop.Rpc;
 using System.Collections.Frozen;
+using System.Runtime.CompilerServices;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.Search;
+using CodeAlta.Desktop.Artifacts;
+using CodeAlta.Desktop.Rpc;
 using CodeAlta.Hosting;
 using CodeAlta.LiveTool;
 using CodeAlta.Orchestration.Hosting;
@@ -347,6 +348,11 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         await task; // The timeout above never substitutes for joining the actual work.
     }
 
+    // Workaround for #598: with runtime-async=on, RunOwnedAsync exceeds 1 MB of arm64 code and crossgen2 11.0.0
+    // miscompiles its far constant loads (LARGELDC) in ReadyToRun images (crashing osx-arm64 and win-arm64 at start).
+    // AggressiveOptimization keeps crossgen2 from precompiling this method so the JIT compiles it at runtime instead.
+    // Remove once RunOwnedAsync is split well below 1 MB or crossgen2 fixes arm64 LARGELDC in ReadyToRun images.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private async ValueTask RunOwnedAsync(NeoApplication application)
     {
         var roots = options.Owned;
