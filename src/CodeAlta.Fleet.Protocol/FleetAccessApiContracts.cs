@@ -28,7 +28,19 @@ public sealed record TeamMembershipDto(string TeamId, string TeamName, string Ro
 /// <param name="Devices">How many approved devices they have; 0 for a person invited who has not joined yet.</param>
 /// <param name="Teams">Their teams.</param>
 public sealed record PersonAccessDto(string Id, string DisplayName, string Role, string Status, DateTimeOffset CreatedAt, DateTimeOffset? SuspendedAt, int Devices,
-    IReadOnlyList<TeamMembershipDto> Teams);
+    IReadOnlyList<TeamMembershipDto> Teams)
+{
+    /// <summary>
+    /// Gets when the last invitation given to the person stops working, past or not, while it is not used and no device of
+    /// theirs waits or works; null otherwise. Given in the list of people.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? InvitationExpiresAt { get; init; }
+
+    /// <summary>Gets whether a manager may replace this invitation, including after a pending device was refused. Given in the list of people.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanReinvite { get; init; }
+}
 
 /// <summary>A member of a team.</summary>
 /// <param name="PersonId">The person.</param>
@@ -209,6 +221,14 @@ public sealed record InvitePersonRequest(string DisplayName, string? Role = null
 /// <param name="Token">The code their computer enrolls with, as a controller device of theirs; shown once and never stored.</param>
 /// <param name="ExpiresAt">When the code stops working.</param>
 public sealed record InvitationDto(PersonAccessDto Person, string Token, DateTimeOffset ExpiresAt);
+
+/// <summary>The body of <c>POST /api/v1/people/{id}/invitation</c>: a new code for a person who has not joined, which retires the codes given before.</summary>
+/// <param name="TtlSeconds">How long the code works: 10 minutes to 7 days; 3 days when absent.</param>
+public sealed record ReissueInvitationRequest(int? TtlSeconds = null);
+
+/// <summary>The body of <c>PATCH /api/v1/people/{id}</c>: what changes.</summary>
+/// <param name="DisplayName">The new name, or null.</param>
+public sealed record UpdatePersonRequest(string? DisplayName = null);
 
 /// <summary>The body of <c>PUT /api/v1/people/{id}/role</c>.</summary>
 /// <param name="Role">The new role (<see cref="FleetOrganizationRoles"/>).</param>
@@ -402,6 +422,8 @@ public sealed record AccessListDto<T>(IReadOnlyList<T> Items);
 [JsonSerializable(typeof(AccessReviewDto))]
 [JsonSerializable(typeof(InvitePersonRequest))]
 [JsonSerializable(typeof(InvitationDto))]
+[JsonSerializable(typeof(UpdatePersonRequest))]
+[JsonSerializable(typeof(ReissueInvitationRequest))]
 [JsonSerializable(typeof(SetRoleRequest))]
 [JsonSerializable(typeof(CreateTeamRequest))]
 [JsonSerializable(typeof(UpdateTeamRequest))]

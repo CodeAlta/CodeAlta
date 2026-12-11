@@ -31,7 +31,7 @@ const log: FleetAuditItem[] = rows.map(([action, result, personName, deviceName,
   deviceId: deviceName ? deviceName.toLowerCase().replace(/ /g, "-") : null, deviceName, target, address: "100.64.0." + (index + 2), requestId: "0HN" + (7000 + index), details,
   hash: "Qm9hcmQtaGFzaC1vZi1yZWNvcmQt" + (240 - index), previousHash: "Qm9hcmQtaGFzaC1vZi1yZWNvcmQt" + (239 - index),
 }));
-const person = (id: string, name: string, role: string) => ({ id, name, role, status: "active", devices: 1, teams: [], joined: true, isMe: id === "alex" });
+const person = (id: string, name: string, role: string) => ({ id, name, role, status: "active", devices: 1, teams: [], joined: true, isMe: id === "alex", canReinvite: false, invitationExpired: false });
 const owner: FleetAccessOverview = {
   status: "ok", message: null, me: person("alex", "Alex", "owner"), capabilities: ["access.view", "audit.read", "audit.export"], signer: true, advanced: true,
   document: { number: 2, signedBy: "Alex", signedAt: now.toISOString(), pending: [] },

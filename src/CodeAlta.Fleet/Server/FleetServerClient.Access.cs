@@ -38,6 +38,53 @@ public sealed partial class FleetServerClient
         return SendAsync(HttpMethod.Post, "api/v1/people", Body(request, AccessJson.InvitePersonRequest), AccessJson.InvitationDto, cancellationToken);
     }
 
+    /// <summary>Gives a person who has not joined a new code; the codes given before stop working.</summary>
+    /// <param name="personId">The person.</param>
+    /// <param name="request">How long the code works.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The person and the code they join with, shown once.</returns>
+    /// <exception cref="ArgumentException"><paramref name="personId"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
+    /// <exception cref="FleetServerException">The server refused it.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<InvitationDto> ReissueInvitationAsync(string personId, ReissueInvitationRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(personId);
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync(HttpMethod.Post, $"api/v1/people/{Uri.EscapeDataString(personId)}/invitation", Body(request, AccessJson.ReissueInvitationRequest),
+            AccessJson.InvitationDto, cancellationToken);
+    }
+
+    /// <summary>Deletes a person invited who never joined and whom nothing names.</summary>
+    /// <param name="personId">The person.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The person as they were.</returns>
+    /// <exception cref="ArgumentException"><paramref name="personId"/> is empty.</exception>
+    /// <exception cref="FleetServerException">The server refused it.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<PersonAccessDto> DeletePersonAsync(string personId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(personId);
+        return SendAsync(HttpMethod.Delete, $"api/v1/people/{Uri.EscapeDataString(personId)}", null, AccessJson.PersonAccessDto, cancellationToken);
+    }
+
+    /// <summary>Renames a person.</summary>
+    /// <param name="personId">The person.</param>
+    /// <param name="request">What changes.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The person.</returns>
+    /// <exception cref="ArgumentException"><paramref name="personId"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="request"/> is null.</exception>
+    /// <exception cref="FleetServerException">The server refused it.</exception>
+    /// <exception cref="HttpRequestException">The server does not answer.</exception>
+    public Task<PersonAccessDto> UpdatePersonAsync(string personId, UpdatePersonRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(personId);
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync(HttpMethod.Patch, $"api/v1/people/{Uri.EscapeDataString(personId)}", Body(request, AccessJson.UpdatePersonRequest), AccessJson.PersonAccessDto,
+            cancellationToken);
+    }
+
     /// <summary>Changes a person's role.</summary>
     /// <param name="personId">The person.</param>
     /// <param name="role">The new role.</param>

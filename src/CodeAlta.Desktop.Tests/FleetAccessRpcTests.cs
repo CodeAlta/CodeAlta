@@ -55,11 +55,37 @@ public sealed class FleetAccessRpcTests
             var invitation = await service.InvitePersonAsync(new FleetAccessInviteRequest(epoch, linkId, "Bea", null), token);
             Assert.AreEqual("ok", invitation.Status, invitation.Message);
             Assert.AreEqual(address.ToString().TrimEnd('/'), invitation.ServerUrl!.TrimEnd('/'));
+            var invited = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Bea");
+            Assert.AreEqual((false, false, true), (invited.Joined, invited.InvitationExpired, invited.CanReinvite));
+            // Her code was lost: a new one replaces it, and her computer joins with that one.
+            var reissued = await service.ReinvitePersonAsync(new FleetSecretRefRequest(epoch, linkId, invited.Id), token);
+            Assert.AreEqual("ok", reissued.Status, reissued.Message);
+            Assert.AreNotEqual(invitation.Token, reissued.Token);
+            Assert.IsNotNull(reissued.ServerUrl);
             using var bea = DeviceIdentity.LoadOrCreate(At("bea"));
-            using (var beaClient = new FleetServerClient(address, bea)) await beaClient.EnrollAsync(invitation.Token!, "Bea laptop", FleetDeviceKinds.Controller, token);
+            using (var beaClient = new FleetServerClient(address, bea)) await beaClient.EnrollAsync(reissued.Token!, "Bea laptop", FleetDeviceKinds.Controller, token);
+            Assert.IsFalse((await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Id == invited.Id).CanReinvite,
+                "A pending device must be approved or refused first.");
             var approved = await service.ApproveAsync(new FleetServerDeviceRequest(epoch, linkId, bea.DeviceId, bea.Fingerprint.ToShortWords(), FleetDeviceKinds.Controller), token);
             Assert.AreEqual("ok", approved.Status, approved.Message);
             var beaId = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Bea").Id;
+            Assert.AreEqual("access.conflict", (await service.ReinvitePersonAsync(new FleetSecretRefRequest(epoch, linkId, beaId), token)).Status, "she joined");
+            Assert.AreEqual("access.conflict", (await service.DeletePersonAsync(new FleetSecretRefRequest(epoch, linkId, beaId), token)).Status, "she is removed instead");
+
+            // Zoe was invited by mistake: she never joined, and is deleted.
+            Assert.AreEqual("ok", (await service.InvitePersonAsync(new FleetAccessInviteRequest(epoch, linkId, "Zoe", null), token)).Status);
+            var zoe = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Name == "Zoe").Id;
+            var deleted = await service.DeletePersonAsync(new FleetSecretRefRequest(epoch, linkId, zoe), token);
+            Assert.AreEqual("ok", deleted.Status, deleted.Message);
+            Assert.IsFalse((await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Any(person => person.Id == zoe));
+
+            // Names tell people apart: a second Bea is refused, and Bea is renamed.
+            var twice = await service.InvitePersonAsync(new FleetAccessInviteRequest(epoch, linkId, "bea", null), token);
+            Assert.AreEqual("access.conflict", twice.Status, twice.Message);
+            Assert.AreEqual("ok", (await service.RenamePersonAsync(new FleetAccessRenameRequest(epoch, linkId, beaId, "Beatrice"), token)).Status);
+            Assert.AreEqual("access.conflict", (await service.RenamePersonAsync(new FleetAccessRenameRequest(epoch, linkId, beaId, "alex"), token)).Status);
+            Assert.AreEqual("Beatrice", (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).People.Single(person => person.Id == beaId).Name);
+            Assert.AreEqual("ok", (await service.RenamePersonAsync(new FleetAccessRenameRequest(epoch, linkId, beaId, "Bea"), token)).Status);
 
             Assert.AreEqual("ok", (await service.CreateTeamAsync(new FleetAccessNameRequest(epoch, linkId, "Infra"), token)).Status);
             var team = (await service.AccessAsync(new FleetServerLinkRequest(epoch, linkId), token)).Teams.Single();

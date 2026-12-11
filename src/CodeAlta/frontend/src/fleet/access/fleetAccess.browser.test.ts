@@ -22,7 +22,7 @@ test("at home the page shows people and machines, invites a person with a code, 
     await page.shot("fleet-access-home");
     const people = await page.evaluate(`[...document.querySelectorAll('.fleet-access-person')].map(row => [row.dataset.person,
       [...row.querySelectorAll('.fleet-secret-tags .bp6-tag')].map(tag => tag.textContent)])`);
-    assert.deepEqual(people, [["Alex", ["You", "Owner"]], ["Bea", []], ["Cy", ["Invited"]]], "the owner's own role is shown, the others' can be changed");
+    assert.deepEqual(people, [["Alex", ["You", "Owner"]], ["Bea", []], ["Cy", ["Invited", "Expired"]]], "the owner's own role is shown, the others' can be changed");
     assert.equal(await page.evaluate(`[...document.querySelectorAll('h2')].some(title => title.textContent === 'Teams')`), false, "no team at home");
     assert.equal(await page.evaluate(`document.querySelector('.fleet-access-waiting')`), null, "nothing waits");
 
@@ -40,6 +40,47 @@ test("at home the page shows people and machines, invites a person with a code, 
       if (document.querySelector('[data-person=Dana]')) resolve(true); else if (Date.now() > end) resolve(false); else setTimeout(check, 30); })(); })`), true,
       "the person invited is listed without a reload");
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('[data-person=Dana] .fleet-secret-tags .bp6-tag')].map(tag => tag.textContent)`), ["Invited"]);
+
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Dana] button[aria-label="New invitation for Dana"]').disabled`), true,
+      "the code on screen cannot be replaced until dismissed");
+    await page.clickText(".fleet-access-invitation .bp6-button", "Done");
+
+    // A person is renamed at the end of their row; the owner's own row has no such button.
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Alex] button[aria-label="Rename Alex"]')`), null);
+    await page.evaluate(`document.querySelector('[data-person=Bea] button[aria-label="Rename Bea"]').click()`);
+    await page.until(`document.querySelector('.fleet-access-rename input')?.value === 'Bea'`, "the rename form");
+    await page.evaluate(type(".fleet-access-rename input", "Alex"));
+    await page.clickText(".fleet-access-rename .bp6-button", "Rename");
+    await page.until(`document.querySelector('.fleet-access-rename [role=alert]')?.textContent.includes("Another person has this name.")`, "the conflict in the form");
+    await page.shot("fleet-access-rename-conflict");
+    await page.evaluate(type(".fleet-access-rename input", "Beatrice"));
+    await page.shot("fleet-access-rename");
+    await page.clickText(".fleet-access-rename .bp6-button", "Rename");
+    await page.until(`window.fleetAccessFixture.calls.length === 2`, "renamed");
+    assert.deepEqual((await page.evaluate(calls) as unknown[])[1], { rename: { personId: "bea", name: "Beatrice" } });
+    await page.until(`!document.querySelector('.fleet-access-rename')`, "the form closes");
+
+    // Cy's code expired: a new one is given at the end of her row, and shown once; who joined gets none.
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Bea] button[aria-label="New invitation for Bea"]')`), null);
+    await page.evaluate(`document.querySelector('[data-person=Cy] button[aria-label="New invitation for Cy"]').click()`);
+    await page.until(`document.querySelector('.fleet-access-reinvite')`, "the question");
+    await page.clickText(".fleet-access-reinvite .bp6-button", "New code");
+    await page.until(`window.fleetAccessFixture.calls.length === 3`, "a new code");
+    assert.deepEqual((await page.evaluate(calls) as unknown[])[2], { reinvite: { id: "cy" } });
+    await page.until(`[...document.querySelectorAll('.fleet-access-invitation input')].some(input => input.value === 'aet_new-code')`, "the new code");
+    await page.shot("fleet-access-reinvite");
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Cy] button[aria-label="Delete Cy"]').disabled`), true);
+    await page.clickText(".fleet-access-invitation .bp6-button", "Done");
+
+    // Cy never joined: the trash deletes her, with nothing to hand over; Bea joined, and is removed instead.
+    await page.evaluate(`document.querySelector('[data-person=Cy] button[aria-label="Delete Cy"]').click()`);
+    await page.until(`document.querySelector('.confirm-form')?.textContent.includes('Delete this person?')`, "the question");
+    assert.equal(await page.evaluate(`document.querySelector('.confirm-form select')`), null, "nothing to hand over");
+    await page.shot("fleet-access-delete");
+    await page.clickText(".confirm-form .bp6-button", "Delete");
+    await page.until(`window.fleetAccessFixture.calls.length === 4`, "deleted");
+    assert.deepEqual((await page.evaluate(calls) as unknown[])[3], { delete: { id: "cy" } });
+    assert.equal(await page.evaluate(`document.querySelector('[data-person=Bea] button[aria-label="Delete Bea"]')`), null);
 
     await page.evaluate(`[...document.querySelectorAll('.fleet-access-footer label')].find(label => label.textContent.includes('Show teams')).click()`);
     await page.until(`[...document.querySelectorAll('h2')].some(title => title.textContent === 'Teams')`, "the teams under Advanced");

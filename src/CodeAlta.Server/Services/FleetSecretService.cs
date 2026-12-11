@@ -275,9 +275,13 @@ internal sealed class FleetSecretService
                 "An environment is of the person of the controller device that signs it, which sends it, for this organization and this id.");
         }
 
-        var people = (await _store.ListPeopleAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false)).Select(static person => person.Id).ToHashSet(StringComparer.Ordinal);
-        if (definition.Approvers.Any(approver => !people.Contains(approver)))
-            throw CoordinatorException.BadRequest(CoordinatorErrorCodes.EnvironmentInvalid, "The approvers of an environment are people of the organization.");
+        // A suspended person approves nothing more: they are named anew by no environment, but the version held, while not removed,
+        // may keep naming them, so that the environment can still be changed or removed.
+        var people = (await _store.ListPeopleAsync(actor.OrganizationId, cancellationToken).ConfigureAwait(false)).ToDictionary(static person => person.Id, StringComparer.Ordinal);
+        var held = (await _secrets.ListFleetEnvironmentsAsync(actor.OrganizationId, actor.OwnerPersonId, cancellationToken).ConfigureAwait(false))
+            .FirstOrDefault(environment => environment.Id == id) is { Removed: false } current ? Approvers(current) : [];
+        if (definition.Approvers.Any(approver => !people.TryGetValue(approver, out var person) || !person.IsActive && !held.Contains(approver, StringComparer.Ordinal)))
+            throw CoordinatorException.BadRequest(CoordinatorErrorCodes.EnvironmentInvalid, "The approvers of an environment are active people of the organization.");
         var record = new FleetEnvironmentRecord(id, actor.OrganizationId, actor.OwnerPersonId!, definition.Name, definition.Number, definition.Removed, signed.Payload,
             signed.Signature, actor.Id, _time.GetUtcNow());
         var audit = origin.Audit(definition.Removed ? "environment.remove" : "environment.set", actor, id,

@@ -5,12 +5,12 @@ import { translate, type MessageKey } from "../../localization";
 import { assignableRoles, attention, attentionCount, canManagePerson, isAdvanced, isContentCapability, onCallSummary, ownerTargets, parseTarget, proposalDetail, providerId } from "./access";
 
 const person = (id: string, name: string, role: string, extra: Partial<FleetAccessOverview["people"][number]> = {}) =>
-  ({ id, name, role, status: "active", devices: 1, teams: [], joined: true, isMe: false, ...extra });
+  ({ id, name, role, status: "active", devices: 1, teams: [], joined: true, isMe: false, canReinvite: false, invitationExpired: false, ...extra });
 
 const home: FleetAccessOverview = {
   status: "ok", message: null, me: person("alex", "Alex", "owner", { isMe: true }), capabilities: ["access.manage", "access.sign", "access.view"], signer: true, advanced: false,
   document: { number: 0, signedBy: null, signedAt: null, pending: [] },
-  people: [person("alex", "Alex", "owner", { isMe: true }), person("bea", "Bea", "member"), person("cy", "Cy", "member", { joined: false, devices: 0 })],
+  people: [person("alex", "Alex", "owner", { isMe: true }), person("bea", "Bea", "member"), person("cy", "Cy", "member", { joined: false, canReinvite: true, devices: 0 })],
   teams: [], identities: [], grants: [], owners: [], transfers: [], proposals: [], serverUrl: "https://home.example", sessions: [], providers: [],
 };
 

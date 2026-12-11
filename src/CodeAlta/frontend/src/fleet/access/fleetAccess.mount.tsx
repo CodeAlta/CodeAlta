@@ -12,12 +12,12 @@ document.documentElement.classList.add("bp6-dark");
 
 const calls: string[] = [];
 const person = (id: string, name: string, role: string, extra: Partial<FleetAccessOverview["people"][number]> = {}) =>
-  ({ id, name, role, status: "active", devices: 1, teams: [], joined: true, isMe: false, ...extra });
+  ({ id, name, role, status: "active", devices: 1, teams: [], joined: true, isMe: false, canReinvite: false, invitationExpired: false, ...extra });
 const me = person("alex", "Alex", "owner", { isMe: true, devices: 2 });
 const household: FleetAccessOverview = {
   status: "ok", message: null, me, capabilities: ["access.manage", "access.review", "access.sign", "access.view", "audit.read"], signer: true, advanced: false,
   document: { number: 0, signedBy: null, signedAt: null, pending: [] },
-  people: [me, person("bea", "Bea", "member"), person("cy", "Cy", "member", { joined: false, devices: 0 })],
+  people: [me, person("bea", "Bea", "member"), person("cy", "Cy", "member", { joined: false, canReinvite: true, devices: 0, invitationExpired: true })],
   teams: [], identities: [], grants: [], transfers: [], proposals: [], sessions: [{ id: "s1", title: "Fix the parser", machineName: "Mac mini" }],
   owners: [{ kind: "machine", id: "mini", name: "Mac mini", ownerKind: "person", ownerId: "alex", ownerName: "Alex", author: null, paused: false, ownerSuspended: false, canAct: true }],
   serverUrl: "https://home.example", providers: [],
@@ -58,8 +58,12 @@ const api: FleetAccessApi = {
   access: async () => overview,
   invitePerson: async request => { calls.push(JSON.stringify({ invite: { name: request.name, role: request.role } }));
     // The server lists the person invited from then on.
-    overview = { ...overview, people: [...overview.people, person(request.name.toLowerCase(), request.name, request.role ?? "member", { joined: false, devices: 0 })] };
+    overview = { ...overview, people: [...overview.people, person(request.name.toLowerCase(), request.name, request.role ?? "member", { joined: false, canReinvite: true, devices: 0 })] };
     return { status: "ok", message: null, token: "aet_example-code", expiresAt: "2026-11-07T09:00:00Z", serverUrl: "https://home.example" }; },
+  reinvitePerson: async request => { calls.push(JSON.stringify({ reinvite: { id: request.id } }));
+    return { status: "ok", message: null, token: "aet_new-code", expiresAt: "2026-11-07T09:00:00Z", serverUrl: "https://home.example" }; },
+  deletePerson: record("delete") as never,
+  renamePerson: async request => request.name === "Alex" ? { status: "access.conflict", message: "Another person has this name." } : record("rename")({ ...request }),
   setPersonRole: record("role") as never, deprovisionPerson: async request => { calls.push(JSON.stringify({ deprovision: { personId: request.personId,
     successorKind: request.successorKind, successorId: request.successorId } })); return { status: "ok", message: null, transferred: 1, notRevoked: [] }; },
   createTeam: record("createTeam") as never, updateTeam: record("updateTeam") as never, dissolveTeam: record("dissolveTeam") as never, setTeamMember: record("member") as never, setOnCall: record("oncall") as never,

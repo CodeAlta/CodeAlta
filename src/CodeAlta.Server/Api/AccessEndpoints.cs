@@ -58,6 +58,22 @@ internal static class AccessEndpoints
             .Produces<InvitationDto>(StatusCodes.Status201Created)
             .WithSummary("Invites a person with a role: their computer joins with the code given back, shown once, and the owner approves it.");
 
+        api.MapPost("/people/{id}/invitation", (string id, ReissueInvitationRequest? request, HttpContext context, AccessService access) =>
+                Audited(context, "person.reinvite", id, json.InvitationDto,
+                    actor => access.ReissueInvitationAsync(actor, id, request, ApiEndpoints.Origin(context), context.RequestAborted), StatusCodes.Status201Created))
+            .Produces<InvitationDto>(StatusCodes.Status201Created)
+            .WithSummary("Gives a person who has not joined a new code, shown once; the codes given before stop working.");
+
+        api.MapPatch("/people/{id}", (string id, UpdatePersonRequest? request, HttpContext context, AccessService access) =>
+                Audited(context, "person.rename", id, json.PersonAccessDto, actor => access.UpdatePersonAsync(actor, id, request, ApiEndpoints.Origin(context), context.RequestAborted)))
+            .Produces<PersonAccessDto>()
+            .WithSummary("Renames a person; only an owner renames owners and admins, and a name another active person has is refused.");
+
+        api.MapDelete("/people/{id}", (string id, HttpContext context, AccessService access) =>
+                Audited(context, "person.delete", id, json.PersonAccessDto, actor => access.DeletePersonAsync(actor, id, ApiEndpoints.Origin(context), context.RequestAborted)))
+            .Produces<PersonAccessDto>()
+            .WithSummary("Deletes a person invited who never joined and whom nothing names, as they were; a person who joined is deprovisioned instead.");
+
         api.MapPut("/people/{id}/role", (string id, SetRoleRequest? request, HttpContext context, AccessService access) =>
                 Audited(context, "person.role", id, json.PersonAccessDto, actor => access.SetRoleAsync(actor, id, request, ApiEndpoints.Origin(context), context.RequestAborted)))
             .Produces<PersonAccessDto>()

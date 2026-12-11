@@ -258,6 +258,8 @@ function EnvironmentRow({ environment, busy, remove }: { environment: FleetEnvir
     <span className="fleet-secret-tags">
       {environment.approverNames.length > 0 ? <Tag minimal intent="warning">{t("Approved by {names}", { names: environment.approverNames.join(", ") })}</Tag>
         : <Tag minimal>{t("No approval")}</Tag>}
+      {environment.suspendedApprovers.length > 0 && <Tag minimal intent="danger" title={t("A suspended person approves nothing: remove this environment and add it again without them.")}>
+        {t(environment.suspendedApprovers.length === 1 ? "Suspended approver: {names}" : "Suspended approvers: {names}", { names: environment.suspendedApprovers.join(", ") })}</Tag>}
       {environment.labels.length > 0 && <Tag minimal>{t("On machines tagged {tags}", { tags: environment.labels.join(", ") })}</Tag>}
       {environment.automations.length > 0 && <Tag minimal>{t("{count} automations", { count: String(environment.automations.length) })}</Tag>}
       {!environment.verified && <Tag minimal intent="danger">{t("Its rules do not verify")}</Tag>}

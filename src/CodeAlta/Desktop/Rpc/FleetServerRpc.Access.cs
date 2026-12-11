@@ -67,6 +67,47 @@ internal sealed partial class FleetServerService
             return new FleetSecretActionResult("ok", null);
         });
 
+    /// <summary>Gives a person who has not joined a new code, when theirs expired or was lost: the code, shown once, and the address of the server.</summary>
+    [NeoRpcMethod("reinvitePerson")]
+    public async Task<FleetAccessInvitation> ReinvitePersonAsync(FleetSecretRefRequest request, CancellationToken cancellationToken)
+    {
+        if (Refuse(request?.ExpectedEpoch) is { } refused) return new(refused, null, null, null, null);
+        if (!FleetServerLinkStore.IsValidId(request!.LinkId) || string.IsNullOrEmpty(request.Id)) return new("invalid_request", null, null, null, null);
+        try
+        {
+            var invitation = await _servers!.AccessCallAsync(request.LinkId,
+                (client, token) => client.ReissueInvitationAsync(request.Id, new ReissueInvitationRequest(), token), cancellationToken).ConfigureAwait(false);
+            ChangedLocally?.Invoke();
+            return new("ok", null, invitation.Token, invitation.ExpiresAt, _servers.Connections.FirstOrDefault(connection => connection.Link.Id == request.LinkId)?.Link.ShareableUrl);
+        }
+        catch (Exception exception) when (Failure(exception) is { } failure)
+        {
+            return new(failure.Status, failure.Message, null, null, null);
+        }
+    }
+
+    /// <summary>Deletes a person invited by mistake who never joined: nothing of theirs is handed over.</summary>
+    [NeoRpcMethod("deletePerson")]
+    public Task<FleetSecretActionResult> DeletePersonAsync(FleetSecretRefRequest request, CancellationToken cancellationToken)
+        => SecretActionAsync(request?.ExpectedEpoch, request?.LinkId, async () =>
+        {
+            if (string.IsNullOrEmpty(request!.Id)) return new FleetSecretActionResult("invalid_request", null);
+            await _servers!.AccessCallAsync(request.LinkId, (client, token) => client.DeletePersonAsync(request.Id, token), cancellationToken).ConfigureAwait(false);
+            return new FleetSecretActionResult("ok", null);
+        });
+
+    /// <summary>Renames a person.</summary>
+    [NeoRpcMethod("renamePerson")]
+    public Task<FleetSecretActionResult> RenamePersonAsync(FleetAccessRenameRequest request, CancellationToken cancellationToken)
+        => SecretActionAsync(request?.ExpectedEpoch, request?.LinkId, async () =>
+        {
+            if (string.IsNullOrEmpty(request!.PersonId) || string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 64)
+                return new FleetSecretActionResult("invalid_request", null);
+            await _servers!.AccessCallAsync(request.LinkId, (client, token) => client.UpdatePersonAsync(request.PersonId, new UpdatePersonRequest(request.Name.Trim()), token),
+                cancellationToken).ConfigureAwait(false);
+            return new FleetSecretActionResult("ok", null);
+        });
+
     /// <summary>
     /// Deprovisions a person who leaves: suspended at once, what they owned given to the successor, paused, and their devices
     /// signed out of the device list by this computer. Machines stop their work once the access document is signed.
@@ -428,8 +469,10 @@ internal sealed partial class FleetServerService
             FleetScopeKinds.Resource when id is not null && id.StartsWith("session:", StringComparison.Ordinal) => titles.GetValueOrDefault(id["session:".Length..], id),
             _ => id ?? string.Empty,
         };
+        var now = DateTimeOffset.UtcNow;
         FleetAccessPersonView Person(PersonAccessDto person) => new(person.Id, person.DisplayName, person.Role, person.Status, person.Devices,
-            [.. person.Teams.Select(static team => new FleetAccessMembershipView(team.TeamId, team.TeamName, team.Role))], person.Devices > 0, person.Id == me.Id);
+            [.. person.Teams.Select(static team => new FleetAccessMembershipView(team.TeamId, team.TeamName, team.Role))], person.Devices > 0, person.Id == me.Id,
+            person.CanReinvite, person.Devices == 0 && person.InvitationExpiresAt is { } expires && expires <= now);
         return new FleetAccessOverview("ok", null, Person(me), [.. read.Self.Capabilities], read.Self.Signer, read.Self.Advanced,
             new FleetAccessDocumentView((int)Math.Min(read.Self.Document.Number, int.MaxValue), read.Self.Document.SignedBy, read.Self.Document.SignedAt, [.. read.Self.Document.Pending]),
             [.. read.People.Select(Person)],
@@ -555,7 +598,10 @@ internal sealed record FleetAccessSessionView(string Id, string Title, string Ma
 /// <param name="Teams">Their teams.</param>
 /// <param name="Joined">Whether a device of theirs joined: false for a person invited who has not.</param>
 /// <param name="IsMe">Whether they are this computer's person.</param>
-internal sealed record FleetAccessPersonView(string Id, string Name, string Role, string Status, int Devices, FleetAccessMembershipView[] Teams, bool Joined, bool IsMe);
+/// <param name="CanReinvite">Whether the server allows a replacement invitation for this person.</param>
+/// <param name="InvitationExpired">Whether they have not joined and their last code expired: they need a new invitation.</param>
+internal sealed record FleetAccessPersonView(string Id, string Name, string Role, string Status, int Devices, FleetAccessMembershipView[] Teams, bool Joined, bool IsMe,
+    bool CanReinvite, bool InvitationExpired);
 
 /// <summary>A membership of a team.</summary>
 /// <param name="TeamId">The team.</param>
@@ -733,6 +779,13 @@ internal sealed record FleetAccessInviteRequest(string ExpectedEpoch, string Lin
 /// <param name="PersonId">The person.</param>
 /// <param name="Role">The new role.</param>
 internal sealed record FleetAccessRoleRequest(string ExpectedEpoch, string LinkId, string PersonId, string Role);
+
+/// <summary>A request to rename a person.</summary>
+/// <param name="ExpectedEpoch">The host epoch the page knows.</param>
+/// <param name="LinkId">The link.</param>
+/// <param name="PersonId">The person.</param>
+/// <param name="Name">Their new name.</param>
+internal sealed record FleetAccessRenameRequest(string ExpectedEpoch, string LinkId, string PersonId, string Name);
 
 /// <summary>A request to deprovision a person.</summary>
 /// <param name="ExpectedEpoch">The host epoch the page knows.</param>

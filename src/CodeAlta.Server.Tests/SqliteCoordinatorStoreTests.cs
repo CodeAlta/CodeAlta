@@ -286,6 +286,63 @@ public sealed class SqliteCoordinatorStoreTests
     }
 
     [TestMethod]
+    public async Task TheWriterChecksNamesAfterOtherRequestsHaveCommitted()
+    {
+        using var root = new TempDirectory();
+        await using var store = await OpenAsync(root);
+        var (organization, owner) = await SetUpAsync(store);
+        var person = new PersonRecord("bea", organization.Id, "Béa", FleetOrganizationRoles.Member, Start);
+        var token = new EnrollmentTokenRecord("t1", organization.Id, "hash-1", EnrollmentTokenRecord.InvitationLabel, person.Id, owner.Id, Start, Start.AddHours(1), null, null);
+        await store.AddPersonAsync(person, token, Audit("person.invite"));
+
+        // Both requests could have read the same snapshot before Béa was added.
+        Assert.IsFalse(await store.RenamePersonAsync((await store.GetPersonAsync("alex"))!, "BÉA", Audit("person.rename")));
+        Assert.IsFalse(await store.AddPersonAsync(person with { Id = "other", DisplayName = "béa" },
+            token with { Id = "t2", TokenHash = "hash-2", OwnerPersonId = "other" }, Audit("person.invite")));
+        Assert.AreEqual(2, (await store.ListPeopleAsync(organization.Id)).Count);
+        Assert.AreEqual(EnrollmentOutcome.TokenUnknown, (await store.EnrollDeviceAsync("hash-2", Node("mac"), Start, Audit("device.enroll"))).Outcome);
+    }
+
+    [TestMethod]
+    public async Task AnEnrollmentQueuedBeforeReplacementOrSuspensionCannotUseTheRetiredCode()
+    {
+        using var root = new TempDirectory();
+        await using var store = await OpenAsync(root);
+        var (organization, owner) = await SetUpAsync(store);
+        var person = new PersonRecord("bea", organization.Id, "Bea", FleetOrganizationRoles.Member, Start);
+        var token = new EnrollmentTokenRecord("t1", organization.Id, "hash-1", EnrollmentTokenRecord.InvitationLabel, person.Id, owner.Id, Start, Start.AddHours(1), null, null);
+        await store.AddPersonAsync(person, token, Audit("person.invite"));
+        var replacement = token with { Id = "t2", TokenHash = "hash-2", CreatedAt = Start.AddMinutes(2) };
+        Assert.IsTrue(await store.ReplaceInvitationAsync(person, replacement, Audit("person.reinvite")));
+        Assert.AreNotEqual(EnrollmentOutcome.Enrolled, (await store.EnrollDeviceAsync(token.TokenHash, Node("mac"), Start.AddMinutes(1), Audit("device.enroll"))).Outcome);
+        await store.SuspendPersonAsync(organization.Id, person.Id, Start.AddMinutes(4), [], [], [Audit("person.deprovision")]);
+        Assert.AreNotEqual(EnrollmentOutcome.Enrolled, (await store.EnrollDeviceAsync(replacement.TokenHash, Node("mac"), Start.AddMinutes(3), Audit("device.enroll"))).Outcome);
+    }
+
+    [TestMethod]
+    public async Task OnlyAnOutstandingInvitationOrARefusedFirstDeviceAllowsANewCode()
+    {
+        using var root = new TempDirectory();
+        await using var store = await OpenAsync(root);
+        var (organization, owner) = await SetUpAsync(store);
+        var person = new PersonRecord("bea", organization.Id, "Bea", FleetOrganizationRoles.Member, Start);
+        var token = new EnrollmentTokenRecord("t1", organization.Id, "hash-1", EnrollmentTokenRecord.InvitationLabel, person.Id, owner.Id, Start, Start.AddHours(1), null, null);
+        var replacement = token with { Id = "t2", TokenHash = "hash-2" };
+        await store.AddPersonAsync(person, token, Audit("person.invite"));
+        var (_, pending) = await store.EnrollDeviceAsync(token.TokenHash, Node("mac") with { Kind = FleetDeviceKinds.Controller }, Start, Audit("device.enroll"));
+        var entry = new DeviceListEntryRecord(organization.Id, 2, pending!.Id, FleetDeviceListOperations.Add, owner.Id, "{}", "s", "h2", Start);
+        Assert.AreEqual(DeviceListAppendOutcome.Appended, (await store.AppendDeviceListEntryAsync(entry, DeviceStatuses.Pending, DeviceStatuses.Approved, person.Id, Audit("device.approve"))).Outcome);
+        var removal = entry with { Sequence = 3, Operation = FleetDeviceListOperations.Remove, Hash = "h3" };
+        Assert.AreEqual(DeviceListAppendOutcome.Appended, (await store.AppendDeviceListEntryAsync(removal, DeviceStatuses.Approved, DeviceStatuses.Revoked, person.Id, Audit("device.revoke"))).Outcome);
+        Assert.IsFalse(await store.ReplaceInvitationAsync(person, replacement, Audit("person.reinvite")), "Revoking an approved device is not refusing a pending one.");
+
+        var cy = person with { Id = "cy", DisplayName = "Cy" };
+        await store.AddPersonAsync(cy, token with { Id = "t3", TokenHash = "hash-3", OwnerPersonId = cy.Id }, Audit("person.invite"));
+        Assert.IsTrue(await store.DeletePersonAsync(cy, Audit("person.delete")));
+        Assert.IsFalse(await store.ReplaceInvitationAsync(cy, replacement with { OwnerPersonId = cy.Id }, Audit("person.reinvite")), "A concurrent delete wins.");
+    }
+
+    [TestMethod]
     public async Task TheDeviceListGrowsOnlyFromItsLastEntry()
     {
         using var root = new TempDirectory();

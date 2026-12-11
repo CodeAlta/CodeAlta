@@ -8,11 +8,11 @@ A [CodeAlta Server](server.md) knows the people of your household or company, wh
 
 At home, the page shows your people and your machines: everything is yours, and the people you invite see what you share with them. Teams, grants and service identities appear when your organization uses them, or with **Show teams, grants and service identities**.
 
-The people are a table: narrow it with **Filter** and the **Role**, **Team** and **Status** menus, change a role in its cell, and click a row for their teams.
+The people are a table: narrow it with **Filter** and the **Role**, **Team** and **Status** menus, change a role in its cell, and click a row for their teams. The pencil at the end of a row renames the person; whoever may change their role may rename them.
 
 ## Invite a person
 
-1. Click **Invite a person…**, give their name and a role (**Member** by default), and click **Invite**.
+1. Click **Invite a person…**, give their name and a role (**Member** by default), and click **Invite**. A name another person of the organization already has is refused, whatever its case; the name of someone removed is free again.
 2. Give them the code and the address of the server, each with **Copy**. The code works once, for three days.
 3. On their computer, they open **Settings** > **Fleet** > **Server**, click **Join an organization…**, give the address and choose **Use an enrollment code instead**.
 4. Their computer shows six words. Approve it on yours when it shows the same words (see [what waits for you](server.md#add-machines-and-computers)).
@@ -22,7 +22,7 @@ The people are a table: narrow it with **Filter** and the **Role**, **Team** and
   <figcaption class="small text-secondary mt-2">People and access: what waits for you, then the people of your organization.</figcaption>
 </figure>
 
-Until then they are listed as **Invited**. People who sign in with your company's sign-in join without an invitation, as members.
+Until then they are listed as **Invited**, and **Expired** once their code no longer works. If their code expired or was lost, the paper plane at the end of their row gives them a new one, and the codes given before stop working. People who sign in with your company's sign-in join without an invitation, as members.
 
 ## Roles
 
@@ -98,6 +98,8 @@ On their row, click the trash icon, choose who takes what they owned (the organi
 - your computer signs their devices out of the list of devices;
 - what they owned goes to the one you chose, paused until resumed; resources whose owner left are listed under **Waiting for you**;
 - once you sign, team machines stop their sessions and refuse the automations they gave.
+
+A person invited who never joined holds nothing: the trash on their row deletes them instead, and their invitation with them, so that their code stops working. Once anything names them, such as a team or an access document you signed, the server refuses it and the page asks to remove them from the organization.
 
 ## Agents and access
 

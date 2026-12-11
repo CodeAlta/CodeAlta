@@ -70,6 +70,152 @@ public sealed class AccessControlTests
     }
 
     [TestMethod]
+    public async Task NoTwoActivePeopleShareAName_AndWhoChangesARoleRenames()
+    {
+        await using var server = await ServerFixture.StartAsync();
+        using var owner = new TestDevice("Alex desktop");
+        using var node = new TestDevice("Home server");
+        var (setup, _) = await server.SetUpWithNodeAsync(owner, node);
+        var (admin, adminId) = await AddPersonAsync(server, owner, setup, "Ada", FleetOrganizationRoles.Admin);
+        var (bea, beaId) = await AddPersonAsync(server, owner, setup, "Bea");
+
+        var twice = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("bea"));
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (twice.Status, twice.Code), "a name is taken whatever its case");
+
+        var renamed = await server.SendAsync(admin, HttpMethod.Patch, $"/api/v1/people/{beaId}", new UpdatePersonRequest("Beatrice"));
+        Assert.AreEqual(HttpStatusCode.OK, renamed.Status, renamed.Body.ToString());
+        Assert.AreEqual("Beatrice", renamed.Read<PersonAccessDto>().DisplayName);
+        var taken = await server.SendAsync(admin, HttpMethod.Patch, $"/api/v1/people/{beaId}", new UpdatePersonRequest("ADA"));
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (taken.Status, taken.Code));
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(admin, HttpMethod.Patch, $"/api/v1/people/{setup.Owner.Id}", new UpdatePersonRequest("Al"))).Status,
+            "an admin renames no owner");
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(bea, HttpMethod.Patch, $"/api/v1/people/{adminId}", new UpdatePersonRequest("Adele"))).Status,
+            "a member renames nobody");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await server.SendAsync(owner, HttpMethod.Patch, "/api/v1/people/nobody", new UpdatePersonRequest("Zoe"))).Status);
+
+        // Once Beatrice left, her name is free again.
+        var left = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{beaId}/deprovision", new DeprovisionRequest());
+        Assert.AreEqual(HttpStatusCode.OK, left.Status, left.Body.ToString());
+        var again = await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Beatrice"));
+        Assert.AreEqual(HttpStatusCode.Created, again.Status, again.Body.ToString());
+
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        var rename = audit.Single(record => record.Action == "person.rename" && record.Result == AuditEntry.Success);
+        Assert.AreEqual(beaId, rename.Target);
+        StringAssert.Contains(rename.Details, "Beatrice");
+        CollectionAssert.Contains(audit.Select(static record => (record.Action, record.Result)).ToList(), ("person.rename", CoordinatorErrorCodes.AccessConflict),
+            "a refused rename is audited too");
+    }
+
+    [TestMethod]
+    public async Task APersonWhoseCodeExpired_GetsANewOne_AndOnlyTheLastCodeWorks()
+    {
+        await using var server = await ServerFixture.StartAsync();
+        using var owner = new TestDevice("Alex desktop");
+        using var node = new TestDevice("Home server");
+        var (setup, _) = await server.SetUpWithNodeAsync(owner, node);
+        var (mia, _) = await AddPersonAsync(server, owner, setup, "Mia");
+        var first = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Bea"))).Read<InvitationDto>();
+        var beaId = first.Person.Id;
+        var cy = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Cy"))).Read<InvitationDto>().Person.Id;
+
+        server.Clock.Advance(CodeAlta.Server.Services.AccessService.DefaultInvitationLifetime + TimeSpan.FromMinutes(1));
+        Assert.AreNotEqual(HttpStatusCode.Created, (await EnrollAsync(server, first.Token, "Bea old laptop")).Status, "an expired code enrolls nothing");
+        var listed = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/people")).Read<AccessListDto<PersonAccessDto>>().Items.Single(person => person.Id == beaId);
+        Assert.AreEqual(first.ExpiresAt.ToUnixTimeSeconds(), listed.InvitationExpiresAt?.ToUnixTimeSeconds(), "the list tells when her code stopped working");
+
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(mia, HttpMethod.Post, $"/api/v1/people/{beaId}/invitation", new ReissueInvitationRequest())).Status,
+            "a member invites nobody");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people/nobody/invitation", new ReissueInvitationRequest())).Status);
+        var second = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{beaId}/invitation", new ReissueInvitationRequest());
+        Assert.AreEqual(HttpStatusCode.Created, second.Status, second.Body.ToString());
+        Assert.IsTrue(second.Read<InvitationDto>().ExpiresAt > server.Clock.Now);
+        var third = (await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{beaId}/invitation", new ReissueInvitationRequest())).Read<InvitationDto>();
+
+        Assert.AreNotEqual(HttpStatusCode.Created, (await EnrollAsync(server, second.Read<InvitationDto>().Token, "Bea tablet")).Status, "a new code retires the ones before");
+        Assert.AreEqual(HttpStatusCode.Created, (await EnrollAsync(server, third.Token, "Bea desktop")).Status, "the last code works");
+        Assert.IsNull((await server.SendAsync(owner, HttpMethod.Get, "/api/v1/people")).Read<AccessListDto<PersonAccessDto>>().Items.Single(person => person.Id == beaId)
+            .InvitationExpiresAt, "a computer of hers waits for approval: no invitation of hers waits, the codes retired before included");
+        var joined = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{beaId}/invitation", new ReissueInvitationRequest());
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (joined.Status, joined.Code),
+            "a person whose computer joined, even waiting for approval, gets no new code");
+
+        // Her code was used by someone else, whose computer the owner refuses: she gets a new code.
+        var leaked = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Dee"))).Read<InvitationDto>();
+        using (var stranger = new TestDevice("Stranger laptop"))
+        {
+            Assert.AreEqual(HttpStatusCode.Created, (await server.SendAsync(stranger, HttpMethod.Post, "/api/v1/enroll",
+                new EnrollRequest(leaked.Token, stranger.PublicKey, stranger.Name, FleetDeviceKinds.Controller))).Status);
+            var refusedDevice = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/devices/{stranger.DeviceId}/revoke", new DeviceListChangeRequest(null));
+            Assert.AreEqual(HttpStatusCode.OK, refusedDevice.Status, refusedDevice.Body.ToString());
+        }
+        var refused = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/people")).Read<AccessListDto<PersonAccessDto>>().Items.Single(person => person.Id == leaked.Person.Id);
+        Assert.IsTrue(refused.CanReinvite);
+        Assert.IsNull(refused.InvitationExpiresAt, "The refused device used the code.");
+        var again = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{leaked.Person.Id}/invitation", new ReissueInvitationRequest());
+        Assert.AreEqual(HttpStatusCode.Created, again.Status, "a refused computer leaves a new code: " + again.Body);
+        Assert.AreEqual(HttpStatusCode.Created, (await EnrollAsync(server, again.Read<InvitationDto>().Token, "Dee desktop")).Status);
+
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{cy}/deprovision", new DeprovisionRequest())).Status);
+        var suspended = await server.SendAsync(owner, HttpMethod.Post, $"/api/v1/people/{cy}/invitation", new ReissueInvitationRequest());
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (suspended.Status, suspended.Code), "a suspended person gets no new code");
+
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        Assert.AreEqual(2, audit.Count(record => record.Action == "person.reinvite" && record.Result == AuditEntry.Success && record.Target == beaId));
+        Assert.AreEqual(1, audit.Count(record => record.Action == "device.refuse" && record.Result == AuditEntry.Success));
+        CollectionAssert.Contains(audit.Select(static record => (record.Action, record.Result)).ToList(), ("person.reinvite", CoordinatorErrorCodes.AccessConflict),
+            "a refused new code is audited too");
+
+        static async Task<ApiAnswer> EnrollAsync(ServerFixture server, string token, string name)
+        {
+            using var device = new TestDevice(name);
+            return await server.SendAsync(device, HttpMethod.Post, "/api/v1/enroll", new EnrollRequest(token, device.PublicKey, device.Name, FleetDeviceKinds.Controller));
+        }
+    }
+
+    [TestMethod]
+    public async Task APersonInvitedWhoNeverJoined_IsDeleted_ButNotOneWhomAnythingNames()
+    {
+        await using var server = await ServerFixture.StartAsync();
+        using var owner = new TestDevice("Alex desktop");
+        using var node = new TestDevice("Home server");
+        var (setup, _) = await server.SetUpWithNodeAsync(owner, node);
+        var (mia, miaId) = await AddPersonAsync(server, owner, setup, "Mia");
+        var dana = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Dana"))).Read<InvitationDto>();
+
+        Assert.AreEqual(HttpStatusCode.Forbidden, (await server.SendAsync(mia, HttpMethod.Delete, $"/api/v1/people/{dana.Person.Id}")).Status, "a member deletes nobody");
+        var joined = await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{miaId}");
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (joined.Status, joined.Code), "a person who joined is removed instead");
+        var deleted = await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{dana.Person.Id}");
+        Assert.AreEqual(HttpStatusCode.OK, deleted.Status, deleted.Body.ToString());
+        Assert.AreEqual("Dana", deleted.Read<PersonAccessDto>().DisplayName);
+        Assert.IsFalse((await server.SendAsync(owner, HttpMethod.Get, "/api/v1/people")).Read<AccessListDto<PersonAccessDto>>().Items.Any(person => person.Id == dana.Person.Id));
+        using (var device = new TestDevice("Dana desktop"))
+            Assert.AreNotEqual(HttpStatusCode.Created, (await server.SendAsync(device, HttpMethod.Post, "/api/v1/enroll",
+                new EnrollRequest(dana.Token, device.PublicKey, device.Name, FleetDeviceKinds.Controller))).Status, "her code went with her");
+        Assert.AreEqual(HttpStatusCode.NotFound, (await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{dana.Person.Id}")).Status);
+
+        // Eve is in a team, then in the signed access document: she stays, even once out of the team.
+        var eve = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/people", new InvitePersonRequest("Eve"))).Read<InvitationDto>().Person.Id;
+        var team = (await server.SendAsync(owner, HttpMethod.Post, "/api/v1/teams", new CreateTeamRequest("Web"))).Read<TeamDto>();
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Put, $"/api/v1/teams/{team.Id}/members/{eve}", new SetTeamMemberRequest(FleetTeamRoles.Member))).Status);
+        var member = await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{eve}");
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (member.Status, member.Code), "a member of a team");
+        Assert.AreEqual(HttpStatusCode.Created, (await SignDraftAsync(server, owner)).Status);
+        Assert.AreEqual(HttpStatusCode.OK, (await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/teams/{team.Id}/members/{eve}")).Status);
+        var signed = await server.SendAsync(owner, HttpMethod.Delete, $"/api/v1/people/{eve}");
+        Assert.AreEqual((HttpStatusCode.Conflict, CoordinatorErrorCodes.AccessConflict), (signed.Status, signed.Code), "a signed access document names her");
+
+        // The audit keeps who was deleted: the audit view reads names from the people, where she is no longer.
+        var audit = (await server.SendAsync(owner, HttpMethod.Get, "/api/v1/audit?limit=500")).Read<ListResponse<AuditRecordDto>>().Items;
+        var delete = audit.Single(record => record.Action == "person.delete" && record.Result == AuditEntry.Success);
+        Assert.AreEqual(dana.Person.Id, delete.Target);
+        StringAssert.Contains(delete.Details, "Dana");
+        StringAssert.Contains(delete.Details, FleetOrganizationRoles.Member);
+        Assert.AreEqual(3, audit.Count(record => record.Action == "person.delete" && record.Result == CoordinatorErrorCodes.AccessConflict));
+    }
+
+    [TestMethod]
     public async Task ATeamIsRunByItsMaintainers_AndGrantsOfContentAreOnOneResource_SealedOnesWaitingForTheirKeys()
     {
         await using var server = await ServerFixture.StartAsync();

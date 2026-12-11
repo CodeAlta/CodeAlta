@@ -193,8 +193,37 @@ public interface IAccessStore
     /// <param name="invitation">The enrollment token of their first device, bound to them.</param>
     /// <param name="audit">The audit record.</param>
     /// <param name="cancellationToken">Cancels the write.</param>
-    /// <returns>A task that completes once written.</returns>
-    ValueTask AddPersonAsync(PersonRecord person, EnrollmentTokenRecord invitation, AuditEntry audit, CancellationToken cancellationToken = default);
+    /// <returns>False if an active person already has this name.</returns>
+    ValueTask<bool> AddPersonAsync(PersonRecord person, EnrollmentTokenRecord invitation, AuditEntry audit, CancellationToken cancellationToken = default);
+
+    /// <summary>Lists invitations that can be replaced, including those used by a device refused before approval.</summary>
+    /// <param name="organizationId">The organization.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The expiry by person, null for a used code.</returns>
+    ValueTask<IReadOnlyDictionary<string, DateTimeOffset?>> ListReplaceableInvitationsAsync(string organizationId, CancellationToken cancellationToken = default);
+
+    /// <summary>Replaces an invitation and retires all earlier codes in one transaction.</summary>
+    /// <param name="person">The person as authorized.</param>
+    /// <param name="invitation">The new invitation, bound to the person.</param>
+    /// <param name="audit">The audit record.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>False if the person changed or the invitation is no longer replaceable.</returns>
+    ValueTask<bool> ReplaceInvitationAsync(PersonRecord person, EnrollmentTokenRecord invitation, AuditEntry audit, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes an invited person who never joined and holds nothing, with their invitations and notifications.</summary>
+    /// <param name="person">The person as authorized.</param>
+    /// <param name="audit">The audit record.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>False if the person changed or something names them.</returns>
+    ValueTask<bool> DeletePersonAsync(PersonRecord person, AuditEntry audit, CancellationToken cancellationToken = default);
+
+    /// <summary>Renames a person.</summary>
+    /// <param name="person">The person as authorized.</param>
+    /// <param name="displayName">The new name.</param>
+    /// <param name="audit">The audit record.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>False if the person changed or the name is taken.</returns>
+    ValueTask<bool> RenamePersonAsync(PersonRecord person, string displayName, AuditEntry audit, CancellationToken cancellationToken = default);
 
     /// <summary>Changes a person's role; never leaves the organization without an active owner.</summary>
     /// <param name="organizationId">The organization.</param>
