@@ -2,6 +2,14 @@ using System.Security;
 
 namespace CodeAlta.Agent.Runtime;
 
+// The same decision covers CLAUDE.md and every rule under this user folder.
+internal sealed record ClaudeUserInstructionFolder(string Path, string Name, bool Delegated, bool Enabled)
+{
+    internal bool Inject => !Delegated && Enabled;
+    internal string Status => Delegated ? "delegated" : Enabled ? "injected" : "skipped";
+    internal string Reason => Delegated ? "native Claude Code loader" : Enabled ? Name : "other_tools.claude.instructions is off";
+}
+
 // One composition pass, shared by the raw-agent and orchestration composers. Only instruction-file I/O
 // failures are recoverable here; invalid inputs and programming errors still escape.
 internal sealed class AgentInstructionFileReader

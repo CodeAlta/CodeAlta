@@ -106,6 +106,206 @@ public sealed class SystemPromptInfrastructureTests
     }
 
     [TestMethod]
+    [DataRow(null, false, true, "delegated")]
+    [DataRow(null, false, false, "delegated")]
+    [DataRow(null, true, false, "skipped")]
+    [DataRow("~/account", false, true, "injected")]
+    [DataRow("~/account", false, false, "skipped")]
+    [DataRow("~/account", true, true, "injected")]
+    [DataRow("~/account", true, false, "skipped")]
+    [DataRow("~/.claude/", true, false, "skipped")]
+    public void ClaudeInstructions_RespectAccountAndDiscoveryOwnership(string? configDir, bool disabled, bool enabled, string expectedClaude)
+    {
+        using var temp = TempDirectory.Create();
+        var home = temp.Path;
+        var project = Path.Combine(home, "project");
+        var separate = configDir == "~/account";
+        if (configDir == "~/.claude/" && OperatingSystem.IsWindows()) configDir = "~/.CLAUDE/";
+        var provider = configDir is null ? "" : $"config_dir = '{configDir}'";
+        var config = $"""
+            [other_tools.claude]
+            instructions = {enabled.ToString().ToLowerInvariant()}
+            [providers.work]
+            type = "claude-code"
+            disable_claude_mds = {disabled.ToString().ToLowerInvariant()}
+            {provider}
+            """;
+        foreach (var name in new[] { ".claude", "account", "project" })
+        {
+            var folder = Path.Combine(home, name);
+            var rules = Directory.CreateDirectory(Path.Combine(name == "project" ? Path.Combine(project, ".claude") : folder, "rules")).FullName;
+            File.WriteAllText(Path.Combine(folder, "CLAUDE.md"), $"File for {name}.\n@detail.md");
+            File.WriteAllText(Path.Combine(folder, "detail.md"), $"Detail for {name}.");
+            File.WriteAllText(Path.Combine(rules, "style.md"), $"Rule for {name}.");
+        }
+
+        var bundle = BuildClaudePrompt(home, config);
+        var receipts = bundle.Manifest.Parts.Single(p => p.Key == "project.context").Receipts;
+        var text = bundle.DeveloperInstructions!;
+        Check(".claude", expectedClaude);
+        Check("project", disabled ? "injected" : "delegated");
+        if (separate) Check("account", disabled ? "injected" : "delegated");
+        else Assert.IsFalse(text.Contains("File for account.", StringComparison.Ordinal));
+
+        void Check(string name, string status)
+        {
+            var isProject = name == "project";
+            var file = isProject ? "CLAUDE.md" : Path.Combine(home, name, "CLAUDE.md");
+            var rule = isProject ? ".claude/rules/style.md" : Path.Combine(home, name, "rules", "style.md");
+            foreach (var path in new[] { file, rule })
+            {
+                var receipt = receipts.Single(r => string.Equals(r.DisplayPath, path, StringComparison.OrdinalIgnoreCase));
+                Assert.AreEqual(status, receipt.Status, path);
+                if (status == "skipped") StringAssert.Contains(receipt.Reason!, "other_tools.claude.instructions");
+                if (!isProject && status == "injected") StringAssert.Contains(receipt.Reason!, name == "account" ? "account folder" : "Claude folder");
+            }
+
+            foreach (var kind in new[] { "File", "Detail", "Rule" })
+                Assert.AreEqual(status == "injected", text.Contains($"{kind} for {name}.", StringComparison.Ordinal), $"{kind} for {name}");
+        }
+    }
+
+    [TestMethod]
+    [DataRow("args = ['--settings', 'override.json']", "project/override.json")]
+    [DataRow("args = ['--settings=override.json']", "project/override.json")]
+    [DataRow("args = ['--settings', '{\"env\":{\"CLAUDE_CODE_DISABLE_CLAUDE_MDS\":\"1\"}}']", null)]
+    [DataRow("", "account/settings.json")]
+    [DataRow("", "project/.claude/settings.json")]
+    [DataRow("", "project/.claude/settings.local.json")]
+    [DataRow("", "account/settings.json", "{invalid", "0", false)]
+    [DataRow("", "account/settings.json", "{\"env\":{\"CLAUDE_CODE_DISABLE_CLAUDE_MDS\":\"0\"}}", "1", false)]
+    public void ClaudeInstructions_SettingsOverrideLaunchEnvironment(string args, string? file,
+        string settings = """{"env":{"CLAUDE_CODE_DISABLE_CLAUDE_MDS":"1"}}""", string launch = "0", bool injected = true)
+    {
+        using var temp = TempDirectory.Create();
+        var home = temp.Path;
+        var account = Directory.CreateDirectory(Path.Combine(home, "account")).FullName;
+        Directory.CreateDirectory(Path.Combine(home, "project", ".claude"));
+        File.WriteAllText(Path.Combine(account, "CLAUDE.md"), "Account guidance.");
+        File.WriteAllText(Path.Combine(home, "project", "CLAUDE.md"), "Project guidance.");
+        if (file is not null)
+            File.WriteAllText(Path.Combine(home, file), settings);
+        var bundle = BuildClaudePrompt(home, $"""
+            [providers.work]
+            type = "claude-code"
+            {args}
+            [providers.work.env]
+            CLAUDE_CONFIG_DIR = '{account}'
+            CLAUDE_CODE_DISABLE_CLAUDE_MDS = "{launch}"
+            """);
+        Assert.AreEqual(injected, bundle.DeveloperInstructions!.Contains("Account guidance.", StringComparison.Ordinal));
+        Assert.AreEqual(injected, bundle.DeveloperInstructions!.Contains("Project guidance.", StringComparison.Ordinal));
+        Assert.IsTrue(bundle.Manifest.Parts.Single(p => p.Key == "project.context").Receipts.All(r => r.Status == (injected ? "injected" : "delegated")));
+        Assert.IsEmpty(bundle.Diagnostics);
+    }
+
+    [TestMethod]
+    public void ClaudeInstructions_MovedDiscoveryFolderDoesNotBlockDefaultAccountImports()
+    {
+        using var temp = TempDirectory.Create();
+        var home = temp.Path;
+        Directory.CreateDirectory(Path.Combine(home, "project"));
+        var account = Directory.CreateDirectory(Path.Combine(home, ".claude")).FullName;
+        var moved = Directory.CreateDirectory(Path.Combine(home, "custom")).FullName;
+        File.WriteAllText(Path.Combine(account, "CLAUDE.md"), "Account.\n@detail.md\n@~/custom/omitted.md");
+        File.WriteAllText(Path.Combine(account, "detail.md"), "Imported account detail.");
+        File.WriteAllText(Path.Combine(moved, "omitted.md"), "Disabled detail.");
+        var bundle = BuildClaudePrompt(home, """
+            [other_tools.claude]
+            folder = "~/custom"
+            instructions = false
+            [providers.work]
+            type = "claude-code"
+            config_dir = "~/.claude"
+            disable_claude_mds = true
+            """);
+        StringAssert.Contains(bundle.DeveloperInstructions!, "Imported account detail.");
+        Assert.IsFalse(bundle.DeveloperInstructions!.Contains("Disabled detail.", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public void ClaudeInstructions_UserRulesFollowSafeLinksOnlyAndHonorGlobs()
+    {
+        TestLinks.RequireSymbolicLinks();
+        using var temp = TempDirectory.Create();
+        var home = temp.Path;
+        var user = Directory.CreateDirectory(Path.Combine(home, ".claude", "rules")).FullName;
+        var account = Directory.CreateDirectory(Path.Combine(home, "account", "rules")).FullName;
+        var project = Directory.CreateDirectory(Path.Combine(home, "project", ".claude", "rules")).FullName;
+        var shared = Directory.CreateDirectory(Path.Combine(home, "shared")).FullName;
+        var secret = Directory.CreateDirectory(Path.Combine(home, ".ssh")).FullName;
+        File.WriteAllText(Path.Combine(shared, "style.md"), "Shared style.");
+        File.WriteAllText(Path.Combine(shared, "scoped.md"), "---\npaths: \"**/*.cs\"\n---\nScoped only.");
+        File.WriteAllText(Path.Combine(secret, "private.md"), "Not public.");
+        File.WriteAllText(Path.Combine(home, "rule.md"), "Linked account rule.");
+        Directory.CreateSymbolicLink(Path.Combine(user, "shared"), shared);
+        Directory.CreateSymbolicLink(Path.Combine(user, "secret"), secret);
+        File.CreateSymbolicLink(Path.Combine(account, "external.md"), Path.Combine(home, "rule.md"));
+        File.CreateSymbolicLink(Path.Combine(account, "private.md"), Path.Combine(secret, "private.md"));
+        File.CreateSymbolicLink(Path.Combine(project, "rejected.md"), Path.Combine(home, "rule.md"));
+
+        var bundle = BuildClaudePrompt(home, """
+            [providers.work]
+            type = "claude-code"
+            config_dir = "~/account"
+            disable_claude_mds = true
+            """);
+        var text = bundle.DeveloperInstructions!;
+        StringAssert.Contains(text, "Shared style.");
+        StringAssert.Contains(text, "Linked account rule.");
+        StringAssert.Contains(text, "scoped.md` applies to `**/*.cs`");
+        Assert.IsFalse(text.Contains("Scoped only.", StringComparison.Ordinal));
+        Assert.IsFalse(text.Contains("Not public.", StringComparison.Ordinal));
+        var receipts = bundle.Manifest.Parts.Single(p => p.Key == "project.context").Receipts;
+        foreach (var name in new[] { "rejected.md", "secret", "private.md" })
+            Assert.IsTrue(receipts.Any(r => r.Status == "blocked" && Path.GetFileName(r.DisplayPath) == name), name);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ClaudeInstructions_LinkedAccountIsLoadedOnlyOnce(bool disabled)
+    {
+        TestLinks.RequireSymbolicLinks();
+        using var temp = TempDirectory.Create();
+        var home = temp.Path;
+        Directory.CreateDirectory(Path.Combine(home, "project"));
+        var folder = Directory.CreateDirectory(Path.Combine(home, ".claude")).FullName;
+        File.WriteAllText(Path.Combine(folder, "CLAUDE.md"), "One copy.\n@detail.md");
+        File.WriteAllText(Path.Combine(folder, "detail.md"), "Account detail.");
+        Directory.CreateSymbolicLink(Path.Combine(home, "alias"), folder);
+        var bundle = BuildClaudePrompt(home, $"""
+            [other_tools.claude]
+            folder = "~/alias"
+            [providers.work]
+            type = "claude-code"
+            config_dir = "~/.claude"
+            disable_claude_mds = {disabled.ToString().ToLowerInvariant()}
+            """);
+        Assert.AreEqual(disabled, bundle.DeveloperInstructions!.Contains("One copy.", StringComparison.Ordinal));
+        Assert.AreEqual(disabled, bundle.DeveloperInstructions!.Contains("Account detail.", StringComparison.Ordinal));
+        var receipts = bundle.Manifest.Parts.Single(p => p.Key == "project.context").Receipts;
+        Assert.AreEqual(disabled ? "injected" : "delegated", receipts.Single(r => r.Kind == "user").Status);
+    }
+
+    private static SystemPromptBundle BuildClaudePrompt(string home, string config)
+    {
+        var app = Path.Combine(home, "app");
+        WriteSystem(app, "default", "Fixture system.");
+        WritePrompt(app, "default", "Default", "default", "Fixture prompt.");
+        var global = Directory.CreateDirectory(Path.Combine(home, ".alta")).FullName;
+        var project = Path.Combine(home, "project");
+        var options = new CatalogOptions { GlobalRoot = global };
+        File.WriteAllText(options.ConfigPath, config);
+        var template = new AgentInstructionTemplateProvider(null, options, new FileSystemPromptContentLocator(app), null, new(home, project));
+        var session = new SessionViewDescriptor
+        {
+            SessionId = "session-1", ProviderId = "claude-code", ProviderKey = "work", Kind = SessionViewKind.ProjectSession, WorkingDirectory = project,
+        };
+        return template.BuildGeneralInstructions(session, new ProjectDescriptor { Id = "p", Slug = "project", DisplayName = "Project", ProjectPath = project }, "model").PromptBundle!;
+    }
+
+    [TestMethod]
     public void AgentPromptCatalog_ListsBuiltInGlobalProjectAndMarksOverrides()
     {
         using var temp = TempDirectory.Create();

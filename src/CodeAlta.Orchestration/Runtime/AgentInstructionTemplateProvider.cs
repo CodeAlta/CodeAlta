@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.ModelTiers;
 using CodeAlta.Catalog.Search;
@@ -367,7 +368,7 @@ public sealed class AgentInstructionTemplateProvider
         var attribution = space.Settings.Attribution ?? _configStore?.LoadGlobalAttributionSettings() ?? AttributionSettings.Default;
         var instructionSettings = _configStore?.LoadGlobalInstructionSettings() ?? InstructionSettings.Default;
         var resolvedProviderKey = providerKey ?? session.ResolvedProviderKey;
-        var excludeClaudeNative = ShouldDelegateClaudeNativeInstructions(resolvedProviderKey, session.ProviderId, sessionEnv);
+        var (delegateClaude, account) = ResolveClaudeInstructions(resolvedProviderKey, session, sessionEnv);
         return _promptBuilder.Build(new SystemPromptBuildRequest
         {
             ProviderKey = session.ResolvedProviderKey,
@@ -411,16 +412,19 @@ public sealed class AgentInstructionTemplateProvider
             CodeMode = CodeModeOf?.Invoke(session.SessionId, session.ResolvedProviderKey, model) ?? "off",
             RunDeadline = RunDeadline?.Invoke(),
             InstructionSettings = instructionSettings,
-            ExcludeClaudeNativeInstructions = excludeClaudeNative,
+            ExcludeClaudeProjectInstructions = delegateClaude,
+            ExcludeClaudeAccountInstructions = delegateClaude,
+            ClaudeAccountFolder = account,
             ApprovedExternalInstructionImports = instructionSettings.GetApprovedImportsForProject(project?.ProjectPath ?? session.WorkingDirectory, repositoryKey),
             MemoryIndexMarkdown = memoryIndexMarkdown,
             PlansFolder = _configStore?.LoadEffectivePlansFolder(project?.ProjectPath),
         });
     }
 
-    private bool ShouldDelegateClaudeNativeInstructions(string? providerKey, string? providerId, CodeAlta.Agent.AgentProcessEnvironment? sessionEnvironment = null)
+    private (bool Delegate, string? Account) ResolveClaudeInstructions(string? providerKey, SessionViewDescriptor session,
+        CodeAlta.Agent.AgentProcessEnvironment? sessionEnvironment)
     {
-        var isClaude = string.Equals(providerId, "claude-code", StringComparison.OrdinalIgnoreCase);
+        var isClaude = string.Equals(session.ProviderId, "claude-code", StringComparison.OrdinalIgnoreCase);
         CodeAltaProviderDocument? definition = null;
         if (_configStore is not null && !string.IsNullOrWhiteSpace(providerKey))
         {
@@ -438,11 +442,24 @@ public sealed class AgentInstructionTemplateProvider
             }
         }
 
-        if (!isClaude) return false;
-        return !CodeAlta.Agent.Runtime.ClaudeInstructionOwnership.IsNativeClaudeMdsDisabled(
-            disableClaudeMdsToggle: definition?.DisableClaudeMds == true,
-            providerEnvironment: definition?.Env,
-            sessionEnvironment: sessionEnvironment);
+        if (!isClaude) return (false, null);
+
+        string? account = null;
+        if (UserHomeRoot is { } home)
+        {
+            try
+            {
+                account = ClaudeInstructionOwnership.ResolveAccountFolder(definition?.ConfigDir, definition?.Env, sessionEnvironment, null, home);
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+            {
+                // Invalid provider paths are diagnosed at launch, not while previewing the prompt.
+            }
+        }
+
+        var disabled = ClaudeInstructionOwnership.SettingsDisableClaudeMds(definition?.Arguments, account, session.WorktreeDirectory ?? session.WorkingDirectory)
+            ?? ClaudeInstructionOwnership.IsNativeClaudeMdsDisabled(definition?.DisableClaudeMds == true, definition?.Env, sessionEnvironment);
+        return (!disabled, account);
     }
 
     /// <summary>

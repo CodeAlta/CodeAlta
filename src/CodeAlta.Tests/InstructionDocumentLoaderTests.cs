@@ -207,7 +207,8 @@ public sealed class InstructionDocumentLoaderTests
             ProviderKey = "claude-code",
             ProviderType = "claude-code",
             ProtocolFamily = "claude-code",
-            ExcludeClaudeNativeInstructions = true,
+            ExcludeClaudeProjectInstructions = true,
+            ExcludeClaudeAccountInstructions = true,
             Session = new SessionViewDescriptor
             {
                 SessionId = "s-3",
@@ -370,6 +371,43 @@ public sealed class InstructionDocumentLoaderTests
         Assert.IsFalse(CodeAlta.Core.Security.SensitivePathPolicy.IsProtectedInstructionPath("C:\\repo\\.alta\\rules\\style.md"));
         Assert.IsFalse(CodeAlta.Core.Security.SensitivePathPolicy.IsProtectedInstructionPath("C:\\Users\\dev\\.alta\\worktrees\\myrepo\\wt1\\AGENTS.md"));
         Assert.IsTrue(CodeAlta.Core.Security.SensitivePathPolicy.IsProtectedInstructionPath("C:\\Users\\dev\\.alta\\worktrees\\myrepo\\wt1\\.env"));
+    }
+
+    [TestMethod]
+    public void ClaudeAccountFolder_ConfigDirWinsOverProviderSessionAndProcess()
+    {
+        using var temp = TestTempDirectory.Create();
+        const string key = "CLAUDE_CONFIG_DIR";
+        string InHome(string name) => Path.Combine(temp.Path, name);
+        var session = new AgentProcessEnvironment(new Dictionary<string, string> { [key] = InHome("session") });
+        var provider = new Dictionary<string, string> { [key] = InHome("provider") };
+        string? Inherited(string name) => name == key ? InHome("process") : null;
+
+        Assert.AreEqual(InHome("process"), ClaudeInstructionOwnership.ResolveAccountFolder(null, null, null, Inherited));
+        Assert.AreEqual(InHome("session"), ClaudeInstructionOwnership.ResolveAccountFolder(null, null, session, Inherited));
+        Assert.AreEqual(InHome("provider"), ClaudeInstructionOwnership.ResolveAccountFolder(null, provider, session, Inherited));
+        Assert.AreEqual(InHome("configured"), ClaudeInstructionOwnership.ResolveAccountFolder(InHome("configured"), provider, session, Inherited));
+    }
+
+    [TestMethod]
+    public void ClaudeSettings_PrecedenceIsFlagThenLocalThenProjectThenAccountThenEnvironment()
+    {
+        using var temp = TestTempDirectory.Create();
+        var project = Path.Combine(temp.Path, "project");
+        var local = Directory.CreateDirectory(Path.Combine(project, ".claude")).FullName;
+        var account = Directory.CreateDirectory(Path.Combine(temp.Path, "account")).FullName;
+        const string off = """{"env":{"CLAUDE_CODE_DISABLE_CLAUDE_MDS":"0"}}""";
+        const string on = """{"env":{"CLAUDE_CODE_DISABLE_CLAUDE_MDS":true}}""";
+        bool? Disabled(params string[] args) => ClaudeInstructionOwnership.SettingsDisableClaudeMds(args, account, project);
+        Assert.IsNull(Disabled());
+        File.WriteAllText(Path.Combine(account, "settings.json"), off);
+        Assert.AreEqual(false, Disabled());
+        File.WriteAllText(Path.Combine(local, "settings.json"), on);
+        Assert.AreEqual(true, Disabled());
+        File.WriteAllText(Path.Combine(local, "settings.local.json"), off);
+        Assert.AreEqual(false, Disabled());
+        Assert.AreEqual(true, Disabled("--settings=" + on));
+        Assert.AreEqual(false, Disabled("--settings", "{broken"));
     }
 
     [TestMethod]

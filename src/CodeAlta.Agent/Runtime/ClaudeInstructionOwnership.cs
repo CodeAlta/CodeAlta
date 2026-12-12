@@ -1,63 +1,98 @@
+using System.Text.Json;
+
 namespace CodeAlta.Agent.Runtime;
 
-/// <summary>
-/// Resolves effective ownership of Claude Code native instruction files (<c>CLAUDE.md</c>, <c>.claude/CLAUDE.md</c>,
-/// <c>CLAUDE.local.md</c>, <c>.claude/rules/**</c>) using the exact environment precedence applied at CLI launch.
-/// </summary>
+/// <summary>Resolves which instruction files the Claude Code CLI loads for a launch.</summary>
 public static class ClaudeInstructionOwnership
 {
+    private const string ConfigDirectoryVariable = "CLAUDE_CONFIG_DIR";
+
     /// <summary>Environment variable that disables Claude Code's native CLAUDE.md and auto-memory loading.</summary>
     public const string DisableClaudeMdsVariable = "CLAUDE_CODE_DISABLE_CLAUDE_MDS";
 
-    /// <summary>
-    /// Determines whether Claude Code native CLAUDE.md loading will be disabled for a launch, combining provider
-    /// environment overrides, the provider's <c>disable_claude_mds</c> toggle, session environment variables, and
-    /// inherited process environment variables in exact launch precedence order.
-    /// </summary>
+    /// <summary>Gets the account folder in launch order: config_dir overrides even the provider's environment.</summary>
+    /// <exception cref="ArgumentException">The configured folder is not a valid path.</exception>
+    public static string ResolveAccountFolder(string? configDir, IReadOnlyDictionary<string, string>? providerEnv,
+        AgentProcessEnvironment? sessionEnv, Func<string, string?>? inherited)
+        => ResolveAccountFolder(configDir, providerEnv, sessionEnv, inherited, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+
+    internal static string ResolveAccountFolder(string? configDir, IReadOnlyDictionary<string, string>? providerEnv,
+        AgentProcessEnvironment? sessionEnv, Func<string, string?>? inherited, string home)
+        => ConfigurationFolder.ExpandConfigDirectory(configDir, home)
+            ?? ConfigurationFolder.ExpandConfigDirectory(LaunchVariable(ConfigDirectoryVariable, providerEnv, sessionEnv, inherited), home)
+            ?? Path.Combine(home, ".claude");
+
+    /// <summary>Determines whether the environment at launch disables native instruction loading.</summary>
     public static bool IsNativeClaudeMdsDisabled(
         bool disableClaudeMdsToggle,
         IReadOnlyDictionary<string, string>? providerEnvironment = null,
-        CodeAlta.Agent.AgentProcessEnvironment? sessionEnvironment = null,
+        AgentProcessEnvironment? sessionEnvironment = null,
         Func<string, string?>? inheritedEnvironment = null)
+        => IsTruthyFlag(LaunchVariable(DisableClaudeMdsVariable, providerEnvironment, sessionEnvironment, inheritedEnvironment,
+            disableClaudeMdsToggle ? "1" : null));
+
+    private static string? LaunchVariable(string name, IReadOnlyDictionary<string, string>? provider,
+        AgentProcessEnvironment? session, Func<string, string?>? inherited, string? toggle = null)
+        => provider?.GetValueOrDefault(name) ?? toggle ?? session?.Get(name) ?? (inherited ?? Environment.GetEnvironmentVariable)(name);
+
+    // Claude Code overlays settings.env on its launch environment, even for an explicit "0".
+    // Read highest precedence first. Managed settings aren't part of user discovery.
+    internal static bool? SettingsDisableClaudeMds(IReadOnlyList<string>? arguments, string? account, string? workingDirectory)
     {
-        // 1. Provider explicit environment variables have highest precedence (applied last in ClaudeCodeLauncher.CreateEnvironment).
-        if (providerEnvironment is not null && TryGetCaseInsensitive(providerEnvironment, DisableClaudeMdsVariable, out var providerValue))
+        if (arguments is not null)
         {
-            return IsTruthyFlag(providerValue);
-        }
-
-        // 2. Provider `disable_claude_mds` toggle sets CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 when true.
-        if (disableClaudeMdsToggle)
-        {
-            return true;
-        }
-
-        // 3. Session environment (applied before provider overrides).
-        if (sessionEnvironment is not null)
-        {
-            var probe = new Dictionary<string, string?>(StringComparer.Ordinal);
-            sessionEnvironment.ApplyTo(probe);
-            if (TryGetCaseInsensitiveNullable(probe, DisableClaudeMdsVariable, out var sessionValue))
+            for (var i = arguments.Count - 1; i >= 0; i--)
             {
-                return IsTruthyFlag(sessionValue);
+                var arg = arguments[i];
+                var value = arg.StartsWith("--settings=", StringComparison.Ordinal) ? arg["--settings=".Length..]
+                    : arg == "--settings" && i + 1 < arguments.Count ? arguments[i + 1] : null;
+                if (value is null) continue;
+                if (ReadSetting(value, workingDirectory) is { } disabled) return disabled;
+                break;
             }
         }
 
-        // 4. Inherited process environment.
-        var inherited = (inheritedEnvironment ?? Environment.GetEnvironmentVariable)(DisableClaudeMdsVariable);
-        return IsTruthyFlag(inherited);
+        return ReadSetting(Path.Combine(".claude", "settings.local.json"), workingDirectory)
+            ?? ReadSetting(Path.Combine(".claude", "settings.json"), workingDirectory)
+            ?? ReadSetting("settings.json", account);
+    }
+
+    private static bool? ReadSetting(string value, string? directory)
+    {
+        try
+        {
+            var json = value.Trim();
+            if (!json.StartsWith('{'))
+            {
+                if (directory is null && !Path.IsPathFullyQualified(json)) return null;
+                var file = directory is null ? json : Path.GetFullPath(json, directory);
+                var read = InstructionDocumentLoader.TryReadSafeTextFile(file, null, null, requireContainment: false,
+                    maxBytes: InstructionDocumentLoader.MaximumTopLevelInstructionBytes, userCodeAltaRoot: null);
+                if (read.Text is null) return null;
+                json = read.Text;
+            }
+
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("env", out var env) &&
+                env.ValueKind == JsonValueKind.Object && env.TryGetProperty(DisableClaudeMdsVariable, out var flag) &&
+                flag.ValueKind is JsonValueKind.String or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Number)
+            {
+                return IsTruthyFlag(flag.ToString());
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
+        {
+            // Missing or malformed settings contribute no override.
+        }
+
+        return null;
     }
 
     private static bool IsTruthyFlag(string? value)
     {
         var trimmed = value?.Trim();
-        return string.Equals(trimmed, "1", StringComparison.Ordinal) ||
-               string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase);
+        return trimmed is "1" || string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase) || string.Equals(trimmed, "on", StringComparison.OrdinalIgnoreCase);
     }
-
-    private static bool TryGetCaseInsensitive(IReadOnlyDictionary<string, string> env, string key, out string? value)
-        => env.TryGetValue(key, out value);
-
-    private static bool TryGetCaseInsensitiveNullable(IReadOnlyDictionary<string, string?> env, string key, out string? value)
-        => env.TryGetValue(key, out value);
 }

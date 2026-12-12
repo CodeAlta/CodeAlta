@@ -233,7 +233,7 @@ public sealed class SystemPromptBuilder
                 // Preserve audit receipts (for example, delegated native files or blocked imports) even when no text was injected.
                 parts.Add(new SystemPromptManifestPart(
                     "project.context", "project_context", "Project Context", "developer", 600, "generated", null,
-                    HashText(string.Empty), 0, "delegated", null, projectContextFiles)
+                    HashText(string.Empty), 0, projectContextReceipts.Any(r => r.Status == "delegated") ? "delegated" : "skipped", null, projectContextFiles)
                 {
                     Receipts = projectContextReceipts,
                 });
@@ -1146,7 +1146,7 @@ public sealed class SystemPromptBuilder
         }
     }
 
-    private sealed record SelectedInstructionEntry(string Path, string Kind, bool IsUserFile);
+    private sealed record SelectedInstructionEntry(string Path, string Kind, bool IsUserFile, string? ClaudeSource = null);
 
     private static string? BuildProjectContext(
         SystemPromptBuildRequest request,
@@ -1157,7 +1157,9 @@ public sealed class SystemPromptBuilder
         out IReadOnlyList<InstructionSourceReceipt> receipts)
     {
         var settings = request.InstructionSettings ?? InstructionSettings.Default;
-        var excludeClaude = request.ExcludeClaudeNativeInstructions;
+        var excludeClaude = request.ExcludeClaudeProjectInstructions;
+        var tools = SourcesOf(request);
+        var claudeFolders = ClaudeUserFolders(request, tools.Claude);
         var projectRoots = request.ProjectRoots.Count > 0 ? request.ProjectRoots : projectRoot is null ? [] : [projectRoot];
         var activeWorktree = ExistingWorktree(request.Session);
         var effectiveRoots = activeWorktree is not null ? new[] { activeWorktree } : projectRoots;
@@ -1168,16 +1170,27 @@ public sealed class SystemPromptBuilder
         receipts = receiptList;
 
         var entries = new List<SelectedInstructionEntry>();
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenPaths = new HashSet<string>(PathComparer);
 
         // 1. User-global instruction files (most-shared first).
-        foreach (var userFile in EnumerateUserInstructionFiles(request, excludeClaude, instructionFiles, FormatPath, receiptList))
+        void AddUserFile(string path, ClaudeUserInstructionFolder? source = null)
         {
-            if (seenPaths.Add(userFile))
+            if (instructionFiles.GetLength(path) is null || !seenPaths.Add(path)) return;
+            if (source is { Inject: false })
             {
-                entries.Add(new(userFile, "user", IsUserFile: true));
+                receiptList.Add(new(FormatPath(path), "user", source.Status, source.Reason));
+                return;
             }
+
+            entries.Add(new(path, "user", IsUserFile: true, source?.Name));
         }
+
+        if (NormalizeOptionalRoot(request.UserCodeAltaRoot) is { } altaRoot)
+            AddUserFile(Path.Combine(altaRoot, "AGENTS.local.md"));
+        if (tools.Copilot.InstructionsRoot is { } copilot)
+            AddUserFile(Path.Combine(copilot, "copilot-instructions.md"));
+        foreach (var source in claudeFolders)
+            AddUserFile(Path.Combine(source.Path, "CLAUDE.md"), source);
 
         // 2. Project & ancestor instruction files (worktree-first, shared + local override per directory).
         foreach (var entry in EnumerateProjectInstructionEntries(
@@ -1205,7 +1218,7 @@ public sealed class SystemPromptBuilder
             FormatPath,
             receiptList,
             request.UserCodeAltaRoot,
-            SourcesOf(request).Claude.InstructionsRoot);
+            claudeFolders);
 
         var includedFiles = new List<string>();
         files = includedFiles;
@@ -1251,7 +1264,8 @@ public sealed class SystemPromptBuilder
             StripHtmlComments = settings.StripHtmlComments,
             ReadsUserHome = request.ReadsUserHome,
             UserProfileRoot = UserHomeOf(request),
-            OtherTools = SourcesOf(request),
+            OtherTools = tools,
+            ClaudeAccountFolder = request.ExcludeClaudeAccountInstructions ? null : request.ClaudeAccountFolder,
             UserCodeAltaRoot = request.UserCodeAltaRoot,
             AllowedRepoRoots = allowedRepoRoots,
             ApprovedExternalImports = request.ApprovedExternalInstructionImports ?? [],
@@ -1401,7 +1415,8 @@ public sealed class SystemPromptBuilder
             var displayPath = FormatPath(entry.Path);
             var rendered = RenderInstructionBlock(displayPath, content);
             var byteCount = Encoding.UTF8.GetByteCount(rendered);
-            receiptList.Add(new(displayPath, entry.Kind, "loaded", null, byteCount, InstructionDocumentLoader.ComputeSha256(content)));
+            receiptList.Add(new(displayPath, entry.Kind, entry.ClaudeSource is null ? "loaded" : "injected", entry.ClaudeSource,
+                byteCount, InstructionDocumentLoader.ComputeSha256(content)));
             renderedBlocks.Add((entry.Path, entry.Kind, displayPath, content, rendered, byteCount, IsHighPriority: entry.Kind is "local" or "rule"));
         }
 
@@ -1418,13 +1433,14 @@ public sealed class SystemPromptBuilder
                 content = InstructionDocumentLoader.ExpandImports(
                     eagerRule.Path,
                     content,
-                    originIsUserFile: false,
+                    originIsUserFile: eagerRule.UserPhysicalPath is not null,
                     importPolicy,
                     instructionFiles,
                     FormatPath,
                     loaderDiagnostics,
                     receiptList,
-                    importState);
+                    importState,
+                    verifiedPhysicalPath: eagerRule.UserPhysicalPath);
             }
 
             content = content.Trim();
@@ -1434,7 +1450,8 @@ public sealed class SystemPromptBuilder
             var displayPath = FormatPath(eagerRule.Path);
             var rendered = RenderInstructionBlock(displayPath, content);
             var byteCount = Encoding.UTF8.GetByteCount(rendered);
-            receiptList.Add(new(displayPath, "rule", "loaded", null, byteCount, InstructionDocumentLoader.ComputeSha256(content)));
+            receiptList.Add(new(displayPath, "rule", eagerRule.ClaudeSource is null ? "loaded" : "injected", eagerRule.ClaudeSource,
+                byteCount, InstructionDocumentLoader.ComputeSha256(content)));
             renderedBlocks.Add((eagerRule.Path, "rule", displayPath, content, rendered, byteCount, IsHighPriority: true));
         }
 
@@ -1659,52 +1676,22 @@ public sealed class SystemPromptBuilder
     private static string? UserHomeOf(SystemPromptBuildRequest request)
         => request.ReadsUserHome ? request.DiscoveryScope?.UserProfileRoot ?? request.UserProfileRoot : null;
 
-    // User-global instruction files: `~/.alta/AGENTS.local.md` (personal global overrides; `~/.alta/AGENTS.md` is reserved
-    // for the Global Coordinator workspace), `~/.copilot/copilot-instructions.md`, and optionally `~/.claude/CLAUDE.md`.
-    private static IReadOnlyList<string> EnumerateUserInstructionFiles(
-        SystemPromptBuildRequest request,
-        bool excludeClaude,
-        AgentInstructionFileReader instructionFiles,
-        Func<string, string> formatPath,
-        List<InstructionSourceReceipt> receipts)
+    private static IReadOnlyList<ClaudeUserInstructionFolder> ClaudeUserFolders(SystemPromptBuildRequest request, OtherToolFolder claude)
     {
-        var found = new List<string>();
-        var seen = new HashSet<string>(PathComparer);
+        if (UserHomeOf(request) is null) return [];
+        var account = request.ClaudeAccountFolder;
+        var folder = claude.Error is null ? claude.Folder : null;
+        var same = account is not null && folder is not null &&
+            (PathComparer.Equals(account, folder) ||
+             InstructionDocumentLoader.TryResolvePhysical(account, out var physicalAccount) &&
+             InstructionDocumentLoader.TryResolvePhysical(folder, out var physicalFolder) && PathComparer.Equals(physicalAccount, physicalFolder));
 
-        void TryAdd(string? path)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return;
-            if (instructionFiles.GetLength(path) is not null && seen.Add(path))
-            {
-                found.Add(path);
-            }
-        }
-
-        if (NormalizeOptionalRoot(request.UserCodeAltaRoot) is { } altaRoot)
-        {
-            TryAdd(Path.Combine(altaRoot, "AGENTS.local.md"));
-        }
-
-        var tools = SourcesOf(request);
-        if (tools.Copilot.InstructionsRoot is { } copilot)
-        {
-            TryAdd(Path.Combine(copilot, "copilot-instructions.md"));
-        }
-
-        if (tools.Claude.InstructionsRoot is { } claude)
-        {
-            var claudeUser = Path.Combine(claude, "CLAUDE.md");
-            if (!excludeClaude)
-            {
-                TryAdd(claudeUser);
-            }
-            else if (instructionFiles.GetLength(claudeUser) is not null)
-            {
-                receipts.Add(new(formatPath(claudeUser), "user", "delegated", "native Claude Code loader"));
-            }
-        }
-
-        return found;
+        var sources = new List<ClaudeUserInstructionFolder>(2);
+        if (folder is not null)
+            sources.Add(new(folder, "Claude folder", same && request.ExcludeClaudeAccountInstructions, claude.Instructions));
+        if (account is not null && !same)
+            sources.Add(new(account, "account folder", request.ExcludeClaudeAccountInstructions, Enabled: true));
+        return sources;
     }
 
     private static StringComparison PathComparison
@@ -1801,7 +1788,7 @@ public sealed class SystemPromptBuilder
 
                 if (selectedShared is not null)
                 {
-                    entries.Add(new(selectedShared, "shared", IsUserFile: false));
+                    entries.Add(new(selectedShared, "shared", IsUserFile: false, Path.GetFileName(selectedShared) == "CLAUDE.md" ? "project folder" : null));
                 }
 
                 // Personal local override (`AGENTS.local.md`, `CLAUDE.local.md`) appended after the directory's shared file.
@@ -1813,7 +1800,7 @@ public sealed class SystemPromptBuilder
 
                 if (selectedLocal is not null)
                 {
-                    entries.Add(new(selectedLocal, "local", IsUserFile: false));
+                    entries.Add(new(selectedLocal, "local", IsUserFile: false, Path.GetFileName(selectedLocal) == "CLAUDE.local.md" ? "project folder" : null));
                 }
             }
         }
@@ -2228,12 +2215,14 @@ public sealed class SystemPromptBuildRequest
     /// <summary>Gets instruction processing settings (<c>[instructions]</c>); defaults apply when null.</summary>
     public InstructionSettings? InstructionSettings { get; init; }
 
-    /// <summary>
-    /// Gets whether Claude Code's native instruction files (<c>CLAUDE.md</c>, <c>.claude/CLAUDE.md</c>,
-    /// <c>CLAUDE.local.md</c>, <c>.claude/rules/</c>, <c>~/.claude/CLAUDE.md</c>) are delegated to the CLI's own
-    /// loader and omitted from CodeAlta's <c># Project Context</c>.
-    /// </summary>
-    public bool ExcludeClaudeNativeInstructions { get; init; }
+    /// <summary>Gets whether the CLI loads the project's Claude instructions and rules.</summary>
+    public bool ExcludeClaudeProjectInstructions { get; init; }
+
+    /// <summary>Gets whether the CLI loads its account's user instructions and rules.</summary>
+    public bool ExcludeClaudeAccountInstructions { get; init; }
+
+    /// <summary>Gets the folder of the active Claude Code account, if any.</summary>
+    public string? ClaudeAccountFolder { get; init; }
 
     /// <summary>Gets user-level approved external <c>@import</c> targets for the active project.</summary>
     public IReadOnlyList<string>? ApprovedExternalInstructionImports { get; init; }

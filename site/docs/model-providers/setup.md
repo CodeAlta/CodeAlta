@@ -50,9 +50,11 @@ Each Claude account is a provider of its own, with its own folder for Claude Cod
 2. In **Account folder**, give it another folder, such as `~/.claude-work`, and save.
 3. Sign in with the command the box gives: it starts Claude Code with that folder.
 
-The provider's `config_dir` selects its account and conversations. It does not change where CodeAlta looks for skills, agents and instructions. Set that folder separately in [Other tools](../workspace/settings.md#other-tools).
+The provider's `config_dir` selects its account, conversations and account instructions. It does not change the Claude folder CodeAlta uses across providers. Choose that folder in [Other tools](../workspace/settings.md#other-tools).
 
-A new folder starts empty: copy the settings, `CLAUDE.md` or MCP servers you want from your usual folder (`~/.claude`). The conversations of the provider are in its folder too: **Copy resume command** and **Run in terminal** set `CLAUDE_CONFIG_DIR` to it, and **Open in VS Code** is refused, because VS Code opens conversations from the folder of its own account (see [Open a session in VS Code or a terminal](../sessions/claude-code.md#open-in-vs-code)). Changing the folder of a provider that has sessions asks first: their conversations stay in the old folder, where Claude Code no longer finds them.
+A new folder starts empty. Copy any settings or MCP servers you want from your usual folder (`~/.claude`). You do not need to copy `CLAUDE.md` or `rules/`: by default you get instructions from both folders.
+
+The conversations of the provider are in its folder too: **Copy resume command** and **Run in terminal** set `CLAUDE_CONFIG_DIR` to it, and **Open in VS Code** is refused, because VS Code opens conversations from the folder of its own account (see [Open a session in VS Code or a terminal](../sessions/claude-code.md#open-in-vs-code)). Changing the folder of a provider that has sessions asks first: their conversations stay in the old folder, where Claude Code no longer finds them.
 
 ### The ANTHROPIC_API_KEY variable
 
@@ -64,7 +66,8 @@ When Claude Code has no answer for the key, a session does not start, and its er
 
 A session of this provider is a Claude Code session shown in CodeAlta:
 
-- Claude Code keeps its own system prompt, tools (`Read`, `Edit`, `Bash`...), settings, permission rules, hooks, skills and `CLAUDE.md` files. CodeAlta adds its own instructions (agent prompt, skills, `AGENTS.md`, `.alta/rules/`) without duplicating `CLAUDE.md` unless `disable_claude_mds = true`, disables Claude Code's native auto-memory while CodeAlta [Memory](../memory.md) is active unless `use_native_memory = true`, and gives what changed with your next prompt when instructions change.
+- Claude Code keeps its own system prompt, tools (`Read`, `Edit`, `Bash`...), settings, permission rules, hooks and skills. CodeAlta adds its own instructions (agent prompt, skills, `AGENTS.md`, `.alta/rules/`) and sends changes with your next prompt.
+- Claude Code normally loads project and account instructions. Set `disable_claude_mds = true` or set `CLAUDE_CODE_DISABLE_CLAUDE_MDS` to `"1"` in a Claude settings file's `env` object for CodeAlta to load them instead. User instructions include `~/.claude/CLAUDE.md` and `~/.claude/rules/`. CodeAlta follows links in user rules except to sensitive files or folders. See [who loads which files](../memory.md#claude-code-interoperability).
 - CodeAlta's tools reach it as MCP tools named `mcp__codealta__<name>`: the `alta` tool, plugin tools and the tools of the MCP servers you activated.
 - What it delegates is a [sub-agent](../sessions/delegation.md#sub-agents) of CodeAlta, which you can open, follow and stop. Claude Code's own subagent tool and workflows are not used: the subagents of `.claude/agents` and `~/.claude/agents` are [agent prompts](../prompts.md#claude-code-subagents) of CodeAlta, which a session can select or give to a sub-agent.
 - Its tool calls, output and diffs appear in the timeline; the session is saved, resumed, queued and steered like any other. Claude Code keeps the conversation in its transcript under `projects` of the account folder; when that transcript is gone, the session goes on in a new conversation that starts with the history CodeAlta recorded.
@@ -89,7 +92,7 @@ config_dir = "~/.claude-work"    # optional: the folder of the account (default:
 command = "~/.local/bin/claude"  # optional: a Claude Code of your own
 permission_mode = "default"      # optional: default, acceptEdits, plan, auto, dontAsk, bypassPermissions
 anthropic_api_key = "ignore"     # optional: use or ignore ANTHROPIC_API_KEY (default: your answer in Claude Code)
-disable_claude_mds = false       # optional: set CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 so CodeAlta injects all instructions
+disable_claude_mds = false       # optional: true hands instruction loading to CodeAlta
 use_native_memory = false        # optional: keep Claude Code's native auto-memory instead of disabling it when CodeAlta Memory is on
 args = ["--add-dir", "/specs"]   # optional: more arguments for the CLI
 

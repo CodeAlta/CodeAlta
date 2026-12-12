@@ -10,7 +10,7 @@ namespace CodeAlta.Agent.Runtime;
 /// <summary>Compact audit receipt for a single instruction source considered during prompt composition.</summary>
 /// <param name="DisplayPath">Project-relative path (or full path when outside the project root).</param>
 /// <param name="Kind">Source kind: <c>shared</c>, <c>local</c>, <c>user</c>, <c>rule</c>, <c>scoped_rule</c>, or <c>import</c>.</param>
-/// <param name="Status">Outcome: <c>loaded</c>, <c>imported</c>, <c>delegated</c>, <c>blocked</c>, <c>truncated</c>, or <c>skipped</c>.</param>
+/// <param name="Status">Outcome: <c>loaded</c>, <c>injected</c>, <c>imported</c>, <c>delegated</c>, <c>blocked</c>, <c>truncated</c>, or <c>skipped</c>.</param>
 /// <param name="Reason">Optional short reason when blocked, delegated, truncated, or skipped.</param>
 /// <param name="Bytes">UTF-8 byte length included (0 when not included).</param>
 /// <param name="Sha256">Optional content hash of the included text.</param>
@@ -90,6 +90,8 @@ public sealed class InstructionImportPolicy
     /// <summary>Gets the other tools' sources selected by the user's global settings.</summary>
     public CodeAlta.Agent.OtherToolFolders? OtherTools { get; init; }
 
+    internal string? ClaudeAccountFolder { get; init; }
+
     /// <summary>Gets the user CodeAlta root (e.g. <c>~/.alta</c>), guarded by <see cref="SensitivePathPolicy"/>.</summary>
     public string? UserCodeAltaRoot { get; init; }
 
@@ -122,7 +124,11 @@ public sealed record DiscoveredRuleSet(
 /// <summary>An unconditional rule file loaded eagerly into project context.</summary>
 /// <param name="Path">Full path on disk.</param>
 /// <param name="Body">Markdown body after stripping YAML frontmatter.</param>
-public sealed record DiscoveredEagerRule(string Path, string Body);
+public sealed record DiscoveredEagerRule(string Path, string Body)
+{
+    internal string? ClaudeSource { get; init; }
+    internal string? UserPhysicalPath { get; init; }
+}
 
 /// <summary>A path-scoped rule advertised in the project context manifest.</summary>
 /// <param name="Path">Full path on disk.</param>
@@ -520,9 +526,8 @@ public static class InstructionDocumentLoader
     }
 
     /// <summary>
-    /// Discovers rules across <c>.alta/rules</c>, <c>.claude/rules</c>, and <c>.github/instructions</c> using a bounded
-    /// iterative directory walk that rejects symlinked/junctioned directories before descending and enforces
-    /// handle-verified physical containment, size, exclusion, and glob validation guards uniformly.
+    /// Discovers user and project rules with a bounded walk and handle-verified reads.
+    /// Only Claude user rules can follow links outside their folder, never into protected paths.
     /// </summary>
     internal static DiscoveredRuleSet DiscoverRules(
         IReadOnlyList<string> roots,
@@ -531,8 +536,8 @@ public static class InstructionDocumentLoader
         AgentInstructionFileReader reader,
         Func<string, string> displayPathFormatter,
         List<InstructionSourceReceipt> receipts,
-        string? userCodeAltaRoot = null,
-        string? userClaudeRoot = null)
+        string? userCodeAltaRoot,
+        IReadOnlyList<ClaudeUserInstructionFolder> userFolders)
     {
         ArgumentNullException.ThrowIfNull(roots);
         ArgumentNullException.ThrowIfNull(parseFrontmatter);
@@ -542,128 +547,117 @@ public static class InstructionDocumentLoader
         var scoped = new List<DiscoveredScopedRule>();
         var seenPhysical = new HashSet<string>(PathComparer);
 
-        var specs = excludeClaudeFiles
-            ? new (string Subdir, string Suffix, string Label, bool AllowEager)[]
-            {
-                (Path.Combine(".alta", "rules"), ".md", ".alta/rules", true),
-                (Path.Combine(".github", "instructions"), ".instructions.md", ".github/instructions", false),
-            }
-            : new (string Subdir, string Suffix, string Label, bool AllowEager)[]
-            {
-                (Path.Combine(".alta", "rules"), ".md", ".alta/rules", true),
-                (Path.Combine(".claude", "rules"), ".md", ".claude/rules", true),
-                (Path.Combine(".github", "instructions"), ".instructions.md", ".github/instructions", false),
-            };
+        // User folders are not repository import roots. A separate account can own its rules even
+        // when the CLI loads the project's rules and CodeAlta supplies the other user folder.
+        foreach (var user in userFolders)
+            ReadRules(user.Path, "rules", ".md", "Claude Code rules", user: user);
 
-        // Keep the user's rules separate: a user folder is not a project or a repository import root.
-        if (!excludeClaudeFiles && userClaudeRoot is not null)
+        foreach (var project in roots)
         {
-            ReadRules(userClaudeRoot, [("rules", ".md", "Claude Code rules", true)]);
+            ReadRules(project, Path.Combine(".alta", "rules"), ".md", ".alta/rules");
+            ReadRules(project, Path.Combine(".claude", "rules"), ".md", ".claude/rules", projectClaude: true);
+            ReadRules(project, Path.Combine(".github", "instructions"), ".instructions.md", ".github/instructions", allowEager: false);
         }
 
-        foreach (var project in roots) ReadRules(project, specs);
-
-        void ReadRules(string root, (string Subdir, string Suffix, string Label, bool AllowEager)[] folders)
+        void ReadRules(string root, string subdir, string suffix, string label, bool allowEager = true,
+            bool projectClaude = false, ClaudeUserInstructionFolder? user = null)
         {
             if (string.IsNullOrWhiteSpace(root)) return;
-            if (!TryResolvePhysical(root, out var physicalRoot)) return;
+            var folder = Path.Combine(root, subdir);
+            if (!Directory.Exists(folder) || !TryResolvePhysical(root, out var physicalRoot)) return;
 
-            if (excludeClaudeFiles)
+            var delegateProject = projectClaude && excludeClaudeFiles;
+            var source = user?.Name ?? (projectClaude ? "project folder" : null);
+            string[] rootAllowed = [physicalRoot];
+            var candidates = EnumerateSafeFilesBounded(folder, physicalRoot, suffix, reader, displayPathFormatter,
+                receipts, user is not null, userCodeAltaRoot);
+            foreach (var file in candidates)
             {
-                RecordDelegatedClaudeRules(root, physicalRoot, displayPathFormatter, receipts);
-            }
-
-            var rootAllowed = new[] { physicalRoot };
-            foreach (var (subdir, suffix, label, allowEager) in folders)
-            {
-                var folder = Path.Combine(root, subdir);
-                if (!Directory.Exists(folder)) continue;
-
-                var candidates = EnumerateSafeFilesBounded(
-                    folder,
-                    physicalRoot,
-                    suffix,
-                    MaximumVisitedRuleEntries,
-                    MaximumRules * 2,
-                    reader,
-                    displayPathFormatter,
-                    receipts,
-                    recordBlockedReceipts: true);
-
-                foreach (var file in candidates)
+                if (delegateProject || user is { Inject: false })
                 {
-                    if (scoped.Count >= MaximumRules && eager.Count >= MaximumRules) break;
+                    receipts.Add(new(displayPathFormatter(file), "rule", user?.Status ?? "delegated", user?.Reason ?? "native Claude Code loader"));
+                    continue;
+                }
+
+                if (scoped.Count >= MaximumRules && eager.Count >= MaximumRules) break;
+                if (user is null)
+                {
                     var info = new FileInfo(file);
                     if (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint))
                     {
                         receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "symlink rejected"));
                         continue;
                     }
+                }
 
-                    var readResult = TryReadSafeTextFile(
-                        file,
-                        resolvedAllowedRoots: rootAllowed,
-                        resolvedApprovedRoots: null,
-                        requireContainment: true,
-                        maxBytes: MaximumRuleFileBytes,
-                        userCodeAltaRoot: userCodeAltaRoot,
-                        checkProtectedPolicy: true);
+                var readResult = TryReadSafeTextFile(
+                    file,
+                    resolvedAllowedRoots: rootAllowed,
+                    resolvedApprovedRoots: null,
+                    requireContainment: user is null,
+                    maxBytes: MaximumRuleFileBytes,
+                    userCodeAltaRoot: userCodeAltaRoot,
+                    checkProtectedPolicy: true);
 
-                    switch (readResult.Status)
-                    {
-                        case SafeFileReadStatus.Ok:
-                            break;
-                        case SafeFileReadStatus.TooLarge:
-                            receipts.Add(new(displayPathFormatter(file), "rule", "skipped", $"exceeds {MaximumRuleFileBytes} byte limit"));
-                            continue;
-                        case SafeFileReadStatus.OutsideRoot:
-                            receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "path escapes project root"));
-                            continue;
-                        case SafeFileReadStatus.ProtectedFile:
-                            receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "protected sensitive file"));
-                            continue;
-                        case SafeFileReadStatus.Binary:
-                            receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "binary file"));
-                            continue;
-                        case SafeFileReadStatus.IoError:
-                            if (readResult.Error is not null) reader.ReportFailure(file, "read", readResult.Error);
-                            continue;
-                        default:
-                            continue;
-                    }
-
-                    if (readResult.PhysicalPath is not null && !seenPhysical.Add(readResult.PhysicalPath)) continue;
-
-                    var (frontmatter, body) = parseFrontmatter(readResult.Text ?? string.Empty);
-                    if (frontmatter.TryGetValue("excludeAgent", out var excluded) &&
-                        excluded.Contains("coding-agent", StringComparison.OrdinalIgnoreCase))
-                    {
-                        receipts.Add(new(displayPathFormatter(file), "rule", "skipped", "excludeAgent: coding-agent"));
+                switch (readResult.Status)
+                {
+                    case SafeFileReadStatus.Ok:
+                        break;
+                    case SafeFileReadStatus.TooLarge:
+                        receipts.Add(new(displayPathFormatter(file), "rule", "skipped", $"exceeds {MaximumRuleFileBytes} byte limit"));
                         continue;
-                    }
+                    case SafeFileReadStatus.OutsideRoot:
+                        receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "path escapes project root"));
+                        continue;
+                    case SafeFileReadStatus.ProtectedFile:
+                        receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "protected sensitive file"));
+                        continue;
+                    case SafeFileReadStatus.Binary:
+                        receipts.Add(new(displayPathFormatter(file), "rule", "blocked", "binary file"));
+                        continue;
+                    case SafeFileReadStatus.IoError:
+                        if (readResult.Error is not null) reader.ReportFailure(file, "read", readResult.Error);
+                        continue;
+                    default:
+                        continue;
+                }
 
-                    var rawPatterns = ExtractRulePatterns(frontmatter);
-                    if (rawPatterns is not null)
+                if (readResult.PhysicalPath is not null && !seenPhysical.Add(readResult.PhysicalPath)) continue;
+
+                var (frontmatter, body) = parseFrontmatter(readResult.Text ?? string.Empty);
+                if (frontmatter.TryGetValue("excludeAgent", out var excluded) &&
+                    excluded.Contains("coding-agent", StringComparison.OrdinalIgnoreCase))
+                {
+                    receipts.Add(new(displayPathFormatter(file), "rule", "skipped", "excludeAgent: coding-agent"));
+                    continue;
+                }
+
+                var rawPatterns = ExtractRulePatterns(frontmatter);
+                if (rawPatterns is not null)
+                {
+                    if (scoped.Count >= MaximumRules) continue;
+                    if (rawPatterns.Length is > 0 and <= 400 && !rawPatterns.Any(char.IsControl) && !rawPatterns.Contains('`'))
                     {
-                        if (scoped.Count >= MaximumRules) continue;
-                        if (rawPatterns.Length is > 0 and <= 400 && !rawPatterns.Any(char.IsControl) && !rawPatterns.Contains('`'))
-                        {
-                            scoped.Add(new(file, rawPatterns, label));
-                            receipts.Add(new(displayPathFormatter(file), "scoped_rule", "loaded", rawPatterns, Encoding.UTF8.GetByteCount(rawPatterns)));
-                        }
-                        else
-                        {
-                            receipts.Add(new(displayPathFormatter(file), "scoped_rule", "skipped", "invalid path glob pattern"));
-                        }
+                        scoped.Add(new(file, rawPatterns, label));
+                        receipts.Add(new(displayPathFormatter(file), "scoped_rule", source is null ? "loaded" : "injected",
+                            source is null ? rawPatterns : $"{source}: {rawPatterns}", Encoding.UTF8.GetByteCount(rawPatterns)));
                     }
-                    else if (allowEager)
+                    else
                     {
-                        if (eager.Count >= MaximumRules) continue;
-                        var trimmedBody = body.Trim();
-                        if (trimmedBody.Length > 0)
+                        receipts.Add(new(displayPathFormatter(file), "scoped_rule", "skipped", "invalid path glob pattern"));
+                    }
+                }
+                else if (allowEager)
+                {
+                    if (eager.Count >= MaximumRules) continue;
+                    var trimmedBody = body.Trim();
+                    if (trimmedBody.Length > 0)
+                    {
+                        eager.Add(new(file, trimmedBody)
                         {
-                            eager.Add(new(file, trimmedBody));
-                        }
+                            ClaudeSource = source,
+                            UserPhysicalPath = user is not null ? readResult.PhysicalPath : null,
+                        });
                     }
                 }
             }
@@ -752,61 +746,57 @@ public static class InstructionDocumentLoader
         string rootFolder,
         string physicalProjectRoot,
         string requiredSuffix,
-        int maxVisitedEntries,
-        int maxMatchedFiles,
-        AgentInstructionFileReader? reader,
+        AgentInstructionFileReader reader,
         Func<string, string> displayPathFormatter,
         List<InstructionSourceReceipt> receipts,
-        bool recordBlockedReceipts)
+        bool userRules,
+        string? userCodeAltaRoot)
     {
         var matched = new List<string>();
-        try
-        {
-            var rootInfo = new DirectoryInfo(rootFolder);
-            if (!rootInfo.Exists) return matched;
-            if (rootInfo.LinkTarget is not null || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
-                !TryResolvePhysical(rootFolder, out var physicalFolder) ||
-                !IsPathInside(physicalFolder, physicalProjectRoot))
-            {
-                if (recordBlockedReceipts)
-                {
-                    receipts.Add(new(displayPathFormatter(rootFolder), "rule", "blocked", "symlink escapes project root"));
-                }
-
-                return matched;
-            }
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
-        {
-            reader?.ReportFailure(rootFolder, "inspected", exception);
-            return matched;
-        }
-
+        var seenDirectories = new HashSet<string>(PathComparer);
         var stack = new Stack<string>();
         stack.Push(rootFolder);
         var visited = 0;
+        const int maxMatchedFiles = MaximumRules * 2;
 
-        while (stack.Count > 0 && visited < maxVisitedEntries && matched.Count < maxMatchedFiles)
+        while (stack.Count > 0 && visited < MaximumVisitedRuleEntries && matched.Count < maxMatchedFiles)
         {
             var current = stack.Pop();
             List<string> files;
             List<string> subdirs;
             try
             {
-                var budget = Math.Max(0, maxVisitedEntries - visited);
+                var info = new DirectoryInfo(current);
+                if (!TryResolvePhysical(current, out var physical) || IsNetworkOrDevicePath(physical) ||
+                    (!userRules && (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                        !IsPathInside(physical, physicalProjectRoot))))
+                {
+                    receipts.Add(new(displayPathFormatter(current), "rule", "blocked", "unsafe rule directory or symlink"));
+                    continue;
+                }
+
+                if (userRules && (SensitivePathPolicy.IsProtectedInstructionPath(current, userCodeAltaRoot) ||
+                                  SensitivePathPolicy.IsProtectedInstructionPath(physical, userCodeAltaRoot)))
+                {
+                    receipts.Add(new(displayPathFormatter(current), "rule", "blocked", "protected sensitive directory"));
+                    continue;
+                }
+
+                if (!seenDirectories.Add(physical)) continue;
+                var budget = MaximumVisitedRuleEntries - visited;
                 files = Directory.EnumerateFiles(current).Take(budget).ToList();
                 subdirs = Directory.EnumerateDirectories(current).Take(budget).ToList();
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
             {
-                reader?.ReportFailure(current, "inspected", exception);
+                reader.ReportFailure(current, "inspected", exception);
                 continue;
             }
 
             files.Sort(StringComparer.OrdinalIgnoreCase);
             foreach (var file in files)
             {
-                if (++visited > maxVisitedEntries || matched.Count >= maxMatchedFiles) break;
+                if (++visited > MaximumVisitedRuleEntries || matched.Count >= maxMatchedFiles) break;
                 if (file.EndsWith(requiredSuffix, StringComparison.OrdinalIgnoreCase))
                 {
                     matched.Add(file);
@@ -817,67 +807,14 @@ public static class InstructionDocumentLoader
             subdirs.Sort(StringComparer.OrdinalIgnoreCase);
             for (var i = subdirs.Count - 1; i >= 0; i--)
             {
-                if (visited >= maxVisitedEntries) break;
-                var dir = subdirs[i];
+                if (visited >= MaximumVisitedRuleEntries) break;
                 visited++;
-                try
-                {
-                    var dirInfo = new DirectoryInfo(dir);
-                    if (dirInfo.LinkTarget is not null || dirInfo.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                    {
-                        if (recordBlockedReceipts)
-                        {
-                            receipts.Add(new(displayPathFormatter(dir), "rule", "blocked", "symlinked rule directory rejected"));
-                        }
-
-                        continue;
-                    }
-
-                    if (!TryResolvePhysical(dir, out var physDir) || !IsPathInside(physDir, physicalProjectRoot))
-                    {
-                        if (recordBlockedReceipts)
-                        {
-                            receipts.Add(new(displayPathFormatter(dir), "rule", "blocked", "rule directory escapes project root"));
-                        }
-
-                        continue;
-                    }
-
-                    stack.Push(dir);
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
-                {
-                    reader?.ReportFailure(dir, "inspected", exception);
-                }
+                stack.Push(subdirs[i]);
             }
         }
 
         matched.Sort(StringComparer.OrdinalIgnoreCase);
         return matched;
-    }
-
-    private static void RecordDelegatedClaudeRules(
-        string root,
-        string physicalRoot,
-        Func<string, string> displayPathFormatter,
-        List<InstructionSourceReceipt> receipts)
-    {
-        var folder = Path.Combine(root, ".claude", "rules");
-        if (!Directory.Exists(folder)) return;
-        var files = EnumerateSafeFilesBounded(
-            folder,
-            physicalRoot,
-            ".md",
-            MaximumVisitedRuleEntries,
-            MaximumRules,
-            reader: null,
-            displayPathFormatter,
-            receipts,
-            recordBlockedReceipts: false);
-        foreach (var file in files)
-        {
-            receipts.Add(new(displayPathFormatter(file), "rule", "delegated", "native Claude Code loader"));
-        }
     }
 
     private static string ExpandRecursive(
@@ -1219,18 +1156,23 @@ public static class InstructionDocumentLoader
         var roots = new List<string>();
         if (policy.OtherTools is { } tools)
         {
-            Exclude(tools.Claude, ".claude");
+            Exclude(tools.Claude, ".claude", policy.ClaudeAccountFolder);
             Exclude(tools.Copilot, ".copilot");
         }
 
         return roots;
 
-        void Exclude(OtherToolFolder tool, string name)
+        void Exclude(OtherToolFolder tool, string name, string? account = null)
         {
             if (policy.UserProfileRoot is not { } home) return;
             if (tool.InstructionsRoot is null || !tool.IsDefaultFolder)
             {
-                if (TryResolvePhysical(Path.Combine(home, name), out var old)) roots.Add(old);
+                // Moving discovery does not retire the default folder if it still serves the active account.
+                if (TryResolvePhysical(Path.Combine(home, name), out var old) &&
+                    !(account is not null && TryResolvePhysical(account, out var active) && PathComparer.Equals(old, active)))
+                {
+                    roots.Add(old);
+                }
             }
 
             if (!tool.Instructions && tool.Error is null && tool.Folder is { } folder && TryResolvePhysical(folder, out var disabled)) roots.Add(disabled);
@@ -1247,6 +1189,7 @@ public static class InstructionDocumentLoader
 
         if (policy.ReadsUserHome && !string.IsNullOrWhiteSpace(policy.UserProfileRoot))
         {
+            if (policy.ClaudeAccountFolder is { } account && TryResolvePhysical(account, out var active)) roots.Add(active);
             var tools = policy.OtherTools ?? OtherToolFolders.Resolve(policy.UserProfileRoot);
             if (tools.Claude.InstructionsRoot is { } first && TryResolvePhysical(first, out var claude)) roots.Add(claude);
             if (tools.Copilot.InstructionsRoot is { } second && TryResolvePhysical(second, out var copilot)) roots.Add(copilot);
