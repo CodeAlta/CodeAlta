@@ -70,6 +70,12 @@ public sealed partial class ArtifactBrowserServer : IAsyncDisposable
     /// <returns><see langword="true"/> when it is shown.</returns>
     public static bool Shows(bool ofProject, bool scratch) => ofProject || scratch;
 
+    /// <summary>
+    /// Whether a session may show a preview in a browser outside its sandbox. Even a static page
+    /// can open a WebRTC connection. An older machine that does not report its sandbox is not safe.
+    /// </summary>
+    public static bool ShowsSession(bool? sandboxed) => sandboxed is false;
+
     /// <summary>What a person is told of a copy that is not shown in a web browser.</summary>
     public const string FromOutside = "This copy of the artifact came from outside your projects: it is not given to a web browser, which is not known to keep its page apart as the window of CodeAlta does. Show it in the window, or copy it into a project first (`alta artifact remix`).";
 

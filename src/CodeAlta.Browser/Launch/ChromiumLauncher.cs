@@ -92,7 +92,11 @@ internal static class ChromiumLauncher
             while (DateTime.UtcNow < deadline)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (ReadPortFile(portFile) is { } endpoint) return new ChromiumLaunch(process, endpoint);
+                if (ReadPortFile(portFile) is { } endpoint)
+                {
+                    options.ReservePort?.Invoke(endpoint.Port, process.Exited);
+                    return new ChromiumLaunch(process, endpoint);
+                }
                 if (process.HasExited)
                 {
                     if (OperatingSystem.IsLinux() && MissingLibrary(process.Output()) is { } library)

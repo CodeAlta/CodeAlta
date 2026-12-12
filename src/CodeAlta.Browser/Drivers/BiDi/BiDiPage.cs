@@ -525,7 +525,7 @@ internal sealed class BiDiPage : IBrowserPage
             {
                 var wrapped = "async function (...args) { const fn = (\n" + source + "\n); const value = await fn(...args); " +
                     "if (value === undefined) return '" + Undefined + "'; const json = JSON.stringify(value); return json === undefined ? '" + Undefined + "' : json; }";
-                var call = new CallFunctionCommandParameters(wrapped, new ContextTarget(frame.Key), awaitPromise: true) { UserActivation = true };
+                var call = new CallFunctionCommandParameters(wrapped, new ContextTarget(frame.Key), awaitPromise: true) { UserActivation = !_owner.Options.Sandboxed };
                 foreach (var (argumentFrame, uid) in arguments) call.Arguments.Add(await ElementAsync(argumentFrame, uid, BrowserAgent.ElementFunction, cancellationToken).ConfigureAwait(false));
                 result = await Driver.Script.CallFunctionAsync(call).WaitAsync(cancellationToken).ConfigureAwait(false);
                 if (result is EvaluateResultException failure) throw new BrowserToolException("script-error", ExceptionText(failure.ExceptionDetails));
@@ -533,7 +533,7 @@ internal sealed class BiDiPage : IBrowserPage
                 return text == Undefined ? null : text;
             }
 
-            result = await Driver.Script.EvaluateAsync(new EvaluateCommandParameters(source, new ContextTarget(frame.Key), awaitPromise: true) { ResultOwnership = ResultOwnership.Root, UserActivation = true })
+            result = await Driver.Script.EvaluateAsync(new EvaluateCommandParameters(source, new ContextTarget(frame.Key), awaitPromise: true) { ResultOwnership = ResultOwnership.Root, UserActivation = !_owner.Options.Sandboxed })
                 .WaitAsync(cancellationToken).ConfigureAwait(false);
             if (result is EvaluateResultException error) throw new BrowserToolException("script-error", ExceptionText(error.ExceptionDetails));
             return await ToJsonAsync(frame, ((EvaluateResultSuccess)result).Result, cancellationToken).ConfigureAwait(false);

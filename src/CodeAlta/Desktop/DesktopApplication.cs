@@ -875,7 +875,8 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
                 // Nor the page of the phones: a session that reached it could sign in as a phone and answer its own requests.
                 ReservedLocalPorts = () =>
                 {
-                    IReadOnlyCollection<int> ports = state.Mcp?.ListeningPort is { } listening ? [listening] : [];
+                    IReadOnlyCollection<int> ports = state.Mcp?.ListeningPort is { } listening
+                        ? [listening, .. state.BrowserHost.DebuggingPorts] : state.BrowserHost.DebuggingPorts;
                     return _hostCreation is { IsCompletedSuccessfully: true } created
                         && created.Result.PluginRuntime.ActivePlugins.Select(static plugin => plugin.Instance).OfType<CodeAlta.Plugin.Mobile.IMobileHostControl>().FirstOrDefault()?.ListeningPort is { } phones
                         ? [phones, .. ports] : ports;
@@ -1479,7 +1480,7 @@ internal sealed class DesktopApplication(DesktopLaunchOptions options, DesktopLo
         var mcpPort = Mcp.DesktopMcpEndpoint.For(options).Port;
         // The port it listens on is read at each check: it is another one when the one asked for was taken, and
         // after a restart of the server.
-        browserHost.ReservedPorts = () => DesktopBrowser.ReservedPorts(mcpPort, state.Mcp?.ListeningPort, state.McpPorts.Current());
+        browserHost.ReservedPorts = () => DesktopBrowser.ReservedPorts(mcpPort, state.Mcp?.ListeningPort, [.. state.McpPorts.Current(), .. browserHost.DebuggingPorts]);
         // The UI tools and the browser tools have the same names: a session has one set or the other.
         browserHost.Activated = sessionId => uiSessions.Set(sessionId, active: false);
         uiSessions.Activated = browserHost.ReleaseTools;

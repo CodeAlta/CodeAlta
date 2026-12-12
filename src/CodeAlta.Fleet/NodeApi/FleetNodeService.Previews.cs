@@ -49,7 +49,11 @@ public sealed record FleetPreviewInfo(string Id, string SessionId, string Title,
 
 /// <summary>What a session showed, the last first.</summary>
 /// <param name="Previews">The previews.</param>
-public sealed record FleetPreviewList(IReadOnlyList<FleetPreviewInfo> Previews);
+public sealed record FleetPreviewList(IReadOnlyList<FleetPreviewInfo> Previews)
+{
+    /// <summary>Gets whether the session runs in a sandbox; absent on machines that did not check.</summary>
+    public bool? Sandboxed { get; init; }
+}
 
 /// <summary>Asks for a file of the page of a preview.</summary>
 /// <param name="RequestId">Its id, chosen by the caller.</param>
@@ -141,10 +145,12 @@ public sealed partial class FleetNodeService
     {
         var sessionId = (await RequireViewedSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false)).SessionId;
         if (!await MaySeeAsync(call, sessionId, cancellationToken).ConfigureAwait(false)) throw SessionNotFound(sessionId);
+        var sandbox = await _host.RuntimeService.GetSessionSandboxAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (!ArtifactBrowserServer.ShowsSession(sandbox.IsSandboxed)) return new([]) { Sandboxed = true };
         return new([.. _host.Previews.Of(sessionId).Select(static preview => preview.WebApp is { } app
             ? new FleetPreviewInfo(preview.Id, preview.SessionId, preview.Title, "web", preview.ShownAt, app.Entry, app.Origin)
             : new FleetPreviewInfo(preview.Id, preview.SessionId, preview.Title, preview.Document is null ? "artifact" : "document", preview.ShownAt,
-                preview.IsStillThere() ? ArtifactBrowserPages.Entry(preview.Folder, preview.Document)?.Path : null))]);
+                preview.IsStillThere() ? ArtifactBrowserPages.Entry(preview.Folder, preview.Document)?.Path : null))]) { Sandboxed = false };
     }
 
     private async Task<FleetPreviewHttpResponse> PreviewHttpAsync(FleetNodeCall call, FleetPreviewHttpRequest parameters, CancellationToken cancellationToken)

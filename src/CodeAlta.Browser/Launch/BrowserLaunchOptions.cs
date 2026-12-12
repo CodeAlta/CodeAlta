@@ -6,6 +6,9 @@ namespace CodeAlta.Browser.Launch;
 /// <summary>How to start a browser for CodeAlta.</summary>
 internal sealed record BrowserLaunchOptions
 {
+    /// <summary>Reserves the debugging endpoint until the browser exits.</summary>
+    public Action<int, Task>? ReservePort { get; init; }
+
     /// <summary>Gets the program.</summary>
     public required string Executable { get; init; }
 

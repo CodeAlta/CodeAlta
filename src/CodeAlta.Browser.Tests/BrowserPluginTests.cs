@@ -5,6 +5,9 @@ using CodeAlta.Agent;
 using CodeAlta.Browser.Annotations;
 using CodeAlta.Browser.Discovery;
 using CodeAlta.Browser.Drivers;
+using CodeAlta.Browser.Drivers.BiDi;
+using CodeAlta.Browser.Launch;
+using CodeAlta.Browser.Tools;
 using CodeAlta.Plugin.Browser;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.CommandLine;
@@ -85,6 +88,62 @@ public sealed class BrowserPluginTests
         Assert.IsNull(await session.CheckAsync(new Uri("http://127.0.0.1:2584/"), BrowserRequestKind.Page, true, CancellationToken.None));
         StringAssert.Contains(await session.CheckAsync(new Uri("ftp://example.com/"), BrowserRequestKind.Page, true, CancellationToken.None), "not loaded");
         Assert.IsNull(await session.CheckAsync(new Uri("https://example.com/"), BrowserRequestKind.Page, true, CancellationToken.None), "the isolated profile asks about no site");
+    }
+
+    [TestMethod]
+    public async Task BrowserPagePolicy_OnlyAllowsTheTwoEmptyInternalDocuments()
+    {
+        using var folder = new TempFolder();
+        await using var agent = Session(Host(folder), BrowserProfileKind.Isolated, new BrowserSettings());
+        await using var session = new BrowserSession(new BrowserSessionOptions
+        {
+            OpenContext = _ => throw new InvalidOperationException(),
+            Files = agent.FilesAsync,
+        });
+        foreach (var address in new[] { "about:blank", "about:srcdoc" })
+        {
+            var url = new Uri(address);
+            Assert.IsNull(await agent.CheckAsync(url, BrowserRequestKind.Page, true, default));
+            await session.CheckNavigationAsync(url, default);
+        }
+        foreach (var address in new[] { "about:config", "about:networking", "about:blank?other", "chrome://settings" })
+        {
+            var url = new Uri(address);
+            Assert.IsNotNull(await agent.CheckAsync(url, BrowserRequestKind.Page, true, default));
+            await Assert.ThrowsExactlyAsync<BrowserToolException>(() => session.CheckNavigationAsync(url, default));
+        }
+    }
+
+    [TestMethod]
+    public void SandboxedKeys_RefusePasteIncludingModifierAliasesAndEmbeddedChords()
+    {
+        foreach (var key in new[] { "Control+v", "Meta+V", "Control+Shift+KeyV", "Shift+Insert", "Control+V+Enter" })
+        {
+            Assert.ThrowsExactly<BrowserToolException>(() => BrowserKeys.ParseCombination(key, sandboxed: true), key);
+            BrowserKeys.ParseCombination(key);
+        }
+        BrowserKeys.ParseCombination("Control+A", sandboxed: true);
+        BrowserKeys.ParseCombination("V", sandboxed: true);
+    }
+
+    [TestMethod]
+    public void FirefoxSandbox_RequiresAnIsolatedProxyAndDownloadDenial()
+    {
+        var options = new BrowserContextOptions { Sandboxed = true, Proxy = "127.0.0.1:8000" };
+        BiDiBrowserConnection.RequireSandboxSupport(149, options);
+        foreach (var old in new[] { 0, 148 })
+            Assert.ThrowsExactly<BrowserLaunchException>(() => BiDiBrowserConnection.RequireSandboxSupport(old, options));
+        foreach (var invalid in new[] { options with { Proxy = null }, options with { Isolated = false }, options with { DownloadDirectory = "outside" } })
+            Assert.ThrowsExactly<BrowserLaunchException>(() => BiDiBrowserConnection.RequireSandboxSupport(149, invalid));
+        BiDiBrowserConnection.RequireSandboxSupport(148, options with { Sandboxed = false });
+
+        using var folder = new TempFolder();
+        var launch = new BrowserLaunchOptions { Executable = "firefox", ProfileDirectory = folder.Path };
+        var userJs = FirefoxLauncher.UserJs(launch);
+        StringAssert.Contains(userJs, "user_pref(\"browser.download.folderList\", 2);");
+        StringAssert.Contains(userJs, "user_pref(\"browser.download.useDownloadDir\", true);");
+        StringAssert.Contains(userJs, $"user_pref(\"browser.download.dir\", {JsonSerializer.Serialize(Path.Combine(folder.Path, "downloads"))});");
+        Assert.IsFalse(FirefoxLauncher.UserJs(launch with { Temporary = false }).Contains("browser.download.dir", StringComparison.Ordinal));
     }
 
     [TestMethod]
@@ -485,6 +544,7 @@ public sealed class BrowserPluginTests
     {
         BrowserSandbox Sandbox(string fingerprint, string folder = "C:/work") => new("strict", [folder], [folder], null) { Fingerprint = fingerprint };
         Assert.IsTrue(BrowserSandbox.SameReach(null, null));
+        Assert.IsFalse(BrowserSandbox.SameReach(Sandbox("a"), Sandbox("a") with { LocalPorts = [8080] }));
         Assert.IsTrue(BrowserSandbox.SameReach(Sandbox("a"), Sandbox("a")));
         Assert.IsFalse(BrowserSandbox.SameReach(Sandbox("a"), Sandbox("b")), "the same profile with other hosts or ports");
         Assert.IsFalse(BrowserSandbox.SameReach(Sandbox("a"), Sandbox("a", "C:/other")), "the same profile with other folders");
@@ -621,12 +681,12 @@ public sealed class BrowserPluginTests
         using var folder = new TempFolder();
         await using var allowed = await TestSite.StartAsync();
         await using var other = await TestSite.StartAsync();
-        var host = Host(folder);
+        var host = new BrowserPluginHost(folder.Path) { HasUser = true, StartTimeout = BrowserStart };
         var work = Directory.CreateDirectory(Path.Combine(folder.Path, "work")).FullName;
         await File.WriteAllTextAsync(Path.Combine(work, "page.html"), "<title>Inside</title><p>inside</p>");
         await File.WriteAllTextAsync(Path.Combine(folder.Path, "outside.html"), "<title>Outside</title>");
         host.WorkFolder = (_, _) => ValueTask.FromResult<string?>(work);
-        host.ReservedPorts = static () => [2583];
+        host.ReservedPorts = () => [2583, .. host.DebuggingPorts];
         var proxies = 0;
         // The profile of the strict sandbox: no network, but the local port of the session's own server.
         host.Sandbox = (_, _) => ValueTask.FromResult<BrowserSandbox?>(new BrowserSandbox("strict", [work], [work], _ =>
@@ -645,6 +705,24 @@ public sealed class BrowserPluginTests
         Assert.IsTrue(own.Success, own.Error);
         StringAssert.Contains(Text(own), "Sign in · Demo", "the local port of the profile is reached");
         Assert.AreEqual(1, proxies);
+        var target = plugin.SessionOf("s1")!.Target;
+        Assert.IsTrue(target.Headless);
+        Assert.IsTrue(target.Sandboxed);
+        Assert.AreNotEqual(target.Key, (target with { Sandboxed = false }).Key);
+        var debugging = host.DebuggingPorts.Single();
+        Assert.IsTrue(debugging > 0);
+        var debuggerPage = await CallAsync(tools, "s1", "navigate_page", $$"""{"type":"url","url":"http://127.0.0.1:{{debugging}}/"}""");
+        Assert.IsFalse(debuggerPage.Success);
+        StringAssert.Contains(debuggerPage.Error, "port of CodeAlta");
+        var activation = await CallAsync(tools, "s1", "evaluate_script", """{"function":"() => 'activation=' + navigator.userActivation.isActive"}""");
+        Assert.IsTrue(activation.Success, activation.Error);
+        StringAssert.Contains(Text(activation), "activation=false");
+        var paste = await CallAsync(tools, "s1", "press_key", """{"key":"Control+v"}""");
+        Assert.IsFalse(paste.Success);
+        StringAssert.Contains(paste.Error, "clipboard");
+        var submit = await CallAsync(tools, "s1", "type_text", """{"text":"x","submitKey":"Shift+Insert"}""");
+        Assert.IsFalse(submit.Success);
+        StringAssert.Contains(submit.Error, "clipboard");
 
         var refused = await CallAsync(tools, "s1", "navigate_page", $$"""{"type":"url","url":"{{other.Origin}}/form"}""");
         Assert.IsFalse(Text(refused).Contains("Sign in · Demo", StringComparison.Ordinal), "another local port is not reached: " + Text(refused));
@@ -665,6 +743,7 @@ public sealed class BrowserPluginTests
         Assert.IsFalse(changed.Success);
         StringAssert.Contains(changed.Error, "sandbox of this session changed");
         Assert.IsFalse(plugin.IsActive("s1"));
+        Assert.AreEqual(0, host.DebuggingPorts.Count);
     }
 
     [TestMethod]
@@ -736,12 +815,11 @@ public sealed class BrowserPluginTests
         var session = plugin.SessionOf("s1")!;
         var tools = plugin.CreateTools(session);
         Assert.IsTrue(tools.Any(static tool => tool.Spec.Name == "view_annotation"));
-        var snapshot = Text(await CallAsync(tools, "s1", "take_snapshot", "{}"));
-        var button = BrowserToolTesting.Uid(snapshot, "button \"Start recording\"");
-        Assert.IsTrue((await CallAsync(tools, "s1", "click", $$"""{"uid":"{{button}}"}""")).Success);
-        await BrowserWait.EditorAsync((await session.SelectedPageAsync(CancellationToken.None))!);
-        Assert.IsTrue((await CallAsync(tools, "s1", "type_text", """{"text":"Make it bigger"}""")).Success);
-        Assert.IsTrue((await CallAsync(tools, "s1", "press_key", """{"key":"Control+Enter"}""")).Success);
+        var tab = (await session.SelectedPageAsync(default))!;
+        await UserClickAsync(tab, "#record");
+        await BrowserWait.EditorAsync(tab);
+        await tab.InsertTextAsync("Make it bigger", default);
+        await UserKeyAsync(tab, "Control+Enter");
         var annotations = session.Annotations!;
         var deadline = DateTime.UtcNow + TestTime.Seconds(20);
         while ((annotations.Pending.Count == 0 || annotations.Pending[0].Sources.Count == 0) && DateTime.UtcNow < deadline) await Task.Delay(100);
@@ -757,9 +835,11 @@ public sealed class BrowserPluginTests
         var numbers = size[(size.IndexOf('[') + 1)..size.IndexOf(']')].Split(',').Select(static text => double.Parse(text, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         var themeButton = $$"""{"x":{{numbers[0] - 34}},"y":{{numbers[1] - 30}}}""";
         Assert.AreEqual("dark", plugin.Settings.ToolbarTheme);
+        Assert.IsTrue((await CallAsync(tools, "s1", "click_at", themeButton)).Success);
+        Assert.AreEqual("dark", plugin.Settings.ToolbarTheme, "an agent cannot press a toolbar button");
         foreach (var expected in new[] { "light", "dark" })
         {
-            Assert.IsTrue((await CallAsync(tools, "s1", "click_at", themeButton)).Success);
+            await tab.ClickAsync(BrowserPoint.OfPage(tab.MainFrame, numbers[0] - 34, numbers[1] - 30), 1, default);
             for (var wait = DateTime.UtcNow + TestTime.Seconds(10); plugin.Settings.ToolbarTheme != expected && DateTime.UtcNow < wait;) await Task.Delay(100);
             Assert.AreEqual(expected, plugin.Settings.ToolbarTheme, "the toolbar keeps the look the user chose");
         }
@@ -768,7 +848,6 @@ public sealed class BrowserPluginTests
 
         // The handle of the bar, its brand, moves it out of the way; CodeAlta keeps the place for the next pages.
         Assert.IsNull(plugin.Settings.ToolbarPosition);
-        var tab = (await session.SelectedPageAsync(CancellationToken.None))!;
         var barLeft = await BarLeftAsync(tools, numbers[1] - 31);
         Assert.IsTrue(barLeft > 0, "the bar is at the bottom right");
         await tab.DragAsync(BrowserPoint.OfPage(tab.MainFrame, barLeft + 20, numbers[1] - 31), BrowserPoint.OfPage(tab.MainFrame, barLeft + 20 - 200, numbers[1] - 31 - 100), CancellationToken.None);
@@ -798,10 +877,16 @@ public sealed class BrowserPluginTests
         // The switch of the Send popup of the toolbar turns them on, for every page and for the prompts written in CodeAlta:
         // from the button of the page, Tab reaches Annotate, the count and Send; Enter opens the popup, Tab its switch.
         Assert.IsTrue((await CallAsync(tools, "s1", "evaluate_script", """{"function":"() => { document.getElementById('record').focus(); return 'focused'; }"}""")).Success);
-        foreach (var key in new[] { "Tab", "Tab", "Tab", "Enter", "Tab", "Space" }) Assert.IsTrue((await CallAsync(tools, "s1", "press_key", $$"""{"key":"{{key}}"}""")).Success);
+        foreach (var key in new[] { "Tab", "Tab", "Tab", "Enter" }) await UserKeyAsync(tab, key);
+        await BrowserWait.EditorAsync(tab);
+        Assert.IsTrue((await CallAsync(tools, "s1", "type_text", """{"text":"not from the user","submitKey":"Control+Enter"}""")).Success);
+        await BrowserWait.ToolbarRootAsync(tab, "this.activeElement?.value === ''", default);
+        Assert.IsTrue(window.Sent.IsEmpty, "agent input cannot send a prompt");
+        await UserKeyAsync(tab, "Tab");
+        await UserKeyAsync(tab, "Space");
         for (var wait = DateTime.UtcNow + TestTime.Seconds(10); !plugin.Settings.AnnotationDetails && DateTime.UtcNow < wait;) await Task.Delay(100);
         Assert.IsTrue(plugin.Settings.AnnotationDetails, "the choice of the details is kept");
-        Assert.IsTrue((await CallAsync(tools, "s1", "press_key", """{"key":"Escape"}""")).Success);
+        await UserKeyAsync(tab, "Escape");
         Assert.AreEqual(1, annotations.Pending.Count, "the popup closed without sending");
 
         var prompt = await plugin.OnPromptSubmittingAsync(new PluginPromptSubmittingContext
@@ -862,11 +947,11 @@ public sealed class BrowserPluginTests
         Assert.AreEqual("No annotation waits: mark elements of the page first.", await annotations.SendAsync("Fix it"));
         var annotate = await RunAsync(plugin, folder, "s1", ["browser", "open", "docs/preview.html", "--annotate"]);
         Assert.IsTrue(annotate.Records[^1].GetProperty("annotating").GetBoolean(), annotate.Records[^1].ToString());
-        var save = BrowserToolTesting.Uid(Text(await CallAsync(tools, "s1", "take_snapshot", "{}")), "button \"Save the day\"");
-        Assert.IsTrue((await CallAsync(tools, "s1", "click", $$"""{"uid":"{{save}}"}""")).Success);
-        await BrowserWait.EditorAsync((await session.SelectedPageAsync(CancellationToken.None))!);
-        Assert.IsTrue((await CallAsync(tools, "s1", "type_text", """{"text":"Say it louder"}""")).Success);
-        Assert.IsTrue((await CallAsync(tools, "s1", "press_key", """{"key":"Control+Enter"}""")).Success);
+        tab = (await session.SelectedPageAsync(default))!;
+        await UserClickAsync(tab, "#save");
+        await BrowserWait.EditorAsync(tab);
+        await tab.InsertTextAsync("Say it louder", default);
+        await UserKeyAsync(tab, "Control+Enter");
         for (var wait = DateTime.UtcNow + TestTime.Seconds(20); annotations.Pending.Count == 0 && DateTime.UtcNow < wait;) await Task.Delay(100);
         Assert.AreEqual(1, annotations.Pending.Count);
         Assert.AreEqual("The annotation was sent to the session.", await annotations.SendAsync("Fix it"));
@@ -884,6 +969,20 @@ public sealed class BrowserPluginTests
         var outside = await RunAsync(plugin, folder, "s1", ["browser", "open", System.IO.Path.Combine(folder.Path, "outside.html")]);
         Assert.AreNotEqual(0, outside.Exit);
         Assert.AreEqual("browser.outsideProject", outside.Records[^1].GetProperty("code").GetString());
+    }
+
+    // Drive the tab directly to simulate the user, not through the agent's muted input tools.
+    private static async Task UserClickAsync(IBrowserPage page, string selector)
+    {
+        var point = await page.EvaluateAsync($"() => {{ const r = document.querySelector('{selector}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }}", true, [], default);
+        var xy = JsonSerializer.Deserialize<double[]>(point!)!;
+        await page.ClickAsync(BrowserPoint.OfPage(page.MainFrame, xy[0], xy[1]), 1, default);
+    }
+
+    private static Task UserKeyAsync(IBrowserPage page, string combination)
+    {
+        var (key, modifiers) = BrowserKeys.ParseCombination(combination);
+        return BrowserTools.PressAsync(page, key, modifiers, default);
     }
 
     // The session recording a prompt of the user, as a turn or a prompt steered into one.
@@ -949,6 +1048,13 @@ public sealed class BrowserPluginTests
         await page.ReportAsync("""{"type":"annotation","id":"a1","note":"Rounder","elements":[{"tag":"button","id":"save","html":"<button id=\"save\">Save</button>"}],"area":{"x":0,"y":0,"width":80,"height":20}}""");
         for (var wait = DateTime.UtcNow + TestTime.Seconds(10); annotations.Pending.Count == 0 && DateTime.UtcNow < wait;) await Task.Delay(20);
         await annotations.Pending.Single().Ready;
+
+        await annotations.SetAgentInputAsync(true);
+        await page.ReportAsync("""{"type":"send","text":"Not a user"}""");
+        await page.ReportAsync("""{"type":"remove","id":"a1"}""");
+        await annotations.SetAgentInputAsync(false);
+        Assert.IsTrue(window.Sent.IsEmpty);
+        Assert.AreEqual(1, annotations.Pending.Count);
 
         // The disk is slow: the toolbar handles its next message, the Send, while the choice of the details is written.
         var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1137,14 +1243,14 @@ public sealed class BrowserPluginTests
         var box = Text(await CallAsync(tools, "s1", "evaluate_script", """{"function":"() => { const r = document.getElementById('c1').getBoundingClientRect(); return 'at=' + [r.left + r.width / 2, r.top + r.height / 2, r.left + 60, r.bottom + 60].join(',') + ';'; }"}"""));
         var start = box.IndexOf("at=", StringComparison.Ordinal) + 3;
         var at = box[start..box.IndexOf(';', start)].Split(',').Select(static text => double.Parse(text, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-        Assert.IsTrue((await CallAsync(tools, "s1", "click_at", $$"""{"x":{{at[0]}},"y":{{at[1]}}}""")).Success);
+        await tab.ClickAsync(BrowserPoint.OfPage(tab.MainFrame, at[0], at[1]), 1, default);
         await BrowserWait.EditorAsync(tab);
-        Assert.IsTrue((await CallAsync(tools, "s1", "type_text", """{"text":"Like this mockup"}""")).Success);
+        await tab.InsertTextAsync("Like this mockup", default);
         var png = BrowserAnnotationsTests.Png(8, 8, noise: false);
         var dropped = System.IO.Path.Combine(folder.Path, "mockup.png");
         await File.WriteAllBytesAsync(dropped, png);
         await BrowserAnnotationsTests.DropAsync(tab, at[2], at[3], [dropped], CancellationToken.None);
-        Assert.IsTrue((await CallAsync(tools, "s1", "press_key", """{"key":"Control+Enter"}""")).Success);
+        await UserKeyAsync(tab, "Control+Enter");
         var annotations = session.Annotations!;
         for (var wait = DateTime.UtcNow + TestTime.Seconds(20); (annotations.Pending.Count == 0 || annotations.Pending[0].Images.Count == 0 || annotations.Pending[0].Picture is null) && DateTime.UtcNow < wait;) await Task.Delay(100);
         var annotation = annotations.Pending.Single();
@@ -1265,11 +1371,10 @@ public sealed class BrowserPluginTests
         Assert.IsTrue((await CallAsync(tools, "s1", "navigate_page", $$"""{"type":"url","url":"{{other.Url("/styled")}}"}""")).Success);
         var tab = (await session.SelectedPageAsync(CancellationToken.None))!;
         Assert.IsTrue(await session.Annotations!.AnnotateAsync(tab, TestTime.Seconds(10), CancellationToken.None), "the toolbar of a page that is not of the project");
-        var button = BrowserToolTesting.Uid(Text(await CallAsync(tools, "s1", "take_snapshot", "{}")), "button \"Start recording\"");
-        Assert.IsTrue((await CallAsync(tools, "s1", "click", $$"""{"uid":"{{button}}"}""")).Success);
+        await UserClickAsync(tab, "#record");
         await BrowserWait.EditorAsync(tab);
-        Assert.IsTrue((await CallAsync(tools, "s1", "type_text", """{"text":"Like this, but blue"}""")).Success);
-        Assert.IsTrue((await CallAsync(tools, "s1", "press_key", """{"key":"Control+Enter"}""")).Success);
+        await tab.InsertTextAsync("Like this, but blue", default);
+        await UserKeyAsync(tab, "Control+Enter");
         for (var wait = DateTime.UtcNow + TestTime.Seconds(20); session.Annotations.Pending.Count == 0 && DateTime.UtcNow < wait;) await Task.Delay(100);
         var annotation = session.Annotations.Pending.Single();
         Assert.IsNull(annotation.Project);

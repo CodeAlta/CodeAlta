@@ -88,6 +88,7 @@ public sealed class FleetNodePreviewsTests
         await using var fixture = await NodeFixture.StartAsync(token);
         var machine = await fixture.PairViewerAsync(token);
         await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
+        await File.WriteAllTextAsync(fixture.Node.Host.CatalogOptions.ConfigPath, "[sandbox]\nall_sessions = \"off\"\n", token);
         var created = await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Shows a page"), "create-preview", token);
         var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "codealta-node-preview-" + Guid.NewGuid().ToString("N"))).FullName;
         try
@@ -172,6 +173,14 @@ public sealed class FleetNodePreviewsTests
 
             Directory.Move(Path.Combine(root, "moved"), folder);
             using (var back = await client.SendPreviewRequestAsync(preview.Id, false, "home.html", View, null, token)) Assert.AreEqual(HttpStatusCode.OK, back.StatusCode);
+
+            // An id known before a sandbox was applied must not keep granting access to the page.
+            await File.WriteAllTextAsync(fixture.Node.Host.CatalogOptions.ConfigPath, "[sandbox]\nall_sessions = \"strict\"\n", token);
+            var blocked = await client.ListPreviewsAsync(created.SessionId, token);
+            Assert.AreEqual(true, blocked.Sandboxed);
+            Assert.AreEqual(0, blocked.Previews.Count);
+            var hidden = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendPreviewRequestAsync(preview.Id, false, "home.html", View, null, token));
+            Assert.AreEqual(FleetPreviewMethods.NotFound, hidden.Error.Code);
 
             // A session that is deleted shows nothing any more.
             fixture.Fleet.Service.TrustedDevices.SetPermissions(fixture.ViewerIdentity.DeviceId, DevicePermissions.View | DevicePermissions.Start | DevicePermissions.Preview);

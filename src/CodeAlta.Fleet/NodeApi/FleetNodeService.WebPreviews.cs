@@ -162,7 +162,7 @@ public sealed partial class FleetNodeService
             // A web app of a session the caller does not see is not shown to exist.
             if (_host.Previews.Find(parameters.PreviewId) is not { WebApp: { } app } preview
                 || (call.Device is { OwnSessionsOnly: true } member && !Principals.Owns(preview.SessionId, member.PersonId, member.OrganizationId))
-                || !await MaySeeAsync(call, preview.SessionId, cancellationToken).ConfigureAwait(false))
+                || !await MayStillPreviewAsync(call, preview.SessionId, cancellationToken).ConfigureAwait(false))
             {
                 throw new FleetException(FleetPreviewMethods.NotFound, null, "No session of this machine shows this web app any more: ask its session to start it and show it again.");
             }
@@ -305,7 +305,9 @@ public sealed partial class FleetNodeService
             return false;
         }
 
-        return await MaySeeAsync(call, sessionId, cancellationToken).ConfigureAwait(false);
+        if (!await MaySeeAsync(call, sessionId, cancellationToken).ConfigureAwait(false)) return false;
+        var sandbox = await _host.RuntimeService.GetSessionSandboxAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        return CodeAlta.Artifacts.ArtifactBrowserServer.ShowsSession(sandbox.IsSandboxed);
     }
 
     // The headers of the browser the app is given: well formed, bounded, and none of one connection, also those a

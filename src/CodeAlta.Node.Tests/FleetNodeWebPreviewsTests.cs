@@ -25,6 +25,7 @@ public sealed class FleetNodeWebPreviewsTests
         await using var fixture = await NodeFixture.StartAsync(token);
         var machine = await fixture.PairViewerAsync(token);
         await using var client = await FleetNodeClient.ConnectAsync(machine, fixture.ViewerIdentity, token);
+        await File.WriteAllTextAsync(fixture.Node.Host.CatalogOptions.ConfigPath, "[sandbox]\nall_sessions = \"off\"\n", token);
         var created = await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Runs a web app"), "create-web-preview", token);
         await using var app = TestWebApp.Start();
         // The server of this test is of no job: the test says what the system would, and the commands test the real answer.

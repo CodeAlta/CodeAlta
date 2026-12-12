@@ -311,6 +311,8 @@ internal enum BrowserRequestKind
 /// <summary>How the tabs of a session are opened in a browser.</summary>
 internal sealed record BrowserContextOptions
 {
+    public bool Sandboxed { get; init; }
+
     /// <summary>Gets whether the session gets a context of its own, with no cookie or storage of anyone else.</summary>
     public bool Isolated { get; init; } = true;
 

@@ -28,12 +28,12 @@ While a machine is offline, its sessions stay listed with what was last known of
 
 ### Open what a session showed
 
-A session of another machine cannot show you a page in a tab: its files are on that machine. What it shows with `alta artifact open`, an [artifact](../artifacts/readme.md) or a plain `.html` file of its project, is kept as the preview of the session, and you open it here:
+Only a session without a [sandbox](../sessions/sandbox.md) can show a preview. Both computers must support this check. A session of another machine cannot show you a page in a tab: its files are on that machine. What it shows with `alta artifact open`, an [artifact](../artifacts/readme.md) or a plain `.html` file of its project, is kept as the preview of the session, and you open it here:
 
 1. Ask the session to show what it made, for example "show me the mockups".
 2. In the menu of the session, click **Open preview**. What the session showed opens in your browser; when it showed several things, choose one in the list, the last one first. An artifact is listed by its title, a plain page by its path in the project.
 
-The page is read from the machine over the connection the session is driven on, direct or through your server. No port of the machine is opened, and nothing but what a session showed can be asked for. It looks as an artifact opened in a browser does: in a frame of its own, with its styles, scripts and pictures, and it reaches no network. An artifact is reviewed, commented and exported on the machine that has it.
+The page is read from the machine over the connection the session is driven on, direct or through your server. No port of the machine is opened, and nothing but what a session showed can be asked for. It opens in a frame of its own with its styles, scripts and pictures. Open only pages you trust: your browser may allow peer connections. An artifact is reviewed, commented and exported on the machine that has it.
 
 A preview lasts while the machine runs CodeAlta: after a restart, ask the session to show the page again. **Preview** is on for a computer once it is paired; the owner of the machine turns it off on the page of the machine (see [Manage a machine from CodeAlta Desktop](machines.md#manage-a-machine-from-codealta-desktop)).
 

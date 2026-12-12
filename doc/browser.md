@@ -75,7 +75,8 @@ at the next call; its choice stays until it gives the tools back.
   `<state root>/browser/downloads/<session>` (one folder per persistent profile, the user's own browser keeping its
   own, none for a sandboxed session), never opened;
   no raw CDP for the model; what a page shows is marked as data in every answer that carries it.
-- **A sandboxed session** browses in the isolated profile only. Its context goes through a `SandboxNetworkProxy` of the
+- **A sandboxed session** browses in the isolated profile only, in a process apart from unsandboxed sessions.
+  The host reserves the debugging endpoint while that browser runs. Its context goes through a `SandboxNetworkProxy` of the
   network of its profile (`proxyServer` of a Chromium context, the proxy of a BiDi user context), and its files keep to
   the folders of its policy, denied and protected paths included; it opens no `file:` page, which could show any file in a
   frame, a load no request gate sees. The browser process runs outside the container, as plugin tools do, so the tools follow the

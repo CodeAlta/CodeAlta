@@ -64,6 +64,13 @@ internal static partial class FirefoxLauncher
     {
         var builder = new StringBuilder("// Written by CodeAlta for automation.\n");
         foreach (var (name, value) in Preferences) builder.Append("user_pref(\"").Append(name).Append("\", ").Append(value).Append(");\n");
+        if (options.Temporary)
+        {
+            var downloads = Path.Combine(options.ProfileDirectory, "downloads");
+            builder.Append("user_pref(\"browser.download.folderList\", 2);\n");
+            builder.Append("user_pref(\"browser.download.useDownloadDir\", true);\n");
+            builder.Append("user_pref(\"browser.download.dir\", \"").Append(System.Text.Json.JsonEncodedText.Encode(downloads)).Append("\");\n");
+        }
         if (options.Proxy is { } proxy && proxy.LastIndexOf(':') is var colon and > 0)
         {
             var host = proxy[..colon];
@@ -132,6 +139,7 @@ internal static partial class FirefoxLauncher
     {
         ArgumentNullException.ThrowIfNull(options);
         Directory.CreateDirectory(options.ProfileDirectory);
+        if (writePreferences && options.Temporary) Directory.CreateDirectory(Path.Combine(options.ProfileDirectory, "downloads"));
         if (writePreferences) await File.WriteAllTextAsync(Path.Combine(options.ProfileDirectory, "user.js"), UserJs(options), cancellationToken).ConfigureAwait(false);
         const int port = 0;
         var announced = new TaskCompletionSource<Uri>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -151,6 +159,7 @@ internal static partial class FirefoxLauncher
                 if (announced.Task.IsCompletedSuccessfully)
                 {
                     var address = announced.Task.Result;
+                    options.ReservePort?.Invoke(address.Port, process.Exited);
                     return new FirefoxLaunch(process, new Uri(address, address.AbsolutePath.EndsWith("/session", StringComparison.Ordinal) ? string.Empty : "/session"));
                 }
 

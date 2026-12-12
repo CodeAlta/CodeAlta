@@ -207,7 +207,7 @@ internal static class BrowserTools
                 {
                     var state = await PageAsync(call);
                     var key = call.RequiredString("key");
-                    var (pressed, modifiers) = BrowserKeys.ParseCombination(key);
+                    var (pressed, modifiers) = call.Session.ParseKeys(key);
                     var outcome = await call.Session.ActAsync(state, async () =>
                     {
                         await PressAsync(state.Page, pressed, modifiers, call.CancellationToken);
@@ -224,7 +224,7 @@ internal static class BrowserTools
                     var state = await PageAsync(call);
                     var text = call.RequiredString("text");
                     var submitKey = call.OptionalString("submitKey");
-                    var submit = string.IsNullOrEmpty(submitKey) ? ((BrowserKey Key, IReadOnlyList<BrowserKey> Modifiers)?)null : BrowserKeys.ParseCombination(submitKey);
+                    var submit = string.IsNullOrEmpty(submitKey) ? ((BrowserKey Key, IReadOnlyList<BrowserKey> Modifiers)?)null : call.Session.ParseKeys(submitKey);
                     var outcome = await call.Session.ActAsync(state, async () =>
                     {
                         await TypeAsync(state.Page, text, call.CancellationToken);
@@ -915,7 +915,7 @@ internal static class BrowserTools
         }
     }
 
-    private static async Task PressAsync(IBrowserPage page, BrowserKey key, IReadOnlyList<BrowserKey> modifiers, CancellationToken cancellationToken)
+    internal static async Task PressAsync(IBrowserPage page, BrowserKey key, IReadOnlyList<BrowserKey> modifiers, CancellationToken cancellationToken)
     {
         var held = 0;
         try

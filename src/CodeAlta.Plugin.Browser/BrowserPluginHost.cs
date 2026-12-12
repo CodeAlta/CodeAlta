@@ -23,6 +23,9 @@ public sealed record BrowserSandbox(
     IReadOnlyList<string> WriteRoots,
     Func<CancellationToken, ValueTask<BrowserSandboxProxy>>? StartProxy)
 {
+    /// <summary>Gets the only loopback ports the profile allows.</summary>
+    public IReadOnlyList<int> LocalPorts { get; init; } = [];
+
     /// <summary>Gets the folders and files never read or written, also inside the roots.</summary>
     public IReadOnlyList<string> Denied { get; init; } = [];
 
@@ -39,7 +42,7 @@ public sealed record BrowserSandbox(
     public static bool SameReach(BrowserSandbox? before, BrowserSandbox? now)
         => before is null || now is null
             ? before is null && now is null
-            : before.Profile == now.Profile && before.Fingerprint == now.Fingerprint
+            : before.Profile == now.Profile && before.Fingerprint == now.Fingerprint && before.LocalPorts.SequenceEqual(now.LocalPorts)
               && before.ReadRoots.SequenceEqual(now.ReadRoots) && before.WriteRoots.SequenceEqual(now.WriteRoots)
               && before.Denied.SequenceEqual(now.Denied) && before.ReadOnly.SequenceEqual(now.ReadOnly);
 }
@@ -172,6 +175,18 @@ public sealed class BrowserPluginHost
     {
         get => Volatile.Read(ref _activated);
         set => Volatile.Write(ref _activated, value);
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Task, int> _debuggingPorts = new();
+
+    /// <summary>Gets the live CDP and BiDi endpoints of the browsers of this host.</summary>
+    public IReadOnlyList<int> DebuggingPorts => [.. _debuggingPorts.Where(static pair => !pair.Key.IsCompleted).Select(static pair => pair.Value)];
+
+    internal void ReservePort(int port, Task closed)
+    {
+        _debuggingPorts[closed] = port;
+        _ = closed.ContinueWith(task => _debuggingPorts.TryRemove(task, out _),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     /// <summary>

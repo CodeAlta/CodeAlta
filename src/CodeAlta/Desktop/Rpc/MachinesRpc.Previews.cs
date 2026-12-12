@@ -80,6 +80,7 @@ internal sealed partial class MachinesService
     private static async Task<FleetPreviewInfo[]> ShownAsync(RemoteSessionHost host, string sessionId, CancellationToken cancellationToken)
     {
         var shown = await host.ManageAsync((client, token) => client.ListPreviewsAsync(sessionId, token), changes: false, cancellationToken).ConfigureAwait(false);
+        if (!ArtifactBrowserServer.ShowsSession(shown.Sandboxed)) return [];
         return [.. (shown.Previews ?? []).Where(static preview => preview is { Id: { Length: > 0 and <= 64 }, Entry: { Length: > 0 and <= MaximumLinkLength },
             Title: { Length: > 0 and <= SessionPreviews.MaximumTitleLength }, Kind: "artifact" or "document" or WebKind } && (preview.Kind == WebKind ? IsWebApp(preview) : ArtifactPath.IsSafe(preview.Entry)))];
     }

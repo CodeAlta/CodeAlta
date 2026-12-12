@@ -121,6 +121,9 @@ public sealed class ArtifactBrowserIsolationTests
         // No browser is known to hold the `webrtc` directive of the policy: what the probe gets is written, not
         // asserted, and the rule that does not depend on it is. A copy from outside the projects never gets here.
         Assert.IsFalse(ArtifactBrowserServer.Shows(ofProject: false, scratch: false));
+        Assert.IsFalse(ArtifactBrowserServer.ShowsSession(true));
+        Assert.IsFalse(ArtifactBrowserServer.ShowsSession(null));
+        Assert.IsTrue(ArtifactBrowserServer.ShowsSession(false));
         var folder = Artifact("report", "http://127.0.0.1:9");
         await using var server = new ArtifactBrowserServer();
         await using var session = Host.NewSession();

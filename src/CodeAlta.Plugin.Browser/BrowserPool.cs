@@ -13,8 +13,10 @@ namespace CodeAlta.Plugin.Browser;
 /// <param name="Headless">Whether the browser runs without a window; the user's own browser always has its windows.</param>
 internal sealed record BrowserTarget(InstalledBrowser Browser, BrowserProfileSpec Profile, bool Headless)
 {
+    public bool Sandboxed { get; init; }
+
     /// <summary>The key of the browser process the sessions of this target share.</summary>
-    public string Key => $"{Browser.Id}|{Browser.ExecutablePath}|{Profile}|{(Profile.Kind == BrowserProfileKind.User ? false : Headless)}";
+    public string Key => $"{Browser.Id}|{Browser.ExecutablePath}|{Profile}|{Sandboxed}|{(Profile.Kind == BrowserProfileKind.User ? false : Headless)}";
 }
 
 /// <summary>
@@ -64,6 +66,8 @@ internal sealed class BrowserPool : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(options);
+        if (target.Sandboxed != options.Sandboxed)
+            throw new BrowserToolException("not-allowed", "A browser context cannot change the sandbox of its process.");
         Entry entry;
         Task<IBrowserConnection> connecting;
         lock (_gate)
@@ -143,7 +147,7 @@ internal sealed class BrowserPool : IAsyncDisposable
         var folder = temporary
             ? Path.Combine(TemporaryRoot, Guid.NewGuid().ToString("N")[..12])
             : PersistentFolder(target.Profile.Name ?? BrowserProfileSpec.DefaultName, target.Browser);
-        return new BrowserLaunchOptions { Executable = target.Browser.ExecutablePath, ProfileDirectory = folder, Temporary = temporary, Headless = target.Headless, StartTimeout = _host.StartTimeout };
+        return new BrowserLaunchOptions { Executable = target.Browser.ExecutablePath, ProfileDirectory = folder, Temporary = temporary, Headless = target.Headless, StartTimeout = _host.StartTimeout, ReservePort = _host.ReservePort };
     }
 
     /// <summary>Gets the folder of the temporary profiles, which the browsers delete when they end.</summary>
@@ -157,7 +161,7 @@ internal sealed class BrowserPool : IAsyncDisposable
 
     // Chrome and Edge 144+ write DevToolsActivePort in their user data folder once the user allowed remote debugging in
     // chrome://inspect/#remote-debugging; Chrome then asks the user to allow each new connection.
-    private static async Task<IBrowserConnection> AttachChromiumAsync(InstalledBrowser browser)
+    private async Task<IBrowserConnection> AttachChromiumAsync(InstalledBrowser browser)
     {
         var scheme = browser.Id.StartsWith("edge", StringComparison.Ordinal) ? "edge" : "chrome";
         var how = $"In {browser.Name}, open {scheme}://inspect/#remote-debugging and turn on remote debugging, then call the tool again.";
@@ -168,7 +172,9 @@ internal sealed class BrowserPool : IAsyncDisposable
 
         try
         {
-            return await CdpBrowserConnection.ConnectAsync(browser, endpoint, process: null, CancellationToken.None).WaitAsync(TimeSpan.FromMinutes(2)).ConfigureAwait(false);
+            var connection = await CdpBrowserConnection.ConnectAsync(browser, endpoint, process: null, CancellationToken.None).WaitAsync(TimeSpan.FromMinutes(2)).ConfigureAwait(false);
+            _host.ReservePort(endpoint.Port, connection.Connection.Closed);
+            return connection;
         }
         catch (Exception exception) when (exception is CodeAlta.Browser.Cdp.CdpException or System.Net.WebSockets.WebSocketException or IOException or TimeoutException)
         {
@@ -194,7 +200,7 @@ internal sealed class BrowserPool : IAsyncDisposable
 
         var launch = await FirefoxLauncher.LaunchAsync(new BrowserLaunchOptions
         {
-            Executable = browser.ExecutablePath, ProfileDirectory = profile.Directory, Temporary = false, StartTimeout = _host.StartTimeout,
+            Executable = browser.ExecutablePath, ProfileDirectory = profile.Directory, Temporary = false, StartTimeout = _host.StartTimeout, ReservePort = _host.ReservePort,
         }, writePreferences: false, CancellationToken.None).ConfigureAwait(false);
         try
         {

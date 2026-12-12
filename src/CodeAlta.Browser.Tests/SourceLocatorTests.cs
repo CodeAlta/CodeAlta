@@ -348,6 +348,12 @@ public sealed class SourceLocatorTests
         Assert.AreEqual(0, Volatile.Read(ref maps), "A redirection led to a port of CodeAlta.");
         Assert.IsFalse(refused.Any(static candidate => candidate.Kind == SourceKind.Created), string.Join("; ", refused));
 
+        var sandbox = SourceLocator.LoopbackFetch(client, NoReservedPorts, [site.Port]);
+        Assert.IsNull(await sandbox(new Uri(codeAlta.Origin + "/app.js.map"), default));
+        Assert.IsNull(await sandbox(new Uri(site.Origin + "/app.js.map"), default));
+        Assert.AreEqual(0, Volatile.Read(ref maps), "local_ports also applies to redirects");
+        Assert.IsNotNull(await sandbox(new Uri(site.Origin + "/app.js"), default));
+
         // A redirection to a port that is not CodeAlta's is followed.
         var allowed = await new SourceLocator(LoopbackFetch(client, NoReservedPorts), Folders()).LocateAsync(CreatedBy(site.Origin + "/app.js"), CancellationToken.None);
         Assert.AreEqual(1, Volatile.Read(ref maps));

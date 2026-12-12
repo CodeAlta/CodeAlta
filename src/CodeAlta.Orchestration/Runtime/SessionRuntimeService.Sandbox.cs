@@ -44,12 +44,16 @@ public sealed record SessionSandboxReach(string Profile, IReadOnlyList<string> R
     /// </summary>
     public IReadOnlyList<string> Protected { get; init; } = [];
 
+    // Live proxies see new debugging ports immediately. Including those ports in the fingerprint
+    // would deactivate the session on the first tool call after its own browser starts.
+    internal Func<IReadOnlySet<int>>? LiveReservedPorts { get; init; }
+
     /// <summary>
     /// Gets a text that changes whenever what the sandbox reaches changes (its profile, folders, network, hosts or ports):
     /// a program started with the reach of before is stopped when it differs.
     /// </summary>
     public string Fingerprint => string.Join('\u001f', [Profile, Network.ToString(), Hosts is null ? "*" : string.Join(',', Hosts),
-        string.Join(',', LocalPorts), string.Join(',', ReservedPorts.Order()), string.Join('|', Read), string.Join('|', Write), string.Join('|', Denied), string.Join('|', Protected)]);
+        string.Join(',', LocalPorts), LiveReservedPorts is null ? string.Join(',', ReservedPorts.Order()) : "live", string.Join('|', Read), string.Join('|', Write), string.Join('|', Denied), string.Join('|', Protected)]);
 
     /// <summary>
     /// Starts a proxy of the network of the profile on a free port of the loopback: the program goes through it only. It
@@ -58,7 +62,7 @@ public sealed record SessionSandboxReach(string Profile, IReadOnlyList<string> R
     /// <returns>The proxy, which its owner disposes.</returns>
     /// <exception cref="System.Net.Sockets.SocketException">No port could be listened on.</exception>
     public CodeAlta.Sandbox.Network.SandboxNetworkProxy StartProxy()
-        => CodeAlta.Sandbox.Network.SandboxNetworkProxy.Start(Hosts, LocalPorts, ReservedPorts, CodeAlta.Catalog.Network.NetworkProxy.ProcessUpstream);
+        => CodeAlta.Sandbox.Network.SandboxNetworkProxy.Start(Hosts, LocalPorts, LiveReservedPorts ?? (() => ReservedPorts), CodeAlta.Catalog.Network.NetworkProxy.ProcessUpstream);
 }
 
 public sealed partial class SessionRuntimeService

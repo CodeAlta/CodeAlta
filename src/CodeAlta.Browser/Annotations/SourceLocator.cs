@@ -105,7 +105,7 @@ internal sealed partial class SourceLocator
         _files = files;
     }
 
-    /// <summary>Creates the client <see cref="LoopbackFetch(HttpClient, Func{IReadOnlyList{int}})"/> takes: it follows no redirection itself and goes through no proxy.</summary>
+    /// <summary>Creates the client <see cref="LoopbackFetch(HttpClient, Func{IReadOnlyList{int}}, IReadOnlyList{int})"/> takes: it follows no redirection itself and goes through no proxy.</summary>
     public static HttpClient CreateClient() => new(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false }, disposeHandler: true);
 
     /// <summary>
@@ -114,16 +114,18 @@ internal sealed partial class SourceLocator
     /// </summary>
     /// <param name="client">A client that follows no redirection itself, as <see cref="CreateClient"/> makes it.</param>
     /// <param name="reservedPorts">The ports of the loopback that are never reached: those of CodeAlta itself.</param>
+    /// <param name="localPorts">The only ports of the sandbox, or null outside a sandbox.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    public static Func<Uri, CancellationToken, Task<string?>> LoopbackFetch(HttpClient client, Func<IReadOnlyList<int>> reservedPorts)
-        => LoopbackFetch(client, reservedPorts, FetchLimit);
+    public static Func<Uri, CancellationToken, Task<string?>> LoopbackFetch(HttpClient client, Func<IReadOnlyList<int>> reservedPorts, IReadOnlyList<int>? localPorts = null)
+        => LoopbackFetch(client, reservedPorts, FetchLimit, localPorts);
 
-    /// <summary>As <see cref="LoopbackFetch(HttpClient, Func{IReadOnlyList{int}})"/>, with the time an address is given to answer.</summary>
+    /// <summary>As <see cref="LoopbackFetch(HttpClient, Func{IReadOnlyList{int}}, IReadOnlyList{int})"/>, with the time an address is given to answer.</summary>
     /// <param name="client">A client that follows no redirection itself.</param>
     /// <param name="reservedPorts">The ports of the loopback that are never reached.</param>
+    /// <param name="localPorts">The only ports of the sandbox, or null outside a sandbox.</param>
     /// <param name="limit">How long an address, with its redirections, is given to answer.</param>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
-    internal static Func<Uri, CancellationToken, Task<string?>> LoopbackFetch(HttpClient client, Func<IReadOnlyList<int>> reservedPorts, TimeSpan limit)
+    internal static Func<Uri, CancellationToken, Task<string?>> LoopbackFetch(HttpClient client, Func<IReadOnlyList<int>> reservedPorts, TimeSpan limit, IReadOnlyList<int>? localPorts = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(reservedPorts);
@@ -138,7 +140,8 @@ internal sealed partial class SourceLocator
                 var current = uri;
                 for (var hop = 0; hop <= MaximumRedirections; hop++)
                 {
-                    if (current.Scheme is not ("http" or "https") || !current.IsLoopback || reservedPorts().Contains(current.Port)) return null;
+                    if (current.Scheme is not ("http" or "https") || !current.IsLoopback || reservedPorts().Contains(current.Port)
+                        || localPorts is not null && !localPorts.Contains(current.Port)) return null;
                     using var request = new HttpRequestMessage(HttpMethod.Get, current);
                     using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
                     // A client that followed a redirection itself answered for an address that was not checked.

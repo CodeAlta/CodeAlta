@@ -112,7 +112,7 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
                 },
             }, patience, cancellationToken).ConfigureAwait(false);
             var version = session.Capabilities.BrowserVersion;
-            var connection = new BiDiBrowserConnection(browser with { Version = string.IsNullOrEmpty(version) ? browser.Version : version }, driver, process);
+            var connection = new BiDiBrowserConnection(browser with { Version = version }, driver, process);
             connection.Observe();
             // Only the tabs that open and close are told for every tab: what a tab does is subscribed per tab.
             await driver.Session.SubscribeAsync(new SubscribeCommandParameters([driver.BrowsingContext.OnContextCreated.EventName, driver.BrowsingContext.OnContextDestroyed.EventName]),
@@ -195,10 +195,19 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
         Driver.Log.OnEntryAdded.EventName, Driver.Network.OnBeforeRequestSent.EventName, Driver.Network.OnResponseCompleted.EventName, Driver.Network.OnFetchError.EventName,
     ];
 
+    // Older Firefox can silently ignore an unknown proxy field on createUserContext.
+    internal static void RequireSandboxSupport(int majorVersion, BrowserContextOptions options)
+    {
+        if (options.Sandboxed && (!options.Isolated || string.IsNullOrWhiteSpace(options.Proxy) || options.DownloadDirectory is not null ||
+            majorVersion < 149))
+            throw new BrowserLaunchException("A sandboxed session requires Firefox 149 or later, an isolated proxy and downloads disabled.");
+    }
+
     /// <inheritdoc />
     public async Task<IBrowserContext> CreateContextAsync(BrowserContextOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
+        RequireSandboxSupport(Browser.MajorVersion, options);
         string userContext = "default";
         if (options.Isolated)
         {
@@ -208,6 +217,8 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
                 UnhandledPromptBehavior = new UserPromptHandler { Default = UserPromptHandlerType.Ignore },
             }).ConfigureAwait(false);
             userContext = created.UserContextId;
+            if (options.Sandboxed && (string.IsNullOrEmpty(userContext) || userContext == "default"))
+                throw new BrowserLaunchException("Firefox did not create an isolated user context.");
             try
             {
                 var download = new BrowserModule.SetDownloadBehaviorCommandParameters
@@ -216,6 +227,11 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
                 };
                 download.UserContexts.Add(userContext);
                 await Driver.Browser.SetDownloadBehaviorAsync(download).ConfigureAwait(false);
+            }
+            catch (WebDriverBiDiException) when (options.Sandboxed)
+            {
+                await Driver.Browser.RemoveUserContextAsync(new BrowserModule.RemoveUserContextCommandParameters(userContext)).ConfigureAwait(false);
+                throw;
             }
             catch (WebDriverBiDiException)
             {

@@ -31,7 +31,7 @@ internal static class BrowserKeys
 
     /// <summary>Splits a key combination such as <c>Control+Shift+R</c> into its key and the modifiers held with it.</summary>
     /// <exception cref="BrowserToolException">The combination is empty, repeats a key, or names an unknown key.</exception>
-    internal static (BrowserKey Key, IReadOnlyList<BrowserKey> Modifiers) ParseCombination(string combination)
+    internal static (BrowserKey Key, IReadOnlyList<BrowserKey> Modifiers) ParseCombination(string combination, bool sandboxed = false)
     {
         ArgumentNullException.ThrowIfNull(combination);
         var names = new List<string>();
@@ -57,6 +57,12 @@ internal static class BrowserKeys
         var resolved = names.ConvertAll(Resolve);
         var key = resolved[^1];
         var modifiers = resolved.GetRange(0, resolved.Count - 1);
+        // Every preceding key is dispatched too: don't accept a paste hidden in Control+V+Enter.
+        if (sandboxed && (modifiers.Exists(static modifier => !modifier.IsModifier)
+            || key.Code == "KeyV" && modifiers.Exists(static modifier => modifier.Key is "Control" or "Meta")
+            || key.Key == "Insert" && modifiers.Exists(static modifier => modifier.Key == "Shift")))
+            throw new BrowserToolException("not-allowed", "A sandboxed browser cannot paste from the host clipboard or hold non-modifier keys.");
+
         // Shift selects the upper symbol of a key, as on a keyboard.
         if (key.Text is { Length: 1 } text && char.IsAsciiLetterLower(text[0]) && modifiers.Exists(static modifier => modifier.Key == "Shift"))
         {

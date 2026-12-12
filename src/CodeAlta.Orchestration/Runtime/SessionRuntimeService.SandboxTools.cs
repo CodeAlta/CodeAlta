@@ -189,7 +189,7 @@ public sealed partial class SessionRuntimeService
         var name = sandbox.Profile?.Name ?? sandbox.Choice.Profile ?? "?";
         if (sandbox.Profile is not { } profile || !_entries.TryGetValue(sessionId, out var entry) || entry.IsTerminated)
         {
-            return new SessionSandboxReach(name, [], [], SandboxNetwork.Off, [], [], CurrentReservedPorts());
+            return new SessionSandboxReach(name, [], [], SandboxNetwork.Off, [], [], CurrentReservedPorts()) { LiveReservedPorts = CurrentReservedPorts };
         }
 
         var start = await SandboxStartOfAsync(sessionId, entry.ProviderKey, profile, entry.WorktreeDirectory ?? entry.WorkingDirectory, entry.ProjectRoots, environment: null,
@@ -198,6 +198,7 @@ public sealed partial class SessionRuntimeService
         return new SessionSandboxReach(policy.ProfileName, [.. policy.ReadWrite, .. profile.Read], policy.ReadWrite, policy.Network,
             policy.Network == SandboxNetwork.On ? null : policy.Hosts, policy.LocalPorts, CurrentReservedPorts())
         {
+            LiveReservedPorts = CurrentReservedPorts,
             Denied = policy.Denied,
             Protected = policy.Protected,
         };

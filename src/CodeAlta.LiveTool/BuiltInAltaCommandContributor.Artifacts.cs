@@ -209,7 +209,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             "The page of the artifact is shown in a frame of its own, which reaches nothing of what shows it. Showing an artifact trusts nothing of it: the code of a copy that came from outside does not run, and its page reaches no network.",
             "In the browser, CodeAlta serves the page from this computer only (`url` of the answer), for as long as it runs; the page keeps nothing from one visit to the next. A copy that came from outside the projects is not given to a browser (`artifact.fromOutside`): it is shown in the window.",
             .. window ? new[] { "A plain `.html` file of a project is shown in a tab the same way, read only: it is no artifact, has no review, and nothing of it is exported; its page reaches no network." } : [],
-            .. previews ? new[] { "What a session shows is also kept as a preview of the session (`preview` of the answer): a person who follows the session from another computer opens it there with **Open preview**, in the browser of that computer, served by this machine for as long as it runs. A copy that came from outside the projects is not kept." } : [],
+            .. previews ? new[] { "What a session shows is also kept as a preview of the session (`preview` of the answer): a person who follows the session from another computer opens it there with **Open preview**, in the browser of that computer, served by this machine for as long as it runs. A copy that came from outside the projects is not kept. Sandboxed sessions cannot show previews." } : [],
             .. previews ? new[] { "A web app is shown by its address on the loopback of this computer (`alta artifact open http://localhost:5173/`), as a preview of the session too: its server must be one a background job of this session runs (`alta job start`), and a sandboxed session shows none." } : [],
             "Example: `alta artifact open q4-metrics`."]);
         return command;
@@ -230,35 +230,10 @@ internal sealed partial class BuiltInAltaCommandContributor
         if (Uri.TryCreate(reference?.Trim(), UriKind.Absolute, out var webApp) && webApp.Scheme is "http" or "https")
             return await HandleWebAppOpenAsync(context, webApp, CommandPath).ConfigureAwait(false);
 
-        // A sandboxed session shows what is in the checkout it works in, or what it keeps apart, and only as the preview
-        // of the session: a tab of the window and a browser are driven outside its sandbox. What is elsewhere is to it
-        // what a reference that names nothing is: this command does not say what is there.
-        var sandbox = await AltaSandboxGate.OfCallerAsync(context).ConfigureAwait(false);
-        Func<string, bool>? canShow = null;
-        Func<string, bool>? canPublish = null;
-        if (sandbox is not null)
-        {
-            var reach = sandbox.Reach ?? (context.Services.Get<SessionRuntimeService>() is { } runtime
-                ? await runtime.GetSandboxReachAsync(context.Caller.SourceSessionId!, context.CancellationToken).ConfigureAwait(false) : null);
-            if (context.Services.Get<SessionPreviews>() is null || reach is null)
-                return PermissionDenied(context, "sandbox.refused", AltaSandboxGate.Refusal(sandbox, "show an artifact in the window or in a browser of this computer"));
-            // A preview serves a folder, not just its entry. Never publish a tree containing a denied file.
-            var readable = reach.Read.Where(Path.IsPathFullyQualified).Select(PhysicalPath.Canonical).ToArray();
-            var denied = reach.Denied.Select(PhysicalPath.Canonical).ToArray();
-            var owner = await ArtifactCallerAsync(context).ConfigureAwait(false);
-            var ownRoots = new[] { owner.CheckoutRoot, owner.ScratchRoot }.OfType<string>().Select(PhysicalPath.Canonical).ToArray();
-            canPublish = physical => ownRoots.Any(root => ArtifactPlaces.IsInside(physical, root))
-                && readable.Any(root => ArtifactPlaces.IsInside(physical, root))
-                && !denied.Any(path => ArtifactPlaces.IsInside(physical, path) || ArtifactPlaces.IsInside(path, physical));
-            canShow = folder => IsOwnFolder(owner, folder) && canPublish(PhysicalPath.Canonical(folder));
-            (view, server, browser) = (null, null, false);
-        }
-
         // A plain HTML file is no artifact: the window shows it as a page of its own, when it is a file of a project, and
         // a host without a window keeps it as a preview of the session. One that is not is what any reference that names
         // nothing is: this command does not say what files exist elsewhere.
         if ((view is not null || server is null) && !browser && PlainDocumentOf(context, reference) is { } document
-            && (canShow is null || canShow(Path.GetDirectoryName(document)!))
             && await ProjectOfDocumentAsync(context, document).ConfigureAwait(false) is { } holder)
         {
             if (view is not null)
@@ -277,7 +252,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             }
 
             var kept = KeepPreview(context, Path.GetDirectoryName(document)!, Path.GetFileName(document),
-                PlainPreviewTitle(await ArtifactCallerAsync(context).ConfigureAwait(false), document), canPublish);
+                PlainPreviewTitle(await ArtifactCallerAsync(context).ConfigureAwait(false), document));
             if (view is null && kept is null) return NoPreview(context, CommandPath);
             var opened = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -292,7 +267,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             return AltaExitCodes.Success;
         }
 
-        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath, canShow).ConfigureAwait(false);
+        var (target, _, exitCode) = await ResolveArtifactAsync(context, reference, CommandPath).ConfigureAwait(false);
         if (target is null) return exitCode;
         var read = ManifestOf(target.Folder);
         var record = ArtifactRecord(context, "alta.artifact.opened", target, read);
@@ -384,7 +359,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         // A browser of another computer is given what a browser of this one is: an artifact whose manifest reads, and no
         // copy that came from outside the projects.
         var preview = read.Manifest is not null && read.State != ArtifactManifestState.Invalid && ArtifactBrowserServer.Shows(IsOfProject(target), target.Scratch)
-            ? KeepPreview(context, target.Folder, null, read.Manifest.Card?.Title is { Length: > 0 } title ? title : Path.GetFileName(target.Folder), canPublish)
+            ? KeepPreview(context, target.Folder, null, read.Manifest.Card?.Title is { Length: > 0 } title ? title : Path.GetFileName(target.Folder))
             : null;
         if (preview is not null) record["preview"] = preview.Id;
         else if (view is null && server is null) return NoPreview(context, CommandPath);
@@ -392,24 +367,18 @@ internal sealed partial class BuiltInAltaCommandContributor
         return AltaExitCodes.Success;
     }
 
-    // Whether a folder is in the checkout the caller works in, or among what its session keeps apart: what a sandboxed
-    // session reaches. Where the caller works comes from the host, never from the command (ArtifactCallerAsync).
-    private static bool IsOwnFolder(ArtifactCaller caller, string folder)
-        => (caller.CheckoutRoot is { } checkout && ArtifactPlaces.IsInside(folder, checkout) && ArtifactPlaces.LinkedFolderBelow(checkout, folder) is null)
-            || (caller.ScratchRoot is { } scratch && ArtifactPlaces.IsInside(folder, scratch) && ArtifactPlaces.LinkedFolderBelow(scratch, folder) is null);
-
     private static int ArtifactNotFound(AltaCommandContext context, string reference)
         => NotFound(context, "artifact.notFound", $"No artifact has the id, the key or the folder '{reference}'. List them with `alta artifact list --all`.");
 
     // What a session showed is kept as its preview, for the people who follow it from another computer: a plain document
     // when it is one a page may load. Nothing is kept on a host that keeps none, nor for a command no session calls.
-    private static SessionPreview? KeepPreview(AltaCommandContext context, string folder, string? document, string title, Func<string, bool>? canPublish)
+    private static SessionPreview? KeepPreview(AltaCommandContext context, string folder, string? document, string title)
     {
         if (context.Services.Get<SessionPreviews>() is not { } previews || context.Caller.SourceSessionId is not { Length: > 0 } session) return null;
         if (document is not null && ArtifactContent.Resolve(folder, document, plain: true) is not { IsDocument: true }) return null;
         try
         {
-            return previews.Show(session, folder, document, title, canPublish);
+            return previews.Show(session, folder, document, title);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -431,12 +400,6 @@ internal sealed partial class BuiltInAltaCommandContributor
             AltaJsonlWriter.WriteError(context.Stderr, context.CorrelationId, "view.unavailable", AltaExitCodes.ServiceUnavailable,
                 "A web app is shown as the preview of a session, to who follows it from another computer: this host keeps none, or no session calls.", commandPath);
             return AltaExitCodes.ServiceUnavailable;
-        }
-
-        if (await AltaSandboxGate.OfCallerAsync(context).ConfigureAwait(false) is { } sandbox)
-        {
-            return PermissionDenied(context, "sandbox.refused",
-                $"This session is sandboxed (profile '{sandbox.Profile}'): the web app of a sandboxed session is not shown to another computer. A session without a sandbox shows it.");
         }
 
         var host = address.Host.Trim('[', ']');
@@ -1084,8 +1047,7 @@ internal sealed partial class BuiltInAltaCommandContributor
     }
 
     // An artifact by the path of its folder, then by its project id, its slug or its key, then by the id of its manifest.
-    private static async Task<(ArtifactTarget? Target, ArtifactCaller Caller, int ExitCode)> ResolveArtifactAsync(AltaCommandContext context, string? reference, string commandPath,
-        Func<string, bool>? canShow = null)
+    private static async Task<(ArtifactTarget? Target, ArtifactCaller Caller, int ExitCode)> ResolveArtifactAsync(AltaCommandContext context, string? reference, string commandPath)
     {
         var caller = await ArtifactCallerAsync(context).ConfigureAwait(false);
         if (NormalizeOptionalText(reference) is not { } text)
@@ -1094,7 +1056,6 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         var targets = await ListArtifactTargetsAsync(context, caller).ConfigureAwait(false);
-        if (canShow is not null) targets.RemoveAll(target => !canShow(target.Folder));
         string? path = null;
         try
         {
@@ -1105,7 +1066,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             // Not a path: a name.
         }
 
-        if (path is not null && (canShow is null || canShow(path)) && File.Exists(Path.Combine(path, ArtifactManifest.FileName)))
+        if (path is not null && File.Exists(Path.Combine(path, ArtifactManifest.FileName)))
         {
             if (targets.FirstOrDefault(target => SameArtifactFolder(target.Folder, path)) is { } declared) return (declared, caller, AltaExitCodes.Success);
             // What another session keeps apart is that session's: a session neither reads it nor copies it.

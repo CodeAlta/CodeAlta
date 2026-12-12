@@ -55,6 +55,9 @@ internal sealed record BrowserTab(int Id, string Title, string Url, bool Selecte
 /// <summary>What a session needs from its host: how to open its browser, where its files may go, what it may load.</summary>
 internal sealed class BrowserSessionOptions
 {
+    public bool Sandboxed { get; init; }
+    public Func<bool, Task>? SetAgentInputAsync { get; init; }
+
     /// <summary>Gets what opens the tabs of the session in its browser, at the first call that needs them.</summary>
     public required Func<CancellationToken, Task<IBrowserContext>> OpenContext { get; init; }
 
@@ -184,7 +187,16 @@ internal sealed class BrowserSession : IAsyncDisposable
         var call = new BrowserToolCall(this, arguments.ValueKind == JsonValueKind.Object ? arguments.Clone() : default, cancellationToken);
         try
         {
-            await tool.Handler(call).ConfigureAwait(false);
+            var input = tool.Category == "input" && name != "handle_dialog" ? _options.SetAgentInputAsync : null;
+            try
+            {
+                if (input is not null) await input(true).ConfigureAwait(false);
+                await tool.Handler(call).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (input is not null) await input(false).ConfigureAwait(false);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -303,7 +315,7 @@ internal sealed class BrowserSession : IAsyncDisposable
     public async Task<BrowserPageState> ResolvePageAsync(BrowserToolCall call)
     {
         var state = await ResolvePageUncheckedAsync(call).ConfigureAwait(false);
-        if (Uri.TryCreate(state.Page.Url, UriKind.Absolute, out var url) && url.Scheme != "about")
+        if (Uri.TryCreate(state.Page.Url, UriKind.Absolute, out var url) && !IsBlankPage(url))
         {
             try
             {
@@ -460,11 +472,18 @@ internal sealed class BrowserSession : IAsyncDisposable
         lock (_state) return ReferenceEquals(_selected, page);
     }
 
+    internal static bool IsBlankPage(Uri url) => url.AbsoluteUri is "about:blank" or "about:srcdoc";
+
+    internal (BrowserKey Key, IReadOnlyList<BrowserKey> Modifiers) ParseKeys(string combination)
+        => BrowserKeys.ParseCombination(combination, _options.Sandboxed);
+
     /// <summary>Refuses an address the host does not let a tool load.</summary>
     /// <exception cref="BrowserToolException">The host refused it.</exception>
     public async Task CheckNavigationAsync(Uri url, CancellationToken cancellationToken)
     {
         if (url.Scheme is "javascript" or "vbscript") throw new BrowserToolException("not-allowed", $"A {url.Scheme}: address is not loaded: use evaluate_script to run a script in the page.");
+        if (url.Scheme is not ("http" or "https" or "file") && !IsBlankPage(url))
+            throw new BrowserToolException("not-allowed", $"The page {url} is not loaded by browser tools.");
         if (_options.CheckNavigation is { } check && await check(url, cancellationToken).ConfigureAwait(false) is { } refusal) throw new BrowserToolException("not-allowed", refusal);
     }
 
@@ -524,8 +543,9 @@ internal sealed class BrowserSession : IAsyncDisposable
     {
         if (_options.CheckNavigation is not { } check) return true;
         var info = await state.Page.CallAgentAsync(frame, "info", "{}", cancellationToken).ConfigureAwait(false);
-        return !(info.TryGetProperty("url", out var url) && Uri.TryCreate(url.GetString(), UriKind.Absolute, out var address) && address.Scheme == Uri.UriSchemeFile)
-            || await check(address, cancellationToken).ConfigureAwait(false) is null;
+        if (!info.TryGetProperty("url", out var url) || !Uri.TryCreate(url.GetString(), UriKind.Absolute, out var address)) return false;
+        if (address.Scheme is "about" or "chrome" or "edge") return IsBlankPage(address);
+        return !address.IsFile || await check(address, cancellationToken).ConfigureAwait(false) is null;
     }
 
     private static async Task<(BrowserSnapshotNode Root, bool Truncated)> SnapshotFrameAsync(BrowserPageState state, BrowserFrame frame, bool verbose, Dictionary<string, BrowserFrame> frames, CancellationToken cancellationToken)

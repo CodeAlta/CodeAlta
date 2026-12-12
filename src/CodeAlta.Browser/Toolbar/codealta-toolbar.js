@@ -27,6 +27,15 @@
     window.addEventListener(type, event => guard(event), true);
   }
 
+  // Input dispatched by a browser driver is trusted too. Stop it before a button, the
+  // annotation picker, or a focused editor can turn it into a message from the user.
+  let agentInput = false;
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'keydown', 'keyup']) {
+    window.addEventListener(type, event => {
+      if (agentInput && (ours(event) || picking)) keep(event);
+    }, true);
+  }
+
   const MAX_HTML = 1500;
   const MAX_TEXT = 300;
   const MARK_COLOR = '#7c3aed';
@@ -59,6 +68,7 @@
   const queue = [];
   let flushing = 0;
   function send(message) {
+    if (agentInput && message.type !== 'ready') return;
     queue.push(JSON.stringify(message));
     flush();
   }
@@ -1149,6 +1159,7 @@
   // it of a paste, the pointer of a drag.
   function guard(event) {
     if (!ours(event)) return;
+    if (agentInput) { keep(event); return; }
     event.stopImmediatePropagation();
     // A key or what it types: the browser still types it in the field, and the keys of the bar run from here.
     if (TYPING.has(event.type)) { if (event.type === 'keydown' && !runKeys(event)) runModeKeys(event); return; }
@@ -2254,7 +2265,12 @@
   }
 
   globalThis[KEY] = {
+    agentInput(active) {
+      agentInput = !!active;
+      return true;
+    },
     enable(options) {
+      agentInput = !!options?.agentInput;
       enabled = true;
       if (options && typeof options.theme === 'string') applyTheme(options.theme);
       if (options && 'position' in options) moveBar(options.position);

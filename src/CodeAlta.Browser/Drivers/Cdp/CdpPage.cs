@@ -653,7 +653,7 @@ internal sealed partial class CdpPage : IChromiumPage
     {
         if (!isFunction)
         {
-            var evaluated = await session.Runtime.EvaluateAsync(new RuntimeEvaluateParams { Expression = source, ContextId = context, AwaitPromise = true, ReturnByValue = true, UserGesture = true }, cancellationToken).ConfigureAwait(false);
+            var evaluated = await session.Runtime.EvaluateAsync(new RuntimeEvaluateParams { Expression = source, ContextId = context, AwaitPromise = true, ReturnByValue = true, UserGesture = !_owner.Options.Sandboxed }, cancellationToken).ConfigureAwait(false);
             if (evaluated.ExceptionDetails is { } failure) throw new BrowserToolException("script-error", BrowserAgent.ErrorText(failure.Exception?.Description, failure.Text));
             return evaluated.Result.Type == "undefined" ? null : evaluated.Result.Value is { } raw ? raw.GetRawText() : "null";
         }
@@ -674,7 +674,7 @@ internal sealed partial class CdpPage : IChromiumPage
             Arguments = [.. handles],
             AwaitPromise = true,
             ReturnByValue = true,
-            UserGesture = true,
+            UserGesture = !_owner.Options.Sandboxed,
         }, cancellationToken).ConfigureAwait(false);
         if (result.ExceptionDetails is { } details) throw new BrowserToolException("script-error", BrowserAgent.ErrorText(details.Exception?.Description, details.Text));
         return ReadWrapped(result.Result.Value);

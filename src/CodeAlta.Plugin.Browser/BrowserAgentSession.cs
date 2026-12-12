@@ -194,6 +194,8 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
             return _session ??= new BrowserSession(new BrowserSessionOptions
             {
                 OpenContext = OpenContextAsync,
+                Sandboxed = Sandbox is not null,
+                SetAgentInputAsync = active => Annotations?.SetAgentInputAsync(active) ?? Task.CompletedTask,
                 Files = FilesAsync,
                 CheckNavigation = (url, token) => CheckAsync(url, BrowserRequestKind.Page, asking: true, token),
                 AllowScriptEvaluation = AllowScriptEvaluation,
@@ -310,6 +312,7 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
 
         var options = new BrowserContextOptions
         {
+            Sandboxed = Sandbox is not null,
             Isolated = Target.Profile.Kind == BrowserProfileKind.Isolated,
             Proxy = proxy,
             // A sandboxed session saves nothing outside its sandbox; the others save in a folder of their own, and nothing
@@ -320,7 +323,7 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
                     ? Directory.CreateDirectory(Path.Combine(_host.Root, "downloads", "profile-" + Target.Profile.Name)).FullName
                     : Directory.CreateDirectory(DownloadFolder).FullName,
             Gate = (url, kind, token) => CheckAsync(url, kind, asking: false, token),
-            GateDocuments = IsUserProfile,
+            GateDocuments = IsUserProfile || Sandbox is not null,
             BlockedPorts = ReservedPorts(),
             // The ports of CodeAlta change while the browser runs (an MCP server turned on, on a free port, another instance
             // started): every request to the loopback goes through the gate, which reads them at each one.
@@ -456,7 +459,7 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
                 : $"The file of {url} is outside the folders of this session ({string.Join(", ", files.ReadRoots)}), or looks like it holds secrets: it is not loaded.";
         }
 
-        if (kind == BrowserRequestKind.Page && url.Scheme is not ("http" or "https" or "about"))
+        if ((kind == BrowserRequestKind.Page || url.Scheme == "about") && url.Scheme is not ("http" or "https") && !BrowserSession.IsBlankPage(url))
         {
             return $"A {url.Scheme}: address is not loaded: the tools load http, https and file addresses.";
         }

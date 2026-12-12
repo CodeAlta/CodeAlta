@@ -233,7 +233,9 @@ On a Mac with Safari 27 or later, Safari's own MCP server (`safaridriver --mcp`)
 
 ## Sandboxed sessions
 
-A [sandboxed session](sessions/sandbox.md) browses in the isolated profile only, never in the built-in browser. Its browser reaches the network of its sandbox profile, through the same proxy as its commands, and the folders of its sandbox for uploads and screenshots. With a profile without network, it reaches only the local ports the profile lists. It opens no `file:` page: serve the folder with a local server on a port the profile lists.
+A [sandboxed session](sessions/sandbox.md) uses an isolated profile in a separate browser, never the built-in browser. It runs without a window unless you open one yourself. The agent cannot paste from your clipboard. Firefox requires version 149 or later.
+
+Its browser reaches the network of its sandbox profile, through the same proxy as its commands, and the folders of its sandbox for uploads and screenshots. With a profile without network, it reaches only the local ports the profile lists. It opens no `file:` page: serve the folder with a local server on a port the profile lists.
 
 ## Good to know
 

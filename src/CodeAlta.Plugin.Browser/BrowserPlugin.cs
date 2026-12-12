@@ -475,7 +475,7 @@ public sealed class BrowserPlugin : PluginBase
     // changed) delete theirs while those of the new one are written.
     internal BrowserAnnotations? CreateAnnotations(BrowserAgentSession session)
         => !_host.HasUser ? null : new BrowserAnnotations(new BrowserAnnotationsHost(_projectPages,
-            new SourceLocator(SourceLocator.LoopbackFetch(_http, () => _host.ReservedPorts?.Invoke() ?? []), session.FilesAsync), session.WorkFolderAsync,
+            new SourceLocator(SourceLocator.LoopbackFetch(_http, () => _host.ReservedPorts?.Invoke() ?? [], session.Sandbox?.LocalPorts), session.FilesAsync), session.WorkFolderAsync,
             Path.Combine(_host.Root, "annotations", BrowserAgentSession.SafeName(session.SessionId) + "-" + Guid.NewGuid().ToString("N")[..8]), AnnotationsChanged, session.KeepAlive,
             () => _settings.ToolbarTheme, SaveToolbarThemeAsync,
             () => _settings.ToolbarPosition is { } position ? (position.Right, position.Bottom) : null, SaveToolbarPositionAsync,
@@ -876,11 +876,15 @@ public sealed class BrowserPlugin : PluginBase
             return Activation.Failed("browser.notFound", reason);
         }
 
+        if (sandbox is not null && choice.Browser.Engine == BrowserEngine.Safari) return Activation.Refusal("A sandboxed session requires Chrome, Edge or Firefox.");
         if (choice.Browser.Engine == BrowserEngine.Safari) return new Activation(null, choice, sandbox, null, null, false);
         // The built-in browser has one kind of profile: a private one of the session, which keeps nothing.
         // The built-in browser has its tabs in the window, never without them: asked headless, it is the same browser.
         var embedded = choice.Browser.Engine == BrowserEngine.Embedded;
-        var target = new BrowserTarget(choice.Browser, embedded ? BrowserProfileSpec.Isolated : profile, !embedded && (headless || !_host.HasUser));
+        var target = new BrowserTarget(choice.Browser, embedded ? BrowserProfileSpec.Isolated : profile, !embedded && (headless || !_host.HasUser || sandbox is not null && !userAsked))
+        {
+            Sandboxed = sandbox is not null,
+        };
         var existing = SessionOf(sessionId);
         BrowserAgentSession session;
         if (existing is not null && existing.Target == target && BrowserSandbox.SameReach(existing.Sandbox, sandbox))

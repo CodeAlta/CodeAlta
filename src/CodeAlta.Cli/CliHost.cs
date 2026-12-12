@@ -170,6 +170,7 @@ internal sealed class CliHost : IAsyncDisposable
             host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
             {
                 McpPorts = mcpPorts,
+                ReservedLocalPorts = () => browser.DebuggingPorts,
                 GlobalRoot = storage.GlobalRoot,
                 StateRoot = storage.StateRoot,
                 Config = request.Config,
@@ -236,12 +237,13 @@ internal sealed class CliHost : IAsyncDisposable
                     return ValueTask.FromResult(new BrowserSandboxProxy(new Uri(proxy.Endpoint).Authority, proxy));
                 })
                 {
+                    LocalPorts = reach.LocalPorts,
                     Denied = reach.Denied,
                     ReadOnly = reach.Protected,
                     Fingerprint = reach.Fingerprint,
                 }
                 : null;
-            browser.ReservedPorts = () => [2582, 2583, .. mcpPorts.Current()];
+            browser.ReservedPorts = () => [2582, 2583, .. mcpPorts.Current(), .. browser.DebuggingPorts];
             // The alta commands without those of a user (ask, review), of a window, of a host that outlives the run (reminders,
             // automations) and of search; --code-mode wins over the settings, for every session.
             var altaRegistry = request.ListsSkills ? AltaCommandRegistryOptions.Cli : WithoutSkills(AltaCommandRegistryOptions.Cli);

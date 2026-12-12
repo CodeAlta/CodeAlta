@@ -182,7 +182,7 @@ refuses the call; a client never falls back to running it as the person.
 
 **`preview.*`** lets a person who follows a session from another computer open what it showed with `alta artifact open` (an
 artifact, a plain document of its project) in the browser of that computer. `preview.list` names what a session showed, with
-the document each page starts at. The computer listens on its loopback, makes the page around the preview and the headers of
+the document each page starts at. Only an explicit `sandboxed: false` allows the receiver to open a preview; the machine checks the session again on each request. The computer listens on its loopback, makes the page around the preview and the headers of
 every file itself, as for an artifact of its own, and asks the machine for the files only, as `preview.http`: the id of the
 preview, `GET` or `HEAD`, the path of the file below the page, and the path of its view (`/a/<token>/`, nothing else is
 accepted, since a Markdown file shown as a page loads the libraries of the host below it). The machine reads the file from the

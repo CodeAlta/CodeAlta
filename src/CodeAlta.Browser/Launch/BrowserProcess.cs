@@ -158,6 +158,7 @@ internal sealed class BrowserProcess : IAsyncDisposable
         _reading.Cancel();
         _reading.Dispose();
         _child.Dispose();
+        _exited.TrySetResult();
     }
 
     /// <summary>Ends the browser at once, and deletes its temporary profile.</summary>

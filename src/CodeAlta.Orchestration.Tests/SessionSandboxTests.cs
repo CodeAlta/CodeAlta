@@ -290,10 +290,13 @@ public sealed class SessionSandboxTests
         Assert.IsTrue((await tools.CallAsync("write_file", new { path = "boxed.txt", content = "in the box" })).Success);
         CollectionAssert.IsSubsetOf(new[] { 2582, 2583, 51234 }, f.Runtime.SandboxWorkers.ReservedPorts.ToArray());
 
+        await using var proxy = (reach with { LocalPorts = [51235] }).StartProxy();
+        Assert.IsNotNull(await proxy.ResolveAllowedAsync("localhost", 51235, default));
         Volatile.Write(ref listening, 51235);
         var moved = await f.Runtime.GetSandboxReachAsync("s");
         Assert.IsTrue(moved!.ReservedPorts.Contains(51235));
-        Assert.AreNotEqual(reach.Fingerprint, moved.Fingerprint, "the browser of the session starts again with the new port");
+        Assert.AreEqual(reach.Fingerprint, moved.Fingerprint, "the browser's live proxy takes new reservations without closing its own browser");
+        Assert.IsNull(await proxy.ResolveAllowedAsync("localhost", 51235, default));
         Assert.IsTrue((await tools.CallAsync("read_file", new { path = "boxed.txt" })).Success);
         Assert.AreEqual(2, backend.Starts.Count, "the worker starts again with the port of the moment");
     }

@@ -355,11 +355,22 @@ internal sealed class BrowserAnnotations : IAsyncDisposable
         }
     }
 
+    private volatile bool _agentInput;
+
+    // CDP input has isTrusted set just like the user's input. Mute the isolated world before
+    // dispatch, and reject messages on this side too, including those from a newly loaded tab.
+    internal async Task SetAgentInputAsync(bool active)
+    {
+        _agentInput = active;
+        await CallToolbarsAsync(active ? "agentInput(true)" : "agentInput(false)").ConfigureAwait(false);
+    }
+
     private async Task HandleAsync(IAnnotatablePage page, PageEntry entry, ToolbarMessage message)
     {
         try
         {
             var token = _lifetime.Token;
+            if (_agentInput && message.Type != "ready") return;
             switch (message.Type)
             {
                 case "ready":
@@ -609,12 +620,16 @@ internal sealed class BrowserAnnotations : IAsyncDisposable
         var options = JsonSerializer.Serialize(new Dictionary<string, object?>
         {
             ["pending"] = pending, ["theme"] = _host.ToolbarTheme(), ["position"] = PositionValue(_host.ToolbarPosition()),
-            ["details"] = _host.PageDetails(),
+            ["details"] = _host.PageDetails(), ["agentInput"] = _agentInput,
         });
         var enabled = await page.CallToolbarAsync(message.ContextId, $"enable({options})", cancellationToken).ConfigureAwait(false);
         if (entry.Context != message.ContextId) return;
         entry.Enabled = enabled;
-        if (enabled) await page.CallToolbarAsync(message.ContextId, $"list({ListJson()})", cancellationToken).ConfigureAwait(false);
+        if (enabled)
+        {
+            await page.CallToolbarAsync(message.ContextId, _agentInput ? "agentInput(true)" : "agentInput(false)", cancellationToken).ConfigureAwait(false);
+            await page.CallToolbarAsync(message.ContextId, $"list({ListJson()})", cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task AnnotateAsync(IAnnotatablePage page, PageEntry entry, ToolbarMessage message, CancellationToken cancellationToken)
