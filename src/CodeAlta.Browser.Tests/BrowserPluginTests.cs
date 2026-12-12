@@ -401,10 +401,17 @@ public sealed class BrowserPluginTests
     [TestMethod]
     public void TheBrowsersOfCodeAlta_SendWebRtcThroughTheProxyOnly_AndResolveNoNameAhead()
     {
-        var options = new CodeAlta.Browser.Launch.BrowserLaunchOptions { Executable = "chrome", ProfileDirectory = "profile" };
+        using var folder = new TempFolder();
+        var options = new CodeAlta.Browser.Launch.BrowserLaunchOptions { Executable = "chrome", ProfileDirectory = folder.Path };
         var arguments = CodeAlta.Browser.Launch.ChromiumLauncher.Arguments(options);
         CollectionAssert.Contains(arguments.ToArray(), "--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
-        CollectionAssert.Contains(arguments.ToArray(), "--dns-prefetch-disable");
+        var path = Path.Combine(folder.Path, "Default", "Preferences");
+        CodeAlta.Browser.Launch.ChromiumLauncher.SeedPreferences(options with { Temporary = false });
+        Assert.IsFalse(File.Exists(path));
+        CodeAlta.Browser.Launch.ChromiumLauncher.SeedPreferences(options);
+        using var prefs = JsonDocument.Parse(File.ReadAllBytes(path));
+        Assert.AreEqual("disable_non_proxied_udp", prefs.RootElement.GetProperty("webrtc").GetProperty("ip_handling_policy").GetString());
+        Assert.AreEqual(2, prefs.RootElement.GetProperty("net").GetProperty("network_prediction_options").GetInt32());
         var userJs = CodeAlta.Browser.Launch.FirefoxLauncher.UserJs(options);
         StringAssert.Contains(userJs, "user_pref(\"media.peerconnection.ice.proxy_only\", true);");
         StringAssert.Contains(userJs, "user_pref(\"network.dns.disablePrefetch\", true);");
@@ -547,6 +554,56 @@ public sealed class BrowserPluginTests
         Assert.AreEqual(0, plugin.Pool.Running.Count, "the browser ends with its last session");
         Assert.IsFalse(Directory.Exists(plugin.Pool.TemporaryRoot) && Directory.EnumerateDirectories(plugin.Pool.TemporaryRoot).Any(), "the isolated profile leaves no folder");
         Assert.IsFalse(Directory.Exists(Path.Combine(host.Root, "downloads", "s1")), "nor an empty folder of downloads");
+    }
+
+    [TestMethod]
+    [DataRow("chrome")]
+    [DataRow("edge")]
+    [DataRow("chromium")]
+    [DataRow("firefox")]
+    public async Task ProxiedIsolatedContext_GathersNoUdpIceCandidate(string id)
+    {
+        if (!BrowserCatalog.Find(BrowserEnvironment.Current()).Any(browser => browser.Id == id))
+            Assert.Inconclusive($"No {id} installed.");
+
+        using var folder = new TempFolder();
+        await using var site = await TestSite.StartAsync();
+        var host = Host(folder);
+        host.Sandbox = (_, _) => ValueTask.FromResult<BrowserSandbox?>(new BrowserSandbox("strict", [folder.Path], [folder.Path], _ =>
+        {
+            var proxy = CodeAlta.Sandbox.Network.SandboxNetworkProxy.Start([], [site.Port], []);
+            return ValueTask.FromResult(new BrowserSandboxProxy(new Uri(proxy.Endpoint).Authority, proxy));
+        }));
+        await using var plugin = await StartAsync(host, new BrowserSettings { Browser = id });
+        var (exit, records) = await RunAsync(plugin, folder, "ice", ["browser", "activate"]);
+        Assert.AreEqual(0, exit, records[^1].ToString());
+        Assert.AreEqual(id, records[^1].GetProperty("browser").GetString());
+        var tools = plugin.CreateTools(plugin.SessionOf("ice")!);
+        var page = await CallAsync(tools, "ice", "navigate_page", $$"""{"type":"url","url":"{{site.Origin}}/form"}""");
+        Assert.IsTrue(page.Success, page.Error);
+        // No STUN server or remote peer: gathering local host candidates alone exposes direct UDP.
+        const string gather = """
+            async () => {
+                const pc = new RTCPeerConnection({iceServers: []});
+                try {
+                    const protocols = [];
+                    const complete = new Promise(resolve => {
+                        pc.onicecandidate = ({candidate}) => {
+                            if (!candidate) resolve();
+                            else protocols.push(candidate.protocol || candidate.candidate.split(' ')[2]);
+                        };
+                    });
+                    pc.createDataChannel('probe');
+                    await pc.setLocalDescription(await pc.createOffer());
+                    await complete;
+                    return 'gathered:' + protocols.join(',').toLowerCase();
+                } finally { pc.close(); }
+            }
+            """;
+        var result = await CallAsync(tools, "ice", "evaluate_script", JsonSerializer.Serialize(new { function = gather }));
+        Assert.IsTrue(result.Success, result.Error);
+        StringAssert.Contains(Text(result), "gathered:");
+        Assert.IsFalse(Text(result).Contains("udp", StringComparison.Ordinal), Text(result));
     }
 
     [TestMethod]

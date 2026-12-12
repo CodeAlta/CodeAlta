@@ -33,10 +33,8 @@ internal static class ChromiumLauncher
             "--hide-crash-restore-bubble",
             "--enable-automation",
             "--metrics-recording-only",
-            // Every connection goes through the proxy of its context when it has one: WebRTC sends no UDP of its own, and no
-            // name is resolved ahead of a request, so that a sandboxed session's pages reach the network of its sandbox only.
+            // Headless shell reads this switch. Installed browsers read the profile instead.
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            "--dns-prefetch-disable",
             // A process Windows gives a compatibility layer (__COMPAT_LAYER, such as DetectorsAppHealth) makes Edge start
             // itself again without it and exit: the process CodeAlta started would end at once, and the browser run on out of
             // its reach. Other Chromium browsers ignore the switch.
@@ -66,6 +64,16 @@ internal static class ChromiumLauncher
         return arguments;
     }
 
+    // Isolated contexts inherit the default profile's WebRTC policy and NetworkPredictionOptions
+    // (2 = kDisabled). Never edit a kept profile or proceed if a fresh profile could not be seeded.
+    internal static void SeedPreferences(BrowserLaunchOptions options)
+    {
+        if (!options.Temporary) return;
+        var folder = Directory.CreateDirectory(Path.Combine(options.ProfileDirectory, "Default"));
+        using var file = new FileStream(Path.Combine(folder.FullName, "Preferences"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        file.Write("""{"webrtc":{"ip_handling_policy":"disable_non_proxied_udp"},"net":{"network_prediction_options":2}}"""u8);
+    }
+
     /// <summary>Starts the browser and waits for its endpoint.</summary>
     /// <exception cref="BrowserLaunchException">The browser did not start, or exited before it opened its endpoint.</exception>
     public static async Task<ChromiumLaunch> LaunchAsync(BrowserLaunchOptions options, CancellationToken cancellationToken)
@@ -73,6 +81,7 @@ internal static class ChromiumLauncher
         ArgumentNullException.ThrowIfNull(options);
         Directory.CreateDirectory(options.ProfileDirectory);
         ChromiumPasswordCheck.Seed(options.ProfileDirectory);
+        SeedPreferences(options);
         var portFile = Path.Combine(options.ProfileDirectory, "DevToolsActivePort");
         // A file left by an earlier run would give the port of a browser that is gone.
         TryDelete(portFile);
