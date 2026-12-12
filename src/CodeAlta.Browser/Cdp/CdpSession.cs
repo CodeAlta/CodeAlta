@@ -15,7 +15,7 @@ internal sealed partial class CdpSession
 
     private readonly CdpConnection _connection;
     // An event, or a barrier of FlushAsync, which goes through the same queue so that it completes after the events before it.
-    private readonly Channel<(string Method, JsonElement Parameters, TaskCompletionSource? Barrier)> _events = Channel.CreateBounded<(string, JsonElement, TaskCompletionSource?)>(
+    private readonly Channel<(string Method, JsonElement Parameters, TaskCompletionSource? Barrier, int Bytes)> _events = Channel.CreateBounded<(string, JsonElement, TaskCompletionSource?, int)>(
         new BoundedChannelOptions(QueueCapacity) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
     private readonly System.Collections.Concurrent.ConcurrentDictionary<TaskCompletionSource, byte> _pending = new();
     private readonly Lock _gate = new();
@@ -43,7 +43,15 @@ internal sealed partial class CdpSession
     public async Task<TResult> SendAsync<TParams, TResult>(string method, TParams parameters, JsonTypeInfo<TParams> parametersInfo, JsonTypeInfo<TResult> resultInfo, CancellationToken cancellationToken)
     {
         var result = await _connection.SendAsync(Id, method, parameters, parametersInfo, cancellationToken).ConfigureAwait(false);
-        return result.Deserialize(resultInfo) ?? throw new CdpException(method, 0, "The browser sent no result.");
+        try
+        {
+            return result.Deserialize(resultInfo) ?? throw new CdpException(method, 0, "The browser sent no result.");
+        }
+        catch (JsonException exception) when (_connection.IsContained)
+        {
+            _connection.RejectFrame(exception);
+            throw new CdpException(method, 0, "The contained browser sent an invalid result.");
+        }
     }
 
     /// <summary>Sends a command whose result says nothing.</summary>
@@ -70,10 +78,12 @@ internal sealed partial class CdpSession
         return new Subscription(this, method, raw);
     }
 
-    internal void Post(string method, JsonElement parameters)
+    internal void Post(string method, JsonElement parameters, int bytes)
     {
         // The read loop of the connection writes: waiting here holds back that loop while a handler is slow.
-        if (!_events.Writer.TryWrite((method, parameters, null))) _events.Writer.WriteAsync((method, parameters, null)).AsTask().GetAwaiter().GetResult();
+        if (_events.Writer.TryWrite((method, parameters, null, bytes))) return;
+        if (_connection.IsContained) throw new InvalidDataException("Too many queued browser events.");
+        _events.Writer.WriteAsync((method, parameters, null, bytes)).AsTask().GetAwaiter().GetResult();
     }
 
     /// <summary>
@@ -86,7 +96,7 @@ internal sealed partial class CdpSession
         _pending[barrier] = 0;
         try
         {
-            await _events.Writer.WriteAsync((string.Empty, default, barrier), cancellationToken).ConfigureAwait(false);
+            await _events.Writer.WriteAsync((string.Empty, default, barrier, 0), cancellationToken).ConfigureAwait(false);
         }
         catch (ChannelClosedException)
         {
@@ -110,8 +120,9 @@ internal sealed partial class CdpSession
     {
         try
         {
-            await foreach (var (method, parameters, barrier) in _events.Reader.ReadAllAsync().ConfigureAwait(false))
+            await foreach (var (method, parameters, barrier, bytes) in _events.Reader.ReadAllAsync().ConfigureAwait(false))
             {
+                if (bytes != 0) _connection.ReleaseEvent(bytes);
                 if (barrier is not null)
                 {
                     barrier.TrySetResult();
@@ -130,6 +141,11 @@ internal sealed partial class CdpSession
                     try
                     {
                         handler(parameters);
+                    }
+                    catch (Exception exception) when (_connection.IsContained && exception is not OutOfMemoryException)
+                    {
+                        _connection.RejectFrame(exception);
+                        return;
                     }
                     catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
                     {

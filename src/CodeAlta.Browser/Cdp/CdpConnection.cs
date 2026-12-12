@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Net.WebSockets;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using CodeAlta.Browser.Drivers;
 
 namespace CodeAlta.Browser.Cdp;
 
@@ -36,20 +37,23 @@ internal sealed class CdpConnection : IAsyncDisposable
 {
     private const int MaximumMessageBytes = 256 * 1024 * 1024;
 
-    private readonly ClientWebSocket _socket;
+    private readonly ClientWebSocket? _socket;
+    private readonly BrowserPipe? _pipe;
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private readonly ConcurrentDictionary<long, Pending> _pending = new();
     private readonly ConcurrentDictionary<string, CdpSession> _sessions = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _closing = new();
     private readonly TaskCompletionSource<Exception?> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _nextId;
+    private int _queuedEventBytes;
     private Task? _reader;
     // Whether the close was asked here: said before the socket is closed, which the browser answers by closing its end.
     private volatile bool _closedHere;
 
-    private CdpConnection(ClientWebSocket socket)
+    private CdpConnection(ClientWebSocket? socket, BrowserPipe? pipe)
     {
         _socket = socket;
+        _pipe = pipe;
         Browser = new CdpSession(this, null);
     }
 
@@ -61,6 +65,18 @@ internal sealed class CdpConnection : IAsyncDisposable
 
     /// <summary>Gets whether the connection ended.</summary>
     public bool IsClosed => _closed.Task.IsCompleted;
+
+    internal bool IsContained => _pipe is not null;
+
+    // A count of events alone is not a memory bound when a contained peer can fill
+    // every slot with a 16 MiB frame. Count their wire bytes across all targets.
+    internal void ReleaseEvent(int bytes) => Interlocked.Add(ref _queuedEventBytes, -bytes);
+
+    internal void RejectFrame(Exception failure)
+    {
+        _pipe!.Abort();
+        Shutdown(failure);
+    }
 
     /// <summary>Connects to the WebSocket address of a browser, such as <c>ws://127.0.0.1:9222/devtools/browser/&lt;id&gt;</c>.</summary>
     /// <exception cref="WebSocketException">Nothing answers there.</exception>
@@ -80,7 +96,13 @@ internal sealed class CdpConnection : IAsyncDisposable
             throw;
         }
 
-        var connection = new CdpConnection(socket);
+        return Start(new CdpConnection(socket, null));
+    }
+
+    internal static CdpConnection ConnectPipe(BrowserPipe pipe) => Start(new CdpConnection(null, pipe));
+
+    private static CdpConnection Start(CdpConnection connection)
+    {
         connection._reader = Task.Run(connection.ReadLoopAsync, CancellationToken.None);
         return connection;
     }
@@ -127,7 +149,9 @@ internal sealed class CdpConnection : IAsyncDisposable
             await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await _socket.SendAsync(buffer.WrittenMemory, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
+                if (IsClosed) throw ClosedFor(method);
+                if (_pipe is not null) await _pipe.SendAsync(buffer.WrittenMemory, cancellationToken).ConfigureAwait(false);
+                else await _socket!.SendAsync(buffer.WrittenMemory, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
@@ -137,7 +161,7 @@ internal sealed class CdpConnection : IAsyncDisposable
             using var registration = cancellationToken.Register(static state => ((Pending)state!).Completion.TrySetCanceled(), pending);
             return await pending.Completion.Task.ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException)
+        catch (Exception exception) when (exception is WebSocketException or ObjectDisposedException or IOException or InvalidDataException)
         {
             throw ClosedFor(method, IsClosed ? null : exception);
         }
@@ -165,11 +189,17 @@ internal sealed class CdpConnection : IAsyncDisposable
         {
             while (!_closing.IsCancellationRequested)
             {
+                if (_pipe is not null)
+                {
+                    Dispatch(await _pipe.ReceiveAsync(_closing.Token).ConfigureAwait(false));
+                    continue;
+                }
+
                 buffer.ResetWrittenCount();
                 ValueWebSocketReceiveResult result;
                 do
                 {
-                    result = await _socket.ReceiveAsync(buffer.GetMemory(64 * 1024), _closing.Token).ConfigureAwait(false);
+                    result = await _socket!.ReceiveAsync(buffer.GetMemory(64 * 1024), _closing.Token).ConfigureAwait(false);
                     if (result.MessageType == WebSocketMessageType.Close) return;
                     buffer.Advance(result.Count);
                     if (buffer.WrittenCount > MaximumMessageBytes) throw new InvalidDataException("The browser sent a message larger than 256 MB.");
@@ -187,12 +217,13 @@ internal sealed class CdpConnection : IAsyncDisposable
             // ReceiveAsync can report a broken close handshake as an aborted read before our token is canceled.
             failure = exception.InnerException;
         }
-        catch (Exception exception) when (exception is WebSocketException or InvalidDataException or JsonException or ObjectDisposedException)
+        catch (Exception exception) when (exception is WebSocketException or InvalidDataException or JsonException or ObjectDisposedException or IOException or InvalidOperationException)
         {
             failure = exception;
         }
         finally
         {
+            _pipe?.Abort();
             Shutdown(failure);
         }
     }
@@ -219,7 +250,12 @@ internal sealed class CdpConnection : IAsyncDisposable
             ? (_sessions.TryGetValue(sessionId, out var found) ? found : null)
             : Browser;
         var parameters = root.TryGetProperty("params", out var paramsValue) ? paramsValue.Clone() : default;
-        session?.Post(method, parameters);
+        if (session is not null)
+        {
+            if (IsContained && Interlocked.Add(ref _queuedEventBytes, message.Length) > 64 * 1024 * 1024)
+                throw new InvalidDataException("Too much queued browser event data.");
+            session.Post(method, parameters, IsContained ? message.Length : 0);
+        }
         if (method == "Target.detachedFromTarget" && parameters.ValueKind == JsonValueKind.Object
             && parameters.TryGetProperty("sessionId", out var detached) && detached.GetString() is { } detachedId)
         {
@@ -249,7 +285,7 @@ internal sealed class CdpConnection : IAsyncDisposable
             try
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                if (_socket.State == WebSocketState.Open) await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token).ConfigureAwait(false);
+                if (_socket?.State == WebSocketState.Open) await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is WebSocketException or OperationCanceledException or ObjectDisposedException)
             {
@@ -261,7 +297,7 @@ internal sealed class CdpConnection : IAsyncDisposable
 
         if (_reader is not null) await _reader.ConfigureAwait(false);
         Shutdown(null);
-        _socket.Dispose();
+        _socket?.Dispose();
         _sendGate.Dispose();
         _closing.Dispose();
     }

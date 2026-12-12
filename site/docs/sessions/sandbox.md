@@ -70,6 +70,7 @@ Three profiles come with CodeAlta:
 - **Local ports**: ports of this computer it may reach, such as a local database.
 - **Environment**: the variables its programs get. A name, such as `GH_TOKEN`, passes that variable of your environment on; `NAME=value` sets one. See [Environment variables](#environment-variables).
 - **MCP servers**: the servers a sandboxed session may use. Others are not offered to it.
+- **Browser**: **On the host** (`host`, the default), **In a container** (`contained`) or **Off** (`off`). This controls the [agent's browser tools](../browser.md#sandboxed-sessions), not the pages or artifacts you open yourself.
 - **Run outside**: **Ask me**, or **Never**.
 - **Other machines**: **Allow** or **Never**: whether its agents start or drive sessions on the other machines of your [fleet](../fleet/readme.md).
 
@@ -85,6 +86,7 @@ hosts = ["pkgs.dev.azure.com", "*.company.com"]
 local_ports = [5432]
 env = ["GH_TOKEN", "DOTNET_CLI_UI_LANGUAGE=en", "NPM_TOKEN=${secret:NPM_TOKEN}"]
 mcp_servers = ["docs"]
+browser = "contained"
 fleet = "never"
 
 [providers.ollama]
@@ -153,7 +155,7 @@ The tools of CodeAlta itself run outside the container, so a sandboxed agent use
 - It reaches itself and the sessions it creates that run in its sandbox, never your other sessions nor another project. The sessions it creates are sandboxed as it is.
 - It uses notes, plans, tasks, reviews, reminders, background jobs and questions to you as usual.
 - It cannot open an artifact, an HTML page or a web app as a [Fleet preview](../fleet/sessions.md#open-what-a-session-showed), or run other artifact commands.
-- Its [browser tools](../browser.md#sandboxed-sessions) use a separate browser.
+- When allowed, its [browser tools](../browser.md#sandboxed-sessions) use a separate browser.
 - It does not open terminals, drive the window, build plugins, run automations, add MCP servers, or change prompts, skills, spaces and projects.
 - It uses the plugin tools made for a sandbox, and the MCP servers of its profile.
 

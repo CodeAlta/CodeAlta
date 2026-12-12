@@ -76,6 +76,9 @@ public sealed record SandboxProfile
     /// automation placed or run there): that work carries the confinement of the session as its floor.
     /// </summary>
     public SandboxFleet? Fleet { get; init; }
+
+    /// <summary>Gets where the agent browses: host, contained or off. Null inherits the base.</summary>
+    public string? Browser { get; init; }
 }
 
 /// <summary>Whether the sessions of a sandbox may start or drive work on other machines of the fleet.</summary>
@@ -111,7 +114,11 @@ public sealed record ResolvedSandboxProfile(
     IReadOnlyList<string> Env,
     IReadOnlyList<string> McpServers,
     SandboxOutside Outside,
-    bool Fleet);
+    bool Fleet)
+{
+    /// <summary>Gets where the agent browses: host, contained or off.</summary>
+    public string Browser { get; init; } = "host";
+}
 
 /// <summary>The built-in profiles, and the resolution of the profiles of the settings.</summary>
 public static class SandboxProfiles
@@ -225,7 +232,7 @@ public static class SandboxProfiles
                 // By case: a value a profile sets may differ from the one of its base by case alone.
                 written.Env is null or { Count: 0 } ? basis.Env : [.. basis.Env.Concat(written.Env).Distinct(StringComparer.Ordinal)],
                 Union(basis.McpServers, written.McpServers), written.Outside ?? basis.Outside,
-                written.Fleet is { } fleet ? fleet == SandboxFleet.Allow : basis.Fleet);
+                written.Fleet is { } fleet ? fleet == SandboxFleet.Allow : basis.Fleet) { Browser = written.Browser ?? basis.Browser };
         }
         else
         {
@@ -234,7 +241,7 @@ public static class SandboxProfiles
                 written.Write ?? basis.Write, written.Read ?? basis.Read, written.Deny ?? basis.Deny,
                 written.Network ?? basis.Network, written.Hosts ?? basis.Hosts, written.LocalPorts ?? basis.LocalPorts,
                 written.Env ?? basis.Env, written.McpServers ?? basis.McpServers, written.Outside ?? basis.Outside,
-                written.Fleet is { } fleet ? fleet == SandboxFleet.Allow : basis.Fleet);
+                written.Fleet is { } fleet ? fleet == SandboxFleet.Allow : basis.Fleet) { Browser = written.Browser ?? basis.Browser };
         }
 
         visiting.RemoveAt(visiting.Count - 1);
@@ -244,6 +251,9 @@ public static class SandboxProfiles
 
     private static void Validate(ResolvedSandboxProfile profile)
     {
+        if (profile.Browser is not ("host" or "contained" or "off"))
+            throw new SandboxProfileException($"The sandbox profile '{profile.Name}' needs a browser choice of 'host', 'contained' or 'off'.");
+
         foreach (var host in profile.Hosts)
         {
             if (!SandboxHostPattern.IsValid(host))

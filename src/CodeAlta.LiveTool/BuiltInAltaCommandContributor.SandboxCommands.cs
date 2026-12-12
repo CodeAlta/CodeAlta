@@ -44,7 +44,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         AddHelpText(command,
             "`write` and `read` are the folders the profile adds to every sandbox (`~` is the home folder); `deny` are never read, even inside them.",
             "`network` is `off`, `hosts` or `on`. `hosts` are reached with `hosts`, through a proxy of CodeAlta (`*.example.org` for its subdomains); `on` reaches the internet, never this computer nor its network. `localPorts` are ports of this computer it reaches.",
-            "`env` names the variables it receives, those of the user it passes on and those it sets (their values are not shown); `mcpServers` the MCP servers its sessions may use; `outside` is `ask` when a command may ask the user to run outside the sandbox, `never` otherwise.",
+            "`browser` is `host`, `contained` or `off`; `env` names the variables it receives, those of the user it passes on and those it sets (their values are not shown); `mcpServers` the MCP servers its sessions may use; `outside` is `ask` when a command may ask the user to run outside the sandbox, `never` otherwise.",
             "Examples: `alta sandbox show workspace`; `alta sandbox show` (the profile of this session).");
         return command;
     }
@@ -139,6 +139,7 @@ internal sealed partial class BuiltInAltaCommandContributor
             if (sandbox.Profile is { } profile)
             {
                 record["network"] = NetworkName(profile.Network);
+                record["browser"] = profile.Browser;
                 record["outside"] = OutsideName(profile.Outside);
                 var refusal = availability.Refusal(profile.Network);
                 record["canRun"] = refusal is null;
@@ -190,6 +191,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         }
 
         record["network"] = NetworkName(resolved.Network);
+        record["browser"] = resolved.Browser;
         record["outside"] = OutsideName(resolved.Outside);
         if (!detailed)
         {

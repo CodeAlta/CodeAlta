@@ -2,10 +2,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
-namespace CodeAlta.Browser.Tools;
+namespace CodeAlta.Core.IO;
 
 /// <summary>The path of the file a handle opened, as the system knows it: what a link in the path led to.</summary>
-internal static partial class BrowserFileHandles
+internal static partial class RegularFileHandles
 {
     // The struct vnode_fdinfowithpath of <sys/proc_info.h> that proc_pidfdinfo fills for PROC_PIDFDVNODEPATHINFO: a
     // proc_fileinfo (24 bytes) and a vnode_info (152 bytes), then the path (MAXPATHLEN bytes).

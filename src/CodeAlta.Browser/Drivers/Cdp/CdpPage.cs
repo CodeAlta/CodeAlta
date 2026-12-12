@@ -1113,6 +1113,8 @@ internal sealed partial class CdpPage : IChromiumPage
             {
                 var chunk = await _session.IO.ReadAsync(new IOReadParams { Handle = handle, Size = 1 << 20 }, cancellationToken).ConfigureAwait(false);
                 var bytes = chunk.Base64Encoded == true ? Convert.FromBase64String(chunk.Data) : Encoding.UTF8.GetBytes(chunk.Data);
+                if (_owner.Connection.IsContained && destination.Length + bytes.Length > Core.Processes.BrowserContainer.MaximumFileBytes)
+                    throw new BrowserToolException("io", "The browser trace exceeds 64 MiB.");
                 await destination.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
                 if (chunk.Eof) break;
             }
@@ -1128,7 +1130,15 @@ internal sealed partial class CdpPage : IChromiumPage
     public async Task TakeHeapSnapshotAsync(Stream destination, CancellationToken cancellationToken)
     {
         var chunks = new List<string>();
-        using var subscription = _session.HeapProfiler.OnAddHeapSnapshotChunk(item => { lock (chunks) chunks.Add(item.Chunk); });
+        long size = 0;
+        using var subscription = _session.HeapProfiler.OnAddHeapSnapshotChunk(item =>
+        {
+            lock (chunks)
+            {
+                if (_owner.Connection.IsContained && (size += Encoding.UTF8.GetByteCount(item.Chunk)) > Core.Processes.BrowserContainer.MaximumFileBytes) return;
+                chunks.Add(item.Chunk);
+            }
+        });
         await _session.HeapProfiler.EnableAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
         try
         {
@@ -1136,7 +1146,11 @@ internal sealed partial class CdpPage : IChromiumPage
             // The chunks come before the answer, and wait for their handler behind it.
             await _session.FlushAsync(cancellationToken).ConfigureAwait(false);
             string[] parts;
-            lock (chunks) parts = [.. chunks];
+            lock (chunks)
+            {
+                if (size > Core.Processes.BrowserContainer.MaximumFileBytes) throw new BrowserToolException("io", "The heap snapshot exceeds 64 MiB.");
+                parts = [.. chunks];
+            }
             foreach (var part in parts) await destination.WriteAsync(Encoding.UTF8.GetBytes(part), cancellationToken).ConfigureAwait(false);
         }
         finally

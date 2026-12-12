@@ -169,9 +169,11 @@ is therefore limited where they run:
   `strict`) or cannot be used. The commands that reach another machine and `agent({ machine })` read it in the host;
   the receiving machine holds the work to it or refuses; a sandboxed session drives only the sessions it started there,
   and a moved session keeps its sandbox and its permission mode.
-- **The browser** (`alta browser`, its tools) is allowed in the isolated profile only: its context goes through a
-  proxy of the network of the profile, and its files keep to the folders of the policy (`GetSandboxReachAsync`). See
-  [browser](browser.md).
+- **The browser** (`alta browser`, its tools) uses an isolated profile through a proxy of the profile's network, or
+  is refused. In contained mode `SandboxPolicyBuilder.Browser` starts from empty grants, not the session policy:
+  the browser and relay runtime read-only, a fresh profile and upload staging read-write. No project, session
+  environment or secrets. Even unrestricted internet uses the session proxy. The relay takes over the worker's
+  standard streams on its first message; a running session worker cannot switch modes. See [browser](browser.md).
 
 ## The agent's side
 

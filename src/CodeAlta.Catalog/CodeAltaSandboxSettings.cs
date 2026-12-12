@@ -60,6 +60,10 @@ public sealed class CodeAltaSandboxProfileDocument
     /// <summary>Gets or sets whether its sessions may start or drive work on other machines: <c>allow</c> or <c>never</c>.</summary>
     [JsonPropertyName("fleet")]
     public string? Fleet { get; set; }
+
+    /// <summary>Gets or sets where the agent browses: host, contained or off.</summary>
+    [JsonPropertyName("browser")]
+    public string? Browser { get; set; }
 }
 
 /// <summary>The <c>[sandbox]</c> settings of the user, read from <c>~/.alta/config.toml</c> only.</summary>
@@ -100,6 +104,7 @@ public sealed record CodeAltaSandboxSettings(string? AllSessions, IReadOnlyList<
 /// <param name="McpServers">The MCP servers its sessions may use.</param>
 /// <param name="Outside">Whether a command may be asked to run outside the sandbox: <c>ask</c> or <c>never</c>.</param>
 /// <param name="Fleet">Whether its sessions may start or drive work on other machines: <c>allow</c> or <c>never</c>.</param>
+/// <param name="Browser">Where the agent browses: host, contained or off.</param>
 public sealed record CodeAltaSandboxProfileSettings(
     string Name,
     string? Extends = null,
@@ -112,13 +117,14 @@ public sealed record CodeAltaSandboxProfileSettings(
     IReadOnlyList<string>? Env = null,
     IReadOnlyList<string>? McpServers = null,
     string? Outside = null,
-    string? Fleet = null)
+    string? Fleet = null,
+    string? Browser = null)
 {
     internal static CodeAltaSandboxProfileSettings From(string name, CodeAltaSandboxProfileDocument document)
         => new(name, CodeAltaSandboxSettings.Text(document.Extends), List(document.Write), List(document.Read), List(document.Deny),
             CodeAltaSandboxSettings.Text(document.Network)?.ToLowerInvariant(), List(document.Hosts), document.LocalPorts is null ? null : [.. document.LocalPorts],
             List(document.Env), List(document.McpServers), CodeAltaSandboxSettings.Text(document.Outside)?.ToLowerInvariant(),
-            CodeAltaSandboxSettings.Text(document.Fleet)?.ToLowerInvariant());
+            CodeAltaSandboxSettings.Text(document.Fleet)?.ToLowerInvariant(), document.Browser?.Trim().ToLowerInvariant());
 
     internal CodeAltaSandboxProfileDocument ToDocument() => new()
     {
@@ -133,6 +139,7 @@ public sealed record CodeAltaSandboxProfileSettings(
         McpServers = McpServers is null ? null : [.. McpServers],
         Outside = CodeAltaSandboxSettings.Text(Outside),
         Fleet = CodeAltaSandboxSettings.Text(Fleet),
+        Browser = Browser,
     };
 
     private static IReadOnlyList<string>? List(List<string>? values)

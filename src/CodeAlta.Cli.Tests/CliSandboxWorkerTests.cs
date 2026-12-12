@@ -15,6 +15,55 @@ public sealed class CliSandboxWorkerTests
     private static readonly TimeSpan Deadline = TestTime.Minutes(2);
 
     [TestMethod]
+    public Task BrowserRelay_InheritsOnlyItsPipesAndCannotReadTheProject()
+        => CheckBrowserRelayAsync(null);
+
+    [TestMethod]
+    public Task ContainedChromium_AnswersOverTheWorkerPipe()
+    {
+        var browser = Environment.GetEnvironmentVariable("CODEALTA_TEST_CHROMIUM");
+        if (string.IsNullOrEmpty(browser) || !File.Exists(browser)) Assert.Inconclusive("Set CODEALTA_TEST_CHROMIUM to a Chromium executable.");
+        return CheckBrowserRelayAsync(browser);
+    }
+
+    private static async Task CheckBrowserRelayAsync(string? browser)
+    {
+        var backend = new MxcSandboxBackend();
+        if (backend.GetAvailability().Refusal(SandboxNetwork.Hosts) is { } refusal) Assert.Inconclusive(refusal);
+        var root = Directory.CreateDirectory(Path.Combine(SandboxHostDiscovery.DefaultDataRoot(), "tests", "browser-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            var profile = Directory.CreateDirectory(Path.Combine(root, "profile")).FullName;
+            var uploads = Directory.CreateDirectory(Path.Combine(root, "uploads")).FullName;
+            var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            var secret = Path.Combine(project, "secret");
+            File.WriteAllText(secret, "private");
+            await using var proxy = Sandbox.Network.SandboxNetworkProxy.Start([], [], []);
+            var suffix = OperatingSystem.IsWindows() ? ".exe" : "";
+            var launch = new Core.Processes.BrowserContainerLaunch(browser ?? Path.Combine(AppContext.BaseDirectory, "CodeAlta.Tests.TinyMcpServer" + suffix),
+                browser is null ? ["--test-browser-pipe", secret] :
+                [$"--user-data-dir={profile}", "--headless", "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
+                 "--edge-skip-compat-layer-relaunch", "--no-sandbox", "--remote-debugging-pipe", "--no-startup-window", $"--proxy-server={proxy.Endpoint}"],
+                false, profile, uploads, new Uri(proxy.Endpoint).Authority);
+            var policy = SandboxPolicyBuilder.Browser(SandboxProfiles.Resolve("strict", []),
+                new SandboxSessionFolders { WorkingDirectory = project }, SandboxHostDiscovery.Current(root, []), launch);
+            var executable = Path.Combine(AppContext.BaseDirectory, "altacli" + suffix);
+            await using var relay = await BrowserRelay.StartAsync(backend, policy, $"\"{executable}\" {SandboxWorker.Option}", launch, default).WithinAsync(Deadline);
+            await relay.Input.WriteAsync("{\"id\":1,\"method\":\"Browser.getVersion\"}\0"u8.ToArray());
+            await relay.Input.FlushAsync();
+            var response = await new Core.Processes.BrowserPipeReader(relay.Output).ReadAsync(default).AsTask().WithinAsync(Deadline);
+            using var message = JsonDocument.Parse(response);
+            Assert.AreEqual(1, message.RootElement.GetProperty("id").GetInt32());
+            Assert.IsNotNull(message.RootElement.GetProperty("result").GetProperty("protocolVersion").GetString());
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    [TestMethod]
     public async Task TheWorkerInAContainer_WritesItsProject_AndNeitherItsToolsNorItsCommandsReadTheHomeFolder()
     {
         var backend = new MxcSandboxBackend();
@@ -41,6 +90,11 @@ public sealed class CliSandboxWorkerTests
             var written = await worker.InvokeAsync(Call("write_file", new { path = "from-the-sandbox.txt", content = "written" }), host, CancellationToken.None).WithinAsync(Deadline);
             Assert.IsTrue(written.Success, written.Error);
             Assert.AreEqual("written", File.ReadAllText(Path.Combine(project, "from-the-sandbox.txt")));
+
+            var screenshot = Path.Combine(project, "screenshot.png");
+            byte[] binary = [0, 0xFF, 0];
+            await worker.BrowserFileAsync(screenshot, project, binary, default).WithinAsync(Deadline);
+            CollectionAssert.AreEqual(binary, await worker.BrowserFileAsync(screenshot, project, null, default).WithinAsync(Deadline));
 
             var read = await worker.InvokeAsync(Call("read_file", new { path = secret }), host, CancellationToken.None).WithinAsync(Deadline);
             Assert.DoesNotContain("the-secret-of-the-user", Text(read), "the file tools run in the container");

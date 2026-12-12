@@ -40,6 +40,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
     private readonly SandboxWorkerChannel _channel;
     private readonly IAsyncDisposable? _process;
     private readonly ConcurrentDictionary<long, Call> _calls = new();
+    private readonly ConcurrentDictionary<long, TaskCompletionSource<SandboxWorkerMessage>> _files = new();
     private readonly ConcurrentDictionary<long, SandboxedProcess> _processes = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _closing = new();
@@ -103,6 +104,28 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
         var client = new SandboxWorkerClient(new SandboxWorkerChannel(fromWorker, toWorker), null);
         await client.InitializeAsync(init, cancellationToken).ConfigureAwait(false);
         return client;
+    }
+
+    /// <summary>Reads or writes a browser file as bytes, never as a path the host would open.</summary>
+    /// <exception cref="IOException">The worker ended or refused the file.</exception>
+    public async Task<byte[]> BrowserFileAsync(string path, string root, byte[]? bytes, CancellationToken cancellationToken)
+    {
+        var id = Interlocked.Increment(ref _nextId);
+        if (bytes is { Length: > CodeAlta.Core.Processes.BrowserContainer.MaximumFileBytes }) throw new IOException("The browser file exceeds 64 MiB.");
+        var reply = new TaskCompletionSource<SandboxWorkerMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _files[id] = reply;
+        try
+        {
+            if (HasEnded) throw new IOException("The session worker ended.");
+            await _channel.WriteAsync(new SandboxWorkerMessage
+            {
+                Type = SandboxWorkerMessageTypes.BrowserFile, Id = id, Text = path, Folder = root, Bytes = bytes,
+            }, cancellationToken).ConfigureAwait(false);
+            var result = await reply.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (result.Error is { } error) throw new IOException(error);
+            return result.Bytes ?? [];
+        }
+        finally { _files.TryRemove(id, out _); }
     }
 
     /// <summary>Runs a tool in the worker.</summary>
@@ -252,6 +275,9 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
     {
         switch (message.Type)
         {
+            case SandboxWorkerMessageTypes.BrowserFile when _files.TryGetValue(message.Id, out var transfer):
+                transfer.TrySetResult(message);
+                break;
             case SandboxWorkerMessageTypes.Ready:
                 WorkerProcessId = message.ProcessId;
                 _ready.TrySetResult();
@@ -335,6 +361,7 @@ public sealed class SandboxWorkerClient : IAsyncDisposable
     {
         if (Interlocked.CompareExchange(ref _ended, reason, null) is not null) return;
         _ready.TrySetException(new SandboxUnavailableException(reason));
+        foreach (var file in _files.Values) file.TrySetException(new IOException(reason));
         foreach (var call in _calls.Values) call.Result.TrySetResult(Failure(call.Invocation.ToolName, reason));
         foreach (var process in _processes.Values)
         {

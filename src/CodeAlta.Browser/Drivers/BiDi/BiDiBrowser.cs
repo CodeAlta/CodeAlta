@@ -95,12 +95,19 @@ internal sealed class BiDiBrowserConnection : IBrowserConnection
         => ConnectAsync(browser, endpoint, process, null, cancellationToken);
 
     // patience: how long the commands that open the session wait for Firefox; null for as long as any command does.
-    private static async Task<BiDiBrowserConnection> ConnectAsync(InstalledBrowser browser, Uri endpoint, BrowserProcess? process, TimeSpan? patience, CancellationToken cancellationToken)
+    private static Task<BiDiBrowserConnection> ConnectAsync(InstalledBrowser browser, Uri endpoint, BrowserProcess? process, TimeSpan? patience, CancellationToken cancellationToken)
+        => ConnectDriverAsync(browser, new BiDiDriver(TimeSpan.FromSeconds(60)), endpoint.AbsoluteUri, process, patience, cancellationToken);
+
+    internal static Task<BiDiBrowserConnection> ConnectPipeAsync(InstalledBrowser browser, BrowserPipe pipe, CancellationToken cancellationToken)
+        => ConnectDriverAsync(browser, new BiDiDriver(TimeSpan.FromSeconds(60), new WebDriverBiDi.Protocol.Transport(new RelayConnection(pipe))),
+            "stdio", null, SessionPatience, cancellationToken);
+
+    private static async Task<BiDiBrowserConnection> ConnectDriverAsync(InstalledBrowser browser, BiDiDriver driver, string address,
+        BrowserProcess? process, TimeSpan? patience, CancellationToken cancellationToken)
     {
-        var driver = new BiDiDriver(TimeSpan.FromSeconds(60));
         try
         {
-            await driver.StartAsync(endpoint.AbsoluteUri, cancellationToken).ConfigureAwait(false);
+            await driver.StartAsync(address, cancellationToken).ConfigureAwait(false);
             // Dialogs stay open until a tool answers them, as with CDP.
             var session = await driver.Session.NewSessionAsync(new NewCommandParameters
             {

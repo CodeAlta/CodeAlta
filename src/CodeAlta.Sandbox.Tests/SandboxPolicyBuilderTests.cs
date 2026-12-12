@@ -57,6 +57,48 @@ public sealed class SandboxPolicyBuilderTests
     }
 
     [TestMethod]
+    public async Task BrowserContainer_GetsOnlyItsInstallRuntimeProfileUploadsAndTheSessionProxy()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        var install = temp.Folder("browser");
+        var runtime = temp.Folder("runtime");
+        var secrets = temp.Folder("secrets");
+        var profile = SandboxProfiles.Resolve("workspace", []) with
+        {
+            Browser = "contained", Network = SandboxNetwork.On, LocalPorts = [4182],
+            Read = [secrets], Write = [project], Env = ["TOKEN=secret"],
+        };
+        var folders = new SandboxSessionFolders { WorkingDirectory = project, ProjectSecrets = new("id", ["TOKEN"]) };
+        var host = new SandboxHost
+        {
+            DataRoot = temp.Folder("data"), HomeDirectory = temp.Folder("home"), ProgramFolders = [runtime],
+            SecretFolders = [secrets], ToolFolders = [project], Environment = new Dictionary<string, string> { ["TOKEN"] = "secret" },
+        };
+        await using var proxy = Network.SandboxNetworkProxy.Start(null, profile.LocalPorts, []);
+        var launch = new Core.Processes.BrowserContainerLaunch(Path.Combine(install, "browser"), [], false, temp.Folder("profile"),
+            temp.Folder("uploads"), new Uri(proxy.Endpoint).Authority);
+        var policy = SandboxPolicyBuilder.Browser(profile, folders, host, launch);
+        CollectionAssert.AreEquivalent(new[] { install, runtime }, policy.ReadOnly.ToArray());
+        CollectionAssert.AreEquivalent(new[] { launch.Profile, launch.Uploads }, policy.ReadWrite.ToArray());
+        Assert.IsFalse(policy.Environment.ContainsKey("TOKEN"));
+        Assert.IsTrue(policy.ThroughProxy);
+        var request = Mxc.MxcRequests.Create(policy, "relay", proxy.Endpoint);
+        Assert.AreEqual(proxy.Endpoint, request.Network!.RuntimeConfig!.NetworkProxy);
+        CollectionAssert.AreEquivalent(policy.ReadWrite.ToArray(), request.Filesystem!.ReadwritePaths.ToArray());
+        CollectionAssert.AreEquivalent(policy.ReadOnly.ToArray(), request.Filesystem.ReadonlyPaths.ToArray());
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { Executable = Path.Combine(project, "chrome") }));
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { Executable = Path.Combine(secrets, "session", "chrome") }));
+        Assert.ThrowsExactly<SandboxUnavailableException>(() => SandboxPolicyBuilder.Browser(profile, folders, host,
+            launch with { Uploads = Path.Combine(project, "uploads") }));
+        var cached = Path.Combine(secrets, "cache", "chrome-for-testing", "version");
+        var fromCache = SandboxPolicyBuilder.Browser(profile, folders, host, launch with { Executable = Path.Combine(cached, "chrome") });
+        Assert.Contains(cached, fromCache.ReadOnly);
+    }
+
+    [TestMethod]
     public void TwoProfilesOfCodeAlta_NeverShareTheHomeOrTheCachesOfASandboxProfile()
     {
         using var temp = new TempTree();

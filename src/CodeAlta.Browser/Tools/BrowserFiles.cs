@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using CodeAlta.Core.Processes;
 
 namespace CodeAlta.Browser.Tools;
 
@@ -16,6 +17,10 @@ namespace CodeAlta.Browser.Tools;
 /// <param name="TemporaryDirectory">The folder of the files a tool writes by itself, such as a screenshot too large to attach.</param>
 internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> ReadRoots, IReadOnlyList<string> WriteRoots, string TemporaryDirectory)
 {
+    internal BrowserContainer? Container { get; init; }
+
+    internal string? UploadDirectory { get; init; }
+
     // Names of files that hold secrets: a page never gets them, whatever folder they are in.
     // (What an artifact may not carry says the same of these files, in a list of its own: `ArtifactPath`. A test keeps the two alike.)
     internal static readonly ImmutableArray<string> SecretNames = [".env", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "credentials", "known_hosts"];
@@ -52,8 +57,8 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
     public string ResolveWrite(string path, string argument)
     {
         var (full, target) = Resolve(path, argument, WriteRoots, "written to");
-        if (ReadOnly.Any(entry => IsWithin(target, RealPath(entry)))) throw new BrowserToolException("not-allowed", $"The path of \"{argument}\" is read-only for this session.");
-        if (Directory.Exists(target)) throw new BrowserToolException("invalid-arguments", $"\"{full}\" is a folder: \"{argument}\" names a file.");
+        if (ReadOnly.Any(entry => IsWithin(target, Container is null ? RealPath(entry) : entry))) throw new BrowserToolException("not-allowed", $"The path of \"{argument}\" is read-only for this session.");
+        if (Container is null && Directory.Exists(target)) throw new BrowserToolException("invalid-arguments", $"\"{full}\" is a folder: \"{argument}\" names a file.");
         return full;
     }
 
@@ -66,7 +71,19 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
     public async Task<string> StageReadAsync(string path, string argument, CancellationToken cancellationToken)
     {
         var full = ResolveRead(path, argument);
-        var staged = Path.Combine(TemporaryDirectory, "uploads", Guid.NewGuid().ToString("N")[..12], Path.GetFileName(full));
+        var directory = Container is null ? Path.Combine(TemporaryDirectory, "uploads")
+            : UploadDirectory ?? throw new BrowserToolException("io", "The contained browser has no upload folder.");
+        var staged = Path.Combine(directory, Guid.NewGuid().ToString("N")[..12], Path.GetFileName(full));
+        if (Container is not null)
+        {
+            var bytes = await TransferAsync(full, null, cancellationToken).ConfigureAwait(false);
+            // The browser can change its staging tree. Do not follow a link it put there.
+            await using var target = CodeAlta.Core.IO.RegularFileHandles.OpenRegular(staged, directory, write: true);
+            target.SetLength(0);
+            await target.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            return staged;
+        }
+
         Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
         await using (var source = OpenChecked(full, argument, ReadRoots, write: false))
         await using (var copy = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -82,7 +99,8 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
     public async Task<string> ReadTextAsync(string path, string argument, CancellationToken cancellationToken)
     {
         var full = ResolveRead(path, argument);
-        await using var source = OpenChecked(full, argument, ReadRoots, write: false);
+        await using Stream source = Container is null ? OpenChecked(full, argument, ReadRoots, write: false)
+            : new MemoryStream(await TransferAsync(full, null, cancellationToken).ConfigureAwait(false), writable: false);
         using var reader = new StreamReader(source);
         return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -96,6 +114,15 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
     {
         ArgumentNullException.ThrowIfNull(write);
         cancellationToken.ThrowIfCancellationRequested();
+        if (Container is not null)
+        {
+            using var buffer = new MemoryStream();
+            await write(buffer).ConfigureAwait(false);
+            if (buffer.Length > BrowserContainer.MaximumFileBytes) throw new BrowserToolException("io", "The browser file exceeds 64 MiB.");
+            await TransferAsync(fullPath, buffer.ToArray(), cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         await using var stream = OpenChecked(fullPath, fullPath, WriteRoots, write: true);
         stream.SetLength(0);
         await write(stream).ConfigureAwait(false);
@@ -103,11 +130,24 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
 
     /// <summary>Writes bytes, as <see cref="WriteAsync(string, Func{Stream, Task}, CancellationToken)"/>.</summary>
     public Task WriteAsync(string fullPath, byte[] bytes, CancellationToken cancellationToken)
-        => WriteAsync(fullPath, stream => stream.WriteAsync(bytes, cancellationToken).AsTask(), cancellationToken);
+        => Container is null ? WriteAsync(fullPath, stream => stream.WriteAsync(bytes, cancellationToken).AsTask(), cancellationToken)
+            : TransferAsync(fullPath, bytes, cancellationToken);
 
     /// <summary>Writes text in UTF-8, as <see cref="WriteAsync(string, Func{Stream, Task}, CancellationToken)"/>.</summary>
     public Task WriteAsync(string fullPath, string text, CancellationToken cancellationToken)
         => WriteAsync(fullPath, System.Text.Encoding.UTF8.GetBytes(text), cancellationToken);
+
+    private async Task<byte[]> TransferAsync(string full, byte[]? bytes, CancellationToken cancellationToken)
+    {
+        if (bytes is { Length: > BrowserContainer.MaximumFileBytes }) throw new BrowserToolException("io", "The browser file exceeds 64 MiB.");
+        var path = bytes is null ? ResolveRead(full, "file") : ResolveWrite(full, "file");
+        var root = (bytes is null ? ReadRoots : WriteRoots).First(entry => IsWithin(path, entry));
+        try { return await Container!.Transfer(path, root, bytes, cancellationToken).ConfigureAwait(false); }
+        catch (Exception exception) when (exception is not (OperationCanceledException or OutOfMemoryException))
+        {
+            throw new BrowserToolException("io", $"The session worker could not access the browser file: {exception.Message}", exception);
+        }
+    }
 
     private FileStream OpenChecked(string fullPath, string argument, IReadOnlyList<string> roots, bool write)
     {
@@ -119,7 +159,7 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
                 (write ? ReadOnly.Any(entry => IsWithin(path, entry)) : IsSecretFile(path)))
                 throw new UnauthorizedAccessException();
 
-            return BrowserFileHandles.OpenRegular(path, root, write);
+            return CodeAlta.Core.IO.RegularFileHandles.OpenRegular(path, root, write);
         }
         catch (UnauthorizedAccessException exception)
         {
@@ -162,6 +202,13 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
                 throw new BrowserToolException("not-allowed", $"The path of \"{argument}\" is outside the folders a file can be {verb}: {string.Join(", ", roots)}.");
             }
 
+            // The worker opens each component without following links. Do not probe even a parent
+            // of a project file here: the session can point it at a network share.
+            if (Container is not null)
+            {
+                if (Denied.Any(entry => IsWithin(full, entry))) throw new BrowserToolException("not-allowed", "The sandbox denies this file.");
+                return (full, full);
+            }
             target = RealPath(full);
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
@@ -245,12 +292,7 @@ internal sealed record BrowserFiles(string BaseDirectory, IReadOnlyList<string> 
 
     /// <summary>Whether a path is a folder or inside it.</summary>
     public static bool IsWithin(string path, string root)
-    {
-        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-        var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var full = Path.TrimEndingDirectorySeparator(path);
-        return string.Equals(full, folder, comparison) || full.StartsWith(folder + Path.DirectorySeparatorChar, comparison);
-    }
+        => CodeAlta.Core.IO.RegularFileHandles.IsWithin(path, root);
 
     // A file of secrets by its name, or inside a folder of CodeAlta.
     private bool IsSecretFile(string path) => IsSecret(path) || IsInSecretRoot(path, SecretRoots);

@@ -292,7 +292,7 @@ internal sealed class ProjectFileServer : IAsyncDisposable
         string opened;
         try
         {
-            opened = BrowserFileHandles.PathOf(stream.SafeFileHandle) ?? BrowserFiles.RealPath(real);
+            opened = CodeAlta.Core.IO.RegularFileHandles.PathOf(stream.SafeFileHandle) ?? BrowserFiles.RealPath(real);
         }
         catch (IOException)
         {

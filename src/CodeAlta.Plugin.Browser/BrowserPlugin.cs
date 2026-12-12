@@ -331,8 +331,14 @@ public sealed class BrowserPlugin : PluginBase
         _ = DeactivateAsync(sessionId);
     }
 
+    private BrowserAgentSession? AgentSessionOf(string? sessionId)
+    {
+        var session = SessionOf(sessionId);
+        return session?.Sandbox?.UserOnly == true ? null : session;
+    }
+
     /// <summary>Whether a session has the browser tools.</summary>
-    public bool IsActive(string? sessionId) => SessionOf(sessionId) is not null;
+    public bool IsActive(string? sessionId) => AgentSessionOf(sessionId) is not null;
 
     // The sandbox of a session changed since it turned the tools on: its browser does not follow it.
     private async ValueTask<string?> SandboxChangedAsync(BrowserAgentSession session, CancellationToken cancellationToken)
@@ -351,7 +357,7 @@ public sealed class BrowserPlugin : PluginBase
     public override IEnumerable<PluginSystemPromptContribution> GetSystemPromptContributions()
     {
         yield return Prompt.Dynamic(PluginPromptChannel.Developer,
-            (context, _) => ValueTask.FromResult<string?>(Guidance(SessionOf(context.SessionId))),
+            (context, _) => ValueTask.FromResult<string?>(Guidance(AgentSessionOf(context.SessionId))),
             title: "Browser tools", kind: PluginPromptPartKind.ToolGuidance, order: 63);
     }
 
@@ -372,7 +378,7 @@ public sealed class BrowserPlugin : PluginBase
     public override async ValueTask<PluginBeforeAgentRunResult?> OnBeforeAgentRunAsync(PluginBeforeAgentRunContext context, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (SessionOf(context.SessionId) is not { } session) return null;
+        if (AgentSessionOf(context.SessionId) is not { } session) return null;
         if (await SandboxChangedAsync(session, cancellationToken).ConfigureAwait(false) is not null) return null;
         if (session.OpenedByUser) await session.RefreshTabsAsync(cancellationToken).ConfigureAwait(false);
         // The tools keep a sandboxed session's browser in its sandbox: its network and its folders.
@@ -452,7 +458,7 @@ public sealed class BrowserPlugin : PluginBase
         },
         async (invocation, cancellationToken) =>
         {
-            if (SessionOf(invocation.SessionId)?.Annotations is not { } annotations) return Error("This session has no annotations.");
+            if (AgentSessionOf(invocation.SessionId)?.Annotations is not { } annotations) return Error("This session has no annotations.");
             if (!invocation.Arguments.TryGetProperty("number", out var value) || value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var number)) return Error("Give the number of the annotation.");
             if (annotations.Find(number) is not { } annotation) return Error($"No annotation {number}: only those waiting and the last ones sent are kept.");
             var text = $"[{annotation.Number}] {annotation.Label} on {AnnotationRedaction.PageAddress(annotation.Url)}\n{(annotation.IsQuestion ? "Question of the user (answer it; change no code for it)" : "Note of the user")}: {annotation.Note}";
@@ -474,7 +480,7 @@ public sealed class BrowserPlugin : PluginBase
     // Each has a folder of its own for its pictures: the annotations of a session replaced (another browser, a sandbox
     // changed) delete theirs while those of the new one are written.
     internal BrowserAnnotations? CreateAnnotations(BrowserAgentSession session)
-        => !_host.HasUser ? null : new BrowserAnnotations(new BrowserAnnotationsHost(_projectPages,
+        => !_host.HasUser || session.Sandbox?.Mode == "contained" ? null : new BrowserAnnotations(new BrowserAnnotationsHost(_projectPages,
             new SourceLocator(SourceLocator.LoopbackFetch(_http, () => _host.ReservedPorts?.Invoke() ?? [], session.Sandbox?.LocalPorts), session.FilesAsync), session.WorkFolderAsync,
             Path.Combine(_host.Root, "annotations", BrowserAgentSession.SafeName(session.SessionId) + "-" + Guid.NewGuid().ToString("N")[..8]), AnnotationsChanged, session.KeepAlive,
             () => _settings.ToolbarTheme, SaveToolbarThemeAsync,
@@ -612,7 +618,7 @@ public sealed class BrowserPlugin : PluginBase
 
     private async Task<AgentToolResult> CallAsync(string tool, AgentToolInvocation invocation, CancellationToken cancellationToken)
     {
-        if (SessionOf(invocation.SessionId) is not { } session) return Error("The browser tools are off for this session: run `alta browser activate` to turn them on.");
+        if (AgentSessionOf(invocation.SessionId) is not { } session) return Error("The browser tools are off for this session: run `alta browser activate` to turn them on.");
         if (await SandboxChangedAsync(session, cancellationToken).ConfigureAwait(false) is { } changed) return Error(changed);
         BrowserToolResult result;
         try
@@ -831,6 +837,16 @@ public sealed class BrowserPlugin : PluginBase
         }
 
         var sandbox = _host.Sandbox is { } read ? await read(sessionId, cancellationToken).ConfigureAwait(false) : null;
+        // Keep a window the user opens on the host. A later agent activation may not adopt
+        // this window, even while the two have the same network and filesystem reach.
+        if (userAsked && sandbox is { Mode: not "host" })
+            sandbox = sandbox with { Mode = "host", Container = null, UserOnly = true };
+
+        if (sandbox is { Mode: not ("host" or "contained") })
+            return Activation.Refusal($"Browser tools are off in sandbox profile '{sandbox.Profile}'.");
+        if (sandbox is { Mode: "contained" } && (sandbox.Container is null || sandbox.StartProxy is null))
+            return Activation.Refusal($"Sandbox profile '{sandbox.Profile}' requires a contained browser. Check mxc and proxy support on this computer.");
+
         if (sandbox is not null && profile.Kind != BrowserProfileKind.Isolated)
         {
             return Activation.Refusal($"This session is sandboxed (profile '{sandbox.Profile}'): it browses in the isolated profile only, through the network of its sandbox.");
@@ -973,7 +989,7 @@ public sealed class BrowserPlugin : PluginBase
         var command = Node("status", "Say whether this session has the browser tools, which browser, and its tabs.");
         command.Add((_, _) =>
         {
-            var session = SessionOf(context.SourceSessionId);
+            var session = AgentSessionOf(context.SourceSessionId);
             WriteRecord(context.Stdout, new
             {
                 type = "alta.browser.status",
@@ -1015,13 +1031,14 @@ public sealed class BrowserPlugin : PluginBase
         if (string.IsNullOrWhiteSpace(context.SourceSessionId)) return Fail(context, "browser.noSession", "A session opens a page in its own browser, and no session calls this command.");
         if (string.IsNullOrWhiteSpace(target)) return Fail(context, "browser.noTarget", "Give the address or the file to open.");
         var cancellationToken = context.CancellationToken;
-        if (SessionOf(context.SourceSessionId) is null)
+        if (AgentSessionOf(context.SourceSessionId) is null)
         {
             var activated = await ActivateAsync(context, null, null, false).ConfigureAwait(false);
             if (activated != 0) return activated;
         }
 
-        if (SessionOf(context.SourceSessionId) is not { } session) return Fail(context, "browser.notOpened", "This session's browser is driven by its own MCP server (Safari): open the page with its tools.");
+        if (AgentSessionOf(context.SourceSessionId) is not { } session) return Fail(context, "browser.notOpened", "This session's browser is driven by its own MCP server (Safari): open the page with its tools.");
+        if (await SandboxChangedAsync(session, cancellationToken).ConfigureAwait(false) is { } changed) return Fail(context, "browser.sandboxed", changed);
         var folder = await session.WorkFolderAsync(cancellationToken).ConfigureAwait(false) ?? context.WorkingDirectory;
         Uri url;
         string? file = null;
@@ -1081,7 +1098,7 @@ public sealed class BrowserPlugin : PluginBase
         command.Add(async (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(context.SourceSessionId)) return Fail(context, "browser.noSession", "A session closes its own tabs, and no session calls this command.");
-            var session = SessionOf(context.SourceSessionId);
+            var session = AgentSessionOf(context.SourceSessionId);
             var closed = session is not null && await session.CloseTabsAsync().ConfigureAwait(false);
             if (session is { Target.Browser.Engine: BrowserEngine.Embedded }) _host.CloseEmbedded?.Invoke(context.SourceSessionId);
             WriteRecord(context.Stdout, new { type = "alta.browser.close", version = 1, correlationId = context.CorrelationId, closed });
@@ -1096,7 +1113,7 @@ public sealed class BrowserPlugin : PluginBase
         command.Add(async (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(context.SourceSessionId)) return Fail(context, "browser.noSession", "A session gives its own tools back, and no session calls this command.");
-            var changed = await DeactivateAsync(context.SourceSessionId).ConfigureAwait(false);
+            var changed = AgentSessionOf(context.SourceSessionId) is not null && await DeactivateAsync(context.SourceSessionId).ConfigureAwait(false);
             WriteRecord(context.Stdout, new
             {
                 type = "alta.browser.deactivate",

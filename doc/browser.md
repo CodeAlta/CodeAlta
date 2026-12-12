@@ -79,8 +79,14 @@ at the next call; its choice stays until it gives the tools back.
   The host reserves the debugging endpoint while that browser runs. Its context goes through a `SandboxNetworkProxy` of the
   network of its profile (`proxyServer` of a Chromium context, the proxy of a BiDi user context), and its files keep to
   the folders of its policy, denied and protected paths included; it opens no `file:` page, which could show any file in a
-  frame, a load no request gate sees. The browser process runs outside the container, as plugin tools do, so the tools follow the
-  sandbox themselves (`AdditionalToolsFollowSandbox`); a session whose sandbox changes loses its browser.
+  frame, a load no request gate sees. A session whose sandbox changes loses its browser. The default (`host`) uses the
+  host browser pool and handle-relative file checks. `off` refuses activation.
+- **Contained browsing** bypasses the pool. The runtime starts a worker as a relay in a fresh mxc container, not the
+  session worker. Chromium uses debugging pipes and `--no-sandbox` because mxc provides the process boundary; the
+  Firefox WebSocket stays inside the container. Both drivers receive NUL-delimited JSON on stdio. The host checks
+  framing, size (16 MiB), depth and protocol envelopes before dispatch and ends the container on a violation.
+  Only the session worker opens project files. Uploads cross as bytes, staged with no-follow handles because the
+  browser can change its staging tree. Neither a failed launch nor an unsupported backend selects a host browser.
 
 ## Sign-ins
 

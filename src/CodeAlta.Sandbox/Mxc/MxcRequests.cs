@@ -41,7 +41,7 @@ internal static class MxcRequests
         }
 
         ProcessContainerFilesystemPolicy? containerFilesystem = null;
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() && !policy.ExactGrants)
         {
             var volumeRoots = AddParentChain(filesystem, grantParents: true);
             if (listsVolumeRoots) containerFilesystem = new ProcessContainerFilesystemPolicy { EnumeratePaths = volumeRoots };

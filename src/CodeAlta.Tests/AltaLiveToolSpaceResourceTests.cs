@@ -554,6 +554,7 @@ public sealed partial class AltaLiveToolTests
 
             [sandbox.profiles.company]
             extends = "workspace"
+            browser = "contained"
             hosts = ["pkgs.dev.azure.com"]
             env = ["FEED_TOKEN"]
             mcp_servers = ["docs"]
@@ -579,6 +580,8 @@ public sealed partial class AltaLiveToolTests
         Assert.AreEqual("workspace", listed.Single(static record => record.GetProperty("type").GetString() == "alta.sandbox.summary").GetProperty("allSessions").GetString());
 
         var company = (await Records(AltaCallerIdentity.Cli, "sandbox", "show", "company").ConfigureAwait(false)).Single();
+        Assert.AreEqual("host", profiles["workspace"].GetProperty("browser").GetString());
+        Assert.AreEqual("contained", company.GetProperty("browser").GetString());
         var hosts = company.GetProperty("hosts").EnumerateArray().Select(static host => host.GetString()).ToArray();
         CollectionAssert.Contains(hosts, "nuget.org", "what it takes from the profile it extends");
         CollectionAssert.Contains(hosts, "pkgs.dev.azure.com");

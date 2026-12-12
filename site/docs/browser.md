@@ -235,6 +235,14 @@ On a Mac with Safari 27 or later, Safari's own MCP server (`safaridriver --mcp`)
 
 A [sandboxed session](sessions/sandbox.md) uses an isolated profile in a separate browser, never the built-in browser. It runs without a window unless you open one yourself. The agent cannot paste from your clipboard. Firefox requires version 149 or later.
 
+In **Settings > Sandbox**, choose **Browser** in a profile:
+
+- **On the host** (default): the agent uses an isolated browser on your computer.
+- **In a container**: the agent uses a headless browser in a container of its own. It sees neither the project nor the session's environment. The session's file tools save screenshots and other files and send copies of uploads (up to 64 MiB per file). Some Windows browsers refuse automation when the container hides your default profile. Try Chrome for Testing or Firefox. CodeAlta never switches to a host browser on its own.
+- **Off**: the agent cannot use browser tools.
+
+This choice does not change how you open pages or preview artifacts yourself.
+
 Its browser reaches the network of its sandbox profile, through the same proxy as its commands, and the folders of its sandbox for uploads and screenshots. With a profile without network, it reaches only the local ports the profile lists. It opens no `file:` page: serve the folder with a local server on a port the profile lists.
 
 ## Good to know

@@ -28,6 +28,7 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private BrowserSession? _session;
     private BrowserSandboxProxy? _proxy;
+    private string? _uploads;
     private int _calls;
     private int _disposed;
     private volatile bool _openedByUser;
@@ -332,6 +333,16 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
             ShowAgent = !Target.Headless || IsUserProfile,
             SessionId = SessionId,
         };
+        if (Sandbox is { Mode: not "host" })
+        {
+            if (Sandbox is not { Mode: "contained", Container: { } container })
+                throw new BrowserToolException("not-allowed", "This sandbox does not allow a host browser.");
+            var uploads = Path.Combine(_pool.TemporaryRoot, Guid.NewGuid().ToString("N"), "uploads");
+            var context = await _pool.OpenContainedAsync(Target, options, container, uploads, cancellationToken).ConfigureAwait(false);
+            _uploads = uploads;
+            return context;
+        }
+
         return await _pool.OpenContextAsync(Target, options, cancellationToken).ConfigureAwait(false);
     }
 
@@ -412,8 +423,10 @@ internal sealed class BrowserAgentSession : IAsyncDisposable
         {
             // The folders of the sandbox, and none when it gives none: never the folder of the project in their place.
             var writable = sandbox.WriteRoots;
-            return new BrowserFiles(folder ?? (writable.Count != 0 ? writable[0] : files), [.. sandbox.ReadRoots, .. writable], writable, files)
+            return new BrowserFiles(folder ?? (writable.Count != 0 ? writable[0] : files), [.. sandbox.ReadRoots, .. writable], writable, sandbox.Container?.TemporaryDirectory ?? files)
             {
+                Container = sandbox.Container,
+                UploadDirectory = _uploads,
                 Denied = sandbox.Denied,
                 ReadOnly = sandbox.ReadOnly,
                 SecretRoots = _host.SecretRoots,

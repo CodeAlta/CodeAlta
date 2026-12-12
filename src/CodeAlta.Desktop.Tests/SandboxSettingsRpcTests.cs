@@ -23,7 +23,9 @@ public sealed class SandboxSettingsRpcTests
         CollectionAssert.AreEqual(new[] { "workspace", "strict", "node" }, read.Profiles.Where(static profile => profile.BuiltIn).Select(static profile => profile.Name).ToArray());
         Assert.Contains("nuget.org", read.Profiles[0].Hosts);
 
-        var mine = new SandboxProfileItem("mine", false, "workspace", null, "never", ["pkgs.dev.azure.com"], [], [], [], [], [], []);
+        var mine = new SandboxProfileItem("mine", false, "workspace", null, "never", ["pkgs.dev.azure.com"], [], [], [], [], [], [], Browser: "contained");
+        Assert.AreEqual("host", read.Profiles[0].Browser);
+        Assert.AreEqual("invalid", f.Service.SaveProfile(new(Epoch, null, mine with { Browser = "unknown" })).Status);
         Assert.AreEqual("ok", f.Service.SaveProfile(new(Epoch, null, mine)).Status);
         Assert.AreEqual("exists", f.Service.SaveProfile(new(Epoch, null, mine)).Status, "a new profile does not replace another");
         Assert.AreEqual("invalid", f.Service.SaveProfile(new(Epoch, null, mine with { Name = "strict" })).Status, "the profiles of CodeAlta are extended, not replaced");
@@ -37,6 +39,7 @@ public sealed class SandboxSettingsRpcTests
         read = await f.Service.ReadAsync(new(Epoch), CancellationToken.None);
         Assert.AreEqual("ours", read.AllSessions, "a renamed profile stays the one of every session");
         var ours = read.Profiles.Single(static profile => profile.Name == "ours");
+        Assert.AreEqual("contained", ours.Browser);
         Assert.AreEqual(("workspace", "never", false), (ours.Extends, ours.Outside, ours.BuiltIn));
         Assert.IsFalse(read.Profiles.Any(static profile => profile.Name is "broken" or "mine"), "a profile that does not resolve is not kept");
 

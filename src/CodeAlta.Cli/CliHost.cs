@@ -237,6 +237,8 @@ internal sealed class CliHost : IAsyncDisposable
                     return ValueTask.FromResult(new BrowserSandboxProxy(new Uri(proxy.Endpoint).Authority, proxy));
                 })
                 {
+                    Mode = reach.Browser,
+                    Container = reach.Container,
                     LocalPorts = reach.LocalPorts,
                     Denied = reach.Denied,
                     ReadOnly = reach.Protected,

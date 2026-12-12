@@ -25,6 +25,35 @@ public sealed class BrowserFilesAndTraceTests
     }
 
     [TestMethod]
+    public async Task ContainedFiles_UseOnlyWorkerBytesForTheProjectAndStageUploadsApart()
+    {
+        using var folder = new BrowserPluginTests.TempFolder();
+        var project = Path.Combine(folder.Path, "unmounted");
+        var uploads = Directory.CreateDirectory(Path.Combine(folder.Path, "uploads")).FullName;
+        var worker = new Dictionary<string, byte[]>();
+        var files = new BrowserFiles(project, [project], [project], project)
+        {
+            Container = new(project, (_, _) => throw new AssertFailedException(), (path, root, bytes, _) =>
+            {
+                Assert.AreEqual(project, root);
+                if (bytes is not null) worker[path] = bytes;
+                return Task.FromResult(worker[path]);
+            }),
+            UploadDirectory = uploads,
+        };
+        var file = files.ResolveWrite("sample.js", "filePath");
+        await files.WriteAsync(file, "worker only", default);
+        Assert.IsFalse(Directory.Exists(project));
+        Assert.AreEqual("worker only", await files.ReadTextAsync("sample.js", "sourcePath", default));
+        var copy = await files.StageReadAsync(file, "filePaths", default);
+        Assert.IsTrue(BrowserFiles.IsWithin(copy, uploads));
+        Assert.AreEqual("sample.js", Path.GetFileName(copy));
+        Assert.AreEqual("worker only", File.ReadAllText(copy));
+        await Assert.ThrowsExactlyAsync<BrowserToolException>(() => files.StageReadAsync(".env", "filePaths", default));
+        await Assert.ThrowsExactlyAsync<BrowserToolException>(() => files.WriteAsync(Path.Combine(folder.Path, "outside"), "no", default));
+    }
+
+    [TestMethod]
     public void PathsStayInTheirFoldersAndSecretsNeverGoToAPage()
     {
         var root = Path.Combine(Path.GetTempPath(), "codealta-files", "work");
@@ -265,7 +294,7 @@ public sealed class BrowserFilesAndTraceTests
             }
 
             using var stream = File.OpenRead(Path.Combine(link, "file.txt"));
-            var opened = BrowserFileHandles.PathOf(stream.SafeFileHandle);
+            var opened = CodeAlta.Core.IO.RegularFileHandles.PathOf(stream.SafeFileHandle);
             Assert.IsNotNull(opened, "Windows, Linux and macOS tell the path of an opened file");
             Assert.AreEqual(BrowserFiles.RealPath(Path.Combine(target, "file.txt")), opened, ignoreCase: !OperatingSystem.IsLinux());
         }

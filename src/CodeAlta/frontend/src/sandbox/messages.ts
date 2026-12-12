@@ -47,6 +47,8 @@ export const sandboxMessages = {
   "A name passes that variable of your environment on. NAME=value sets one: its value can name a secret, as ${secret:NAME}.": ["Un nombre transmite esa variable de su entorno. NAME=valor define una: su valor puede nombrar un secreto, como ${secret:NAME}.", "Un nom transmet cette variable de votre environnement. NAME=valeur en définit une : sa valeur peut nommer un secret, comme ${secret:NAME}.", "Ein Name gibt diese Variable Ihrer Umgebung weiter. NAME=Wert setzt eine: Ihr Wert kann ein Geheimnis nennen, etwa ${secret:NAME}.", "名前だけなら、お使いの環境のその変数を渡します。NAME=値 は変数を設定します。値には ${secret:NAME} のようにシークレットを指定できます。", "只写名称会传递您环境中的该变量。NAME=值 会设置一个变量：其值可以引用机密，例如 ${secret:NAME}。"],
   "NAME or NAME=value": ["NAME o NAME=valor", "NAME ou NAME=valeur", "NAME oder NAME=Wert", "NAME または NAME=値", "NAME 或 NAME=值"],
   "Add an MCP server": ["Añadir un servidor MCP", "Ajouter un serveur MCP", "MCP-Server hinzufügen", "MCP サーバーを追加", "添加 MCP 服务器"],
+  "On the host": ["En el equipo", "Sur l’hôte", "Auf dem Host", "ホスト上", "在主机上"],
+  "In a container": ["En un contenedor", "Dans un conteneur", "In einem Container", "コンテナー内", "在容器中"],
   "Run outside": ["Ejecutar fuera", "Exécuter hors du bac à sable", "Außerhalb ausführen", "外で実行", "在外部运行"],
   "Ask me": ["Preguntarme", "Me demander", "Mich fragen", "確認する", "询问我"],
   "Other machines": ["Otras máquinas", "Autres machines", "Andere Maschinen", "他のマシン", "其他机器"],

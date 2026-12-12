@@ -189,16 +189,30 @@ public sealed partial class SessionRuntimeService
         var name = sandbox.Profile?.Name ?? sandbox.Choice.Profile ?? "?";
         if (sandbox.Profile is not { } profile || !_entries.TryGetValue(sessionId, out var entry) || entry.IsTerminated)
         {
-            return new SessionSandboxReach(name, [], [], SandboxNetwork.Off, [], [], CurrentReservedPorts()) { LiveReservedPorts = CurrentReservedPorts };
+            return new SessionSandboxReach(name, [], [], SandboxNetwork.Off, [], [], CurrentReservedPorts()) { LiveReservedPorts = CurrentReservedPorts, Browser = sandbox.Profile?.Browser ?? "off" };
         }
 
-        var start = await SandboxStartOfAsync(sessionId, entry.ProviderKey, profile, entry.WorktreeDirectory ?? entry.WorkingDirectory, entry.ProjectRoots, environment: null,
+        var start = await SandboxStartOfAsync(sessionId, entry.ProviderKey, profile, entry.WorktreeDirectory ?? entry.WorkingDirectory, entry.ProjectRoots, entry.ProcessEnvironment,
             commandGuard: false, cancellationToken).ConfigureAwait(false);
+        return SandboxReachOf(start);
+    }
+
+    internal SessionSandboxReach SandboxReachOf(SessionSandboxStart start)
+    {
         var policy = SandboxWorkers.PolicyOf(start);
+        var profile = start.Profile;
         return new SessionSandboxReach(policy.ProfileName, [.. policy.ReadWrite, .. profile.Read], policy.ReadWrite, policy.Network,
-            policy.Network == SandboxNetwork.On ? null : policy.Hosts, policy.LocalPorts, CurrentReservedPorts())
+            policy.ProxyHosts, policy.LocalPorts, CurrentReservedPorts())
         {
             LiveReservedPorts = CurrentReservedPorts,
+            Browser = profile.Browser,
+            Container = profile.Browser != "contained" ? null : new CodeAlta.Core.Processes.BrowserContainer(policy.Temp,
+                (launch, token) => SandboxWorkers.StartBrowserAsync(start, launch, token),
+                async (path, root, bytes, token) =>
+                {
+                    using var lease = await SandboxWorkers.AcquireAsync(start, token).ConfigureAwait(false);
+                    return await lease.Client.BrowserFileAsync(path, root, bytes, token).ConfigureAwait(false);
+                }),
             Denied = policy.Denied,
             Protected = policy.Protected,
         };

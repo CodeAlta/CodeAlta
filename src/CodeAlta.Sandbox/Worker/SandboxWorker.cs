@@ -45,8 +45,18 @@ public static class SandboxWorker
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
-        await using var worker = new Session(new SandboxWorkerChannel(input, output));
-        await worker.RunAsync(cancellationToken).ConfigureAwait(false);
+        var channel = new SandboxWorkerChannel(input, output);
+        var first = await channel.ReadAsync().ConfigureAwait(false);
+        if (first is null) return;
+        // A relay owns both streams until exit. A session worker can never switch into this mode.
+        if (first.Type == SandboxWorkerMessageTypes.BrowserRelay)
+        {
+            await BrowserRelay.RunAsync(first, input, output, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        await using var worker = new Session(channel);
+        await worker.RunAsync(first, cancellationToken).ConfigureAwait(false);
     }
 
     private sealed class Session : IAsyncDisposable
@@ -61,15 +71,17 @@ public static class SandboxWorker
 
         public Session(SandboxWorkerChannel channel) => _channel = channel;
 
-        public async Task RunAsync(CancellationToken cancellationToken)
+        public async Task RunAsync(SandboxWorkerMessage first, CancellationToken cancellationToken)
         {
+            if (first.Type != SandboxWorkerMessageTypes.Init) throw new InvalidDataException("A worker must be initialized.");
+            _tools = CreateTools(first);
+            await _channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Ready, ProcessId = Environment.ProcessId }, cancellationToken).ConfigureAwait(false);
             while (!cancellationToken.IsCancellationRequested && await _channel.ReadAsync().ConfigureAwait(false) is { } message)
             {
                 switch (message.Type)
                 {
-                    case SandboxWorkerMessageTypes.Init:
-                        _tools = CreateTools(message);
-                        await _channel.WriteAsync(new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.Ready, ProcessId = Environment.ProcessId }, cancellationToken).ConfigureAwait(false);
+                    case SandboxWorkerMessageTypes.BrowserFile:
+                        _running.Add(Task.Run(() => BrowserFileAsync(message, cancellationToken), CancellationToken.None));
                         break;
                     case SandboxWorkerMessageTypes.Invoke:
                         var call = new CancellationTokenSource();
@@ -90,6 +102,37 @@ public static class SandboxWorker
                         break;
                 }
             }
+        }
+
+        private async Task BrowserFileAsync(SandboxWorkerMessage message, CancellationToken cancellationToken)
+        {
+            var reply = new SandboxWorkerMessage { Type = SandboxWorkerMessageTypes.BrowserFile, Id = message.Id };
+            try
+            {
+                var path = Path.GetFullPath(message.Text!);
+                var root = Path.GetFullPath(message.Folder!);
+                if (!SandboxPolicyBuilder.IsInside(root, path)) throw new UnauthorizedAccessException();
+                await using var file = CodeAlta.Core.IO.RegularFileHandles.OpenGranted(path, root, message.Bytes is not null);
+                if (message.Bytes is { } data)
+                {
+                    file.SetLength(0);
+                    await file.WriteAsync(data, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    var length = file.Length;
+                    if (length > BrowserContainer.MaximumFileBytes) throw new IOException("The browser file exceeds 64 MiB.");
+                    var bytes = new byte[length];
+                    await file.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+                    reply = reply with { Bytes = bytes };
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                reply = reply with { Error = exception.Message };
+            }
+
+            await _channel.WriteAsync(reply, cancellationToken).ConfigureAwait(false);
         }
 
         public async ValueTask DisposeAsync()

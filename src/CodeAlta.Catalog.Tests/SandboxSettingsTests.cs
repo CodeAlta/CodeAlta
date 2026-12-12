@@ -23,6 +23,7 @@ public sealed class SandboxSettingsTests
             hosts = ["pkgs.dev.azure.com"]
             local_ports = [5432]
             network = "Hosts"
+            browser = "Contained"
             outside = "never"
             """);
 
@@ -34,12 +35,14 @@ public sealed class SandboxSettingsTests
         CollectionAssert.AreEqual(new[] { "pkgs.dev.azure.com" }, profile.Hosts!.ToArray());
         CollectionAssert.AreEqual(new[] { 5432 }, profile.LocalPorts!.ToArray());
         Assert.AreEqual("hosts", profile.Network);
+        Assert.AreEqual("contained", profile.Browser);
         Assert.AreEqual("never", profile.Outside);
         Assert.IsNull(profile.Write, "a key the file does not set stays unset, for the profile it extends");
 
         store.SaveGlobalSandbox(read with { AllSessions = null, Profiles = [profile with { Hosts = ["nuget.org"] }] });
         var saved = store.LoadGlobalSandbox();
         Assert.IsNull(saved.AllSessions);
+        Assert.AreEqual("contained", saved.Profiles.Single().Browser);
         CollectionAssert.AreEqual(new[] { "nuget.org" }, saved.Profiles.Single().Hosts!.ToArray());
         CollectionAssert.AreEquivalent(new[] { "webget" }, store.LoadGlobalDisabledTools().ToArray(), "the other settings stay");
 

@@ -309,6 +309,33 @@ public sealed class SessionSandboxTests
     }
 
     [TestMethod]
+    public async Task ContainedBrowser_SavesAndReadsThroughTheSessionWorker()
+    {
+        var backend = new InProcessBackend();
+        await using var f = await Fixture.CreateAsync(backend);
+        await f.CreateSessionAsync("s");
+        f.WriteConfig("[sandbox]\nall_sessions = \"strict\"\n[sandbox.profiles.strict]\nbrowser = \"contained\"\n");
+        var profile = (await f.Runtime.GetSessionSandboxAsync("s")).Profile!;
+        var reach = f.Runtime.SandboxReachOf(new SessionSandboxStart("s", "codex", profile with { Hosts = ["ignored.test"] },
+            new SandboxSessionFolders { WorkingDirectory = f.Project.ProjectPath }, [], false));
+        Assert.AreEqual("contained", reach.Browser);
+        Assert.IsEmpty(reach.Hosts!, "Network off must ignore inherited hosts.");
+        Assert.IsNotNull(reach.Container);
+        var root = f.Project.ProjectPath;
+        var path = Path.Combine(root, "screenshot.png");
+        byte[] bytes = [0, 128, 255];
+        await reach.Container.Transfer(path, root, bytes, default);
+        CollectionAssert.AreEqual(bytes, await reach.Container.Transfer(path, root, null, default));
+        Assert.AreEqual(1, backend.Starts.Count);
+        Assert.AreEqual(root, backend.Starts.Single().WorkingDirectory);
+        f.WriteConfig("[sandbox]\nall_sessions = \"strict\"\n[sandbox.profiles.strict]\nbrowser = \"off\"\n");
+        var disabled = await f.Runtime.GetSandboxReachAsync("s");
+        Assert.AreEqual("off", disabled!.Browser);
+        Assert.IsNull(disabled.Container);
+        Assert.AreNotEqual(reach.Fingerprint, disabled.Fingerprint);
+    }
+
+    [TestMethod]
     public async Task NoSandbox_ReachesThePortTheMcpServerOfTheWindowListensOn_WhicheverItIs()
     {
         var backend = new InProcessBackend();

@@ -522,8 +522,8 @@ internal sealed partial class SourceLocator
                 // A dev server or an editor may be writing the file, or replace it, while it is read.
                 var full = Path.GetFullPath(path);
                 if (!Allows(full) && !CanRead(full)) return null;
-                using var stream = BrowserFileHandles.OpenRegular(full, null, write: false);
-                if (BrowserFileHandles.PathOf(stream.SafeFileHandle) is not { } opened || !Allows(opened)) return null;
+                using var stream = CodeAlta.Core.IO.RegularFileHandles.OpenRegular(full, null, write: false);
+                if (CodeAlta.Core.IO.RegularFileHandles.PathOf(stream.SafeFileHandle) is not { } opened || !Allows(opened)) return null;
                 using var bytes = new MemoryStream();
                 var buffer = ArrayPool<byte>.Shared.Rent(81920);
                 try

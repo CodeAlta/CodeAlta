@@ -210,6 +210,51 @@ public sealed class BrowserPluginTests
     }
 
     [TestMethod]
+    public async Task ContainedBrowser_FailedLaunchNeverStartsAHostProcessOrSharesThePool()
+    {
+        using var folder = new TempFolder();
+        var host = Host(folder);
+        await using var pool = new BrowserPool(host);
+        var target = new BrowserTarget(new InstalledBrowser("chrome", "Chrome", BrowserEngine.Chromium, "test-browser", null, null, []),
+            BrowserProfileSpec.Isolated, true) { Sandboxed = true };
+        var options = new BrowserContextOptions { Sandboxed = true, Isolated = true, Proxy = "127.0.0.1:8000" };
+        Core.Processes.BrowserContainerLaunch? started = null;
+        var container = new Core.Processes.BrowserContainer(folder.Path, (launch, _) =>
+        {
+            started = launch;
+            throw new InvalidOperationException("test backend unavailable");
+        }, (_, _, _, _) => throw new AssertFailedException());
+        var uploads = Path.Combine(pool.TemporaryRoot, "attempt", "uploads");
+        var failure = await Assert.ThrowsExactlyAsync<BrowserToolException>(() => pool.OpenContainedAsync(target, options, container, uploads, default));
+        Assert.Contains("test backend unavailable", failure.Message);
+        Assert.IsNotNull(started);
+        Assert.Contains("--remote-debugging-pipe", started.Arguments);
+        Assert.Contains("--no-sandbox", started.Arguments);
+        Assert.DoesNotContain("--remote-debugging-port=0", started.Arguments);
+        Assert.DoesNotContain("--no-sandbox", ChromiumLauncher.Arguments(new BrowserLaunchOptions { Executable = "chrome", ProfileDirectory = folder.Path }));
+        Assert.IsFalse(Directory.Exists(uploads));
+        Assert.IsFalse(Directory.Exists(started.Profile));
+        Assert.IsEmpty(pool.Running);
+    }
+
+    [TestMethod]
+    public async Task BrowserOffAndMissingContainer_RefuseActivationRatherThanUsingTheHost()
+    {
+        using var folder = new TempFolder();
+        var host = Host(folder);
+        await using var plugin = await StartAsync(host, new BrowserSettings());
+        var sandbox = new BrowserSandbox("strict", [folder.Path], [folder.Path], null);
+        foreach (var mode in new[] { "off", "contained" })
+        {
+            host.Sandbox = (_, _) => ValueTask.FromResult<BrowserSandbox?>(sandbox with { Mode = mode });
+            var (exit, records) = await RunAsync(plugin, folder, "s1", ["browser", "activate"]);
+            Assert.AreEqual(5, exit);
+            StringAssert.Contains(records[^1].GetProperty("message").GetString(), mode);
+            Assert.IsFalse(plugin.IsActive("s1"));
+        }
+    }
+
+    [TestMethod]
     public async Task ChromeForTesting_IsOfferedFromSettingsAndFoundBySandboxedSessions()
     {
         var asset = ChromeForTesting.Current ?? throw new AssertInconclusiveException("No pin for this platform.");

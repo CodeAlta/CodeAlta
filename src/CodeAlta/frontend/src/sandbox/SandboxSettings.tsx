@@ -30,15 +30,15 @@ const commandSteps: Readonly<Record<string, string>> = Object.freeze({ dotnet: "
 const scopeIcons: Readonly<Record<SandboxScopeKind, IconName>> = Object.freeze({ provider: "provider", model: "model", space: "space", project: "folder" });
 
 /** A profile as the page edits it: the written values of a profile of the user, null where it inherits. */
-type ProfileDraft = Readonly<{ originalName: string | null; name: string; extends: string | null; network: string | null; outside: string | null; fleet: string | null;
+type ProfileDraft = Readonly<{ originalName: string | null; name: string; extends: string | null; network: string | null; outside: string | null; fleet: string | null; browser: string | null;
   hosts: readonly string[]; write: readonly string[]; read: readonly string[]; deny: readonly string[]; localPorts: readonly number[];
   env: readonly string[]; mcpServers: readonly string[] }>;
 
 const draftOf = (profile: SandboxProfileItem): ProfileDraft => ({ originalName: profile.name, name: profile.name, extends: profile.extends, network: profile.network,
-  outside: profile.outside, fleet: profile.fleet ?? null, hosts: profile.hosts, write: profile.write, read: profile.read, deny: profile.deny, localPorts: profile.localPorts, env: profile.env,
+  outside: profile.outside, fleet: profile.fleet ?? null, browser: profile.browser ?? null, hosts: profile.hosts, write: profile.write, read: profile.read, deny: profile.deny, localPorts: profile.localPorts, env: profile.env,
   mcpServers: profile.mcpServers });
 
-const emptyDraft = (base: string | null, name: string): ProfileDraft => ({ originalName: null, name, extends: base, network: null, outside: null, fleet: null,
+const emptyDraft = (base: string | null, name: string): ProfileDraft => ({ originalName: null, name, extends: base, network: null, outside: null, fleet: null, browser: null,
   hosts: [], write: [], read: [], deny: [], localPorts: [], env: [], mcpServers: [] });
 
 const sameDraft = (left: ProfileDraft, right: ProfileDraft) => JSON.stringify(left) === JSON.stringify(right);
@@ -252,6 +252,7 @@ function EverySession({ profiles, value, disabled, onChange, lock = null }: { pr
 
 const networkChoices: readonly (readonly [string, MessageKey])[] = [["hosts", "Allowed hosts"], ["off", "Off"], ["on", "On"]];
 const outsideChoices: readonly (readonly [string, MessageKey])[] = [["ask", "Ask me"], ["never", "Never"]];
+const browserChoices: readonly (readonly [string, MessageKey])[] = [["host", "On the host"], ["contained", "In a container"], ["off", "Off"]];
 const fleetChoices: readonly (readonly [string, MessageKey])[] = [["allow", "Allow"], ["never", "Never"]];
 
 // A profile of CodeAlta: what it gives, and a new profile of the user that starts from it.
@@ -362,6 +363,9 @@ function ProfileFields({ values, resolved, base, networks, disabled = false, rea
     </Field>
     <Field label={t("MCP servers")} htmlFor="sandbox-profile-mcp" notice={inherited(values.mcpServers, resolved?.mcpServers)}>
       {list("sandbox-profile-mcp", t("MCP servers"), values.mcpServers, t("Add an MCP server"), mcpServers => set({ mcpServers }))}
+    </Field>
+    <Field label={t("Browser")}>
+      {choice("sandbox-browser", values.browser, browserChoices, "host", resolved?.browser, browser => set({ browser }))}
     </Field>
     <Field label={t("Run outside")}>
       {choice("sandbox-outside", values.outside, outsideChoices, "ask", resolved?.outside, outside => set({ outside }))}

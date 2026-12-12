@@ -6,6 +6,27 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
+// Stand in for a browser in the real mxc test. Use exactly Chromium's inherited handles, not stdio.
+if (args is ["--test-browser-pipe", var secret, ..])
+{
+    var pipes = OperatingSystem.IsWindows() ? args[2].Split('=')[1].Split(',').Select(int.Parse).ToArray() : [3, 4];
+    using var input = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(pipes[0], true), FileAccess.Read);
+    using var output = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(pipes[1], true), FileAccess.Write);
+    var request = new byte[128];
+    var length = 0;
+    while (input.ReadByte() is > 0 and var value) request[length++] = (byte)value;
+    using var message = JsonDocument.Parse(request.AsMemory(0, length));
+    try
+    {
+        using var file = File.OpenRead(secret);
+        return;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+    if (message.RootElement.GetProperty("method").GetString() == "Browser.getVersion")
+        output.Write("{\"id\":1,\"result\":{\"protocolVersion\":\"test\"}}\0"u8);
+    return;
+}
+
 var settings = TinyMcpServerSettings.FromEnvironment();
 // One file per start of the process, for the tests that count how many times a server is started: processes started at
 // the same time never write the same file.

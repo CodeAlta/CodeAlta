@@ -21,5 +21,9 @@
     <InternalsVisibleTo Include="CodeAlta.Desktop.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Node.Tests" />
     <InternalsVisibleTo Include="CodeAlta.Browser.Tests" />
+    <InternalsVisibleTo Include="CodeAlta.Browser" />
+    <InternalsVisibleTo Include="CodeAlta.Plugin.Browser" />
+    <InternalsVisibleTo Include="CodeAlta.Sandbox" />
+    <InternalsVisibleTo Include="CodeAlta.Cli.Tests" />
   </ItemGroup>
 </Project>

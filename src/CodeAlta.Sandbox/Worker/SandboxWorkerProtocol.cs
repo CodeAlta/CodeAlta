@@ -34,6 +34,13 @@ internal sealed record SandboxWorkerMessage
 
     public bool CommandGuard { get; init; }
 
+    // Browser relay start, or a binary file transfer in the session worker.
+    public List<string>? BrowserArguments { get; init; }
+
+    public bool? Firefox { get; init; }
+
+    public byte[]? Bytes { get; init; }
+
     // invoke
     public string? Tool { get; init; }
 
@@ -69,6 +76,8 @@ internal static class SandboxWorkerMessageTypes
 {
     // CodeAlta to the worker.
     public const string Init = "init";
+    public const string BrowserRelay = "browser_relay";
+    public const string BrowserFile = "browser_file";
     public const string Invoke = "invoke";
     public const string Cancel = "cancel";
     public const string Decision = "decision";

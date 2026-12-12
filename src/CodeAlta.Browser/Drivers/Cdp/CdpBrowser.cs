@@ -43,6 +43,14 @@ internal sealed class CdpBrowserConnection : IBrowserConnection
     public static async Task<CdpBrowserConnection> ConnectAsync(InstalledBrowser browser, Uri endpoint, BrowserProcess? process, CancellationToken cancellationToken)
     {
         var connection = await CdpConnection.ConnectAsync(endpoint, cancellationToken).ConfigureAwait(false);
+        return await ConnectAsync(browser, connection, process, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static Task<CdpBrowserConnection> ConnectPipeAsync(InstalledBrowser browser, BrowserPipe pipe, CancellationToken cancellationToken)
+        => ConnectAsync(browser, CdpConnection.ConnectPipe(pipe), null, cancellationToken);
+
+    private static async Task<CdpBrowserConnection> ConnectAsync(InstalledBrowser browser, CdpConnection connection, BrowserProcess? process, CancellationToken cancellationToken)
+    {
         try
         {
             var version = await connection.Browser.Browser.GetVersionAsync(cancellationToken: cancellationToken).ConfigureAwait(false);

@@ -14,6 +14,29 @@ public sealed class SandboxWorkerTests
     private static readonly TimeSpan Deadline = TestTime.Seconds(60);
 
     [TestMethod]
+    public async Task BrowserTransfers_AreBinaryAndCannotFollowAnEscape()
+    {
+        using var temp = new TempTree();
+        var project = temp.Folder("project");
+        await using var worker = await WorkerOnPipes.StartAsync(project);
+        var path = Path.Combine(project, "new", "image.png");
+        byte[] bytes = [0, 0xFF, 1, 2, 0];
+        await worker.Client.BrowserFileAsync(path, project, bytes, default).WithinAsync(Deadline);
+        CollectionAssert.AreEqual(bytes, await worker.Client.BrowserFileAsync(path, project, null, default).WithinAsync(Deadline));
+        var outside = temp.Folder("other");
+        var secret = Path.Combine(outside, "file");
+        File.WriteAllText(secret, "original");
+        await Assert.ThrowsExactlyAsync<IOException>(() => worker.Client.BrowserFileAsync(secret, project, null, default));
+        var link = Path.Combine(project, "link");
+        try { Directory.CreateSymbolicLink(link, outside); }
+        catch (UnauthorizedAccessException) { return; }
+        var escaped = Path.Combine(link, "file");
+        await Assert.ThrowsExactlyAsync<IOException>(() => worker.Client.BrowserFileAsync(escaped, project, null, default));
+        await Assert.ThrowsExactlyAsync<IOException>(() => worker.Client.BrowserFileAsync(escaped, project, bytes, default));
+        Assert.AreEqual("original", File.ReadAllText(secret));
+    }
+
+    [TestMethod]
     public async Task TheFileTools_RunInTheWorker_AndAskTheirPermissionsToCodeAlta()
     {
         using var temp = new TempTree();

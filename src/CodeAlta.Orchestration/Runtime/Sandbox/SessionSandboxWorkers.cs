@@ -62,6 +62,15 @@ internal sealed class SessionSandboxWorkers : IAsyncDisposable
 
     public IReadOnlySet<int> ReservedPorts => _reservedPorts();
 
+    /// <summary>A browser never borrows a worker's mounts, environment or process.</summary>
+    internal Task<CodeAlta.Core.Processes.BrowserRelayProcess> StartBrowserAsync(SessionSandboxStart start,
+        CodeAlta.Core.Processes.BrowserContainerLaunch launch, CancellationToken cancellationToken)
+    {
+        if (start.VariableProblem is { } problem) throw new SandboxUnavailableException(problem);
+        var policy = SandboxPolicyBuilder.Browser(start.Profile, start.Folders, Host(start), launch);
+        return BrowserRelay.StartAsync(_backend, policy, _commandLine(), launch, cancellationToken);
+    }
+
     /// <summary>Gets the policy a session would run with, without starting anything.</summary>
     public SandboxPolicy PolicyOf(SessionSandboxStart start)
         => SandboxPolicyBuilder.Build(start.Profile, start.Folders, Host(start), start.Environment, start.SessionId);

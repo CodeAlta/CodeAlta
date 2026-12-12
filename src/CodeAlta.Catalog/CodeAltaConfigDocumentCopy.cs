@@ -131,6 +131,7 @@ internal static class CodeAltaConfigDocumentCopy
                         McpServers = Copy(profile.McpServers),
                         Outside = profile.Outside,
                         Fleet = profile.Fleet,
+                        Browser = profile.Browser,
                     }),
                 }
                 : null,

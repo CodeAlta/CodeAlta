@@ -1,14 +1,30 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace CodeAlta.Browser.Tools;
+namespace CodeAlta.Core.IO;
 
-internal static partial class BrowserFileHandles
+internal static partial class RegularFileHandles
 {
+    internal static bool IsWithin(string path, string root)
+    {
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var full = Path.TrimEndingDirectorySeparator(path);
+        return string.Equals(full, folder, comparison) || full.StartsWith(folder + Path.DirectorySeparatorChar, comparison);
+    }
+
     // Resolve each single name against the directory handle, never against a path checked earlier.
     // No operation follows a link, truncates on open, or unlinks a name on failure (it could already
     // belong to someone else). Only create within a write root, never its missing ancestors.
     internal static FileStream OpenRegular(string full, string? root, bool write)
+        => OpenRegular(full, root, write, fromGrant: false);
+
+    // In a worker, mxc can deny handles to the ancestors of a grant (e.g. C:\Users). Start
+    // with the grant itself, verifying its opened path before using it as a parent.
+    internal static FileStream OpenGranted(string full, string root, bool write)
+        => OpenRegular(full, Path.TrimEndingDirectorySeparator(root), write, fromGrant: true);
+
+    private static FileStream OpenRegular(string full, string? root, bool write, bool fromGrant)
     {
         if (OperatingSystem.IsMacOS())
         {
@@ -22,6 +38,12 @@ internal static partial class BrowserFileHandles
             (OperatingSystem.IsWindows() && (current.Length != 3 || parts.Any(static name => name.Contains(':')))))
             throw new UnauthorizedAccessException();
 
+        if (fromGrant)
+        {
+            if (root is null || !IsWithin(full, root) || root.Length <= current.Length) throw new UnauthorizedAccessException();
+            parts = [root, .. full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries)];
+        }
+
         SafeFileHandle? parent = null;
         try
         {
@@ -30,7 +52,7 @@ internal static partial class BrowserFileHandles
                 var directory = index < parts.Length - 1;
                 var name = parts[index];
                 current = Path.Combine(current, name);
-                var create = write && root is not null && BrowserFiles.IsWithin(current, root);
+                var create = write && root is not null && (!fromGrant || index > 0) && IsWithin(current, root);
                 if (!directory && write && !create) throw new UnauthorizedAccessException();
 
                 var next = OperatingSystem.IsWindows()

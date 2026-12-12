@@ -35,6 +35,12 @@ public sealed record SessionSandbox(SandboxChoice Choice, ResolvedSandboxProfile
 public sealed record SessionSandboxReach(string Profile, IReadOnlyList<string> Read, IReadOnlyList<string> Write, SandboxNetwork Network,
     IReadOnlyList<string>? Hosts, IReadOnlyList<int> LocalPorts, IReadOnlySet<int> ReservedPorts)
 {
+    /// <summary>Gets where this session may browse: host, contained or off.</summary>
+    public string Browser { get; init; } = "host";
+
+    /// <summary>Gets the process and file capabilities for a contained browser only.</summary>
+    public CodeAlta.Core.Processes.BrowserContainer? Container { get; init; }
+
     /// <summary>Gets the folders and files never read or written, also inside <see cref="Read"/> and <see cref="Write"/>.</summary>
     public IReadOnlyList<string> Denied { get; init; } = [];
 
@@ -52,7 +58,7 @@ public sealed record SessionSandboxReach(string Profile, IReadOnlyList<string> R
     /// Gets a text that changes whenever what the sandbox reaches changes (its profile, folders, network, hosts or ports):
     /// a program started with the reach of before is stopped when it differs.
     /// </summary>
-    public string Fingerprint => string.Join('\u001f', [Profile, Network.ToString(), Hosts is null ? "*" : string.Join(',', Hosts),
+    public string Fingerprint => string.Join('\u001f', [Profile, Browser, Network.ToString(), Hosts is null ? "*" : string.Join(',', Hosts),
         string.Join(',', LocalPorts), LiveReservedPorts is null ? string.Join(',', ReservedPorts.Order()) : "live", string.Join('|', Read), string.Join('|', Write), string.Join('|', Denied), string.Join('|', Protected)]);
 
     /// <summary>
@@ -415,6 +421,7 @@ public sealed partial class SessionRuntimeService
             "ask" => SandboxOutside.Ask,
             _ => SandboxOutside.Never,
         },
+        Browser = settings.Browser,
         Fleet = settings.Fleet switch
         {
             null => null,

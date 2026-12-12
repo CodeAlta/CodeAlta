@@ -4,6 +4,17 @@ namespace CodeAlta.Sandbox.Tests;
 public sealed class SandboxProfileTests
 {
     [TestMethod]
+    public void BrowserDefaultsToHostAndInheritsUnlessOverridden()
+    {
+        Assert.AreEqual("host", SandboxProfiles.Resolve("strict", []).Browser);
+        var basis = new SandboxProfile { Name = "base", Browser = "contained" };
+        var child = new SandboxProfile { Name = "mine", Extends = "base" };
+        Assert.AreEqual("contained", SandboxProfiles.Resolve("mine", [basis, child]).Browser);
+        Assert.AreEqual("off", SandboxProfiles.Resolve("mine", [basis, child with { Browser = "off" }]).Browser);
+        Assert.ThrowsExactly<SandboxProfileException>(() => SandboxProfiles.Resolve("mine", [basis, child with { Browser = "unknown" }]));
+    }
+
+    [TestMethod]
     public void BuiltIns_WorkspaceReachesRegistriesAndAsks_StrictHasNoNetworkAndNeverAsks()
     {
         var workspace = SandboxProfiles.Resolve(SandboxProfiles.Workspace, []);

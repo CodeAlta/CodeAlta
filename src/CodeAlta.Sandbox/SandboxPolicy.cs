@@ -145,6 +145,9 @@ public sealed record SandboxPolicy
     /// <summary>Gets the folders and files read only.</summary>
     public required IReadOnlyList<string> ReadOnly { get; init; }
 
+    // A browser has no build tools that walk up to the volume root. Never extend its grants to parents.
+    internal bool ExactGrants { get; init; }
+
     /// <summary>Gets the folders and files never reached, also inside the others.</summary>
     public required IReadOnlyList<string> Denied { get; init; }
 
@@ -221,5 +224,5 @@ public sealed record SandboxPolicy
     }
 
     /// <summary>Gets the host patterns the proxy lets through: null for every host of the internet.</summary>
-    public IReadOnlyList<string>? ProxyHosts => Network == SandboxNetwork.On ? null : Hosts;
+    public IReadOnlyList<string>? ProxyHosts => Network switch { SandboxNetwork.On => null, SandboxNetwork.Hosts => Hosts, _ => [] };
 }

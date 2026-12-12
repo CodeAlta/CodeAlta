@@ -23,6 +23,15 @@ public sealed record BrowserSandbox(
     IReadOnlyList<string> WriteRoots,
     Func<CancellationToken, ValueTask<BrowserSandboxProxy>>? StartProxy)
 {
+    /// <summary>Gets where an agent can browse: host, contained or off.</summary>
+    public string Mode { get; init; } = "host";
+
+    /// <summary>Gets how to start a contained browser and reach its session worker.</summary>
+    public CodeAlta.Core.Processes.BrowserContainer? Container { get; init; }
+
+    // A window the user opened in a profile whose agent cannot drive host browsers.
+    internal bool UserOnly { get; init; }
+
     /// <summary>Gets the only loopback ports the profile allows.</summary>
     public IReadOnlyList<int> LocalPorts { get; init; } = [];
 
@@ -42,7 +51,7 @@ public sealed record BrowserSandbox(
     public static bool SameReach(BrowserSandbox? before, BrowserSandbox? now)
         => before is null || now is null
             ? before is null && now is null
-            : before.Profile == now.Profile && before.Fingerprint == now.Fingerprint && before.LocalPorts.SequenceEqual(now.LocalPorts)
+            : before.UserOnly == now.UserOnly && before.Mode == now.Mode && before.Profile == now.Profile && before.Fingerprint == now.Fingerprint && before.LocalPorts.SequenceEqual(now.LocalPorts)
               && before.ReadRoots.SequenceEqual(now.ReadRoots) && before.WriteRoots.SequenceEqual(now.WriteRoots)
               && before.Denied.SequenceEqual(now.Denied) && before.ReadOnly.SequenceEqual(now.ReadOnly);
 }

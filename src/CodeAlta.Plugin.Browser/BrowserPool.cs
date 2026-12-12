@@ -95,6 +95,70 @@ internal sealed class BrowserPool : IAsyncDisposable
         }
     }
 
+    // A contained browser is never pooled: not across sessions, not across profile changes,
+    // and not even across two contexts of the same session.
+    internal async Task<IBrowserContext> OpenContainedAsync(BrowserTarget target, BrowserContextOptions options,
+        CodeAlta.Core.Processes.BrowserContainer container, string uploads, CancellationToken cancellationToken)
+    {
+        if (!target.Sandboxed || !options.Sandboxed || !options.Isolated || options.Proxy is null ||
+            target.Profile.Kind != BrowserProfileKind.Isolated || target.Browser.Engine is not (BrowserEngine.Chromium or BrowserEngine.Firefox))
+            throw new BrowserToolException("not-allowed", "A contained browser requires an isolated Chrome, Edge or Firefox and the sandbox proxy.");
+
+        var root = Path.GetDirectoryName(uploads)!;
+        var launch = LaunchOptions(target) with { ProfileDirectory = Path.Combine(root, "profile"), Headless = true, Proxy = options.Proxy, Sealed = true };
+        var firefox = target.Browser.Engine == BrowserEngine.Firefox;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(launch.StartTimeout);
+        var token = timeout.Token;
+        IBrowserConnection? connection = null;
+        CodeAlta.Core.Processes.BrowserRelayProcess? process = null;
+
+        async Task CloseAsync()
+        {
+            try
+            {
+                if (process is not null) await process.DisposeAsync().ConfigureAwait(false);
+                if (connection is not null) await connection.DisposeAsync().ConfigureAwait(false);
+            }
+            finally { await BrowserProcess.DeleteDirectoryAsync(root).ConfigureAwait(false); }
+        }
+
+        try
+        {
+            Directory.CreateDirectory(uploads);
+            Directory.CreateDirectory(launch.ProfileDirectory);
+            if (firefox)
+            {
+                Directory.CreateDirectory(Path.Combine(launch.ProfileDirectory, "downloads"));
+                await File.WriteAllTextAsync(Path.Combine(launch.ProfileDirectory, "user.js"), FirefoxLauncher.UserJs(launch), token).ConfigureAwait(false);
+            }
+            else
+            {
+                ChromiumPasswordCheck.Seed(launch.ProfileDirectory);
+                ChromiumLauncher.SeedPreferences(launch);
+            }
+
+            var arguments = firefox ? FirefoxLauncher.Arguments(launch, 0) : ChromiumLauncher.ContainedArguments(launch);
+            process = await container.Start(new(launch.Executable, arguments, firefox, launch.ProfileDirectory, uploads, options.Proxy), token).ConfigureAwait(false);
+            using var cancel = token.Register(process.Kill);
+            var pipe = new BrowserPipe(process, firefox);
+            connection = firefox
+                ? await BiDiBrowserConnection.ConnectPipeAsync(target.Browser, pipe, token).ConfigureAwait(false)
+                : await CdpBrowserConnection.ConnectPipeAsync(target.Browser, pipe, token).ConfigureAwait(false);
+            var context = await connection.CreateContextAsync(options, token).ConfigureAwait(false);
+            return new LeasedContext(context, CloseAsync, pipe.Abort);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            await CloseAsync().ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var hint = OperatingSystem.IsWindows() && !firefox && process is not null
+                ? "Some Windows browsers refuse debugging when mxc hides the default profile. Try Chrome for Testing or Firefox."
+                : "Check mxc and proxy support, or choose another installed browser.";
+            throw new BrowserToolException("launch-failed", $"Cannot start contained {target.Browser.Name}. {hint} {exception.Message}", exception);
+        }
+    }
+
     private async Task<IBrowserConnection> ConnectAsync(Entry entry)
     {
         // The start is the browser's, not the first caller's: a session that stops waiting leaves it to the next one.
@@ -285,7 +349,7 @@ internal sealed class BrowserPool : IAsyncDisposable
     }
 
     /// <summary>A context that gives its browser back to the pool once it is closed.</summary>
-    private class LeasedContext(IBrowserContext inner, Func<Task> release) : IBrowserContext
+    private class LeasedContext(IBrowserContext inner, Func<Task> release, Action? abort = null) : IBrowserContext
     {
         private int _disposed;
 
@@ -312,6 +376,8 @@ internal sealed class BrowserPool : IAsyncDisposable
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             try
             {
+                // A contained peer could ignore every close command. Kill it before driver teardown.
+                abort?.Invoke();
                 await inner.DisposeAsync().ConfigureAwait(false);
             }
             finally

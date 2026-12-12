@@ -250,7 +250,7 @@ internal static class BrowserTools
                     foreach (var path in paths)
                     {
                         var full = files.ResolveRead(path, "filePaths");
-                        if (!File.Exists(full)) throw new BrowserToolException("no-file", $"The file {full} does not exist.");
+                        if (files.Container is null && !File.Exists(full)) throw new BrowserToolException("no-file", $"The file {full} does not exist.");
                         resolved.Add(await files.StageReadAsync(path, "filePaths", call.CancellationToken));
                     }
 
@@ -635,9 +635,13 @@ internal static class BrowserTools
                     else if (image.Length >= InlineImageLimit)
                     {
                         // A large image is handed over as a file, where a caller can read the part it needs.
-                        Directory.CreateDirectory(files.TemporaryDirectory);
                         var saved = Path.Combine(files.TemporaryDirectory, $"screenshot-{Guid.NewGuid():N}.{format}");
-                        await File.WriteAllBytesAsync(saved, image, call.CancellationToken);
+                        if (files.Container is null)
+                        {
+                            Directory.CreateDirectory(files.TemporaryDirectory);
+                            await File.WriteAllBytesAsync(saved, image, call.CancellationToken);
+                        }
+                        else await files.WriteAsync(saved, image, call.CancellationToken);
                         call.Lines.Add($"Saved screenshot to {saved}.");
                     }
                     else call.Images.Add(new BrowserImage(image, $"image/{format}"));
@@ -809,17 +813,20 @@ internal static class BrowserTools
                 if (state.Page is not IChromiumPage chromium) throw new BrowserToolException("not-supported", "Heap snapshots need a Chromium browser.");
                 var files = await call.Session.Options.Files(call.CancellationToken);
                 var filePath = files.ResolveWrite(call.RequiredString("filePath"), "filePath");
-                await files.WriteAsync(filePath, stream => chromium.TakeHeapSnapshotAsync(stream, call.CancellationToken), call.CancellationToken);
-                call.Lines.Add($"Heap snapshot saved to {filePath} ({new FileInfo(filePath).Length.ToString("N0", CultureInfo.InvariantCulture)} bytes).");
+                long length = 0;
+                await files.WriteAsync(filePath, async stream =>
+                {
+                    await chromium.TakeHeapSnapshotAsync(stream, call.CancellationToken);
+                    length = stream.Length;
+                }, call.CancellationToken);
+                call.Lines.Add($"Heap snapshot saved to {filePath} ({length.ToString("N0", CultureInfo.InvariantCulture)} bytes).");
                 call.Page = state;
             }, BrowserToolScope.Chromium);
     }
 
     private static async Task StopTraceAsync(BrowserToolCall call, BrowserPageState state, IChromiumPage chromium, string? filePath, BrowserFiles files)
     {
-        Directory.CreateDirectory(files.TemporaryDirectory);
         var target = filePath ?? Path.Combine(files.TemporaryDirectory, $"trace-{DateTime.Now:yyyyMMdd-HHmmss}.json.gz");
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         var buffer = new MemoryStream();
         await chromium.StopTraceAsync(buffer, call.CancellationToken);
         buffer.Position = 0;
@@ -833,8 +840,9 @@ internal static class BrowserTools
             else await buffer.CopyToAsync(file, call.CancellationToken);
         }
 
-        if (filePath is null)
+        if (filePath is null && files.Container is null)
         {
+            Directory.CreateDirectory(files.TemporaryDirectory);
             await using var file = File.Create(target);
             await WriteTraceAsync(file);
         }

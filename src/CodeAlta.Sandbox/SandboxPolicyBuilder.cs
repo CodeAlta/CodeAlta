@@ -552,6 +552,73 @@ public static class SandboxPolicyBuilder
         }
     }
 
+    /// <summary>
+    /// Builds a browser's grants from scratch. In particular neither PATH, the profile's environment and mounts,
+    /// nor the project's home and caches belong to a process that executes web content.
+    /// </summary>
+    /// <exception cref="SandboxUnavailableException">A grant would expose the project or a private folder.</exception>
+    public static SandboxPolicy Browser(ResolvedSandboxProfile profile, SandboxSessionFolders folders, SandboxHost host,
+        CodeAlta.Core.Processes.BrowserContainerLaunch launch)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(folders);
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(launch);
+        static string Resolve(string path) => RealPath(path) ?? throw new SandboxUnavailableException("A browser folder could not be resolved.");
+        var install = Path.GetDirectoryName(Path.GetFullPath(launch.Executable))!;
+        // macOS keeps the frameworks beside MacOS in the app bundle.
+        if (OperatingSystem.IsMacOS() && Path.GetFileName(install) == "MacOS") install = Path.GetDirectoryName(install)!;
+        var read = Distinct([install, .. host.ProgramFolders]);
+        var write = new[] { launch.Profile, launch.Uploads };
+        var projects = new[] { folders.WorkingDirectory }.Concat(folders.ProjectFolders).Concat(folders.Repositories).Concat(folders.Writable).Select(Resolve).ToArray();
+        var user = Resolve(host.HomeDirectory);
+        var privateRoots = host.SecretFolders.Select(Resolve).Append(Path.Combine(user, ".alta")).Distinct(PathComparer).ToArray();
+        var secrets = HomeSecrets.Where(static name => name != ".alta").Select(name => Path.Combine(user, name)).ToArray();
+        bool OverlapsSecret(string path)
+        {
+            if (IsInside(path, user) || secrets.Any(secret => IsInside(path, secret) || IsInside(secret, path))) return true;
+            if (privateRoots.Any(root => IsInside(path, root))) return true;
+            // CodeAlta itself may run from a worktree. Only its runtime, the pinned browser cache and
+            // this launch's temporary folders are allowed below its private roots.
+            if (host.ProgramFolders.Contains(path, PathComparer)) return false;
+            return privateRoots.Any(root => IsInside(root, path)) && !privateRoots.Any(root =>
+                IsInside(Path.Combine(root, "cache", "chrome-for-testing"), path) || IsInside(Path.Combine(root, "browser", "temp"), path));
+        }
+
+        foreach (var grant in read.Concat(write))
+        {
+            var real = Resolve(grant);
+            if (projects.Any(project => IsInside(real, project) || IsInside(project, real)) ||
+                OverlapsSecret(real) || (!PathComparer.Equals(real, Full(grant)) && !OperatingSystem.IsMacOS()))
+                throw new SandboxUnavailableException("The browser or its relay overlaps the project or a private folder. Use an installation outside the project.");
+        }
+
+        var home = launch.Profile;
+        var environment = new Dictionary<string, string>
+        {
+            ["HOME"] = home, ["USERPROFILE"] = home, ["APPDATA"] = home, ["LOCALAPPDATA"] = home,
+            ["TEMP"] = home, ["TMP"] = home, ["TMPDIR"] = home, ["MOZ_CRASHREPORTER_DISABLE"] = "1",
+            ["DOTNET_EnableDiagnostics"] = "0",
+        };
+        if (OperatingSystem.IsWindows())
+        {
+            var windows = System.Environment.GetFolderPath(System.Environment.SpecialFolder.Windows);
+            environment["SystemRoot"] = environment["windir"] = windows;
+            environment["PATH"] = Path.Combine(windows, "System32");
+        }
+        else environment["PATH"] = "/usr/bin:/bin";
+
+        return new SandboxPolicy
+        {
+            ProfileName = profile.Name, WorkingDirectory = home, ReadOnly = read, ReadWrite = write, ExactGrants = true,
+            Home = home, Temp = home, Environment = environment, Denied = [], Protected = [],
+            // Even "on" must not use the Windows direct-internet policy. The session proxy already
+            // knows the effective hosts (including none or all), local ports and live reservations.
+            Network = SandboxNetwork.Hosts, Hosts = profile.Network == SandboxNetwork.Off ? [] : profile.Hosts, LocalPorts = profile.LocalPorts,
+            Outside = SandboxOutside.Never, McpServers = [],
+        };
+    }
+
     private static string? Lookup(IReadOnlyDictionary<string, string> environment, string name)
     {
         if (environment.TryGetValue(name, out var value)) return value;
