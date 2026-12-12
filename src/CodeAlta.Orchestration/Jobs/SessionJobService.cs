@@ -218,9 +218,17 @@ public sealed class SessionJobService : IAsyncDisposable
     /// <summary>Counts the jobs of a session that run.</summary>
     /// <param name="sessionId">The session.</param>
     /// <returns>How many of its jobs run now.</returns>
-    public int CountRunning(string sessionId)
+    public int CountRunning(string sessionId) => CountRunning(sessionId, out _);
+
+    // A job moves from running to delivery under this same lock. Read both together so a session waiting for
+    // its result cannot look idle between the process exit and the prompt reaching the queue.
+    internal int CountRunning(string sessionId, out bool delivering)
     {
-        lock (_gate) return _jobs.Values.Count(job => job.State == SessionJobState.Running && job.Process is not null && string.Equals(job.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
+        lock (_gate)
+        {
+            delivering = _pendingDeliveries.Any(job => string.Equals(job.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
+            return _jobs.Values.Count(job => job.State == SessionJobState.Running && job.Process is not null && string.Equals(job.SessionId, sessionId, StringComparison.OrdinalIgnoreCase));
+        }
     }
 
     // Whether a job of a session has not settled: it runs, or the prompt that tells its end is still being delivered.

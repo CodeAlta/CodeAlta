@@ -32,6 +32,77 @@ public sealed class DesktopTurnAlertsTests
     }
 
     [TestMethod]
+    public async Task BackgroundScript_OnlyTheEndOfTheResumedTurnIsNotifiedAndMarkedUnread()
+    {
+        var surface = new FakeSurface { Sessions = [Session("a", running: true)] };
+        var unread = new DesktopUnreadSessions(static () => []);
+        await using var alerts = new DesktopTurnAlerts(surface, unread: unread);
+        await alerts.RefreshAsync();
+        surface.Sessions = [Session("a", background: 1)];
+        await alerts.RefreshAsync();
+        surface.Sessions = [Session("a") with { PendingTurn = true }];
+        await alerts.RefreshAsync();
+        surface.Sessions = [Session("a", running: true)];
+        await alerts.RefreshAsync();
+        Assert.IsEmpty(surface.Shown);
+        Assert.IsEmpty(unread.Sessions);
+
+        surface.Sessions = [Session("a")];
+        await alerts.RefreshAsync();
+        await alerts.RefreshAsync();
+        Assert.AreEqual("Done: ready for your next prompt.", surface.Shown.Single().Body);
+        Assert.AreEqual("a", unread.Sessions.Single());
+    }
+
+    [TestMethod]
+    public void Tracker_WaitsForTheWholeTree_ButTellsOfAChildQuestionAtOnce()
+    {
+        var tracker = new DesktopTurnAlertTracker();
+        var parent = Session("parent");
+        var child = Session("child", parent: "parent");
+        var grandchild = Session("grandchild", parent: "child");
+        tracker.Observe([parent with { Running = true }], NoneWaits);
+        Assert.IsEmpty(tracker.Observe([parent, child with { Running = true }], NoneWaits));
+        Assert.IsEmpty(tracker.Observe([grandchild with { BackgroundTasks = 1 }, parent, child], NoneWaits));
+        var waiting = new HashSet<string> { "grandchild" };
+        var question = tracker.Observe([parent, child, grandchild], waiting);
+        Assert.AreEqual(new DesktopTurnAlert("grandchild", "Title of grandchild", DesktopTurnAlertKind.Waiting, "child"), question.Single());
+        Assert.IsEmpty(tracker.Observe([parent, child, grandchild], waiting));
+        Assert.IsEmpty(tracker.Observe([parent, child with { Running = true }, grandchild], NoneWaits));
+        Assert.IsEmpty(tracker.Observe([parent, child with { PendingTurn = true }], NoneWaits), "The child's answer is on its way.");
+        Assert.IsEmpty(tracker.Observe([parent with { Running = true }, child], NoneWaits));
+        Assert.AreEqual(new DesktopTurnAlert("parent", "Title of parent", DesktopTurnAlertKind.Done),
+            tracker.Observe([parent, child], NoneWaits).Single());
+        Assert.IsEmpty(tracker.Observe([parent, child], NoneWaits));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Tracker_TheLastChildStopsWithoutWakingItsParent_ReportsTheParentsOwnOutcome(bool failed)
+    {
+        var tracker = new DesktopTurnAlertTracker();
+        var parent = Session("parent", failed: failed);
+        var child = Session("child", parent: "PARENT");
+        var sibling = Session("other", parent: "parent");
+        tracker.Observe([parent with { Running = true }], NoneWaits);
+        Assert.IsEmpty(tracker.Observe([child with { Running = true }, parent, sibling with { Running = true }], NoneWaits));
+        Assert.IsEmpty(tracker.Observe([parent, child with { Failed = true }, sibling with { Running = true }], NoneWaits));
+        var alert = tracker.Observe([parent, child, sibling], NoneWaits).Single();
+        Assert.AreEqual(failed ? DesktopTurnAlertKind.Failed : DesktopTurnAlertKind.Done, alert.Kind);
+        Assert.AreEqual("parent", alert.SessionId);
+    }
+
+    [TestMethod]
+    public void Tracker_CyclicLineageDoesNotHideAnIndependentSessionsEnd()
+    {
+        var tracker = new DesktopTurnAlertTracker();
+        tracker.Observe([Session("independent", running: true)], NoneWaits);
+        var alerts = tracker.Observe([Session("a", running: true, parent: "b"), Session("b", parent: "a"), Session("independent")], NoneWaits);
+        Assert.AreEqual("independent", alerts.Single().SessionId);
+    }
+
+    [TestMethod]
     public void Tracker_AFailedRun_IsToldAsAFailure()
     {
         var tracker = new DesktopTurnAlertTracker();

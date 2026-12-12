@@ -344,6 +344,19 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
         => [.. _runs.Values.Where(static run => run.Running).Select(static run => run.SessionId).Distinct(StringComparer.OrdinalIgnoreCase)];
 
     /// <inheritdoc />
+    public IReadOnlyDictionary<string, (int Running, bool Delivering)> GetBackgroundActivityBySession()
+    {
+        var activity = new Dictionary<string, (int Running, bool Delivering)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (_, run) in _runs)
+        {
+            if (!run.Backgrounded || run.Settled) continue;
+            var (running, delivering) = activity.GetValueOrDefault(run.SessionId);
+            activity[run.SessionId] = run.Running ? (running + 1, delivering) : (running, true);
+        }
+        return activity;
+    }
+
+    /// <inheritdoc />
     public IReadOnlyList<SessionRuntimeBackgroundTask> ListTasks(string sessionId)
         // A script its turn waits for is part of the turn: only one that went on in the background is a background task.
         => [.. _runs.Values.Where(run => run.Backgrounded && string.Equals(run.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))
@@ -695,7 +708,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
             }
             finally
             {
-                run.Hold?.Dispose();
+                Settle(run);
             }
         }
     }
@@ -764,8 +777,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
         }
         finally
         {
-            if (!held) run.Hold?.Dispose();
-            ForgetLater(run);
+            if (!held) Settle(run);
             RunEnded?.Invoke(run.Id);
         }
     }
@@ -798,9 +810,12 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
         }
     }
 
-    // An ended run stays known a little while, for what reads it just after its end.
-    private void ForgetLater(CodeModeRunHandle run)
-        => _ = Task.Delay(TimeSpan.FromMinutes(10)).ContinueWith(_ => _runs.TryRemove(run.Id, out var _), TaskScheduler.Default);
+    // Keep a held result visible until it is delivered, then keep the run for recent history.
+    private void Settle(CodeModeRunHandle run)
+    {
+        run.Settle();
+        _ = Task.Delay(TimeSpan.FromMinutes(10)).ContinueWith(_ => _runs.TryRemove(run.Id, out var _), TaskScheduler.Default);
+    }
 
     private static string NewId() => "run-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(3));
 
@@ -832,7 +847,7 @@ public sealed class CodeModeRunRegistry : IAsyncDisposable, ISessionScriptRuns
         {
             foreach (var run in _heldForTurn.Values)
             {
-                if (_heldForTurn.TryRemove(run.Id, out _)) run.Hold?.Dispose();
+                if (_heldForTurn.TryRemove(run.Id, out _)) run.Settle();
             }
         }
     }
@@ -1073,6 +1088,17 @@ public sealed class CodeModeRunHandle : ICodeModeRunObserver
 
     // The hold of the session of the run, released once its result is given.
     internal IDisposable? Hold { get; set; }
+
+    // Completion ends the script, not its work for the session: even after Finalized, the starting turn can
+    // still hold the result for a wait or its delivery as a prompt.
+    private volatile bool _settled;
+    internal bool Settled => _settled;
+
+    internal void Settle()
+    {
+        _settled = true;
+        Hold?.Dispose();
+    }
 
     // The turn that ran the exec of the run when it went on in the background, or null when none was known.
     internal string? StartedInTurn { get; set; }

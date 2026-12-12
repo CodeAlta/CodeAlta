@@ -4032,18 +4032,36 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     public int CountActiveRuns() => _entries.Values.Count(static entry => !entry.IsTerminated && entry.HasActiveRun);
 
     /// <summary>
-    /// Lists what the sessions this runtime holds are doing right now: whether each runs, whether its provider
-    /// works in the background, and whether its last run failed. Like <see cref="CountActiveRuns"/> it is a
+    /// Lists what the sessions this runtime holds are doing right now: whether each runs, what it has
+    /// in the background, and whether its last run failed. Like <see cref="CountActiveRuns"/> it is a
     /// reading for the user, taken without waiting for any session. A session the runtime does not hold (one
     /// that was not opened or sent to since the application started) is not listed.
     /// </summary>
     /// <returns>One entry for each session the runtime holds, in no particular order.</returns>
     public IReadOnlyList<SessionRuntimeOverview> ListOverview()
-        => [.. _entries.Values
-            .Where(static entry => !entry.IsTerminated)
-            .Select(entry => new SessionRuntimeOverview(entry.SessionId, entry.ProjectId, entry.Title,
-                entry.HasActiveRun || entry.QueueDrainInProgress, entry.BackgroundTasks.Count(static task => task.Outcome is null) + Jobs.CountRunning(entry.SessionId), entry.LastRunFailed)
-            { ParentSessionId = entry.ParentSessionId, SpaceId = entry.SpaceId, RestoredForRunAt = GetRestoredForRunAt(entry.SessionId), ProviderKey = entry.ProviderKey })];
+    {
+        // Read in handoff order: a result can start a queue drain, which in turn starts a run.
+        var scripts = ScriptRuns?.GetBackgroundActivityBySession();
+        var entries = _entries.Values;
+        var sessions = new List<SessionRuntimeOverview>(entries.Count);
+        foreach (var entry in entries)
+        {
+            if (entry.IsTerminated) continue;
+            var id = entry.SessionId;
+            var (scriptCount, scriptResult) = scripts?.GetValueOrDefault(id) ?? default;
+            var background = entry.BackgroundTasks.Count(static task => task.Outcome is null)
+                + scriptCount + Jobs.CountRunning(id, out var jobResult);
+            var pending = scriptResult || jobResult || Volatile.Read(ref entry.TurnHandoffs) > 0
+                || _deferredQueueDrains.ContainsKey(id) || HasPendingQueueDrain(id);
+            sessions.Add(new SessionRuntimeOverview(id, entry.ProjectId, entry.Title,
+                entry.QueueDrainInProgress || entry.HasActiveRun, background, entry.LastRunFailed)
+            {
+                PendingTurn = pending, ParentSessionId = entry.ParentSessionId, SpaceId = entry.SpaceId,
+                RestoredForRunAt = GetRestoredForRunAt(id), ProviderKey = entry.ProviderKey,
+            });
+        }
+        return sessions;
+    }
 
     /// <summary>
     /// Lists the sessions that are at work right now, each with the folder it works in: its worktree when it has
@@ -5351,6 +5369,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         IReadOnlyList<ParentNotificationWork> notifications = [];
         IDisposable? parentNotificationClaim = null;
         var retainParentNotificationClaim = false;
+        var handingOff = false;
         var actorChoresCompleted = false;
         Action<HeldRunFailure>? fallback = null;
         HeldRunFailure? heldFailure = null;
@@ -5371,6 +5390,11 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
                 return actor.QueryAsync(async _ =>
                 {
                     if (arrivedOnOpenActivity) ObserveAdmittedActivity(sessionId, projector.Entry!, @event);
+                    // Projection clears the active run before its effects forward a child's answer or drain the
+                    // queue. Keep that handoff visible without treating unrelated provider callbacks as work.
+                    handingOff = (projector.Entry!.HasActiveRun && IsQueueDrainTrigger(@event))
+                        || (parentNotificationClaim is not null && @event is not AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle, RunId: null });
+                    if (handingOff) Interlocked.Increment(ref projector.Entry!.TurnHandoffs);
                     var sanitized = projector.Project(@event);
                     ObserveAdmittedUsage(sessionId, projector.Entry!, sanitized);
                     published = sanitized;
@@ -5459,6 +5483,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         }
         finally
         {
+            if (handingOff) Interlocked.Decrement(ref projector.Entry!.TurnHandoffs);
             if (!retainParentNotificationClaim) parentNotificationClaim?.Dispose();
         }
     }
@@ -6047,6 +6072,7 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
     private async Task QueueNotTakenSteerAsync(SessionViewDescriptor session, string prompt, string kind, AltaActorProvenance submittedBy,
         IReadOnlyList<SessionViewQueuedPromptImage>? images, string warnSessionId)
     {
+        BeginQueueDrainClaim(session.SessionId);
         try
         {
             await QueuePromptOwnedBodyAsync(session, prompt, kind, submittedBy, images, CancellationToken.None).ConfigureAwait(false);
@@ -6059,6 +6085,10 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         catch (Exception ex)
         {
             PublishParentNotificationWarning(warnSessionId, $"The prompt the run of session '{session.SessionId}' did not take could not be queued: {ex.Message}");
+        }
+        finally
+        {
+            EndQueueDrainClaim(session.SessionId);
         }
     }
 
@@ -7201,6 +7231,9 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
         public AgentRunId? LastRunId { get; private set; }
 
         public DateTimeOffset LastTerminalEventAt { get; private set; } = DateTimeOffset.MinValue;
+
+        // Terminal callbacks can overlap, and their effects finish off the actor.
+        public int TurnHandoffs;
 
         public bool QueueDrainInProgress { get; private set; }
 

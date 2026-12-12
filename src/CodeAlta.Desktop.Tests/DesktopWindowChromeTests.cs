@@ -218,14 +218,14 @@ public sealed class DesktopWindowChromeTests
     }
 
     [TestMethod]
-    public void WindowsTaskbarProgress_UsesRuntimeRunningStateAndIgnoresBackgroundTasksAlone()
+    public void WindowsTaskbarProgress_StaysActiveDuringBackgroundWork()
     {
-        // SessionRuntimeOverview.Running covers runs and queue drains; background tasks are reported separately.
         var idleWithBackgroundTask = new SessionRuntimeOverview("background", null, "Background", false, 1, false);
         var running = new SessionRuntimeOverview("running", null, "Running", true, 0, false);
 
-        Assert.IsFalse(DesktopWindowsTaskbarProgress.HasRunningSessions([idleWithBackgroundTask]));
-        Assert.IsTrue(DesktopWindowsTaskbarProgress.HasRunningSessions([idleWithBackgroundTask, running]));
+        Assert.IsTrue(DesktopWindowsTaskbarProgress.HasRunningSessions([idleWithBackgroundTask]));
+        Assert.IsTrue(DesktopWindowsTaskbarProgress.HasRunningSessions([running]));
+        Assert.IsFalse(DesktopWindowsTaskbarProgress.HasRunningSessions([idleWithBackgroundTask with { BackgroundTasks = 0 }]));
         Assert.IsFalse(DesktopWindowsTaskbarProgress.HasRunningSessions([]));
     }
 }

@@ -23,7 +23,7 @@ internal enum DesktopTurnAlertMode
 /// <summary>Why a session is worth the attention of the user.</summary>
 internal enum DesktopTurnAlertKind
 {
-    /// <summary>It finished its work: no run, no background task.</summary>
+    /// <summary>It and its descendants finished their work.</summary>
     Done,
 
     /// <summary>It finished its work, and its last run ended with an error.</summary>
@@ -42,13 +42,12 @@ internal sealed record DesktopTurnAlert(string SessionId, string Title, DesktopT
 
 /// <summary>
 /// Finds, between two readings of the sessions, those that just finished their work or started to wait for the user.
-/// A session is done when nothing goes on for it any more: no run, and no background task whose result would start
-/// another one. A session another session created is done for that session, not for the user, but its questions are
-/// the user's.
+/// A session is done once its whole tree is idle. A child reports its result to its parent, but a question or
+/// approval in any session still needs the user.
 /// </summary>
 internal sealed class DesktopTurnAlertTracker
 {
-    private Dictionary<string, (bool Busy, bool Waiting)>? _previous;
+    private Dictionary<string, (bool Busy, bool Waiting, string? Parent)>? _previous;
 
     /// <summary>Reads the sessions once and returns what changed since the last reading; nothing at the first one.</summary>
     /// <param name="sessions">What the sessions do now.</param>
@@ -58,23 +57,39 @@ internal sealed class DesktopTurnAlertTracker
     {
         ArgumentNullException.ThrowIfNull(sessions);
         ArgumentNullException.ThrowIfNull(waiting);
-        var current = new Dictionary<string, (bool Busy, bool Waiting)>(StringComparer.OrdinalIgnoreCase);
+        var current = new Dictionary<string, (bool Busy, bool Waiting, string? Parent)>(sessions.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var session in sessions)
+            current[session.SessionId] = (false, waiting.Contains(session.SessionId), session.ParentSessionId);
+
+        // Mark each path at most once, even with shared ancestors or a cycle. Waiting belongs to the session
+        // asking the question; only the work it holds up passes to its parents.
+        foreach (var session in sessions)
+        {
+            if (!session.Busy && !current[session.SessionId].Waiting) continue;
+            var id = session.SessionId;
+            while (id is not null && current.TryGetValue(id, out var state) && !state.Busy)
+            {
+                current[id] = (true, state.Waiting, state.Parent);
+                id = state.Parent;
+            }
+        }
+
+        var previous = _previous;
+        _previous = current;
+        if (previous is null) return [];
+
         var alerts = new List<DesktopTurnAlert>();
         foreach (var session in sessions)
         {
-            var busy = session.Running || session.BackgroundTasks > 0;
-            var waits = waiting.Contains(session.SessionId);
-            current[session.SessionId] = (busy, waits);
-            if (_previous is null) continue;
+            var (busy, waits, _) = current[session.SessionId];
             // A session the runtime did not hold at the last reading did nothing then.
-            var before = _previous.GetValueOrDefault(session.SessionId);
+            var before = previous.GetValueOrDefault(session.SessionId);
             if (waits && !before.Waiting)
                 alerts.Add(new(session.SessionId, session.Title, DesktopTurnAlertKind.Waiting, session.ParentSessionId));
             else if (!waits && !busy && before.Busy && session.ParentSessionId is null)
                 alerts.Add(new(session.SessionId, session.Title, session.Failed ? DesktopTurnAlertKind.Failed : DesktopTurnAlertKind.Done));
         }
 
-        _previous = current;
         return alerts;
     }
 }

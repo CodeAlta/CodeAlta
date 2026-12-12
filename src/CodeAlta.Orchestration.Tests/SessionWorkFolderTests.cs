@@ -188,6 +188,9 @@ public sealed class SessionWorkFolderTests
     {
         public IReadOnlyCollection<string> ListSessionsWithRunningScripts() => [sessionId];
 
+        public IReadOnlyDictionary<string, (int Running, bool Delivering)> GetBackgroundActivityBySession()
+            => new Dictionary<string, (int, bool)>(StringComparer.OrdinalIgnoreCase) { [sessionId] = (1, false) };
+
         public IReadOnlyList<SessionRuntimeBackgroundTask> ListTasks(string session) => [];
 
         public Task StopAsync(string session) => Task.CompletedTask;

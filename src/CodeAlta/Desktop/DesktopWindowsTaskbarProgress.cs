@@ -6,7 +6,7 @@ using XenoAtom.Logging;
 
 namespace CodeAlta.Desktop;
 
-/// <summary>Shows indeterminate progress on the Windows taskbar button while a session runs.</summary>
+/// <summary>Shows indeterminate progress on the Windows taskbar button while a session has work in progress.</summary>
 /// <remarks>
 /// The activity is read from the runtime at a short interval rather than observed: a session that runs, or that
 /// sends its queued prompts, is seen whatever started it, and nothing is computed for each event of a turn.
@@ -77,11 +77,11 @@ internal sealed class DesktopWindowsTaskbarProgress : IAsyncDisposable
             Period);
     }
 
-    /// <summary>Whether a session has a run in flight or sends its queued prompts. Background tasks alone do not count.</summary>
+    /// <summary>Whether any session still has work, including in the background.</summary>
     internal static bool HasRunningSessions(IReadOnlyList<SessionRuntimeOverview> sessions)
     {
         ArgumentNullException.ThrowIfNull(sessions);
-        return sessions.Any(static session => session.Running);
+        return sessions.Any(static session => session.Busy);
     }
 
     /// <summary>Reads the activity once and shows it. A state the desktop did not accept is set again at the next reading.</summary>

@@ -60,7 +60,7 @@ public sealed partial class SessionRuntimeService
 
     internal void OnOwnedSendReleased(string sessionId)
     {
-        if (_deferredQueueDrains.TryRemove(sessionId, out _)) ScheduleQueueDrain(sessionId);
+        if (_deferredQueueDrains.ContainsKey(sessionId)) ScheduleQueueDrain(sessionId, deferred: true);
     }
 
     internal void BeginQueueDrainClaim(string sessionId)
@@ -84,11 +84,17 @@ public sealed partial class SessionRuntimeService
         lock (_identityGate) return _pendingQueueDrains.ContainsKey(sessionId);
     }
 
-    internal void ScheduleQueueDrain(string sessionId)
+    internal void ScheduleQueueDrain(string sessionId, bool deferred = false)
     {
         if (_disposed || string.IsNullOrWhiteSpace(sessionId)) return;
         var abortSequence = CaptureAbortSequence();
+        // Take the claim before dropping the deferred marker so the overview never sees a gap.
         BeginQueueDrainClaim(sessionId);
+        if (deferred && !_deferredQueueDrains.TryRemove(sessionId, out _))
+        {
+            EndQueueDrainClaim(sessionId);
+            return;
+        }
         try
         {
             _ = _forwarding.RunAsync(() => TryDrainQueuedPromptWithClaimAsync(sessionId, abortSequence), external: false);

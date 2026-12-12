@@ -406,7 +406,7 @@ internal sealed class SpacesService
         // So is a session that a prompt took out of the archive to run in it.
         bool Restored(SessionRuntimeOverview session) => session.RestoredForRunAt >= since;
         var sessions = runs
-            .Where(session => session.Running || session.BackgroundTasks > 0 || session.Failed || waiting.Contains(session.SessionId)
+            .Where(session => session.Busy || session.Failed || waiting.Contains(session.SessionId)
                 || fallbacks.ContainsKey(session.SessionId) || Restored(session))
             // The ones that wait for the user first: a reading cut short keeps what matters most.
             .OrderByDescending(session => waiting.Contains(session.SessionId)).ThenByDescending(static session => session.Failed)
@@ -417,7 +417,7 @@ internal sealed class SpacesService
             .GroupBy(static session => session.SessionId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(static group => group.Key, static group => group.First().ParentSessionId!, StringComparer.OrdinalIgnoreCase);
         var own = sessions.Select(session => new SpaceSessionActivity(session.SessionId, session.ProjectId,
-            Cut(session.Title, 256), session.Running, Math.Min(session.BackgroundTasks, 99), session.Failed, waiting.Contains(session.SessionId),
+            Cut(session.Title, 256), session.Running || session.PendingTurn, Math.Min(session.BackgroundTasks, 99), session.Failed, waiting.Contains(session.SessionId),
             Ancestors(session.SessionId, parents),
             SpaceDescriptor.IsValidId(session.SpaceId) ? session.SpaceId : null)
             {
@@ -777,7 +777,7 @@ internal sealed record SpacesActivityResponse(string Status, IReadOnlyList<Space
 /// <param name="ProjectId">Its project; null for a chat.</param>
 /// <param name="Title">Its title.</param>
 /// <param name="Running">Whether it runs.</param>
-/// <param name="BackgroundTasks">How many tasks its provider goes on doing in the background.</param>
+/// <param name="BackgroundTasks">How many tasks, jobs and scripts go on in the background.</param>
 /// <param name="Failed">Whether its last run ended with an error.</param>
 /// <param name="Waiting">Whether it waits for the user: a question, a command to review, a form to fill.</param>
 /// <param name="Ancestors">

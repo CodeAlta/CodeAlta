@@ -784,10 +784,12 @@ public sealed class CodeModeToolTests
         Assert.IsEmpty(delivered);
         await runs.TurnEndedAsync("session-1");
         Assert.IsEmpty(delivered, "the turn still runs: its end comes later");
+        Assert.AreEqual((0, true), runs.GetBackgroundActivityBySession()["session-1"], "The result is held for the starting turn.");
 
         turn = null;
         await runs.TurnEndedAsync("session-1");
         StringAssert.Contains(delivered.Single(), "hello", "the result comes back as a prompt once the turn ended");
+        Assert.IsEmpty(runs.GetBackgroundActivityBySession());
         await runs.TurnEndedAsync("session-1");
         Assert.HasCount(1, delivered, "and only once");
     }

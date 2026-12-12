@@ -7,10 +7,16 @@ namespace CodeAlta.Orchestration.Runtime;
 /// <param name="ProjectId">The project of the session; <see langword="null"/> for a chat.</param>
 /// <param name="Title">The title of the session, as the runtime knows it.</param>
 /// <param name="Running">Whether a run is in flight or queued prompts are being sent.</param>
-/// <param name="BackgroundTasks">How many tasks go on in the background for it: those of its provider and its background jobs.</param>
+/// <param name="BackgroundTasks">How many tasks go on in the background for it: those of its provider, jobs and scripts.</param>
 /// <param name="Failed">Whether its last run ended with an error and no run started since.</param>
 public sealed record SessionRuntimeOverview(string SessionId, string? ProjectId, string Title, bool Running, int BackgroundTasks, bool Failed)
 {
+    /// <summary>Gets whether the runtime is forwarding a result or preparing to send a queued prompt.</summary>
+    public bool PendingTurn { get; init; }
+
+    /// <summary>Gets whether this session itself has work, including in the background.</summary>
+    public bool Busy => Running || PendingTurn || BackgroundTasks > 0;
+
     /// <summary>Gets the session that created this one, when one did; <see langword="null"/> otherwise.</summary>
     public string? ParentSessionId { get; init; }
 

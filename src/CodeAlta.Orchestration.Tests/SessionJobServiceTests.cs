@@ -25,12 +25,15 @@ public sealed class SessionJobServiceTests
             Assert.IsNull(jobs.TryReserveDeletion("session"));
             shell.Processes[^1].Exit(0);
             await delivering.Task.WithinAsync(Wait);
-            Assert.AreEqual(0, jobs.CountRunning("session"));
+            Assert.AreEqual(0, jobs.CountRunning("session", out var pending));
+            Assert.IsTrue(pending);
             Assert.IsNull(jobs.TryReserveDeletion("session"));
         }
         finally { shell.Processes[^1].Exit(0); release.TrySetResult("queued"); }
         await settled.WithinAsync(Wait);
         Assert.IsNotNull(jobs.Get(job.Id));
+        Assert.AreEqual(0, jobs.CountRunning("session", out var stillPending));
+        Assert.IsFalse(stillPending);
         using var reservation = jobs.TryReserveDeletion("session");
         Assert.IsNotNull(reservation);
         Assert.AreEqual("session_retiring", jobs.Start(Request(" session ", "fixture")).Status);

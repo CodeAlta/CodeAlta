@@ -9,6 +9,10 @@ public interface ISessionScriptRuns
     /// <returns>Their ids.</returns>
     IReadOnlyCollection<string> ListSessionsWithRunningScripts();
 
+    /// <summary>Reads the background scripts still running or delivering results, without building the task history.</summary>
+    /// <returns>The running count and whether a result is pending, keyed by session id, ignoring case.</returns>
+    IReadOnlyDictionary<string, (int Running, bool Delivering)> GetBackgroundActivityBySession();
+
     /// <summary>Lists the scripts of a session as its background tasks (kind <c>workflow</c>): those that run, then those that ended a short while ago.</summary>
     /// <param name="sessionId">The session.</param>
     /// <returns>The tasks.</returns>
