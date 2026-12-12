@@ -166,7 +166,7 @@ internal sealed class CliHost : IAsyncDisposable
             // The MCP servers of CodeAlta Desktop, the free port of an instance on another profile too: no page and no sandbox reaches them.
             var mcpPorts = new CodeAlta.Core.IO.McpPortRecord(CodeAlta.Core.IO.McpPortRecord.DefaultFolder());
             // The browsers of the sessions: headless, in profiles of CodeAlta only, since nobody is there to agree to the user's own.
-            var browser = new BrowserPluginHost(storage.StateRoot) { HasUser = false, SecretRoots = [storage.GlobalRoot, storage.StateRoot] };
+            var browser = new BrowserPluginHost(storage.StateRoot) { HasUser = false, ChromeForTestingRoot = catalog.ChromeForTestingRoot, SecretRoots = [storage.GlobalRoot, storage.StateRoot] };
             host = await CodeAltaHost.CreateAsync(new CodeAltaHostOptions
             {
                 McpPorts = mcpPorts,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Callout, Card, HTMLSelect, InputGroup, Switch, Tag, type Intent } from "@blueprintjs/core";
 import { ActivitySpinner } from "../../ActivitySpinner";
 import { AppIcon } from "../../AppIcon";
@@ -6,8 +6,11 @@ import { ConfirmPopover } from "../../ConfirmPopover";
 import type { MessageKey } from "../../localization";
 import { SettingsField as Field } from "../../SettingsField";
 import { useShellLanguage } from "../../shellLanguage";
-import { isProfileName, persistentName, profileKind, readSite, withSite, type BrowserSettingsChange, type BrowserSettingsView } from "./model";
+import { isProfileName, persistentName, profileKind, readSite, withSite, type BrowserSettingsChange, type BrowserSettingsView,
+  type ChromeDownloadProgress, type ChromeDownloadStatus } from "./model";
 import { formatLocale } from "../../localization";
+import { PaintedProgressBar } from "../../PaintedProgressBar";
+import { storageSize } from "../../storage/storage";
 
 /** The calls of the settings page to its plugin. Each answer is the settings of now, read as `readBrowserSettings` reads them. */
 export type BrowserSettingsApi = Readonly<{
@@ -16,12 +19,79 @@ export type BrowserSettingsApi = Readonly<{
   /** Opens a persistent profile in its browser, with no agent, for the user to sign in. */
   open: (name: string, browser: string | null) => Promise<BrowserSettingsView>;
   remove: (name: string) => Promise<BrowserSettingsView>;
+  checkChrome: () => Promise<BrowserSettingsView>;
+  removeChrome: () => Promise<BrowserSettingsView>;
+  downloadChrome: (signal: AbortSignal, progress: (update: ChromeDownloadProgress) => void) => Promise<BrowserSettingsView>;
   /** Calls the listener with the settings each time the plugin says they changed; the function it gives stops it. */
   changes: (listener: (settings: BrowserSettingsView) => void) => () => void;
 }>;
 
 type Notice = Readonly<{ text: string; intent: Intent }>;
 const program = "program";
+
+function downloadError(code: string | null): MessageKey {
+  switch (code) {
+    case "checksum": return "Chrome for Testing failed verification. Download it again.";
+    case "busy_elsewhere": return "Another download is in progress.";
+    case "disk": return "Could not install Chrome for Testing. Check free space and permissions.";
+    default: return "Could not download Chrome for Testing. Check the network connection.";
+  }
+}
+
+function ChromeDownload({ api, status, offer, busy, run }: {
+  api: BrowserSettingsApi; status: ChromeDownloadStatus; offer: boolean; busy: boolean;
+  run: (call: () => Promise<BrowserSettingsView>, saved: null) => Promise<void>;
+}) {
+  const { t, locale } = useShellLanguage();
+  const controller = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState<ChromeDownloadProgress | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  useEffect(() => () => controller.current?.abort(), [api]);
+  const { version, size, installedVersion, stable, newerStable } = status;
+  const installed = installedVersion === version;
+  const download = () => run(async () => {
+    const abort = new AbortController();
+    controller.current = abort;
+    setProgress({ received: 0, installing: false, error: null });
+    let error: MessageKey | null = null;
+    try {
+      const view = await api.downloadChrome(abort.signal, update => {
+        if (update.error) error = downloadError(update.error);
+        else setProgress(update);
+      });
+      return error ? { ...view, error: t(error) } : view;
+    } catch {
+      const view = await api.get(new AbortController().signal);
+      return abort.signal.aborted ? view : { ...view, error: t(downloadError(null)) };
+    } finally { controller.current = null; setProgress(null); }
+  }, null);
+
+  return <Field setting="plugins.browser.chrome_for_testing" label="Chrome for Testing" notice={<>
+    {offer && !installed && !progress && <p className="settings-field-help">{t("No external browser was found. Sandboxed sessions need one.")}</p>}
+    {progress && <div role="status">
+      {progress.installing ? t("Installing…") : `${t("Downloading…")} ${storageSize(progress.received, locale)} / ${storageSize(size, locale)}`}
+      <PaintedProgressBar label="Chrome for Testing" value={progress.installing ? undefined : progress.received / size} stripes={progress.installing} animate={progress.installing} />
+    </div>}
+    {stable && <p className="settings-field-help">{newerStable
+      ? t("Chrome Stable {version} is newer. Check for a CodeAlta update to get a newer download.", { version: stable })
+      : t("Chrome Stable: {version}", { version: stable })}</p>}
+  </>}>
+    <span className="browser-settings-add">
+      {progress ? <Button size="small" text={t("Cancel")} onClick={() => controller.current?.abort()} /> : <>
+        <span>{installedVersion ? t("Your version {version}", { version: installedVersion }) : t("Not installed")}</span>
+        {!installed && <Button size="small" intent={offer ? "primary" : "none"} disabled={busy} icon={<AppIcon name="download" size={14} />}
+          text={t(installedVersion ? "Update to {version} ({size})" : "Download {version} ({size})", { version, size: storageSize(size, locale) })} onClick={() => void download()} />}
+        <Button size="small" disabled={busy} text={t("Check for updates")} onClick={() => void run(api.checkChrome, null)} />
+        {installedVersion && <span className="browser-settings-delete">
+          <Button size="small" intent="danger" variant="minimal" text={t("Remove")} disabled={busy} onClick={() => setConfirm(true)} />
+          {confirm && <ConfirmPopover always intent="danger" busy={busy} placement="bottom-end" title={t("Remove Chrome for Testing?")} subject={installedVersion}
+            detail={t("Your browser profiles are kept.")} confirmLabel={t("Remove")}
+            onConfirm={() => { setConfirm(false); void run(api.removeChrome, null); }} onCancel={() => setConfirm(false)} />}
+        </span>}
+      </>}
+    </span>
+  </Field>;
+}
 
 /**
  * The settings page of the Browser plugin, in Settings > Extensions > Browser: the browser sessions get (Automatic, one found, or a
@@ -67,7 +137,7 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
   const embedded = settings.browsers.filter(browser => browser.engine === "embedded");
   const external = settings.browsers.filter(browser => browser.engine !== "embedded");
   const found = settings.browsers.some(browser => browser.id === settings.browser);
-  const choice = settings.browser === "auto" || (settings.browser === "codealta" && !found) ? "auto" : found ? settings.browser : program;
+  const choice = settings.browser === "auto" || (["codealta", "chrome-for-testing"].includes(settings.browser) && !found) ? "auto" : found ? settings.browser : program;
   const kind = profileKind(settings.profile);
   const typedPath = path ?? (choice === program ? settings.browser : "");
   const date = (value: string) => new Date(value).toLocaleString(formatLocale(locale), { dateStyle: "medium", timeStyle: "short" });
@@ -93,6 +163,7 @@ export function BrowserSettings({ api }: { api: BrowserSettingsApi }) {
     {notice && <Callout className="browser-settings-notice" intent={notice.intent} compact role={notice.intent === "success" ? "status" : "alert"}>{notice.text}</Callout>}
     <Card className="appearance-settings" aria-labelledby="browser-settings-browser-title">
       <h2 id="browser-settings-browser-title">{t("Browser")}</h2>
+      {settings.chrome && <ChromeDownload api={api} status={settings.chrome} offer={external.length === 0} busy={busy} run={run} />}
       <Field setting="plugins.browser.browser" label={t("Browser of the sessions")} htmlFor="browser-settings-browser"
         notice={<p className="settings-field-help" data-browser-choice>{settings.choice
           ? t("A session gets {name}: {reason}.", { name: settings.choice.name, reason: settings.choice.reason })

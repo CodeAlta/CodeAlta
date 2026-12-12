@@ -86,6 +86,11 @@ internal static class ChromiumLauncher
                 if (ReadPortFile(portFile) is { } endpoint) return new ChromiumLaunch(process, endpoint);
                 if (process.HasExited)
                 {
+                    if (OperatingSystem.IsLinux() && MissingLibrary(process.Output()) is { } library)
+                    {
+                        throw new BrowserLaunchException($"{Path.GetFileName(options.Executable)} needs the Linux shared library {library}. Ask your system administrator to install it.");
+                    }
+
                     throw new BrowserLaunchException(
                         $"{Path.GetFileName(options.Executable)} exited before it opened its DevTools endpoint. When its profile is open in another window of the browser, close that window first."
                         + Tail(process));
@@ -120,6 +125,16 @@ internal static class ChromiumLauncher
         {
             return null;
         }
+    }
+
+    internal static string? MissingLibrary(string output)
+    {
+        const string prefix = "error while loading shared libraries: ";
+        var start = output.IndexOf(prefix, StringComparison.Ordinal);
+        if (start < 0) return null;
+        var name = output.AsSpan(start + prefix.Length);
+        var end = name.IndexOf(':');
+        return end > 0 && name[..end].Contains(".so", StringComparison.Ordinal) ? name[..end].ToString() : null;
     }
 
     private static string Tail(BrowserProcess process) => process.Output() is { Length: > 0 } output ? $" It wrote:\n{output}" : string.Empty;

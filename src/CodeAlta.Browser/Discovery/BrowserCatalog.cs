@@ -87,7 +87,7 @@ internal static partial class BrowserCatalog
         => [$"/Applications/{bundle}.app/Contents/MacOS/{program ?? bundle}", $"~/Applications/{bundle}.app/Contents/MacOS/{program ?? bundle}"];
 
     /// <summary>Finds the browsers of this computer.</summary>
-    public static IReadOnlyList<InstalledBrowser> Find(BrowserEnvironment environment)
+    public static IReadOnlyList<InstalledBrowser> Find(BrowserEnvironment environment, string? chromeForTestingRoot = null)
     {
         ArgumentNullException.ThrowIfNull(environment);
         var known = environment.Platform switch { BrowserPlatform.Windows => Windows, BrowserPlatform.MacOS => Mac, _ => Linux };
@@ -105,6 +105,17 @@ internal static partial class BrowserCatalog
         if (environment.Platform == BrowserPlatform.MacOS && Resolve(environment, "/Applications/Safari.app") is { } safari && Directory.Exists(safari))
         {
             found.Add(new InstalledBrowser("safari", "Safari", BrowserEngine.Safari, "/usr/bin/safaridriver", ReadPlistVersion(Path.Combine(safari, "Contents", "Info.plist")), null, []));
+        }
+
+        // Last in the list, so Automatic prefers a system browser even without evidence of use.
+        if (chromeForTestingRoot is not null && ChromeForTesting.Current is { } chrome)
+        {
+            var directory = chrome.DirectoryOf(chromeForTestingRoot);
+            if (chrome.Installed(directory) && seen.Add(chrome.Executable(directory)))
+            {
+                found.Add(new InstalledBrowser(ChromeForTesting.Id, "Chrome for Testing", BrowserEngine.Chromium,
+                    chrome.Executable(directory), ChromeForTesting.Version, null, []));
+            }
         }
 
         return found;

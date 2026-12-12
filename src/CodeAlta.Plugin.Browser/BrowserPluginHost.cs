@@ -72,6 +72,12 @@ public sealed class BrowserPluginHost
     /// <summary>Gets the state root of the application.</summary>
     public string StateRoot { get; }
 
+    /// <summary>Gets the shared cache of Chrome for Testing, or null to discover system browsers only.</summary>
+    public string? ChromeForTestingRoot { get; init; }
+
+    /// <summary>Only the desktop Settings page on the user's own roots can manage downloads.</summary>
+    internal bool AllowChromeDownload { get; init; }
+
     /// <summary>
     /// Gets the folders of CodeAlta that hold its settings, credentials and sessions, which a page never reads and the
     /// server of the files of projects never serves, wherever they are and whatever their names: the global and state

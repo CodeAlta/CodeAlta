@@ -16,9 +16,16 @@ export type BrowserFound = Readonly<{
 /** The browser a session gets, and why. */
 export type BrowserChoice = Readonly<{ id: string; name: string; source: string; reason: string }>;
 
+export type ChromeDownloadStatus = Readonly<{
+  version: string; size: number; installedVersion: string | null; stable: string | null; newerStable: boolean;
+}>;
+export type ChromeDownloadProgress = Readonly<{ received: number; installing: boolean; error: string | null }>;
+
 /** What the plugin says of its settings. */
 export type BrowserSettingsView = Readonly<{
   browsers: readonly BrowserFound[];
+  /** Absent on hosts that cannot download Chrome for Testing. */
+  chrome: ChromeDownloadStatus | null;
   /** `auto`, the id of a browser found, or the path of a program. */
   browser: string;
   /** The engine of a program: `chromium` or `firefox`; null otherwise. */
@@ -76,6 +83,21 @@ function readBrowser(value: unknown): BrowserFound | null {
   };
 }
 
+function readChrome(value: unknown): ChromeDownloadStatus | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const version = text(record.version, 64), size = record.size;
+  if (!version || typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return null;
+  return { version, size, installedVersion: text(record.installedVersion, 64), stable: text(record.stable, 64), newerStable: record.newerStable === true };
+}
+
+export function readChromeProgress(value: unknown): ChromeDownloadProgress | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.received !== "number" || !Number.isSafeInteger(record.received) || record.received < 0 || typeof record.installing !== "boolean") return null;
+  return { received: record.received, installing: record.installing, error: text(record.error, 64) };
+}
+
 /** Reads an answer of the plugin; null when it is not one. */
 export function readBrowserSettings(value: unknown): BrowserSettingsView | null {
   if (!value || typeof value !== "object") return null;
@@ -87,7 +109,7 @@ export function readBrowserSettings(value: unknown): BrowserSettingsView | null 
   if (!browsers || browsers.some(item => item === null) || !browser || !profile || typeof record.headless !== "boolean" || typeof record.evaluateScript !== "boolean"
     || !user || typeof user.enabled !== "boolean" || !allowed || !blocked || !profiles) return null;
   return {
-    browsers: browsers as BrowserFound[], browser, engine: record.engine === "chromium" || record.engine === "firefox" ? record.engine : null, profile,
+    chrome: readChrome(record.chrome), browsers: browsers as BrowserFound[], browser, engine: record.engine === "chromium" || record.engine === "firefox" ? record.engine : null, profile,
     headless: record.headless, evaluateScript: record.evaluateScript,
     embeddedKeepsSignIns: typeof record.embeddedKeepsSignIns === "boolean" ? record.embeddedKeepsSignIns : null, embeddedPrivateOnly: record.embeddedPrivateOnly === true, user: { enabled: user.enabled, allowedSites: allowed, blockedSites: blocked },
     choice: readChoice(record.choice), automatic: readChoice(record.automatic), refusal: text(record.refusal, 1000) || null, persistentProfiles: profiles,

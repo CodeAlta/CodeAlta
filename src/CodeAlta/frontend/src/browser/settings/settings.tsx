@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AltaRpc } from "../../pluginScript/alta";
 import { useAlta } from "../../pluginScript/PluginScript";
-import { readBrowserSettings, type BrowserSettingsView } from "./model";
+import { readBrowserSettings, readChromeProgress, type BrowserSettingsView } from "./model";
 import { BrowserSettings, type BrowserSettingsApi } from "./BrowserSettings";
 
 // The module of the settings page of the Browser plugin, the one it names with `PluginScript.App("browser-settings")`: Settings > Extensions >
@@ -17,6 +17,17 @@ export function createBrowserSettingsApi(rpc: AltaRpc): BrowserSettingsApi {
     set: async change => read(await rpc.invoke("browser.settings.set", change)),
     open: async (name, browser) => read(await rpc.invoke("browser.profile.open", { name, browser })),
     remove: async name => read(await rpc.invoke("browser.profile.delete", { name, browser: null })),
+    checkChrome: async () => read(await rpc.invoke("browser.chrome.check", {})),
+    removeChrome: async () => read(await rpc.invoke("browser.chrome.remove", {})),
+    downloadChrome: async (signal, progress) => {
+      const updates = await rpc.stream("browser.chrome.download", {}, { signal });
+      for await (const item of updates) {
+        const update = readChromeProgress(item);
+        if (!update) throw unreadable();
+        progress(update);
+      }
+      return read(await rpc.invoke("browser.settings.get", {}, { signal }));
+    },
     changes: listener => {
       const controller = new AbortController();
       void rpc.subscribe("browser.settings.changed", value => { const settings = readBrowserSettings(value); if (settings) listener(settings); }, { signal: controller.signal })

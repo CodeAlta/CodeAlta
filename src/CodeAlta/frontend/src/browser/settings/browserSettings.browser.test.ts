@@ -93,6 +93,24 @@ test("the settings page of Browser shows the choice and the browsers found, chan
     await evaluate("[...document.querySelectorAll('.confirm-form button')].find(element => element.textContent.trim() === 'Delete').click()");
     assert.equal(await wait("browserSettingsFixture.state.calls.includes('remove:work') && !document.querySelector('[data-browser-profile=work]')"), true);
     assert.equal(await evaluate("document.querySelector('[data-browser-profile=default] [aria-label]')"), null, "the default profile is not deleted from here");
+    // With only the embedded browser, the host offers a download without starting one automatically.
+    await evaluate("browserSettingsFixture.external(null)");
+    assert.ok(await wait("document.body.innerText.includes('No external browser was found')"));
+    assert.ok(!(await calls()).includes("downloadChrome"));
+    await evaluate(`${button("Check for updates")}.click()`);
+    assert.ok(await wait("document.body.innerText.includes('Chrome Stable 160.0.1.0 is newer')"));
+    await evaluate("[...document.querySelectorAll('button')].find(element => element.textContent.includes('Download 159.0.1.2')).click()");
+    assert.ok(await wait("document.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') === '25'"));
+    await evaluate(`${button("Cancel")}.click()`);
+    assert.ok(await wait("browserSettingsFixture.state.calls.includes('cancelChrome') && !document.querySelector('[role=progressbar]')"));
+    await evaluate("browserSettingsFixture.external('158.0.0.1')");
+    assert.ok(await wait("document.body.innerText.includes('Update to 159.0.1.2')"));
+    await evaluate("browserSettingsFixture.external('159.0.1.2')");
+    assert.ok(await wait("document.body.innerText.includes('Your version 159.0.1.2') && !document.body.innerText.includes('Update to')"));
+    await evaluate(`${button("Remove")}.click()`);
+    assert.ok(await wait("document.querySelector('.confirm-form p')?.textContent === 'Your browser profiles are kept.'"));
+    await evaluate(`${button("Remove", "document.querySelector('.confirm-form')")}.click()`);
+    assert.ok(await wait("browserSettingsFixture.state.calls.includes('removeChrome') && document.body.innerText.includes('Not installed')"));
   } finally {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));
     socket?.close();

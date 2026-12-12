@@ -136,6 +136,9 @@ public sealed class CatalogOptions
     /// </summary>
     public string ClaudeCodeRoot => Path.Combine(CacheRoot, "claude-code");
 
+    /// <summary>Gets the shared cache of Chrome for Testing, one folder per version and platform.</summary>
+    public string ChromeForTestingRoot => Path.Combine(CacheRoot, "chrome-for-testing");
+
     /// <summary>
     /// Gets the path of the SQLite database of the application, under <see cref="StateRoot"/>: the one file of
     /// this instance that holds the list of sessions and the tables of the plugins.

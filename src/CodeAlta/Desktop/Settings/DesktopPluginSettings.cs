@@ -182,6 +182,8 @@ internal sealed class DesktopPluginSettings : IDesktopSettingsExtension
                 { Owner = "plugin", Writable = false, Plugin = pluginId, PluginName = pluginName };
             yield return Entry("browser", "Browser", "Browser of the sessions", null, AltaSettingKinds.Complex,
                 "default browser", "automatic external", "embedded", "chrome", "edge", "firefox", "safari", "program", "engine");
+            yield return Entry("chrome_for_testing", "Browser", "Chrome for Testing", null, AltaSettingKinds.Complex,
+                "download", "install", "update", "remove", "sandbox", "external browser");
             yield return Entry("profile", "Browser", "Profile of the sessions", null, AltaSettingKinds.Complex,
                 "isolated", "persistent", "user profile", "cookies", "sign-ins");
             yield return Entry("headless", "Browser", "Without a window", null, AltaSettingKinds.Complex,

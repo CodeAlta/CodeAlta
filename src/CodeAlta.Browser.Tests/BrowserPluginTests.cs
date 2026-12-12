@@ -151,6 +151,40 @@ public sealed class BrowserPluginTests
     }
 
     [TestMethod]
+    public async Task ChromeForTesting_IsOfferedFromSettingsAndFoundBySandboxedSessions()
+    {
+        var asset = ChromeForTesting.Current ?? throw new AssertInconclusiveException("No pin for this platform.");
+        using var folder = new TempFolder();
+        var host = new BrowserPluginHost(folder.Path)
+        {
+            ChromeForTestingRoot = folder.Path,
+            AllowChromeDownload = true,
+            Environment = new BrowserEnvironment { Platform = BrowserPlatform.Windows, Home = folder.Path, Variable = _ => null },
+            Embedded = _ => throw new InvalidOperationException("No launch during discovery."),
+            Sandbox = (_, _) => ValueTask.FromResult<BrowserSandbox?>(new BrowserSandbox("strict", [folder.Path], [folder.Path], null)),
+        };
+        await using var plugin = await StartAsync(host, new BrowserSettings());
+        var (_, records) = await RunAsync(plugin, folder, "s1", ["browser", "list"]);
+        StringAssert.Contains(records[^1].GetProperty("download").GetString(), "Chrome for Testing");
+        Assert.IsNull(plugin.View().Chrome!.InstalledVersion);
+
+        var directory = asset.DirectoryOf(folder.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(asset.Executable(directory))!);
+        File.WriteAllText(asset.Executable(directory), "");
+        File.WriteAllText(Path.Combine(directory, ChromeForTesting.Marker), "");
+        (_, records) = await RunAsync(plugin, folder, "s1", ["browser", "list"]);
+        Assert.IsTrue(records.Any(record => record.TryGetProperty("id", out var id) && id.GetString() == ChromeForTesting.Id));
+        Assert.AreEqual(ChromeForTesting.Id, plugin.View().Automatic?.Id);
+        (_, records) = await RunAsync(plugin, folder, "s1", ["browser", "activate"]);
+        Assert.IsTrue(plugin.IsActive("s1"), records[^1].ToString());
+        StringAssert.Contains(records[^1].ToString(), ChromeForTesting.Id);
+
+        await using var cli = await StartAsync(new BrowserPluginHost(folder.Path) { HasUser = false, ChromeForTestingRoot = folder.Path }, new BrowserSettings());
+        Assert.IsNull(cli.View().Chrome);
+        Assert.IsTrue(cli.View().Browsers.Any(browser => browser.Id == ChromeForTesting.Id));
+    }
+
+    [TestMethod]
     public async Task ASandboxedSession_NeverBrowsesInTheBuiltInBrowser()
     {
         using var folder = new TempFolder();

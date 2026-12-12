@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -5,6 +6,7 @@ using CodeAlta.Agent;
 using CodeAlta.Browser.Annotations;
 using CodeAlta.Browser.Discovery;
 using CodeAlta.Browser.Tools;
+using CodeAlta.NativeEngines;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.CommandLine;
 using XenoAtom.Logging;
@@ -59,6 +61,7 @@ public sealed class BrowserPlugin : PluginBase
 
     private readonly BrowserPluginHost _host;
     private readonly BrowserPool _pool;
+    private readonly ChromeForTestingInstaller? _chrome;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, BrowserAgentSession> _sessions = new(StringComparer.Ordinal);
     // The annotations of sessions that lost their browser while some waited: their next prompt or their next browser takes them.
@@ -83,6 +86,8 @@ public sealed class BrowserPlugin : PluginBase
     {
         ArgumentNullException.ThrowIfNull(host);
         _host = host;
+        if (host is { HasUser: true, AllowChromeDownload: true, ChromeForTestingRoot: { } root } && ChromeForTesting.Current is { } asset)
+            _chrome = new ChromeForTestingInstaller(root, asset);
         _files = new ProjectFileServer(() => host.SecretRoots);
         _pool = new BrowserPool(host);
         _projectPages = new ProjectPages(_files, host.PortOwners);
@@ -639,7 +644,7 @@ public sealed class BrowserPlugin : PluginBase
     internal IReadOnlyList<BrowserUsage> Usages(BrowserSettings settings)
     {
         var environment = _host.Environment;
-        var usages = BrowserChoice.ReadUsage(environment, BrowserCatalog.Find(environment)).ToList();
+        var usages = BrowserChoice.ReadUsage(environment, BrowserCatalog.Find(environment, _host.ChromeForTestingRoot)).ToList();
         // The browser built into the application, where it has one: chosen in Settings or by a session, never by itself.
         if (_host.Embedded is not null)
             usages.Insert(0, new BrowserUsage(new InstalledBrowser(BrowserPluginHost.EmbeddedId, "CodeAlta (built-in)", BrowserEngine.Embedded, string.Empty, null, null, []), null, false, Measurable: false));
@@ -731,11 +736,16 @@ public sealed class BrowserPlugin : PluginBase
                 profile = profile.ToString(),
                 preferred = settings.Browser,
                 refusal,
+                download = ChromeOffer(usages),
             });
             return ValueTask.FromResult(0);
         });
         return command;
     }
+
+    private string? ChromeOffer(IReadOnlyList<BrowserUsage> usages)
+        => _chrome is not null && usages.All(static usage => usage.Browser.Engine == BrowserEngine.Embedded)
+            ? "Download Chrome for Testing in Settings > Extensions > Browser." : null;
 
     private Command CreateActivateCommand(PluginAltaCommandContext context)
     {
@@ -858,7 +868,13 @@ public sealed class BrowserPlugin : PluginBase
         string? notChosen = null;
         var choice = shown is not null ? new BrowserChoiceResult(shown.Browser, BrowserChoiceSource.User, "shown beside the session")
             : BrowserChoice.Choose(usages, browserText, settings.Browser, profile.Kind, DateTimeOffset.UtcNow, out notChosen);
-        if (choice is null) return Activation.Failed("browser.notFound", notChosen ?? "No browser fits.");
+        if (choice is null)
+        {
+            var reason = notChosen ?? "No browser fits.";
+            if (profile.Kind != BrowserProfileKind.User && ChromeOffer(usages) is { } offer)
+                reason = browserText is null ? offer : $"{reason} {offer}";
+            return Activation.Failed("browser.notFound", reason);
+        }
 
         if (choice.Browser.Engine == BrowserEngine.Safari) return new Activation(null, choice, sandbox, null, null, false);
         // The built-in browser has one kind of profile: a private one of the session, which keeps nothing.
@@ -1327,12 +1343,55 @@ public sealed class BrowserPlugin : PluginBase
                 canvas.Rpc.Handle<BrowserSettingsChange, BrowserSettingsView>("browser.settings.set", async (request, ct) => await SetAsync(request, ct).ConfigureAwait(false));
                 canvas.Rpc.Handle<BrowserProfileRequest, BrowserSettingsView>("browser.profile.open", async (request, ct) => await OpenProfileAsync(request, ct).ConfigureAwait(false));
                 canvas.Rpc.Handle<BrowserProfileRequest, BrowserSettingsView>("browser.profile.delete", async (request, ct) => await DeleteProfileAsync(request, ct).ConfigureAwait(false));
+                if (_chrome is { } chrome)
+                {
+                    canvas.Rpc.Stream<BrowserSettingsEmpty, ChromeDownloadProgress>("browser.chrome.download", (_, ct) => DownloadChromeAsync(chrome, ct));
+                    canvas.Rpc.Handle<BrowserSettingsEmpty, BrowserSettingsView>("browser.chrome.check", async (_, ct) =>
+                    {
+                        try { await chrome.CheckAsync(ct).ConfigureAwait(false); }
+                        catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException or JsonException or PinnedDownloadException or OperationCanceledException)
+                        {
+                            return View(error: "Could not check the Stable version of Chrome for Testing. Check the network connection and try again.");
+                        }
+
+                        return View();
+                    });
+                    canvas.Rpc.Handle<BrowserSettingsEmpty, BrowserSettingsView>("browser.chrome.remove", async (_, ct) => await RemoveChromeAsync(chrome, ct).ConfigureAwait(false));
+                }
+
                 lock (_canvases) _settingsPages.Add(canvas.Rpc);
                 canvas.Closed.Register(() => { lock (_canvases) _settingsPages.Remove(canvas.Rpc); });
                 return ValueTask.FromResult(new PluginCanvasView { Script = PluginScript.App(SettingsModule) });
             },
             Describe = (_, _) => ValueTask.FromResult<string?>(DescribeSettings()),
         };
+    }
+
+    private async IAsyncEnumerable<ChromeDownloadProgress> DownloadChromeAsync(ChromeForTestingInstaller chrome, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
+        await foreach (var progress in chrome.DownloadAsync(lifetime.Token).ConfigureAwait(false)) yield return progress;
+        _alternatives = null;
+        await PublishSettingsAsync().ConfigureAwait(false);
+    }
+
+    private async Task<BrowserSettingsView> RemoveChromeAsync(ChromeForTestingInstaller chrome, CancellationToken cancellationToken)
+    {
+        if (_pool.Running.Any(static running => running.Target.Browser.Id == ChromeForTesting.Id))
+            return View(error: "Close the tabs of Chrome for Testing before removing it.");
+
+        try { chrome.Remove(); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PinnedDownloadException)
+        {
+            return View(error: "Could not remove Chrome for Testing. Close its windows and any other download, then try again.");
+        }
+
+        _alternatives = null;
+        if (_settings.Browser == ChromeForTesting.Id)
+            await SaveSettingsAsync(static settings => settings.Browser == ChromeForTesting.Id ? settings with { Browser = "auto" } : settings, cancellationToken).ConfigureAwait(false);
+        else
+            await PublishSettingsAsync().ConfigureAwait(false);
+        return View();
     }
 
     private async Task PublishSettingsAsync()
@@ -1364,7 +1423,7 @@ public sealed class BrowserPlugin : PluginBase
             new BrowserSettingsUser(settings.UserProfile.Enabled, settings.UserProfile.AllowedSites, settings.UserProfile.BlockedSites),
             choice is null ? null : new BrowserSettingsChoice(choice.Browser.Id, choice.Browser.Name, choice.Source.ToString().ToLowerInvariant(), choice.Reason),
             automatic is null ? null : new BrowserSettingsChoice(automatic.Browser.Id, automatic.Browser.Name, automatic.Source.ToString().ToLowerInvariant(), automatic.Reason),
-            refusal, PersistentProfiles(), error, notice);
+            refusal, PersistentProfiles(), error, notice, _chrome?.Status);
     }
 
     private IReadOnlyList<string> PersistentProfiles()
@@ -1508,11 +1567,12 @@ internal sealed record BrowserSettingsChoice(string Id, string Name, string Sour
 internal sealed record BrowserSettingsView(
     IReadOnlyList<BrowserSettingsBrowser> Browsers, string Browser, string? Engine, string Profile, bool Headless, bool EvaluateScript,
     bool? EmbeddedKeepsSignIns, bool EmbeddedPrivateOnly, BrowserSettingsUser User,
-    BrowserSettingsChoice? Choice, BrowserSettingsChoice? Automatic, string? Refusal, IReadOnlyList<string> PersistentProfiles, string? Error, string? Notice);
+    BrowserSettingsChoice? Choice, BrowserSettingsChoice? Automatic, string? Refusal, IReadOnlyList<string> PersistentProfiles, string? Error, string? Notice, ChromeDownloadStatus? Chrome);
 
 /// <summary>The JSON of the settings page.</summary>
 [JsonSerializable(typeof(BrowserSettingsEmpty))]
 [JsonSerializable(typeof(BrowserSettingsChange))]
 [JsonSerializable(typeof(BrowserProfileRequest))]
+[JsonSerializable(typeof(ChromeDownloadProgress))]
 [JsonSerializable(typeof(BrowserSettingsView))]
 internal sealed partial class BrowserSettingsJsonContext : JsonSerializerContext;

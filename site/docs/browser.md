@@ -124,7 +124,7 @@ The first of these that names a browser wins:
 
 1. **You name one.** "Check it in Firefox" makes the agent ask for Firefox.
 2. **The preferred browser** of **Settings**, **Extensions**, **Browser**.
-3. **Automatic**, the default: the browser you use on this computer, never the built-in one. CodeAlta reads when each browser last wrote the files it keeps while you browse, and which browser is the default one of the system. The default browser wins when it was used within a day of the last one.
+3. **Automatic external**: the browser you use on this computer, never the built-in one. CodeAlta reads when each browser last wrote the files it keeps while you browse, and which browser is the default one of the system. The default browser wins when it was used within a day of the last one.
 
 Automatic reads file times only, never a history, a cookie or a page, and sends nothing anywhere. `alta browser list` shows the browsers found, their evidence and the choice, and the Browser page of Settings shows the same.
 
@@ -132,6 +132,16 @@ Automatic reads file times only, never a history, a cookie or a page, and sends 
   <img src="{{site.basepath}}/img/alta-desktop-browser-settings.webp" alt="Settings, Extensions, Browser: the preferred browser Automatic (Microsoft Edge), the Isolated profile of the sessions, Without a window, Scripts in pages, and the persistent profiles" loading="lazy">
   <figcaption class="small text-secondary mt-2"><strong>Settings › Extensions › Browser</strong>: the browser and the profile of the sessions, and the persistent profiles.</figcaption>
 </figure>
+
+### Download Chrome for Testing
+
+If you have no external browser, open **Settings**, **Extensions**, **Browser** in CodeAlta Desktop and choose **Download** next to **Chrome for Testing**. This gives [sandboxed sessions](#sandboxed-sessions) a browser and lets you use tools the [built-in browser](#the-built-in-browser) lacks. You can cancel and resume the download.
+
+CodeAlta downloads the full browser from Google on the host, verifies it and keeps it in `~/.alta/cache/chrome-for-testing`. It works with or without a window, with an isolated or persistent profile, not your personal profile. **Automatic external** prefers a system browser. To use the download instead, choose **Chrome for Testing** or ask the agent to use `alta browser activate --browser chrome-for-testing`.
+
+**Check for updates** compares the version CodeAlta offers with Google's Stable release. Only the version verified for this release of CodeAlta can be downloaded. When a new CodeAlta offers a newer version, choose **Update**. **Remove** deletes the browser but keeps your profiles.
+
+The download is available on Windows and Linux (x64) and on Mac (Intel and Apple silicon). If Chrome reports a missing Linux library, ask your system administrator to install the library it names.
 
 ## Profiles
 

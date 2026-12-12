@@ -1,6 +1,28 @@
 // The words of the settings page of the Browser plugin, in the five languages after English (es, fr, de, ja, zh-CN), merged into the
 // dictionary of `localization.ts`. English is the key.
 export const browserSettingsMessages = {
+  "No external browser was found. Sandboxed sessions need one.": [
+    "No se encontró ningún navegador externo. Las sesiones aisladas necesitan uno.", "Aucun navigateur externe détecté. Les sessions en bac à sable en ont besoin.",
+    "Kein externer Browser gefunden. Sitzungen in der Sandbox benötigen einen.", "外部ブラウザーが見つかりません。サンドボックスのセッションには外部ブラウザーが必要です。", "未找到外部浏览器。沙盒会话需要外部浏览器。"],
+  "Update to {version} ({size})": ["Actualizar a {version} ({size})", "Mettre à jour vers {version} ({size})", "Auf {version} aktualisieren ({size})", "{version} に更新 ({size})", "更新到 {version}（{size}）"],
+  "Chrome Stable: {version}": ["Chrome estable: {version}", "Chrome stable : {version}", "Chrome Stable: {version}", "Chrome 安定版: {version}", "Chrome 稳定版：{version}"],
+  "Chrome Stable {version} is newer. Check for a CodeAlta update to get a newer download.": [
+    "Chrome estable {version} es más reciente. Busca actualizaciones de CodeAlta para obtener una descarga más reciente.",
+    "Chrome stable {version} est plus récent. Recherchez une mise à jour de CodeAlta pour télécharger une version plus récente.",
+    "Chrome Stable {version} ist neuer. Suchen Sie nach einem CodeAlta-Update für einen neueren Download.",
+    "Chrome 安定版 {version} の方が新しいです。新しい版をダウンロードするには CodeAlta の更新を確認してください。", "Chrome 稳定版 {version} 更新。请检查 CodeAlta 更新，以获取新版下载。"],
+  "Remove Chrome for Testing?": ["¿Quitar Chrome for Testing?", "Supprimer Chrome for Testing ?", "Chrome for Testing entfernen?", "Chrome for Testing を削除しますか？", "移除 Chrome for Testing？"],
+  "Your browser profiles are kept.": ["Se conservan tus perfiles del navegador.", "Vos profils de navigateur sont conservés.", "Ihre Browserprofile bleiben erhalten.", "ブラウザーのプロファイルは保持されます。", "你的浏览器配置文件将保留。"],
+  "Chrome for Testing failed verification. Download it again.": [
+    "Chrome for Testing no pasó la verificación. Descárgalo de nuevo.", "Échec de la vérification de Chrome for Testing. Téléchargez-le à nouveau.",
+    "Überprüfung von Chrome for Testing fehlgeschlagen. Laden Sie es erneut herunter.", "Chrome for Testing の検証に失敗しました。再度ダウンロードしてください。", "Chrome for Testing 验证失败。请重新下载。"],
+  "Another download is in progress.": ["Hay otra descarga en curso.", "Un autre téléchargement est en cours.", "Ein anderer Download läuft.", "別のダウンロードが進行中です。", "另一项下载正在进行中。"],
+  "Could not install Chrome for Testing. Check free space and permissions.": [
+    "No se pudo instalar Chrome for Testing. Comprueba el espacio disponible y los permisos.", "Impossible d’installer Chrome for Testing. Vérifiez l’espace libre et les autorisations.",
+    "Chrome for Testing konnte nicht installiert werden. Prüfen Sie Speicherplatz und Berechtigungen.", "Chrome for Testing をインストールできませんでした。空き容量と権限を確認してください。", "无法安装 Chrome for Testing。请检查可用空间和权限。"],
+  "Could not download Chrome for Testing. Check the network connection.": [
+    "No se pudo descargar Chrome for Testing. Comprueba la conexión de red.", "Impossible de télécharger Chrome for Testing. Vérifiez la connexion réseau.",
+    "Chrome for Testing konnte nicht heruntergeladen werden. Prüfen Sie die Netzwerkverbindung.", "Chrome for Testing をダウンロードできませんでした。ネットワーク接続を確認してください。", "无法下载 Chrome for Testing。请检查网络连接。"],
   "Browser": ["Navegador", "Navigateur", "Browser", "ブラウザー", "浏览器"],
   "Browser of the sessions": ["Navegador de las sesiones", "Navigateur des sessions", "Browser der Sitzungen", "セッションのブラウザー", "会话的浏览器"],
   "A session gets {name}: {reason}.": ["Una sesión obtiene {name}: {reason}.", "Une session obtient {name} : {reason}.", "Eine Sitzung erhält {name}: {reason}.",

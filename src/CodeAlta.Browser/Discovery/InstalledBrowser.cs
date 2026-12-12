@@ -59,6 +59,8 @@ internal sealed record InstalledBrowser(
     /// <returns>Null when it can, else the reason, for the agent.</returns>
     public string? Refusal(BrowserProfileKind profile) => (Engine, profile) switch
     {
+        (BrowserEngine.Chromium, BrowserProfileKind.User) when Id == ChromeForTesting.Id =>
+            "Chrome for Testing has no profile of the user. Use an isolated or persistent profile.",
         (BrowserEngine.Embedded, BrowserProfileKind.User) =>
             $"{Name} has no profile of the user: it browses in a profile of its own. Use Chrome, Edge or Firefox for the user's own profile.",
         (BrowserEngine.Safari, _) when MajorVersion is > 0 and < 27 =>

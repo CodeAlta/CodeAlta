@@ -10,8 +10,9 @@ const edge = { id: "edge", name: "Microsoft Edge", version: "156.0.3485.54", eng
   lastUsed: "2026-11-01T10:05:00Z", measurable: true, supportsUserProfile: true };
 const firefox = { id: "firefox", name: "Firefox", version: "150.0", engine: "firefox" as const, path: "C:/Firefox/firefox.exe", isDefault: false,
   lastUsed: null, measurable: true, supportsUserProfile: true };
+const chrome = { version: "159.0.1.2", size: 100, installedVersion: null, stable: null, newerStable: false };
 const state = { calls: [] as string[], settings: {
-  browsers: [edge, firefox], browser: "auto", engine: null, profile: "isolated", headless: false, evaluateScript: true, embeddedKeepsSignIns: false, embeddedPrivateOnly: false,
+  chrome, browsers: [edge, firefox], browser: "auto", engine: null, profile: "isolated", headless: false, evaluateScript: true, embeddedKeepsSignIns: false, embeddedPrivateOnly: false,
   user: { enabled: false, allowedSites: ["github.com"], blockedSites: [] },
   choice: { id: "edge", name: "Microsoft Edge", source: "auto", reason: "the default browser, used just now" },
   automatic: { id: "edge", name: "Microsoft Edge", source: "auto", reason: "the default browser, used just now" },
@@ -42,11 +43,23 @@ const api: BrowserSettingsApi = {
     state.settings = { ...state.settings, persistentProfiles: state.settings.persistentProfiles.filter(item => item !== name) };
     return state.settings;
   },
+  downloadChrome: async (signal, progress) => {
+    state.calls.push("downloadChrome");
+    progress({ received: 25, installing: false, error: null });
+    await new Promise<void>((_, reject) => signal.addEventListener("abort", () => { state.calls.push("cancelChrome"); reject(signal.reason); }, { once: true }));
+    return state.settings;
+  },
+  checkChrome: async () => ({ ...state.settings, chrome: { ...chrome, stable: "160.0.1.0", newerStable: true } }),
+  removeChrome: async () => { state.calls.push("removeChrome"); return { ...state.settings, chrome }; },
   changes: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
 };
 
 const fixture = {
   state,
+  external(installedVersion: string | null) {
+    state.settings = { ...state.settings, browsers: [{ ...edge, id: "codealta", name: "CodeAlta", engine: "embedded", path: "" }], chrome: { ...chrome, installedVersion } };
+    listeners.forEach(listener => listener(state.settings));
+  },
   /** Under StrictMode, as in the application. */
   render() { flushSync(() => root.render(createElement(StrictMode, null, createElement("div", { className: "settings-dialog-content" }, createElement(BrowserSettings, { api }))))); },
 };
