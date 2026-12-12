@@ -1304,6 +1304,9 @@ internal sealed class AgentCompactionSummarizer(
                 case AgentMessagePart.Text text when !string.IsNullOrWhiteSpace(text.Value):
                     builder.AppendLine($"[User] {text.Value.Trim()}");
                     break;
+                case AgentMessagePart when AgentAudioInputs.IsAudio(part):
+                    builder.AppendLine(AgentMediaCompaction.OmittedAudio(part));
+                    break;
                 case AgentMessagePart.Uri uri:
                     builder.AppendLine($"[Attachment] {uri.Name ?? uri.MediaType ?? "uri"}: {uri.Value}");
                     break;

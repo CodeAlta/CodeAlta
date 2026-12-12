@@ -117,8 +117,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private readonly AgentSessionToolImages _toolImages;
     // The reads of files the model has in its conversation, which answer a read of the same lines again.
     private readonly AgentReadFileGuard _readFileGuard;
-    // The PDF documents read for the requests of the run in progress.
+    // Documents and recordings read for the requests of the run in progress.
     private readonly AgentPdfInputCache _pdfInputs = new();
+    private readonly AgentAudioInputCache _audioInputs = new();
     private AgentModelInfo? _resolvedModelInfo;
     private bool _resolvedModelInfoLoaded;
     private bool _modelInfoProvisional;
@@ -2891,8 +2892,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             ToolInterceptor = _options.ToolInterceptor,
             // A provider that runs its own tools starts its process where the router of the session says: its sandbox.
             ProcessHost = _options.BuiltInToolRouter?.ProcessHost,
-            Conversation = AgentPdfInputs.Resolve(_toolImages.Resolve(conversation ?? CreateProviderConversation().Messages, modelInfo), modelInfo, _pdfInputs,
-                asText: PdfsAsText).ToArray(),
+            Conversation = ResolveAttachments(conversation ?? CreateProviderConversation().Messages, modelInfo),
             EarlierConversation = _earlierConversation,
             // The tools of scripts only are never offered to the model: a script calls them through its tool call.
             Tools = ModelTools(tools, takesOver: _turnExecutor is not IAgentProviderToolHost),
@@ -2926,10 +2926,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             : pruned with { Messages = normalized };
     }
 
-    // The usage of the last request says nothing of a conversation images were just taken out of, unless the
-    // provider keeps the context: it still has them, and its count holds a prompt this session knows nothing of.
+    // Removing media invalidates the last request's token count unless the provider keeps its own context.
     private AgentSessionUsage? SelectUsageForPromptEstimate(AgentInlineMediaPruneResult providerConversation)
-        => providerConversation.PrunedImageCount > 0 && _turnExecutor is not IAgentProviderCompaction ? null : _state.Usage;
+        => (providerConversation.PrunedImageCount > 0 || providerConversation.PrunedAudioCount > 0) && _turnExecutor is not IAgentProviderCompaction ? null : _state.Usage;
 
     private static AgentSessionUsage? CreateConversationUsageSnapshot(
         string? systemMessage,
@@ -3152,6 +3151,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             _pendingSteerInputs.Clear();
             _toolImages.ReleaseRun();
             _pdfInputs.Clear();
+            _audioInputs.Clear();
             return true;
         }
         finally
@@ -4213,8 +4213,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             {
                 return await ExecuteRequestAsync(request with
                 {
-                    Conversation = AgentPdfInputs.Resolve(_toolImages.Resolve(_conversation, request.ModelInfo), request.ModelInfo, _pdfInputs,
-                        asText: PdfsAsText).ToArray(),
+                    Conversation = ResolveAttachments(_conversation, request.ModelInfo),
                     State = _state,
                 }).ConfigureAwait(false);
             }
@@ -5325,6 +5324,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                     // Each request gives it to the model as a document or as the line of a file (AgentPdfInputs).
                     parts.Add(new AgentMessagePart.Uri(file.Path, AgentPdfInputs.MediaType, file.DisplayName));
                     break;
+                case AgentInputItem.File file when AgentAudioInputs.IsAudio(file) && Path.IsPathFullyQualified(file.Path):
+                    parts.Add(new AgentMessagePart.Uri(file.Path, AgentAudioMediaTypes.FromFileName(file.Path), file.DisplayName));
+                    break;
                 case AgentInputItem.File file:
                     parts.Add(new AgentMessagePart.Text(RenderFileInput(file)));
                     break;
@@ -6298,6 +6300,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 case AgentMessagePart.ToolResult toolResult:
                     segments.Add($"tool result {toolResult.CallId}: {CompactText(RenderToolResult(toolResult.Result))}");
                     break;
+                case AgentMessagePart when AgentAudioInputs.IsAudio(part):
+                    segments.Add(AgentMediaCompaction.OmittedAudio(part));
+                    break;
                 case AgentMessagePart.Uri uri:
                     segments.Add($"uri: {uri.Value}");
                     break;
@@ -6342,8 +6347,13 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             : executor;
     }
 
-    // The PDFs of a confidential session go as their text, which its boundary pseudonymizes, whatever the model reads.
-    private bool PdfsAsText => _options.ProviderBoundary?.IsConfidential == true;
+    // Confidential requests get the converted text of PDFs and a note instead of each recording.
+    private AgentConversationMessage[] ResolveAttachments(IReadOnlyList<AgentConversationMessage> conversation, AgentModelInfo? model)
+    {
+        var asText = _options.ProviderBoundary?.IsConfidential == true;
+        var documents = AgentPdfInputs.Resolve(_toolImages.Resolve(conversation, model), model, _pdfInputs, asText);
+        return AgentAudioInputs.Resolve(documents, model, Provider.Profile, _audioInputs, asText).ToArray();
+    }
 
     // The requests of the compaction summaries go through the request executor of the session, known once it is initialized.
     private sealed class SessionRequestExecutor(AgentSession owner) : IModelProviderTurnExecutor

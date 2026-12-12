@@ -10,6 +10,7 @@ namespace CodeAlta.Agent.Runtime;
 /// <list type="bullet">
 /// <item>a PDF as the document itself to a model that declares PDF input, otherwise as the Markdown it was converted
 /// to (<see cref="AgentPdfInputs"/>);</item>
+/// <item>an audio recording to a model and transport that accept it (<see cref="AgentAudioInputs"/>);</item>
 /// <item>a text file as its content;</item>
 /// <item>an office document (Word, Excel, PowerPoint, EPUB, RTF) as the Markdown it was converted to;</item>
 /// <item>any other file as its path, for the model to open with its tools.</item>
@@ -59,13 +60,13 @@ internal static class AgentAttachedFiles
 
     /// <summary>The extension a copy of a file of this type is saved with, whatever its name says: the converter reads a document by its extension.</summary>
     /// <param name="mediaType">The media type from <see cref="FindMediaType"/>.</param>
-    /// <returns><c>.pdf</c> or the extension of a known document; null for any other type.</returns>
+    /// <returns>The extension of a known document or recording; null for any other type.</returns>
     public static string? Extension(string mediaType)
     {
         if (string.Equals(mediaType, AgentPdfInputs.MediaType, StringComparison.OrdinalIgnoreCase)) return ".pdf";
         foreach (var (extension, type) in DocumentMediaTypes)
             if (string.Equals(type, mediaType, StringComparison.OrdinalIgnoreCase)) return extension;
-        return null;
+        return AgentAudioMediaTypes.Extension(mediaType);
     }
 
     /// <summary>Gets whether an attached file is converted to Markdown for every model.</summary>
@@ -78,13 +79,14 @@ internal static class AgentAttachedFiles
     /// <param name="content">The content of the file.</param>
     /// <param name="fileName">The name of the file.</param>
     /// <returns>
-    /// <c>application/pdf</c>, the media type of an image, of a known document, <see cref="TextMediaType"/> for
+    /// <c>application/pdf</c>, the media type of an image, recording or known document, <see cref="TextMediaType"/> for
     /// UTF-8 text, or <see cref="BinaryMediaType"/>.
     /// </returns>
     public static string FindMediaType(ReadOnlySpan<byte> content, string? fileName)
     {
         if (content.StartsWith("%PDF-"u8)) return AgentPdfInputs.MediaType;
         if (AgentImagePreparation.FindMediaType(content) is { } image) return image;
+        if (AgentAudioMediaTypes.TryDetect(content, fileName) is { } audio) return audio;
         var extension = Path.GetExtension(fileName ?? string.Empty);
         if (DocumentMediaTypes.TryGetValue(extension, out var document))
         {
@@ -118,7 +120,7 @@ internal static class AgentAttachedFiles
     /// <summary>Maps an attached file to the part of a user message that names it.</summary>
     /// <param name="file">The attached file.</param>
     /// <returns>
-    /// A PDF reference (<see cref="AgentPdfInputs"/> decides, for each request, what it becomes); for any other
+    /// A PDF or audio reference resolved for each request; for any other
     /// file, the text the model is given.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="file"/> is null.</exception>
@@ -129,6 +131,11 @@ internal static class AgentAttachedFiles
         if (string.Equals(file.MediaType, AgentPdfInputs.MediaType, StringComparison.OrdinalIgnoreCase) && Path.IsPathFullyQualified(file.Path))
         {
             return new AgentMessagePart.Uri(file.Path, AgentPdfInputs.MediaType, name);
+        }
+
+        if (AgentAudioMediaTypes.Normalize(file.MediaType) is { } audio && Path.IsPathFullyQualified(file.Path))
+        {
+            return new AgentMessagePart.Uri(file.Path, audio, name);
         }
 
         try

@@ -115,6 +115,9 @@ public sealed record AgentProviderProfile
     /// </summary>
     public bool SupportsStore { get; init; }
 
+    /// <summary>Gets or initializes whether this transport accepts audio for models that advertise audio input.</summary>
+    public bool SupportsAudioInput { get; init; }
+
     /// <summary>
     /// Gets or initializes whether the provider supports reasoning-effort controls.
     /// </summary>

@@ -4166,6 +4166,73 @@ public sealed partial class AgentSessionTests
     }
 
     [TestMethod]
+    public async Task AgentSession_AudioIsSentOnlyOnTheActiveTurnAndNotRestoredFromACompactionCheckpoint()
+    {
+        using var temp = TestTempDirectory.Create();
+        var store = new FileSystemAgentSessionStore(new AgentRuntimePathLayout(Path.Combine(temp.Path, "machine", "agents")));
+        var provider = CreateProvider() with { Profile = new AgentProviderProfile { SupportsAudioInput = true } };
+        var summary = CreateSummary("session-audio");
+        var state = CreateState(summary.SessionId);
+        await store.UpsertSessionAsync(summary);
+        await store.UpsertStateAsync(state);
+        var path = Path.Combine(temp.Path, "clip.wav");
+        var wav = AgentAudioMediaTypesTests.Wav(800);
+        File.WriteAllBytes(path, wav);
+        var model = new AgentModelInfo("gpt-5.4", Capabilities: new Dictionary<string, object?> { ["supportsAudioInput"] = true });
+        var requests = new List<AgentTurnRequest>();
+        var executor = new ScriptedTurnExecutor([model], (request, _, _) =>
+        {
+            var payload = Assert.IsInstanceOfType<AgentMessagePart.Text>(request.Conversation.Single().Parts.Single()).Value;
+            Assert.IsFalse(payload.Contains(path, StringComparison.Ordinal));
+            return Task.FromResult(CreateStructuredSummaryResponse());
+        }, Record, Record, Record);
+        var options = CreateOptions(provider, temp.Path);
+        await using (var session = new AgentSession(ModelProviderIds.OpenAIResponses, provider, summary, state, [], store, executor, options, cachedModels: [model]))
+        {
+            await session.SendAsync(new AgentSendOptions
+            {
+                Input = new AgentInput([new AgentInputItem.Text("Listen."), new AgentInputItem.LocalFile(path, "attached.wav", "audio/wav")]),
+            });
+            Assert.AreEqual(new AgentMessagePart.Data(Convert.ToBase64String(wav), "audio/wav", "attached.wav"),
+                requests.Single().Conversation.Single().Parts.OfType<AgentMessagePart.Data>().Single());
+
+            // Only the latest user turn is retained by the compaction planner. Exercise both ways of naming audio.
+            await session.SendAsync(new AgentSendOptions
+            {
+                Input = new AgentInput([new AgentInputItem.Text("Compare."), new AgentInputItem.File(path, "referenced.wav")]),
+            });
+            AssertOmitted([requests[1].Conversation[0]], "attached.wav");
+            Assert.AreEqual(new AgentMessagePart.Data(Convert.ToBase64String(wav), "audio/wav", "referenced.wav"),
+                requests[1].Conversation[^1].Parts.OfType<AgentMessagePart.Data>().Single());
+            var outcome = await ((IAgentCompactionOutcomeProvider)session).CompactWithOutcomeAsync();
+            Assert.IsTrue(outcome?.Success);
+        }
+
+        var history = await store.ReadEventsAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId);
+        var checkpoint = history.OfType<AgentRawEvent>().Single(e => e.BackendEventType == "local.compactionCheckpoint")
+            .Raw.Deserialize(AgentJsonSerializerContext.Default.AgentCompactionCheckpoint)!;
+        AssertOmitted(checkpoint.KeptMessages);
+        var persisted = await store.GetStateAsync(provider.ProtocolFamily, provider.ProviderKey, summary.SessionId);
+        await using var resumed = new AgentSession(ModelProviderIds.OpenAIResponses, provider, summary, persisted!, history, store, executor, options, cachedModels: [model]);
+        await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("After reload.") });
+        AssertOmitted(requests[2].Conversation);
+
+        Task<AgentTurnResponse> Record(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> _, CancellationToken token)
+        {
+            requests.Add(request);
+            return Task.FromResult(CreateTextResponse("Done."));
+        }
+
+        static void AssertOmitted(IReadOnlyList<AgentConversationMessage> messages, string name = "referenced.wav")
+        {
+            var parts = messages.SelectMany(message => message.Parts).ToArray();
+            Assert.IsFalse(parts.Any(part => part is AgentMessagePart.Data or AgentMessagePart.Uri));
+            Assert.IsTrue(parts.OfType<AgentMessagePart.Text>().Any(text =>
+                text.Value.StartsWith($"[Audio attachment omitted from retained context: {name};", StringComparison.Ordinal)));
+        }
+    }
+
+    [TestMethod]
     public async Task AgentSession_SendAsync_DoesNotReplayPastInlineImagesOnLaterTurns()
     {
         using var temp = TestTempDirectory.Create();

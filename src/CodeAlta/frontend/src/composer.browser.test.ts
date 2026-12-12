@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { browserBaseArgs, browserExecutable, waitForBrowserPort } from "./browserTarget";
+import { browserBaseArgs, browserExecutable, endBrowser, waitForBrowserPort } from "./browserTarget";
 import { devToolsAnswerLimit, pageWaitLimit, testLimit, testLimitRanOut } from "./testTime";
 
 const edge = browserExecutable;
@@ -28,12 +28,13 @@ const scenarios = [
   { name: "composer compacts only an attached idle session, says why not otherwise, and shows a failed compaction", mac: false, permission: false, outside: false, removed: false, options: false, compaction: true },
   { name: "a prompt the shell queued in a busy session is sent after its pane left and came back", mac: false, permission: false, outside: false, removed: false, options: false, remount: true },
   { name: "side questions bypass the running session and can be reopened", mac: false, permission: false, outside: false, removed: false, options: false, side: true },
+  { name: "composer previews a WAV attachment under the production media policy", mac: false, permission: false, outside: false, removed: false, options: false, audio: true },
   { name: "files and a folder that the host took from a drop are attached to the composer under the point", mac: false, permission: false, outside: false, removed: false, options: false, hostDrop: true },
   { name: "a prompt that starts with ! runs a shell command whose output goes with the next prompt", mac: false, permission: false, outside: false, removed: false, options: false, shell: true },
   { name: "text typed and sent in the same moment is the text the prompt sends or queues", mac: false, permission: false, outside: false, removed: false, options: false, burst: true },
   { name: "a model its provider no longer lists is read again before a Send, which goes once and only as it was asked", mac: false, permission: false, outside: false, removed: false, options: false, gone: true },
 ];
-for (const { name, mac, permission, outside, removed, options, compaction = false, remount = false, hostDrop = false, side = false, shell = false, burst = false, gone = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
+for (const { name, mac, permission, outside, removed, options, compaction = false, remount = false, audio = false, hostDrop = false, side = false, shell = false, burst = false, gone = false } of scenarios) test(name, { skip: !edge, timeout: testLimit(90_000) }, async () => {
   const root = await mkdtemp(join(tmpdir(), "codealta-composer-"));
   let browser: ReturnType<typeof spawn> | undefined;
   let socket: WebSocket | undefined;
@@ -56,7 +57,9 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       + readFileSync(new URL("./style.css", import.meta.url), "utf8") + readFileSync(new URL("./sideQuestion/sideQuestion.css", import.meta.url), "utf8")
       + readFileSync(new URL("./timelineEmphasis/timelineEmphasis.css", import.meta.url), "utf8") + readFileSync(new URL("./shellCommands/shellCommands.css", import.meta.url), "utf8"));
     const page = join(root, "fixture.html");
-    await writeFile(page, '<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body><div id="app"></div><script src="fixture.js"></script></body></html>');
+    const policy = audio ? JSON.parse(await readFile(new URL("../../neoastra.json", import.meta.url), "utf8")).assets.csp : null;
+    const csp = policy ? `<meta http-equiv="Content-Security-Policy" content="${policy}">` : "";
+    await writeFile(page, `<!doctype html><html><head><meta charset="utf-8">${csp}<link rel="stylesheet" href="style.css"></head><body><div id="app"></div><script src="fixture.js"></script></body></html>`);
     browser = spawn(edge!, [...browserBaseArgs, "--allow-file-access-from-files",
       `--user-data-dir=${join(root, "profile")}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     const port = await waitForBrowserPort(join(root, "profile"), browser);
@@ -356,6 +359,31 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
       await write("/ask unsupported?");
       await enter();
       assert.equal(await wait("document.querySelector('.side-question-failure')?.textContent === 'The provider of this session runs an agent of its own and cannot answer side questions.'"), true);
+      return;
+    }
+
+    if (audio) {
+      // 100 ms of silence, 8 kHz mono PCM16.
+      const wav = Buffer.alloc(44 + 1600);
+      wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+      wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+      wav.write("data", 36); wav.writeUInt32LE(1600, 40);
+      assert.equal(await wait("window.fixtureChoiceReads>=2"), true);
+      await evaluate(`(()=>{const data=new DataTransfer(), input=document.querySelector('input[data-attach-input]');
+        const bytes=Uint8Array.from(atob('${wav.toString("base64")}'), c=>c.charCodeAt(0));
+        data.items.add(new File([bytes], 'clip.wav', {type:'audio/x-wav'}));input.files=data.files;
+        input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      assert.equal(await wait(`!!document.querySelector('.prompt-file-thumbnail[aria-label="clip.wav"] .lucide-file-music')`), true);
+      await evaluate("document.querySelector('.prompt-file-thumbnail').click()");
+      assert.equal(await wait("document.querySelector('.prompt-image-dialog audio')?.readyState >= 1"), true);
+      assert.deepEqual(await evaluate(`(()=>{const a=document.querySelector('.prompt-image-dialog audio');
+        return [a.controls,a.preload,a.autoplay,a.paused,a.duration,a.src.startsWith('data:audio/wav;base64,'),
+          document.querySelector('.prompt-file-facts').textContent.includes('audio/wav')];})()`),
+        [true, "metadata", false, true, 0.1, true, true]);
+      await evaluate("document.querySelector('.prompt-image-dialog audio').focus()");
+      await key(" ", "Space", 32);
+      assert.equal(await wait("document.querySelector('.prompt-image-dialog audio')?.ended"), true);
       return;
     }
 
@@ -992,6 +1020,6 @@ for (const { name, mac, permission, outside, removed, options, compaction = fals
   } finally {
     // Edge's launcher can exit while the browser it started goes on: the browser itself is asked to close.
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id: 9999, method: "Browser.close" }));
-    socket?.close(); browser?.kill(); await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    socket?.close(); await endBrowser(browser); await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
   }
 });

@@ -54,7 +54,7 @@ internal sealed class ProviderBoundaryTurnExecutor(
                     "This session is confidential, and its provider runs an agent that reads files itself (such as Claude Code, Codex CLI or an ACP agent): CodeAlta cannot pseudonymize what it sends. Nothing was sent. Choose a provider whose requests CodeAlta sends itself.");
             }
 
-            // An image becomes a note before the boundary, which pseudonymizes the note (the name of the image) as any text.
+            // Images and recordings become notes before the boundary, which pseudonymizes their names as any text.
             sent = await boundary.PrepareRequestAsync(WithoutImages(request), cancellationToken).ConfigureAwait(false);
             EnsureNoBinaryContent(sent);
         }
@@ -87,9 +87,7 @@ internal sealed class ProviderBoundaryTurnExecutor(
             ? inner.ExecuteTurnAsync(request, onUpdate, cancellationToken)
             : inner.ExecuteTurnAsync(request, onUpdate, onSessionUpdate, cancellationToken);
 
-    // An image cannot be pseudonymized: a confidential request carries a note in its place, the attached image as the
-    // image a tool returned, so that the session goes on and the model knows it was there. The note is the same at each
-    // request, so that what was sent is sent again as it was. A request without an image is given back as it is.
+    // Replace attached media and tool images with stable notes so a confidential session can continue.
     internal static AgentTurnRequest WithoutImages(AgentTurnRequest request)
     {
         var changed = false;
@@ -104,6 +102,7 @@ internal sealed class ProviderBoundaryTurnExecutor(
 
         static AgentMessagePart Replace(AgentMessagePart part) => part switch
         {
+            _ when AgentAudioInputs.IsAudio(part) => new AgentMessagePart.Text(AudioNote(AgentAudioInputs.DisplayName(part))),
             AgentMessagePart.Data data when !IsPdf(data.MediaType) => new AgentMessagePart.Text(ImageNote(data.Name)),
             AgentMessagePart.Uri uri when !IsPdf(uri.MediaType) => new AgentMessagePart.Text(ImageNote(uri.Name ?? uri.Value)),
             AgentMessagePart.ToolResult result when result.Result.Items.Any(static item => AgentToolResultImages.IsImage(item) || item is AgentToolResultItem.ImageUrl) => result with
@@ -124,11 +123,14 @@ internal sealed class ProviderBoundaryTurnExecutor(
         static bool IsPdf(string? mediaType) => string.Equals(mediaType, AgentPdfInputs.MediaType, StringComparison.OrdinalIgnoreCase);
     }
 
+    private static string AudioNote(string? name)
+        => $"[Audio not sent{(name is null ? "" : ": " + name)}. This session is confidential, and audio cannot be pseudonymized: ask the user for its text if you need it.]";
+
     private static string ImageNote(string? name)
         => $"[Image not sent{(string.IsNullOrWhiteSpace(name) ? "" : ": " + name)}. This session is confidential, and an image cannot be pseudonymized: ask the user for its text if you need it.]";
 
     // Documents and other binary content cannot be pseudonymized: a confidential request never carries them, whatever the
-    // boundary left. Images were replaced by a note before it.
+    // boundary left. Images and audio were replaced by notes before it.
     private static void EnsureNoBinaryContent(AgentTurnRequest request)
     {
         foreach (var message in request.Conversation)
@@ -143,6 +145,8 @@ internal sealed class ProviderBoundaryTurnExecutor(
                 };
                 if (binary)
                 {
+                    if (AgentAudioInputs.IsAudio(part))
+                        throw new AgentProviderBoundaryException("This session is confidential, and its conversation holds audio, which cannot be pseudonymized. Nothing was sent.");
                     throw new AgentProviderBoundaryException(part is AgentMessagePart.Data { MediaType: AgentPdfInputs.MediaType } or AgentMessagePart.Uri { MediaType: AgentPdfInputs.MediaType }
                         ? "This session is confidential, and a PDF of its conversation was not converted to text, which is what is pseudonymized: attach it again. Nothing was sent."
                         : "This session is confidential, and its conversation holds an image, which cannot be pseudonymized. Nothing was sent.");

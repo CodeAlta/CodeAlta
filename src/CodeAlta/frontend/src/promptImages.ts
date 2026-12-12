@@ -3,7 +3,7 @@ import { createOwnerChangeSignal } from "./ownerChangeSignal";
 
 // The attachments of a prompt are images (always PNG: the page converts them) and files of any other type. The host
 // gives each file to the model in a form it reads: a PDF as a document or converted to Markdown, a text as its content,
-// an office document converted to Markdown, any other file as its path.
+// an office document converted to Markdown, a recording as audio when supported, any other file as its path.
 export const imageLimits = Object.freeze({ text: 32768 });
 /** Largest file attached, and largest total of the attachments of one prompt, in bytes. */
 export const attachmentLimits = Object.freeze({ fileBytes: 20 * 1024 * 1024, totalBytes: 64 * 1024 * 1024 });
@@ -79,6 +79,26 @@ function canonicalBase64(value: string): boolean {
   if (!value.length || value.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(value)) return false;
   try { return btoa(atob(value)) === value; } catch { return false; }
 }
+// For the preview only. The host identifies the container from the bytes, not the browser's label.
+function attachmentMediaType(file: File): string {
+  const type = file.type.toLowerCase().split(";", 1)[0].trim();
+  switch (type) {
+    case "audio/x-wav": case "audio/wave": case "audio/vnd.wave": return "audio/wav";
+    case "audio/mp3": return "audio/mpeg";
+    case "audio/m4a": case "audio/x-m4a": return "audio/mp4";
+    case "": case "application/octet-stream": case "binary/octet-stream":
+      // An untyped WebM or MP4 may be video.
+      switch (/\.(wav|mp3|m4a|ogg)$/i.exec(file.name)?.[1].toLowerCase()) {
+        case "wav": return "audio/wav";
+        case "mp3": return "audio/mpeg";
+        case "m4a": return "audio/mp4";
+        case "ogg": return "audio/ogg";
+      }
+  }
+  const mediaType = type.startsWith("audio/") ? type : file.type;
+  return mediaType !== "image/png" && mediaType.length <= 128 && mediaTypePattern.test(mediaType) ? mediaType : "application/octet-stream";
+}
+
 /** The key the composer of a session keeps its images under, among the image drafts of the window. */
 export const composerImageKey = (epoch: string | null, sessionId: string, projectId: string | null, projectPath: string | null) =>
   JSON.stringify([epoch, sessionId, projectId, projectPath]);
@@ -248,7 +268,7 @@ export async function readAttachedFile(file: File, imageTitle: string | null, ma
   try { bytes = new Uint8Array(await file.arrayBuffer()); }
   catch { throw new AttachmentError(file.name, true); }
   if (bytes.length === 0 || bytes.length > attachmentLimits.fileBytes) throw new AttachmentError(file.name);
-  const mediaType = file.type && file.type !== "image/png" && file.type.length <= 128 && mediaTypePattern.test(file.type) ? file.type : "application/octet-stream";
+  const mediaType = attachmentMediaType(file);
   return Object.freeze({ title: fileTitle(file.name), mediaType, base64: toBase64(bytes) });
 }
 

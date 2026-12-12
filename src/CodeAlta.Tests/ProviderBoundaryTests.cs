@@ -270,6 +270,34 @@ public sealed class ProviderBoundaryTests
     }
 
     [TestMethod]
+    public async Task AudioIsReplacedBeforePseudonymizationWithoutExposingPathsOrDataUrls()
+    {
+        var inner = new StreamingTurnExecutor(["Done."]);
+        var executor = new ProviderBoundaryTurnExecutor(inner, new FixedSource(new ReplacingBoundary()), providerRunsOwnTools: false);
+        var request = CreateRequest("Listen") with
+        {
+            Conversation = [new AgentConversationMessage(AgentConversationRole.User,
+            [
+                new AgentMessagePart.Data("AAAA", "audio/wav", $"voice {Name}.wav"),
+                new AgentMessagePart.Uri("/private/clip.mp3", "audio/mpeg"),
+                new AgentMessagePart.Uri("data:audio/ogg;base64,AAAA", "audio/ogg", @"C:\private\clip.ogg"),
+                new AgentMessagePart.Data("AAAA", "audio/unknown", "data:audio/unknown;base64,AAAA"),
+            ])],
+        };
+
+        await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        var parts = inner.LastRequest!.Conversation.Single().Parts;
+        StringAssert.Contains(Assert.IsInstanceOfType<AgentMessagePart.Text>(parts[0]).Value, Token);
+        foreach (var part in parts)
+        {
+            var note = Assert.IsInstanceOfType<AgentMessagePart.Text>(part).Value;
+            StringAssert.Contains(note, "Audio not sent");
+            StringAssert.Contains(note, "audio cannot be pseudonymized");
+            Assert.IsFalse(note.Contains("private", StringComparison.Ordinal) || note.Contains("data:", StringComparison.Ordinal) || note.Contains("AAAA", StringComparison.Ordinal));
+        }
+    }
+
+    [TestMethod]
     public async Task APdfThatWasNotConverted_IsRefused_InAConfidentialSession()
     {
         var inner = new StreamingTurnExecutor(["Done."]);

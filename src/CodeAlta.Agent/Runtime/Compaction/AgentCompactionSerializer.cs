@@ -355,6 +355,11 @@ internal static class AgentCompactionSerializer
                     }
 
                     break;
+                case AgentMessagePart part when AgentAudioInputs.IsAudio(part):
+                    state.TotalAttachmentCount++;
+                    emitted = true;
+                    yield return AgentMediaCompaction.OmittedAudio(part);
+                    break;
                 case AgentMessagePart.Uri uri:
                     state.TotalAttachmentCount++;
                     state.SerializedAttachmentCount++;

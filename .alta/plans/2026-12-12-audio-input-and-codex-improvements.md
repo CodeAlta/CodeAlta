@@ -68,7 +68,7 @@ This plan upgrades CodeAlta to support **GPT-6.3 Astra** and **Codex CLI `rust-v
 ## 3. Slice 2 — End-to-End Transport-Aware Audio Support (Core, Orchestration, Desktop UI)
 
 ### Checklist
-- [ ] **2.1 Public Audio Capability & Media-Type Helpers (`CodeAlta.Agent`)**
+- [x] **2.1 Public Audio Capability & Media-Type Helpers (`CodeAlta.Agent`)**
   - Add `public static class AgentAudioInputCapability` (mirroring [AgentImageInputCapability.cs](src/CodeAlta.Agent/AgentImageInputCapability.cs)):
     - Reads explicit boolean keys (`supportsAudioInput`, `audioInput`, `supportsAudio`) first — explicit `false` always wins over `inputModalities` / `models.dev` enrichment!
     - Otherwise reads `"audio"` from `inputModalities` / `input_modalities` (handling `IEnumerable<string>`, `IEnumerable<object?>`, and `JsonElement` arrays).
@@ -82,7 +82,7 @@ This plan upgrades CodeAlta to support **GPT-6.3 Astra** and **Codex CLI `rust-v
       - M4A: requires `.m4a` extension AND ISO BMFF `ftyp` box at offset 4 (never auto-classify `.mp4` video as audio).
       - OGG: `OggS` magic AND audio codec header (`OpusHead`, `\x01vorbis`, or `\x7fFLAC`) in initial bytes.
       - WebM: EBML magic `1A 45 DF A3` AND audio-only evidence (contains `A_OPUS` or `A_VORBIS` codec ID and NO `V_` video codec ID in header bytes, with `.webm` extension).
-- [ ] **2.2 `AgentAudioInputs`, `AgentAttachedFiles` & `AgentSession` (`CodeAlta.Agent`)**
+- [x] **2.2 `AgentAudioInputs`, `AgentAttachedFiles` & `AgentSession` (`CodeAlta.Agent`)**
   - Add `internal static class AgentAudioInputs` + `AgentAudioInputCache` (mirroring [AgentPdfInputs.cs](src/CodeAlta.Agent/Runtime/AgentPdfInputs.cs)):
     - Limits:
       - Uploaded prompt attachments remain bounded by `AgentAttachedFiles.MaximumBytes` (20 MiB).
@@ -101,7 +101,7 @@ This plan upgrades CodeAlta to support **GPT-6.3 Astra** and **Codex CLI `rust-v
     - Map `@file` (`AgentInputItem.File` without `LineRange`) when `AgentAudioInputs.IsAudio(file)` and rooted path → `AgentMessagePart.Uri(file.Path, canonicalMime, file.DisplayName)`.
     - Wire `AgentAudioInputs.Resolve(..., _audioInputs, asText: ...)` alongside `AgentPdfInputs.Resolve` on BOTH request paths ([line 2894](src/CodeAlta.Agent/Runtime/AgentSession.cs#L2894) and [line 4216](src/CodeAlta.Agent/Runtime/AgentSession.cs#L4216)) and clear `_audioInputs` at run end.
     - Verify retained history ([line 4439](src/CodeAlta.Agent/Runtime/AgentSession.cs#L4439)) and active-run preservation ([lines 5156–5175](src/CodeAlta.Agent/Runtime/AgentSession.cs#L5156-L5175)) treat audio references identically to images/media so compacted/pruned audio is never resurrected.
-- [ ] **2.3 URI-Aware Audio Compaction, Token Estimation & Confidential Boundary (`CodeAlta.Agent`)**
+- [x] **2.3 URI-Aware Audio Compaction, Token Estimation & Confidential Boundary (`CodeAlta.Agent`)**
   - [AgentMediaCompaction.cs](src/CodeAlta.Agent/Runtime/Compaction/AgentMediaCompaction.cs):
     - Add `IsAudio(string? mediaType)`.
     - Prune **both** inline `AgentMessagePart.Data` (audio) AND stored `AgentMessagePart.Uri` (audio) references in `ContainsPrunableInlineImages` / `PruneInlineImages` (replacing them with `[Audio attachment omitted from retained context: <name>; mediaType=<mime>; ...]`), so old audio references in `_conversation` do NOT survive pruning and rehydrate on later turns!
@@ -112,14 +112,14 @@ This plan upgrades CodeAlta to support **GPT-6.3 Astra** and **Codex CLI `rust-v
   - [ProviderBoundaryTurnExecutor.cs](src/CodeAlta.Agent/Runtime/ProviderBoundaryTurnExecutor.cs):
     - Handle BOTH `AgentMessagePart.Data` and `AgentMessagePart.Uri` with audio media types in `WithoutImages(...)`, emitting `[Audio not sent(: <name>). This session is confidential, and audio cannot be pseudonymized: ask the user for its text if you need it.]` (never include data URLs or host paths!).
     - Update `EnsureNoBinaryContent` error text for audio parts.
-- [ ] **2.4 Desktop CSP & Frontend Audio Attachment Polish (`src/CodeAlta`)**
+- [x] **2.4 Desktop CSP & Frontend Audio Attachment Polish (`src/CodeAlta`)**
   - [neoastra.json](src/CodeAlta/neoastra.json#L23): add `media-src 'self' data:;` to CSP (do NOT broaden `default-src`).
   - [AppIcon.tsx](src/CodeAlta/frontend/src/AppIcon.tsx) & [PromptImageAttachments.tsx](src/CodeAlta/frontend/src/PromptImageAttachments.tsx):
     - Add/use an audio file icon in `fileIcon(...)` (extending the return-type union cleanly) for `mediaType.startsWith("audio/")`.
     - In `ImageDialog`, when `image.mediaType.startsWith("audio/")`, render `<audio controls preload="metadata" src={`data:${canonicalOrRawMime};base64,${image.base64}`} />` (no autoplay) alongside the media facts.
   - [promptImages.ts](src/CodeAlta/frontend/src/promptImages.ts): normalize browser-reported audio MIME aliases (`audio/x-wav`, `audio/mp3`, `audio/x-m4a`, etc.) and infer audio MIME from extension when the browser reports empty/generic MIME on `.wav`/`.mp3`/`.m4a`/`.ogg` files.
   - Keep audio as `LocalFile` in Orchestration/Fleet/History — do NOT widen `PromptImagesService` image-reading RPC for arbitrary audio paths.
-- [ ] **2.5 Tests for Slice 2**
+- [x] **2.5 Tests for Slice 2**
   - Unit tests in `CodeAlta.Tests`:
     - `AgentAudioMediaTypesTests` (positive tests for WAV/streamed WAV/MP3/M4A/OGG/WebM-audio; negative fixtures for WebP, `.mp4` video, video-only WebM, malformed headers, renamed binary files).
     - `AgentAudioInputsTests` (capability + transport gating, 50 MiB data-URL cap, >20 min WAV rejection, 64 MiB combined budget pruning oldest first, cache reuse + stamp invalidation, confidential `asText` mode).

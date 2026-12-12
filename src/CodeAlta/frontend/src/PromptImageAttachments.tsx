@@ -125,10 +125,11 @@ export function AttachedFileChips({ attachments }: { attachments: ReadonlyArray<
 }
 
 /** The icon of an attachment, from its media type: a link of the attach menu has the icon of what it names. */
-export function fileIcon(mediaType: string | null | undefined): "fileText" | "fileImage" | "fileGeneric" | "issueOpen" | "folder" | "terminal" {
+export function fileIcon(mediaType: string | null | undefined): "fileText" | "fileImage" | "fileAudio" | "fileGeneric" | "issueOpen" | "folder" | "terminal" {
   return !mediaType ? "fileGeneric" : mediaType === linkMediaTypes.issue ? "issueOpen" : mediaType === linkMediaTypes.folder ? "folder"
     : mediaType === shellOutputMediaType ? "terminal"
     : mediaType.startsWith("image/") ? "fileImage"
+    : mediaType.startsWith("audio/") ? "fileAudio"
     : mediaType.startsWith("text/") || mediaType === "application/pdf" || mediaType === "application/json" ? "fileText" : "fileGeneric";
 }
 
@@ -161,6 +162,7 @@ function ImageDialog({ image, disabled, onClose, rename, remove }: {
     <header><h2>{image.title}</h2><Button variant="minimal" aria-label={t("Close")} icon={<AppIcon name="close" size={18} />} onClick={onClose} /></header>
     {picture ? <div className="prompt-image-preview"><img src={`data:image/png;base64,${image.base64}`} alt={image.title} /></div>
       : <p className="prompt-file-facts"><AppIcon name={fileIcon(image.mediaType)} size={18} /><span>{image.mediaType} · {formatAttachmentSize(attachmentBytes([image]))}</span></p>}
+    {image.mediaType.startsWith("audio/") && <audio controls preload="metadata" src={`data:${image.mediaType};base64,${image.base64}`} />}
     <FormGroup label={t(picture ? "Image title" : "File name")} labelFor="prompt-image-title">
       <InputGroup id="prompt-image-title" inputRef={input} value={title} maxLength={80} disabled={disabled}
         onChange={event => setTitle(event.target.value)} />

@@ -19,7 +19,7 @@ internal static class AgentMediaCompaction
 
             foreach (var part in message.Parts)
             {
-                if (part is AgentMessagePart.Data data && IsImage(data.MediaType))
+                if (AgentAudioInputs.IsAudio(part) || part is AgentMessagePart.Data data && IsImage(data.MediaType))
                 {
                     return true;
                 }
@@ -42,6 +42,7 @@ internal static class AgentMediaCompaction
 
         AgentConversationMessage[]? rewrittenMessages = null;
         var prunedImageCount = 0;
+        var prunedAudioCount = 0;
         var prunedBase64Characters = 0L;
 
         for (var messageIndex = 0; messageIndex < messages.Count; messageIndex++)
@@ -57,6 +58,15 @@ internal static class AgentMediaCompaction
             for (var partIndex = 0; partIndex < message.Parts.Count; partIndex++)
             {
                 var part = message.Parts[partIndex];
+                if (AgentAudioInputs.IsAudio(part))
+                {
+                    rewrittenParts ??= CopyPriorParts(message.Parts, partIndex);
+                    rewrittenParts.Add(new AgentMessagePart.Text(OmittedAudio(part)));
+                    prunedAudioCount++;
+                    if (part is AgentMessagePart.Data audio) prunedBase64Characters += audio.Base64Data.Length;
+                    continue;
+                }
+
                 if (part is AgentMessagePart.Data data && IsImage(data.MediaType))
                 {
                     rewrittenParts ??= CopyPriorParts(message.Parts, partIndex);
@@ -103,7 +113,16 @@ internal static class AgentMediaCompaction
         return new AgentInlineMediaPruneResult(
             rewrittenMessages ?? messages,
             prunedImageCount,
+            prunedAudioCount,
             prunedBase64Characters);
+    }
+
+    internal static bool IsAudio(string? mediaType) => AgentAudioInputs.IsAudio(mediaType);
+
+    internal static string OmittedAudio(AgentMessagePart part)
+    {
+        var type = part is AgentMessagePart.Data data ? data.MediaType : ((AgentMessagePart.Uri)part).MediaType;
+        return $"[Audio attachment omitted from retained context: {AgentAudioInputs.DisplayName(part) ?? "audio"}; mediaType={AgentAudioMediaTypes.Normalize(type) ?? "audio/*"}.]";
     }
 
     public static bool IsImage(string? mediaType)
@@ -185,4 +204,5 @@ internal static class AgentMediaCompaction
 internal sealed record AgentInlineMediaPruneResult(
     IReadOnlyList<AgentConversationMessage> Messages,
     int PrunedImageCount,
+    int PrunedAudioCount,
     long PrunedBase64Characters);

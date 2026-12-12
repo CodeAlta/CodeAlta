@@ -266,6 +266,20 @@ test("an attached file is read as it is, and an image the page cannot decode is 
   await assert.rejects(readAttachedFile(new File([], "empty.txt", { type: "text/plain" }), null), AttachmentError);
 });
 
+test("audio previews normalize browser media types and infer only unambiguous file extensions", async () => {
+  for (const [type, name, expected] of [
+    ["audio/x-wav", "clip", "audio/wav"], ["audio/wave", "clip", "audio/wav"], ["audio/vnd.wave", "clip", "audio/wav"],
+    ["audio/mp3", "clip", "audio/mpeg"], ["audio/m4a", "clip", "audio/mp4"], ["audio/x-m4a", "clip", "audio/mp4"],
+    ["audio/webm;codecs=opus", "clip.webm", "audio/webm"], ["", "clip.WAV", "audio/wav"], ["", "clip.mp3", "audio/mpeg"],
+    ["application/octet-stream", "clip.m4a", "audio/mp4"], ["application/octet-stream", "clip.ogg", "audio/ogg"],
+    ["", "movie.mp4", "application/octet-stream"], ["", "movie.webm", "application/octet-stream"], ["video/mp4", "movie.m4a", "video/mp4"],
+  ]) {
+    const file = await readAttachedFile(new File(["sample"], name, { type }), null);
+    assert.deepEqual(file, { title: name, mediaType: expected, base64: btoa("sample") });
+    assert.ok(validImages([file]));
+  }
+});
+
 test("issues and folders of the attach menu are chips that become links at the end of the prompt", () => {
   const issue = linkAttachment("issue", "#18 Fix the parser / lexer", "[#18](https://github.com/o/r/issues/18)");
   const folder = linkAttachment("folder", "docs", "[docs](docs)");

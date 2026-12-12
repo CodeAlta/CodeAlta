@@ -143,10 +143,49 @@ internal static class AgentTokenEstimator
             AgentMessagePart.Reasoning reasoning => EstimateText(reasoning.Value) + EstimateText(reasoning.ProtectedData) + 8,
             AgentMessagePart.ToolCall toolCall => EstimateText(toolCall.Name) + EstimateText(toolCall.Arguments.GetRawText()) + 16,
             AgentMessagePart.ToolResult toolResult => EstimateToolResult(toolResult.Result) + 16,
+            AgentMessagePart.Uri uri when AgentMediaCompaction.IsAudio(uri.MediaType) => EstimateAudio(uri),
+            AgentMessagePart.Data data when AgentMediaCompaction.IsAudio(data.MediaType) => EstimateAudio(data),
             AgentMessagePart.Uri uri => EstimateText(uri.Value) + EstimateText(uri.MediaType) + EstimateText(uri.Name) + 8,
             AgentMessagePart.Data data => EstimateData(data),
             _ => 4,
         };
+    }
+
+    private static long EstimateAudio(AgentMessagePart part)
+    {
+        const int tokensPerSecond = 10;
+        const int maximum = AgentAudioInputs.MaximumDurationSeconds * tokensPerSecond;
+        // A compressed recording can be long even when the file is tiny. Only lower the estimate for a known WAV.
+        var type = part is AgentMessagePart.Data inline ? inline.MediaType : ((AgentMessagePart.Uri)part).MediaType;
+        if (AgentAudioMediaTypes.Normalize(type) != "audio/wav") return maximum;
+
+        Span<byte> header = stackalloc byte[3072];
+        int count;
+        long length;
+        if (part is AgentMessagePart.Uri uri)
+        {
+            if (!Path.IsPathFullyQualified(uri.Value)) return maximum;
+            try
+            {
+                using var stream = new FileStream(uri.Value, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+                length = stream.Length;
+                count = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+            }
+            catch (Exception exception) when (AgentAudioInputs.IsFileError(exception))
+            {
+                return maximum;
+            }
+        }
+        else
+        {
+            var base64 = ((AgentMessagePart.Data)part).Base64Data.AsSpan();
+            if (base64.Length % 4 != 0 || !Convert.TryFromBase64Chars(base64[..Math.Min(base64.Length, header.Length / 3 * 4)], header, out count))
+                return maximum;
+            length = base64.Length / 4 * 3L - (base64.EndsWith("==") ? 2 : base64.EndsWith("=") ? 1 : 0);
+        }
+
+        return AgentAudioMediaTypes.TryEstimateWavDurationSeconds(header[..count], length, out var seconds)
+            ? Math.Min(maximum, (long)Math.Ceiling(seconds * tokensPerSecond)) : maximum;
     }
 
     private static long EstimateData(AgentMessagePart.Data data)
