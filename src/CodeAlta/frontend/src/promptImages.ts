@@ -7,7 +7,9 @@ import { createOwnerChangeSignal } from "./ownerChangeSignal";
 export const imageLimits = Object.freeze({ text: 32768 });
 /** Largest file attached, and largest total of the attachments of one prompt, in bytes. */
 export const attachmentLimits = Object.freeze({ fileBytes: 20 * 1024 * 1024, totalBytes: 64 * 1024 * 1024 });
-export const imageHelp = "Paste PNG, JPEG, WebP, GIF or BMP images. Normal Send requires an observed supported model. Queue and Steer refuse images.";
+/** A local composer accepts files; a remote one must opt in explicitly. */
+export function allowsAttachments(remote: boolean, advertised?: boolean | null): boolean { return !remote || advertised === true; }
+export const imageHelp = "Paste PNG, JPEG, WebP, GIF or BMP images. Normal Send requires an observed supported model.";
 export const imagePasteFailure = "Could not read the pasted image. Paste a valid PNG, JPEG, WebP, GIF or BMP image. Original attachments are retained.";
 const imageTypes = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif", "image/bmp", "image/x-ms-bmp"];
 const mediaTypePattern = /^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/;

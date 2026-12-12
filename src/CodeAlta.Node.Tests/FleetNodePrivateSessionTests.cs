@@ -56,6 +56,7 @@ public sealed class FleetNodePrivateSessionTests
         Assert.IsFalse(listed.Sessions.Any(session => session.Id == hidden), "A Private session is not listed.");
 
         await RefusedAsync(() => client.GetSessionStateAsync(hidden, token), "state");
+        await RefusedAsync(() => client.UploadAsync(new FleetUploadParams(hidden, "note.txt", "text/plain", 2, 0, "aGk"), "hidden", token), "upload");
         await RefusedAsync(() => client.ReadHistoryAsync(new FleetHistoryParams(hidden), token), "history");
         await RefusedAsync(() => client.ReadHistoryAsync(new FleetHistoryParams(hidden, Direction: "forward"), token), "forward history");
         await RefusedAsync(() => client.ReadHistoryAsync(new FleetHistoryParams(hidden, Format: "events"), token), "timeline");

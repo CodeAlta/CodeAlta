@@ -26,7 +26,11 @@ public sealed class NodeMobileAdmissionTests
         Assert.IsTrue(GitWorktreeService.SameRepository(session.WorktreeDirectory, fixture.NodeProject));
         Assert.IsTrue(fixture.Fleet.Service.Work.List().Any(work => work.SessionId == session.SessionId), "Policies, budgets and seats recognize it as fleet work.");
 
-        var send = new FleetSendParams(session.SessionId, "From the phone");
+        Assert.IsTrue(await access.SupportsAttachmentsAsync(token));
+        var part = new FleetUploadParams(session.SessionId, "note.txt", "text/plain", 2, 0, "aGk");
+        var copy = await access.UploadAsync(part, "phone-file", token);
+        Assert.AreEqual(copy, await access.UploadAsync(part, "phone-file", token));
+        var send = new FleetSendParams(session.SessionId, "From the phone") { AttachmentIds = [copy.AttachmentId!] };
         var admission = await access.SendAsync(send, "phone-send", token);
         Assert.AreEqual(admission, await access.SendAsync(send, "phone-send", token), "A lost HTTP response never starts a second run.");
         var conflicting = await Assert.ThrowsExactlyAsync<FleetException>(() => access.SendAsync(send with { Text = "Different" }, "phone-send", token));
@@ -50,6 +54,7 @@ public sealed class NodeMobileAdmissionTests
         await Refused(() => access.ReadSessionAsync(new("session.status", session.SessionId), token));
         await Refused(() => access.GetSessionStateAsync(session.SessionId, token));
         await Refused(() => access.CreateSessionAsync(new(), "create-shared", token));
+        await Refused(() => access.UploadAsync(new(session.SessionId, "note.txt", "text/plain", 2, 0, "aGk"), "file-shared", token));
         await Refused(() => access.SendAsync(new(session.SessionId, "No"), "send-shared", token));
         await Refused(() => access.QueueAsync(new(session.SessionId, "No"), "queue-shared", token));
         await Refused(() => access.AbortAsync(new(session.SessionId, null), "abort-shared", token));

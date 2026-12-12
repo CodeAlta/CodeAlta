@@ -42,7 +42,7 @@ public sealed partial class FleetNodeService
             [.. projects.Select((project, index) => FleetProjectEditor.Describe(project, locations[index]))],
             Describe(call.Device!.Permissions))
         {
-            Features = _options.Alta is null ? [] : [FleetSessionReads.Feature],
+            Features = _options.Alta is null ? [FleetUploadParams.Feature] : [FleetSessionReads.Feature, FleetUploadParams.Feature],
             Providers = await ReadyProvidersAsync(call.Device, cancellationToken).ConfigureAwait(false),
             Diagnostics = diagnostics,
             Update = _options.UpdateStatus?.Invoke(),
@@ -172,6 +172,7 @@ public sealed partial class FleetNodeService
                 state.SelectedModelId ?? state.Descriptor.DefaultModelId,
                 [.. state.Models.Take(MaxListedModels).Select(static model => new FleetModelInfo(model.Id, string.IsNullOrWhiteSpace(model.DisplayName) ? model.Id : model.DisplayName)
                 {
+                    ImageInput = AgentImageInputCapability.Read(model),
                     Efforts = [.. (model.SupportedReasoningEfforts ?? []).Take(8).Select(static effort => effort.ToString())],
                     DefaultEffort = model.DefaultReasoningEffort?.ToString(),
                 })])

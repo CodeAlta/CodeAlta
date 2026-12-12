@@ -66,9 +66,14 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
         ["start"] = machine.State == "online" && machine.Permissions.Contains("start"),
     };
 
-    private static JsonArray Features(PluginMachine machine) => machine.Id == Local
-        ? new([.. machine.Features.Select(static feature => (JsonNode)feature)])
-        : machine.Features.Contains("sessions.read") ? new("sessions.read", "provider", "archive", "jobs", "jobs.stop", "questions", "permissions") : new();
+    private static JsonArray Features(PluginMachine machine)
+    {
+        if (machine.Id == Local) return new([.. machine.Features.Select(static feature => (JsonNode)feature)]);
+        if (!machine.Features.Contains("sessions.read")) return new();
+        var features = new JsonArray("sessions.read", "provider", "archive", "jobs", "jobs.stop", "questions", "permissions");
+        if (machine.Features.Contains("attachments")) features.Add("attachments");
+        return features;
+    }
 
     internal async Task<MobileMachinePage?> OpenAsync(string machineId, CancellationToken cancellationToken, string? requestId = null)
     {
@@ -86,7 +91,7 @@ internal sealed class MobileMachines(IPluginMachineService machines, IPluginSpac
         var state = new MobileLive();
         IPluginAltaService alta = requestId is null ? service.Alta : new RequestAlta(service.Alta, requestId);
         var sessions = new MobileSessions(alta, spaces, state, strictSpaces: true);
-        return new(service.Machine, sessions, new MobileApi(alta, sessions),
+        return new(service.Machine, sessions, local.Api.Rebind(alta, sessions),
             new MobileAsks(service.Asks, sessions), new MobilePermissions(service.Permissions, sessions, null, service.Alta));
     }
 

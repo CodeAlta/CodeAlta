@@ -1,8 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AttachmentError, attachmentBytes, attachmentLimits, attachmentLink, createImageDrafts, fileTitle, freezeImages, isImageAttachment, isLinkAttachment, linkAttachment, pngHeader, readAttachedFile, readPastedImage, stripPngMetadata, validImages, withLinkAttachments } from "./promptImages";
+import { allowsAttachments, AttachmentError, attachmentBytes, attachmentLimits, attachmentLink, createImageDrafts, fileTitle, freezeImages, isImageAttachment, isLinkAttachment, linkAttachment, pngHeader, readAttachedFile, readPastedImage, stripPngMetadata, validImages, withLinkAttachments } from "./promptImages";
 import { captureSubmission } from "./sessionOperations";
 import { deflateSync } from "node:zlib";
+
+test("remote attachments require a positive feature advertisement", () => {
+  assert.equal(allowsAttachments(false), true);
+  assert.equal(allowsAttachments(true), false);
+  assert.equal(allowsAttachments(true, false), false);
+  assert.equal(allowsAttachments(true, true), true);
+});
 
 test("paste decodes clipboard raster formats before validating the normalized PNG", async () => {
   const chunk = (type: string, data: Buffer) => {

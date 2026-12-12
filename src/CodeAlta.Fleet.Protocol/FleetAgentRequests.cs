@@ -107,6 +107,11 @@ public sealed record FleetAgentRequest(
     [property: JsonPropertyName("limits")] FleetAgentLimits? Limits,
     [property: JsonPropertyName("floor")] FleetAgentFloor? Floor = null)
 {
+    /// <summary>Gets the ordered upload references covered by the signature of a prompt.</summary>
+    [JsonPropertyName("attachments")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? AttachmentIds { get; init; }
+
     /// <summary>The version of the format this library writes.</summary>
     public const int CurrentVersion = 1;
 }

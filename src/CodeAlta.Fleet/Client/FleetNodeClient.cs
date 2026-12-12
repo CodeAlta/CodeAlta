@@ -390,6 +390,15 @@ public sealed partial class FleetNodeClient : IAsyncDisposable, IFleetSessionAcc
         => CallAsync(FleetNodeMethods.SessionsSend, new FleetSendParams(sessionId, text, selection), FleetNodeJsonContext.Default.FleetSendParams,
             FleetNodeJsonContext.Default.FleetCommandResult, retryKey ?? NewRetryKey(), cancellationToken);
 
+    /// <inheritdoc />
+    public async Task<bool> SupportsAttachmentsAsync(CancellationToken cancellationToken)
+        => (await GetInfoAsync(cancellationToken).ConfigureAwait(false)).Features.Contains(FleetUploadParams.Feature);
+
+    /// <inheritdoc />
+    public Task<FleetUploadResult> UploadAsync(FleetUploadParams parameters, string retryKey, CancellationToken cancellationToken)
+        => CallAsync(FleetNodeMethods.SessionsUpload, parameters, FleetNodeJsonContext.Default.FleetUploadParams,
+            FleetNodeJsonContext.Default.FleetUploadResult, retryKey, cancellationToken);
+
     /// <summary>Sends a prompt that starts a turn of a session, the prompt of an agent included (<see cref="FleetSendParams.Agent"/>).</summary>
     /// <param name="parameters">The session, the prompt, and what goes with it.</param>
     /// <param name="retryKey">The retry key of the command; null for a new key.</param>

@@ -102,7 +102,7 @@ import { SideQuestionPanel } from "./sideQuestion/SideQuestionPanel";
 import { createShellCommands, type ShellCommands } from "./shellCommands/shellCommands";
 import { ReadOnlyComposer } from "./ReadOnlyComposer";
 import { useLocalDraftImages } from "./useLocalDraftImages";
-import { attachmentLimits, imageLimits } from "./promptImages";
+import { attachmentLimits, imageLimits, withLinkAttachments } from "./promptImages";
 import { ModelCatalogPanel, type ModelsTabFocus } from "./ModelCatalogPanel";
 import { modelsTabs, readModelsPageLink } from "./modelCatalog/modelsTabs";
 import { ProvidersPanel } from "./ProvidersPanel";
@@ -4057,7 +4057,8 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
       },
     };
   }, [messageLinkEpoch, markdownImages, mutation?.capability]);
-  const localImageKey = JSON.stringify(["local-draft", status?.hostEpoch ?? null, projectId, selectedProject?.path ?? null]);
+  const remoteFiles = !!draftMachine && remoteChoices.choices?.attachments === true;
+  const localImageKey = JSON.stringify(["local-draft", status?.hostEpoch ?? null, projectId, selectedProject?.path ?? null, draftMachine]);
   const localImages = useLocalDraftImages(submissions.imageDrafts, localImageKey, editingChip => {
     const generation = creationGeneration.current;
     const imageGeneration = localImageGeneration.current;
@@ -6166,9 +6167,10 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     const choices = remoteChoices.choices;
     if (!machineId || !epoch || remoteStart || !mutation?.capability.canMutate()) return;
     const id = projectId, scope = draftScope, selection = remoteSelected;
-    const prompt = (localDrafts.peek(scope) ?? localDraft).text.trim();
+    const typed = (localDrafts.peek(scope) ?? localDraft).text.trim();
+    const { text: prompt, images } = withLinkAttachments(typed, localImages.images);
     const say = (key: MessageKey, parameters?: Readonly<Record<string, string | number>>) => translate(shownLocale.current, key, parameters);
-    if (!prompt) return;
+    if (!prompt && !images?.length || localImages.images.length && !remoteFiles) return;
     const blocker = remoteStartBlocker(choices, selection, remoteSettings.shown.providerId);
     if (blocker || !choices) { showToast({ message: say(blocker ?? "Reading the machine…"), intent: "warning", icon: "warning-sign", timeout: 6000 }); return; }
     const machineName = choices.machineName ?? machineId;
@@ -6176,7 +6178,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     setRemoteStart(requestId);
     let result: Awaited<ReturnType<typeof machinesApi.newSession>> | null = null;
     try {
-      result = await machinesApi.newSession({ expectedEpoch: epoch, machineId, clientRequestId: requestId, projectId: selection.projectId ?? null, prompt,
+      result = await machinesApi.newSession({ expectedEpoch: epoch, machineId, clientRequestId: requestId, projectId: selection.projectId ?? null, prompt, images,
         ...remoteStartRequest(selection, remoteSettings.shown) }, { timeoutMilliseconds: 60_000 });
     } catch { /* Said below. */ }
     setRemoteStart(current => current === requestId ? null : current);
@@ -6188,12 +6190,16 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
     // A prompt a budget of the machine holds is there already: it is sent once its owner continues it anyway.
     const promptState = remoteStartPrompt(result.status);
     const sent = promptState !== "not_sent";
-    if (sent && localDrafts.peek(scope)?.text.trim() === prompt) {
+    if (sent && localImages.images.length) submissions.imageDrafts.replace(localImageKey, localImages.images, []);
+    if (sent && localDrafts.peek(scope)?.text.trim() === typed) {
       localDrafts.edit(scope, "");
       persistDraft((_key, value) => localStorage.setItem(`codealta.desktop.localPrompt.${JSON.stringify(id)}`, value),
         () => localStorage.removeItem(`codealta.desktop.localPrompt.${JSON.stringify(id)}`), scope, "");
     }
-    if (!sent) showToast({ message: say("The session was started on {name}, but its prompt was not sent. The prompt keeps its text.", { name: machineName }), intent: "warning", icon: "warning-sign", timeout: 8000 });
+    if (!sent) {
+      showToast({ message: result.message ?? say("The session was started on {name}, but its prompt was not sent. The prompt keeps its text.", { name: machineName }), intent: "warning", icon: "warning-sign", timeout: 8000 });
+      if (localImages.images.length) return;
+    }
     if (promptState === "held") showHeldStartToast({ epoch, runId: result.sessionId, say,
       message: say("The session was started on {name}. Its prompt waits for a reached budget of the machine: it is sent once you continue it anyway.", { name: machineName }) });
     // The machine runs as many sessions as its owner lets it: the prompt waits there for its turn, and its row says its place.
@@ -6960,7 +6966,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
   // The form of a new session is beside the row of its scope. What is said about its creation is said there, not also in the list.
   const creatingShown = creatingVisible && view === "workspace" && !settingsOpen && (projectId === null || !!selectedProject);
   const newPromptDisabled = draftMachine
-    ? creatingBusy || !owned || !mutation?.capability.canMutate() || !snapshot || !!remoteStart || !localDraft.text.trim() || remoteBlocker !== null
+    ? creatingBusy || !owned || !mutation?.capability.canMutate() || !snapshot || !!remoteStart || (!localDraft.text.trim() && !localImages.images.length) || localImages.images.length > 0 && !remoteFiles || remoteBlocker !== null
     : creatingBusy || !draftChoices.ready || !owned || !mutation?.capability.canMutate() || !snapshot
     || !!selectedProject?.archived || projectId !== null && !selectedProject || (!localDraft.text.trim() && !localImages.images.length)
     || localImages.images.length > 0 && (localDraft.text.length > imageLimits.text || localDraft.text !== "" && !localDraft.text.trim())
@@ -7754,7 +7760,7 @@ function App({ initialWindow = null }: { initialWindow?: WindowsCurrentResponse 
                   // The commands of a session to start run in the folder of its project, on this computer.
                   shell={{ store: shellCommands, slot: draftShellSlot,
                     target: selectedProject && !selectedProject.archived && !draftCloud && !draftMachine ? { projectId: selectedProject.id } : null }}
-                  localImages={owned && snapshot?.configured && currentProjectWritable() && !draftCloud && !draftMachine ? localImages : undefined}
+                  localImages={owned && snapshot?.configured && currentProjectWritable() && !draftCloud && (!draftMachine || remoteFiles) ? localImages : undefined}
                   onOpenHelp={openHelp} onOpenCommands={openCommandSearch}
                   placeholder={draftCloud ? t("Describe the task for the cloud session…") : undefined}
                   reason={t("Draft kept locally. Start a session to send it.")}
@@ -8856,7 +8862,7 @@ function SessionWorkspace({ positionKey, composerOwner, sideQuestions, shellComm
             const stillRunning = runningBackgroundTasks(background ?? []).length;
             setBackgroundRunning(stillRunning);
             onRunActivity?.(value, stillRunning);
-          }} toolOutputs={toolOutputs} sessionId={session.id} sessionFolder={session.workspacePath ?? null} remoteControlRequest={remoteControlRequest} epoch={status.hostEpoch} submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} capability={mutation.capability} runtimeReader={runtimeReader} permissionReviewer={status.commandReviewEnabled ? permissionReviewer : null} heldReviewer={heldReviewer}
+          }} toolOutputs={toolOutputs} remote={!!session.machineId} sessionId={session.id} sessionFolder={session.workspacePath ?? null} remoteControlRequest={remoteControlRequest} epoch={status.hostEpoch} submissions={submissions} steering={steering} compaction={compaction} abortRuns={abortRuns} queue={queue} capability={mutation.capability} runtimeReader={runtimeReader} permissionReviewer={status.commandReviewEnabled ? permissionReviewer : null} heldReviewer={heldReviewer}
               waitingSubSessions={waitingSubSessions} createSubSessionReviewer={status.commandReviewEnabled ? createSubSessionReviewer : null} configuration={configurationSnapshot} draftIndicators={draftIndicators} selections={selections}
               persistedUsage={persistedUsage} usageTarget={ownedSession && verifiedReminderCountTarget(snapshot, session, selectedProjectId) ? {
                 epoch: status.hostEpoch, sessionId: session.id, createdAt: session.createdAt, scope: selectedProjectId === null ? "global" : "project",

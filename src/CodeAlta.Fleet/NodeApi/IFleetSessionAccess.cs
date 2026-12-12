@@ -6,6 +6,13 @@ namespace CodeAlta.Fleet.NodeApi;
 /// </summary>
 public interface IFleetSessionAccess
 {
+    /// <summary>Checks whether the machine accepts prompt attachments.</summary>
+    Task<bool> SupportsAttachmentsAsync(CancellationToken cancellationToken) => Task.FromResult(false);
+
+    /// <summary>Uploads one piece with the retry key of the file.</summary>
+    Task<FleetUploadResult> UploadAsync(FleetUploadParams parameters, string retryKey, CancellationToken cancellationToken)
+        => throw new NotSupportedException("This machine does not accept attachments.");
+
     /// <summary>Reads an allowlisted record of the machine.</summary>
     /// <param name="parameters">The read.</param>
     /// <param name="cancellationToken">Cancels the read.</param>

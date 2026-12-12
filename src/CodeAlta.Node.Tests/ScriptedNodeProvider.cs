@@ -78,7 +78,7 @@ internal sealed class ScriptedNodeProvider
             {
                 ProviderId = owner.Descriptor.ProviderId,
                 Availability = ModelProviderAvailability.Ready,
-                Models = [new AgentModelInfo(Model, DisplayName: Model)],
+                Models = [new AgentModelInfo(Model, DisplayName: Model, Capabilities: new Dictionary<string, object?> { ["imageInput"] = true })],
                 SelectedModelId = Model,
             });
 

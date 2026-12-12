@@ -1109,7 +1109,7 @@ export function startMobile(window: Window & typeof globalThis) {
     $("attach").hidden = !ability.offers("attachments");
     if (readOnlyWas !== !!reason) padComposer();
     const typed = promptBox.value.trim().length > 0;
-    const state = composerView(busy, typed, !!view?.live?.canSteer, queueFirst, !!id && files.get(id).length > 0);
+    const state = composerView(busy, typed, !!view?.live?.canSteer, queueFirst, !!id && files.get(id).length > 0, !ability.local && ability.offers("attachments"));
     sendButton.hidden = state.primary === null;
     if (state.primary) face(sendButton, state.primary);
     queueButton.hidden = state.secondary === null;
@@ -1321,9 +1321,9 @@ export function startMobile(window: Window & typeof globalThis) {
 
   async function submitPrompt(mode: "send" | "steer" | "queue") {
     const id = composerFor, text = promptBox.value.trim();
-    if (id && !abilityFor(id).canDrive) return;
-    // Files go with a Send or a Queue; a steer sends the text into the turn, and the files stay for the next one.
-    const held = id && mode !== "steer" ? files.get(id) : [];
+    const ability = abilityFor(id);
+    if (!ability.canDrive) return;
+    const held = id && (mode !== "steer" || !ability.local && ability.offers("attachments")) ? files.get(id) : [];
     if (!id || (!text && !held.length)) return;
     if (hasImages(held) && sessionReadsImages(id) === false) { files.note(id, "This model does not read images."); return; }
     const sent = held.length ? files.take(id) : held;
@@ -1342,7 +1342,7 @@ export function startMobile(window: Window & typeof globalThis) {
     const forget = () => { forgetPrompt(id, prompt.key); };
     pendingPrompts.set(id, [...pendingPrompts.get(id) ?? [], prompt]);
     if (detail.id === id) { drawTimeline(); toBottom(); }
-    // What was picked goes with a send or a queue; a steer leaves it for the next one.
+    // A steer keeps the running turn’s selection.
     const picked = picks.get(id) ?? {}, selection = mode === "steer" ? {} : pickedChanges(choicesOf.get(id), picked);
     try {
       const answer = await api.prompt(id, text, mode, selection, sent);

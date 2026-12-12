@@ -48,6 +48,10 @@ public sealed class FleetPolicyNodeTests
         var send = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendAsync(created.SessionId, "again", retryKey: "send-2", cancellationToken: token));
         Assert.AreEqual(FleetNodeErrorCodes.FleetStopped, send.Error.Code, "no prompt either");
 
+        var upload = new FleetUploadParams(created.SessionId, "note.txt", "text/plain", 2, 0, "aGk");
+        var stoppedUpload = await Assert.ThrowsExactlyAsync<FleetException>(() => client.UploadAsync(upload, "stopped-upload", token));
+        Assert.AreEqual(FleetNodeErrorCodes.FleetStopped, stoppedUpload.Error.Code);
+
         // A stop of other machines does not reach this one.
         policy = policy with { Number = 2, Stop = new FleetPolicyStop(FleetPolicyStopScopes.Machines, ["another-machine"], []) };
         await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Allowed"), "create-3", token);
@@ -60,6 +64,8 @@ public sealed class FleetPolicyNodeTests
         var provider = await Assert.ThrowsExactlyAsync<FleetException>(() => client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Provider"), "create-5", token));
         Assert.AreEqual(FleetNodeErrorCodes.PolicyRefused, provider.Error.Code);
         StringAssert.Contains(provider.Message, "approved-only");
+        var blockedUpload = await Assert.ThrowsExactlyAsync<FleetException>(() => client.UploadAsync(upload, "blocked-upload", token));
+        Assert.AreEqual(FleetNodeErrorCodes.PolicyRefused, blockedUpload.Error.Code);
         policy = policy with { Number = 5, Rules = new FleetPolicyRules(Models: ["claude-*"]) };
         var model = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendAsync(created.SessionId, "with another model", retryKey: "send-3",
             selection: new FleetModelSelection(ModelId: "gpt-6.1"), cancellationToken: token));
@@ -74,6 +80,16 @@ public sealed class FleetPolicyNodeTests
         linked = true;
         policy = policy with { Number = 7, Rules = FleetPolicyRules.None };
         await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Again"), "create-7", token);
+
+        // A sandbox floor introduced after a file arrived also applies when that copy is sent.
+        var saved = await client.UploadAsync(upload, "accepted-upload", token);
+        policy = policy with { Number = 8, Rules = new FleetPolicyRules(Sandbox: "workspace") };
+        var sandbox = await Assert.ThrowsExactlyAsync<FleetException>(() => client.UploadAsync(upload, "sandbox", token));
+        Assert.AreEqual(FleetNodeErrorCodes.PolicyRefused, sandbox.Error.Code);
+        StringAssert.Contains(sandbox.Message, "sandbox");
+        var prompt = new FleetSendParams(created.SessionId, "Read this") { AttachmentIds = [saved.AttachmentId!] };
+        var tightened = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendAsync(prompt, "tightened", token));
+        Assert.AreEqual(FleetNodeErrorCodes.PolicyRefused, tightened.Error.Code);
     }
 
     [TestMethod]

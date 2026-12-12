@@ -43,6 +43,9 @@ public static class FleetNodeMethods
     /// <summary>Creates a session, and sends its first prompt when one is given.</summary>
     public const string SessionsCreate = "sessions.create";
 
+    /// <summary>Uploads one piece of a prompt attachment.</summary>
+    public const string SessionsUpload = "sessions.upload";
+
     /// <summary>Sends a prompt that starts a turn (the idempotency key is the retry key of the owned command).</summary>
     public const string SessionsSend = "sessions.send";
 
@@ -437,6 +440,9 @@ public sealed record FleetProjectInfo(string Id, string Name, string Path, IRead
 /// <param name="Name">Its name.</param>
 public sealed record FleetModelInfo(string Id, string Name)
 {
+    /// <summary>Gets whether this model reads images; null when unknown.</summary>
+    public bool? ImageInput { get; init; }
+
     /// <summary>
     /// Gets the reasoning efforts the model takes (<c>Low</c>, <c>High</c>...), which <see cref="FleetModelSelection.ReasoningEffort"/>
     /// names; empty for a model without one, null for a node that does not say (an older one).
@@ -791,12 +797,41 @@ public sealed record FleetCreateSessionResult(string SessionId, string ProviderK
     public string? Sandbox { get; init; }
 }
 
+/// <summary>One piece of an attachment. Use the same retry key for all offsets of one file.</summary>
+/// <param name="SessionId">The session that owns the copy.</param>
+/// <param name="Title">Its display name, never a path.</param>
+/// <param name="MediaType">The composer media type.</param>
+/// <param name="Length">The total number of bytes.</param>
+/// <param name="Offset">The byte offset, a multiple of <see cref="ChunkBytes"/>.</param>
+/// <param name="Data">The bytes as base64url, without padding.</param>
+public sealed record FleetUploadParams(string SessionId, string Title, string MediaType, int Length, int Offset, string Data)
+{
+    /// <summary>The feature of a machine that accepts attachments.</summary>
+    public const string Feature = "attachments";
+
+    /// <summary>Three MiB encoded, leaving room for the envelope on a four MiB channel.</summary>
+    public const int ChunkBytes = 3 * 1024 * 1024 / 4 * 3;
+
+    /// <summary>Largest total of one prompt, in bytes.</summary>
+    public const int MaximumBytes = 16 * 1024 * 1024;
+
+    /// <summary>The space and confinement of an agent sending the file.</summary>
+    public FleetAgentReadScope? AgentScope { get; init; }
+}
+
+/// <summary>Receipt of an upload.</summary>
+/// <param name="AttachmentId">A reference scoped to the caller and session, returned with the last piece only.</param>
+public sealed record FleetUploadResult(string? AttachmentId);
+
 /// <summary>The parameters of <c>sessions.send</c>. The request's idempotency key is the retry key of the owned command.</summary>
 /// <param name="SessionId">The session.</param>
 /// <param name="Text">The prompt.</param>
 /// <param name="Selection">The model of the turn; null keeps the session's.</param>
 public sealed record FleetSendParams(string SessionId, string Text, FleetModelSelection? Selection = null)
 {
+    /// <summary>Gets the uploaded attachments, in prompt order.</summary>
+    public IReadOnlyList<string>? AttachmentIds { get; init; }
+
     /// <summary>Gets the signed request of the agent that sends it (<see cref="Protocol.FleetAgentRequestKinds.Send"/>); null for a person's prompt.</summary>
     public Protocol.FleetSignedAgentRequest? Agent { get; init; }
 }
@@ -806,6 +841,9 @@ public sealed record FleetSendParams(string SessionId, string Text, FleetModelSe
 /// <param name="Text">The prompt to send once the session has no turn at work.</param>
 public sealed record FleetQueueParams(string SessionId, string Text)
 {
+    /// <summary>Gets the uploaded attachments, in prompt order.</summary>
+    public IReadOnlyList<string>? AttachmentIds { get; init; }
+
     /// <summary>Gets the next prompt's model, effort and agent prompt; null keeps the session's selection.</summary>
     public FleetModelSelection? Selection { get; init; }
     /// <summary>Gets the signed request of the agent that queues it (<see cref="Protocol.FleetAgentRequestKinds.Queue"/>); null for a person's prompt.</summary>
@@ -820,6 +858,9 @@ public sealed record FleetQueueParams(string SessionId, string Text)
 /// <param name="RunId">The run the caller saw.</param>
 public sealed record FleetSteerParams(string SessionId, string Text, Guid RuntimeInstanceId, long AttachmentGeneration, string RunId)
 {
+    /// <summary>Gets the uploaded attachments, in prompt order.</summary>
+    public IReadOnlyList<string>? AttachmentIds { get; init; }
+
     /// <summary>Gets the signed request of the agent that steers (<see cref="Protocol.FleetAgentRequestKinds.Steer"/>); null for a person's text.</summary>
     public Protocol.FleetSignedAgentRequest? Agent { get; init; }
 }
@@ -1277,6 +1318,8 @@ public sealed record FleetAgentDeliveryAckParams(IReadOnlyList<string> Ids);
 [JsonSerializable(typeof(FleetWatchEnded))]
 [JsonSerializable(typeof(FleetCreateSessionParams))]
 [JsonSerializable(typeof(FleetCreateSessionResult))]
+[JsonSerializable(typeof(FleetUploadParams))]
+[JsonSerializable(typeof(FleetUploadResult))]
 [JsonSerializable(typeof(FleetSendParams))]
 [JsonSerializable(typeof(FleetQueueParams))]
 [JsonSerializable(typeof(FleetSteerParams))]

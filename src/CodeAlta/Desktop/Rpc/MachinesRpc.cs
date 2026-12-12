@@ -4,9 +4,11 @@ using System.Threading.Channels;
 using CodeAlta.Catalog;
 using CodeAlta.Catalog.SessionMoves;
 using CodeAlta.Desktop.Fleet;
+using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Orchestration.Runtime;
 using NeoAstra.Rpc;
 
 namespace CodeAlta.Desktop.Rpc;
@@ -221,6 +223,7 @@ internal sealed partial class MachinesService
             })],
             null)
         {
+            Attachments = info.Features.Contains(FleetUploadParams.Feature) && info.Permissions.Contains("drive"),
             // What a machine that does not say them leaves to this computer: null, not empty.
             Prompts = info.AgentPrompts is null ? null
                 : [.. info.AgentPrompts.Where(static prompt => prompt.Id is { Length: > 0 and <= MaximumNameLength }).Take(64).Select(static prompt => new MachinePromptChoice(prompt.Id, Bounded(prompt.Name)))],
@@ -250,20 +253,32 @@ internal sealed partial class MachinesService
         var selection = request.ProviderKey is { Length: > 0 } || request.ReasoningEffort is { Length: > 0 } || request.AgentPromptId is { Length: > 0 }
             ? new FleetModelSelection(Text(request.ProviderKey), Text(request.ModelId), Text(request.AgentPromptId), Text(request.ReasoningEffort))
             : null;
+        string? createdId = null;
         try
         {
+            var attached = request.Images is { Count: > 0 };
             var created = await host.CreateRemoteSessionAsync(new FleetCreateSessionParams(request.ProjectId, null, null,
-                string.IsNullOrWhiteSpace(request.Prompt) ? null : request.Prompt, selection)
+                attached || string.IsNullOrWhiteSpace(request.Prompt) ? null : request.Prompt, selection)
             {
                 PermissionMode = Text(request.PermissionMode), Sandbox = Text(request.Sandbox), SubSessions = request.SubSessions == false ? false : null,
             }, key, cancellationToken).ConfigureAwait(false);
+            createdId = created.SessionId;
+            if (attached)
+            {
+                // As on the phone, create the session before uploading: only its machine can name the target folder.
+                var client = await host.WaitOnlineAsync(cancellationToken).ConfigureAwait(false);
+                var files = request.Images!.Select(static image => new OwnedPromptImage(image.Title, image.MediaType, image.Base64)).ToArray();
+                var ids = await FleetPromptAttachments.UploadAsync(client, createdId, files, key, null, cancellationToken).ConfigureAwait(false);
+                var sent = await client.SendAsync(new FleetSendParams(createdId, request.Prompt ?? "") { AttachmentIds = ids }, key, cancellationToken).ConfigureAwait(false);
+                created = created with { Send = sent };
+            }
             // The page opens the session from its next list: the machine is asked for it until it lists it.
             await host.WaitListedAsync(created.SessionId, ListedWait, cancellationToken).ConfigureAwait(false);
             return new(created.Send is { Status: not ("accepted" or "replay") } send ? send.Status : "ok", created.SessionId, null) { Position = created.Send?.Position };
         }
         catch (ObjectDisposedException) { return new(RemoteSessionHost.Describe(host.State), null, null); }
-        catch (FleetException exception) { return new(exception.Error.Code, null, exception.Error.Message); }
-        catch (Exception exception) when (exception is IOException or TimeoutException) { return new(RemoteSessionHost.MachineOfflineCode, null, exception.Message); }
+        catch (FleetException exception) { return new(exception.Error.Code, createdId, exception.Error.Message); }
+        catch (Exception exception) when (exception is IOException or TimeoutException) { return new(RemoteSessionHost.MachineOfflineCode, createdId, exception.Message); }
     }
 
     /// <summary>Deletes an idle session of a machine with its history, as the window of that machine would; never its project or files.</summary>
@@ -543,6 +558,9 @@ internal sealed record MachineActionResult(string Status);
 internal sealed record MachineNewSessionRequest(string ExpectedEpoch, string MachineId, string ClientRequestId, string? ProjectId, string? Prompt,
     string? ProviderKey = null, string? ModelId = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SessionPromptImage>? Images { get; init; }
+
     /// <summary>Gets the reasoning effort of the model, one the machine lists for it; null for its default.</summary>
     public string? ReasoningEffort { get; init; }
 
@@ -626,6 +644,9 @@ internal sealed record MachineProviderChoice(string Key, string Name, bool IsDef
 internal sealed record MachineNewSessionChoices(string Status, string? MachineName, MachineProjectChoice[] Projects, string? SuggestedProjectId,
     MachineProviderChoice[] Providers, string? Message)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Attachments { get; init; }
+
     /// <summary>Gets the agent prompts of the machine; null when it does not say them (an older one).</summary>
     public MachinePromptChoice[]? Prompts { get; init; }
 

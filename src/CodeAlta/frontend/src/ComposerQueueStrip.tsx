@@ -12,10 +12,11 @@ type Owner = ReturnType<typeof createComposerQueue>;
  * The prompts waiting above the composer, one compact row each: steering for the running turn first, then
  * the queue in the order it will be sent.
  */
-export function ComposerQueueStrip({ owner, epoch, sessionId, disabled, running, retry, withdraw, commandTarget = false }: {
+export function ComposerQueueStrip({ owner, epoch, sessionId, disabled, running, steerFiles = false, retry, withdraw, commandTarget = false }: {
   owner: Owner; epoch: string; sessionId: string; disabled: boolean;
   /** A turn is running: a queued prompt can be sent to it as steering. */
   running: boolean;
+  steerFiles?: boolean;
   retry: (item: ComposerQueueItem) => void;
   /** Takes a sent steering prompt back from the run. */
   withdraw: (item: ComposerQueueItem) => void;
@@ -50,15 +51,15 @@ export function ComposerQueueStrip({ owner, epoch, sessionId, disabled, running,
         title={`${t("Remove every queued prompt")} (F10)`} onClick={() => owner.clear(epoch, sessionId)}>{t("Clear queue")}</Button>}
     </header>
     <ol className="composer-queue-list">
-      {items.map(item => <QueueRow key={item.id} item={item} owner={owner} disabled={disabled} running={running} retry={retry} withdraw={withdraw}
+      {items.map(item => <QueueRow key={item.id} item={item} owner={owner} disabled={disabled} running={running} steerFiles={steerFiles} retry={retry} withdraw={withdraw}
         position={item.kind === "Queue" ? ++position : 0} edit={() => setEditing(item.id)} />)}
     </ol>
     {edited && !disabled && <ExpandedPromptEditor text={edited.text} onChange={text => owner.edit(edited, text)} onClose={() => setEditing(null)} />}
   </section>;
 }
 
-function QueueRow({ item, owner, disabled, running, retry, withdraw, position, edit }: {
-  item: ComposerQueueItem; owner: Owner; disabled: boolean; running: boolean; position: number;
+function QueueRow({ item, owner, disabled, running, steerFiles, retry, withdraw, position, edit }: {
+  item: ComposerQueueItem; owner: Owner; disabled: boolean; running: boolean; steerFiles: boolean; position: number;
   retry: (item: ComposerQueueItem) => void; withdraw: (item: ComposerQueueItem) => void; edit: () => void;
 }) {
   const { t } = useShellLanguage();
@@ -99,9 +100,9 @@ function QueueRow({ item, owner, disabled, running, retry, withdraw, position, e
       {!steer && <Button size="small" variant="minimal" icon={<AppIcon name="edit" size={14} />} aria-label={t("Edit queued prompt")}
         title={t("Edit queued prompt")} disabled={!editable} onClick={edit} />}
       {!steer && <Button size="small" variant="minimal" icon={<AppIcon name="steer" size={14} />} aria-label={t("Steer now")}
-        title={t(images > 0 ? "Prompts with images wait for the next turn; steering accepts text only"
+        title={t(images > 0 && !steerFiles ? "Prompts with images wait for the next turn; steering accepts text only"
           : running ? "Send now to the running turn as steering" : "Steering needs a running turn")}
-        disabled={!editable || item.state !== "waiting" || !running || images > 0 || !item.text.trim()} onClick={() => owner.steerNow(item)} />}
+        disabled={!editable || item.state !== "waiting" || !running || images > 0 && !steerFiles || !item.text.trim()} onClick={() => owner.steerNow(item, steerFiles)} />}
       {(item.state === "uncertain" || item.state === "failed") && <Button size="small" variant="minimal" icon={<AppIcon name="refresh" size={14} />}
         aria-label={t("Try again")} title={t("Try again")} disabled={disabled} onClick={() => retry(item)} />}
       <Button size="small" variant="minimal" className="composer-queue-delete" icon={<AppIcon name="trash" size={14} />}

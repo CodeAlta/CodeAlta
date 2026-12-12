@@ -114,8 +114,21 @@ public static class PromptAttachmentInput
     /// Whether an attached file is converted to Markdown when it is sent: an office document for every model, a PDF for a
     /// model that does not declare PDF input.
     /// </summary>
-    internal static bool NeedsConversion(string mediaType, AgentModelInfo? model)
+    public static bool NeedsConversion(string mediaType, AgentModelInfo? model)
         => AgentAttachedFiles.IsDocument(mediaType) || mediaType == AgentPdfInputs.MediaType && !AgentPdfInputs.AcceptsPdf(model);
+
+    /// <summary>Validates an uploaded attachment and saves a session-owned copy with its detected media type.</summary>
+    /// <exception cref="ArgumentException">The attachment or session is invalid.</exception>
+    /// <exception cref="IOException">The copy could not be saved.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access was denied.</exception>
+    /// <exception cref="OperationCanceledException">The save was canceled.</exception>
+    public static async Task<PromptImageAttachmentReference> SaveCopyAsync(SessionViewDescriptor session, CatalogOptions catalog,
+        OwnedPromptImage attachment, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(attachment);
+        var copy = CreateAttachment(Guid.NewGuid().ToString("N"), attachment);
+        return (await new PromptImageAttachmentStore(catalog).SaveAsync(session, [copy], cancellationToken).ConfigureAwait(false))[0];
+    }
 
     private static PromptImageAttachment CreateAttachment(string id, OwnedPromptImage attachment)
     {
@@ -128,7 +141,12 @@ public static class PromptAttachmentInput
         return new PromptImageAttachment(id, attachment.Title, bytes, mediaType, "." + extension);
     }
 
-    private static async Task<IReadOnlyList<OwnedPromptImage>> ReadAsync(string path, CancellationToken cancellationToken)
+    /// <summary>Reads the composer's JSON array for a local save or a transfer to the session's machine.</summary>
+    /// <exception cref="ArgumentException">The file is missing, too large or malformed.</exception>
+    /// <exception cref="IOException">The file could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access was denied.</exception>
+    /// <exception cref="OperationCanceledException">The read was canceled.</exception>
+    public static async Task<IReadOnlyList<OwnedPromptImage>> ReadAsync(string path, CancellationToken cancellationToken)
     {
         FileInfo info;
         try { info = new FileInfo(path); }

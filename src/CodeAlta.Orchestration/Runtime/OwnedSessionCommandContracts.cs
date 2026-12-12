@@ -104,6 +104,12 @@ public sealed record OwnedAbortRequest(string ClientRequestId, Guid TargetOperat
 public sealed record OwnedTextSteerRequest(string ClientRequestId, string SessionId, Guid ExpectedRuntimeInstanceId,
     long ExpectedAttachmentGeneration, string ExpectedRunId, string Text)
 {
+    /// <summary>Gets session-owned copies to deliver to this run.</summary>
+    public IReadOnlyList<AgentInputItem>? Attachments { get; init; }
+
+    /// <summary>Gets encoded copies for a steer forwarded to a remote host.</summary>
+    public IReadOnlyList<OwnedPromptImage>? Images { get; init; }
+
     /// <summary>Gets whether each skill the text names as <c>/name</c> is given to the model, as for <see cref="OwnedTextSendRequest.Skills"/>.</summary>
     public bool Skills { get; init; }
 }

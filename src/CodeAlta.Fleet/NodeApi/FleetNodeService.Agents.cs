@@ -334,11 +334,12 @@ public sealed partial class FleetNodeService
     // A prompt of an agent: signed for this session and this text, in a space the policy allows, never a change of model
     // or mode, and held for a person when the session bypasses permissions and no agent of the same parent started it.
     private async Task<string> AgentPromptAsync(FleetNodeCall call, FleetSignedAgentRequest? signed, string kind, string sessionId, string text,
-        FleetModelSelection? selection, CancellationToken cancellationToken)
+        FleetModelSelection? selection, IReadOnlyList<string>? attachments, CancellationToken cancellationToken)
     {
         var request = VerifyAgent(call, signed, kind);
-        if (!string.Equals(request.SessionId, sessionId, StringComparison.OrdinalIgnoreCase) || request.TextHash != FleetAgentRequestDocuments.HashText(text))
-            throw new FleetException(FleetNodeErrorCodes.AgentRequestInvalid, null, "The session or the text is not the one the agent request signs.");
+        if (!string.Equals(request.SessionId, sessionId, StringComparison.OrdinalIgnoreCase) || request.TextHash != FleetAgentRequestDocuments.HashText(text)
+            || !(request.AttachmentIds ?? []).SequenceEqual(attachments ?? []))
+            throw new FleetException(FleetNodeErrorCodes.AgentRequestInvalid, null, "The session, text or attachments do not match the signed agent request.");
         if (selection is not null)
             throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null, "An agent of another machine does not change the model or the mode of a session.");
         RequireAgentSpace(request.SpaceId);

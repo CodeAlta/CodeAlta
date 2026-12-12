@@ -76,6 +76,16 @@ internal sealed class FleetRetryReceipts
         Load();
     }
 
+    // An upload's receipt is also its reference. Only the node looks it up, under the authenticated caller's key.
+    internal T? FindResult<T>(string key, JsonTypeInfo<T> type) where T : class
+    {
+        lock (_gate)
+        {
+            Prune(_time.GetUtcNow());
+            return _receipts.TryGetValue(Digest(key), out var receipt) && receipt.Result is { } result ? TryRead(result, type) : null;
+        }
+    }
+
     /// <summary>Runs a side effect once for its key.</summary>
     /// <typeparam name="T">The result.</typeparam>
     /// <param name="key">The key, namespaced by the method and the device.</param>

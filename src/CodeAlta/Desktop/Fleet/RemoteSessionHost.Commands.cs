@@ -72,8 +72,9 @@ internal sealed partial class RemoteSessionHost
         ArgumentNullException.ThrowIfNull(request);
         return Admit(request.ClientRequestId, OwnedSessionCommandKind.Steer, request.SessionId, null, async (client, operation) =>
         {
+            var ids = await FleetPromptAttachments.UploadAsync(client, request.SessionId, request.Images, request.ClientRequestId, null, cancellationToken).ConfigureAwait(false);
             var result = await client.SteerAsync(new FleetSteerParams(request.SessionId, request.Text, request.ExpectedRuntimeInstanceId,
-                request.ExpectedAttachmentGeneration, request.ExpectedRunId), request.ClientRequestId).ConfigureAwait(false);
+                request.ExpectedAttachmentGeneration, request.ExpectedRunId) { AttachmentIds = ids }, request.ClientRequestId).ConfigureAwait(false);
             operation.TrySetResult(result.OperationId);
             return ToResult(result);
         });
@@ -155,16 +156,17 @@ internal sealed partial class RemoteSessionHost
 
     private async Task<OwnedSessionCommandResult> SendAsync(FleetNodeClient client, OwnedTextSendRequest request, TaskCompletionSource<Guid?> operation)
     {
-        // Pictures and attached files are on this machine: the node is not given them, and the send says so.
-        if (request.Images is { Count: > 0 } || request.Attachments is { Count: > 0 })
+        // Host path references are never an instruction to read a file for another machine.
+        if (request.Attachments is { Count: > 0 })
             return new OwnedSessionCommandResult(OwnedSessionCommandOutcome.Failed, null, "attachments_unsupported");
+        var ids = await FleetPromptAttachments.UploadAsync(client, request.SessionId, request.Images, request.ClientRequestId, null, CancellationToken.None).ConfigureAwait(false);
         // The model of a remote session is the one its machine gives it: the selection of the composer here names the
         // choices this host offered (SelectionChoices), which are the session's own, so nothing is changed on the node.
-        var result = await client.SendAsync(request.SessionId, request.Text, null, request.ClientRequestId).ConfigureAwait(false);
+        var result = await client.SendAsync(new FleetSendParams(request.SessionId, request.Text) { AttachmentIds = ids }, request.ClientRequestId).ConfigureAwait(false);
         if (result.Status == "busy")
         {
             // The session works: the prompt waits on the node for the end of the turn, as a send does here.
-            await client.QueueAsync(request.SessionId, request.Text, "queue-" + request.ClientRequestId).ConfigureAwait(false);
+            await client.QueueAsync(new FleetQueueParams(request.SessionId, request.Text) { AttachmentIds = ids }, "queue-" + request.ClientRequestId).ConfigureAwait(false);
             return new OwnedSessionCommandResult(OwnedSessionCommandOutcome.Completed, null, "queued");
         }
 
@@ -205,12 +207,13 @@ internal sealed partial class RemoteSessionHost
         var provider = session.ProviderKey ?? "default";
         var described = listing.Info?.Providers.FirstOrDefault(value => string.Equals(value.Key, provider, StringComparison.Ordinal))
             ?? (session.ProviderKey is null ? listing.Info?.Providers.FirstOrDefault(static value => value.IsDefault) : null);
-        var model = session.ModelId is { Length: > 0 } id
-            ? new OwnedModelChoice(id, described?.Models.FirstOrDefault(value => string.Equals(value.Id, id, StringComparison.Ordinal))?.Name ?? id, [])
-            : null;
+        var modelId = session.ModelId ?? described?.DefaultModelId;
+        var info = described?.Models.FirstOrDefault(value => value.Id == modelId);
+        var model = modelId is { Length: > 0 } id ? new OwnedModelChoice(id, info?.Name ?? id, []) { ImageInput = info?.ImageInput } : null;
         return new OwnedSelectionChoices(new OwnedSessionSelection(provider, "default", model?.Id, null), [new OwnedPromptChoice("default", "Default")],
             model is null ? [] : [model])
         {
+            RemoteAttachments = listing.Info?.Features.Contains(FleetUploadParams.Feature) == true,
             HostProviderName = described?.Name ?? (session.ProviderKey is null ? null : provider),
         };
     }

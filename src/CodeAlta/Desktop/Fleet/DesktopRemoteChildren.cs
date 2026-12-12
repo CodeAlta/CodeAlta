@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeAlta.Core.IO;
+using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
 using CodeAlta.Orchestration.Hosting;
@@ -286,13 +287,15 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
                     return new("refused", "not_running", $"The session '{request.SessionId}' on {name} has no turn at work to steer.", name);
             }
 
+            var ids = await FleetPromptAttachments.UploadAsync(client, request.SessionId, request.Attachments, Guid.NewGuid().ToString("N"),
+                new FleetAgentReadScope(request.SpaceId, FleetSandboxFloors.ToWire(request.Floor)), cancellationToken).ConfigureAwait(false);
             // The kind is signed: a send the machine finds busy is queued with a request of its own.
             FleetSignedAgentRequest Signed(string signedKind) => _fleet.SignAgentRequest(new FleetAgentRequest(FleetAgentRequest.CurrentVersion, signedKind, host.MachineId!, "", "",
                 _time.GetUtcNow(), "", request.SenderSessionId, _machineName, request.SpaceId, request.SessionId, null, FleetAgentRequestDocuments.HashText(request.Text), null,
-                FleetSandboxFloors.ToWire(request.Floor)));
+                FleetSandboxFloors.ToWire(request.Floor)) { AttachmentIds = ids });
             async Task<RemoteMessageResult> QueueAsync()
             {
-                var queued = await client.QueueAsync(new FleetQueueParams(request.SessionId, request.Text) { Agent = Signed(FleetAgentRequestKinds.Queue) }, Guid.NewGuid().ToString("N"),
+                var queued = await client.QueueAsync(new FleetQueueParams(request.SessionId, request.Text) { Agent = Signed(FleetAgentRequestKinds.Queue), AttachmentIds = ids }, Guid.NewGuid().ToString("N"),
                     cancellationToken).ConfigureAwait(false);
                 return new("queued", null, null, name) { QueueItemId = queued.QueueItemId };
             }
@@ -305,11 +308,11 @@ internal sealed class DesktopRemoteChildren : IRemoteChildSessions, IAsyncDispos
                     // The machine holds the steer under its retry key, namespaced by this device: `session.unsteer` takes it back by it.
                     var key = Guid.NewGuid().ToString("N");
                     var steered = await client.SteerAsync(new FleetSteerParams(request.SessionId, request.Text, state!.RuntimeInstanceId, state.AttachmentGeneration!.Value,
-                        state.ActiveRunId!) { Agent = Signed(kind) }, key, cancellationToken).ConfigureAwait(false);
+                        state.ActiveRunId!) { Agent = Signed(kind), AttachmentIds = ids }, key, cancellationToken).ConfigureAwait(false);
                     var admitted = Admission(steered, name, "steered");
                     return admitted.Status == "steered" ? admitted with { WithdrawalId = $"fleet:{_fleet.DeviceId}:{key}" } : admitted;
                 default:
-                    var sent = await client.SendAsync(new FleetSendParams(request.SessionId, request.Text) { Agent = Signed(kind) }, Guid.NewGuid().ToString("N"),
+                    var sent = await client.SendAsync(new FleetSendParams(request.SessionId, request.Text) { Agent = Signed(kind), AttachmentIds = ids }, Guid.NewGuid().ToString("N"),
                         cancellationToken).ConfigureAwait(false);
                     // A turn that started after the state was read: the prompt waits for it, as the sender asked.
                     if (sent.Status == "busy" && request.QueueIfBusy) return await QueueAsync().ConfigureAwait(false);

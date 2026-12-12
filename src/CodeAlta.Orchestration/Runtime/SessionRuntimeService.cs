@@ -3712,7 +3712,8 @@ public sealed partial class SessionRuntimeService : IAsyncDisposable
             }, CancellationToken.None).ConfigureAwait(false);
             var lifetime = new RuntimeCommandLifetime(new { Runtime = this, Use = handleUse });
             var expectedRun = new AgentRunId(request.ExpectedRunId);
-            var input = notes.Count == 0 ? AgentInput.Text(request.Text) : new AgentInput([.. notes, new AgentInputItem.Text(request.Text)]);
+            var input = notes.Count == 0 && request.Attachments is not { Count: > 0 } ? AgentInput.Text(request.Text)
+                : new AgentInput([.. notes, new AgentInputItem.Text(request.Text), .. request.Attachments ?? []]);
             var returnedRun = await lifetime.RunAsync(token => SteerCapturedAsync(handle, new AgentSteerOptions
             {
                 Input = input with { ClientRequestId = request.ClientRequestId },

@@ -80,6 +80,7 @@ public sealed class MachineNewSessionTests
         var choices = await service.NewSessionChoicesAsync(new MachineNewSessionChoicesRequest(epoch, machine.DeviceId, "local-sample"), token);
         Assert.AreEqual("ok", choices.Status, choices.Message);
         Assert.AreEqual("test-node", choices.MachineName);
+        Assert.IsTrue(choices.Attachments);
         Assert.AreEqual("github.com/codealta/sample", choices.Projects.Single(project => project.Id == nodeProject.Id).RepositoryKey);
         Assert.IsNull(choices.Projects.Single(project => project.Id == other.Id).RepositoryKey, "A folder of no repository has no key.");
         Assert.AreEqual(nodeProject.Id, choices.SuggestedProjectId, "The project of the machine in the same repository as the one here is suggested.");
@@ -108,6 +109,15 @@ public sealed class MachineNewSessionTests
         var again = await service.NewSessionAsync(new MachineNewSessionRequest(epoch, machine.DeviceId, "new-1", nodeProject.Id, "Hello from the desktop",
             "scripted", ScriptedFleetProvider.Model), token);
         Assert.AreEqual(created.SessionId, again.SessionId, "A retry of the same creation is the same session.");
+
+        var attached = await service.NewSessionAsync(new MachineNewSessionRequest(epoch, machine.DeviceId, "with-file", null, "",
+            "scripted", ScriptedFleetProvider.Model) { Images = [new SessionPromptImage("note.txt", "text/plain", "aGk=")] }, token);
+        Assert.AreEqual("ok", attached.Status, attached.Message);
+        var refused = await service.NewSessionAsync(new MachineNewSessionRequest(epoch, machine.DeviceId, "bad-file", null, "Check",
+            "scripted", ScriptedFleetProvider.Model) { Images = [new SessionPromptImage("note.png", "image/png", "aGk=")] }, token);
+        Assert.IsNotNull(refused.SessionId, "The session exists even though its first prompt was refused.");
+        Assert.AreNotEqual("ok", refused.Status);
+        StringAssert.Contains(refused.Message!, "PNG");
 
         // The Explorer: the session goes under the project here of the same repository, whatever its name and folder.
         var local = new WorkspaceSnapshot(true, [new WorkspaceProject("local-sample", "my-copy", localCheckout, false), new WorkspaceProject("p-notes", "notes", "/elsewhere", false)],
@@ -319,6 +329,7 @@ public sealed class MachineNewSessionTests
         CollectionAssert.AreEqual(new[] { "workspace" }, choices.SandboxProfiles);
         // An older machine says none of them: the page then leaves them to this computer, or out.
         var older = MachinesService.Choices(info with { AgentPrompts = null, SandboxProfiles = null, Providers = [new FleetProviderInfo("codex", "Codex", true, "gpt", [new FleetModelInfo("gpt", "GPT")])] }, null);
+        Assert.IsFalse(older.Attachments);
         Assert.IsNull(older.Prompts);
         Assert.IsNull(older.SandboxProfiles);
         Assert.IsNull(older.Providers.Single().PermissionModes);

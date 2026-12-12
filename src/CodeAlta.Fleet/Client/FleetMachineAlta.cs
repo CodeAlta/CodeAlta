@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using CodeAlta.Fleet.NodeApi;
 using CodeAlta.Fleet.Protocol;
+using CodeAlta.Orchestration.Runtime;
 using CodeAlta.Plugins.Abstractions;
 
 namespace CodeAlta.Fleet.Client;
@@ -16,7 +17,7 @@ namespace CodeAlta.Fleet.Client;
 /// line on another machine.
 /// </summary>
 /// <remarks>
-/// A command that names files of this computer (<c>--attachments</c>) is refused: the node API carries none. A failure of the
+/// The file named by <c>--attachments</c> is read here; only the attachments travel. A failure of the
 /// channel is an error of the command, never an exception: the caller shows it as it shows an error of <c>alta</c>.
 /// </remarks>
 public sealed class FleetMachineAlta : IPluginAltaService
@@ -118,26 +119,38 @@ public sealed class FleetMachineAlta : IPluginAltaService
         CancellationToken cancellationToken)
     {
         if (!TryOptions(rest, PromptOptions, out var options)) return Failed(Unsupported, "The prompt has an option that does not go to another machine.");
-        if (options.ContainsKey("attachments")) return Failed(Unsupported, $"Files and photos do not go to a session of {_name} yet: send the text alone.");
         var text = stdin ?? "";
-        if (string.IsNullOrWhiteSpace(text)) return Failed("usage.missingPrompt", "A prompt is needed.");
         var retryKey = requestId ?? Guid.NewGuid().ToString("N");
+        IReadOnlyList<string>? ids = null;
+        if (options.TryGetValue("attachments", out var path))
+        {
+            try
+            {
+                var files = await PromptAttachmentInput.ReadAsync(path, cancellationToken).ConfigureAwait(false);
+                ids = await FleetPromptAttachments.UploadAsync(client, sessionId, files, retryKey, null, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
+            {
+                return Failed("usage.invalidAttachments", "The attachments could not be read.");
+            }
+        }
+        if (string.IsNullOrWhiteSpace(text) && ids is null) return Failed("usage.missingPrompt", "A prompt is needed.");
         if (mode == "steer")
         {
             var state = await client.GetSessionStateAsync(sessionId, cancellationToken).ConfigureAwait(false);
             if (state.ActiveRunId is not { } runId || state.AttachmentGeneration is not { } generation) return Failed("session.idle", "No turn of the session runs: send the prompt instead.");
-            return Command(await client.SteerAsync(new FleetSteerParams(sessionId, text, state.RuntimeInstanceId, generation, runId), retryKey, CancellationToken.None).ConfigureAwait(false),
+            return Command(await client.SteerAsync(new FleetSteerParams(sessionId, text, state.RuntimeInstanceId, generation, runId) { AttachmentIds = ids }, retryKey, CancellationToken.None).ConfigureAwait(false),
                 sessionId, "alta.session.steered");
         }
 
         var selection = options.ContainsKey("model") || options.ContainsKey("reasoning") || options.ContainsKey("prompt-id") || options.ContainsKey("permission-mode")
             ? new FleetModelSelection(null, options.GetValueOrDefault("model"), options.GetValueOrDefault("prompt-id"), options.GetValueOrDefault("reasoning"))
                 { PermissionMode = options.GetValueOrDefault("permission-mode") } : null;
-        if (mode == "queue") return Queued(await client.QueueAsync(new FleetQueueParams(sessionId, text) { Selection = selection }, retryKey, CancellationToken.None).ConfigureAwait(false), sessionId);
-        var sent = await client.SendAsync(new FleetSendParams(sessionId, text, selection), retryKey, CancellationToken.None).ConfigureAwait(false);
+        if (mode == "queue") return Queued(await client.QueueAsync(new FleetQueueParams(sessionId, text) { Selection = selection, AttachmentIds = ids }, retryKey, CancellationToken.None).ConfigureAwait(false), sessionId);
+        var sent = await client.SendAsync(new FleetSendParams(sessionId, text, selection) { AttachmentIds = ids }, retryKey, CancellationToken.None).ConfigureAwait(false);
         // A send to a session that works is queued when the caller said so, as alta does here: never steered into a turn it did not see.
         if (sent.Status == "busy" && options.ContainsKey("queue-if-busy"))
-            return Queued(await client.QueueAsync(new FleetQueueParams(sessionId, text) { Selection = selection }, retryKey + ":queue", CancellationToken.None).ConfigureAwait(false), sessionId);
+            return Queued(await client.QueueAsync(new FleetQueueParams(sessionId, text) { Selection = selection, AttachmentIds = ids }, retryKey + ":queue", CancellationToken.None).ConfigureAwait(false), sessionId);
         return Command(sent, sessionId, "alta.session.submitted");
     }
 

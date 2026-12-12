@@ -56,22 +56,23 @@ public sealed partial class OwnedSessionCommandService
         return Submitted(processed.Result, request.Text, attachments, images);
     }
 
-    // A prompt the user steers into the running turn goes through the same hooks as one they send. It has no attachments,
-    // and the prompt parts of a hook are dropped: the instructions of a turn that runs do not change.
+    // A prompt the user steers into the running turn goes through the same hooks as one they send. The prompt parts of a hook are dropped: the instructions of a turn that runs do not change.
     private async Task<SubmittedPrompt> SubmitSteeringPromptAsync(SteerOperation operation)
     {
         var request = operation.Request;
-        if (Plugins is null) return new(request.Text, null, null, []);
+        if (Plugins is null) return new(request.Text, request.Attachments, null, []);
         var token = operation.Execution.Token;
         var session = await _runtime.ResolveOwnedSessionAsync(request.SessionId, token).ConfigureAwait(false);
         // A session that is no longer owned is refused by the steering itself.
         if (session is null || !string.Equals(session.SessionId, request.SessionId, StringComparison.OrdinalIgnoreCase))
-            return new(request.Text, null, null, []);
+            return new(request.Text, request.Attachments, null, []);
         var project = string.IsNullOrWhiteSpace(session.ProjectRef) ? null
             : await _projects.GetByIdAsync(session.ProjectRef, token).ConfigureAwait(false);
         var spaceId = (await _runtime.ResolveSpaceAsync(session.SpaceId, project, token).ConfigureAwait(false)).Id;
-        var processed = await Plugins.ProcessSteeringPromptAsync(session, request.Text, spaceId, token).ConfigureAwait(false);
-        return Submitted(processed.Result, request.Text, [], []);
+        var attachments = request.Attachments ?? [];
+        var given = attachments.Select(static (item, index) => Describe(item, "attachment-" + (index + 1))).ToArray();
+        var processed = await Plugins.ProcessSteeringPromptAsync(session, request.Text, given, spaceId, token).ConfigureAwait(false);
+        return Submitted(processed.Result, request.Text, attachments, []);
     }
 
     private static SubmittedPrompt Submitted(PluginPromptResult result, string typed, IReadOnlyList<AgentInputItem> attachments,

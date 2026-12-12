@@ -10,6 +10,14 @@ const observation: SessionRuntimeStateResponse = {
   entry: { attachmentGeneration: "9223372036854775807", activeRunId: "run", isTerminated: false, isRetiring: false,
     backgroundTasks: [], queueDrainInProgress: false, providerId: "fake", providerKey: "fake", modelId: null, reasoningEffort: null, agentPromptId: null, pendingAgentPromptId: null, activity: null },
 };
+test("a remote steer captures the files with its exact run", () => {
+  const file = { title: "notes.txt", mediaType: "text/plain", base64: "aGk=" };
+  const captured = captureSteering("epoch", "session", observation, "read", "key", [file])!;
+  assert.deepEqual(captured.images, [file]);
+  assert.equal(captured.expectedRunId, "run");
+  assert.ok(Object.isFrozen(captured.images));
+});
+
 const signal = new AbortController().signal;
 function request(key = "key") { return captureSteering("epoch", "session", observation, "  exact\ntext  ", key)!; }
 function page(kind = "Steer", key = "key"): SessionReceiptPage {

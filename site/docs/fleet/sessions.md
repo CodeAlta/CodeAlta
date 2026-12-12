@@ -22,7 +22,9 @@ Open one: its tab is the tab of any session. You read its timeline as it works, 
 
 A session of a machine that asks a question, or waits for you to allow a command or a change, is marked as waiting within a few seconds: its row in the Explorer, **wait for you** on the Fleet canvas, and the mark of the **Fleet** button of the title bar.
 
-What works on the files of a project (the code editor, Changes, terminals, worktrees) is not offered for a session of another machine: its folder is on that machine. Renaming, forking, archiving and deleting it are not offered either. Pictures and files attached to a prompt are not sent to another machine.
+What works on the files of a project (the code editor, Changes, terminals, worktrees) is not offered for a session of another machine: its folder is on that machine. Renaming, forking, archiving and deleting it are not offered either.
+
+Paste, drop or attach pictures and files as you would in a local session. CodeAlta copies them to the session on the other machine (up to 64 attachments and 16 MB in all per prompt). Images need a model that reads them. If the machine does not offer attachments, update CodeAlta there or send the text alone. An agent can send the same attachments with `alta session send --attachments` unless its sandbox prevents it from reading the file.
 
 While a machine is offline, its sessions stay listed with what was last known of them, and CodeAlta connects again by itself.
 

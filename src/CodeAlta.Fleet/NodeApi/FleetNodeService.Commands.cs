@@ -297,53 +297,49 @@ public sealed partial class FleetNodeService
     // reply returns the first receipt and never sends twice.
     private async Task<FleetCommandResult> SendAsync(FleetNodeCall call, FleetSendParams parameters, CancellationToken cancellationToken)
     {
-        if (parameters.Agent is null) return await SendPersonAsync(RetryKey(call), parameters, isolate: false, cancellationToken).ConfigureAwait(false);
+        if (parameters.Agent is null) return await SendPersonAsync(call.Caller.DeviceId, RetryKey(call), parameters, isolate: false, cancellationToken).ConfigureAwait(false);
         RequireWork();
         RequireNotHalted();
         var retryKey = RetryKey(call);
-        RequirePrompt(parameters.Text);
+        RequirePrompt(parameters.Text, parameters.AttachmentIds);
         var session = await RequireWorktreeAsync(await RequireSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
         RequirePolicySelection(session, parameters.Selection);
         var text = parameters.Text;
         // An agent's prompt is checked and attributed once: a retry of the same key gets the first receipt.
-        if (parameters.Agent is not null)
+        return await Once(call, FleetNodeJsonContext.Default.FleetCommandResult, async () =>
         {
-            return await Once(call, FleetNodeJsonContext.Default.FleetCommandResult, async () =>
-            {
-                var attributed = await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Send, session.SessionId, text, parameters.Selection,
-                    CancellationToken.None).ConfigureAwait(false);
-                Work.Record(session.SessionId, session.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
-                // Budgets first, then a seat of the machine, as any work of another machine: it may wait for its turn.
-                return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, attributed, null, null), "agent").ConfigureAwait(false);
-            }).ConfigureAwait(false);
-        }
-
-        throw new InvalidOperationException("The signed agent prompt was not admitted.");
+            var attributed = await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Send, session.SessionId, text, parameters.Selection,
+                parameters.AttachmentIds, CancellationToken.None).ConfigureAwait(false);
+            var files = await AttachmentsAsync(call.Caller.DeviceId, session, parameters.AttachmentIds, null, CancellationToken.None).ConfigureAwait(false);
+            Work.Record(session.SessionId, session.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
+            // Budgets first, then a seat of the machine, as any work of another machine: it may wait for its turn.
+            return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, attributed, null, null) with { Attachments = files }, "agent").ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
     private async Task<FleetQueueResult> QueueAsync(FleetNodeCall call, FleetQueueParams parameters, CancellationToken cancellationToken)
     {
         if (parameters.Agent is null)
-            return await Once(call, FleetNodeJsonContext.Default.FleetQueueResult, () => QueuePersonAsync(parameters, isolate: false)).ConfigureAwait(false);
+            return await Once(call, FleetNodeJsonContext.Default.FleetQueueResult, () => QueuePersonAsync(call.Caller.DeviceId, parameters, isolate: false)).ConfigureAwait(false);
         RequireWork();
         RequireNotHalted();
-        RequirePrompt(parameters.Text);
+        RequirePrompt(parameters.Text, parameters.AttachmentIds);
         _ = await RequireRemoteSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false);
         return await Once(call, FleetNodeJsonContext.Default.FleetQueueResult, async () =>
         {
             var session = await RequireWorktreeAsync(await RequireSessionAsync(parameters.SessionId, CancellationToken.None).ConfigureAwait(false)).ConfigureAwait(false);
-            var text = parameters.Agent is null ? parameters.Text
-                : await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Queue, session.SessionId, parameters.Text, null, CancellationToken.None)
-                    .ConfigureAwait(false);
+            var text = await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Queue, session.SessionId, parameters.Text,
+                parameters.Selection, parameters.AttachmentIds, CancellationToken.None).ConfigureAwait(false);
+            var files = await AttachmentsAsync(call.Caller.DeviceId, session, parameters.AttachmentIds, null, CancellationToken.None).ConfigureAwait(false);
             Work.Record(session.SessionId, session.SpaceId, "agent", _options.TimeProvider.GetUtcNow());
-            var item = await _host.RuntimeService.QueuePromptAsync(session, text, "queue", null, CancellationToken.None).ConfigureAwait(false);
+            var item = await _host.RuntimeService.QueuePromptAsync(session, text, "queue", null, [.. files.Select(static file => file.Input())], CancellationToken.None).ConfigureAwait(false);
             return new FleetQueueResult("queued", item.QueueItemId);
         }).ConfigureAwait(false);
     }
 
     private async Task<FleetCommandResult> SteerAsync(FleetNodeCall call, FleetSteerParams parameters, CancellationToken cancellationToken)
     {
-        if (parameters.Agent is null) return await SteerPersonAsync(RetryKey(call), parameters, cancellationToken).ConfigureAwait(false);
+        if (parameters.Agent is null) return await SteerPersonAsync(call.Caller.DeviceId, RetryKey(call), parameters, cancellationToken).ConfigureAwait(false);
         RequireWork();
         RequireNotHalted();
         var retryKey = RetryKey(call);
@@ -351,19 +347,12 @@ public sealed partial class FleetNodeService
         var sessionId = await RequireRemoteSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false);
         if (parameters.RuntimeInstanceId == Guid.Empty || parameters.AttachmentGeneration <= 0 || string.IsNullOrWhiteSpace(parameters.RunId))
             throw new FleetException(FleetErrorCodes.InvalidParams, null, "Steering is bound to the runtime, attachment and run of sessions.state.");
-        if (parameters.Agent is not null)
+        return await Once(call, FleetNodeJsonContext.Default.FleetCommandResult, async () =>
         {
-            return await Once(call, FleetNodeJsonContext.Default.FleetCommandResult, async () =>
-            {
-                var attributed = await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Steer, sessionId, parameters.Text, null,
-                    CancellationToken.None).ConfigureAwait(false);
-                return Admit(_host.Commands.AdmitSteer(new OwnedTextSteerRequest(retryKey, sessionId, parameters.RuntimeInstanceId,
-                    parameters.AttachmentGeneration, parameters.RunId, attributed), CancellationToken.None));
-            }).ConfigureAwait(false);
-        }
-
-        return Admit(_host.Commands.AdmitSteer(new OwnedTextSteerRequest(retryKey, sessionId, parameters.RuntimeInstanceId,
-            parameters.AttachmentGeneration, parameters.RunId, parameters.Text), cancellationToken));
+            var attributed = await AgentPromptAsync(call, parameters.Agent, Protocol.FleetAgentRequestKinds.Steer, sessionId, parameters.Text, null,
+                parameters.AttachmentIds, CancellationToken.None).ConfigureAwait(false);
+            return await AdmitSteerAsync(call.Caller.DeviceId, retryKey, sessionId, parameters, attributed, CancellationToken.None).ConfigureAwait(false);
+        }).ConfigureAwait(false);
     }
 
     private async Task<FleetCommandResult> AbortAsync(FleetNodeCall call, FleetAbortParams parameters, CancellationToken cancellationToken)
@@ -393,32 +382,35 @@ public sealed partial class FleetNodeService
     }
 
     // The same work admission for the node API and the page the personal node serves.
-    private async Task<FleetCommandResult> SendPersonAsync(string retryKey, FleetSendParams parameters, bool isolate, CancellationToken cancellationToken)
+    private async Task<FleetCommandResult> SendPersonAsync(string device, string retryKey, FleetSendParams parameters, bool isolate, CancellationToken cancellationToken)
     {
         RequireWork();
         RequireNotHalted();
-        RequirePrompt(parameters.Text);
+        RequirePrompt(parameters.Text, parameters.AttachmentIds);
         var session = await RequireWorktreeAsync(await RequireSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false), isolate).ConfigureAwait(false);
         RequirePolicySelection(session, parameters.Selection);
         var selection = await CheckedSelectionAsync(session, parameters.Selection, cancellationToken).ConfigureAwait(false);
+        var files = await AttachmentsAsync(device, session, parameters.AttachmentIds, selection?.ModelId, cancellationToken).ConfigureAwait(false);
         Work.Record(session.SessionId, session.SpaceId, "remote", _options.TimeProvider.GetUtcNow());
-        return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, parameters.Text, null, selection)).ConfigureAwait(false);
+        return await WithinBudgetAsync(session, null, HeldSendOf(retryKey, session.SessionId, parameters.Text, null, selection) with { Attachments = files }).ConfigureAwait(false);
     }
 
-    private async Task<FleetQueueResult> QueuePersonAsync(FleetQueueParams parameters, bool isolate)
+    private async Task<FleetQueueResult> QueuePersonAsync(string device, FleetQueueParams parameters, bool isolate)
     {
         RequireWork();
         RequireNotHalted();
-        RequirePrompt(parameters.Text);
+        RequirePrompt(parameters.Text, parameters.AttachmentIds);
         var session = await RequireWorktreeAsync(await RequireSessionAsync(parameters.SessionId, CancellationToken.None).ConfigureAwait(false), isolate).ConfigureAwait(false);
         RequirePolicySelection(session, parameters.Selection);
-        await KeepSelectionAsync(session, await CheckedSelectionAsync(session, parameters.Selection, CancellationToken.None).ConfigureAwait(false)).ConfigureAwait(false);
+        var selection = await CheckedSelectionAsync(session, parameters.Selection, CancellationToken.None).ConfigureAwait(false);
+        var files = await AttachmentsAsync(device, session, parameters.AttachmentIds, selection?.ModelId, CancellationToken.None).ConfigureAwait(false);
+        await KeepSelectionAsync(session, selection).ConfigureAwait(false);
         Work.Record(session.SessionId, session.SpaceId, "remote", _options.TimeProvider.GetUtcNow());
-        var item = await _host.RuntimeService.QueuePromptAsync(session, parameters.Text, "queue", null, CancellationToken.None).ConfigureAwait(false);
+        var item = await _host.RuntimeService.QueuePromptAsync(session, parameters.Text, "queue", null, [.. files.Select(static file => file.Input())], CancellationToken.None).ConfigureAwait(false);
         return new FleetQueueResult("queued", item.QueueItemId);
     }
 
-    private async Task<FleetCommandResult> SteerPersonAsync(string retryKey, FleetSteerParams parameters, CancellationToken cancellationToken)
+    private async Task<FleetCommandResult> SteerPersonAsync(string device, string retryKey, FleetSteerParams parameters, CancellationToken cancellationToken)
     {
         RequireWork();
         RequireNotHalted();
@@ -426,8 +418,7 @@ public sealed partial class FleetNodeService
         var sessionId = await RequireRemoteSessionAsync(parameters.SessionId, cancellationToken).ConfigureAwait(false);
         if (parameters.RuntimeInstanceId == Guid.Empty || parameters.AttachmentGeneration <= 0 || string.IsNullOrWhiteSpace(parameters.RunId))
             throw new FleetException(FleetErrorCodes.InvalidParams, null, "Steering is bound to the runtime, attachment and run of sessions.state.");
-        return Admit(_host.Commands.AdmitSteer(new OwnedTextSteerRequest(retryKey, sessionId, parameters.RuntimeInstanceId,
-            parameters.AttachmentGeneration, parameters.RunId, parameters.Text), cancellationToken));
+        return await AdmitSteerAsync(device, retryKey, sessionId, parameters, parameters.Text, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<OwnedSessionSelection?> CheckedSelectionAsync(SessionViewDescriptor session, FleetModelSelection? requested, CancellationToken cancellationToken)
@@ -461,8 +452,22 @@ public sealed partial class FleetNodeService
         await _host.RuntimeService.PersistSessionLocalStateAsync(session).ConfigureAwait(false);
     }
 
-    private static void RequirePrompt(string? text)
+    private async Task<FleetCommandResult> AdmitSteerAsync(string device, string retryKey, string sessionId, FleetSteerParams parameters,
+        string text, CancellationToken token)
     {
+        var request = new OwnedTextSteerRequest(retryKey, sessionId, parameters.RuntimeInstanceId, parameters.AttachmentGeneration, parameters.RunId, text);
+        if (parameters.AttachmentIds is { Count: > 0 })
+        {
+            var session = await RequireSessionAsync(sessionId, token).ConfigureAwait(false);
+            var files = await AttachmentsAsync(device, session, parameters.AttachmentIds, null, token).ConfigureAwait(false);
+            request = request with { Attachments = [.. files.Select(static file => file.Input())] };
+        }
+        return Admit(_host.Commands.AdmitSteer(request, token));
+    }
+
+    private static void RequirePrompt(string? text, IReadOnlyList<string>? attachmentIds = null)
+    {
+        if (text == "" && attachmentIds is { Count: > 0 }) return;
         if (string.IsNullOrWhiteSpace(text) || text.Length > MaxPromptLength)
             throw new FleetException(FleetErrorCodes.InvalidParams, null, $"A prompt has 1 to {MaxPromptLength} characters.");
     }

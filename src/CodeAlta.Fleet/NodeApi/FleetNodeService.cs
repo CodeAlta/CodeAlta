@@ -490,6 +490,8 @@ public sealed partial class FleetNodeService : IAsyncDisposable
             FleetNodeJsonContext.Default.FleetEmpty, UnwatchAsync);
         On(caller, FleetNodeMethods.SessionsCreate, Access.Start, FleetNodeJsonContext.Default.FleetCreateSessionParams,
             FleetNodeJsonContext.Default.FleetCreateSessionResult, CreateSessionAsync);
+        On(caller, FleetNodeMethods.SessionsUpload, Access.Drive, FleetNodeJsonContext.Default.FleetUploadParams,
+            FleetNodeJsonContext.Default.FleetUploadResult, UploadAsync);
         On(caller, FleetNodeMethods.SessionsSend, Access.Drive, FleetNodeJsonContext.Default.FleetSendParams,
             FleetNodeJsonContext.Default.FleetCommandResult, SendAsync);
         On(caller, FleetNodeMethods.SessionsQueue, Access.Drive, FleetNodeJsonContext.Default.FleetQueueParams,

@@ -21,6 +21,12 @@ test("a phone set to queue first makes Queue the primary action, and Steer the s
   assert.deepEqual(composerView(true, true, false, true), composerView(true, true, false));
 });
 
+test("a remote steer takes the files when the machine offers attachments", () => {
+  const remote = composerView(true, true, true, false, true, true);
+  assert.equal(remote.submit, "steer");
+  assert.match(remote.hint, /into this turn with the files/);
+});
+
 test("files held go with Queue while a turn runs, and a steer of the text leaves them for later", () => {
   assert.deepEqual(composerView(false, false, true, false, true), composerView(false, true, true), "idle, files alone are sent");
   assert.deepEqual(composerView(true, false, true, false, true), { primary: null, secondary: "queue", stop: true, hint: "Queue: the files go after this turn", submit: "queue" });

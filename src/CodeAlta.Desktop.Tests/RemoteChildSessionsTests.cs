@@ -134,9 +134,11 @@ public sealed class RemoteChildSessionsTests
         two.Node.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(release.Task, "The iOS tests pass.", started));
         two.Node.Provider.Turns.Enqueue((_, _) => Task.FromResult(ScriptedFleetProvider.Answer("The Android tests pass.")));
 
+        var attachments = Path.Combine(two.Node.Root, "attached.json");
+        await File.WriteAllTextAsync(attachments, """[{"title":"notes.txt","mediaType":"text/plain","base64":"YWdlbnQgZmlsZQ=="}]""", token);
         async Task<JsonElement> SendAsync(string text)
         {
-            var result = await commands.InvokeAsync(["session", "send", childId, "--stdin", "--queue-if-busy"], stdin: text, caller: agent, cancellationToken: token);
+            var result = await commands.InvokeAsync(["session", "send", childId, "--stdin", "--queue-if-busy", "--attachments", attachments], stdin: text, caller: agent, cancellationToken: token);
             Assert.AreEqual(AltaExitCodes.Success, result.ExitCode, result.Transcript);
             using var record = JsonDocument.Parse(result.Transcript.Split('\n').First(static line => line.Contains("\"alta.session.sent\"", StringComparison.Ordinal)));
             return record.RootElement.Clone();
@@ -146,6 +148,7 @@ public sealed class RemoteChildSessionsTests
         Assert.AreEqual("accepted", idle.GetProperty("status").GetString(), "the session is idle: the prompt starts its turn");
         await started.Task.WithinAsync(Patience, token);
 
+        StringAssert.Contains(two.Node.Provider.Prompts.First(static prompt => prompt.Contains("Run the iOS tests.", StringComparison.Ordinal)), "agent file");
         var busy = await SendAsync("Then the Android tests.");
         Assert.AreEqual("queued", busy.GetProperty("status").GetString(), "a turn runs: the prompt waits for it, never steered into it");
         release.SetResult();
@@ -533,6 +536,15 @@ public sealed class RemoteChildSessionsTests
 
         // A sandboxed agent does not drive a session without a sandbox, nor an agent that asks more a session that asks less.
         StringAssert.Contains(await RefusedAsync(Send(new FleetAgentFloor(SessionPermissionModes.Bypass, "workspace", Workspace))), "runs without a sandbox");
+        var part = new FleetUploadParams(peer.SessionId, "note.txt", "text/plain", 2, 0, "aGk")
+        {
+            AgentScope = new FleetAgentReadScope("default", new FleetAgentFloor(SessionPermissionModes.Bypass, "workspace", Workspace)),
+        };
+        var upload = await Assert.ThrowsExactlyAsync<FleetException>(() => client.UploadAsync(part, "confined", token));
+        Assert.AreEqual(FleetNodeErrorCodes.AgentRequestDenied, upload.Error.Code);
+        var unsigned = Send(new FleetAgentFloor(SessionPermissionModes.Bypass, null, null)) with { AttachmentIds = ["injected"] };
+        var invalid = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendAsync(unsigned, "changed", token));
+        Assert.AreEqual(FleetNodeErrorCodes.AgentRequestInvalid, invalid.Error.Code);
         StringAssert.Contains(await RefusedAsync(Send(new FleetAgentFloor("plan", null, null))), $"'{peerMode}'");
 
         // An agent that runs without a sandbox, and asks no more than the session, drives it as before (a session that

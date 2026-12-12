@@ -87,6 +87,9 @@ public sealed record OwnedSelectionChoices(OwnedSessionSelection Current, IReadO
     /// </summary>
     public string? HostProviderName { get; init; }
 
+    /// <summary>Gets whether a remote host accepts attachments; null for local sessions.</summary>
+    public bool? RemoteAttachments { get; init; }
+
     /// <summary>
     /// Gets the tier of models the session runs on (<c>complex</c>, <c>standard</c> or <c>quick</c>), or null for a
     /// model chosen by hand.

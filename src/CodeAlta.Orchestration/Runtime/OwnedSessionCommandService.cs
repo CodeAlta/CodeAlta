@@ -568,7 +568,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(request.ClientRequestId);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.SessionId);
         ArgumentNullException.ThrowIfNull(request.Text);
-        if (request.Text.Length != 0 || request.Images is not { Count: > 0 })
+        if (request.Text.Length != 0 || request.Images is not { Count: > 0 } && request.Attachments is not { Count: > 0 })
             ArgumentException.ThrowIfNullOrWhiteSpace(request.Text);
         if (request.Images is { Count: > 0 } images)
         {
@@ -697,11 +697,14 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
         if (request.SessionId != request.SessionId.Trim() || request.ExpectedRunId != request.ExpectedRunId.Trim()
             || request.ExpectedRuntimeInstanceId == Guid.Empty || request.ExpectedAttachmentGeneration <= 0)
             throw new ArgumentException("Steering requires exact session, runtime, attachment and run identities.", nameof(request));
+        if (request.Images is { Count: > 0 }) throw new ArgumentException("A local steer takes saved attachments only.", nameof(request));
+        if (request.Attachments is { Count: > 0 } attached) request = request with { Attachments = Array.AsReadOnly(attached.ToArray()) };
         SteerOperation operation;
         lock (_gate)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (Known(request.ClientRequestId, previous => previous.Steer == request) is { } known) return known;
+            if (Known(request.ClientRequestId, previous => previous.Steer is { } steer && steer == request with { Attachments = steer.Attachments }
+                && (steer.Attachments ?? []).SequenceEqual(request.Attachments ?? [])) is { } known) return known;
             if (_closed || _retained) return new(OwnedSessionCommandAdmissionKind.Closed);
             if (Retiring(request.SessionId)) return new(OwnedSessionCommandAdmissionKind.Busy);
             if (!HasRoom()) return new(OwnedSessionCommandAdmissionKind.Capacity);
@@ -739,7 +742,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             }
             else
             {
-                var request = prompt.Text == operation.Request.Text ? operation.Request : operation.Request with { Text = prompt.Text };
+                var request = operation.Request with { Text = prompt.Text, Attachments = prompt.Attachments };
                 var notes = await SkillNotesAsync(request.Skills, request.SessionId, request.Text, operation.Execution.Token).ConfigureAwait(false);
                 var runId = await operation.RuntimeInvocation.RunAsync(() => _runtime.SteerOwnedCommandAsync(request, notes, operation.Execution.Token)).ConfigureAwait(false);
                 result = new(OwnedSessionCommandOutcome.Completed, runId);
@@ -1144,6 +1147,7 @@ public sealed partial class OwnedSessionCommandService : IAsyncDisposable
             // A session on Adaptive: CodeAlta chooses the model of a turn the user starts (not of a prompt the host sends),
             // when its provider offers it; a prompt with images keeps the model chosen for them.
             if (operation.Request.Provenance is null && operation.Request.Images is not { Count: > 0 }
+                && operation.Request.Attachments?.Any(static item => item is AgentInputItem.LocalImage) != true
                 && await Adaptive.ChooseTurnSelectionAsync(session, selection, project is null ? null : WorkFolder(session, project),
                     operation.Execution.Token).ConfigureAwait(false) is { } adaptive && adaptive != selection)
             {

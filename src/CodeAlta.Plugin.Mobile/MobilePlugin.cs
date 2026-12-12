@@ -277,7 +277,7 @@ public sealed class MobilePlugin : PluginBase, IMobileHostControl
         // A node runs the commands of its page through the admission of its sessions, which knows neither tasks nor plans.
         var node = Context.Host.Frontend == PluginFrontends.Node;
         IReadOnlyList<string> features = node
-            ? ["sessions.read", "provider", "archive", "jobs", "jobs.stop", "permissions"]
+            ? ["sessions.read", "provider", "archive", "jobs", "jobs.stop", "permissions", "attachments"]
             : ["sessions.read", "provider", "archive", "jobs", "jobs.stop", "questions", "permissions", "attachments", "linked-files", "reviews", "takeover", "worktree-choice", MobileServer.WorkItemsFeature];
         var machine = new PluginMachine(MobileMachines.Local, Environment.MachineName, "online", null, null, ["view", "drive", "start"], features, 0);
         var machines = new MobileMachines(Services.Machines, Services.Spaces, new(machine, sessions, api, asks, permissions), _live, _pushEvents, () => _settings.ShowOtherMachines);

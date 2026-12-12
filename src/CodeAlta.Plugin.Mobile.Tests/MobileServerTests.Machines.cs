@@ -41,7 +41,7 @@ public sealed partial class MobileServerTests
     }
 
     [TestMethod]
-    public async Task RemoteWrites_UseTheRemoteAltaAndStableActionKey_AndNeverForwardFiles()
+    public async Task RemoteWrites_UseTheRemoteAltaAndStableActionKey_AndGateFilesOnTheFeature()
     {
         var machines = new Machines();
         await using var fixture = await Fixture.StartAsync(machines);
@@ -66,12 +66,29 @@ public sealed partial class MobileServerTests
 
         var files = new JsonObject
         {
-            ["text"] = "With a file", ["attachments"] = new JsonArray(new JsonObject { ["name"] = "test.txt", ["mediaType"] = "text/plain", ["base64"] = "aGk=" }),
+            ["text"] = "With a file", ["attachments"] = new JsonArray(new JsonObject { ["title"] = "test.txt", ["mediaType"] = "text/plain", ["base64"] = "aGk=" }),
         };
         using var refused = await fixture.PostAsync("/api/machines/remote/sessions/same/prompt", files);
         Assert.AreEqual(HttpStatusCode.BadRequest, refused.StatusCode);
         StringAssert.Contains(await refused.Content.ReadAsStringAsync(), "cannot be sent");
         Assert.AreEqual(2, machines.Alta.CallsOf("session send").Length);
+
+        machines.Machine = machines.Machine with { Features = ["sessions.read", "attachments"] };
+        var session = JsonNode.Parse(await fixture.Client.GetStringAsync("/api/machines/remote/sessions/same"))!;
+        Assert.IsTrue(session["features"]!.AsArray().Any(static feature => (string?)feature == "attachments"));
+        string? path = null;
+        machines.Alta.Answer("session send", (args, _) =>
+        {
+            path = args.SkipWhile(static word => word != "--attachments").Skip(1).Single();
+            Assert.IsTrue(JsonNode.DeepEquals(files["attachments"], JsonNode.Parse(File.ReadAllText(path))));
+            return FakeAlta.Transcript(0, new JsonObject { ["type"] = "alta.session.submitted" });
+        });
+        using var accepted = await fixture.PostAsync("/api/machines/remote/sessions/same/prompt", files);
+        Assert.AreEqual(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.IsNotNull(path);
+        // RunPromptAsync deletes the temporary copy on a continuation, even if the phone stops waiting.
+        await WaitUntilAsync(() => !File.Exists(path));
+        Assert.IsEmpty(fixture.Alta.Calls);
     }
 
     [TestMethod]

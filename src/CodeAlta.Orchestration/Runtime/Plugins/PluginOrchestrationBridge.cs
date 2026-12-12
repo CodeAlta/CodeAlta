@@ -120,7 +120,7 @@ public sealed partial class PluginOrchestrationBridge
     /// <summary>
     /// Runs the prompt submission hooks (<see cref="PluginBase.GetPromptProcessors"/>, then
     /// <see cref="PluginBase.OnPromptSubmittingAsync"/>) for a prompt the user steers into the turn a session runs, in
-    /// the scope of the session. A steered prompt has no attachments, and the prompt parts a hook gives
+    /// the scope of the session. The prompt parts a hook gives
     /// (<see cref="PluginPromptResult.TemporaryPromptContributions"/>) cannot change the instructions of a turn that runs.
     /// </summary>
     /// <param name="session">The session whose turn is steered.</param>
@@ -135,9 +135,15 @@ public sealed partial class PluginOrchestrationBridge
         string? spaceId,
         CancellationToken cancellationToken = default)
     {
+        return ProcessSteeringPromptAsync(session, text, [], spaceId, cancellationToken);
+    }
+
+    internal ValueTask<PluginPromptAdapterResult> ProcessSteeringPromptAsync(SessionViewDescriptor session, string text,
+        IReadOnlyList<PluginPromptAttachment> attachments, string? spaceId, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(text);
-        return ProcessPromptSubmittingAsync(text, [], SessionScope(session, spaceId), cancellationToken);
+        return ProcessPromptSubmittingAsync(text, attachments, SessionScope(session, spaceId), cancellationToken);
     }
 
     /// <summary>

@@ -80,7 +80,7 @@ import { ActiveProviderStatus, type ActiveProviderState } from "./ActiveProvider
 import { ObservationStatus } from "./ObservationStatus";
 import type { UsageTarget } from "./sessionUsage";
 import { appendReferencedFiles, attachmentTarget, editReferencedFile } from "./attachmentReferences";
-import { AttachmentError, composerImageKey, attachmentBytes, attachmentLimits, imagePasteFailure, isImageAttachment, isImageFile, linkAttachment, readComposerFile } from "./promptImages";
+import { allowsAttachments, AttachmentError, composerImageKey, attachmentBytes, attachmentLimits, imagePasteFailure, isImageAttachment, isImageFile, linkAttachment, readComposerFile } from "./promptImages";
 import { useShellLanguage } from "./shellLanguage";
 import type { ClipboardEvent } from "react";
 import { sendDiagnostics } from "./sendDiagnostics";
@@ -108,7 +108,8 @@ export function sendFailureMessage(status: string, reason?: string): string {
 
 const noWaitingSubSessions: readonly WaitingSubSession[] = [];
 
-export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
+export function OwnedSessionPanel({ headless = false, remote = false, composerOwner, canAdmit = () => true, onRunActivity, toolOutputs, sessionId, epoch, projectId = null, usageTarget, persistedUsage = null, infoControl, submissions, steering, compaction, abortRuns, queue, capability, runtimeReader, permissionReviewer, heldReviewer = null, configuration, draftIndicators, selections, remindersTrigger, compactTrigger, onOpenReminders, onOpenHelp, onOpenCommands, reminderActions, readReminderCount, activeReminderCount = null, archive = null, autoSend = null, inputLifetime, liveState, timelineNotices, onOpenCatalog, onOpenDocumentation, onSideQuestion, sideQuestionCount = 0, onSideQuestions, shellCommands, shellSlot = null, onShellPanel, active = true, observing = true, remoteControlRequest = null, waitingSubSessions = noWaitingSubSessions, createSubSessionReviewer = null, sessionFolder = null }: {
+  remote?: boolean;
   /** The folder the session works in: the folder dialog of the attach menu opens there, and a folder chosen in it is a project reference. */
   sessionFolder?: string | null;
   /** Live retention claim, checked by programmatic admissions as well as the shell's inert DOM boundary. */
@@ -628,12 +629,16 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
   // The latest stagePrompt, for what an answer outside this render sends: the text of a denied permission.
   const stageLatest = useRef(stagePrompt);
   const editLatest = useRef<(value: string) => void>(() => {});
+  const activeChoices = choices?.epoch === epoch && choices.sessionId === sessionId && choices.status === "ok" ? choices : undefined;
+  const acceptsFiles = allowsAttachments(remote, activeChoices?.remoteAttachments);
+  const busyKind = images.length && (!remote || !acceptsFiles || !text.trim()) ? "Queue" : "Steer";
   // Above the composer and never refused: a queued prompt waits for the session to be idle, a steering prompt
   // for the running turn. Only the composer's own text takes its images along. The composer's text is the one the
   // editor holds (`latestText`), not the one drawn last: a key can come before the draft it typed is drawn.
   function stagePrompt(kind: "Queue" | "Steer", value = latestText.current, attached = value === latestText.current ? images : []) {
     if (pending || invalidEpoch || !canAdmit() || !scope.current || scope.current.signal.aborted) return false;
     if (value === latestText.current && (shell.take() || takeSideQuestion())) return true;
+    if (attached.length && !acceptsFiles) { setImageNotice("Update CodeAlta on the other machine to send attachments."); return false; }
     if (!queue.add(kind, epoch, sessionId, value, attached.length ? attached : null)) return false;
     if (value === latestText.current) {
       inputRevision.current++; clearText();
@@ -646,7 +651,10 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
   // prompt has no echo; runId is the turn it was for.
   function settlePluginOutcome(row: SessionReceiptView, runId: string | null = null): boolean {
     const outcome = row.sessionId === sessionId ? pluginPromptOutcome(row) : null;
-    if (!outcome) return false;
+    if (!outcome) {
+      if (remote && row.sessionId === sessionId && row.outcome === "Failed" && row.message) setSendFailure(row.message);
+      return false;
+    }
     setPluginOutcome({ ...outcome, runId });
     if (row.kind === "Send") submissions.acknowledgeOutgoing([outgoingKey({ expectedEpoch: epoch, sessionId, clientRequestId: row.clientRequestId })]);
     return true;
@@ -682,6 +690,7 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
         queue.sent(id);
         // A plugin answered it already (a replay of a settled request): it never reaches the turn, and leaves the list.
         if (result.receipt && settlePluginOutcome(result.receipt, runId)) queue.delivered(id);
+        else if (remote && result.receipt?.outcome === "Failed" && result.receipt.message) queue.fail(id, result.receipt.message);
       }
       else if (result.status === "uncertain") queue.uncertain(id, "uncertain");
       else if (result.status === "busy") { queue.release(id); retryLater(); }
@@ -730,7 +739,9 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
     if (Date.now() < holdUntil.current) return;
     const steerItem = staged.find(item => item.kind === "Steer" && item.state === "waiting");
     if (steerItem && !steering.pending(sessionId) && !staged.some(item => item.kind === "Steer" && (item.state === "sending" || item.state === "uncertain"))) {
-      const request = captureSteering(epoch, sessionId, target, steerItem.text, crypto.randomUUID());
+      if (steerItem.images && loadingChoices) return;
+      if (steerItem.images && !acceptsFiles) { queue.fail(steerItem.id, "attachments_unsupported"); return; }
+      const request = captureSteering(epoch, sessionId, target, steerItem.text, crypto.randomUUID(), steerItem.images);
       if (request && capability.canSubmit(request)) {
         const claimed = queue.claim(steerItem, request);
         if (claimed) void steering.submit(request, queue.signal, capability, settleSteering(claimed.id, request.expectedRunId));
@@ -751,7 +762,7 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
       queue.fail(next.id, "invalid_selection"); return;
     }
     // A file goes to any model; an image needs one that reads images.
-    if (next.images && (!sendSelection || next.images.some(isImageAttachment)
+    if (next.images && (!acceptsFiles || !sendSelection || next.images.some(isImageAttachment)
       && activeChoices?.models.find(model => model.id === sendSelection.modelId)?.imageInput !== true)) {
       queue.fail(next.id, "image_unsupported"); return;
     }
@@ -834,7 +845,7 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
     // The status line already says why; it goes once the session has another provider.
     if (spaceProblem) { setSelectionOpenRequest(value => value + 1); return; }
     const retained = ownPending();
-    if (!retained && !queuePrompt && composerBusy) { stagePrompt(images.length ? "Queue" : "Steer"); return; }
+    if (!retained && !queuePrompt && composerBusy) { stagePrompt(busyKind); return; }
     // Enqueue waits for idle; normal Send keeps its place behind prompts already waiting.
     if (!retained && (queuePrompt || composerBusy || !!submissions.pending(sessionId)
       || staged.some(item => item.kind === "Queue" && item.state !== "failed"))) { stagePrompt("Queue"); return; }
@@ -854,7 +865,7 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
     const references = referenceScope?.expectedEpoch === epoch && referenceScope.sessionId === sessionId
       ? { projectId: referenceScope.projectId, projectPath: referenceScope.projectPath } : null;
     const sendSelection = latest ?? selection ?? (images.length ? activeChoices?.current ?? null : null);
-    if (!retained && images.length && (hasImages && imageCapability !== true || !activeChoices || !sendSelection || !validSelection(activeChoices, sendSelection))) {
+    if (!retained && images.length && (!acceptsFiles || hasImages && imageCapability !== true || !activeChoices || !sendSelection || !validSelection(activeChoices, sendSelection))) {
       setImageNotice(hasImages ? "Image input is unsupported or unknown for the current selection. Remove attachments or choose an observed supported model."
         : "Attachments require a model of the observed catalog. Choose a model or remove the attachments."); return;
     }
@@ -877,8 +888,11 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
     if (!retained) answeredSuggestions.capture(request.clientRequestId, latestSuggestion.current);
     void submissions.submit(request, signal, capability, result => {
       observeEpoch(result);
-      if (["accepted", "replay"].includes(result.status) && result.receipt) settlePluginOutcome(result.receipt);
       if (!["accepted", "replay"].includes(result.status) || result.receipt?.state === "terminal") setSubmittedThinking(null);
+      if (["accepted", "replay"].includes(result.status) && result.receipt) {
+        settlePluginOutcome(result.receipt);
+        if (remote && result.receipt.outcome === "Failed" && result.receipt.message) return;
+      }
       const clearAccepted = () => {
         if (!signal.aborted && canAdmit() && imageOwner.get(imageKey) === capturedImages && clearSentText(request.text))
           imageOwner.replace(imageKey, capturedImages, []);
@@ -1164,16 +1178,15 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
     if (shell.take() || takeSideQuestion()) return;
     if (!latestText.current.trim() && !images.length) {
       const next = staged.find(item => item.kind === "Queue" && item.state === "waiting" && !queue.isHeld(item));
-      if (next && composerBusy) queue.steerNow(next);
+      if (next && composerBusy) queue.steerNow(next, remote && acceptsFiles);
       return;
     }
     if (!composerBusy) { submit(); return; }
-    // Steering carries text only: a prompt with images waits for the next turn.
-    stagePrompt(images.length ? "Queue" : "Steer");
+    stagePrompt(busyKind);
   }
   function steer(fromComposer = false) {
     if (!canAdmit()) return;
-    if (images.length || pending?.request.images?.length) { setImageNotice("Steer refuses image attachments. Use normal Send or remove attachments first."); return; }
+    if (!steering.pending(sessionId) && (images.length || pending?.request.images?.length)) return;
     const signal = mutationSignal();
     if (!signal || signal.aborted || !capability.canMutate()) return;
     if (fromComposer && submissions.pending(sessionId)) return; // Disabled Send recovery is not the editable composer draft.
@@ -1255,7 +1268,6 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
       setMessage(`Abort original Send: ${result.status}. Refresh receipts for control outcome, not rollback, decision retraction or run termination. Uncertainty retains the exact operation and key.`);
     });
   }
-  const activeChoices = choices?.epoch === epoch && choices.sessionId === sessionId && choices.status === "ok" ? choices : undefined;
   const selected = pending?.request.selection ?? (activeChoices ? selection ?? activeChoices.current : null);
   const selectionDisabled = loadingChoices || !activeChoices?.current || invalidEpoch || !!pending;
   // The provider as Settings names it ("Claude Business"): the configuration's name, else the one the host gives the
@@ -1581,6 +1593,7 @@ export function OwnedSessionPanel({ headless = false, composerOwner, canAdmit = 
     if (pending || invalidEpoch || !capability.canMutate()) {
       setImageNotice(t("Attachments are unavailable: the composer cannot be edited now.")); return;
     }
+    if (!acceptsFiles) { setImageNotice("Update CodeAlta on the other machine to send attachments."); return; }
     const refusedImages = imageCapability !== true && files.some(isImageFile);
     const accepted = refusedImages ? files.filter(file => !isImageFile(file)) : files;
     if (!accepted.length) {
@@ -1686,7 +1699,7 @@ ${value}` : value);
       showSkill={showPermissionSkill} />}
     <WaitingSubSessionsPanel sessions={waitingSubSessions} epoch={epoch} createReviewer={createSubSessionReviewer}
       canReview={() => capability.canMutate() && (inputLifetime?.current() ?? true)} onAnswered={() => promptInput.current?.focus()} showSkill={showPermissionSkill} />
-    <ComposerQueueStrip owner={queue} epoch={epoch} sessionId={sessionId} disabled={invalidEpoch} running={composerBusy} retry={retryStaged} withdraw={withdrawSteering} commandTarget={active} />
+    <ComposerQueueStrip steerFiles={remote && acceptsFiles} owner={queue} epoch={epoch} sessionId={sessionId} disabled={invalidEpoch} running={composerBusy} retry={retryStaged} withdraw={withdrawSteering} commandTarget={active} />
     {pendingSteer && !staged.some(item => item.request?.clientRequestId === pendingSteer.request.clientRequestId) &&
       <div className="composer-queue-row"><AppIcon name="steer" size={15} /><span className="composer-queue-preview">{pendingSteer.request.text}</span>
         <Button icon={<AppIcon name="refresh" size={14} />} aria-label={t("Retry exact request")} disabled={invalidEpoch || pendingSteer.inFlight} onClick={() => steer()} /></div>}
@@ -1754,10 +1767,10 @@ ${value}` : value);
            repeat: event.repeat, defaultPrevented: event.defaultPrevented }, () => submit(composerBusy), () => submit(false),
         navigator.platform.startsWith("Mac"))) { event.preventDefault(); event.stopPropagation(); }
       } }}
-    onDropFiles={!pending && !invalidEpoch ? (files, origin) => void attachFiles(files, origin, false) : null}
+    onDropFiles={acceptsFiles && !pending && !invalidEpoch ? (files, origin) => void attachFiles(files, origin, false) : null}
     attachedBytes={attachmentBytes(images)}
     onDropFolders={!pending && !invalidEpoch ? addFolders : null}
-    options={<><AttachMenu id={`attach-files-${sessionId}`} disabled={!!pending || invalidEpoch} {...attachActions} />
+    options={<><AttachMenu id={`attach-files-${sessionId}`} disabled={!acceptsFiles || !!pending || invalidEpoch} {...attachActions} />
       <ComposerSelectionFields sessionId={sessionId} onOpenCatalog={onOpenCatalog} locked={providerBusy} openRequest={selectionOpenRequest} notice={spaceProblem}
       summary={{ agent: activeChoices?.prompts.find(p => p.id === selected?.agentPromptId)?.name ?? "…",
         provider: selectedProviderName, providerKey: selected?.providerKey, modelId: selected?.modelId,
@@ -1830,7 +1843,7 @@ ${value}` : value);
         provider={selected?.providerKey ?? observedProvider ?? null} model={selected?.modelId ? activeChoices?.models.find(m => m.id === selected.modelId)?.name ?? selected.modelId : null}
         refreshKey={`${observing}:${composerBusy}:${compacting}:${runtimeState?.kind === "ready" ? runtimeState.snapshot.entry?.activeRunId ?? "" : ""}:${liveState?.snapshot?.revision ?? ""}`} />}
     more={{ attention: moreAttention, label: moreLabel, question: archive?.question, items: <>
-      <AttachMenuItems inputId={`attach-files-${sessionId}`} disabled={!!pending || invalidEpoch} onFolder={attachActions.onFolder} onIssues={attachActions.onIssues} />
+      <AttachMenuItems inputId={`attach-files-${sessionId}`} disabled={!acceptsFiles || !!pending || invalidEpoch} onFolder={attachActions.onFolder} onIssues={attachActions.onIssues} />
       {infoControl}
       {onOpenReminders && <Button ref={remindersTrigger} variant="minimal" icon={<AppIcon name="reminder" size={16} />} data-reminder-count=""
         disabled={invalidEpoch} aria-label={reminderLabel} title={`${reminderLabel} (Ctrl+G, Ctrl+D)`}
@@ -1890,7 +1903,7 @@ ${value}` : value);
       <SendSplitButton enqueue={enqueue} busy={composerBusy} onEnqueueChange={setEnqueue} optionsDisabled={invalidEpoch || !!pending || shell.mode}>
       {!pending && shell.runButton || <Button data-composer-command={active ? "send" : undefined}
         data-unavailable={invalidEpoch ? t("Reload required.") : !pending && !text.trim() && !images.length ? t("Type a prompt first.") : undefined}
-        aria-label={t(pending ? "Retry exact request" : enqueue ? "Enqueue" : composerBusy ? "Send now (steer)" : "Send")} title={t(pending ? "Retry exact request" : enqueue ? "Enqueue until idle" : composerBusy ? "Send now (steer)" : "Send")} intent="primary" icon={<AppIcon name={pending ? "refresh" : enqueue ? "queue" : composerBusy ? "steer" : "send"} size={16} />} disabled={invalidEpoch || !!pending?.inFlight || (pending ? !capability.canSubmit(pending.request) : (images.length > 0 && (hasImages && imageCapability !== true || !activeChoices || !selected || !validSelection(activeChoices, selected))) || !sendAvailable(epoch, sessionId, text, images.length ? selected : null, images))} onClick={() => submit()} />}
+        aria-label={t(pending ? "Retry exact request" : enqueue ? "Enqueue" : composerBusy ? "Send now (steer)" : "Send")} title={t(pending ? "Retry exact request" : enqueue ? "Enqueue until idle" : composerBusy ? "Send now (steer)" : "Send")} intent="primary" icon={<AppIcon name={pending ? "refresh" : enqueue ? "queue" : composerBusy ? "steer" : "send"} size={16} />} disabled={invalidEpoch || !!pending?.inFlight || (pending ? !capability.canSubmit(pending.request) : (images.length > 0 && (!acceptsFiles || hasImages && imageCapability !== true || !activeChoices || !selected || !validSelection(activeChoices, selected))) || !sendAvailable(epoch, sessionId, text, images.length ? selected : null, images))} onClick={() => submit()} />}
       </SendSplitButton>
     </ComposerSurface>
     {shell.panel}

@@ -244,12 +244,27 @@ test("clearing removes the prompts that have not left, and a prompt being edited
   assert.equal(owner.list("epoch", "other").length, 1);
 });
 
-test("an image prompt is queued with its images", () => {
+test("queued and steered prompts retain their images", () => {
   const owner = createComposerQueue();
   const image = [{ title: "Image 1", mediaType: "image/png", base64: "AAAA" }];
   const added = owner.add("Queue", "epoch", "session", "", image);
   assert.equal(added?.images, image);
-  assert.equal(owner.add("Steer", "epoch", "session", "text", image)?.images, null);
+  assert.equal(owner.add("Steer", "epoch", "session", "text", image)?.images, image);
+});
+
+test("a refused remote upload keeps the steered file without scheduling a second send", () => {
+  const owner = createComposerQueue();
+  const files = [{ title: "notes.txt", mediaType: "text/plain", base64: "aGk=" }];
+  const item = owner.add("Queue", "epoch", "session", "steer text", files)!;
+  assert.equal(owner.steerNow(item), false);
+  assert.equal(owner.steerNow(item, true), true);
+  const claimed = owner.claim(owner.list("epoch", "session")[0]!, { ...steer("key"), images: files })!;
+  owner.sent(claimed.id);
+  owner.reconcile({ status: "ok", epoch: "epoch", rows: [{ ...receipt("key", "Steer", "Failed"), message: "Policy refused" }], next: null });
+  const failed = owner.list("epoch", "session")[0]!;
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.images, files);
+  assert.equal(failed.code, "Policy refused");
 });
 
 test("the sessions that have rows are named once, until their last row leaves", () => {

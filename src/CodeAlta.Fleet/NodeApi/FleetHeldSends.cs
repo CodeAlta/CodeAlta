@@ -19,6 +19,9 @@ namespace CodeAlta.Fleet.NodeApi;
 internal sealed record FleetHeldSend(string RunId, string SessionId, string Text, string? Title, string Nonce, string? ProviderKey, string? AgentPromptId, string? ModelId,
     string? ReasoningEffort, DateTimeOffset HeldAt)
 {
+    /// <summary>Session copies kept through a seat or budget wait.</summary>
+    public FleetStoredAttachment[]? Attachments { get; init; }
+
     /// <summary>Gets the run the budgets admit when it is not the retry key: the session, for the first prompt of a new session.</summary>
     public string? BudgetRunId { get; init; }
 

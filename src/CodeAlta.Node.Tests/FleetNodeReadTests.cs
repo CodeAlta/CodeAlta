@@ -1,4 +1,6 @@
+using System.Buffers.Text;
 using System.Text.Json;
+using CodeAlta.Agent.Runtime;
 using CodeAlta.Fleet.Client;
 using CodeAlta.Fleet.Identity;
 using CodeAlta.Fleet.NodeApi;
@@ -18,6 +20,139 @@ public sealed class FleetNodeReadTests
     private static readonly TimeSpan Patience = TestTime.Seconds(30);
 
     public TestContext TestContext { get; set; } = null!;
+
+    // The old API has no upload. A refusal must not silently send just the text.
+    private sealed class OlderMachine : IFleetSessionAccess
+    {
+        public Task<FleetSessionReadResult> ReadSessionAsync(FleetSessionReadParams parameters, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<FleetSessionState> GetSessionStateAsync(string sessionId, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<FleetCreateSessionResult> CreateSessionAsync(FleetCreateSessionParams parameters, string? retryKey, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<FleetCommandResult> SendAsync(FleetSendParams parameters, string? retryKey, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<FleetQueueResult> QueueAsync(FleetQueueParams parameters, string? retryKey, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<FleetCommandResult> SteerAsync(FleetSteerParams parameters, string? retryKey, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<FleetCommandResult> AbortAsync(FleetAbortParams parameters, string? retryKey, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    [TestMethod]
+    public async Task OlderMachine_RefusesAnAttachedPromptBeforeAnyWrite()
+    {
+        var token = TestContext.CancellationToken;
+        var alta = new FleetMachineAlta("old", _ => ValueTask.FromResult<IFleetSessionAccess?>(new OlderMachine()));
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(path, """[{"title":"note.txt","mediaType":"text/plain","base64":"aGk="}]""", token);
+            var result = await alta.InvokeAsync(["session", "send", "id", "--stdin", "--attachments", path], "Hello", cancellationToken: token);
+            Assert.AreNotEqual(0, result.ExitCode);
+            StringAssert.Contains(result.TranscriptJsonl, "attachments_unsupported");
+            StringAssert.Contains(result.TranscriptJsonl, "Update CodeAlta");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [TestMethod]
+    public async Task Upload_ReplaysEachPiece_AndOnlyTheSessionAndDeviceThatUploadedItCanUseTheCopy()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await NodeFixture.StartAsync(token);
+        await using var client = await FleetNodeClient.ConnectAsync(await fixture.PairViewerAsync(token), fixture.ViewerIdentity, token);
+        Assert.IsTrue(await client.SupportsAttachmentsAsync(token));
+        var session = (await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Files"), "create", token)).SessionId;
+        var other = (await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Other"), "other", token)).SessionId;
+        var bytes = new byte[FleetUploadParams.ChunkBytes + 7];
+        new Random(23).NextBytes(bytes);
+        var first = new FleetUploadParams(session, "notes.bin", "application/octet-stream", bytes.Length, 0,
+            Base64Url.EncodeToString(bytes.AsSpan(0, FleetUploadParams.ChunkBytes)));
+        var last = first with { Offset = FleetUploadParams.ChunkBytes, Data = Base64Url.EncodeToString(bytes.AsSpan(FleetUploadParams.ChunkBytes)) };
+        Task<FleetUploadResult> Upload(FleetUploadParams part) => client.UploadAsync(part, "file", token);
+        await Assert.ThrowsExactlyAsync<FleetException>(() => Upload(last));
+        Assert.IsNull((await Upload(first)).AttachmentId);
+        Assert.IsNull((await Upload(first)).AttachmentId);
+        var done = await Upload(last);
+        Assert.IsNotNull(done.AttachmentId);
+        Assert.AreEqual(done, await Upload(last));
+        Assert.IsNull((await Upload(first)).AttachmentId);
+        await Assert.ThrowsExactlyAsync<FleetException>(() => Upload(last with { Title = "different" }));
+        var folder = await fixture.Node.Host.SessionViewCatalog.JournalStore.CreateSessionStore().GetAttachmentDirectoryAsync(session, token);
+        var file = Directory.GetFiles(folder!).Single();
+        CollectionAssert.AreEqual(bytes, await File.ReadAllBytesAsync(file, token));
+
+        var send = new FleetSendParams(other, "Not here") { AttachmentIds = [done.AttachmentId] };
+        await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendAsync(send, "wrong", token));
+        await Assert.ThrowsExactlyAsync<FleetException>(() => fixture.Fleet.Service.PersonalSessions.SendAsync(send with { SessionId = session }, "wrong-device", token));
+        await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendAsync(send with { SessionId = session, AttachmentIds = [file] }, "path", token));
+        await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendAsync(send with { SessionId = session, AttachmentIds = [.. Enumerable.Repeat("file", 65)] }, "many", token));
+        await Assert.ThrowsExactlyAsync<FleetException>(() => client.SendAsync(send with { SessionId = session, AttachmentIds = ["file", "file"] }, "duplicate", token));
+    }
+
+    [TestMethod]
+    public async Task Upload_RejectsBadSizeNamesTypesContentAndReadOnlyDevices()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await NodeFixture.StartAsync(token);
+        await using var client = await FleetNodeClient.ConnectAsync(await fixture.PairViewerAsync(token), fixture.ViewerIdentity, token);
+        var session = (await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Files"), "create", token)).SessionId;
+        var part = new FleetUploadParams(session, "note.txt", "text/plain", 2, 0, "aGk");
+        foreach (var invalid in new[] { part with { Length = 0 }, part with { Length = FleetUploadParams.MaximumBytes + 1 },
+            part with { Offset = 1 }, part with { Title = "../file" }, part with { MediaType = "text" }, part with { MediaType = "text/plain; charset=utf-8" },
+            part with { MediaType = "image/png" }, part with { Data = "%%" } })
+        {
+            var refused = await Assert.ThrowsExactlyAsync<FleetException>(() => client.UploadAsync(invalid, Guid.NewGuid().ToString("N"), token));
+            Assert.AreEqual(FleetErrorCodes.InvalidParams, refused.Error.Code);
+        }
+        fixture.Fleet.Service.TrustedDevices.Add("viewer", fixture.ViewerIdentity.Fingerprint, DevicePermissions.View);
+        var denied = await Assert.ThrowsExactlyAsync<FleetException>(() => client.UploadAsync(part, "viewer", token));
+        Assert.AreEqual(FleetErrorCodes.Forbidden, denied.Error.Code);
+    }
+
+    [TestMethod]
+    public async Task PhonePrompt_SendsImagesAndFiles_AndQueueAndSteerUseTheSameSessionCopies()
+    {
+        var token = TestContext.CancellationToken;
+        await using var fixture = await NodeFixture.StartAsync(token);
+        await using var client = await FleetNodeClient.ConnectAsync(await fixture.PairViewerAsync(token), fixture.ViewerIdentity, token);
+        var session = (await client.CreateSessionAsync(new FleetCreateSessionParams(Title: "Phone",
+            Selection: new FleetModelSelection("scripted", ScriptedNodeProvider.Model)), "phone", token)).SessionId;
+        var alta = new FleetMachineAlta("test-node", _ => ValueTask.FromResult<FleetNodeClient?>(client));
+        var path = Path.Combine(fixture.Node.Host.CatalogOptions.GlobalRoot, "files.json");
+        await File.WriteAllTextAsync(path, """
+            [{"title":"shot.png","mediaType":"image/png","base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="},
+             {"title":"notes.txt","mediaType":"text/plain","base64":"aGVsbG8gZmlsZQ=="}]
+            """, token);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seen = new TaskCompletionSource<AgentConversationMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Provider.Turns.Enqueue(async (request, ct) =>
+        {
+            seen.TrySetResult(request.Conversation.Last(static message => message.Role == AgentConversationRole.User));
+            await release.Task.WaitAsync(ct);
+            return ScriptedNodeProvider.Answer("Done");
+        });
+        try
+        {
+            var sent = await alta.InvokeAsync(["session", "send", session, "--stdin", "--queue-if-busy", "--no-wait", "--attachments", path],
+                "Check these", new PluginAltaInvocationOptions { RequestId = "phone-request" }, token);
+            Assert.AreEqual(0, sent.ExitCode, sent.Error);
+            var prompt = await seen.Task.WithinAsync(Patience, token);
+            StringAssert.Contains(fixture.Provider.LastUserText, "hello file");
+            Assert.IsTrue(prompt.Parts.Any(static part => part is AgentMessagePart.Data or AgentMessagePart.Uri));
+            var part = new FleetUploadParams(session, "next.txt", "text/plain", 2, 0, "aGk");
+            var id = (await client.UploadAsync(part, "next", token)).AttachmentId!;
+            var queued = new FleetQueueParams(session, "Later") { AttachmentIds = [id] };
+            var waiting = await client.QueueAsync(queued, "later", token);
+            Assert.AreEqual(waiting, await client.QueueAsync(queued, "later", token));
+            var list = await alta.InvokeAsync(["session", "queued", session], cancellationToken: token);
+            var row = Records(list).Single(item => Text(item, "queueItemId") == waiting.QueueItemId);
+            Assert.AreEqual("next.txt", Text(row.GetProperty("files")[0], "title"));
+            var state = await client.GetSessionStateAsync(session, token);
+            var steer = new FleetSteerParams(session, "Now", state.RuntimeInstanceId, state.AttachmentGeneration!.Value, state.ActiveRunId!) { AttachmentIds = [id] };
+            await Assert.ThrowsExactlyAsync<FleetException>(() => client.SteerAsync(steer with { AttachmentIds = ["unknown"] }, "unknown", token));
+            var empty = await Assert.ThrowsExactlyAsync<FleetException>(() => client.SteerAsync(steer with { Text = "" }, "empty", token));
+            Assert.AreEqual(FleetErrorCodes.InvalidParams, empty.Error.Code, "Files alone go with Send or Queue.");
+            Assert.AreEqual("accepted", (await client.SteerAsync(steer, "now", token)).Status);
+            Assert.AreEqual("replay", (await client.SteerAsync(steer, "now", token)).Status);
+        }
+        finally { release.TrySetResult(); }
+    }
 
     [TestMethod]
     public async Task AnEightMiBImage_CrossesTheFourMiBChannel_InBoundedPieces_AndReassemblesExactly()
@@ -114,8 +249,8 @@ public sealed class FleetNodeReadTests
         var unknown = await alta.InvokeAsync(["session", "delete", sessionId], cancellationToken: token);
         Assert.AreNotEqual(0, unknown.ExitCode);
         StringAssert.Contains(unknown.TranscriptJsonl, FleetMachineAlta.Unsupported);
-        var files = await alta.InvokeAsync(["session", "send", sessionId, "--stdin", "--attachments", "/tmp/files.json"], "With files", cancellationToken: token);
-        StringAssert.Contains(files.Error, "Files and photos");
+        var files = await alta.InvokeAsync(["session", "send", sessionId, "--stdin", "--attachments", Path.Combine(fixture.Node.Host.CatalogOptions.GlobalRoot, "missing.json")], "With files", cancellationToken: token);
+        StringAssert.Contains(files.TranscriptJsonl, "usage.invalidAttachments");
         var option = await alta.InvokeAsync(["session", "events", sessionId, "--raw"], cancellationToken: token);
         StringAssert.Contains(option.TranscriptJsonl, FleetMachineAlta.Unsupported, "An option the read does not declare is no read.");
     }

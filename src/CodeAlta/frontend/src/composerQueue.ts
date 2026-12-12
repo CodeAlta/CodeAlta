@@ -10,7 +10,7 @@ type QueueImages = NonNullable<SessionSendRequest["images"]>;
  */
 export type ComposerQueueItem = Readonly<{
   id: string; kind: "Queue" | "Steer"; epoch: string; sessionId: string; text: string;
-  /** Images of a queued prompt; steering carries text only. */
+  /** Attachments of a queued prompt or a remote steer. */
   images: QueueImages | null;
   /** An explicitly requested next-send selection travels with an admitted programmatic prompt. */
   selection?: SessionSendRequest["selection"];
@@ -84,7 +84,7 @@ export function createComposerQueue() {
   }
   function add(kind: ComposerQueueItem["kind"], epoch: string, sessionId: string, text: string, images: QueueImages | null = null,
     selection?: SessionSendRequest["selection"], notify = true): ComposerQueueItem | null {
-    const attached = kind === "Queue" && images?.length ? images : null;
+    const attached = images?.length ? images : null;
     if (items.length >= maximumItems || !validText(text, attached)
       || attached && items.filter(item => item.images).length >= maximumImagePrompts) return null;
     const item: ComposerQueueItem = Object.freeze({ id: crypto.randomUUID(), kind, epoch, sessionId, text, images: attached,
@@ -191,10 +191,10 @@ export function createComposerQueue() {
     },
     requeue(id: string): void { const item = items.find(value => value.id === id); if (item?.kind === "Steer") requeue(item); },
     /** Sends a queued prompt to the running turn instead: one send of it leaves the queue. */
-    steerNow(item: ComposerQueueItem): boolean {
-      if (!current(item) || admissions.has(item.id) || item.kind !== "Queue" || item.state !== "waiting" || item.images || !item.text.trim()) return false;
+    steerNow(item: ComposerQueueItem, steerFiles = false): boolean {
+      if (!current(item) || admissions.has(item.id) || item.kind !== "Queue" || item.state !== "waiting" || item.images && !steerFiles || !item.text.trim()) return false;
       const steer: ComposerQueueItem = Object.freeze({ id: crypto.randomUUID(), kind: "Steer", epoch: item.epoch, sessionId: item.sessionId,
-        text: item.text, images: null, count: 1, state: "waiting" });
+        text: item.text, images: item.images, count: 1, state: "waiting" });
       items = item.count > 1 ? items.map(value => value === item ? Object.freeze({ ...item, count: item.count - 1 }) : value) : items.filter(value => value !== item);
       items = [...items, steer];
       change.changed();
@@ -219,7 +219,10 @@ export function createComposerQueue() {
         const row = page.rows.find(row => row.clientRequestId === request.clientRequestId && row.sessionId === item.sessionId
           && row.kind === (item.kind === "Queue" ? "Send" : "Steer"));
         if (!row) continue;
-        if (item.kind === "Steer" && row.state === "terminal" && row.outcome !== "Completed") requeue(item);
+        // A refused upload must not turn into a second attempt as an ordinary Send.
+        if (item.kind === "Steer" && item.images && row.outcome === "Failed" && row.message)
+          replace(item, { ...item, state: "failed", request: undefined, code: row.message });
+        else if (item.kind === "Steer" && row.state === "terminal" && row.outcome !== "Completed") requeue(item);
         else if (item.state === "uncertain") sent(item);
       }
     },

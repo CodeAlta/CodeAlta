@@ -70,7 +70,10 @@ public sealed partial class FleetNodeService
             ? new OwnedSessionSelection(provider, prompt, held.ModelId,
                 Enum.TryParse<CodeAlta.Agent.AgentReasoningEffort>(held.ReasoningEffort, ignoreCase: true, out var effort) ? effort : null) { PermissionMode = held.PermissionMode }
             : null;
-        var request = new OwnedTextSendRequest(held.RunId, held.SessionId, held.Text) { Selection = selection };
+        var request = new OwnedTextSendRequest(held.RunId, held.SessionId, held.Text)
+        {
+            Selection = selection, Attachments = held.Attachments?.Select(static file => file.Input()).ToArray(),
+        };
         OwnedSessionCommandAdmission admission;
         if (held.ScriptOperationId is { } operation)
         {

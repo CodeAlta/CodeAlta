@@ -184,8 +184,8 @@ internal sealed partial class BuiltInAltaCommandContributor
     {
         if (NormalizeOptionalText(context.Caller.SourceSessionId) is not { } sender)
             return Unsupported(context, "session.remoteCaller", "A prompt to a session of another machine is sent by an agent, from its session; a person sends it from that session's tab.");
-        if (options.HasSelection || options.Sandbox is not null || options.PromptId is not null || options.AttachmentsPath is not null)
-            return PermissionDenied(context, "session.remoteSelection", "An agent does not change the model, the mode, the sandbox or the agent prompt of a session of another machine, nor sends it files.");
+        if (options.HasSelection || options.Sandbox is not null || options.PromptId is not null)
+            return PermissionDenied(context, "session.remoteSelection", "An agent does not change the model, the mode, the sandbox or the agent prompt of a session of another machine.");
         // The sender's confinement is the floor of the session it drives: refused here when its profile forbids the fleet
         // or the session is not one it started, and by the machine when the session runs less confined than the sender.
         var floor = await runtime.GetFleetFloorAsync(sender, context.CancellationToken).ConfigureAwait(false);
@@ -196,6 +196,18 @@ internal sealed partial class BuiltInAltaCommandContributor
         var parent = await runtime.TryGetResumableSessionAsync(sender, context.CancellationToken).ConfigureAwait(false);
         if ((await runtime.GetSessionOptionsAsync(sender, context.CancellationToken).ConfigureAwait(false)).Private)
             return PermissionDenied(context, "session.privateMachine", "This session is Private: nothing of it reaches another machine.");
+        IReadOnlyList<OwnedPromptImage>? files = null;
+        if (options.AttachmentsPath is { } path)
+        {
+            // The host reads the JSON outside the sandbox: never open a host path supplied by a confined agent.
+            if (await AltaSandboxGate.OfCallerAsync(context).ConfigureAwait(false) is { } sandbox)
+                return PermissionDenied(context, "sandbox.fleetDenied", AltaSandboxGate.Refusal(sandbox, "read an attachment file on the host"));
+            try { files = await PromptAttachmentInput.ReadAsync(path, context.CancellationToken).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
+            {
+                return UsageError(context, "usage.invalidAttachments", "The attachments could not be read.", CommandPathForPrompt(kind));
+            }
+        }
         var remoteKind = kind switch
         {
             PromptDispatchKind.Steer => "steer",
@@ -204,7 +216,7 @@ internal sealed partial class BuiltInAltaCommandContributor
         };
         // As on one machine, --queue-if-busy queues only while a turn of the session runs: the machine says whether one does.
         var result = await remote.SendAsync(new RemoteMessageRequest(sender, sessionId, prompt, remoteKind)
-            { SpaceId = space.SpaceId ?? parent?.SpaceId ?? "default", Floor = floor, QueueIfBusy = options.QueueIfBusy }, context.CancellationToken).ConfigureAwait(false);
+            { SpaceId = space.SpaceId ?? parent?.SpaceId ?? "default", Floor = floor, QueueIfBusy = options.QueueIfBusy, Attachments = files }, context.CancellationToken).ConfigureAwait(false);
         if (result.Status == "refused") return MachineRefusal(context, result.Code, result.Message, result.MachineName);
         AltaJsonlWriter.WriteRecord(context.Stdout, new
         {

@@ -1,6 +1,7 @@
 import type { SessionAdmission, SessionReceiptPage, SessionReceiptView, SessionRuntimeStateResponse, SessionSteerRequest, SessionWithdrawSteerRequest,
   SessionWithdrawSteerResult } from "#neoastra";
 import type { createMutationCapability, SubmissionResult } from "./sessionOperations";
+import { freezeImages, validImages, withLinkAttachments } from "./promptImages";
 import { createOwnerChangeSignal } from "./ownerChangeSignal";
 
 type Capability = ReturnType<typeof createMutationCapability>;
@@ -9,13 +10,15 @@ type Pending = { request: SessionSteerRequest; inFlight: boolean };
 
 // Only explicitly refreshed runtime facts supply a target. No run is inferred from a send receipt or Display.
 export function captureSteering(epoch: string, sessionId: string, observation: SessionRuntimeStateResponse | undefined,
-  text: string, key: string): SessionSteerRequest | null {
+  typed: string, key: string, attachments: SessionSteerRequest["images"] = null): SessionSteerRequest | null {
+  if (attachments && !validImages(attachments)) return null;
+  const { text, images } = withLinkAttachments(typed, attachments);
   const entry = observation?.entry;
   if (observation?.status !== "ok" || observation.hostEpoch !== epoch || observation.sessionId !== sessionId
     || !observation.runtimeInstanceId || observation.coordinatorTransitionInProgress !== false
     || !entry || entry.isRetiring || entry.isTerminated || !entry.activeRunId || !text.trim() || text.length > 32768) return null;
   return Object.freeze({ expectedEpoch: epoch, clientRequestId: key, sessionId, expectedRuntimeInstanceId: observation.runtimeInstanceId,
-    expectedAttachmentGeneration: entry.attachmentGeneration, expectedRunId: entry.activeRunId, text, skills: true });
+    expectedAttachmentGeneration: entry.attachmentGeneration, expectedRunId: entry.activeRunId, text, skills: true, ...(images?.length ? { images: freezeImages(images) } : {}) });
 }
 
 function matches(request: SessionSteerRequest, row: SessionReceiptView): boolean {

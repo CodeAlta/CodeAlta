@@ -284,6 +284,7 @@ internal sealed class SessionOperationsService
                 // A session of another machine names its provider as that machine does.
                 ProviderName = choices.HostProviderName ?? space?.ProviderName,
                 MachineProvider = choices.HostProviderName is not null ? true : null,
+                RemoteAttachments = choices.RemoteAttachments,
                 // The providers whose state the composer reports: those of the space of the session.
                 SpaceProviders = space is null ? null : [.. space.Providers.Take(64).Select(static provider => provider.ProviderId.Value)],
             };
@@ -700,7 +701,11 @@ internal sealed class SessionOperationsService
                 return new("invalid_request", _epoch, null);
             if (Misrouted(request.SessionId, request.MachineId) is { } refused) return new(refused, _epoch, null);
             cancellationToken.ThrowIfCancellationRequested();
-            try { return Retain(_steer!(new(request.ClientRequestId, request.SessionId, runtime, attachment, request.ExpectedRunId, request.Text) { Skills = request.Skills == true }, cancellationToken)); }
+            try { return Retain(_steer!(new(request.ClientRequestId, request.SessionId, runtime, attachment, request.ExpectedRunId, request.Text)
+            {
+                Skills = request.Skills == true,
+                Images = request.Images?.Select(image => new OwnedPromptImage(image.Title, image.MediaType, image.Base64)).ToArray(),
+            }, cancellationToken)); }
             catch (ArgumentException) { return new("invalid_request", _epoch, null); }
             catch (OperationCanceledException) { throw; }
             catch (Exception) { return new("admission_failed", _epoch, null); }
@@ -1006,6 +1011,8 @@ internal sealed record SessionChoicesResponse(string Status, string? Epoch, stri
     // a provider of the same key on this computer is another one.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? MachineProvider { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RemoteAttachments { get; init; }
     // The keys of the enabled providers of the space of the session; absent where the host does not say.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? SpaceProviders { get; init; }
@@ -1042,6 +1049,8 @@ internal sealed record SessionAbortRequest(string ExpectedEpoch, string ClientRe
 internal sealed record SessionSteerRequest(string ExpectedEpoch, string ClientRequestId, string SessionId,
     string ExpectedRuntimeInstanceId, string ExpectedAttachmentGeneration, string ExpectedRunId, string Text)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<SessionPromptImage>? Images { get; init; }
     // The machine of the session as the page shows it; null for this computer, or when the page does not say.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? MachineId { get; init; }

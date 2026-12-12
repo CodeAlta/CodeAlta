@@ -34,6 +34,20 @@ public sealed partial class FleetNodeService
 
     private sealed class PersonalSessionAccess(FleetNodeService owner) : IFleetSessionAccess
     {
+        public Task<bool> SupportsAttachmentsAsync(CancellationToken cancellationToken)
+        {
+            owner.RequirePersonalAccess();
+            return Task.FromResult(true);
+        }
+
+        public Task<FleetUploadResult> UploadAsync(FleetUploadParams parameters, string retryKey, CancellationToken cancellationToken)
+        {
+            owner.RequirePersonalAccess();
+            if (parameters.AgentScope is not null || string.IsNullOrWhiteSpace(retryKey) || retryKey.Length > MaxIdempotencyKeyLength)
+                throw InvalidAttachment("A personal upload needs a valid retry key and no agent scope.");
+            return owner.UploadAsync("personal", retryKey, parameters, cancellationToken);
+        }
+
         public async Task<FleetSessionReadResult> ReadSessionAsync(FleetSessionReadParams parameters, CancellationToken cancellationToken = default)
         {
             owner.RequirePersonalAccess();
@@ -85,7 +99,7 @@ public sealed partial class FleetNodeService
             retryKey ??= Guid.NewGuid().ToString("N");
             if (parameters.Agent is not null) throw new FleetException(FleetErrorCodes.InvalidParams, null, "A personal page submits the person's work.");
             return owner.PersonalOnce("send", retryKey, parameters, FleetNodeJsonContext.Default.FleetSendParams, FleetNodeJsonContext.Default.FleetCommandResult,
-                () => owner.SendPersonAsync("mobile:" + retryKey, parameters, isolate: true, CancellationToken.None));
+                () => owner.SendPersonAsync("personal", "mobile:" + retryKey, parameters, isolate: true, CancellationToken.None));
         }
 
         public Task<FleetQueueResult> QueueAsync(FleetQueueParams parameters, string? retryKey = null, CancellationToken cancellationToken = default)
@@ -93,7 +107,7 @@ public sealed partial class FleetNodeService
             retryKey ??= Guid.NewGuid().ToString("N");
             if (parameters.Agent is not null) throw new FleetException(FleetErrorCodes.InvalidParams, null, "A personal page submits the person's work.");
             return owner.PersonalOnce("queue", retryKey, parameters, FleetNodeJsonContext.Default.FleetQueueParams, FleetNodeJsonContext.Default.FleetQueueResult,
-                () => owner.QueuePersonAsync(parameters, isolate: true));
+                () => owner.QueuePersonAsync("personal", parameters, isolate: true));
         }
 
         public Task<FleetCommandResult> SteerAsync(FleetSteerParams parameters, string? retryKey = null, CancellationToken cancellationToken = default)
@@ -101,7 +115,7 @@ public sealed partial class FleetNodeService
             retryKey ??= Guid.NewGuid().ToString("N");
             if (parameters.Agent is not null) throw new FleetException(FleetErrorCodes.InvalidParams, null, "A personal page submits the person's work.");
             return owner.PersonalOnce("steer", retryKey, parameters, FleetNodeJsonContext.Default.FleetSteerParams, FleetNodeJsonContext.Default.FleetCommandResult,
-                () => owner.SteerPersonAsync("mobile:" + retryKey, parameters, CancellationToken.None));
+                () => owner.SteerPersonAsync("personal", "mobile:" + retryKey, parameters, CancellationToken.None));
         }
 
         public Task<FleetCommandResult> AbortAsync(FleetAbortParams parameters, string? retryKey = null, CancellationToken cancellationToken = default)

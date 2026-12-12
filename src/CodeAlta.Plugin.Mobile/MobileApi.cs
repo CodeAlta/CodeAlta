@@ -306,9 +306,9 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
     /// <summary>
     /// Continues a session as the desktop composer does: <c>send</c> when it is idle; while a turn runs, <c>steer</c> into that
     /// turn or <c>queue</c> it for after. A send or a queue carries the model, the effort, the agent prompt and the permission mode
-    /// chosen on the phone, which stay the session's, and the files of the prompt; a steer joins the running turn and takes none.
+    /// chosen on the phone, which stay the session's, and the files of the prompt. A remote steer can take files too.
     /// </summary>
-    internal async Task<JsonObject?> PromptAsync(string id, MobilePromptBody body, CancellationToken cancellationToken)
+    internal async Task<JsonObject?> PromptAsync(string id, MobilePromptBody body, CancellationToken cancellationToken, bool remote = false)
     {
         var fields = body.Fields;
         var (text, textError) = Prompt(fields);
@@ -317,8 +317,8 @@ internal sealed partial class MobileApi(IPluginAltaService alta, MobileSessions 
         var (files, attachmentError) = CheckAttachments(body.Attachments);
         if (attachmentError is not null) return Error(attachmentError);
         if ((text is null && files is null) || mode is not ("send" or "steer" or "queue")) return Error("A prompt is needed.");
-        // A file joins a new prompt or a queued one: it is not steered into the turn that runs.
-        if (files is not null && mode == "steer") return Error("Files are not steered into a turn: they go with Send or Queue.");
+        // The local alta steer takes only text. A remote machine with attachments also accepts them on a steer.
+        if (!remote && files is not null && mode == "steer") return Error("Files are not steered into a turn: they go with Send or Queue.");
         if (await sessions.FindAsync(id, cancellationToken).ConfigureAwait(false) is null) return null;
         List<string> args = ["session", mode, id, "--stdin"];
         if (mode != "steer")

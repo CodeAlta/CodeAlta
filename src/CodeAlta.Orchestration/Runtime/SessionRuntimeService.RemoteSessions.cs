@@ -162,6 +162,9 @@ public sealed record RemoteChildAnswer(string Status, string? Answer, string? Fa
 /// <param name="Kind"><c>send</c>, <c>queue</c> or <c>steer</c>.</param>
 public sealed record RemoteMessageRequest(string SenderSessionId, string SessionId, string Text, string Kind)
 {
+    /// <summary>Gets the attachments read on the sender's machine, never paths for the receiver to open.</summary>
+    public IReadOnlyList<OwnedPromptImage>? Attachments { get; init; }
+
     /// <summary>Gets the space of the sender: the session reached must be in the same one.</summary>
     public required string SpaceId { get; init; }
 

@@ -137,6 +137,7 @@ public sealed class RemoteSessionHostTests
         // Its composer names the provider as the machine does: a provider of the same key here may be another one.
         var choices = host.SelectionChoices(created.SessionId)!;
         Assert.AreEqual(("scripted", "Scripted"), (choices.Current.ProviderKey, choices.HostProviderName));
+        Assert.IsTrue(choices.RemoteAttachments);
 
         // The display of the node, watched before the send, shows the answer of the turn.
         using var watching = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -154,11 +155,15 @@ public sealed class RemoteSessionHostTests
         fixture.Provider.Turns.Enqueue(ScriptedFleetProvider.WaitThenReply(gate.Task, "Hello from the node.", started));
         await Task.Delay(300, token);
 
-        var admission = host.AdmitSend(new OwnedTextSendRequest("send-1", created.SessionId, "Hello node"), token);
+        var request = new OwnedTextSendRequest("send-1", created.SessionId, "Hello node")
+        {
+            Images = [new OwnedPromptImage("note.txt", "text/plain", "cmVtb3RlIGZpbGU=")],
+        };
+        var admission = host.AdmitSend(request, token);
         Assert.AreEqual(OwnedSessionCommandAdmissionKind.Accepted, admission.Kind);
         Assert.IsTrue(host.Admitted(admission.Receipt!.OperationId), "An abort of the send finds its host.");
         Assert.AreSame(host, registry.ResolveOperation(admission.Receipt.OperationId));
-        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Replay, host.AdmitSend(new OwnedTextSendRequest("send-1", created.SessionId, "Hello node"), token).Kind,
+        Assert.AreEqual(OwnedSessionCommandAdmissionKind.Replay, host.AdmitSend(request, token).Kind,
             "A retry of the same key is the same receipt.");
         var result = await admission.Receipt.Completion.WithinAsync(Patience, token);
         Assert.AreEqual(OwnedSessionCommandOutcome.Completed, result.Outcome, result.Code);
@@ -182,6 +187,8 @@ public sealed class RemoteSessionHostTests
         Assert.IsTrue(tail.Page.Entries.Any(static entry => entry.Event is AgentContentCompletedEvent { Kind: AgentContentKind.User } content
             && content.Content.Contains("Hello node", StringComparison.Ordinal)), "The prompt sent from here is in the journal of the node.");
         var prompt = tail.Page.Entries.Select(static entry => entry.Event).OfType<AgentContentCompletedEvent>().First(static content => content.Kind == AgentContentKind.User);
+        Assert.AreEqual("note.txt", PromptImageHistory.ReadFiles(prompt.Details).Single().Title);
+        StringAssert.Contains(fixture.Provider.Prompts.First(), "remote file");
         Assert.AreEqual("send-1", PromptImageHistory.ReadClientRequestId(prompt.Details), "The page finds its prompt by the key it gave it.");
         if (tail.Stamp is { } stamp)
         {

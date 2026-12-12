@@ -27,7 +27,7 @@ internal sealed partial class MobileServer
             if (error is not null) return error;
             return await PromptBodyAsync(request, async body =>
             {
-                if (UnsupportedAttachments(machineId, body)) return UnsupportedFiles();
+                if (UnsupportedAttachments(page!, body)) return UnsupportedFiles();
                 return _options.Machines!.Qualify(await page!.Api.CreateAsync(body, ct).ConfigureAwait(false), page.Machine);
             }, ct).ConfigureAwait(false);
         });
@@ -92,8 +92,8 @@ internal sealed partial class MobileServer
             });
         }
         if (resource == "prompt")
-            return await PromptBodyAsync(context.Request, body => UnsupportedAttachments(machineId, body) ? Task.FromResult<JsonObject?>(UnsupportedFiles())
-                : page.Api.PromptAsync(id, body, cancellationToken), cancellationToken).ConfigureAwait(false);
+            return await PromptBodyAsync(context.Request, body => UnsupportedAttachments(page!, body) ? Task.FromResult<JsonObject?>(UnsupportedFiles())
+                : page.Api.PromptAsync(id, body, cancellationToken, remote: machineId != MobileMachines.Local), cancellationToken).ConfigureAwait(false);
         if (resource.StartsWith("queue/", StringComparison.Ordinal) && resource.EndsWith("/remove", StringComparison.Ordinal))
             return Json(await page.Api.UnqueueAsync(id, resource["queue/".Length..^"/remove".Length], cancellationToken).ConfigureAwait(false));
         if (resource.StartsWith("steer/", StringComparison.Ordinal) && resource.EndsWith("/withdraw", StringComparison.Ordinal))
@@ -117,10 +117,10 @@ internal sealed partial class MobileServer
         => await BodyAsync(request, cancellationToken).ConfigureAwait(false) is { } body ? await action(body).ConfigureAwait(false)
             : new() { ["error"] = "The request is not valid." };
 
-    private static bool UnsupportedAttachments(string machineId, MobilePromptBody body)
-        => machineId != MobileMachines.Local && body.Attachments is { ValueKind: JsonValueKind.Array } files && files.GetArrayLength() > 0;
+    private static bool UnsupportedAttachments(MobileMachinePage page, MobilePromptBody body)
+        => !page.Machine.Features.Contains("attachments") && body.Attachments is { ValueKind: JsonValueKind.Array } files && files.GetArrayLength() > 0;
 
-    private static JsonObject UnsupportedFiles() => new() { ["error"] = "Files and photos cannot be sent to another machine yet." };
+    private static JsonObject UnsupportedFiles() => new() { ["error"] = "Files and photos cannot be sent to this machine. Update CodeAlta there or send just the text." };
 
     private static string ActionId(HttpRequest request)
         => Guid.TryParse(request.Headers["X-Alta-Request-Id"], out var id) && id != Guid.Empty ? id.ToString("N") : Guid.NewGuid().ToString("N");

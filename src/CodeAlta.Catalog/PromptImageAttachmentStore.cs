@@ -148,9 +148,7 @@ public sealed class PromptImageAttachmentStore
 
         ArgumentException.ThrowIfNullOrWhiteSpace(image.MediaType);
         // An image, or any other file attached to a prompt: a type and a subtype, without parameters.
-        var slash = image.MediaType.IndexOf('/');
-        if (slash <= 0 || slash == image.MediaType.Length - 1 || image.MediaType.Length > 128
-            || image.MediaType.AsSpan(0, slash).ContainsAnyExcept(MediaTypeCharacters) || image.MediaType.AsSpan(slash + 1).ContainsAnyExcept(MediaTypeCharacters))
+        if (!ValidMediaType(image.MediaType))
         {
             throw new ArgumentException("A MIME type without parameters or control characters is required.", nameof(image));
         }
@@ -188,6 +186,15 @@ public sealed class PromptImageAttachmentStore
 
         return string.Create(CultureInfo.InvariantCulture,
             $"{_clock.GetUtcNow():yyyyMMddHHmmssfff}-{index:00}-{title}-{image.Id[..Math.Min(8, image.Id.Length)]}.{extension}");
+    }
+
+    /// <summary>Whether the media type is a type and subtype without parameters or control characters.</summary>
+    public static bool ValidMediaType(string? mediaType)
+    {
+        if (mediaType is not { Length: > 0 and <= 128 }) return false;
+        var slash = mediaType.IndexOf('/');
+        return slash > 0 && slash < mediaType.Length - 1
+            && !mediaType.AsSpan(0, slash).ContainsAnyExcept(MediaTypeCharacters) && !mediaType.AsSpan(slash + 1).ContainsAnyExcept(MediaTypeCharacters);
     }
 
     private const string MediaTypeCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$&^_.+-";

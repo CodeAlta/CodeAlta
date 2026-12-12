@@ -9,6 +9,16 @@ namespace CodeAlta.Fleet.NodeApi;
 // here as for sessions.history, and a list of sessions is cut to those the caller may see.
 public sealed partial class FleetNodeService
 {
+    private async Task RequireAgentScopeAsync(string sessionId, FleetAgentReadScope scope, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(scope.SpaceId) || !FleetAgentRequestDocuments.IsValidFloor(scope.Floor))
+            throw new FleetException(FleetErrorCodes.InvalidParams, null, "The agent's space and floor are required.");
+        if (!SameId(scope.SpaceId, await _host.RuntimeService.GetSessionSpaceIdAsync(sessionId, cancellationToken).ConfigureAwait(false)))
+            throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null, "An agent reaches only the sessions of its own space.");
+        RequireAgentSpace(scope.SpaceId);
+        await RequireAgentFloorAsync(sessionId, scope.Floor, cancellationToken).ConfigureAwait(false);
+    }
+
     private void RegisterReads(FleetNodeCaller caller)
     {
         Register(FleetNodeMethods.SessionsRead, FleetNodeMethods.SessionsAct, agent: false);
@@ -52,12 +62,7 @@ public sealed partial class FleetNodeService
             if (_host.RuntimeService.Relinquishments.ListRelinquished().Contains(parameters.SessionId!)) throw SessionNotFound(parameters.SessionId!);
             if (parameters.AgentScope is { } scope)
             {
-                if (string.IsNullOrWhiteSpace(scope.SpaceId) || !FleetAgentRequestDocuments.IsValidFloor(scope.Floor))
-                    throw new FleetException(FleetErrorCodes.InvalidParams, null, "The agent's space and floor are required.");
-                if (!SameId(scope.SpaceId, await _host.RuntimeService.GetSessionSpaceIdAsync(session.SessionId, cancellationToken).ConfigureAwait(false)))
-                    throw new FleetException(FleetNodeErrorCodes.AgentRequestDenied, null, "An agent reaches only the sessions of its own space.");
-                RequireAgentSpace(scope.SpaceId);
-                await RequireAgentFloorAsync(session.SessionId, scope.Floor, cancellationToken).ConfigureAwait(false);
+                await RequireAgentScopeAsync(session.SessionId, scope, cancellationToken).ConfigureAwait(false);
             }
         }
 
