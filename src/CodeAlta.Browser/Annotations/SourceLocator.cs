@@ -316,7 +316,7 @@ internal sealed partial class SourceLocator
         // A file that exists and that the session may read: a path outside its folders is never touched.
         private string? Existing(string path)
         {
-            try { return gate.CanRead(path) && File.Exists(path) ? Path.GetFullPath(path) : null; }
+            try { return gate.CanRead(path) && File.Exists(path) ? Real(path) : null; }
             catch (Exception exception) when (exception is ArgumentException or IOException) { return null; }
         }
 

@@ -141,6 +141,41 @@ public sealed class SourceLocatorTests
     }
 
     [TestMethod]
+    public async Task AProjectReachedThroughASymlinkedFolder_StillGivesRelativePaths()
+    {
+        TestLinks.RequireSymbolicLinks();
+        var alias = _project + "-link";
+        Directory.CreateSymbolicLink(alias, _project);
+        try
+        {
+            Write("docs/preview.html", "<!doctype html>\n<html><body>\n<main>\n  <h1>Title</h1>\n  <button type=\"button\"\n    id=\"record\" class=\"record-btn\">Start recording</button>\n</main>\n</body></html>\n");
+            Write("src/App.css", ".hero {\n  margin: 2rem;\n}\n.record-btn.big, .x {\n  padding: 1rem;\n}\n");
+            var pageThroughLink = Path.Combine(alias, "docs", "preview.html");
+            var cssThroughLink = Path.Combine(alias, "src", "App.css");
+            var url = new Uri("http://127.0.0.1:4000/token/docs/preview.html");
+            var locator = new SourceLocator(NoFetch, _ => ValueTask.FromResult(new BrowserFiles(alias, [alias], [], alias)));
+            var candidates = await locator.LocateAsync(new SourceQuery
+            {
+                PageUrl = url, ProjectRoot = alias, ServerRoot = alias, Element = Button(), LocalFile = uri => uri == url ? pageThroughLink : null,
+                Evidence = new ElementEvidence(
+                [
+                    new StyleRuleEvidence(".record-btn.big", "http://127.0.0.1:4000/", null, true, 3, 0, 0, [new("type", "text/css"), new("data-vite-dev-id", cssThroughLink)]),
+                ], []),
+            }, CancellationToken.None);
+
+            var page = candidates.Single(static candidate => candidate.Kind == SourceKind.Page);
+            Assert.AreEqual(("docs/preview.html", 5, true), (page.Path, page.Line, page.Certain));
+            var style = candidates.Single(static candidate => candidate.Kind == SourceKind.Style);
+            Assert.AreEqual(("src/App.css", 4), (style.Path, style.Line));
+        }
+        finally
+        {
+            try { Directory.Delete(alias); }
+            catch (IOException) { }
+        }
+    }
+
+    [TestMethod]
     public async Task TheReasonsOfThePlaces_StayTextInThePrompt_WhateverThePageNames()
     {
         // A page names its rules and its functions: a selector or a name with backticks could close a code span of the
