@@ -38,6 +38,11 @@ public sealed class AcpPlugin : PluginBase
         {
             Timeout = TimeSpan.FromMinutes(10),
         };
+        if (_httpClient.DefaultRequestHeaders.UserAgent.Count == 0)
+        {
+            _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("CodeAlta/1.0 (+https://codealta.io)");
+        }
+
         _ownsHttpClient = httpClient is null;
         _registryUri = registryUri;
     }

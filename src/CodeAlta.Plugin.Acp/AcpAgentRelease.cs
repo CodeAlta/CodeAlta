@@ -8,7 +8,9 @@ namespace CodeAlta.Plugin.Acp;
 /// <summary>What CodeAlta installs for an agent of the ACP registry.</summary>
 /// <param name="Manifest">The entry of the agent, with the version and the distribution that are installed.</param>
 /// <param name="Sha512">The SHA-512 of the download in hexadecimal, or <see langword="null"/> when its source gives none.</param>
-internal sealed record AcpAgentRelease(AcpRegistryAgentManifest Manifest, string? Sha512 = null);
+/// <param name="Sha256">The SHA-256 of the download in hexadecimal, when published.</param>
+/// <param name="Size">The size of the download in bytes, when published.</param>
+internal sealed record AcpAgentRelease(AcpRegistryAgentManifest Manifest, string? Sha512 = null, string? Sha256 = null, long? Size = null);
 
 /// <summary>
 /// The Antigravity CLI (<c>agy</c>) as Google releases it, which CodeAlta installs for the agent

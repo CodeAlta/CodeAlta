@@ -128,6 +128,10 @@ public sealed class AcpRegistryBinaryPackage
     [JsonPropertyName("archive")]
     public string Archive { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets the hexadecimal SHA-256 of the download, when published by the registry.</summary>
+    [JsonPropertyName("sha256")]
+    public string? Sha256 { get; set; }
+
     /// <summary>
     /// Gets or sets the relative command to launch after extraction.
     /// </summary>

@@ -30,7 +30,7 @@ internal sealed class AcpRegistryCatalog : IPluginProviderCatalog
         _root = root ?? throw new ArgumentNullException(nameof(root));
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _registryUri = registryUri ?? AcpRegistryClient.DefaultRegistryUri;
-        _installer = new AcpAgentInstaller(Path.Combine(root, "agents"), httpClient);
+        _installer = new AcpAgentInstaller(Path.Combine(root, "agents"), httpClient, logger);
         _antigravity = new AntigravityCliReleases(httpClient, logger);
         _logger = logger;
     }
