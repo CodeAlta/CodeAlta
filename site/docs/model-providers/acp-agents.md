@@ -60,13 +60,13 @@ An agent that does not start for another reason says **Failed**: its form says s
 - A model that has other options, such as the context size or the fast mode of Cursor's models, shows them in the [Agent chip](../workspace/prompt.md#agent-and-model). CodeAlta sends them with every turn of that model.
 - Its tool calls, plan, thoughts and file changes appear in the timeline, and its usage, when it reports one, in the context usage of the session.
 - A picture the agent reads or a tool gives it shows under its tool call: the image the agent reports, or the image file it read when it reports none, as Google Antigravity does.
-- The agent keeps its own context and compacts it itself. After a restart, the session goes on in the same session of the agent when the agent can resume one; otherwise the agent is told the conversation.
+- The agent keeps and compacts its own context. After a restart, CodeAlta resumes the agent's session when possible. Otherwise it starts a new one with the recorded conversation. A restart of the agent alone doesn't stop CodeAlta's background jobs, reminders or child sessions.
 
 ## Limitations
 
 An ACP agent runs its own loop with its own tools, context and account: CodeAlta sees only what the agent reports, and some of its features work less well than with a provider it drives itself, such as Codex, Claude Code or an API key. Check the tags of the provider after its test.
 
-- **Usage and cost.** Some agents, such as Cursor, report no token usage: the context usage of the session is estimated from the conversation (`~13.1k/256k` below the prompt, marked **Estimated** in its window), and their turns add no tokens or cost to [Statistics](../plugins/statistics.md). The usage of the agent's own subscription is not shown.
+- **Usage and cost.** The context ring shows the agent's latest context measurement. When the agent doesn't report one, CodeAlta estimates it from the previous window and new messages (marked **Estimated**). A turn can include several model calls, so its token total goes to [Statistics](../plugins/statistics.md), not the context ring. Agents that report no usage add no tokens or cost to Statistics.
 - **CodeAlta's tools.** Without the **CodeAlta tools** tag, the agent runs without `alta` and the tools of plugins: no sub-agents, notes, reminders, reviews or UI tools in its sessions.
 - **Instructions.** Without the **System prompt** tag, CodeAlta's instructions and the agent prompt come with the first prompt of a session and after a compaction, and the agent may follow them less closely.
 - **Review before commit** only asks the agent not to commit: CodeAlta cannot refuse a commit the agent runs with its own tools.

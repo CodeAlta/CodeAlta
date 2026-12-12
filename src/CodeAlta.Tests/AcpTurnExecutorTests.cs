@@ -105,12 +105,19 @@ public sealed class AcpTurnExecutorTests
             McpHttp = false,
             CapabilitiesMeta = new JsonObject { ["antigravity"] = new JsonObject { ["systemPrompt"] = new JsonObject { ["append"] = true } } },
         };
-        await using var fixture = new Fixture(agent, quirks: AntigravityCliQuirks.Instance);
+        await using var fixture = new Fixture(agent, quirks: AntigravityCliQuirks.Instance)
+        {
+            Tools = [Tool("alta", _ => new AgentToolResult(true, []))],
+        };
 
         await fixture.RunAsync([User("hello")]);
 
         var created = agent.RequestsOf("session/new").Single()!;
-        StringAssert.Contains(created["_meta"]!["antigravity"]!["systemPrompt"]!["append"]!.GetValue<string>(), "Be brief.");
+        var instructions = created["_meta"]!["antigravity"]!["systemPrompt"]!["append"]!.GetValue<string>();
+        StringAssert.Contains(instructions, "Be brief.");
+        StringAssert.Contains(instructions, "alta job list");
+        StringAssert.Contains(instructions, "alta session children");
+        StringAssert.Contains(instructions, "alta reminder list");
         Assert.IsNull(created["systemPrompt"], "not the systemPrompt of the protocol, which it does not announce");
         Assert.AreEqual("http", created["mcpServers"]!.AsArray().Single()!["type"]!.GetValue<string>(), "the MCP server of the session, with the tools of CodeAlta");
         Assert.IsFalse(PromptText(agent.RequestsOf("session/prompt").Single()).Contains(AcpPrompts.HarnessOpening, StringComparison.Ordinal));
@@ -503,6 +510,193 @@ public sealed class AcpTurnExecutorTests
         Assert.AreEqual("agent-session-1", agent.RequestsOf("session/load").Single()!["sessionId"]!.GetValue<string>());
         Assert.AreEqual(1, agent.RequestsOf("session/new").Count());
         Assert.AreEqual("three", PromptText(agent.RequestsOf("session/prompt").Last()));
+    }
+
+    [TestMethod]
+    public async Task PromptUsage_IsNotAWindowOrTheUsageOfTheNextToolCall()
+    {
+        var agent = new AcpFakeAgent();
+        await using var fixture = new Fixture(agent);
+        var conversation = await fixture.RunAsync([User("one")]);
+        var first = fixture.Usages.Single()!;
+        Assert.AreEqual(120L, first.LastOperation!.InputTokens);
+        Assert.AreEqual(100L, first.LastOperation.CachedInputTokens);
+        Assert.IsNull(first.CurrentTokens, "A final prompt total is not the active context.");
+        Assert.AreEqual(AgentUsageScope.LastOperation, first.Scope);
+
+        agent.OnPrompt = async prompt =>
+        {
+            await prompt.SendUpdateAsync(new JsonObject { ["sessionUpdate"] = "usage_update", ["used"] = 482_358, ["size"] = 1_048_576 });
+            await prompt.StartToolAsync("run-1", "Run dotnet --version", "execute");
+            await prompt.EndToolAsync("run-1", "10.0.100");
+            await prompt.SendUpdateAsync(new JsonObject { ["sessionUpdate"] = "usage_update", ["used"] = 24_000, ["size"] = 1_048_576 });
+            await prompt.SendTextAsync("done");
+            return "end_turn";
+        };
+        conversation.Add(User("two"));
+        conversation = await fixture.RunAsync(conversation);
+        Assert.AreEqual(482_358L, fixture.Usages[1]!.CurrentTokens);
+        Assert.IsNull(fixture.Usages[1]!.LastOperation, "The earlier prompt is not counted again.");
+        Assert.AreEqual(24_000L, fixture.Usages[2]!.CurrentTokens);
+        Assert.AreEqual(120L, fixture.Usages[2]!.LastOperation!.InputTokens);
+        var updates = fixture.SessionUpdates.Where(u => u.Usage is not null).ToArray();
+        Assert.HasCount(2, updates);
+        Assert.IsTrue(updates.All(u => u.Usage!.LastOperation is null));
+
+        agent.OnPrompt = async prompt =>
+        {
+            await prompt.SendTextAsync("done");
+            return "end_turn";
+        };
+        conversation.Add(User("three"));
+        await fixture.RunAsync(conversation);
+        Assert.IsNull(fixture.Usages[^1]!.CurrentTokens, "A prompt without a measurement does not report a stale one.");
+    }
+
+    [TestMethod]
+    [DataRow("completed", "end_turn", true, true)]
+    [DataRow("completed", "end_turn", false, true)]
+    [DataRow("failed", "end_turn", false, false)]
+    [DataRow("cancelled", "end_turn", false, false)]
+    [DataRow(null, "refusal", false, false)]
+    public async Task ManualCompaction_OnlyUsesMeasurementsAfterSuccess(string? status, string stop, bool measured, bool success)
+    {
+        var agent = new AcpFakeAgent
+        {
+            OnPrompt = async prompt =>
+            {
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "available_commands_update",
+                    ["availableCommands"] = new JsonArray(new JsonObject { ["name"] = "compact" }),
+                });
+                await prompt.SendUpdateAsync(new JsonObject { ["sessionUpdate"] = "usage_update", ["used"] = 480_000, ["size"] = 1_048_576 });
+                if (prompt.Text != "/compact")
+                {
+                    await prompt.SendTextAsync("ok");
+                    return "end_turn";
+                }
+
+                if (status is not null)
+                {
+                    await prompt.SendUpdateAsync(new JsonObject { ["sessionUpdate"] = "compaction_update", ["compactionId"] = "c1", ["status"] = status });
+                }
+                if (measured)
+                {
+                    await prompt.SendUpdateAsync(new JsonObject { ["sessionUpdate"] = "usage_update", ["used"] = 9_000, ["size"] = 1_048_576 });
+                }
+                return stop;
+            },
+        };
+        await using var fixture = new Fixture(agent);
+        var conversation = await fixture.RunAsync([User("one")]);
+        var outcome = await fixture.CompactAsync(conversation);
+        Assert.AreEqual(success, outcome.Success);
+        Assert.AreEqual(measured ? 9_000L : (long?)null, outcome.PostCompactionTokens);
+    }
+
+    [TestMethod]
+    public async Task ManualCompaction_WithoutAMeasurementDoesNotUseTheResumeUpdate()
+    {
+        var agent = new AcpFakeAgent
+        {
+            ResumeSession = true,
+            OnResume = async (connection, id) =>
+            {
+                await connection.SendUpdateAsync(id, new JsonObject
+                {
+                    ["sessionUpdate"] = "available_commands_update",
+                    ["availableCommands"] = new JsonArray(new JsonObject { ["name"] = "compact" }),
+                });
+                await connection.SendUpdateAsync(id, new JsonObject { ["sessionUpdate"] = "usage_update", ["used"] = 480_000, ["size"] = 1_048_576 });
+            },
+        };
+        await using var first = new Fixture(agent);
+        var conversation = await first.RunAsync([User("one")]);
+        await using var resumed = new Fixture(agent) { State = first.State };
+        var outcome = await resumed.CompactAsync(conversation);
+        Assert.IsTrue(outcome.Success);
+        Assert.IsNull(outcome.PostCompactionTokens);
+    }
+
+    [TestMethod]
+    public async Task FailedLazyResume_RestoresHistoryOnceAndKeepsTheNewWindow()
+    {
+        var agent = new AcpFakeAgent
+        {
+            ResumeSession = true,
+            OnResume = static (_, _) => throw new AcpFakeConnection.FakeRpcException(-32002, "Session not found"),
+        };
+        await using var first = new Fixture(agent);
+        var conversation = await first.RunAsync([User("first question")]);
+        agent.OnPrompt = async prompt =>
+        {
+            await prompt.SendUpdateAsync(new JsonObject { ["sessionUpdate"] = "usage_update", ["used"] = 17_000, ["size"] = 100_000 });
+            await prompt.SendTextAsync("done");
+            return "end_turn";
+        };
+        await using var resumed = new Fixture(agent)
+        {
+            State = first.State,
+            Earlier = new AgentEarlierConversation(first.State, _ => Task.FromResult<IReadOnlyList<AgentConversationMessage>>(conversation)),
+        };
+        var tail = await resumed.RunAsync([User("second question")]);
+        Assert.AreEqual(17_000L, resumed.Usages.Single()!.CurrentTokens);
+        StringAssert.Contains(PromptText(agent.RequestsOf("session/prompt").Last()), "first question");
+        tail.Add(User("third question"));
+        await resumed.RunAsync(tail);
+        Assert.AreEqual("third question", PromptText(agent.RequestsOf("session/prompt").Last()));
+        Assert.AreEqual(2, agent.RequestsOf("session/new").Count());
+        Assert.AreEqual(1, agent.RequestsOf("session/resume").Count());
+    }
+
+    [TestMethod]
+    public async Task CumulativeCost_IsCountedOnceAcrossPromptsAndRestarts()
+    {
+        var amounts = new Queue<double>([1.25, 1.75, 2.50, 3.50, 0.25, 1.00, 1.25]);
+        var currency = "credits";
+        var agent = new AcpFakeAgent
+        {
+            ResumeSession = true,
+            OnPrompt = async prompt =>
+            {
+                await prompt.SendUpdateAsync(new JsonObject
+                {
+                    ["sessionUpdate"] = "usage_update", ["used"] = 1_000, ["size"] = 100_000,
+                    ["cost"] = new JsonObject { ["amount"] = amounts.Dequeue(), ["currency"] = currency },
+                });
+                await prompt.SendTextAsync("done");
+                return "end_turn";
+            },
+        };
+        await using var first = new Fixture(agent);
+        var conversation = await first.RunAsync([User("one")]);
+        conversation.Add(User("two"));
+        conversation = await first.RunAsync(conversation);
+        Assert.AreEqual(1.25, first.Usages[0]!.LastOperation!.Cost);
+        Assert.AreEqual(0.50, first.Usages[1]!.LastOperation!.Cost);
+        await using var resumed = new Fixture(agent) { State = first.State };
+        conversation.Add(User("three"));
+        conversation = await resumed.RunAsync(conversation);
+        var operation = resumed.Usages.Single()!.LastOperation!;
+        Assert.AreEqual(0.75, operation.Cost);
+        Assert.AreEqual("credits", operation.CostUnit);
+
+        agent.ReportPromptUsage = false;
+        conversation.Add(User("four"));
+        conversation = await resumed.RunAsync(conversation);
+        var costOnly = resumed.Usages[^1]!.LastOperation;
+        Assert.IsNotNull(costOnly);
+        Assert.AreEqual(1.0, costOnly.Cost);
+        Assert.IsNull(costOnly.InputTokens);
+
+        foreach (var (unit, expected) in new (string, double?)[] { ("credits", null), ("USD", null), ("USD", 0.25) })
+        {
+            currency = unit;
+            conversation.Add(User("continue"));
+            conversation = await resumed.RunAsync(conversation);
+            Assert.AreEqual(expected, resumed.Usages[^1]!.LastOperation?.Cost, "A reset or change of units starts a new baseline.");
+        }
     }
 
     [TestMethod]
@@ -3410,6 +3604,8 @@ public sealed class AcpTurnExecutorTests
 
         public List<AgentTurnSessionUpdate> SessionUpdates { get; } = [];
 
+        public List<AgentSessionUsage?> Usages { get; } = [];
+
         public string? LastTitle { get; private set; }
 
         public Action<List<AgentConversationMessage>>? BeforeNextTurn { get; init; }
@@ -3447,6 +3643,7 @@ public sealed class AcpTurnExecutorTests
                     },
                     cancellationToken);
                 LastTitle = response.Title;
+                Usages.Add(response.Usage);
                 conversation.Add(response.AssistantMessage);
                 if (response.ProviderState is { } providerState)
                 {
@@ -3499,6 +3696,9 @@ public sealed class AcpTurnExecutorTests
                     return ValueTask.CompletedTask;
                 },
                 cancellationToken);
+
+        public Task<AgentCompactionOutcome> CompactAsync(IReadOnlyList<AgentConversationMessage> conversation)
+            => Executor.CompactAsync(CreateRequest(conversation), CancellationToken.None);
 
         private AgentTurnRequest CreateRequest(IReadOnlyList<AgentConversationMessage> conversation)
             => new()

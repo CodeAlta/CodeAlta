@@ -279,6 +279,40 @@ public sealed class AgentSessionProviderToolHostTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task CompactionWithoutAMeasurement_DropsThePreCompactionEstimate(bool manual)
+    {
+        using var directory = TestTempDirectory.Create();
+        var provider = new ToolHostProvider
+        {
+            Responses = [new AgentMessagePart.Text("ok")],
+            Compaction = new AgentCompactionOutcome(true, "Compacted"),
+            CompactOnSecondTurn = !manual,
+            Usage = request => request.Conversation.Count == 1
+                ? new AgentSessionUsage(Window: new AgentWindowUsageSnapshot(48_000, 1_000_000, 2, "Active context window"),
+                    Scope: AgentUsageScope.CurrentWindow, Source: AgentUsageSource.ProviderUsage)
+                : null,
+        };
+        await using var session = await provider.CreateSessionAsync(new AgentSessionCreateOptions
+        {
+            ProviderKey = "tool-host-fixture",
+            WorkingDirectory = directory.Path,
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        var events = new List<AgentEvent>();
+        session.Subscribe(events.Add);
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("first") });
+        Assert.AreEqual(48_000L, events.OfType<AgentSessionUpdateEvent>().Last(e => e.Usage?.Window is not null).Usage!.CurrentTokens);
+        if (manual) await session.CompactAsync();
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("second") });
+        var window = events.OfType<AgentSessionUpdateEvent>().Last(e => e.Usage?.Window is not null).Usage!.Window!;
+        Assert.AreEqual("Estimated active context", window.Label);
+        Assert.IsLessThan(48_000L, window.CurrentTokens!.Value);
+        Assert.AreEqual(1_000_000L, window.TokenLimit);
+    }
+
+    [TestMethod]
     public async Task FailedProviderCompaction_IsReportedWithoutFailingTheSession()
     {
         using var directory = TestTempDirectory.Create();
@@ -890,6 +924,7 @@ public sealed class AgentSessionProviderToolHostTests
         public AgentTurnRequest? LastRequest { get; private set; }
         public Func<AgentTurnRequest, AgentSessionUsage?>? Usage { get; init; }
         public AgentCompactionOutcome? Compaction { get; init; }
+        public bool CompactOnSecondTurn { get; init; }
         public Exception? CompactionFailure { get; init; }
         public AgentProviderRunContext? Run { get; private set; }
         public List<(string CallId, bool HadRegisteredTool)> Resolved { get; } = [];
@@ -922,6 +957,17 @@ public sealed class AgentSessionProviderToolHostTests
                 AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, parts),
                 Usage = Usage?.Invoke(request),
             });
+        }
+
+        public async Task<AgentTurnResponse> ExecuteTurnAsync(AgentTurnRequest request, Func<AgentTurnDelta, CancellationToken, ValueTask> onUpdate,
+            Func<AgentTurnSessionUpdate, CancellationToken, ValueTask> onSessionUpdate, CancellationToken cancellationToken)
+        {
+            if (CompactOnSecondTurn && Turns == 1)
+            {
+                await onSessionUpdate(new AgentTurnSessionUpdate { Kind = AgentSessionUpdateKind.CompactionCompleted, Message = "Compacted" }, cancellationToken);
+            }
+
+            return await ExecuteTurnAsync(request, onUpdate, cancellationToken);
         }
 
         public void AttachRun(AgentProviderRunContext context) => Run = context;

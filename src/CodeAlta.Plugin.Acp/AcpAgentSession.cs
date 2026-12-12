@@ -58,6 +58,7 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
     // What the agent knows of the conversation of CodeAlta.
     private bool _conversationBound;
     private string? _agentSessionId;
+    private Cost? _accountedCost = new();
     private int _syncedUsers;
     private int _syncedAssistants;
     private string? _pendingPreamble;
@@ -246,14 +247,23 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
                 return new AgentCompactionOutcome(false, $"{_options.AgentName} has no command to compact its context.");
             }
 
+            // Ignore measurements from opening the session. Only an update from /compact can report
+            // the new size; the prompt's operation totals cannot.
+            DrainEvents(connection);
             var response = await connection.Client.SessionPromptAsync(
                     new PromptRequest { SessionId = new SessionId { Value = connection.AgentSessionId }, Prompt = [AcpPrompts.Text(string.IsNullOrWhiteSpace(request.CompactionInstructions) ? "/compact" : "/compact " + request.CompactionInstructions.Trim())] },
                     cancellationToken)
                 .ConfigureAwait(false);
-            DrainEvents(connection);
+            var (postCompactionTokens, failure) = DrainEvents(connection);
+            if (failure is not null || response.StopReason.Value.ToString() != "end_turn")
+            {
+                return new AgentCompactionOutcome(false, failure ?? $"{_options.AgentName} stopped compaction ({response.StopReason.Value}).");
+            }
+
             // The context the instructions were given in may be gone with the compaction.
             _instructionsLost = true;
-            return new AgentCompactionOutcome(true, $"{_options.AgentName} compacted its context ({response.StopReason.Value}).");
+            return new AgentCompactionOutcome(true, $"{_options.AgentName} compacted its context ({response.StopReason.Value}).",
+                PostCompactionTokens: postCompactionTokens);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -412,6 +422,7 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
             {
                 // The agent holds the conversation in its session: it is resumed.
                 _agentSessionId = persisted.SessionId;
+                _accountedCost = persisted.SessionCost;
                 _pendingPreamble = null;
                 _instructions = null;
                 _instructionsHash = persisted.Instructions;
@@ -695,7 +706,15 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
                             cancellationToken)
                         .ConfigureAwait(false);
                     break;
+                case CompactionAbortedEvent { Error: { } error }:
+                    await onSessionUpdate(new AgentTurnSessionUpdate { Kind = AgentSessionUpdateKind.Warning, Message = error }, cancellationToken).ConfigureAwait(false);
+                    break;
                 case SessionUpdateEvent updateEvent:
+                    if (updateEvent.Kind == AgentSessionUpdateKind.CompactionCompleted)
+                    {
+                        connection.ContextUsed = null;
+                    }
+
                     await onSessionUpdate(
                             new AgentTurnSessionUpdate
                             {
@@ -714,21 +733,21 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
                         throw MapFailure(failure, connection);
                     }
 
-                    connection.LastUsage = ended.Response?.Usage;
+                    _logger?.Debug($"ACP session={_sessionId} context={(connection.ContextUsed is null ? "estimated" : "measured")} used={connection.ContextUsed} size={connection.ContextSize}.");
                     if (ended.Response is { } response && AcpStopReasons.Describe(response.StopReason.Value, _options.AgentName) is { } note)
                     {
                         segment.Parts.Add(new AgentMessagePart.Text(note));
                         segment.ContentIds.Add(null);
                     }
 
-                    return CreateResponse(segment.Parts, segment.ContentIds, requiresFollowUp: _unsent.Count > 0, connection);
+                    return CreateResponse(segment.Parts, segment.ContentIds, requiresFollowUp: _unsent.Count > 0, connection, ended.Response);
                 case ClosedEvent closed:
                     throw new AgentProviderFailureException(closed.Message, new AgentFailureInfo(AgentFailureKind.Unavailable));
             }
         }
     }
 
-    private AgentTurnResponse CreateResponse(List<AgentMessagePart> parts, List<string?> contentIds, bool requiresFollowUp, Connection? connection)
+    private AgentTurnResponse CreateResponse(List<AgentMessagePart> parts, List<string?> contentIds, bool requiresFollowUp, Connection? connection, PromptResponse? prompt = null)
     {
         var durable = parts.Count > 0 || !requiresFollowUp;
         if (durable)
@@ -736,45 +755,59 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
             _syncedAssistants++;
         }
 
+        var cost = prompt is null ? null : TakePromptCost(connection?.Cost);
         return new AgentTurnResponse
         {
             AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [.. parts]),
             AssistantPartContentIds = contentIds.Exists(static id => id is not null) ? [.. contentIds] : null,
             RequiresProviderFollowUp = requiresFollowUp,
-            Usage = connection is null ? null : CreateUsage(connection, _conversationCount + (durable ? 1 : 0)),
+            Usage = connection is null ? null : CreateUsage(connection, _conversationCount + (durable ? 1 : 0), prompt?.Usage, cost),
             ProviderSessionId = _agentSessionId,
             ProviderState = _agentSessionId is { } sessionId
-                ? new AcpProviderState(sessionId, _syncedUsers, _syncedAssistants, _instructionsHash, InstructionsChannel).ToJson()
+                ? new AcpProviderState(sessionId, _syncedUsers, _syncedAssistants, _instructionsHash, InstructionsChannel) { SessionCost = _accountedCost }.ToJson()
                 : null,
             Title = connection?.SessionTitle,
         };
     }
 
-    private static AgentSessionUsage? CreateUsage(Connection connection, int messageCount)
+    // A new session starts at zero. A resume with no recorded baseline (older client), a counter
+    // reset or a new currency establishes a baseline without charging the past.
+    private Cost? TakePromptCost(Cost? total)
     {
-        var usage = connection.LastUsage;
-        if (usage is null && connection.ContextUsed is null)
+        if (total is null) return null;
+        var previous = _accountedCost;
+        _accountedCost = total;
+        return previous is not null && (previous.Currency.Length == 0 || previous.Currency == total.Currency) && total.Amount >= previous.Amount
+            ? total with { Amount = total.Amount - previous.Amount }
+            : null;
+    }
+
+    // Only usage_update measures the window. The prompt result totals all model calls, and belongs
+    // to the final segment only, not to the tool calls or updates of a later prompt.
+    private static AgentSessionUsage? CreateUsage(Connection connection, int messageCount, Usage? usage = null, Cost? cost = null)
+    {
+        if (usage is null && cost is null && connection.ContextUsed is null)
         {
             return null;
         }
 
-        var input = usage is null ? (long?)null : (long)usage.InputTokens;
-        var output = usage is null ? (long?)null : (long)usage.OutputTokens;
-        var current = connection.ContextUsed ?? (input + output);
         return new AgentSessionUsage(
-            Window: new AgentWindowUsageSnapshot(current, connection.ContextSize, messageCount, Label: "Active context window", TotalContextEnvelope: connection.ContextSize),
-            LastOperation: usage is null
+            Window: connection.ContextUsed is { } current
+                ? new AgentWindowUsageSnapshot(current, connection.ContextSize, messageCount, Label: "Active context window", TotalContextEnvelope: connection.ContextSize)
+                : null,
+            LastOperation: usage is null && cost is null
                 ? null
                 : new AgentOperationUsageSnapshot(
                     Model: connection.CurrentModel,
-                    InputTokens: input,
-                    OutputTokens: output,
-                    CacheReadTokens: (long?)usage.CachedReadTokens,
-                    CacheWriteTokens: (long?)usage.CachedWriteTokens,
-                    CachedInputTokens: (long?)usage.CachedReadTokens,
-                    ReasoningTokens: (long?)usage.ThoughtTokens,
-                    Cost: connection.Cost),
-            Scope: AgentUsageScope.CurrentWindow,
+                    InputTokens: (long?)usage?.InputTokens,
+                    OutputTokens: (long?)usage?.OutputTokens,
+                    CacheReadTokens: (long?)usage?.CachedReadTokens,
+                    CacheWriteTokens: (long?)usage?.CachedWriteTokens,
+                    CachedInputTokens: (long?)usage?.CachedReadTokens,
+                    ReasoningTokens: (long?)usage?.ThoughtTokens,
+                    Cost: cost?.Amount,
+                    CostUnit: cost?.Currency),
+            Scope: connection.ContextUsed is null ? AgentUsageScope.LastOperation : AgentUsageScope.CurrentWindow,
             Source: AgentUsageSource.ProviderUsage,
             UpdatedAt: DateTimeOffset.UtcNow);
     }
@@ -799,15 +832,32 @@ internal sealed partial class AcpAgentSession : IAsyncDisposable
     private AgentProviderFailureException Closed(Connection connection, Exception? inner = null)
         => new(inner?.Message ?? connection.DescribeExit(), new AgentFailureInfo(AgentFailureKind.Unavailable), inner);
 
-    private static void DrainEvents(Connection connection)
+    private static (long? Used, string? CompactionFailure) DrainEvents(Connection connection)
     {
+        long? used = null;
+        string? failure = null;
         while (connection.Events.TryRead(out var turnEvent))
         {
-            if (turnEvent is PromptEndedEvent)
+            switch (turnEvent)
             {
-                RetirePrompt(connection);
+                case PromptEndedEvent:
+                    RetirePrompt(connection);
+                    break;
+                case UsageEvent { Used: { } tokens }:
+                    used = tokens;
+                    break;
+                case SessionUpdateEvent { Kind: AgentSessionUpdateKind.CompactionCompleted }:
+                    // As in ReadSegmentAsync, measurements before this point describe the old window.
+                    used = null;
+                    failure = null;
+                    break;
+                case CompactionAbortedEvent aborted:
+                    failure = aborted.Error ?? "Compaction cancelled.";
+                    break;
             }
         }
+
+        return (used, failure);
     }
 
     private void ArmIdleTimer()

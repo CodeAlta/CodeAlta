@@ -53,6 +53,128 @@ public sealed class AgentRuntimeResumeHistoryTests
     }
 
     [TestMethod]
+    public async Task ColdResumes_KeepTheProvidersWindowWithoutReadingItsEarlierMessages()
+    {
+        using var temp = TestTempDirectory.Create();
+        string sessionId;
+        await using (var runtime = CreateRuntime(temp.Path, new KeptConversationExecutor { ReportedUsage = Measured(2, 482_358) }, new ApiExecutor()))
+        {
+            await using var session = await runtime.CreateSessionAsync(CreateOptions(KeptProviderKey));
+            sessionId = session.SessionId;
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("one") });
+        }
+
+        // The agent counts its earlier messages too. Its window may legitimately shrink after a compaction.
+        foreach (var (count, before, after) in new[] { (4, 482_358L, 483_000L), (6, 483_000L, 24_000L) })
+        {
+            var kept = new KeptConversationExecutor { ReportedUsage = Measured(count, after) };
+            await using var runtime = CreateRuntime(temp.Path, kept, new ApiExecutor());
+            await using var session = await runtime.ResumeSessionAsync(sessionId, ResumeOptions());
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("continue") });
+
+            var request = kept.Requests.Single();
+            Assert.AreEqual(1, request.Conversation.Count);
+            Assert.IsGreaterThan(before, request.State.Usage!.CurrentTokens!.Value, "The new prompt adds to the saved window.");
+            var usage = (await runtime.SessionStore.GetStateAsync(sessionId))!.Usage!;
+            Assert.AreEqual(after, usage.CurrentTokens);
+            Assert.AreEqual("Active context window", usage.Window!.Label);
+            Assert.AreEqual(1_442_372L, usage.LastOperation!.CachedInputTokens);
+            Assert.AreEqual(0, runtime.SessionStore.HistoryEventsRead);
+        }
+
+        // A provider can also skip its window update on the first turn in a new process.
+        var operationOnly = new KeptConversationExecutor
+        {
+            ReportedUsage = new AgentSessionUsage(
+                LastOperation: new AgentOperationUsageSnapshot(InputTokens: 120, OutputTokens: 30),
+                Scope: AgentUsageScope.LastOperation, Source: AgentUsageSource.ProviderUsage),
+        };
+        await using (var runtime = CreateRuntime(temp.Path, operationOnly, new ApiExecutor()))
+        {
+            await using var session = await runtime.ResumeSessionAsync(sessionId, ResumeOptions());
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("continue") });
+            var usage = (await runtime.SessionStore.GetStateAsync(sessionId))!.Usage!;
+            Assert.IsGreaterThan(24_000L, usage.CurrentTokens!.Value);
+            Assert.AreEqual(1_048_576L, usage.TokenLimit);
+            Assert.AreEqual("Estimated active context", usage.Window!.Label);
+            Assert.AreEqual(0, runtime.SessionStore.HistoryEventsRead);
+        }
+
+        static AgentSessionUsage Measured(int count, long tokens) => new(
+            Window: new AgentWindowUsageSnapshot(tokens, 1_048_576, count, "Active context window"),
+            LastOperation: new AgentOperationUsageSnapshot(InputTokens: 7_003, OutputTokens: 2_841, CachedInputTokens: 1_442_372),
+            Scope: AgentUsageScope.CurrentWindow, Source: AgentUsageSource.ProviderUsage);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ColdResume_MissingWindowKeepsThePrefixAndDoesNotStarveTools(bool measured)
+    {
+        using var temp = TestTempDirectory.Create();
+        var original = new KeptConversationExecutor
+        {
+            ReportedUsage = measured ? new AgentSessionUsage(
+                Window: new AgentWindowUsageSnapshot(99_000, 100_000, 2, "Active context window"),
+                Scope: AgentUsageScope.CurrentWindow, Source: AgentUsageSource.ProviderUsage) : null,
+        };
+        string sessionId;
+        await using (var runtime = CreateRuntime(temp.Path, original, new ApiExecutor()))
+        {
+            await using var session = await runtime.CreateSessionAsync(CreateOptions(KeptProviderKey));
+            sessionId = session.SessionId;
+            await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text(new string('x', 40_000)) });
+        }
+
+        // The first segment after resume is a tool call with no usage. Even rate limits alone on
+        // the follow-up must not cause the runtime to count just the new messages.
+        var kept = new KeptConversationExecutor
+        {
+            ToolFirst = true,
+            ReportedUsage = measured ? new AgentSessionUsage(RateLimits: new AgentRateLimitSummary(Name: "quota"),
+                Scope: AgentUsageScope.RateLimitOnly, Source: AgentUsageSource.ProviderUsage) : null,
+        };
+        await using var resumedRuntime = CreateRuntime(temp.Path, kept, new ApiExecutor());
+        var output = new string('y', 2_000);
+        await using var resumed = await resumedRuntime.ResumeSessionAsync(sessionId, new AgentSessionResumeOptions
+        {
+            WorkingDirectory = "C:\\repo\\sample",
+            Tools = [new AgentToolDefinition(new AgentToolSpec("check", "Check status", JsonSerializer.SerializeToElement(new { type = "object" })),
+                (_, _) => Task.FromResult(new AgentToolResult(true, [new AgentToolResultItem.Text(output)])))],
+            OnPermissionRequest = static (_, _) => Task.FromResult(new AgentPermissionDecision(AgentPermissionDecisionKind.AllowOnce)),
+        });
+        await resumed.SendAsync(new AgentSendOptions { Input = AgentInput.Text("continue") });
+
+        var result = kept.Requests[1].Conversation.SelectMany(m => m.Parts).OfType<AgentMessagePart.ToolResult>().Single().Result;
+        Assert.AreEqual(output, AgentSession.RenderToolResult(result));
+        var usage = (await resumedRuntime.SessionStore.GetStateAsync(sessionId))!.Usage!;
+        Assert.IsGreaterThan(measured ? 99_000L : 8_000L, usage.CurrentTokens!.Value);
+        Assert.AreEqual("Estimated active context", usage.Window!.Label);
+        if (measured) Assert.AreEqual("quota", usage.RateLimits!.Name);
+        Assert.AreEqual(0, resumedRuntime.SessionStore.HistoryEventsRead);
+    }
+
+    [TestMethod]
+    public async Task KeptConversation_OperationTotalsDoNotReplaceTheContextEstimate()
+    {
+        using var temp = TestTempDirectory.Create();
+        var kept = new KeptConversationExecutor
+        {
+            ReportedUsage = new AgentSessionUsage(
+                LastOperation: new AgentOperationUsageSnapshot(InputTokens: 200_000, OutputTokens: 50_000),
+                Scope: AgentUsageScope.LastOperation, Source: AgentUsageSource.ProviderUsage),
+        };
+        await using var runtime = CreateRuntime(temp.Path, kept, new ApiExecutor());
+        await using var session = await runtime.CreateSessionAsync(CreateOptions(KeptProviderKey));
+        await session.SendAsync(new AgentSendOptions { Input = AgentInput.Text("short prompt") });
+
+        var usage = (await runtime.SessionStore.GetStateAsync(session.SessionId))!.Usage!;
+        Assert.AreEqual("Estimated active context", usage.Window!.Label);
+        Assert.IsLessThan(200_000L, usage.CurrentTokens!.Value);
+        Assert.AreEqual(200_000L, usage.LastOperation!.InputTokens);
+    }
+
+    [TestMethod]
     public async Task SessionOfAProviderThatKeepsItsConversation_IsGivenItWhenTheProviderLoadsIt()
     {
         using var temp = TestTempDirectory.Create();
@@ -368,6 +490,8 @@ public sealed class AgentRuntimeResumeHistoryTests
 
         public AgentSessionUsage? ReportedUsage { get; init; }
 
+        public bool ToolFirst { get; init; }
+
         public Task<AgentCompactionOutcome> CompactAsync(AgentTurnRequest request, CancellationToken cancellationToken)
             => Task.FromResult(new AgentCompactionOutcome(true, "Compacted by the provider.", PostCompactionTokens: 12));
 
@@ -383,12 +507,16 @@ public sealed class AgentRuntimeResumeHistoryTests
             }
 
             var turns = (request.State.ProviderState is { } state ? state.GetProperty("turns").GetInt32() : 0) + 1;
+            var tool = ToolFirst && Requests.Count == 1;
+            AgentMessagePart part = tool
+                ? new AgentMessagePart.ToolCall("check-1", "check", JsonSerializer.SerializeToElement(new { }))
+                : new AgentMessagePart.Text($"kept #{Requests.Count}");
             return new AgentTurnResponse
             {
-                AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [new AgentMessagePart.Text($"kept #{Requests.Count}")]),
+                AssistantMessage = new AgentConversationMessage(AgentConversationRole.Assistant, [part]),
                 ProviderSessionId = "cli-conversation",
                 ProviderState = JsonSerializer.SerializeToElement(new Dictionary<string, int> { ["turns"] = turns }),
-                Usage = ReportedUsage is null ? null : ReportedUsage with { UpdatedAt = DateTimeOffset.UtcNow },
+                Usage = tool || ReportedUsage is null ? null : ReportedUsage with { UpdatedAt = DateTimeOffset.UtcNow },
             };
         }
     }

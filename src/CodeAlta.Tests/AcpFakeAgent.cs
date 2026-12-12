@@ -24,6 +24,10 @@ internal sealed class AcpFakeAgent
 
     public bool ResumeSession { get; set; }
 
+    public bool ReportPromptUsage { get; set; } = true;
+
+    public Func<AcpFakeConnection, string, Task>? OnResume { get; init; }
+
     public bool CloseSession { get; set; } = true;
 
     public bool DeleteSession { get; set; }
@@ -253,7 +257,7 @@ internal sealed class AcpFakeConnection
                 "initialize" => Initialize(parameters),
                 "session/new" => NewSession(parameters),
                 "session/load" => await LoadSessionAsync(parameters),
-                "session/resume" => ResumeSession(parameters),
+                "session/resume" => await ResumeSessionAsync(parameters),
                 "session/close" => new JsonObject(),
                 "session/delete" => new JsonObject(),
                 "session/set_mode" => new JsonObject(),
@@ -337,9 +341,10 @@ internal sealed class AcpFakeConnection
         return new JsonObject { ["configOptions"] = options["list"]!.DeepClone() };
     }
 
-    private JsonObject ResumeSession(JsonObject parameters)
+    private async Task<JsonObject> ResumeSessionAsync(JsonObject parameters)
     {
         var sessionId = parameters["sessionId"]!.GetValue<string>();
+        if (_agent.OnResume is { } resume) await resume(this, sessionId);
         McpServers[sessionId] = (parameters["mcpServers"] as JsonArray ?? []).DeepClone().AsArray();
         var options = _sessions.GetOrAdd(sessionId, _ => CreateOptions(_agent.Models[0], null));
         return new JsonObject { ["configOptions"] = options["list"]!.DeepClone() };
@@ -499,7 +504,9 @@ internal sealed class AcpFakeConnection
         return new JsonObject
         {
             ["stopReason"] = cancellation.IsCancellationRequested ? "cancelled" : stopReason,
-            ["usage"] = new JsonObject { ["inputTokens"] = 120, ["outputTokens"] = 30, ["totalTokens"] = 150, ["cachedReadTokens"] = 100 },
+            ["usage"] = _agent.ReportPromptUsage
+                ? new JsonObject { ["inputTokens"] = 120, ["outputTokens"] = 30, ["totalTokens"] = 150, ["cachedReadTokens"] = 100 }
+                : null,
         };
     }
 

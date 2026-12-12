@@ -17,6 +17,16 @@ internal sealed record AcpProviderState(string SessionId, int Users, int Assista
 {
     private const string Kind = "acp";
 
+    // usage_update.cost is cumulative for the native session, including across process restarts.
+    public Cost? SessionCost { get; init; }
+
+    public static Cost? ReadCost(JsonElement element)
+        => AcpJson.TryGetObject(element, "cost", out var cost) &&
+           AcpJson.GetDouble(cost, "amount") is >= 0 and var amount && double.IsFinite(amount) &&
+           AcpJson.GetString(cost, "currency") is { Length: > 0 and <= 128 } currency && !currency.Any(char.IsControl)
+            ? new Cost { Amount = amount, Currency = currency }
+            : null;
+
     public static AcpProviderState? Read(AgentSessionState state) => Read(state.ProviderState);
 
     public static AcpProviderState? Read(JsonElement? providerState)
@@ -33,7 +43,7 @@ internal sealed record AcpProviderState(string SessionId, int Users, int Assista
             (int)(AcpJson.GetInt64(element, "users") ?? 0),
             (int)(AcpJson.GetInt64(element, "assistants") ?? 0),
             AcpJson.GetString(element, "instructions"),
-            AcpJson.GetString(element, "delivery"));
+            AcpJson.GetString(element, "delivery")) { SessionCost = ReadCost(element) };
     }
 
     public JsonElement ToJson()
@@ -52,6 +62,14 @@ internal sealed record AcpProviderState(string SessionId, int Users, int Assista
             if (Delivery is not null)
             {
                 writer.WriteString("delivery", Delivery);
+            }
+
+            if (SessionCost is { Currency.Length: > 0 } cost)
+            {
+                writer.WriteStartObject("cost");
+                writer.WriteNumber("amount", cost.Amount);
+                writer.WriteString("currency", cost.Currency);
+                writer.WriteEndObject();
             }
 
             writer.WriteEndObject();

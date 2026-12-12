@@ -20,7 +20,9 @@ internal sealed partial class AcpAgentSession
 
     private sealed record ToolCallEvent(string CallId, string Name, JsonElement Arguments) : TurnEvent;
 
-    private sealed record UsageEvent(long? Used, long? Size, double? Cost) : TurnEvent;
+    private sealed record UsageEvent(long? Used, long? Size, Cost? Cost) : TurnEvent;
+
+    private sealed record CompactionAbortedEvent(string? Error) : TurnEvent;
 
     private sealed record PlanEvent(string Text) : TurnEvent;
 
@@ -180,14 +182,14 @@ internal sealed partial class AcpAgentSession
 
         public long? ContextSize { get; set; }
 
-        public double? Cost { get; set; }
-
-        public Usage? LastUsage { get; set; }
+        public Cost? Cost { get; set; }
 
         public int NextSegmentId() => Interlocked.Increment(ref _segments);
 
         public void BeginPrompt()
         {
+            ContextUsed = null;
+            Cost = null;
             lock (_promptGate)
             {
                 _promptCts?.Dispose();
@@ -475,6 +477,7 @@ internal sealed partial class AcpAgentSession
                 }
 
                 connection.AgentSessionId = recorded;
+                _logger?.Debug($"ACP session={_sessionId} opened via {(capabilities.ResumeSession ? "session/resume" : "session/load")}.");
                 SetConfigOptions(connection, options);
                 if (_toolInterceptor?.IsReadOnly == true) await ChooseReadOnlyModeAsync(connection, modes, cancellationToken).ConfigureAwait(false);
                 if (capabilities.SystemPrompt)
@@ -514,8 +517,10 @@ internal sealed partial class AcpAgentSession
         }
 
         connection.AgentSessionId = created.SessionId.Value;
+        _logger?.Debug($"ACP session={_sessionId} opened via session/new, restoring conversation={_pendingPreamble is not null}.");
         connection.NewSession = true;
         _agentSessionId = created.SessionId.Value;
+        _accountedCost = new Cost();
         SetConfigOptions(connection, Serialize(created.ConfigOptions));
         if (_toolInterceptor?.IsReadOnly == true) await ChooseReadOnlyModeAsync(connection, created.Modes, cancellationToken).ConfigureAwait(false);
         if (capabilities.SystemPrompt)
@@ -701,7 +706,7 @@ internal sealed partial class AcpAgentSession
                 break;
             case "usage_update":
                 connection.Post(new UsageEvent(AcpJson.GetInt64(update, "used"), AcpJson.GetInt64(update, "size"),
-                    AcpJson.TryGetObject(update, "cost", out var cost) ? AcpJson.GetDouble(cost, "amount") : null));
+                    AcpProviderState.ReadCost(update)));
                 break;
             case "available_commands_update":
                 if (AcpJson.TryGetArray(update, "availableCommands", out var commands))
@@ -985,15 +990,14 @@ internal sealed partial class AcpAgentSession
                 connection.ActiveCompactions.Remove(compactionId);
                 connection.CompactionSummaries.Remove(compactionId);
                 var error = AcpJson.GetString(update, "error");
-                connection.Post(new NoticeEvent(
-                    string.IsNullOrWhiteSpace(error)
-                        ? $"{_options.AgentName} failed to compact its context."
-                        : $"{_options.AgentName} failed to compact its context: {error.Trim()}",
-                    Warning: true));
+                connection.Post(new CompactionAbortedEvent(string.IsNullOrWhiteSpace(error)
+                    ? $"{_options.AgentName} failed to compact its context."
+                    : $"{_options.AgentName} failed to compact its context: {error.Trim()}"));
                 break;
             case "cancelled":
                 connection.ActiveCompactions.Remove(compactionId);
                 connection.CompactionSummaries.Remove(compactionId);
+                connection.Post(new CompactionAbortedEvent(null));
                 break;
             case "completed":
                 // The agent compacted its context: the block of the instructions may be gone with it.

@@ -61,6 +61,7 @@ internal static class AcpPrompts
         {
             builder.AppendLine($"- What CodeAlta has its own way for, do its way: the user sees and manages it in the CodeAlta window. That is `{GatewayTool} session` for everything you delegate (a sub-agent is a child session of CodeAlta, as the instructions describe), `{GatewayTool} ask` for questions to the user, `{GatewayTool} skill` for the skills the instructions list, the plan mode and the plan files as the instructions describe them, `{GatewayTool} notes` and `{GatewayTool} reminder`.");
             builder.AppendLine($"- A command you leave running in the background does not bring you back when it ends. For long work, start it with `{GatewayTool} job start`: CodeAlta runs it and sends you its result as a prompt when it ends. For what has to bring you back in any case, set a `{GatewayTool} reminder` as the instructions say.");
+            builder.AppendLine($"- A notice that your server restarted or stopped its background tasks does not mean CodeAlta stopped its jobs, reminders or child sessions. Before replacing them, check `{GatewayTool} job list`, `{GatewayTool} reminder list` or `{GatewayTool} session children <session-id>`.");
         }
 
         builder.AppendLine("- Where the instructions differ from your defaults, for example on when to commit or on the lines that end a commit message, follow the instructions: they are what the user set up in CodeAlta.");

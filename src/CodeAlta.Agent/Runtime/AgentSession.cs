@@ -259,6 +259,9 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             var resumedState = _state;
             _earlierConversation = new AgentEarlierConversation(resumedState,
                 async token => ReplayConversation(await earlierHistory.LoadAsync(token).ConfigureAwait(false), resumedState));
+            // The saved window covers the entire unread prefix. Index new estimates from the start of the
+            // local conversation, leaving the original counts intact for the provider's resume state.
+            _state = _state with { Usage = AgentUsageFactory.AttachMessageCount(_state.Usage, 0) };
         }
         Provider = provider;
         // A provider that goes on working outside the runs says so to those who listen to the session.
@@ -2316,15 +2319,10 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         }
 
         var usage = _state.Usage;
-        if (outcome is { Success: true, PostCompactionTokens: { } postCompactionTokens })
+        if (outcome.Success && (outcome.PostCompactionTokens is not null || usage?.CurrentTokens is not null))
         {
-            usage = AgentUsageFactory.AttachWindowEstimate(
-                usage,
-                modelInfo,
-                postCompactionTokens,
-                _conversation.Count,
-                DateTimeOffset.UtcNow,
-                "Active context window");
+            usage = ProviderCompactionUsage(usage, modelInfo, outcome.PostCompactionTokens,
+                instructionBundle.SystemMessage, instructionBundle.DeveloperInstructions, outcome.Summary);
             _state = _state with { Usage = usage, UpdatedAt = DateTimeOffset.UtcNow };
             await _store.UpsertStateAsync(_state, cancellationToken).ConfigureAwait(false);
             await UpdateSummaryAsync(summary => summary with { Usage = usage, UpdatedAt = DateTimeOffset.UtcNow }, cancellationToken).ConfigureAwait(false);
@@ -2340,6 +2338,17 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             Usage: outcome.Success ? usage : null);
         await AppendEventsAsync([completed], cancellationToken).ConfigureAwait(false);
         return outcome;
+    }
+
+    // After a confirmed compaction the old window is no longer a baseline. Without a measurement,
+    // start an estimate with the instructions and any summary we saw, not the pre-compaction transcript.
+    private AgentSessionUsage? ProviderCompactionUsage(AgentSessionUsage? usage, AgentModelInfo? modelInfo,
+        long? measured, string? systemMessage, string? developerInstructions, string? summary)
+    {
+        var tokens = measured ?? (AgentTokenEstimator.EstimatePromptTokens(systemMessage, developerInstructions, [], null).Tokens
+            + AgentTokenEstimator.EstimateTextTokens(summary));
+        return AgentUsageFactory.AttachWindowEstimate(usage, modelInfo, tokens, _conversation.Count, DateTimeOffset.UtcNow,
+            measured is null ? "Estimated active context" : "Active context window");
     }
 
     /// <inheritdoc />
@@ -2930,24 +2939,31 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
     private AgentSessionUsage? SelectUsageForPromptEstimate(AgentInlineMediaPruneResult providerConversation)
         => (providerConversation.PrunedImageCount > 0 || providerConversation.PrunedAudioCount > 0) && _turnExecutor is not IAgentProviderCompaction ? null : _state.Usage;
 
-    private static AgentSessionUsage? CreateConversationUsageSnapshot(
+    private AgentSessionUsage? CreateConversationUsageSnapshot(
         string? systemMessage,
         string? developerInstructions,
         AgentModelInfo? modelInfo,
         IReadOnlyList<AgentConversationMessage> conversation,
         AgentSessionUsage? previousUsage,
         AgentSessionUsage? usage,
-        bool providerKeepsContext,
         bool usageIsIncremental)
     {
+        var providerKeepsContext = _turnExecutor is IAgentProviderCompaction;
         if (usage is null)
         {
             // A provider that has reported usage before only skipped this answer: what it said stands. One that never
             // has (an agent that does not report it) still gets the limit of the model, against an estimate.
             return IsEstimateOnly(previousUsage) && conversation.Count > 0
-                ? CreateEstimateOnlyUsage(AgentTokenEstimator.EstimatePromptTokens(systemMessage, developerInstructions, conversation, usage: null).Tokens,
-                    modelInfo, conversation.Count)
+                ? CreateEstimateOnlyUsage(AgentTokenEstimator.EstimatePromptTokens(systemMessage, developerInstructions, conversation,
+                    providerKeepsContext ? previousUsage : null).Tokens, modelInfo, conversation.Count)
                 : null;
+        }
+
+        // The provider may count messages from the unread prefix too (and count tools differently).
+        // Its current window covers this response, at the end of the locally loaded messages.
+        if (_earlierConversation is not null && usage.MessageCount > conversation.Count)
+        {
+            usage = AgentUsageFactory.AttachMessageCount(usage, conversation.Count)!;
         }
 
         // A provider that keeps the context counts all of it with each request, and trims it by itself (it clears
@@ -2958,6 +2974,14 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         var usageForEstimate = providerKeepsContext || !usageIsIncremental
             ? usage
             : SelectUsageForConversationEstimate(previousUsage, usage, conversation.Count);
+        if (providerKeepsContext && usage.CurrentTokens is null)
+        {
+            // Rate limits and totals across multiple model calls say nothing about the window.
+            // Keep them for statistics, but estimate from the last window and the new messages.
+            usageForEstimate = previousUsage?.CurrentTokens is > 0 ? previousUsage : null;
+            usage = usage with { Window = previousUsage?.Window ?? usage.Window };
+        }
+
         var estimate = AgentTokenEstimator.EstimatePromptTokens(
             systemMessage,
             developerInstructions,
@@ -3264,7 +3288,6 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             providerConversation.Messages,
             _state.Usage,
             response.Usage,
-            providerKeepsContext: _turnExecutor is IAgentProviderCompaction,
             usageIsIncremental: response.UsageIsIncremental);
 
         if (effectiveUsage?.LastOperation is { } recordedOperation)
@@ -4165,6 +4188,7 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
         async Task<AgentTurnResponse> ExecuteRequestAsync(AgentTurnRequest input)
         {
             var clock = new AgentGenerationClock(DateTimeOffset.UtcNow);
+            string? compaction = null;
             _runTrace?.RequestStarting();
             var response = await _requestExecutor.ExecuteTurnAsync(input,
                 (delta, ct) => OnStreamingDeltaAsync(runId, delta, clock, ct),
@@ -4172,8 +4196,15 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
                 {
                     if (TryGetDiscardDraftAttemptId(update.Details, out _)) clock = new(DateTimeOffset.UtcNow);
                     else clock.Interrupt();
+                    if (update.Kind == AgentSessionUpdateKind.CompactionCompleted) compaction = update.Message;
                     return OnSessionUpdateAsync(runId, update, ct);
                 }, cancellationToken).ConfigureAwait(false);
+            if (compaction is not null && _turnExecutor is IAgentProviderCompaction && response.Usage?.CurrentTokens is null)
+            {
+                var usage = ProviderCompactionUsage(_state.Usage, modelInfo, null, systemMessage, developerInstructions, compaction);
+                _state = _state with { Usage = usage };
+            }
+
             return response with { Generation = clock.Sample };
         }
 
@@ -5460,7 +5491,11 @@ public sealed class AgentSession : IAgentSession, IAgentCompactionOutcomeProvide
             providerConversation.Messages,
             SelectUsageForPromptEstimate(providerConversation));
         var remainingTokens = Math.Max(thresholdTokens - currentEstimate.Tokens, 0L);
-        var allowedTokens = Math.Min(perToolTokenLimit, remainingTokens);
+        // A provider that keeps its context can discard messages without notifying us. Its estimate
+        // should not starve every subsequent tool call. Still enforce the per-tool limit.
+        var allowedTokens = _turnExecutor is IAgentProviderCompaction && currentEstimate.IsEstimated
+            ? perToolTokenLimit
+            : Math.Min(perToolTokenLimit, remainingTokens);
         if (allowedTokens <= 0)
         {
             return ToolResultTruncationFooterReserve;
