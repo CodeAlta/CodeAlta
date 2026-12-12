@@ -1,6 +1,6 @@
 ---
 title: Native audio input support and Codex/OpenAI endpoint improvements
-status: in-progress
+status: done
 created: 2026-12-12
 summary: Adds transport-aware end-to-end audio input support (capability detection, strict container validation, URI-aware compaction and budgeting, confidential boundary, Desktop CSP & preview, and provider wire serialization) and upgrades CodeAlta's Codex CLI plugin (`0.177.3`) and OpenAI/Codex endpoints while remaining strictly compliant with OpenAI's Sign in with ChatGPT token-sharing limitations.
 ---
