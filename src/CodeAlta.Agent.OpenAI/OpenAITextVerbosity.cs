@@ -13,7 +13,11 @@ internal static class OpenAITextVerbosity
     // models CodeAlta lists for the ChatGPT subscription. Each of them takes low, medium and high.
     private static readonly FrozenDictionary<string, string> KnownModelDefaults = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
+        ["gpt-6.3-astra"] = "low",
+        ["gpt-6.2-sol"] = "low",
+        ["gpt-6.2-astra"] = "low",
         ["gpt-6.1-sol"] = "low",
+        ["gpt-6.1-terra"] = "low",
         ["gpt-6-astra"] = "low",
         ["gpt-6-sol"] = "low",
         ["gpt-6-luna"] = "low",

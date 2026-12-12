@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Text;
+using CodeAlta.Agent;
 using CodeAlta.Agent.Runtime;
 using CodeAlta.CodexAppServer.Protocol;
 
@@ -72,8 +73,8 @@ internal static class CodexCliPrompts
     public const string GivenAt = "the `# CodeAlta` part of your developer instructions";
 
     /// <summary>
-    /// Creates the input of a turn: the texts CodeAlta adds before it, then the parts of the user messages. An image is
-    /// given as a data address; other attachments are named.
+    /// Creates the input of a turn: the texts CodeAlta adds before it, then the parts of the user messages. Images and
+    /// recordings are given as data addresses; other attachments are named.
     /// </summary>
     public static List<UserInput> CreateInput(IReadOnlyList<string> preambles, IReadOnlyList<AgentConversationMessage> messages)
     {
@@ -95,6 +96,9 @@ internal static class CodexCliPrompts
                         break;
                     case AgentMessagePart.Data data when data.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase):
                         input.Add(new UserInput.ImageUserInput { Url = $"data:{data.MediaType};base64,{data.Base64Data}" });
+                        break;
+                    case AgentMessagePart.Data data when AgentAudioMediaTypes.IsAudio(data.MediaType):
+                        input.Add(new UserInput.AudioUserInput { Url = $"data:{AgentAudioMediaTypes.Normalize(data.MediaType)};base64,{data.Base64Data}" });
                         break;
                     case AgentMessagePart.Data data:
                         AppendLine(text, $"[An attachment of type {data.MediaType}{(string.IsNullOrWhiteSpace(data.Name) ? string.Empty : $" named {data.Name}")} was not passed on.]");

@@ -90,6 +90,7 @@ public sealed class ChatGptPlanHostedToolsLiveProbeTests
             ModelInfo = new AgentModelInfo(Model, Capabilities: new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["useResponsesLite"] = true,
+                ["webSearchToolType"] = "text_and_image",
                 ["supportsReasoningSummaries"] = true,
             }),
             SystemMessage = "You are a test agent.",

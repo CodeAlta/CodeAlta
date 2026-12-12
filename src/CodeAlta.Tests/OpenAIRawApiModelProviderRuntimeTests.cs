@@ -27,6 +27,115 @@ namespace CodeAlta.Tests;
 public sealed class OpenAIRawApiModelProviderRuntimeTests
 {
     [TestMethod]
+    public void OpenAIAudio_OnlyPlatformTransportsOptIn()
+    {
+        var platform = new OpenAIProviderOptions { ProviderKey = "openai", Profile = new AgentProviderProfile() };
+        var subscription = new OpenAIProviderOptions
+        {
+            ProviderKey = "codex",
+            Profile = new AgentProviderProfile { SupportsAudioInput = true },
+            CodexSubscription = new OpenAICodexSubscriptionOptions(),
+        };
+        Assert.IsTrue(OpenAIModelProviderRuntimeFactory.CreateResponsesProviderRuntime(new() { Providers = { platform } }).RuntimeDescriptor.Profile!.SupportsAudioInput);
+        Assert.IsTrue(OpenAIModelProviderRuntimeFactory.CreateChatProviderRuntime(new() { Providers = { platform } }).RuntimeDescriptor.Profile!.SupportsAudioInput);
+        Assert.IsFalse(OpenAIModelProviderRuntimeFactory.CreateResponsesProviderRuntime(new() { Providers = { subscription } }).RuntimeDescriptor.Profile!.SupportsAudioInput);
+    }
+
+    [TestMethod]
+    public async Task OpenAIResponsesAudio_UsesOnlyTheCanonicalDataUrl_InJsonWireAndLite()
+    {
+        var client = new RecordingOpenAIResponseClient([[CreateTextOnlyAssistantResponseUpdate("audio", "gpt-test", "OK")]]);
+        var request = CreateTurnRequest() with
+        {
+            Conversation = [new(AgentConversationRole.User, [new AgentMessagePart.Data("+/8=", "audio/x-wav")])],
+        };
+        await CreateApiKeyExecutor(client).ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+
+        var options = client.Requests.Single().Options;
+        var part = options.InputItems.OfType<MessageResponseItem>().Single().Content.Single();
+        foreach (var format in new[] { "J", "W" })
+        {
+            using var json = JsonDocument.Parse(ModelReaderWriter.Write(part, new ModelReaderWriterOptions(format), OpenAIContext.Default));
+            AssertAudio(json.RootElement);
+        }
+
+        // Test the structural transformations independently, without sending audio over token sharing.
+        CodexResponsesLiteRequestBuilder.Apply(options, null);
+        var lite = ModelReaderWriter.Write(options, new ModelReaderWriterOptions("J"), OpenAIContext.Default);
+        foreach (var payload in new[] { lite, ChatGptPlanRequestNormalizer.Normalize(lite, isHttp: true) })
+        {
+            using var json = JsonDocument.Parse(payload);
+            AssertAudio(json.RootElement.GetProperty("input").EnumerateArray().Last().GetProperty("content")[0]);
+        }
+
+        static void AssertAudio(JsonElement part)
+        {
+            Assert.AreEqual(2, part.EnumerateObject().Count(), part.GetRawText());
+            Assert.AreEqual("input_audio", part.GetProperty("type").GetString());
+            Assert.AreEqual("data:audio/wav;base64,+/8=", part.GetProperty("audio_url").GetString());
+        }
+    }
+
+    [TestMethod]
+    public async Task OpenAIResponsesAudio_SubscriptionNeverSendsRecordingsEvenOnDirectCalls()
+    {
+        var client = new RecordingOpenAIResponseClient([[CreateTextOnlyAssistantResponseUpdate("audio", "gpt-test", "OK")]]);
+        var executor = new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
+        {
+            ProviderKey = "codex",
+            ResponsesClientFactory = _ => client,
+            CodexSubscription = new OpenAICodexSubscriptionOptions { Experimental = true, ResponseTransport = "http" },
+        });
+        var request = CreateCodexTurnRequest() with
+        {
+            Conversation = [new(AgentConversationRole.User, [new AgentMessagePart.Data("AQID", "audio/wav")])],
+        };
+        await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+
+        var body = client.Requests.Single().SerializedOptions;
+        StringAssert.Contains(body, "does not accept audio input");
+        Assert.IsFalse(body.Contains("AQID", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task OpenAIResponsesAudio_OmitsOversizedDataBeforeDecoding()
+    {
+        var client = new RecordingOpenAIResponseClient([[CreateTextOnlyAssistantResponseUpdate("audio", "gpt-test", "OK")]]);
+        var request = CreateTurnRequest() with
+        {
+            Conversation = [new(AgentConversationRole.User, [new AgentMessagePart.Data(new string('!', (int)AgentAudioInputs.MaximumInlineDataUrlBytes), "audio/wav")])],
+        };
+        await CreateApiKeyExecutor(client).ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        StringAssert.Contains(client.Requests.Single().SerializedOptions, "50 MiB");
+    }
+
+    [TestMethod]
+    public async Task OpenAIChatAudio_SendsWavAndMp3AndExplainsUnsupportedFormats()
+    {
+        var client = new RecordingOpenAIChatClient([OpenAIChatModelFactory.StreamingChatCompletionUpdate(
+            completionId: "chat-audio", contentUpdate: [ChatMessageContentPart.CreateTextPart("OK")], model: "gpt-test")]);
+        var executor = new OpenAIChatTurnExecutor(new OpenAIProviderOptions { ProviderKey = "openai", ChatClientFactory = _ => client });
+        var request = CreateChatTurnRequest() with
+        {
+            Conversation = [new(AgentConversationRole.User,
+            [
+                new AgentMessagePart.Data("AQID", "audio/wav"),
+                new AgentMessagePart.Data("BAUG", "audio/mpeg"),
+                new AgentMessagePart.Data("invalid", "audio/ogg"),
+                new AgentMessagePart.Data("invalid", "audio/flac"),
+            ])],
+        };
+        await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+
+        var parts = client.Requests.Single().Messages.OfType<UserChatMessage>().Single().Content;
+        Assert.AreEqual(ChatInputAudioFormat.Wav, parts[0].InputAudioFormat);
+        Assert.AreEqual(ChatInputAudioFormat.Mp3, parts[1].InputAudioFormat);
+        CollectionAssert.AreEqual(new byte[] { 4, 5, 6 }, parts[1].InputAudioBytes.ToArray());
+        Assert.AreEqual("[Audio attachment omitted: Chat Completions supports only WAV and MP3 audio.]", parts[2].Text);
+        Assert.AreEqual(parts[2].Text, parts[3].Text);
+    }
+
+    [TestMethod]
     public void OpenAIResponsesTurnExecutor_MapsMaxInferenceEffort()
     {
         Assert.AreEqual(
@@ -3775,7 +3884,17 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
             CodexSubscription = new OpenAICodexSubscriptionOptions { Experimental = true, ResponseTransport = "http", WebSearch = mode },
         });
 
-        _ = await executor.ExecuteTurnAsync(CreateCodexTurnRequest(), static (_, _) => ValueTask.CompletedTask).ConfigureAwait(false);
+        var request = CreateCodexTurnRequest();
+        if (mode == OpenAICodexWebSearchMode.Live)
+        {
+            request = request with { ModelInfo = new AgentModelInfo("gpt-6.3-astra", Capabilities: new Dictionary<string, object?>
+            {
+                ["webSearchToolType"] = "text_and_image",
+                ["useResponsesLite"] = true,
+            }) };
+        }
+
+        _ = await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask).ConfigureAwait(false);
         // The summary of a compaction stands alone: it has nothing to search for.
         _ = await executor.ExecuteTurnAsync(CreateCodexTurnRequest() with { IsStandalone = true }, static (_, _) => ValueTask.CompletedTask).ConfigureAwait(false);
 
@@ -3788,6 +3907,11 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         if (externalWebAccess is { } expected)
         {
             Assert.AreEqual(expected, sent[0].GetProperty("external_web_access").GetBoolean());
+            Assert.AreEqual(mode == OpenAICodexWebSearchMode.Live, sent[0].TryGetProperty("search_content_types", out var types));
+            if (types.ValueKind != JsonValueKind.Undefined)
+            {
+                CollectionAssert.AreEqual(new[] { "text", "image" }, types.EnumerateArray().Select(static item => item.GetString()).ToArray());
+            }
         }
 
         Assert.AreEqual(0, WebSearchTools(responsesClient.Requests[1].SerializedOptions).Length);
@@ -4422,7 +4546,7 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         var models = await providerRuntime.ListModelsAsync().ConfigureAwait(false);
 
         Assert.AreEqual(
-            "gpt-5.6-sol|gpt-5.6-terra|gpt-5.6-luna|gpt-5.5|gpt-5.4|gpt-5.4-mini|gpt-5.3-codex|gpt-5.2",
+            string.Join('|', CodexSubscriptionStaticModelCatalog.List(CreateCodexTurnRequest().Provider).Select(static model => model.Id)),
             string.Join('|', models.Select(static model => model.Id)));
         Assert.IsTrue(models.All(static model => Equals("codex-static-fallback", model.Capabilities?["source"])));
         Assert.AreEqual(1, handler.Requests.Count);
@@ -5394,6 +5518,47 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
         StringAssert.Contains(exception.Failure.Message, "'codex'");
     }
 
+    private sealed class FallbackClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [TestMethod]
+    [DataRow(0, 300)]
+    [DataRow(600, 600)]
+    public async Task OpenAIResponses_WebSocketCooldownExpiresAfterFiveMinutesOrLongerRetryAfter(int retryAfter, int cooldown)
+    {
+        var clock = new FallbackClock();
+        var error = new HttpRequestException("Upgrade rejected.", null, HttpStatusCode.UpgradeRequired);
+        if (retryAfter != 0) error.Data["Retry-After"] = retryAfter;
+        var socket = new ThrowingOpenAIResponsesWebSocketSession(error);
+        var client = new RecordingOpenAIResponseClient([
+            [CreateTextOnlyAssistantResponseUpdate("first", "gpt-test", "OK")],
+            [CreateTextOnlyAssistantResponseUpdate("second", "gpt-test", "OK")],
+            [CreateTextOnlyAssistantResponseUpdate("third", "gpt-test", "OK")],
+        ]);
+        await using var executor = new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
+        {
+            ProviderKey = "codex",
+            ResponsesClientFactory = _ => client,
+            ResponsesWebSocketSessionFactory = _ => ValueTask.FromResult<IOpenAIResponsesWebSocketSession>(socket),
+            CodexSubscription = new OpenAICodexSubscriptionOptions { Experimental = true, ResponseTransport = "websocket_with_http_fallback" },
+        }, timeProvider: clock);
+
+        await SendAsync();
+        clock.Now = clock.Now.AddSeconds(cooldown - 1);
+        await SendAsync();
+        Assert.AreEqual(1, socket.RequestCount);
+        clock.Now = clock.Now.AddSeconds(1);
+        await SendAsync();
+        Assert.AreEqual(2, socket.RequestCount);
+        Assert.AreEqual(3, client.Requests.Count);
+
+        Task SendAsync() => executor.ExecuteTurnAsync(CreateCodexTurnRequest(), static (_, _) => ValueTask.CompletedTask);
+    }
+
     [TestMethod]
     public async Task OpenAIResponsesTurnExecutor_CodexWebSocket426FallsBackImmediatelyToHttp()
     {
@@ -5677,6 +5842,10 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
                     VerificationRecommendation: "trusted_access_for_cyber",
                     TurnModeration: "{\"flagged\":true,\"secret\":\"transient-only\"}",
                     TurnState: "never-persist-turn-state")),
+            CodexProtocolEventParser.Parse(CodexProtocolTransport.WebSocket,
+                BinaryData.FromString("""{"type":"response.metadata","metadata":{"type":"safety_buffering_released"}}""")),
+            CodexProtocolEventParser.Parse(CodexProtocolTransport.WebSocket,
+                BinaryData.FromString("""{"type":"response.metadata","metadata":{"type":"future_metadata"}}""")),
             new CodexProtocolEvent(
                 CodexProtocolTransport.WebSocket,
                 "response.completed",
@@ -6602,6 +6771,150 @@ public sealed class OpenAIRawApiModelProviderRuntimeTests
 
         Assert.AreEqual(1, responsesClient.Requests.Count);
         Assert.AreEqual(expected, exception.Failure.Failure?.Kind);
+    }
+
+    [TestMethod]
+    [DataRow("api_key_spend_limit_exceeded", AgentFailureKind.QuotaExhausted)]
+    [DataRow("flex_unavailable", AgentFailureKind.Unavailable)]
+    [DataRow("audio_too_large", AgentFailureKind.Other)]
+    [DataRow("audio_too_short", AgentFailureKind.Other)]
+    [DataRow("invalid_audio", AgentFailureKind.Other)]
+    [DataRow("invalid_audio_data", AgentFailureKind.Other)]
+    [DataRow("invalid_audio_format", AgentFailureKind.Other)]
+    [DataRow("missing_audio_sample_rate", AgentFailureKind.Other)]
+    public async Task OpenAIResponses_DeterministicErrorsAreNotRetriedAcrossTransports(string code, AgentFailureKind expected)
+    {
+        const string message = "Rejected.";
+        var payload = $$$"""{"type":"error","status":429,"error":{"code":"{{{code}}}","message":"Rejected."}}""";
+        var handler = new SequenceHttpMessageHandler(() => new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+        });
+        using var http = new HttpClient(handler);
+        await CheckAsync(new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
+        {
+            ProviderKey = "openai", ApiKey = "test-key", HttpClient = http,
+        }), CreateTurnRequest());
+        Assert.AreEqual(1, handler.Requests);
+
+        foreach (var update in new[] { CreateNestedErrorResponseUpdate(code, message), CreateFailedResponseUpdate("failed", "gpt-test", code, message) })
+        {
+            var client = new RecordingOpenAIResponseClient([[update], [CreateTextOnlyAssistantResponseUpdate("unexpected", "gpt-test", "Unexpected")]]);
+            await CheckAsync(CreateApiKeyExecutor(client), CreateTurnRequest());
+            Assert.AreEqual(1, client.Requests.Count);
+        }
+
+        using var json = JsonDocument.Parse(payload);
+        var socket = new ThrowingOpenAIResponsesWebSocketSession(OpenAICodexSubscriptionWebSocketSession.CreateWrappedWebSocketErrorException(json.RootElement, payload));
+        await CheckAsync(new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
+        {
+            ProviderKey = "codex",
+            ResponsesClientFactory = _ => new RecordingOpenAIResponseClient([]),
+            ResponsesWebSocketSessionFactory = _ => ValueTask.FromResult<IOpenAIResponsesWebSocketSession>(socket),
+            CodexSubscription = new OpenAICodexSubscriptionOptions { Experimental = true, ResponseTransport = "websocket_with_http_fallback" },
+            RetryDelayAsync = static (_, _) => Task.CompletedTask,
+        }), CreateCodexTurnRequest());
+        Assert.AreEqual(1, socket.RequestCount);
+
+        async Task CheckAsync(OpenAIResponsesTurnExecutor executor, AgentTurnRequest request)
+        {
+            await using var disposable = executor;
+            var failure = await Assert.ThrowsExactlyAsync<AgentTurnExecutionException>(
+                () => executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask));
+            Assert.AreEqual(expected, failure.Failure.Failure?.Kind, failure.Message);
+        }
+    }
+
+    [TestMethod]
+    public async Task OpenAIResponses_CombinedAudioLimitFromHttpRebuildsTheRequest()
+    {
+        var handler = new SequenceHttpMessageHandler(
+            () => new HttpResponseMessage(HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent("""{"error":{"code":"audio_too_large","message":"The combined audio input is too large."}}""", Encoding.UTF8, "application/json"),
+            },
+            () => CreateSseResponse("""
+                data: {"type":"response.completed","sequence_number":1,"response":{"id":"resp_1","object":"response","created_at":1,"model":"gpt-test","status":"completed","output":[{"type":"message","id":"msg","role":"assistant","status":"completed","content":[{"type":"output_text","text":"OK","annotations":[]}]}]}}
+
+
+                """));
+        using var http = new HttpClient(handler);
+        var inputs = new List<string>();
+        await using var executor = new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
+        {
+            ProviderKey = "openai", ApiKey = "test-key", HttpClient = http,
+            ResponsesRequestCustomizer = context => inputs.Add(SerializeModel(context.Options)),
+        });
+        var request = CreateTurnRequest() with
+        {
+            Conversation =
+            [
+                new(AgentConversationRole.User, [new AgentMessagePart.Data("AQID", "audio/mp3")]),
+                new(AgentConversationRole.Assistant, [new AgentMessagePart.Text("OK")]),
+                new(AgentConversationRole.User, [new AgentMessagePart.Data("BAUG", "audio/wav")]),
+                new(AgentConversationRole.Assistant, [new AgentMessagePart.Text("OK")]),
+                new(AgentConversationRole.User, [new AgentMessagePart.Text("Summarize")]),
+            ],
+        };
+
+        await executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        Assert.AreEqual(2, handler.Requests);
+        StringAssert.Contains(inputs[0], "AQID");
+        Assert.IsFalse(inputs[1].Contains("AQID", StringComparison.Ordinal));
+        StringAssert.Contains(inputs[1], "BAUG");
+    }
+
+    [TestMethod]
+    [DataRow(true, true, true, 2)]
+    [DataRow(true, true, false, 2)]
+    [DataRow(false, true, false, 1)]
+    [DataRow(true, false, false, 1)]
+    public async Task OpenAIResponses_CombinedAudioRetryOnlyPrunesHistoryOnce(bool withHistory, bool combined, bool success, int expectedRequests)
+    {
+        var message = combined ? "The combined audio input is too large." : "The combined audio input is too large. Try a shorter recording.";
+        var failure = CreateNestedErrorResponseUpdate("audio_too_large", message);
+        var client = new RecordingOpenAIResponseClient([
+            [success ? CreateFailedResponseUpdate("failed", "gpt-test", "audio_too_large", message) : failure],
+            [success ? CreateTextOnlyAssistantResponseUpdate("ok", "gpt-test", "OK") : failure],
+        ]);
+        var executor = new OpenAIResponsesTurnExecutor(new OpenAIProviderOptions
+        {
+            ProviderKey = "openai",
+            ResponsesClientFactory = _ => client,
+            ResponsesRequestCustomizer = static context => context.Options.PreviousResponseId = "previous",
+        });
+        var conversation = new List<AgentConversationMessage>();
+        if (withHistory)
+        {
+            conversation.Add(new(AgentConversationRole.User, [new AgentMessagePart.Text("Remember"), new AgentMessagePart.Data("AQID", "audio/wav")]));
+            conversation.Add(new(AgentConversationRole.Assistant, [new AgentMessagePart.Text("OK")]));
+        }
+
+        conversation.Add(new(AgentConversationRole.User, [new AgentMessagePart.Data("BAUG", "audio/mpeg")]));
+        var request = CreateTurnRequest() with { Conversation = conversation, CanUseProviderContinuation = true };
+        var task = executor.ExecuteTurnAsync(request, static (_, _) => ValueTask.CompletedTask);
+        if (success)
+        {
+            await task;
+        }
+        else
+        {
+            await Assert.ThrowsExactlyAsync<AgentTurnExecutionException>(() => task);
+        }
+
+        Assert.AreEqual(expectedRequests, client.Requests.Count);
+        if (expectedRequests == 2)
+        {
+            Assert.AreEqual("previous", client.Requests[0].Options.PreviousResponseId);
+            StringAssert.Contains(client.Requests[0].SerializedOptions, "AQID");
+            var retry = client.Requests[1];
+            Assert.IsNull(retry.Options.PreviousResponseId);
+            Assert.IsFalse(retry.SerializedOptions.Contains("previous_response_id", StringComparison.Ordinal));
+            Assert.IsFalse(retry.SerializedOptions.Contains("AQID", StringComparison.Ordinal));
+            StringAssert.Contains(retry.SerializedOptions, "Remember");
+            StringAssert.Contains(retry.SerializedOptions, "BAUG");
+            Assert.IsInstanceOfType<AgentMessagePart.Data>(conversation[0].Parts[1]);
+        }
     }
 
     private static OpenAIResponsesTurnExecutor CreateApiKeyExecutor(ResponsesClient responsesClient)

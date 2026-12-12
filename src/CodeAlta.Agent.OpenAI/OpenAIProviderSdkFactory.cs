@@ -404,6 +404,11 @@ internal static class OpenAIProviderSdkFactory
             ["supportVerbosity"] = model.SupportsTextVerbosity,
             ["supportsTools"] = model.SupportsTools,
             ["supportsImageInput"] = model.SupportsImageInput,
+            // Token sharing does not accept recordings, even when the underlying model does.
+            ["supportsAudioInput"] = false,
+            ["inputModalities"] = model.InputModalities.Count == 0
+                ? (model.SupportsImageInput ? new[] { "text", "image" } : new[] { "text" })
+                : model.InputModalities.Where(static value => !value.Equals("audio", StringComparison.OrdinalIgnoreCase)).ToArray(),
             ["supportsParallelToolCalls"] = !model.UseResponsesLite,
             ["serviceTiers"] = model.ServiceTiers,
             ["supportsImageDetailOriginal"] = model.SupportsImageDetailOriginal,
@@ -418,6 +423,16 @@ internal static class OpenAIProviderSdkFactory
             capabilities["inputTokenLimit"] = contextWindow;
             capabilities["maxInputTokens"] = contextWindow;
             capabilities[AgentTokenBudgetResolver.CompactionRatioCapabilityKey] = OpenAIKnownModelLimits.CodexCompactionRatio;
+        }
+
+        if (!string.IsNullOrWhiteSpace(model.WebSearchToolType))
+        {
+            capabilities["webSearchToolType"] = model.WebSearchToolType;
+        }
+
+        if (!string.IsNullOrWhiteSpace(model.DefaultServiceTier))
+        {
+            capabilities["defaultServiceTier"] = model.DefaultServiceTier;
         }
 
         if (!string.IsNullOrWhiteSpace(model.DefaultTextVerbosity))
@@ -508,6 +523,7 @@ internal static class OpenAIProviderSdkFactory
             // Keep the OpenAI SDK network timeout configurable while preserving its default
             // timeout unless a provider explicitly overrides it.
             NetworkTimeout = ResolveNetworkTimeout(provider),
+            RetryPolicy = new OpenAIRetryPolicy(),
         };
 
         if (protocolTrace is not null)
@@ -526,6 +542,21 @@ internal static class OpenAIProviderSdkFactory
         }
 
         return options;
+    }
+
+    // The SDK retries 429 before the executor sees the error. Preserve its backoff for transient failures only.
+    private sealed class OpenAIRetryPolicy : ClientRetryPolicy
+    {
+        protected override async ValueTask<bool> ShouldRetryAsync(PipelineMessage message, Exception? exception)
+        {
+            if (!await base.ShouldRetryAsync(message, exception).ConfigureAwait(false)) return false;
+            if (message.Response is not { Status: >= 400 } response) return true;
+
+            await response.BufferContentAsync(message.CancellationToken).ConfigureAwait(false);
+            var error = OpenAIResponseError.Parse(response.Content.ToString());
+            return !OpenAIResponseError.IsNonRetryable(error.Code) &&
+                !OpenAIResponseError.IsNonRetryable(error.Type);
+        }
     }
 
     private sealed class OpenAIResponseStreamObserverPolicy(Func<Stream, Stream> observer) : PipelinePolicy
@@ -609,6 +640,7 @@ internal static class OpenAIProviderSdkFactory
             // Keep the OpenAI SDK network timeout configurable while preserving its default
             // timeout unless a provider explicitly overrides it.
             NetworkTimeout = ResolveNetworkTimeout(provider),
+            RetryPolicy = new OpenAIRetryPolicy(),
         };
 
         if (protocolTrace is not null)
@@ -649,6 +681,7 @@ internal static class OpenAIProviderSdkFactory
         {
             Transport = provider.HttpClient is null ? null : new HttpClientPipelineTransport(provider.HttpClient),
             NetworkTimeout = ResolveNetworkTimeout(provider),
+            RetryPolicy = new OpenAIRetryPolicy(),
         };
 
         if (protocolTrace is not null)
@@ -735,7 +768,8 @@ internal static class OpenAIProviderSdkFactory
     {
         models = [];
 
-        if (provider.ModelCatalog is null ||
+        if (provider.CodexSubscription is not null ||
+            provider.ModelCatalog is null ||
             string.IsNullOrWhiteSpace(provider.ModelsDevProviderId) ||
             !ShouldUseCatalogFallback(provider, exception) ||
             provider.ModelCatalog.TryGetProvider(provider.ModelsDevProviderId, out var modelsDevProvider) is not true)

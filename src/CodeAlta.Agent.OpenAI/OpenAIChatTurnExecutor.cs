@@ -266,7 +266,8 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
         reason = string.Empty;
         if (cancellationToken.IsCancellationRequested ||
             retries >= RetryDelaySeconds.Length ||
-            exception is AgentTurnExecutionException)
+            exception is AgentTurnExecutionException ||
+            OpenAIResponsesTurnExecutor.HasNonRetryableResponseError(exception))
         {
             return false;
         }
@@ -622,6 +623,14 @@ internal sealed class OpenAIChatTurnExecutor(OpenAIProviderOptions provider) : I
                         IsImageMediaType(uri.MediaType)
                             ? ChatMessageContentPart.CreateImagePart(absoluteUri)
                             : ChatMessageContentPart.CreateTextPart(uri.Value));
+                    break;
+                case AgentMessagePart.Data data when AgentAudioInputs.IsAudio(data.MediaType):
+                    contentParts.Add(AgentAudioMediaTypes.Normalize(data.MediaType) switch
+                    {
+                        "audio/wav" => ChatMessageContentPart.CreateInputAudioPart(BinaryData.FromBytes(Convert.FromBase64String(data.Base64Data)), ChatInputAudioFormat.Wav),
+                        "audio/mpeg" => ChatMessageContentPart.CreateInputAudioPart(BinaryData.FromBytes(Convert.FromBase64String(data.Base64Data)), ChatInputAudioFormat.Mp3),
+                        _ => ChatMessageContentPart.CreateTextPart("[Audio attachment omitted: Chat Completions supports only WAV and MP3 audio.]"),
+                    });
                     break;
                 case AgentMessagePart.Data data:
                     var bytes = BinaryData.FromBytes(Convert.FromBase64String(data.Base64Data));

@@ -209,6 +209,7 @@ internal sealed class CodexSubscriptionModelDiscoveryClient
             }
 
             var visibility = GetString(modelElement, "visibility");
+            var modalities = GetInputModalities(modelElement);
             models.Add(new CodexSubscriptionDiscoveredModel(
                 id.Trim(),
                 GetString(modelElement, "display_name") ??
@@ -228,7 +229,7 @@ internal sealed class CodexSubscriptionModelDiscoveryClient
                     false,
                 GetBoolean(modelElement, "supports_image_input") ??
                     GetBoolean(modelElement, "supportsImageInput") ??
-                    ContainsString(modelElement, "input_modalities", "image"),
+                    modalities.Contains("image", StringComparer.OrdinalIgnoreCase),
                 GetBoolean(modelElement, "supports_tools") ?? GetBoolean(modelElement, "supportsTools") ?? true,
                 GetBoolean(modelElement, "supports_image_detail_original") ?? false,
                 GetBoolean(modelElement, "use_responses_lite") ?? false,
@@ -241,6 +242,9 @@ internal sealed class CodexSubscriptionModelDiscoveryClient
                     GetString(modelElement, "default_verbosity"),
                 GetInt64(modelElement, "context_window") ?? GetInt64(modelElement, "contextWindow"),
                 GetInt64(modelElement, "max_context_window") ?? GetInt64(modelElement, "maxContextWindow"),
+                modalities,
+                GetString(modelElement, "web_search_tool_type") ?? GetString(modelElement, "webSearchToolType"),
+                GetString(modelElement, "default_service_tier") ?? GetString(modelElement, "defaultServiceTier"),
                 GetServiceTiers(modelElement),
                 etag));
         }
@@ -299,24 +303,11 @@ internal sealed class CodexSubscriptionModelDiscoveryClient
     private static bool IsHiddenVisibility(string? visibility)
         => string.Equals(visibility, "hidden", StringComparison.OrdinalIgnoreCase);
 
-    private static bool ContainsString(JsonElement element, string name, string expected)
-    {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind is not JsonValueKind.Array)
-        {
-            return false;
-        }
-
-        foreach (var item in value.EnumerateArray())
-        {
-            if (item.ValueKind is JsonValueKind.String &&
-                string.Equals(item.GetString(), expected, StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static IReadOnlyList<string> GetInputModalities(JsonElement element)
+        => (element.TryGetProperty("input_modalities", out var value) || element.TryGetProperty("inputModalities", out value)) &&
+            value.ValueKind is JsonValueKind.Array
+            ? [.. value.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.String).Select(static item => item.GetString()!.Trim())]
+            : [];
 
     private static IReadOnlyList<string>? GetReasoningEfforts(JsonElement element)
     {
@@ -376,6 +367,9 @@ internal sealed record CodexSubscriptionDiscoveredModel(
     string? DefaultTextVerbosity,
     long? ContextWindow,
     long? MaxContextWindow,
+    IReadOnlyList<string> InputModalities,
+    string? WebSearchToolType,
+    string? DefaultServiceTier,
     IReadOnlyList<string> ServiceTiers,
     string? ETag);
 

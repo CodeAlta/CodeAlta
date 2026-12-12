@@ -39,6 +39,8 @@ public sealed class OpenAIKnownModelLimitsTests
             Assert.AreEqual(27_200L, (long)(budget.InputContextLimit.Value * AgentCompactionSettings.DefaultPostCompactionTargetRatio), id);
         }
 
+        Assert.IsTrue(AgentAudioInputCapability.Read(models.Single(static model => model.Id == "gpt-6-astra")));
+
         // Another family keeps what models.dev gives, and the ratio of the settings.
         var gpt55 = models.Single(static model => model.Id == "gpt-5.5");
         var gpt55Budget = AgentTokenBudgetResolver.Resolve(gpt55, AgentCompactionSettings.Default);
@@ -167,7 +169,7 @@ public sealed class OpenAIKnownModelLimitsTests
               "openai": {
                 "id": "openai", "name": "OpenAI",
                 "models": {
-                  "gpt-6-astra": { "id": "gpt-6-astra", "name": "GPT-6 Astra", "family": "gpt-astra", "limit": { "context": 1050000, "input": 922000, "output": 128000 },
+                  "gpt-6-astra": { "id": "gpt-6-astra", "name": "GPT-6 Astra", "family": "gpt-astra", "modalities": { "input": ["text", "image", "audio"], "output": ["text"] }, "limit": { "context": 1050000, "input": 922000, "output": 128000 },
                     "cost": { "input": 10, "output": 50, "tiers": [{ "input": 20, "output": 75, "tier": { "type": "context", "size": 272000 } }] } },
                   "gpt-6.1-sol": { "id": "gpt-6.1-sol", "name": "GPT-6.1 Sol", "family": "gpt-sol", "limit": { "context": 1050000, "input": 922000, "output": 128000 } },
                   "gpt-5.6-sol": { "id": "gpt-5.6-sol", "name": "GPT-5.6 Sol", "family": "gpt-sol", "limit": { "context": 1050000, "input": 922000, "output": 128000 } },

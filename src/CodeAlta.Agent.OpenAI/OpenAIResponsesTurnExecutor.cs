@@ -1,6 +1,7 @@
 #pragma warning disable OPENAI001
 #pragma warning disable SCME0001
 
+using System.Buffers;
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Collections.Concurrent;
@@ -21,13 +22,15 @@ namespace CodeAlta.Agent.OpenAI;
 
 internal sealed class OpenAIResponsesTurnExecutor(
     OpenAIProviderOptions provider,
-    CodexSubscriptionConcurrencyLimiter? codexSubscriptionConcurrencyLimiter = null) : IModelProviderTurnExecutor, IModelProviderModelCatalog, IAgentProviderSessionCleanup, IAsyncDisposable
+    CodexSubscriptionConcurrencyLimiter? codexSubscriptionConcurrencyLimiter = null,
+    TimeProvider? timeProvider = null) : IModelProviderTurnExecutor, IModelProviderModelCatalog, IAgentProviderSessionCleanup, IAsyncDisposable
 {
     private static readonly Logger Logger = LogManager.GetLogger("CodeAlta.Agent.OpenAI");
     private static readonly ResponseReasoningEffortLevel XHighReasoningEffortLevel = new("xhigh");
     private static readonly ResponseReasoningEffortLevel MaxReasoningEffortLevel = new("max");
     private static readonly TimeSpan CodexBaseRetryDelay = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan MaxApiKeyStreamRetryDelay = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan WebSocketFallbackCooldown = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan DefaultWebSocketIdleTimeout = TimeSpan.FromMinutes(5);
     private static readonly Random SharedRandom = Random.Shared;
     private const string WebSocketErrorCodeDataKey = "OpenAI.WebSocketErrorCode";
@@ -39,7 +42,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
     private readonly CodexSubscriptionConcurrencyLimiter _codexSubscriptionConcurrencyLimiter = codexSubscriptionConcurrencyLimiter ?? new CodexSubscriptionConcurrencyLimiter();
     private readonly ConcurrentDictionary<string, OpenAIResponsesLiveContinuation> _liveContinuations = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, OpenAIResponsesWebSocketSessionEntry> _webSocketSessions = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _webSocketHttpFallbackSessions = new(StringComparer.Ordinal);
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _webSocketHttpFallbackSessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<OpenAIResponsesTurnStateKey, CodexTurnState> _codexTurnStates = new();
 
     internal int LiveContinuationCount => _liveContinuations.Count;
@@ -118,6 +122,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             var transportRetries = 0;
             var refreshedCredentialAfterUnauthorized = false;
             var activatedHttpFallbackAfterWebSocketRetries = false;
+            var prunedAudio = false;
             for (var attempt = 1; ; attempt++)
             {
                 var attemptState = new CodexStreamAttemptState(
@@ -146,6 +151,13 @@ internal sealed class OpenAIResponsesTurnExecutor(
                              turnState,
                              requestContext));
                     var fullOptions = await CreateRequestPayloadAsync(request, requestContext, cancellationToken).ConfigureAwait(false);
+                    if (prunedAudio)
+                    {
+                        // A previous response, even one set by request customization, still references the omitted audio.
+                        fullOptions.PreviousResponseId = null;
+                        fullOptions.Patch.Remove("$.previous_response_id"u8);
+                    }
+
                     // A session that chose its fast mode is not told about the one of the provider.
                     if (attempt == 1 && request.FastMode is null && provider.CodexSubscription?.ServiceTier == "priority" && fullOptions.ServiceTier is null)
                     {
@@ -396,7 +408,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     }
                     catch (Exception ex) when (ShouldFallbackFromWebSocket(provider, initialTransport, attemptState, ex))
                     {
-                        MarkWebSocketHttpFallback(request.SessionId);
+                        MarkWebSocketHttpFallback(request.SessionId, ex);
                         ResetWebSocketSession(request.SessionId);
                         WriteCodexConsoleDiagnostic(
                             provider,
@@ -483,6 +495,14 @@ internal sealed class OpenAIResponsesTurnExecutor(
                         ProviderActivities = providerActivities,
                     };
                 }
+                catch (Exception ex) when (!prunedAudio && provider.CodexSubscription is null &&
+                    !attemptState.HasObservedDraftOrOutput && !cancellationToken.IsCancellationRequested &&
+                    IsCombinedAudioLimit(ex) && TryPruneEarlierAudio(request, out var smallerRequest))
+                {
+                    ClearLiveContinuation(request.SessionId);
+                    request = smallerRequest;
+                    prunedAudio = true;
+                }
                 catch (Exception ex) when (ShouldRefreshCodexSubscriptionCredential(
                     provider,
                     ex,
@@ -521,7 +541,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
                     activatedHttpFallbackAfterWebSocketRetries))
                 {
                     ClearLiveContinuation(request.SessionId);
-                    MarkWebSocketHttpFallback(request.SessionId);
+                    MarkWebSocketHttpFallback(request.SessionId, ex);
                     ResetWebSocketSession(request.SessionId);
                     activatedHttpFallbackAfterWebSocketRetries = true;
                     LogCodexDiagnostic(
@@ -647,6 +667,51 @@ internal sealed class OpenAIResponsesTurnExecutor(
         }
     }
 
+    private static bool IsCombinedAudioLimit(Exception exception)
+    {
+        const string message = "The combined audio input is too large.";
+        return exception switch
+        {
+            OpenAIResponsesStreamErrorException { Code: "audio_too_large", ProviderMessage: message } => true,
+            ClientResultException http => ReadHttpError(http) is { Code: "audio_too_large", Message: message },
+            _ => false,
+        };
+    }
+
+    // Work on this request only. Keep the latest recording turn intact and never discard a lone recording.
+    private static bool TryPruneEarlierAudio(AgentTurnRequest request, out AgentTurnRequest smaller)
+    {
+        smaller = request;
+        var messages = request.Conversation;
+        var latest = messages.Count - 1;
+        while (latest >= 0 && (messages[latest].Role != AgentConversationRole.User || !messages[latest].Parts.Any(IsInlineAudio)))
+        {
+            latest--;
+        }
+
+        AgentConversationMessage[]? pruned = null;
+        for (var i = 0; i < latest; i++)
+        {
+            var message = messages[i];
+            if (message.Role != AgentConversationRole.User || !message.Parts.Any(IsInlineAudio)) continue;
+
+            pruned ??= messages.ToArray();
+            pruned[i] = message with
+            {
+                Parts = [.. message.Parts.Select(static part => IsInlineAudio(part)
+                    ? new AgentMessagePart.Text("[Earlier recording omitted to fit the combined audio limit.]")
+                    : part)],
+            };
+        }
+
+        if (pruned is null) return false;
+        smaller = request with { Conversation = pruned, CanUseProviderContinuation = false };
+        return true;
+
+        static bool IsInlineAudio(AgentMessagePart part)
+            => part is AgentMessagePart.Data data && AgentAudioMediaTypes.IsAudio(data.MediaType);
+    }
+
     // Adds to the failure of a turn how many requests were sent, the transport and the request id, and what an SDK
     // HTTP error carries (its status, the id of the request, its body), for the error card, the log and `alta`.
     private static Exception AttachRequestDiagnostics(
@@ -713,10 +778,18 @@ internal sealed class OpenAIResponsesTurnExecutor(
     private OpenAIResponsesTransport ResolveInitialTransport(AgentTurnRequest request)
     {
         var transport = ResolveConfiguredInitialTransport(provider);
-        return transport == OpenAIResponsesTransport.WebSocket &&
-               _webSocketHttpFallbackSessions.ContainsKey(request.SessionId)
-            ? OpenAIResponsesTransport.Http
-            : transport;
+        if (transport == OpenAIResponsesTransport.WebSocket &&
+            _webSocketHttpFallbackSessions.TryGetValue(request.SessionId, out var until))
+        {
+            if (_clock.GetUtcNow() < until)
+            {
+                return OpenAIResponsesTransport.Http;
+            }
+
+            _webSocketHttpFallbackSessions.TryRemove(new(request.SessionId, until));
+        }
+
+        return transport;
     }
 
     private static OpenAIResponsesTransport ResolveConfiguredInitialTransport(OpenAIProviderOptions provider)
@@ -746,7 +819,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             return false;
         }
 
-        if (IsWebSocketConnectionLimitReached(exception))
+        if (IsWebSocketConnectionLimitReached(exception) || HasNonRetryableResponseError(exception))
         {
             return false;
         }
@@ -925,8 +998,13 @@ internal sealed class OpenAIResponsesTurnExecutor(
         removed?.Dispose();
     }
 
-    private void MarkWebSocketHttpFallback(string sessionId)
-        => _webSocketHttpFallbackSessions[sessionId] = 0;
+    private void MarkWebSocketHttpFallback(string sessionId, Exception exception)
+    {
+        var delay = GetRetryAfterDelay(exception) is { } retryAfter && retryAfter > WebSocketFallbackCooldown
+            ? retryAfter
+            : WebSocketFallbackCooldown;
+        _webSocketHttpFallbackSessions[sessionId] = _clock.GetUtcNow() + delay;
+    }
 
     private void ArmWebSocketSessionIdle(string sessionId, OpenAIResponsesWebSocketSessionEntry entry)
     {
@@ -1073,8 +1151,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
         ResponseResult response,
         AgentConversationMessage assistantMessage)
     {
-        // Only a request over the WebSocket continues a previous response, and a session that sends over HTTP does so
-        // until it ends: it keeps no continuation, nor computes one.
+        // Only WebSocket requests continue a previous response. Start fresh after an HTTP fallback.
         if (!request.CanUseProviderContinuation ||
             provider.CodexSubscription is null ||
             ResolveInitialTransport(request) != OpenAIResponsesTransport.WebSocket ||
@@ -1437,6 +1514,12 @@ internal sealed class OpenAIResponsesTurnExecutor(
         };
 
         var conversation = AgentReasoningReplay.SanitizeForRequest(request.Conversation, request);
+        if (provider.CodexSubscription is not null)
+        {
+            // Also guard direct executor calls that did not pass through the session's audio resolver.
+            conversation = AgentAudioInputs.Resolve(conversation, request.ModelInfo, profile: null, cache: null, asText: false);
+        }
+
         if (!SupportsToolResultImages(request))
         {
             conversation = AgentToolResultImages.MoveToUserMessages(conversation);
@@ -1658,6 +1741,11 @@ internal sealed class OpenAIResponsesTurnExecutor(
             // Run by OpenAI during the response: it stays a top-level tool, Responses Lite included.
             var webSearch = ResponseTool.CreateWebSearchTool();
             webSearch.Patch.Set("$.external_web_access"u8, codexOptions.WebSearch is OpenAICodexWebSearchMode.Live);
+            if (modelCapabilities.WebSearchSupportsImage)
+            {
+                webSearch.Patch.Set("$.search_content_types"u8, BinaryData.FromString("""["text","image"]"""));
+            }
+
             options.Tools.Add(webSearch);
         }
 
@@ -1928,6 +2016,32 @@ internal sealed class OpenAIResponsesTurnExecutor(
         var mediaType = string.IsNullOrWhiteSpace(part.MediaType)
             ? "application/octet-stream"
             : part.MediaType;
+        if (AgentAudioMediaTypes.Normalize(mediaType) is { } audioType)
+        {
+            var prefix = $"data:{audioType};base64,";
+            if (part.Base64Data.Length > AgentAudioInputs.MaximumInlineDataUrlBytes - prefix.Length)
+            {
+                contentPart = ResponseContentPart.CreateInputTextPart("[Audio attachment omitted: the encoded data URL exceeds 50 MiB.]");
+                return true;
+            }
+
+            // The SDK's input_audio factory writes data and format, not the audio_url taken by Responses.
+            var buffer = new ArrayBufferWriter<byte>();
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("type", "input_audio");
+                writer.WriteString("audio_url", prefix + part.Base64Data);
+                writer.WriteEndObject();
+            }
+
+            contentPart = ModelReaderWriter.Read<ResponseContentPart>(
+                BinaryData.FromBytes(buffer.WrittenMemory), new ModelReaderWriterOptions("J"), OpenAIContext.Default)!;
+            contentPart.Patch.Remove("$.data"u8);
+            contentPart.Patch.Remove("$.format"u8);
+            return true;
+        }
+
         var data = BinaryData.FromBytes(Convert.FromBase64String(part.Base64Data), mediaType);
         contentPart = IsImageMediaType(mediaType)
             ? ResponseContentPart.CreateInputImagePart(data)
@@ -2783,7 +2897,10 @@ internal sealed class OpenAIResponsesTurnExecutor(
             message,
             string.IsNullOrWhiteSpace(code) ? null : code,
             param: null,
-            retryAfter: TryParseRetryDelayFromMessage(message, out var retryDelay) ? retryDelay : null);
+            retryAfter: TryParseRetryDelayFromMessage(message, out var retryDelay) ? retryDelay : null)
+        {
+            ProviderMessage = response.Error?.Message,
+        };
         AgentErrorData.Set(exception, AgentErrorData.Code, string.IsNullOrWhiteSpace(code) ? null : code);
         AgentErrorData.Set(exception, AgentErrorData.Type, $"response.{fallbackStatus}");
         AgentErrorData.Set(exception, AgentErrorData.RequestId, response.Id);
@@ -2872,6 +2989,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             TryParseRetryDelayFromMessage(message, out var retryDelay) ? retryDelay : null)
         {
             Type = type,
+            ProviderMessage = rawMessage,
         };
         AgentErrorData.Set(exception, AgentErrorData.Code, code);
         AgentErrorData.Set(exception, AgentErrorData.Type, type);
@@ -2940,7 +3058,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             }
         }
 
-        if (ClassifyProviderCode(codes, baseUri) is { } kind)
+        if ((ClassifyProviderCode(codes, baseUri) ?? OpenAIResponseError.ClassifyNonRetryable(codes)) is { } kind)
         {
             return kind is AgentFailureKind.QuotaExhausted or AgentFailureKind.RateLimited or AgentFailureKind.Unavailable
                 ? new AgentFailureInfo(kind, resetsAt, retryAfterSeconds)
@@ -2973,7 +3091,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
             !IsWebSocketConnectionLimitReached(exception) &&
             ContainsNonRetryableCodexSubscriptionLimitSignal(text))
         {
-            return new AgentFailureInfo(AgentFailureKind.QuotaExhausted, resetsAt, retryAfterSeconds);
+            var limit = OpenAIResponseError.FindNonRetryableSignal(text) ?? AgentFailureKind.QuotaExhausted;
+            return limit == AgentFailureKind.Other ? new AgentFailureInfo(limit) : new AgentFailureInfo(limit, resetsAt, retryAfterSeconds);
         }
 
         if (status is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden ||
@@ -3004,6 +3123,9 @@ internal sealed class OpenAIResponsesTurnExecutor(
         => code is "insufficient_quota" or "usage_not_included" or "usage_limit_reached" or "subscription_sharing_usage_limit_exceeded"
             or "credit_balance_exhausted" or "organization_spend_limit_exceeded" or "project_spend_limit_exceeded"
             or "organization_usage_limit_exceeded";
+
+    internal static bool HasNonRetryableResponseError(Exception exception)
+        => GetErrorCodes(exception).Any(OpenAIResponseError.IsNonRetryable);
 
     // `rate_limit_exceeded`, `slow_down`, Azure OpenAI's `429`, and the limits of Copilot: `user_weekly_rate_limited`,
     // `user_global_rate_limited:<plan>`, `integration_rate_limited`.
@@ -3089,59 +3211,39 @@ internal sealed class OpenAIResponsesTurnExecutor(
                 codes.Add(webSocketType.Trim().ToLowerInvariant());
             }
 
-            if (current is not ClientResultException clientResult || clientResult.GetRawResponse() is not { } response)
+            if (current is ClientResultException clientResult)
             {
-                continue;
+                var error = ReadHttpError(clientResult);
+                AddCode(error.Code);
+                AddCode(error.Type);
             }
-
-            string? content;
-            try
+            else if (current is HttpRequestException)
             {
-                content = response.Content.ToString();
-            }
-            catch
-            {
-                content = null;
-            }
-
-            if (string.IsNullOrWhiteSpace(content) || !content.TrimStart().StartsWith("{", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            try
-            {
-                using var document = JsonDocument.Parse(content);
-                var error = document.RootElement.TryGetProperty("error"u8, out var nested) && nested.ValueKind == JsonValueKind.Object
-                    ? nested
-                    : document.RootElement;
-                AddCode(error, "code"u8, codes);
-                AddCode(error, "type"u8, codes);
-            }
-            catch (JsonException)
-            {
+                AddCode(current.Data[AgentErrorData.Code] as string);
+                AddCode(current.Data[AgentErrorData.Type] as string);
             }
         }
 
         return codes;
 
-        static void AddCode(JsonElement error, ReadOnlySpan<byte> name, List<string> codes)
+        void AddCode(string? text)
         {
-            if (!error.TryGetProperty(name, out var value))
-            {
-                return;
-            }
-
-            var text = value.ValueKind switch
-            {
-                JsonValueKind.String => value.GetString(),
-                JsonValueKind.Number => value.GetRawText(),
-                _ => null,
-            };
             if (!string.IsNullOrWhiteSpace(text))
             {
                 codes.Add(text.Trim().ToLowerInvariant());
             }
+        }
+    }
+
+    private static OpenAIResponseError ReadHttpError(ClientResultException exception)
+    {
+        try
+        {
+            return OpenAIResponseError.Parse(exception.GetRawResponse()?.Content.ToString());
+        }
+        catch (InvalidOperationException)
+        {
+            return default; // A streamed body that was not buffered cannot be read again.
         }
     }
 
@@ -3322,7 +3424,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             exception is AgentTurnExecutionException ||
             exception is OperationCanceledException && !IsTransportAbortedOperationCanceled(exception) ||
             GetHttpStatusCode(exception) is not null && !IsGatewayFailure(exception) ||
-            !IsTransportFailure(exception))
+            !IsTransportFailure(exception) || HasNonRetryableResponseError(exception))
         {
             return false;
         }
@@ -3431,7 +3533,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             attemptState.HasObservedDraftOrOutput ||
             attempt >= retryBudget ||
             exception is not OpenAIResponsesStreamErrorException streamError ||
-            IsFatalResponsesStreamErrorCode(streamError.Code) ||
+            IsFatalResponsesStreamErrorCode(streamError.Code) || IsFatalResponsesStreamErrorCode(streamError.Type) ||
             IsContextOverflow(exception) ||
             ClassifyFailure(exception) is not { Kind: AgentFailureKind.RateLimited or AgentFailureKind.Unavailable } failure)
         {
@@ -3758,6 +3860,11 @@ internal sealed class OpenAIResponsesTurnExecutor(
 
     private static bool IsRetryableCodexSubscriptionException(Exception exception)
     {
+        if (HasNonRetryableResponseError(exception))
+        {
+            return false;
+        }
+
         if (IsWebSocketConnectionLimitReached(exception))
         {
             return true;
@@ -3846,7 +3953,7 @@ internal sealed class OpenAIResponsesTurnExecutor(
             return true;
         }
 
-        return normalized is "context_length_exceeded"
+        return OpenAIResponseError.IsNonRetryable(normalized) || normalized is "context_length_exceeded"
             or "insufficient_quota"
             or "usage_not_included"
             or "usage_limit_reached"
@@ -3925,7 +4032,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
         }
 
         var normalized = detail.ToLowerInvariant();
-        return normalized.Contains("usage_limit_reached", StringComparison.Ordinal) ||
+        return OpenAIResponseError.FindNonRetryableSignal(normalized) is not null ||
+               normalized.Contains("usage_limit_reached", StringComparison.Ordinal) ||
                normalized.Contains("subscription_sharing_usage_limit_exceeded", StringComparison.Ordinal) ||
                normalized.Contains("usage_not_included", StringComparison.Ordinal) ||
                normalized.Contains("insufficient_quota", StringComparison.Ordinal) ||
@@ -4303,6 +4411,8 @@ internal sealed class OpenAIResponsesTurnExecutor(
         TimeSpan? retryAfter) : InvalidOperationException(message)
     {
         public string? Code { get; } = code;
+
+        public string? ProviderMessage { get; init; } = message;
 
         public string? Param { get; } = param;
 

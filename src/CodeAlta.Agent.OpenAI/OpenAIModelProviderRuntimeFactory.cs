@@ -74,7 +74,10 @@ internal static class OpenAIModelProviderRuntimeFactory
             TransportKind = transportKind,
             BaseUri = provider.BaseUri,
             IsDefault = provider.IsDefault,
-            Profile = provider.Profile ?? CreateDefaultProfile(transportKind),
+            Profile = (provider.Profile ?? CreateDefaultProfile(transportKind)) with
+            {
+                SupportsAudioInput = provider.CodexSubscription is null,
+            },
             Compaction = provider.Compaction ?? AgentCompactionSettings.Default,
         };
         var descriptor = new ModelProviderDescriptor(new ModelProviderId(providerKey), providerDisplayName, providerType)

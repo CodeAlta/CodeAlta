@@ -254,11 +254,9 @@ internal sealed class CodexSubscriptionHttpStreamSession
 
         AgentErrorData.Set(exception, AgentErrorData.Transport, "http");
         AgentErrorData.Set(exception, AgentErrorData.RequestId, GetRequestId(response));
-        if (TryReadErrorCodes(body, out var code, out var type))
-        {
-            AgentErrorData.Set(exception, AgentErrorData.Code, code);
-            AgentErrorData.Set(exception, AgentErrorData.Type, type);
-        }
+        var error = OpenAIResponseError.Parse(body);
+        AgentErrorData.Set(exception, AgentErrorData.Code, error.Code);
+        AgentErrorData.Set(exception, AgentErrorData.Type, error.Type);
 
         AgentErrorData.Set(exception, AgentErrorData.Payload, body);
         return exception;
@@ -278,42 +276,6 @@ internal sealed class CodexSubscriptionHttpStreamSession
         }
 
         return null;
-    }
-
-    // The `code` and `type` of an error body: `{"error":{...}}` or the error object itself.
-    private static bool TryReadErrorCodes(string? body, out string? code, out string? type)
-    {
-        code = null;
-        type = null;
-        if (string.IsNullOrWhiteSpace(body) || !body.TrimStart().StartsWith('{'))
-        {
-            return false;
-        }
-
-        try
-        {
-            using var document = JsonDocument.Parse(body);
-            var error = document.RootElement.TryGetProperty("error"u8, out var nested) && nested.ValueKind == JsonValueKind.Object
-                ? nested
-                : document.RootElement;
-            code = ReadScalar(error, "code"u8);
-            type = ReadScalar(error, "type"u8);
-            return code is not null || type is not null;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-
-        static string? ReadScalar(JsonElement element, ReadOnlySpan<byte> name)
-            => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value)
-                ? value.ValueKind switch
-                {
-                    JsonValueKind.String => value.GetString(),
-                    JsonValueKind.Number => value.GetRawText(),
-                    _ => null,
-                }
-                : null;
     }
 
     private void TraceRequest(HttpRequestMessage request)

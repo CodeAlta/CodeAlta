@@ -1291,6 +1291,21 @@ public sealed class OpenAICodexSubscriptionPipelineTests
     }
 
     [TestMethod]
+    [DataRow("safety_buffering_released")]
+    [DataRow("future_metadata")]
+    public void Streaming_MetadataDoesNotEndTheTurn(string type)
+    {
+        var payload = BinaryData.FromString($$$"""{"type":"response.metadata","metadata":{"type":"{{{type}}}"}}""");
+        foreach (var transport in new[] { CodexProtocolTransport.Http, CodexProtocolTransport.WebSocket })
+        {
+            var parsed = CodexProtocolEventParser.Parse(transport, payload);
+            Assert.IsNull(parsed.Terminal);
+            Assert.IsNull(parsed.Update);
+            Assert.IsNull(parsed.Metadata.SafetyBuffering);
+        }
+    }
+
+    [TestMethod]
     public void StaticModelCatalog_ReturnsVisiblePickerModels()
     {
         var provider = new ModelProviderRuntimeDescriptor
@@ -1303,13 +1318,24 @@ public sealed class OpenAICodexSubscriptionPipelineTests
 
         var visibleModels = CodexSubscriptionStaticModelCatalog.List(provider);
         Assert.AreEqual(
-            "gpt-5.6-sol|gpt-5.6-terra|gpt-5.6-luna|gpt-5.5|gpt-5.4|gpt-5.4-mini|gpt-5.3-codex|gpt-5.2",
+            "gpt-6.3-astra|gpt-6.2-sol|gpt-6.2-astra|gpt-6.1-sol|gpt-6.1-terra|gpt-6-astra|gpt-6-sol|gpt-6-luna|gpt-5.6-sol|gpt-5.6-terra|gpt-5.6-luna|gpt-5.5|gpt-5.4|gpt-5.4-mini|gpt-5.3-codex|gpt-5.2",
             string.Join('|', visibleModels.Select(static model => model.Id)));
         Assert.IsFalse(visibleModels.Any(static model => model.Id == "codex-auto-review"));
-        Assert.IsTrue(visibleModels.All(static model => Equals(400000L, model.Capabilities?["contextWindow"])));
-        Assert.IsTrue(visibleModels.All(static model => Equals(400000L, model.Capabilities?["contextWindowTokens"])));
-        Assert.IsTrue(visibleModels.All(static model => Equals(272000L, model.Capabilities?["inputTokenLimit"])));
-        Assert.IsTrue(visibleModels.All(static model => Equals(272000L, model.Capabilities?["maxInputTokens"])));
+        foreach (var model in visibleModels)
+        {
+            var window = model.Id is "gpt-6.2-sol" or "gpt-6.1-sol" or "gpt-6.1-terra" ? 500_000L : 272_000L;
+            Assert.AreEqual(window, model.Capabilities?["contextWindow"]);
+            Assert.AreEqual(window, model.Capabilities?["contextWindowTokens"]);
+            Assert.AreEqual(window, model.Capabilities?["inputTokenLimit"]);
+            Assert.AreEqual(window, model.Capabilities?["maxInputTokens"]);
+            Assert.AreEqual(false, model.Capabilities?["supportsAudioInput"]);
+            Assert.AreEqual(model.Id is not ("gpt-5.3-codex" or "gpt-5.2"), CodexSubscriptionModelCapabilities.FromModel(model).WebSearchSupportsImage);
+            if (model.Id.StartsWith("gpt-6", StringComparison.Ordinal) || model.Id.StartsWith("gpt-5.6", StringComparison.Ordinal))
+            {
+                CollectionAssert.AreEqual(new[] { window, 872_000L }, model.ContextSizes!.ToArray());
+                Assert.AreEqual("low", OpenAITextVerbosity.ForResponses(null, model.Id, null, isOfficialEndpoint: true));
+            }
+        }
         Assert.IsTrue(visibleModels.All(static model => Equals(128000L, model.Capabilities?["outputTokenLimit"])));
         Assert.IsTrue(visibleModels.All(static model => Equals(128000L, model.Capabilities?["maxTokens"])));
         Assert.IsTrue(visibleModels.All(static model => model.Capabilities?.ContainsKey("maxOutputTokens") == false));
@@ -1621,7 +1647,7 @@ public sealed class OpenAICodexSubscriptionPipelineTests
         var response = new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(
-                """{"models":[{"slug":"gpt-6-astra","display_name":"GPT-6 Astra","supported_in_api":true,"visibility":"list","use_responses_lite":true,"context_window":272000}]}"""),
+                """{"models":[{"slug":"gpt-6-astra","display_name":"GPT-6 Astra","supported_in_api":true,"visibility":"list","use_responses_lite":true,"context_window":272000,"input_modalities":["text","image","audio"],"web_search_tool_type":"text_and_image","default_service_tier":"priority"}]}"""),
         };
         await using var catalog = new ModelsDevCatalogService(OpenAIKnownModelLimitsTests.CreateDatabase(), new ModelsDevCatalogServiceOptions());
         var provider = new OpenAIProviderOptions
@@ -1637,11 +1663,23 @@ public sealed class OpenAICodexSubscriptionPipelineTests
             .ConfigureAwait(false)).Single();
 
         Assert.AreEqual("openai", astra.Capabilities?["modelsDevProviderId"]);
+        Assert.AreEqual(false, astra.Capabilities?["supportsAudioInput"]);
+        Assert.IsFalse(AgentAudioInputCapability.Read(astra));
+        CollectionAssert.AreEqual(new[] { "text", "image" }, (string[])astra.Capabilities!["inputModalities"]!);
+        Assert.IsTrue(CodexSubscriptionModelCapabilities.FromModel(astra).WebSearchSupportsImage);
+        Assert.AreEqual("priority", astra.Capabilities["defaultServiceTier"]);
         var budget = AgentTokenBudgetResolver.Resolve(astra, AgentCompactionSettings.Default);
         Assert.AreEqual(272_000L, budget.InputContextLimit);
         Assert.AreEqual(272_000L, budget.TotalContextEnvelope);
         Assert.AreEqual(244_800L, AgentTokenBudgetResolver.ResolveCompactionThreshold(272_000, astra, AgentCompactionSettings.Default));
         Assert.IsNull(astra.ContextSizes, "a model without max_context_window has one size");
+
+        provider.CodexSubscription.ModelDiscovery = "static";
+        var fallback = (await OpenAIProviderSdkFactory.ListModelsAsync(provider, CreateProviderDescriptor(), CancellationToken.None))
+            .Single(static model => model.Id == "gpt-6-astra");
+        Assert.AreEqual("openai", fallback.Capabilities?["modelsDevProviderId"]);
+        Assert.IsFalse(AgentAudioInputCapability.Read(fallback));
+        CollectionAssert.AreEqual(new[] { "text", "image" }, (string[])fallback.Capabilities!["inputModalities"]!);
     }
 
     // Codex's configuration raises the context of a model up to max_context_window: a session can use either size.
@@ -1922,7 +1960,7 @@ public sealed class OpenAICodexSubscriptionPipelineTests
             CancellationToken.None).ConfigureAwait(false);
 
         Assert.AreEqual(
-            "gpt-5.6-sol|gpt-5.6-terra|gpt-5.6-luna|gpt-5.5|gpt-5.4|gpt-5.4-mini|gpt-5.3-codex|gpt-5.2",
+            string.Join('|', CodexSubscriptionStaticModelCatalog.List(CreateProviderDescriptor()).Select(static model => model.Id)),
             string.Join('|', models.Select(static model => model.Id)));
 
         provider.CodexSubscriptionHttpClient = new HttpClient(new RecordingHttpMessageHandler(

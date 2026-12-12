@@ -8,7 +8,8 @@ internal readonly record struct CodexSubscriptionModelCapabilities(
     bool SupportsVerbosity,
     bool SupportsImageDetailOriginal,
     bool UseResponsesLite,
-    bool SupportsPriorityServiceTier)
+    bool SupportsPriorityServiceTier,
+    bool WebSearchSupportsImage)
 {
     public static CodexSubscriptionModelCapabilities FromModel(AgentModelInfo? model)
         => new(
@@ -16,7 +17,9 @@ internal readonly record struct CodexSubscriptionModelCapabilities(
             GetBoolean(model, "supportVerbosity", fallback: true),
             GetBoolean(model, "supportsImageDetailOriginal", fallback: true),
             GetBoolean(model, "useResponsesLite", fallback: false),
-            SupportsPriorityTier(model));
+            SupportsPriorityTier(model),
+            model?.Capabilities?.TryGetValue("webSearchToolType", out var search) == true &&
+                (search is "text_and_image" || search is JsonElement { ValueKind: JsonValueKind.String } element && element.ValueEquals("text_and_image"u8)));
 
     private static bool SupportsPriorityTier(AgentModelInfo? model)
     {

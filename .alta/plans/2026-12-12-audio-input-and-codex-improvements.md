@@ -132,12 +132,12 @@ This plan upgrades CodeAlta to support **GPT-6.3 Astra** and **Codex CLI `rust-v
 ## 4. Slice 3 — Eligible Provider Audio Wiring & Codex/OpenAI Endpoint Improvements
 
 ### Checklist
-- [ ] **3.1 Wire Audio Input in `CodeAlta.Plugin.CodexCli`**
+- [x] **3.1 Wire Audio Input in `CodeAlta.Plugin.CodexCli`**
   - In [CodexCliModelProviderRuntime.cs](src/CodeAlta.Plugin.CodexCli/CodexCliModelProviderRuntime.cs): set `SupportsAudioInput = true` on `AgentProviderProfile` and update probe capabilities description (since `codex-cli` uses Codex's own sign-in, not Sign in with ChatGPT token-sharing).
   - In [CodexCliPrompts.cs](src/CodeAlta.Plugin.CodexCli/CodexCliPrompts.cs):
     - Map `AgentMessagePart.Data` when `AgentAudioMediaTypes.IsAudio(data.MediaType)` → `new UserInput.AudioUserInput { Url = $"data:{AgentAudioMediaTypes.Normalize(data.MediaType)};base64,{data.Base64Data}" }`.
     - Do **NOT** pass unresolved `AgentMessagePart.Uri` as `LocalAudioUserInput` (avoids bypassing resolution/confidentiality/size/sandbox checks).
-- [ ] **3.2 Discovery, Static Catalog & Explicit Subscription Audio Gate (`CodeAlta.Agent.OpenAI`)**
+- [x] **3.2 Discovery, Static Catalog & Explicit Subscription Audio Gate (`CodeAlta.Agent.OpenAI`)**
   - In [CodexSubscriptionModelDiscoveryClient.cs](src/CodeAlta.Agent.OpenAI/Codex/CodexSubscriptionModelDiscoveryClient.cs):
     - Parse `InputModalities`, `WebSearchToolType` (`web_search_tool_type`), and `DefaultServiceTier` (`default_service_tier`).
   - In [OpenAIProviderSdkFactory.cs](src/CodeAlta.Agent.OpenAI/OpenAIProviderSdkFactory.cs):
@@ -150,7 +150,7 @@ This plan upgrades CodeAlta to support **GPT-6.3 Astra** and **Codex CLI `rust-v
     - Refresh static fallback catalog with per-model `ContextWindow` and `MaxContextWindow` (instead of a single shared 400k constant): `gpt-6.3-astra` (272k/872k), `gpt-6.2-sol` (500k/872k), `gpt-6.2-astra` (272k/872k), `gpt-6.1-sol` (500k/872k), `gpt-6.1-terra` (500k/872k), `gpt-6-astra` (272k/872k), `gpt-6-sol` (272k/872k), `gpt-6-luna` (272k/872k), plus recent `gpt-5.6-*` / `gpt-5.5` / `gpt-5.4` entries.
     - Set `supportsAudioInput = false` explicitly on all static subscription models, and set `webSearchToolType = "text_and_image"` on models that support it.
   - Check [OpenAITextVerbosity.cs](src/CodeAlta.Agent.OpenAI/OpenAITextVerbosity.cs) for `gpt-6.*` default verbosity alignment.
-- [ ] **3.3 Correct `input_audio` Wire Serialization (`CodeAlta.Agent.OpenAI`)**
+- [x] **3.3 Correct `input_audio` Wire Serialization (`CodeAlta.Agent.OpenAI`)**
   - In [OpenAIResponsesTurnExecutor.cs](src/CodeAlta.Agent.OpenAI/OpenAIResponsesTurnExecutor.cs) (`TryCreateInputContentPart(AgentMessagePart.Data, ...)`):
     - Branch for `AgentAudioMediaTypes.IsAudio(mediaType)` **before** decoding base64!
     - Build `{"type":"input_audio","audio_url":"data:<canonical-mime>;base64,<base64>"}` via `Utf8JsonWriter`, deserialize via `ModelReaderWriter.Read<ResponseContentPart>(..., OpenAIContext.Default)`, and call:
@@ -164,7 +164,7 @@ This plan upgrades CodeAlta to support **GPT-6.3 Astra** and **Codex CLI `rust-v
     - For `audio/wav` → `ChatMessageContentPart.CreateInputAudioPart(bytes, ChatInputAudioFormat.Wav)`.
     - For `audio/mpeg` → `ChatMessageContentPart.CreateInputAudioPart(bytes, ChatInputAudioFormat.Mp3)`.
     - For other `audio/*` formats unsupported by Chat Completions → emit a clear `CreateTextPart("[Audio attachment omitted: Chat Completions supports only WAV and MP3 audio.]")` instead of silently sending `CreateFilePart`.
-- [ ] **3.4 Compliant OpenAI / Codex Endpoint Improvements (`CodeAlta.Agent.OpenAI`)**
+- [x] **3.4 Compliant OpenAI / Codex Endpoint Improvements (`CodeAlta.Agent.OpenAI`)**
   - **Hosted `web_search` `search_content_types`**: in [OpenAIResponsesTurnExecutor.cs](src/CodeAlta.Agent.OpenAI/OpenAIResponsesTurnExecutor.cs#L1655-L1662), when `modelCapabilities.WebSearchSupportsImage` is true, patch `$.search_content_types` to `["text", "image"]` on the hosted `web_search` tool (extend the opt-in live probe in `ChatGptPlanHostedToolsLiveProbeTests.cs` too).
   - **No Codex-internal headers**: explicitly keep `originator: codealta` and `User-Agent: CodeAlta/<ver>`; do **NOT** add `x-openai-internal-codex-responses-lite` or private WebSocket `client_metadata`.
   - **Error classification & retry policy**:
@@ -172,7 +172,7 @@ This plan upgrades CodeAlta to support **GPT-6.3 Astra** and **Codex CLI `rust-v
     - When `audio_too_large` with exact message `"The combined audio input is too large."` is returned and prior turns contain inline audio, prune older eligible inline audio recordings once, invalidate continuation (`previous_response_id`), rebuild the request, and retry at most once (bounded; never loop on invalid single recordings).
   - **WebSocket fallback cooldown recovery**: replace the permanent sticky byte-valued WebSocket fallback dictionary at [OpenAIResponsesTurnExecutor.cs](src/CodeAlta.Agent.OpenAI/OpenAIResponsesTurnExecutor.cs#L42) with a timestamped 5-minute cooldown (matching Codex `9b2441946e`) so transient WebSocket failures recover automatically after cooldown.
   - **Streaming metadata resilience**: verify `safety_buffering_released` and unknown `response.metadata` events remain non-terminal in `CodexProtocolEventParser` / `OpenAIResponsesTurnExecutor`.
-- [ ] **3.5 Tests for Slice 3**
+- [x] **3.5 Tests for Slice 3**
   - Unit tests covering:
     - `CodexCliPrompts` inline `UserInput.AudioUserInput` mapping (and verifying unresolved `Uri` does NOT emit `LocalAudioUserInput`).
     - Explicit `supportsAudioInput == false` on direct `codex` subscription even after `models.dev` enrichment, vs enabled on `codex-cli` and OpenAI Platform API.

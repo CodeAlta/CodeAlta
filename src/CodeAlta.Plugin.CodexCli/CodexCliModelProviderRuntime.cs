@@ -39,6 +39,7 @@ internal sealed class CodexCliModelProviderRuntime : IAgentModelProviderRuntime,
             Profile = new AgentProviderProfile
             {
                 SupportsReasoningEffort = true,
+                SupportsAudioInput = true,
                 PermissionModes = CodexCliSession.PermissionModes,
             },
             // Codex keeps the context of a thread and compacts it itself.
@@ -91,6 +92,7 @@ internal sealed class CodexCliModelProviderRuntime : IAgentModelProviderRuntime,
                 new("system-prompt", "System prompt", true, "The instructions of CodeAlta are added to the developer instructions of Codex."),
                 new("codealta-tools", "CodeAlta tools", true, "Codex calls alta and the tools of plugins through an MCP server of the session."),
                 new("images", "Images", true, "Pictures of a prompt are given to Codex."),
+                new("audio", "Audio", true, "Recordings are given to Codex when the model accepts audio."),
                 new("resume", "Resume", true, "A session goes on in the same Codex thread after a restart."),
             ],
         };

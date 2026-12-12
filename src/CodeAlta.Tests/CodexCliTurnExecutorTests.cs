@@ -793,6 +793,16 @@ public sealed class CodexCliTurnExecutorTests
     }
 
     [TestMethod]
+    public void AudioInput_UsesOnlyInlineRecordings()
+    {
+        var input = CodexCliPrompts.CreateInput([], [new AgentConversationMessage(AgentConversationRole.User,
+            [new AgentMessagePart.Data("AQID", "audio/x-wav"), new AgentMessagePart.Uri("private.wav", "audio/wav")])]);
+
+        Assert.AreEqual("data:audio/wav;base64,AQID", input.OfType<UserInput.AudioUserInput>().Single().Url);
+        Assert.IsFalse(input.Any(static item => item is UserInput.LocalAudioUserInput));
+    }
+
+    [TestMethod]
     public void ModelList_AdvertisesFastModeWithoutEnablingIt_AndKeepsModalities()
     {
         var models = CodexCliModels.Present([
@@ -806,6 +816,7 @@ public sealed class CodexCliTurnExecutorTests
             new Model { Id = "unknown" },
         ], catalog: null);
 
+        Assert.IsTrue(AgentAudioInputCapability.Read(models[0]));
         Assert.IsFalse(models[0].FastMode);
         var capabilities = models[0].Capabilities!;
         CollectionAssert.AreEqual(new[] { "flex", "priority" }, (string[])capabilities["serviceTiers"]!);
@@ -829,6 +840,7 @@ public sealed class CodexCliTurnExecutorTests
         CollectionAssert.AreEqual(new[] { AgentReasoningEffort.Low, AgentReasoningEffort.High }, probe.Models[0].SupportedReasoningEfforts!.ToArray(), "ultra has no effort of CodeAlta");
         Assert.AreEqual(AgentReasoningEffort.Medium, probe.Models[0].DefaultReasoningEffort);
         Assert.AreEqual("gpt-test", probe.SelectedModelId);
+        Assert.IsTrue(fixture.Runtime.RuntimeDescriptor.Profile!.SupportsAudioInput);
         StringAssert.Contains(probe.StatusMessage, "Signed in to ChatGPT (Business)");
     }
 
