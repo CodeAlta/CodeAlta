@@ -11,13 +11,15 @@ export type ManagedPolicyLine = Readonly<{ key: MessageKey; mode?: string }>;
 
 /** What the policy of the organization enforces, one sentence each, in the order of the page. */
 export function managedPolicyLines(policy: ManagedPolicyResponse | null): readonly ManagedPolicyLine[] {
-  if (!policy?.managed) return [];
-  const lines: ManagedPolicyLine[] = [];
-  if (policy.freshPolicyMissing) lines.push({ key: "No session runs until the policy is read again." });
+  const freshAtStartup = policy?.copilot?.details?.entries.some(entry => entry.enforced && entry.key === "forceRemoteSettingsRefresh");
+  const lines: ManagedPolicyLine[] = freshAtStartup ? [{ key: "A fresh policy is required at startup." }] : [];
+  if (!policy?.managed) return lines;
+  if (policy.freshPolicyMissing) lines.unshift({ key: "No session runs until the policy is read again." });
   if (policy.bypassPermissionsDisabled) lines.push({ key: "Bypass permissions is turned off." });
   if (policy.assistedPermissionsDisabled) lines.push({ key: "Assisted Permissions and Claude Code Auto are turned off." });
   if (policy.defaultPermissionMode) lines.push({ key: "New sessions start in {mode}.", mode: policy.defaultPermissionMode });
   if (policy.sandboxRequired) lines.push({ key: "Every session runs in the sandbox." });
+  if (policy.sandboxUnavailableBlocks) lines.push({ key: "Commands are blocked if the sandbox is unavailable." });
   if (policy.runOutsideSandboxDisallowed) lines.push({ key: "No command runs outside the sandbox." });
   return lines;
 }
@@ -46,14 +48,17 @@ const realTimers: PollTimers = Object.freeze({ set: (callback, milliseconds) => 
  * reading is under way. A policy can arrive while a page shows (the first reading a moment after the start). Once
  * stopped, as when the host of another epoch takes over, nothing it reads or refreshes is given any more.
  */
-export function createManagedPolicyPoller(epoch: string, api: ManagedPolicyApi, onChange: (policy: ManagedPolicyResponse | null, refreshing: boolean) => void,
-  timers: PollTimers = realTimers) {
+export function createManagedPolicyPoller(epoch: string, api: ManagedPolicyApi, onChange: (policy: ManagedPolicyResponse | null, refreshing: boolean, failed: boolean) => void,
+  timers: PollTimers = realTimers, providerKey: string | null = null) {
+  const request = { expectedEpoch: epoch, providerKey };
+  let revision = 0;
   let stopped = false;
   let timer: unknown = null;
   let refreshing = false;
+  let failed = false;
   let policy: ManagedPolicyResponse | null = null;
   const abort = new AbortController();
-  const publish = () => { if (!stopped) onChange(policy, refreshing || readingUnderWay(policy?.copilot)); };
+  const publish = () => { if (!stopped) onChange(policy, refreshing || (!failed && readingUnderWay(policy?.copilot)), failed); };
   const schedule = () => {
     if (stopped) return;
     if (timer !== null) timers.clear(timer);
@@ -61,11 +66,12 @@ export function createManagedPolicyPoller(epoch: string, api: ManagedPolicyApi, 
       refreshing || readingUnderWay(policy?.copilot) ? managedPolicyPollMilliseconds.underWay : managedPolicyPollMilliseconds.idle);
   };
   const read = async () => {
+    const started = revision;
     try {
-      const value = await api.read({ expectedEpoch: epoch }, { signal: abort.signal, timeoutMilliseconds: 8_000 });
-      if (!stopped) { policy = value; publish(); }
+      const value = await api.read(request, { signal: abort.signal });
+      if (!stopped && revision === started) { policy = value; failed = false; publish(); }
     } catch {
-      // The page shows what it read last; the next read says where it stands.
+      if (!stopped && revision === started) { failed = true; publish(); }
     } finally {
       schedule();
     }
@@ -78,9 +84,9 @@ export function createManagedPolicyPoller(epoch: string, api: ManagedPolicyApi, 
       refreshing = true;
       publish();
       schedule();
-      void api.refresh({ expectedEpoch: epoch }, { timeoutMilliseconds: 600_000 })
-        .then(value => { if (!stopped) policy = value; }, () => { /* The next read says where it stands. */ })
-        .finally(() => { refreshing = false; publish(); schedule(); });
+      void api.refresh(request)
+        .then(value => { if (!stopped) { policy = value; failed = false; } }, () => { failed = true; })
+        .finally(() => { revision++; refreshing = false; publish(); schedule(); });
     },
     /** Stops reading: what is still on its way is dropped. */
     stop() {
@@ -93,17 +99,17 @@ export function createManagedPolicyPoller(epoch: string, api: ManagedPolicyApi, 
 }
 
 /** The policy of a host, read when the component shows, then every 15 seconds, every second and a half while its reading is under way. */
-export function useManagedPolicy(epoch: string | null, api: ManagedPolicyApi | null) {
-  const [state, setState] = useState<Readonly<{ policy: ManagedPolicyResponse | null; refreshing: boolean }>>({ policy: null, refreshing: false });
+export function useManagedPolicy(epoch: string | null, api: ManagedPolicyApi | null, providerKey: string | null = null) {
+  const [state, setState] = useState<Readonly<{ policy: ManagedPolicyResponse | null; refreshing: boolean; failed: boolean }>>({ policy: null, refreshing: false, failed: false });
   const poller = useRef<ReturnType<typeof createManagedPolicyPoller> | null>(null);
   useEffect(() => {
-    setState({ policy: null, refreshing: false });
+    setState({ policy: null, refreshing: false, failed: false });
     if (!epoch || !api) return;
     // One poller per host: the answers of the host of an earlier epoch are dropped with its poller.
-    const current = createManagedPolicyPoller(epoch, api, (policy, refreshing) => setState({ policy, refreshing }));
+    const current = createManagedPolicyPoller(epoch, api, (policy, refreshing, failed) => setState({ policy, refreshing, failed }), realTimers, providerKey);
     poller.current = current;
     return () => { current.stop(); if (poller.current === current) poller.current = null; };
-  }, [api, epoch]);
+  }, [api, epoch, providerKey]);
   const refresh = useCallback(() => poller.current?.refresh(), []);
-  return { policy: state.policy, refreshing: state.refreshing, refresh };
+  return { ...state, refresh };
 }

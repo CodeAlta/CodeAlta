@@ -252,7 +252,8 @@ An enterprise can set a policy for its Copilot users, on GitHub or on the comput
 
 - The policy reader uses the same [Copilot runtime](#copilot-sdk) with either provider. It reads each account's policy from its configured GitHub host (github.com by default). After changing the host, sign in again or supply a token issued by the new host. CodeAlta cannot read the Copilot CLI's own sign-in.
 - The policy is read again about every hour. The last one read applies from the next start, offline too.
-- In CodeAlta Desktop, the page of the provider shows the policy, how its reading goes, and **Refresh the policy**. **Settings > Permissions** and **Settings > Sandbox** show a lock on what it decides, with **Who to ask** when your organization names a page.
+- In CodeAlta Desktop, open **Settings > Providers** and select a Copilot provider. **Policy of your organization** lists the restrictions across all sessions. Expand **Full policy details** to see the settings Copilot returned for this provider. **Informational** settings are not enforced by CodeAlta. **Refresh the policy** updates both views.
+- **Settings > Permissions** and **Settings > Sandbox** show a lock on what the policy decides, with **Who to ask** when your organization names a page.
 - CodeAlta TUI applies the same policy.
 
 ## Google Antigravity (ACP)

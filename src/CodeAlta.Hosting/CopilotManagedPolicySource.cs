@@ -18,6 +18,9 @@ namespace CodeAlta.Hosting;
 /// <param name="ReadAt">When the settings were read last; null when they never were.</param>
 public sealed record CopilotManagedPolicyStatus(string State, string? Message = null, long? Received = null, long? Total = null, DateTimeOffset? ReadAt = null)
 {
+    /// <summary>Gets the per-provider results of this reading, including policies that impose no restrictions.</summary>
+    public IReadOnlyList<CopilotPolicySnapshot> Snapshots { get; init; } = [];
+
     /// <summary>Gets the status of a host without a Copilot provider.</summary>
     public static CopilotManagedPolicyStatus None { get; } = new("none");
 }
@@ -222,7 +225,7 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            SetStatus(Status with { State = "failed", Message = Describe(exception), Received = null, Total = null });
+            SetStatus(Status with { State = "failed", Message = Describe(exception), Received = null, Total = null, Snapshots = [] });
             MarkMissingFresh();
         }
         finally
@@ -321,6 +324,7 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
 
         var installation = await _installer.EnsureInstalledAsync(new Progress(this), cancellationToken).ConfigureAwait(false);
         SetStatus(Status with { State = "reading", Message = "Reading the policy of your organization…", Received = null, Total = null });
+        var snapshots = new List<CopilotPolicySnapshot>();
         var diagnostics = new List<string>();
         var failed = false;
         foreach (var group in accounts.GroupBy(a => a.Host))
@@ -337,7 +341,7 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
                 // A failed connection or a timeout on one host must not prevent a refresh on another.
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(ReadTimeout);
-                failed |= !await ReadHostAsync(installation.Executable, host, group.Select(a => a.Provider), diagnostics, timeout.Token).ConfigureAwait(false);
+                failed |= !await ReadHostAsync(installation.Executable, host, group.Select(a => a.Provider), diagnostics, snapshots, timeout.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -346,10 +350,11 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
             }
         }
         SetStatus(new CopilotManagedPolicyStatus(failed ? "failed" : "ready",
-            diagnostics.Count == 0 ? null : string.Join(" ", diagnostics.Distinct(StringComparer.Ordinal)), ReadAt: _time.GetUtcNow()));
+            diagnostics.Count == 0 ? null : string.Join(" ", diagnostics.Distinct(StringComparer.Ordinal)), ReadAt: _time.GetUtcNow()) { Snapshots = snapshots });
     }
 
-    private async Task<bool> ReadHostAsync(string executable, string host, IEnumerable<CodeAltaProviderDocument> providers, List<string> diagnostics, CancellationToken cancellationToken)
+    private async Task<bool> ReadHostAsync(string executable, string host, IEnumerable<CodeAltaProviderDocument> providers,
+        List<string> diagnostics, List<CopilotPolicySnapshot> snapshots, CancellationToken cancellationToken)
     {
         var signedIn = new List<(Account Account, string Token)>();
         var device = new List<(Account Account, bool Unavailable)>();
@@ -391,13 +396,15 @@ public sealed class CopilotManagedPolicySource : IAsyncDisposable
         {
             diagnostics.AddRange(result.Diagnostics);
             success &= !result.FailClosed;
-            Apply(account, result, _time.GetUtcNow());
+            var now = _time.GetUtcNow();
+            var policy = Map(result, account.ProviderKey, now);
+            Apply(account, result, policy);
+            snapshots.Add(CopilotPolicySnapshot.Create(account.ProviderKey, account.Host, result, policy, now));
         }
     }
 
-    private void Apply(Account account, CopilotManagedSettings settings, DateTimeOffset now)
+    private void Apply(Account account, CopilotManagedSettings settings, ManagedPolicy policy)
     {
-        var policy = Map(settings, account.ProviderKey, now);
         if (settings.FailClosed)
         {
             // An undetermined reading can only narrow what is in force. It is not a fresh policy.

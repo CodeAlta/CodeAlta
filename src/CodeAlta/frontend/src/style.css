@@ -1699,6 +1699,19 @@ dialog > .app-window .app-window-body :is(.reminder-editor, .reminder-recovery) 
 .provider-usage-pairing-subtle { padding-top: 8px; border-top: 1px solid var(--line); }
 .provider-usage-error { margin: 0; color: var(--red); font-size: 12.5px; }
 /* The policy of the organization of a Copilot account: what it enforces, and the mark of a setting it decides. */
+.managed-policy { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.managed-policy > header, .managed-policy-meta, .managed-policy-details dt { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.managed-policy-meta { color: var(--muted); font-size: 12px; }
+.managed-policy-meta time { margin-left: auto; }
+.managed-policy-details { border-top: 1px solid var(--line); padding-top: 8px; font-size: 12.5px; }
+.managed-policy-details summary { cursor: pointer; font-weight: 600; }
+.managed-policy-details dl { margin: 0; }
+.managed-policy-details dt { margin-top: 12px; }
+.managed-policy-details code { font-weight: 600; }
+.managed-policy-details dd { margin: 4px 0 0; }
+.managed-policy-details pre { margin: 0; padding: 6px 8px; border-radius: 4px; background: var(--panel); color: var(--text); white-space: pre-wrap; user-select: text; }
+.managed-policy-badge { border: 1px solid var(--line-strong); border-radius: 5px; padding: 1px 5px; color: var(--muted); font-size: 11.5px; }
+.managed-policy-badge[data-enforced] { background: var(--accent-soft); color: var(--text); border-color: var(--accent); }
 .managed-policy-lines { display: grid; gap: 4px; margin: 0; padding-left: 18px; font-size: 12.5px; }
 .managed-policy-failure { display: grid; gap: 6px; justify-items: start; }
 .managed-policy-failure p { margin: 0; }

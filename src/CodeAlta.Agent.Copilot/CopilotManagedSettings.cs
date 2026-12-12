@@ -6,8 +6,8 @@ namespace CodeAlta.Agent.Copilot;
 /// <summary>
 /// The enterprise managed settings of GitHub Copilot that apply to one account, or to the computer alone, as the
 /// Copilot runtime resolved them (<c>managedSettings.resolve</c>): the policy the enterprise set on GitHub and the one
-/// IT deployed on the computer (MDM, registry, <c>managed-settings.json</c>), merged. Only the settings CodeAlta
-/// enforces are read; <see cref="ManagedKeys"/> names them all.
+/// IT deployed on the computer (MDM, registry, <c>managed-settings.json</c>), merged. The settings CodeAlta
+/// enforces are read separately from the documents shown on the provider page.
 /// </summary>
 public sealed record CopilotManagedSettings
 {
@@ -47,6 +47,9 @@ public sealed record CopilotManagedSettings
     /// <summary>Gets the help page of the organization (<c>communication.support.url</c>); null for none.</summary>
     public string? SupportUrl { get; init; }
 
+    // Display only. Never persist arbitrary organization settings in the enforcement cache.
+    internal CopilotPolicyDocuments Documents { get; init; } = new();
+
     /// <summary>Gets the setting keys the policy manages.</summary>
     public IReadOnlyList<string> ManagedKeys { get; init; } = [];
 
@@ -60,7 +63,10 @@ public sealed record CopilotManagedSettings
     public static CopilotManagedSettings From(ManagedSettingsResolveResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
-        return From(result.Resolved, result.Account, result.Values?.Communication?.Support?.Url, result.Diagnostics);
+        return From(result.Resolved, result.Account, result.Values?.Communication?.Support?.Url, result.Diagnostics) with
+        {
+            Documents = CopilotPolicyDocuments.Capture(result.Resolved, result.Layers, result.Values, result.PermissionsContext?.Permissions),
+        };
     }
 
     /// <summary>Maps what the runtime would enforce for candidate documents (<c>managedSettings.compose</c>).</summary>
@@ -71,7 +77,10 @@ public sealed record CopilotManagedSettings
     {
         ArgumentNullException.ThrowIfNull(result);
         var url = Read(result.Resolved.Settings, "communication", "support", "url") is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
-        return From(result.Resolved, account: null, url, result.Diagnostics);
+        return From(result.Resolved, account: null, url, result.Diagnostics) with
+        {
+            Documents = CopilotPolicyDocuments.Capture(result.Resolved, result.Layers, result.Values, permissions: null),
+        };
     }
 
     private static CopilotManagedSettings From(ManagedSettingsResolvedData resolved, string? account, string? supportUrl, IList<ManagedSettingsDiagnostic> diagnostics)
@@ -116,6 +125,7 @@ public sealed record CopilotManagedSettings
             SandboxBypassAllowed = SandboxBypassAllowed && other.SandboxBypassAllowed,
             ForceRemoteSettingsRefresh = ForceRemoteSettingsRefresh || other.ForceRemoteSettingsRefresh,
             SupportUrl = SupportUrl ?? other.SupportUrl,
+            Documents = Documents.WithPreview(other.Documents),
             ManagedKeys = [.. ManagedKeys.Union(other.ManagedKeys, StringComparer.Ordinal)],
             Diagnostics = [.. Diagnostics.Union(other.Diagnostics, StringComparer.Ordinal)],
         };

@@ -1,6 +1,8 @@
+using System.Text.Json;
 using CodeAlta.Agent;
 using CodeAlta.Agent.Copilot;
 using CodeAlta.Catalog;
+using Microsoft.Copilot.Rpc;
 
 namespace CodeAlta.Hosting.Tests;
 
@@ -379,6 +381,111 @@ public sealed class CopilotManagedPolicySourceTests
         Assert.AreEqual("none", status.State);
         Assert.AreSame(ManagedPolicy.None, state.Current);
     }
+
+    // Build answers from the experimental managed-settings surface of the pinned SDK.
+#pragma warning disable MCPSDK001
+    [TestMethod]
+    public async Task Refresh_ReplacesTheProviderDetailsEvenWhenTheCombinedPolicyDoesNotChange()
+    {
+        using var root = new TempRoot();
+        var state = new ManagedPolicyState();
+        var response = new ManagedSettingsResolveResult { Account = " account-1 " };
+        await using var source = Source(root, state, [Copilot("work", null)], installed: true, (_, _, _, _) =>
+            Task.FromResult<IReadOnlyList<CopilotManagedSettings>>([CopilotManagedSettings.From(response)]));
+        async Task<CopilotPolicySnapshot> RefreshAsync() => (await source.RefreshAsync(default)).Snapshots.Single();
+
+        var none = await RefreshAsync();
+        Assert.AreEqual(false, none.HasPolicy);
+        Assert.AreEqual("ready", none.State);
+        Assert.AreEqual("account-1", none.Account);
+        Assert.AreEqual("work", none.ProviderKey);
+        Assert.AreEqual("github.com", none.Host);
+
+        response.Resolved.ServerManaged = true;
+        response.Resolved.ManagedKeys = ["unknown"];
+        response.Resolved.Settings = JsonElement.Parse("""{"unknown":false}""");
+        var informational = await RefreshAsync();
+        Assert.AreEqual(true, informational.HasPolicy);
+        Assert.AreEqual("ready", informational.State);
+        Assert.AreEqual("server", informational.Sources.Single());
+        Assert.IsFalse(informational.Restricts);
+        Assert.AreEqual("false", informational.Entries.Single().Json);
+        Assert.IsFalse(informational.Entries.Single().Enforced);
+        Assert.AreSame(ManagedPolicy.None, state.Current);
+
+        response.Resolved.Settings = null;
+        response.Values = new ManagedSettingsValues { Model = "typed-only" };
+        var incomplete = await RefreshAsync();
+        Assert.AreEqual(true, incomplete.HasPolicy);
+        Assert.AreEqual("unavailable", incomplete.State);
+        Assert.AreEqual("unknown", incomplete.ManagedKeys.Single());
+        Assert.AreEqual("\"typed-only\"", incomplete.Entries.Single().Json);
+
+        response = new ManagedSettingsResolveResult
+        {
+            Account = "account-1",
+            Resolved = new()
+            {
+                ServerManaged = true, BypassPermissionsDisabled = true,
+                Settings = JsonElement.Parse("""{"permissions.disableBypassPermissionsMode":true}"""),
+            },
+        };
+        var restricted = await RefreshAsync();
+        Assert.IsTrue(state.Current.BypassPermissionsDisabled);
+        Assert.IsTrue(restricted.Entries.Single().Enforced);
+
+        response = new ManagedSettingsResolveResult { Resolved = new() { FailClosed = true } };
+        var failed = await RefreshAsync();
+        Assert.AreEqual("failed", failed.State);
+        Assert.IsNull(failed.HasPolicy);
+        Assert.IsEmpty(failed.Entries);
+        Assert.IsTrue(state.Current.BypassPermissionsDisabled, "Details may become unavailable without lifting the restriction.");
+    }
+
+    [TestMethod]
+    public void Details_PreserveValuesAndDistinguishRestrictionsFromInformation()
+    {
+        CopilotManagedSettings settings;
+        using (var document = JsonDocument.Parse("""
+            {
+              "permissions": {"defaultMode":{"overridable":"manual"}, "disableAssistedPermissionsMode":false},
+              "sandbox.allowBypass":false, "sandbox":{"enabled":true, "failIfUnavailable":true, "other":[]},
+              "forceRemoteSettingsRefresh":true, "empty":"", "object":{}, "nothing":null,
+              "unknown":{"items":[{},[],false,"",9007199254740993]}
+            }
+            """))
+        {
+            settings = CopilotManagedSettings.From(new ManagedSettingsResolveResult
+            {
+                Account = "me",
+                Resolved = new() { Settings = document.RootElement, ServerManaged = true, DeviceManaged = true, PermissionsAllowIntersected = true },
+                Layers = [
+                    new() { Source = "device", Settings = JsonElement.Parse("""{"permissions":{"allow":["a"]}}""") },
+                    new() { Source = "server", Settings = JsonElement.Parse("""{"permissions":{"allow":[]},"sandbox.allowBypass":true}""") },
+                ],
+            });
+        }
+        var now = DateTimeOffset.UtcNow;
+        var policy = CopilotManagedPolicySource.Map(settings, "work", now);
+        var snapshot = CopilotPolicySnapshot.Create("work", "github.com", settings, policy, now);
+        Assert.AreEqual(now, snapshot.ReadAt);
+        Assert.AreEqual("ready", snapshot.State);
+        Assert.IsTrue(snapshot.Restricts);
+        CollectionAssert.AreEquivalent(new[] { "permissions.defaultMode", "sandbox.allowBypass", "sandbox.enabled", "sandbox.failIfUnavailable", "forceRemoteSettingsRefresh" },
+            snapshot.Entries.Where(entry => entry.Enforced).Select(entry => entry.Key).ToArray());
+        var values = snapshot.Entries.Where(entry => entry.Source is null).ToDictionary(entry => entry.Key, entry => entry.Json);
+        Assert.AreEqual("false", values["permissions.disableAssistedPermissionsMode"]);
+        Assert.AreEqual("false", values["sandbox.allowBypass"]);
+        Assert.AreEqual("[]", values["sandbox.other"]);
+        Assert.AreEqual("\"\"", values["empty"]);
+        Assert.AreEqual("{}", values["object"]);
+        Assert.AreEqual("null", values["nothing"]);
+        Assert.AreEqual("manual", JsonElement.Parse(values["permissions.defaultMode"]).GetProperty("overridable").GetString());
+        Assert.IsTrue(JsonElement.DeepEquals(JsonElement.Parse(values["unknown"]), JsonElement.Parse("""{"items":[{},[],false,"",9007199254740993]}""")));
+        Assert.AreEqual(2, snapshot.Entries.Count(entry => entry.Key == "permissions.allow"));
+        Assert.AreEqual("true", snapshot.Entries.Single(entry => entry.Source == "server" && entry.Key == "sandbox.allowBypass").Json);
+    }
+#pragma warning restore MCPSDK001
 
     [TestMethod]
     public void Map_GivesCodeAltaModesForTheModesOfCopilot()
